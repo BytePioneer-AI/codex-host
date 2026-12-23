@@ -98,8 +98,8 @@ import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
   refreshCachedVoiceStatus,
-  retainVoiceStatusWatchers,
   roomIdFromGroupVoiceKey,
+  watchVoiceStatusLifecycle,
   VoiceTray,
 } from "./voice-status-store.ts";
 import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
@@ -580,13 +580,13 @@ export function apply(ctx: ClientContext): void {
   });
   const tray = new VoiceTray();
   void refreshCachedVoiceStatus();
-  ctx.effect(() => retainVoiceStatusWatchers(), "ui-codexhost: watch voice status");
   ctx.effect(
     () =>
-      ctx.on("connection/reset", () => {
-        void refreshCachedVoiceStatus({ force: true });
-      }),
-    "ui-codexhost: refresh voice status on reconnect",
+      watchVoiceStatusLifecycle(
+        (listener) => ctx.on("connection/reset", listener),
+        (ctx.get("connection") as ConnectionHandle | undefined)?.state,
+      ),
+    "ui-codexhost: watch voice status",
   );
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {

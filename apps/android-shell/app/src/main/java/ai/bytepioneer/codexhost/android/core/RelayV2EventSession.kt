@@ -2,6 +2,9 @@ package ai.bytepioneer.codexhost.android.core
 
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -71,7 +74,7 @@ internal class RelayV2EventSession private constructor(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                terminate(classifyFailure(t, response?.code))
+                terminate(classifyFailure(t, response?.code, subscribed = phase == Phase.SUBSCRIBED))
             }
         })
     }
@@ -315,8 +318,17 @@ internal class RelayV2EventSession private constructor(
         private fun classifyCryptoFailure(error: RelayV2CryptoException) =
             if (error.code == RelayV2CryptoErrorCode.AUTH) RelayV2Termination.STOP else RelayV2Termination.RETRY
 
-        fun classifyFailure(error: Throwable, httpCode: Int?): RelayV2Termination {
-            if (error is SSLException) return RelayV2Termination.STOP
+        fun classifyFailure(
+            error: Throwable,
+            httpCode: Int?,
+            subscribed: Boolean = false,
+        ): RelayV2Termination {
+            if (error is SSLException) {
+                val fatalTls = error is SSLHandshakeException ||
+                    error is SSLPeerUnverifiedException ||
+                    error is SSLProtocolException
+                return if (fatalTls || !subscribed) RelayV2Termination.STOP else RelayV2Termination.RETRY
+            }
             return when (httpCode) {
                 301, 302, 303, 307, 308, 401, 403, 404 -> RelayV2Termination.STOP
                 else -> RelayV2Termination.RETRY

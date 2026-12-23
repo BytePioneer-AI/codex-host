@@ -71,7 +71,62 @@ internal class NotificationDelivery {
     }
 }
 
+internal enum class InitialNotificationOnboardingAction {
+    NONE,
+    REQUEST_PERMISSION,
+    AUTO_ENABLE,
+}
+
 internal object NotificationPolicy {
+    fun initialNotificationOnboardingAction(
+        hostAllowed: Boolean,
+        alreadyOnboarded: Boolean,
+        notificationsEnabled: Boolean,
+        needsNetworkConfirmation: Boolean,
+        sdkInt: Int,
+        runtimePermissionGranted: Boolean,
+        systemNotificationsEnabled: Boolean,
+        permissionAlreadyRequested: Boolean = false,
+    ): InitialNotificationOnboardingAction {
+        if (!hostAllowed || alreadyOnboarded || notificationsEnabled || needsNetworkConfirmation) {
+            return InitialNotificationOnboardingAction.NONE
+        }
+        if (sdkInt >= 33) {
+            return when {
+                runtimePermissionGranted && systemNotificationsEnabled ->
+                    InitialNotificationOnboardingAction.AUTO_ENABLE
+                !runtimePermissionGranted && !permissionAlreadyRequested ->
+                    InitialNotificationOnboardingAction.REQUEST_PERMISSION
+                else -> InitialNotificationOnboardingAction.NONE
+            }
+        }
+        return if (systemNotificationsEnabled) {
+            InitialNotificationOnboardingAction.AUTO_ENABLE
+        } else {
+            InitialNotificationOnboardingAction.NONE
+        }
+    }
+
+    fun shouldPromptInitialNotificationOnboarding(
+        hostAllowed: Boolean,
+        alreadyOnboarded: Boolean,
+        notificationsEnabled: Boolean,
+        needsNetworkConfirmation: Boolean,
+        sdkInt: Int,
+        runtimePermissionGranted: Boolean,
+        systemNotificationsEnabled: Boolean,
+        permissionAlreadyRequested: Boolean = false,
+    ): Boolean = initialNotificationOnboardingAction(
+        hostAllowed = hostAllowed,
+        alreadyOnboarded = alreadyOnboarded,
+        notificationsEnabled = notificationsEnabled,
+        needsNetworkConfirmation = needsNetworkConfirmation,
+        sdkInt = sdkInt,
+        runtimePermissionGranted = runtimePermissionGranted,
+        systemNotificationsEnabled = systemNotificationsEnabled,
+        permissionAlreadyRequested = permissionAlreadyRequested,
+    ) != InitialNotificationOnboardingAction.NONE
+
     fun canDeliverRelay(
         host: String,
         profile: RelayV2Profile,

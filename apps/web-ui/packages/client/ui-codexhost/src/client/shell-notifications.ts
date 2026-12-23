@@ -46,6 +46,74 @@ interface AndroidNotificationPort {
   onmessage: ((event: MessageEvent<string>) => void) | null;
 }
 
+export type AndroidNotificationReceipt = "received" | "opened" | "cancelled" | "retry";
+
+export interface AndroidNotificationClickHandlers {
+  readonly lifetimeSignal: AbortSignal;
+  readonly beginNavigation: () => AbortSignal;
+  readonly openRoom: (roomId: string, onSuperseded?: () => void) => void;
+  readonly navigateSession: (
+    sessionId: string,
+    navigation: AbortSignal,
+    receipt: (result: AndroidNotificationReceipt) => void,
+  ) => void;
+  readonly openLegacyNotification: (payload: ShellNotificationClickPayload) => void;
+}
+
+export interface AndroidNotificationBridge {
+  openTarget(target: string, deliveryId: string): void;
+  listen(): () => void;
+}
+
+export function createAndroidNotificationBridge(
+  handlers: AndroidNotificationClickHandlers,
+): AndroidNotificationBridge | undefined {
+  const port = getAndroidNotificationPort();
+  if (port === undefined) return undefined;
+  port.postMessage("receipts:v2");
+  const openTarget = (target: string, deliveryId: string): void => {
+    const relay = deliveryId.startsWith("relay-");
+    const receipt = (result: AndroidNotificationReceipt): void => {
+      if (handlers.lifetimeSignal.aborted) return;
+      const legacy = !relay && (result === "opened" || result === "retry");
+      port.postMessage((legacy ? "received" : result) + ":" + deliveryId);
+    };
+    const cancel = (): void => receipt("cancelled");
+    if (target.startsWith("room:") && target.length > 5) {
+      handlers.openRoom(target.slice(5), relay ? cancel : undefined);
+      receipt("received");
+    } else if (target.startsWith("session:") && target.length > 8) {
+      const navigation = handlers.beginNavigation();
+      handlers.navigateSession(target.slice(8), navigation, (result) => {
+        receipt(result);
+        if (relay && (result === "received" || result === "retry")) {
+          navigation.addEventListener("abort", cancel, { once: true });
+        }
+      });
+    }
+  };
+  return {
+    openTarget,
+    listen: () => {
+      port.onmessage = ({ data }) => {
+        const separator = data.indexOf(":", 6);
+        if (data.startsWith("click:") && separator > 6) {
+          openTarget(data.slice(separator + 1), data.slice(6, separator));
+        } else if (data.startsWith("room:")) {
+          handlers.openLegacyNotification({ roomId: data.slice(5) });
+        } else if (data.startsWith("session:")) {
+          handlers.openLegacyNotification({ sessionId: data.slice(8) });
+        }
+      };
+      port.postMessage("listen");
+      return () => {
+        port.postMessage("unlisten");
+        port.onmessage = null;
+      };
+    },
+  };
+}
+
 type NativeShellWindow = Window & {
   __codexhostAndroidNotifications?: AndroidNotificationPort;
   __codexhostNotifications?: Partial<ShellNotificationBridge>;

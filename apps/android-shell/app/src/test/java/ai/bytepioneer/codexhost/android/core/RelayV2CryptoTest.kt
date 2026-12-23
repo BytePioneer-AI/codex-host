@@ -9,8 +9,12 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPrivateKeySpec
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -210,6 +214,45 @@ class RelayV2CryptoTest {
 
         // Reset after overflow allows subsequent valid frames
         assertEquals(WsTextAssemblyResult.Complete("ok"), assembler.pushFinal("ok"))
+    }
+
+    @Test
+    fun `handles concurrent fragment pushes and resets without throwing`() {
+        val assembler = WsTextAssembler(maxBytes = 1024)
+        val failure = AtomicReference<Throwable?>(null)
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(2)
+
+        val reader = Thread {
+            try {
+                start.await(5, TimeUnit.SECONDS)
+                repeat(500) {
+                    assembler.pushPart("chunk-")
+                    assembler.pushFinal("end")
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            } finally {
+                done.countDown()
+            }
+        }
+        val closer = Thread {
+            try {
+                start.await(5, TimeUnit.SECONDS)
+                repeat(500) {
+                    assembler.reset()
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            } finally {
+                done.countDown()
+            }
+        }
+        reader.start()
+        closer.start()
+        start.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertNull(failure.get())
     }
 
     private fun assertCryptoError(expected: RelayV2CryptoErrorCode, block: () -> Unit) {

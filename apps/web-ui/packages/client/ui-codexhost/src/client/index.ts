@@ -226,9 +226,10 @@ import {
   type ShellBadgeSource,
 } from "./shell-badge.ts";
 import {
-  getAndroidNotificationPort,
+  createAndroidNotificationBridge,
   getShellNotificationBridge,
   isNativeShell,
+  type AndroidNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
 import {
@@ -769,7 +770,6 @@ export function apply(ctx: ClientContext): void {
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, "ui-codexhost: refresh watch-sets on visibility change");
-  type AndroidReceipt = "received" | "opened" | "cancelled" | "retry";
   let relatedController: RelatedThreadsController | undefined;
   let pendingRelatedAside: ((controller: RelatedThreadsController) => void) | undefined;
   const showRelatedUnavailable = (offline = false): void => {
@@ -807,7 +807,7 @@ export function apply(ctx: ClientContext): void {
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
-    receipt?: (result: AndroidReceipt) => void,
+    receipt?: (result: AndroidNotificationReceipt) => void,
     retryOffline = true,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
@@ -2515,29 +2515,14 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
-  const androidPort = getAndroidNotificationPort();
-  androidPort?.postMessage("receipts:v2");
-  const openAndroidTarget = (target: string, deliveryId: string): void => {
-    const relay = deliveryId.startsWith("relay-");
-    const receipt = (result: AndroidReceipt) => {
-      if (relatedLifetime.signal.aborted) return;
-      const legacy = !relay && (result === "opened" || result === "retry");
-      androidPort?.postMessage((legacy ? "received" : result) + ":" + deliveryId);
-    };
-    const cancel = () => receipt("cancelled");
-    if (target.startsWith("room:") && target.length > 5) {
-      openGroupRoom(target.slice(5), relay ? cancel : undefined);
-      receipt("received");
-    } else if (target.startsWith("session:") && target.length > 8) {
-      const navigation = ctx.layout.beginNavigation();
-      navigateRelated(target.slice(8), navigation, undefined, (result) => {
-        receipt(result);
-        if (relay && (result === "received" || result === "retry")) {
-          navigation.addEventListener("abort", cancel, { once: true });
-        }
-      });
-    }
-  };
+  const androidNotifications = createAndroidNotificationBridge({
+    lifetimeSignal: relatedLifetime.signal,
+    beginNavigation: () => ctx.layout.beginNavigation(),
+    openRoom: openGroupRoom,
+    navigateSession: (sessionId, navigation, receipt) =>
+      navigateRelated(sessionId, navigation, undefined, receipt),
+    openLegacyNotification: openNotification,
+  });
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());
@@ -2564,7 +2549,7 @@ export function apply(ctx: ClientContext): void {
       }
       return;
     }
-    const deliveryId = androidPort && url.searchParams.get("notificationClick");
+    const deliveryId = androidNotifications && url.searchParams.get("notificationClick");
     if (deliveryId) url.searchParams.delete("notificationClick");
     url.searchParams.delete("room");
     url.searchParams.delete("session");
@@ -2580,7 +2565,7 @@ export function apply(ctx: ClientContext): void {
     }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
-      if (deliveryId) openAndroidTarget("room:" + parsed.roomId, deliveryId);
+      if (deliveryId) androidNotifications.openTarget("room:" + parsed.roomId, deliveryId);
       else openGroupRoom(parsed.roomId);
       return;
     }
@@ -2592,7 +2577,7 @@ export function apply(ctx: ClientContext): void {
       showRelatedUnavailable(false);
       return;
     }
-    if (deliveryId) openAndroidTarget("session:" + parsed.sessionId, deliveryId);
+    if (deliveryId) androidNotifications.openTarget("session:" + parsed.sessionId, deliveryId);
     else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
@@ -2613,22 +2598,9 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: shell host navigation",
     );
   }
-  ctx.effect(() => {
-    const port = androidPort;
-    if (!port) return () => {};
-    port.onmessage = ({ data }) => {
-      const separator = data.indexOf(":", 6);
-      if (data.startsWith("click:") && separator > 6) {
-        openAndroidTarget(data.slice(separator + 1), data.slice(6, separator));
-      } else if (data.startsWith("room:")) openNotification({ roomId: data.slice(5) });
-      else if (data.startsWith("session:")) openNotification({ sessionId: data.slice(8) });
-    };
-    port.postMessage("listen");
-    return () => {
-      port.postMessage("unlisten");
-      port.onmessage = null;
-    };
-  }, "ui-codexhost: Android notification clicks");
+  if (androidNotifications !== undefined) {
+    ctx.effect(androidNotifications.listen, "ui-codexhost: Android notification clicks");
+  }
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
     if (data?.type === "codexhost/open-session") openNotification(data);

@@ -129,4 +129,169 @@ class NotificationPolicyTest {
         assertTrue(deliver("room:x", "x", "y"))
         assertTrue(NotificationPolicy.deliver("b", "b", null, true))
     }
+
+    @Test fun initialOnboardingPromptsOnceOnApi33AndNeverRepeatsAfterAllowDenyOrManualDisable() {
+        // First connect on Android 13+ without permission -> request POST_NOTIFICATIONS.
+        assertEquals(
+            InitialNotificationOnboardingAction.REQUEST_PERMISSION,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 33,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = false,
+            ),
+        )
+        assertTrue(
+            NotificationPolicy.shouldPromptInitialNotificationOnboarding(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 33,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = false,
+            ),
+        )
+
+        // After declining (alreadyOnboarded = true) -> never prompt again.
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = true,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 33,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = false,
+            ),
+        )
+        assertFalse(
+            NotificationPolicy.shouldPromptInitialNotificationOnboarding(
+                hostAllowed = true,
+                alreadyOnboarded = true,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 33,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = false,
+            ),
+        )
+
+        // Already enabled -> never prompt or re-enable.
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = true,
+                needsNetworkConfirmation = false,
+                sdkInt = 34,
+                runtimePermissionGranted = true,
+                systemNotificationsEnabled = true,
+            ),
+        )
+
+        // Manually disabled after onboarding -> never auto-re-enable even if permission is still granted.
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = true,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 34,
+                runtimePermissionGranted = true,
+                systemNotificationsEnabled = true,
+            ),
+        )
+
+        // Already requested once via settings and denied -> do not re-prompt automatically.
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 34,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = false,
+                permissionAlreadyRequested = true,
+            ),
+        )
+    }
+
+    @Test fun initialOnboardingAutoEnablesWhenAuthorizedAndRespectsSecurityGuards() {
+        // Android 13+ with permission already granted and system switch enabled -> auto-enable once.
+        assertEquals(
+            InitialNotificationOnboardingAction.AUTO_ENABLE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 34,
+                runtimePermissionGranted = true,
+                systemNotificationsEnabled = true,
+            ),
+        )
+
+        // Android 12 and below with system notifications enabled -> auto-enable once without runtime dialog.
+        assertEquals(
+            InitialNotificationOnboardingAction.AUTO_ENABLE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 32,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = true,
+            ),
+        )
+
+        // Android 12 and below with system notifications disabled -> do nothing.
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 31,
+                runtimePermissionGranted = true,
+                systemNotificationsEnabled = false,
+            ),
+        )
+
+        // Never bypass HTTP network confirmation or unsupported public HTTP hosts.
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = true,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = true,
+                sdkInt = 32,
+                runtimePermissionGranted = true,
+                systemNotificationsEnabled = true,
+            ),
+        )
+        assertEquals(
+            InitialNotificationOnboardingAction.NONE,
+            NotificationPolicy.initialNotificationOnboardingAction(
+                hostAllowed = false,
+                alreadyOnboarded = false,
+                notificationsEnabled = false,
+                needsNetworkConfirmation = false,
+                sdkInt = 33,
+                runtimePermissionGranted = false,
+                systemNotificationsEnabled = false,
+            ),
+        )
+    }
 }

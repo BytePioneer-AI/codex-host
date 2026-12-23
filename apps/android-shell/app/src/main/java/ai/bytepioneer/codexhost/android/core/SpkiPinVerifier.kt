@@ -9,15 +9,18 @@ import javax.net.ssl.X509TrustManager
 
 internal object SpkiPinVerifier {
     private const val OFFICIAL_RELAY_V2_HOST = "ws.chost.dev"
+    private const val OFFICIAL_RELAY_V2_NODE_DOMAIN_SUFFIX = ".n.chost.dev"
     private val PIN_PATTERN = Regex("^[A-Za-z0-9_-]{43}$")
 
     fun isValidPin(pin: String): Boolean = PIN_PATTERN.matches(pin)
 
     /** Official relay endpoints always rely on platform CA verification rather than custom SPKI pin trust. */
-    fun allowsCustomPinTrust(relayOrigin: Origin?): Boolean =
-        relayOrigin != null &&
-            relayOrigin.secure &&
-            !relayOrigin.url.host.equals(OFFICIAL_RELAY_V2_HOST, ignoreCase = true)
+    fun allowsCustomPinTrust(relayOrigin: Origin?): Boolean {
+        if (relayOrigin == null || !relayOrigin.secure) return false
+        val host = relayOrigin.url.host
+        return !host.equals(OFFICIAL_RELAY_V2_HOST, ignoreCase = true) &&
+            !host.endsWith(OFFICIAL_RELAY_V2_NODE_DOMAIN_SUFFIX, ignoreCase = true)
+    }
 
     fun computePin(certificate: X509Certificate): String =
         computePinFromSpki(certificate.publicKey.encoded)

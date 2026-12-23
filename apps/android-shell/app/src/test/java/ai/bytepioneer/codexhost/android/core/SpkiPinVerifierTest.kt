@@ -98,6 +98,7 @@ class SpkiPinVerifierTest {
     @Test fun `pinned trust manager and hostname verifier enforce strict leaf SPKI validity and host matching`() {
         val relayOrigin = Origin.parse("https://203.0.113.10:18443")!!
         val officialRelayOrigin = Origin.parse("https://ws.chost.dev")!!
+        val officialNodeOrigin = Origin.parse("https://hk-1.n.chost.dev")!!
         val pinA = SpkiPinVerifier.computePin(certA)
         val trustManager = SpkiPinVerifier.createPinnedTrustManager(pinA)
 
@@ -112,14 +113,26 @@ class SpkiPinVerifierTest {
         assertTrue(runCatching { trustManager.checkServerTrusted(arrayOf(futureCertA), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateNotYetValidException)
 
         assertTrue(SpkiPinVerifier.allowsCustomPinTrust(relayOrigin))
+        assertTrue(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://198.51.100.42:8443")!!))
+        assertTrue(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://relay.example.com:8443")!!))
         assertFalse(SpkiPinVerifier.allowsCustomPinTrust(officialRelayOrigin))
         assertFalse(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://WS.CHOST.DEV:443")!!))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(officialNodeOrigin))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://HK-1.N.CHOST.DEV:443")!!))
         assertFalse(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("http://203.0.113.10")!!))
         assertFalse(
             SpkiPinVerifier.shouldProceedPinnedSslError(
                 errorUrl = "https://ws.chost.dev/",
                 certificate = certA,
                 relayOrigin = officialRelayOrigin,
+                expectedPin = pinA,
+            ),
+        )
+        assertFalse(
+            SpkiPinVerifier.shouldProceedPinnedSslError(
+                errorUrl = "https://hk-1.n.chost.dev/",
+                certificate = certA,
+                relayOrigin = officialNodeOrigin,
                 expectedPin = pinA,
             ),
         )
@@ -133,6 +146,11 @@ class SpkiPinVerifierTest {
         assertTrue(
             runCatching {
                 SpkiPinVerifier.createPinnedHostnameVerifier(officialRelayOrigin, pinA)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                SpkiPinVerifier.createPinnedHostnameVerifier(officialNodeOrigin, pinA)
             }.isFailure,
         )
         assertTrue(

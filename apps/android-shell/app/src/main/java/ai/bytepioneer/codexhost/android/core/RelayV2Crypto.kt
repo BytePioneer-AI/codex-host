@@ -226,11 +226,13 @@ internal class WsTextAssembler(
     private val parts = ArrayList<String>()
     private var totalBytes = 0
 
+    @Synchronized
     fun reset() {
         parts.clear()
         totalBytes = 0
     }
 
+    @Synchronized
     fun pushPart(text: String): WsTextAssemblyResult {
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > maxBytes - totalBytes) {
@@ -242,6 +244,7 @@ internal class WsTextAssembler(
         return WsTextAssemblyResult.Incomplete
     }
 
+    @Synchronized
     fun pushFinal(text: String): WsTextAssemblyResult {
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > maxBytes - totalBytes) {

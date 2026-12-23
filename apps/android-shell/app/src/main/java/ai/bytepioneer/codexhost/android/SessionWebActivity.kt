@@ -9,6 +9,7 @@ import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
@@ -34,12 +35,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
+import ai.bytepioneer.codexhost.android.core.InitialNotificationOnboardingAction
 import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
@@ -164,6 +167,37 @@ internal class SessionWebActivity : NativeActivity() {
             }
         }
     }
+    private var notificationOnboardingInFlight = false
+    private var pendingOnboardingHost: String? = null
+    private var pendingOnboardingNetwork: Network? = null
+    private var pendingOnboardingRequiresPinnedNetwork = false
+    private val notificationOnboardingPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            notificationOnboardingInFlight = false
+            val host = pendingOnboardingHost
+            val network = pendingOnboardingNetwork
+            val requiresPinnedNetwork = pendingOnboardingRequiresPinnedNetwork
+            pendingOnboardingHost = null
+            pendingOnboardingNetwork = null
+            pendingOnboardingRequiresPinnedNetwork = false
+            if (
+                !granted ||
+                host == null ||
+                isFinishing ||
+                isDestroyed ||
+                failed ||
+                revoked ||
+                TaskNotifications.current != host ||
+                TaskNotifications.needsConfirmation(this) ||
+                TaskNotifications.isInvalid(host)
+            ) {
+                return@registerForActivityResult
+            }
+            if (requiresPinnedNetwork && TaskNotifications.activeNetwork(this) != network) {
+                return@registerForActivityResult
+            }
+            TaskNotifications.confirmAndEnable(this)
+        }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
@@ -356,7 +390,10 @@ internal class SessionWebActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         notifications.resume(id)
-        if (sessionState == SessionState.CONNECTED && !failed && !revoked) followConnectedHost()
+        if (sessionState == SessionState.CONNECTED && !failed && !revoked) {
+            followConnectedHost()
+            maybeRunInitialNotificationOnboarding()
+        }
         refreshHostUi()
         if (reconnectOnResume && !revoked) {
             reconnectOnResume = false
@@ -405,14 +442,75 @@ internal class SessionWebActivity : NativeActivity() {
             }
     }
 
+    private fun canFollowConnectedHost(): Boolean = if (activeRelayV2 != null) {
+        activeRelayOrigin?.secure == true
+    } else {
+        origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
+    }
+
     private fun followConnectedHost() {
         if (!notifications.resumed) return
-        val allowed = if (activeRelayV2 != null) {
-            activeRelayOrigin?.secure == true
-        } else {
-            origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
+        TaskNotifications.follow(this, id.takeIf { canFollowConnectedHost() })
+    }
+
+    private fun maybeRunInitialNotificationOnboarding() {
+        if (
+            !notifications.resumed ||
+            isFinishing ||
+            isDestroyed ||
+            failed ||
+            revoked ||
+            sessionState != SessionState.CONNECTED ||
+            audioPermissionInFlight ||
+            notificationOnboardingInFlight
+        ) {
+            return
         }
-        TaskNotifications.follow(this, id.takeIf { allowed })
+        val hostAllowed = canFollowConnectedHost()
+        if (!hostAllowed) return
+        if (TaskNotifications.enabled(this)) {
+            if (!TaskNotifications.isInitialOnboardingDone(this)) {
+                TaskNotifications.markInitialOnboardingDone(this)
+            }
+            return
+        }
+        if (TaskNotifications.isInvalid(id)) return
+        val prefs = TaskNotifications.prefs(this)
+        val runtimePermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        val action = NotificationPolicy.initialNotificationOnboardingAction(
+            hostAllowed = hostAllowed,
+            alreadyOnboarded = TaskNotifications.isInitialOnboardingDone(this),
+            notificationsEnabled = TaskNotifications.enabled(this),
+            needsNetworkConfirmation = TaskNotifications.needsConfirmation(this),
+            sdkInt = Build.VERSION.SDK_INT,
+            runtimePermissionGranted = runtimePermissionGranted,
+            systemNotificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled(),
+            permissionAlreadyRequested = prefs.getBoolean("requested", false),
+        )
+        when (action) {
+            InitialNotificationOnboardingAction.NONE -> Unit
+            InitialNotificationOnboardingAction.AUTO_ENABLE -> {
+                TaskNotifications.markInitialOnboardingDone(this)
+                TaskNotifications.confirmAndEnable(this)
+            }
+            InitialNotificationOnboardingAction.REQUEST_PERMISSION -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+                TaskNotifications.markInitialOnboardingDone(this)
+                prefs.edit().putBoolean("requested", true).apply()
+                pendingOnboardingHost = id
+                pendingOnboardingNetwork = TaskNotifications.activeNetwork(this)
+                pendingOnboardingRequiresPinnedNetwork = activeRelayV2 == null && origin?.secure == false
+                notificationOnboardingInFlight = true
+                if (runCatching { notificationOnboardingPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }.isFailure) {
+                    notificationOnboardingInFlight = false
+                    pendingOnboardingHost = null
+                    pendingOnboardingNetwork = null
+                    pendingOnboardingRequiresPinnedNetwork = false
+                }
+            }
+        }
     }
 
     private fun refreshHostUi() {
@@ -749,6 +847,7 @@ internal class SessionWebActivity : NativeActivity() {
             reconnectOnResume = false
             sessionState = SessionState.CONNECTED
             followConnectedHost()
+            maybeRunInitialNotificationOnboarding()
             updatePillStatusDot()
             coverActive = false
             view.isVisible = true

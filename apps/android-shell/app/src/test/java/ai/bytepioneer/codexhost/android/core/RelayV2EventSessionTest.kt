@@ -12,7 +12,10 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -177,6 +180,26 @@ class RelayV2EventSessionTest {
         assertEquals(
             RelayV2Termination.STOP,
             RelayV2EventSession.classifyFailure(SSLHandshakeException("pin mismatch"), null),
+        )
+        assertEquals(
+            RelayV2Termination.STOP,
+            RelayV2EventSession.classifyFailure(SSLHandshakeException("handshake failed"), null, subscribed = true),
+        )
+        assertEquals(
+            RelayV2Termination.STOP,
+            RelayV2EventSession.classifyFailure(SSLPeerUnverifiedException("unverified peer"), null, subscribed = true),
+        )
+        assertEquals(
+            RelayV2Termination.STOP,
+            RelayV2EventSession.classifyFailure(SSLProtocolException("bad record mac"), null, subscribed = true),
+        )
+        assertEquals(
+            RelayV2Termination.STOP,
+            RelayV2EventSession.classifyFailure(SSLException("pre-subscribe tls failure"), null, subscribed = false),
+        )
+        assertEquals(
+            RelayV2Termination.RETRY,
+            RelayV2EventSession.classifyFailure(SSLException("Connection reset by peer"), null, subscribed = true),
         )
         assertEquals(
             RelayV2Termination.RETRY,

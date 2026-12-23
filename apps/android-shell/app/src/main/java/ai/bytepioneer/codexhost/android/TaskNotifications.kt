@@ -20,8 +20,14 @@ internal object TaskNotifications {
         "question" to R.string.notify_question,
     )
 
+    private const val PREF_INITIAL_ONBOARDING_DONE = "initial_onboarding_done"
+
     fun prefs(context: Context) = context.getSharedPreferences("task_notifications", Context.MODE_PRIVATE)
     fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
+    fun isInitialOnboardingDone(context: Context) = prefs(context).getBoolean(PREF_INITIAL_ONBOARDING_DONE, false)
+    fun markInitialOnboardingDone(context: Context) {
+        prefs(context).edit().putBoolean(PREF_INITIAL_ONBOARDING_DONE, true).apply()
+    }
     var visible: Pair<String, String>? = null
     fun accepts(context: Context, source: String, event: DirectEvent.Alert) = NotificationPolicy.deliver(
         source, current, visible?.takeIf { it.first == source }?.second,
@@ -57,7 +63,10 @@ internal object TaskNotifications {
     }
 
     fun enable(context: Context, value: Boolean) {
-        prefs(context).edit().putBoolean("enabled", value).apply()
+        prefs(context).edit()
+            .putBoolean("enabled", value)
+            .putBoolean(PREF_INITIAL_ONBOARDING_DONE, true)
+            .apply()
         follow(context, current)
     }
 

@@ -498,6 +498,13 @@ code,
   display: block;
 }
 
+.brand-icon img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  display: block;
+}
+
 .otter-body {
   fill: var(--otter-body);
 }

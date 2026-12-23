@@ -7046,13 +7046,25 @@ describe("Antigravity non-blocking schedule decoupling", () => {
         transport.handler = handler;
         transport.result = entry.deferred;
         void entry.deferred.promise
-          .finally(() => {
-            if (active === entry) {
-              active = null;
-              transport.handler = undefined;
-            }
-            parked.delete(entry);
-          })
+          .then(
+            () => {
+              if (active === entry) {
+                active = null;
+                transport.handler = undefined;
+              }
+              const wasParked = parked.delete(entry);
+              if (wasParked && parked.size === 0 && active === null && !transport.isClosed) {
+                transport.options.onParkedPromptSettled?.();
+              }
+            },
+            () => {
+              if (active === entry) {
+                active = null;
+                transport.handler = undefined;
+              }
+              parked.delete(entry);
+            },
+          )
           .catch(() => undefined);
         return entry.deferred.promise;
       },
@@ -7646,6 +7658,293 @@ describe("Antigravity non-blocking schedule decoupling", () => {
       await completed(outputs, "t1", 2_000);
       expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
       expect(session.hasBackgroundWork()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("clears non-daemon schedules when the last parked prompt resolves naturally without clearing daemon crons or park-replace", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-cron-only");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-fg-1",
+        name: "schedule",
+        args: { CronExpression: "*/5 * * * *", Prompt: "Check status" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/cron-fg-1",
+      });
+      h1.onEvent({ type: "agent.text", text: "Non-daemon cron scheduled." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_000, size: 100_000 });
+      await completed(outputs, "t-cron-only", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Parked prompt resolves naturally with no active replacement prompt -> clears non-daemon cron.
+      controller.prompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await vi.waitFor(() => expect(session.hasBackgroundWork()).toBe(false));
+
+      // Mixed non-daemon + daemon cron: natural resolve clears only the non-daemon cron.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-mixed"),
+          input: [{ type: "text", text: "Start both crons" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-mixed" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      const h2 = required(controller.prompts[1]?.handler);
+      h2.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-fg-2",
+        name: "schedule",
+        args: { CronExpression: "*/5 * * * *", Prompt: "Temporary poll" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/cron-fg-2",
+      });
+      h2.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-daemon-keep",
+        name: "schedule",
+        args: { CronExpression: "0 * * * *", IsDaemon: true, Prompt: "Hourly daemon" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/daemon-keep",
+      });
+      h2.onEvent({ type: "agent.text", text: "Both crons running." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_300, size: 100_000 });
+      await completed(outputs, "t-mixed", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // park-replace: start t-replace before resolving prompts[1]; non-daemon cron stays alive until t-replace finishes.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-replace"),
+          input: [{ type: "text", text: "Follow up while parked" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-replace" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(3));
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await setImmediate();
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      const h3 = required(controller.prompts[2]?.handler);
+      h3.onEvent({ type: "agent.text", text: "Still polling." });
+      await appendTranscript(home, sessionId, {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_600, size: 100_000 });
+      await completed(outputs, "t-replace", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Natural resolve clears cron-fg-2 but preserves cron-daemon-keep.
+      controller.prompts[2]!.deferred.resolve({ stopReason: "end_turn" });
+      await vi.waitFor(() => expect(transport.hasParkedPrompt?.()).toBe(false));
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Killing the daemon cron now leaves zero active schedules.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-kill-daemon"),
+          input: [{ type: "text", text: "Kill daemon" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-kill-daemon" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(4));
+      const h4 = required(controller.prompts[3]?.handler);
+      h4.onEvent({
+        type: "tool.call",
+        toolCallId: "kill-daemon",
+        name: "manage_task",
+        args: { Action: "kill", TaskId: "daemon-keep" },
+        status: "completed",
+        rawOutput: 'Task "daemon-keep" killed',
+      });
+      h4.onResponse?.();
+      controller.prompts[3]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-kill-daemon", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("routes autonomous wake permissions and questions to a valid wake owner after parking without relaxing session checks", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-park");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-wake",
+        name: "schedule",
+        args: { DurationSeconds: 120, Prompt: "Run check" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/wake-timer",
+      });
+      h1.onEvent({ type: "agent.text", text: "Waiting." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_000, size: 100_000 });
+      await completed(outputs, "t-park", 2_000);
+      expect(transport.hasParkedPrompt?.()).toBe(true);
+
+      // Wrong sessionId must still be rejected.
+      await expect(
+        required(transport.interactionHandler).onPermission({
+          sessionId: "wrong-session",
+          toolCall: { toolCallId: "wake-wrong", name: "run_command", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        }),
+      ).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+
+      // Autonomous wake emits a tool call, permission request, and question while Turn 1 is parked.
+      transport.eventHandler?.({
+        type: "tool.call",
+        toolCallId: "wake-cmd-1",
+        name: "run_command",
+        kind: "execute",
+        args: { command: "echo hi" },
+        status: "in_progress",
+      });
+      const permissionPromise = required(transport.interactionHandler).onPermission({
+        sessionId,
+        toolCall: { toolCallId: "wake-cmd-1", name: "run_command", kind: "execute" },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      const questionPromise = required(transport.interactionHandler).onElicitation({
+        sessionId,
+        toolCallId: "wake-ask-1",
+        mode: "form",
+        message: "Proceed?",
+        requestedSchema: {
+          type: "object",
+          properties: { confirm: { type: "string", title: "Confirm" } },
+        },
+      } as Parameters<AntigravityActivePromptHandler["onElicitation"]>[0]);
+
+      await vi.waitFor(() =>
+        expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(2),
+      );
+      const wakeInteractions = outputs.flatMap((output) =>
+        output.kind === "interaction" ? [output.interaction] : [],
+      );
+      const approval = wakeInteractions.find((item) => item.type === "approval");
+      const question = wakeInteractions.find((item) => item.type === "question");
+      assert(approval?.type === "approval");
+      assert(question?.type === "question");
+      expect(approval.turnId).not.toBe("t-park");
+      expect(question.turnId).toBe(approval.turnId);
+      expect(events(outputs)).toContainEqual({
+        type: "turn.autonomous.started",
+        turnId: approval.turnId,
+        input: [],
+      });
+
+      expect(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId: approval.interactionId,
+          response: { type: "approval", actionId: "allow" },
+        }),
+      ).toEqual({ ok: true, value: { accepted: true } });
+      await expect(permissionPromise).resolves.toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      });
+      // Wake owner stays open until its remaining question is answered.
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === approval.turnId,
+        ),
+      ).toBe(false);
+
+      expect(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId: question.interactionId,
+          response: { type: "question", answers: { confirm: ["yes"] }, cancelled: false },
+        }),
+      ).toEqual({ ok: true, value: { accepted: true } });
+      await expect(questionPromise).resolves.toEqual({
+        action: "accept",
+        content: { confirm: "yes" },
+      });
+      expect(events(outputs)).toContainEqual({
+        type: "turn.completed",
+        turnId: approval.turnId,
+        ephemeral: true,
+        outcome: { status: "succeeded" },
+      });
+
+      // Late permission for the already-settled wake tool must be cancelled.
+      await expect(
+        required(transport.interactionHandler).onPermission({
+          sessionId,
+          toolCall: { toolCallId: "wake-cmd-1", name: "run_command", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        }),
+      ).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+
+      // Follow-up user turn succeeds cleanly after wake interaction completes.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-after-wake"),
+          input: [{ type: "text", text: "All good" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-after-wake" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      controller.prompts[1]!.handler.onResponse?.();
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-after-wake", 2_000);
     } finally {
       await session.close();
     }

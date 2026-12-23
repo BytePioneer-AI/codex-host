@@ -184,6 +184,7 @@ export class AntigravityBackgroundWaitDetector {
   #active = false;
   #settled = false;
   #sawOutput = false;
+  #sawText = false;
   #sawTool = false;
   #toolAfterUsage = false;
   #usageJustArrived = false;
@@ -215,6 +216,7 @@ export class AntigravityBackgroundWaitDetector {
     this.#active = true;
     this.#settled = false;
     this.#sawOutput = false;
+    this.#sawText = false;
     this.#sawTool = false;
     this.#toolAfterUsage = false;
     this.#usageJustArrived = false;
@@ -239,6 +241,7 @@ export class AntigravityBackgroundWaitDetector {
         this.#generation += 1;
         if (this.#sawTool) this.#retireStepTools();
         this.#sawOutput = true;
+        if (event.type === "agent.text") this.#sawText = true;
         this.#usageJustArrived = false;
         this.#hadStepActivity = true;
         if (this.#pendingInteractions === 0) {
@@ -305,8 +308,9 @@ export class AntigravityBackgroundWaitDetector {
         }
 
         const hadTool = this.#sawTool && !this.#toolAfterUsage;
-        const hadOutput = this.#sawOutput;
+        const hadText = this.#sawText;
         this.#sawOutput = false;
+        this.#sawText = false;
         this.#retireStepTools();
         this.#usageJustArrived = true;
 
@@ -318,8 +322,8 @@ export class AntigravityBackgroundWaitDetector {
           return;
         }
 
-        // Never settle on a zero-output usage_update without transcript corroboration.
-        if (!hadOutput && this.#readTail === null) {
+        // Never settle on a thought-only or zero-output usage_update without transcript corroboration.
+        if (!hadText && this.#readTail === null) {
           if (this.#settleTimer) {
             clearTimeout(this.#settleTimer);
             this.#settleTimer = null;
@@ -327,7 +331,7 @@ export class AntigravityBackgroundWaitDetector {
           return;
         }
 
-        this.#scheduleSettle(hadOutput);
+        this.#scheduleSettle(hadText);
         return;
       }
       default:
@@ -386,12 +390,12 @@ export class AntigravityBackgroundWaitDetector {
     this.#baseline = read;
   }
 
-  #scheduleSettle(hadOutput: boolean): void {
+  #scheduleSettle(hadText: boolean): void {
     if (this.#settleTimer) clearTimeout(this.#settleTimer);
     const generation = ++this.#generation;
     this.#settleTimer = setTimeout(() => {
       this.#settleTimer = null;
-      void this.#confirmSettle(generation, hadOutput, false, 0);
+      void this.#confirmSettle(generation, hadText, false, 0);
     }, this.#settleMs);
     this.#settleTimer.unref?.();
   }
@@ -399,16 +403,17 @@ export class AntigravityBackgroundWaitDetector {
   #scheduleFallback(): void {
     if (this.#fallbackTimer) clearTimeout(this.#fallbackTimer);
     const generation = this.#generation;
+    const hadText = this.#sawText;
     this.#fallbackTimer = setTimeout(() => {
       this.#fallbackTimer = null;
-      void this.#confirmSettle(generation, true, true, 0);
+      void this.#confirmSettle(generation, hadText, true, 0);
     }, this.#fallbackMs);
     this.#fallbackTimer.unref?.();
   }
 
   #scheduleRetry(
     generation: number,
-    hadOutput: boolean,
+    hadText: boolean,
     isFallback: boolean,
     attempt: number,
   ): boolean {
@@ -418,7 +423,7 @@ export class AntigravityBackgroundWaitDetector {
       if (this.#fallbackTimer) clearTimeout(this.#fallbackTimer);
       this.#fallbackTimer = setTimeout(() => {
         this.#fallbackTimer = null;
-        void this.#confirmSettle(generation, hadOutput, true, attempt + 1);
+        void this.#confirmSettle(generation, hadText, true, attempt + 1);
       }, delay);
       this.#fallbackTimer.unref?.();
       return true;
@@ -426,7 +431,7 @@ export class AntigravityBackgroundWaitDetector {
     if (this.#settleTimer) clearTimeout(this.#settleTimer);
     this.#settleTimer = setTimeout(() => {
       this.#settleTimer = null;
-      void this.#confirmSettle(generation, hadOutput, false, attempt + 1);
+      void this.#confirmSettle(generation, hadText, false, attempt + 1);
     }, delay);
     this.#settleTimer.unref?.();
     return true;
@@ -445,7 +450,7 @@ export class AntigravityBackgroundWaitDetector {
 
   async #confirmSettle(
     generation: number,
-    hadOutput: boolean,
+    hadText: boolean,
     isFallback: boolean,
     attempt: number,
   ): Promise<void> {
@@ -468,18 +473,18 @@ export class AntigravityBackgroundWaitDetector {
         } else if (hasFreshNoToolPlanner(tail, this.#baselineStep)) {
           this.#baselineStep = Math.max(this.#baselineStep ?? -1, tail.stepIndex);
         } else {
-          if (this.#scheduleRetry(generation, hadOutput, isFallback, attempt)) {
+          if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
             return;
           }
-          if (!hadOutput) return;
+          if (!hadText) return;
         }
       } else {
-        if (this.#scheduleRetry(generation, hadOutput, isFallback, attempt)) {
+        if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
           return;
         }
-        if (!hadOutput) return;
+        if (!hadText) return;
       }
-    } else if (!hadOutput) {
+    } else if (!hadText) {
       return;
     }
 

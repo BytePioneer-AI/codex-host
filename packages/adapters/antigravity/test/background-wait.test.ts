@@ -357,4 +357,98 @@ describe("AntigravityBackgroundWaitDetector", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(onSettled).not.toHaveBeenCalled();
   });
+
+  it("does not settle on thought-only output when retries exhaust or readTail is absent", async () => {
+    vi.useFakeTimers();
+    const onSettledNoTail = vi.fn();
+    const detectorNoTail = new AntigravityBackgroundWaitDetector({
+      canSettle: () => true,
+      onSettled: onSettledNoTail,
+      settleMs: 50,
+      fallbackMs: 100,
+      retryDelaysMs: [20, 30],
+    });
+    detectorNoTail.startTurn(0);
+    detectorNoTail.onEvent({ type: "agent.thought", text: "Thinking through the plan..." });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onSettledNoTail).not.toHaveBeenCalled();
+
+    detectorNoTail.onEvent({ type: "usage.context", used: 1_200, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onSettledNoTail).not.toHaveBeenCalled();
+
+    // With readTail returning only stale/non-planner records, thought-only must not settle after retries exhaust.
+    const onSettledStale = vi.fn();
+    let reads = 0;
+    const detectorStale = new AntigravityBackgroundWaitDetector({
+      readTail: async () => {
+        reads += 1;
+        return {
+          stepIndex: 1,
+          type: "USER_INPUT",
+          status: "DONE",
+          hasToolCalls: false,
+        };
+      },
+      canSettle: () => true,
+      onSettled: onSettledStale,
+      settleMs: 50,
+      fallbackMs: 100,
+      retryDelaysMs: [20, 30],
+    });
+    detectorStale.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detectorStale.onEvent({ type: "agent.thought", text: "Still thinking..." });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onSettledStale).not.toHaveBeenCalled();
+    expect(reads).toBe(4); // baseline + initial check + 2 retries
+
+    detectorStale.onEvent({ type: "usage.context", used: 1_500, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onSettledStale).not.toHaveBeenCalled();
+
+    // When readTail returns null, thought-only must also not settle after retries exhaust.
+    const onSettledNull = vi.fn();
+    const detectorNull = new AntigravityBackgroundWaitDetector({
+      readTail: async () => null,
+      canSettle: () => true,
+      onSettled: onSettledNull,
+      settleMs: 50,
+      fallbackMs: 100,
+      retryDelaysMs: [20, 30],
+    });
+    detectorNull.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detectorNull.onEvent({ type: "agent.thought", text: "Waiting on transcript..." });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onSettledNull).not.toHaveBeenCalled();
+
+    // Thought-only DOES still settle once readTail confirms a fresh DONE no-tool PLANNER_RESPONSE.
+    const onSettledConfirmed = vi.fn();
+    let tail: AntigravityTranscriptTail = {
+      stepIndex: 1,
+      type: "USER_INPUT",
+      status: "DONE",
+      hasToolCalls: false,
+    };
+    const detectorConfirmed = new AntigravityBackgroundWaitDetector({
+      readTail: async () => tail,
+      canSettle: () => true,
+      onSettled: onSettledConfirmed,
+      settleMs: 50,
+      fallbackMs: 100,
+      retryDelaysMs: [20, 30],
+    });
+    detectorConfirmed.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detectorConfirmed.onEvent({ type: "agent.thought", text: "Done silently." });
+    tail = {
+      stepIndex: 2,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+    };
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onSettledConfirmed).toHaveBeenCalledTimes(1);
+  });
 });

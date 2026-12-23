@@ -187,6 +187,11 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
   if (req.method === 'antigravity/finish-prompt' && !req.id) {
     return result(promptId,{stopReason:'end_turn'});
   }
+  if (req.method === 'antigravity/wake-interactions' && !req.id) {
+    send({id:'wake-permission',method:'session/request_permission',params:{sessionId:'native',toolCall:{toolCallId:'wake-cmd',name:'run_command',kind:'execute',args:{command:'echo wake'}},options:[{optionId:'allow',name:'Allow',kind:'allow_once'}]}});
+    send({id:'wake-question',method:'elicitation/create',params:{sessionId:'native',toolCallId:'wake-ask',mode:'form',message:'Continue wake?',requestedSchema:{type:'object',properties:{confirm:{type:'string',title:'Confirm'}}}}});
+    return;
+  }
   if (req.method === 'antigravity/crash' && !req.id) {
     return process.exit(7);
   }
@@ -999,7 +1004,8 @@ describe("native ACP stdio transport", () => {
     ]);
   });
   it("silently clears a parked prompt when it completes naturally without invoking onResponse", async () => {
-    const value = transport("park-prompt");
+    const onParkedPromptSettled = vi.fn();
+    const value = transport("park-prompt", { onParkedPromptSettled });
     await open(value);
 
     const promptEvents: AntigravityAcpEvent[] = [];
@@ -1022,9 +1028,65 @@ describe("native ACP stdio transport", () => {
     await expect(pending).resolves.toEqual({ stopReason: "end_turn" });
     await vi.waitFor(() => expect(value.hasParkedPrompt()).toBe(false));
     expect(onResponse).not.toHaveBeenCalled();
+    expect(onParkedPromptSettled).toHaveBeenCalledTimes(1);
+  });
+  it("routes post-park wake permission and elicitation callbacks to the session handler", async () => {
+    const value = transport("park-prompt");
+    await open(value);
+
+    const promptEvents: AntigravityAcpEvent[] = [];
+    const promptPermission = vi.fn<AntigravityActivePromptHandler["onPermission"]>(async () => ({
+      outcome: { outcome: "cancelled" as const },
+    }));
+    const promptElicitation = vi.fn<AntigravityActivePromptHandler["onElicitation"]>(async () => ({
+      action: "cancel" as const,
+    }));
+    const sessionPermission = vi.fn<AntigravityActivePromptHandler["onPermission"]>(async () => ({
+      outcome: { outcome: "selected" as const, optionId: "allow" },
+    }));
+    const sessionElicitation = vi.fn<AntigravityActivePromptHandler["onElicitation"]>(async () => ({
+      action: "accept" as const,
+      content: { confirm: "yes" },
+    }));
+    value.setSessionInteractionHandler({
+      onPermission: sessionPermission,
+      onElicitation: sessionElicitation,
+    });
+
+    const pending = value.prompt([{ type: "text", text: "timer" }], {
+      ...handler(promptEvents),
+      onPermission: promptPermission,
+      onElicitation: promptElicitation,
+    });
+    await vi.waitFor(() =>
+      expect(promptEvents).toContainEqual({ type: "agent.text", text: "before-park" }),
+    );
+    expect(value.parkActivePrompt()).toBe(true);
+
+    const child = fixture.children.at(-1);
+    child?.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", method: "antigravity/wake-interactions", params: {} }) +
+        "\n",
+    );
+
+    await vi.waitFor(() => {
+      expect(sessionPermission).toHaveBeenCalledOnce();
+      expect(sessionElicitation).toHaveBeenCalledOnce();
+    });
+    expect(promptPermission).not.toHaveBeenCalled();
+    expect(promptElicitation).not.toHaveBeenCalled();
+    await vi.waitFor(async () =>
+      expect(await replies(value)).toMatchObject({
+        "wake-permission": { outcome: { outcome: "selected", optionId: "allow" } },
+        "wake-question": { action: "accept", content: { confirm: "yes" } },
+      }),
+    );
+
+    await value.close();
+    await expect(pending).rejects.toMatchObject({ kind: "unavailable" });
   });
   it.each(["close", "closeSession", "fault"] as const)(
-    "cleans parked prompts on %s without unhandled promise rejections",
+    "cleans parked prompts on %s without unhandled promise rejections or idle settle notification",
     async (ending) => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => {
@@ -1033,7 +1095,8 @@ describe("native ACP stdio transport", () => {
       process.on("unhandledRejection", onUnhandled);
       try {
         const onFault = vi.fn();
-        const value = transport("park-prompt", { onFault });
+        const onParkedPromptSettled = vi.fn();
+        const value = transport("park-prompt", { onFault, onParkedPromptSettled });
         await open(value);
 
         const promptEvents: AntigravityAcpEvent[] = [];
@@ -1063,6 +1126,7 @@ describe("native ACP stdio transport", () => {
 
         expect(value.hasParkedPrompt()).toBe(false);
         expect(onResponse).not.toHaveBeenCalled();
+        expect(onParkedPromptSettled).not.toHaveBeenCalled();
         await delay(30);
         expect(unhandled).toEqual([]);
       } finally {
@@ -1070,6 +1134,22 @@ describe("native ACP stdio transport", () => {
       }
     },
   );
+  it("does not invoke onParkedPromptSettled when park-replace resolves the older prompt under an active prompt", async () => {
+    const onParkedPromptSettled = vi.fn();
+    const value = transport("park-replace", { onParkedPromptSettled });
+    await open(value);
+
+    const turn1Events: AntigravityAcpEvent[] = [];
+    const turn2Events: AntigravityAcpEvent[] = [];
+    const first = value.prompt([{ type: "text", text: "turn-1" }], handler(turn1Events));
+    await vi.waitFor(() => expect(turn1Events).toHaveLength(1));
+    expect(value.parkActivePrompt()).toBe(true);
+
+    const second = value.prompt([{ type: "text", text: "finish" }], handler(turn2Events));
+    await Promise.all([first, second]);
+    expect(value.hasParkedPrompt()).toBe(false);
+    expect(onParkedPromptSettled).not.toHaveBeenCalled();
+  });
   it("binds wire IDs to their originating chain when parked synchronously before write flush", async () => {
     const value = transport("park-replace");
     await open(value);

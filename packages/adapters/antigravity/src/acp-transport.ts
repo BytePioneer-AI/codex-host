@@ -40,6 +40,7 @@ interface PromptChain {
   acceptCallbacks: boolean;
   responded: boolean;
   parked: boolean;
+  failed: boolean;
 }
 
 interface PendingPromptWrite {
@@ -480,6 +481,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       acceptCallbacks: true,
       responded: false,
       parked: false,
+      failed: false,
     });
     return this.#sendPrompt(session, active, parts);
   }
@@ -514,11 +516,15 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     parts: readonly AntigravityPromptInputPart[],
   ): Promise<AntigravityPromptResult> {
     let settled = false;
-    let promise: Promise<AntigravityPromptResult> | undefined;
-    promise = this.#runPrompt(session, active, parts, () => {
-      settled = true;
-      if (promise) active.promises.delete(promise);
-    });
+    const promise: Promise<AntigravityPromptResult> = this.#runPrompt(
+      session,
+      active,
+      parts,
+      () => {
+        settled = true;
+        active.promises.delete(promise);
+      },
+    );
     if (!settled) active.promises.add(promise);
     return promise;
   }
@@ -540,13 +546,19 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       },
     };
     this.#pendingPromptWrites.push(pendingWrite);
+    let resolvedNormally = false;
     try {
-      return await this.#request(
+      const result = await this.#request(
         connection.prompt({ sessionId, prompt: [...parts] }) as Promise<AntigravityPromptResult>,
         "session/prompt",
         null,
         active.interrupted.signal,
       );
+      resolvedNormally = true;
+      return result;
+    } catch (error) {
+      active.failed = true;
+      throw error;
     } finally {
       onSettled();
       active.pending--;
@@ -575,7 +587,19 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
           this.#clearCallbacks("prompt");
           this.#active = null;
         }
-        this.#parked.delete(active);
+        const wasParked = this.#parked.delete(active);
+        if (
+          wasParked &&
+          resolvedNormally &&
+          !active.failed &&
+          this.#parked.size === 0 &&
+          this.#active === null &&
+          !this.#closed &&
+          !this.#faultSignal.signal.aborted &&
+          !active.interrupted.signal.aborted
+        ) {
+          this.options.onParkedPromptSettled?.();
+        }
       }
     }
   }

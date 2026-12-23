@@ -182,6 +182,7 @@ export interface AntigravityAcpTransportOptions {
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   onFault?: (error: AntigravityTransportError) => void;
+  onParkedPromptSettled?: () => void;
 }
 
 export interface AntigravityAcpTransportLike {

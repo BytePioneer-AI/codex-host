@@ -58,6 +58,7 @@ import {
   harnessPermissionModeIdSchema,
   hostInteractionIdSchema,
   hostItemIdSchema,
+  hostTurnIdSchema,
   type HarnessCommandCatalog,
   type HarnessModelCatalog,
   type HarnessModelRef,
@@ -421,6 +422,7 @@ interface ActiveTurn {
   tracker?: AntigravityToolTracker;
   backgroundWait?: AntigravityBackgroundWaitDetector;
   parkedOnSchedule?: boolean;
+  wakeInteraction?: boolean;
   pendingSubagentLookups?: Map<string, PendingSubagentLookup>;
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   replyBoundaries?: AntigravityReplyBoundaries;
@@ -738,6 +740,11 @@ export class AntigravitySession implements HarnessSession {
         : {}),
       onFault: (error) => {
         if (this.#transport === transport) this.handleTransportFault(error);
+      },
+      onParkedPromptSettled: () => {
+        if (this.#transport === transport && !this.#closed && !this.#faulted) {
+          this.#schedules.onNonDaemonTurnSettled();
+        }
       },
     };
     const transport =
@@ -1477,7 +1484,7 @@ export class AntigravitySession implements HarnessSession {
             turn.accounting.abort();
             this.#closeInteractions("cancelled", turn);
             try {
-              if (turn.promptPhase === "submitted") {
+              if (turn.promptPhase === "submitted" || turn.wakeInteraction) {
                 await this.#transport?.cancel();
                 this.#schedules.clearAll();
               }
@@ -1491,6 +1498,9 @@ export class AntigravitySession implements HarnessSession {
               );
               return { ok: false, error: normalizeAntigravityError(error) };
             }
+          }
+          if (turn.wakeInteraction && this.#isCurrent(turn)) {
+            this.#finish(turn, { status: "cancelled" });
           }
           return ok({ cancellationRequested: true });
         }
@@ -2196,11 +2206,19 @@ export class AntigravitySession implements HarnessSession {
   #handleToolEvent(turn: ActiveTurn, event: AntigravityToolEvent): void {
     if (
       !event.toolCallId ||
-      !turn.tracker ||
       turn.cancelled ||
       (turn.ended && !turn.detachedToolCallIds.has(event.toolCallId))
     )
       return;
+    if (!turn.tracker) {
+      if (turn.wakeInteraction && (event.status === "completed" || event.status === "failed")) {
+        this.#closeInteractions("cancelled", turn, false, event.toolCallId);
+        this.#toolOwners.delete(event.toolCallId);
+        this.#markToolSettled(event.toolCallId);
+        this.#maybeFinishWakeInteractionOwner(turn);
+      }
+      return;
+    }
     this.#settledToolCallIds.delete(event.toolCallId);
     this.#toolOwners.set(event.toolCallId, turn);
     turn.hasToolCalls = true;
@@ -2597,12 +2615,66 @@ export class AntigravitySession implements HarnessSession {
       this.#channel.emit({ kind: "interaction", interaction: projected.interaction });
     });
   }
+  #ensureWakeInteractionOwner(
+    toolCallId: string | undefined,
+    sessionId: string | undefined,
+  ): ActiveTurn | undefined {
+    const ref = this.nativeRef;
+    if (
+      this.#closed ||
+      this.#faulted ||
+      this.#opening ||
+      this.#historyOperation ||
+      !ref ||
+      (sessionId !== undefined && sessionId !== ref.nativeSessionId) ||
+      !this.#transport?.hasParkedPrompt?.()
+    )
+      return undefined;
+    if (toolCallId !== undefined && this.#settledToolCallIds.has(toolCallId)) {
+      return undefined;
+    }
+    const active = this.#active;
+    if (active) {
+      return active.wakeInteraction && !active.ended && !active.cancelled ? active : undefined;
+    }
+    const wakeTurnId = hostTurnIdSchema.parse(randomUUID());
+    const owner: ActiveTurn = {
+      turnId: wakeTurnId,
+      cancelled: false,
+      ended: false,
+      promptPhase: "notSubmitted",
+      wakeInteraction: true,
+      accounting: new AbortController(),
+      detachedToolCallIds: new Map(),
+      emittedCompactions: new Set(),
+      replyItems: [],
+      openReplies: new Set(),
+      replyCursor: 0,
+      nativeReplyCursor: 0,
+    };
+    this.#active = owner;
+    this.#emit({ type: "turn.autonomous.started", turnId: wakeTurnId, input: [] });
+    this.#emit({ type: "turn.started", turnId: wakeTurnId });
+    return owner;
+  }
+  #maybeFinishWakeInteractionOwner(turn: ActiveTurn): void {
+    if (!turn.wakeInteraction || !this.#isCurrent(turn)) return;
+    for (const pending of this.#pending.values()) {
+      if (pending.owner === turn) return;
+    }
+    this.#finish(turn, { status: turn.cancelled ? "cancelled" : "succeeded" });
+  }
   #sessionPermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
-    const toolCallId = request.toolCall.toolCallId;
-    const turn = typeof toolCallId === "string" ? this.#toolOwners.get(toolCallId) : undefined;
-    return turn
-      ? this.#permission(turn, request)
-      : Promise.resolve({ outcome: { outcome: "cancelled" } });
+    const toolCallId =
+      typeof request.toolCall.toolCallId === "string" && request.toolCall.toolCallId.length > 0
+        ? request.toolCall.toolCallId
+        : undefined;
+    const existingOwner = toolCallId ? this.#toolOwners.get(toolCallId) : undefined;
+    if (existingOwner) return this.#permission(existingOwner, request);
+    const wakeOwner = this.#ensureWakeInteractionOwner(toolCallId, request.sessionId);
+    if (!wakeOwner) return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    if (toolCallId !== undefined) this.#toolOwners.set(toolCallId, wakeOwner);
+    return this.#permission(wakeOwner, request);
   }
   #question(
     turn: ActiveTurn,
@@ -2662,11 +2734,21 @@ export class AntigravitySession implements HarnessSession {
   }
   #sessionQuestion(request: CreateElicitationRequest): Promise<CreateElicitationResponse> {
     const toolCallId =
-      "toolCallId" in request && typeof request.toolCallId === "string"
+      "toolCallId" in request &&
+      typeof request.toolCallId === "string" &&
+      request.toolCallId.length > 0
         ? request.toolCallId
         : undefined;
-    const turn = toolCallId ? this.#toolOwners.get(toolCallId) : undefined;
-    return turn ? this.#question(turn, request) : Promise.resolve({ action: "cancel" });
+    const sessionId =
+      "sessionId" in request && typeof request.sessionId === "string"
+        ? request.sessionId
+        : undefined;
+    const existingOwner = toolCallId ? this.#toolOwners.get(toolCallId) : undefined;
+    if (existingOwner) return this.#question(existingOwner, request);
+    const wakeOwner = this.#ensureWakeInteractionOwner(toolCallId, sessionId);
+    if (!wakeOwner) return Promise.resolve({ action: "cancel" });
+    if (toolCallId !== undefined) this.#toolOwners.set(toolCallId, wakeOwner);
+    return this.#question(wakeOwner, request);
   }
   #respond(command: InteractionRespondCommand): HarnessResult<InteractionRespondAccepted> {
     const pending = this.#pending.get(command.interactionId);
@@ -2696,6 +2778,7 @@ export class AntigravitySession implements HarnessSession {
       turnId: interaction.turnId,
       reason: "responded",
     });
+    this.#maybeFinishWakeInteractionOwner(pending.owner);
     return ok({ accepted: true });
   }
   #closeInteractions(

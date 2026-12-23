@@ -8,6 +8,7 @@ public enum NativeBridgeScript {
     /// - `window.__CODEXHOST_NATIVE_SHELL__ = true`
     /// - `window.__codexhostMobileHostSwitcher` and backward-compatible `window.__codexhostAndroidHostSwitcher`
     /// - `window.__codexhostMobileHaptics` (v1)
+    /// - `window.__codexhostNativeHeaderChrome` (v1)
     /// - `window.__codexhostMobileNotifications` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
     /// - Optional same-origin/port WebSocket guard complementing host-level `ProxyConfiguration`
@@ -39,6 +40,7 @@ public enum NativeBridgeScript {
             notificationsHandlerName: notificationsHandlerName,
             initialRegistrationJSON: initialNotificationRegistrationJSON
         )
+        let headerChromeSnippet = makeNativeHeaderChromeSnippet()
 
         return """
         (function () {
@@ -116,6 +118,8 @@ public enum NativeBridgeScript {
           } catch (_e) {
             window.__codexhostMobileHaptics = hapticsBridge;
           }
+
+        \(headerChromeSnippet)
 
         \(notificationsSnippet)
 
@@ -331,6 +335,58 @@ public enum NativeBridgeScript {
             }
           }
         })();
+        """
+    }
+
+    private static func makeNativeHeaderChromeSnippet() -> String {
+        """
+          if (!window.__codexhostNativeHeaderChrome) {
+            var headerChromeActionListeners = [];
+
+            window.__codexhostDispatchHeaderChromeAction = function (ev) {
+              if (!ev || typeof ev !== "object" || typeof ev.id !== "string" || !ev.id) return;
+              var action = { id: ev.id };
+              var snapshot = headerChromeActionListeners.slice();
+              for (var i = 0; i < snapshot.length; i++) {
+                try { snapshot[i](action); } catch (_e) {}
+              }
+            };
+
+            var headerChromeBridge = Object.freeze({
+              version: 1,
+              platform: "ios",
+              update: function (state) {
+                postToNative({
+                  action: "updateHeaderChrome",
+                  state: state && typeof state === "object" ? state : { visible: false }
+                });
+              },
+              onAction: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                headerChromeActionListeners.push(listener);
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = headerChromeActionListeners.indexOf(listener);
+                  if (idx >= 0) headerChromeActionListeners.splice(idx, 1);
+                };
+              }
+            });
+
+            try {
+              Object.defineProperty(window, "__codexhostNativeHeaderChrome", {
+                value: headerChromeBridge,
+                writable: false,
+                configurable: false,
+                enumerable: true
+              });
+            } catch (_e) {
+              window.__codexhostNativeHeaderChrome = headerChromeBridge;
+            }
+          }
         """
     }
 
@@ -721,6 +777,10 @@ public enum NativeBridgeScript {
 
     public static func makeHostNameUpdateScript(_ hostName: String) -> String {
         "window.__codexhostUpdateNativeHostName && window.__codexhostUpdateNativeHostName(\(jsonStringLiteral(hostName)));"
+    }
+
+    public static func makeHeaderChromeActionDispatchScript(actionId: String) -> String {
+        "window.__codexhostDispatchHeaderChromeAction && window.__codexhostDispatchHeaderChromeAction({id:\(jsonStringLiteral(actionId))});"
     }
 
     public static func makeRelayEventDispatchScript(payloadJSON: String) -> String {

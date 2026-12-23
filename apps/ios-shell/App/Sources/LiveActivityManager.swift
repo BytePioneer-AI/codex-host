@@ -131,7 +131,7 @@ final class LiveActivityManager: ObservableObject {
         Task {
             for activity in fallbackActivities {
                 let current = activity.content.state
-                let redacted = LiveActivitySnapshot(
+                let raw = LiveActivitySnapshot(
                     phase: current.phase,
                     title: current.title,
                     subtitle: current.subtitle,
@@ -140,7 +140,9 @@ final class LiveActivityManager: ObservableObject {
                     sessionId: current.sessionId,
                     roomId: current.roomId,
                     updatedAt: current.updatedAt
-                ).sanitized(
+                )
+                let redacted = Self.localizeSnapshot(
+                    raw,
                     hideTitles: true,
                     fallbackHostName: activity.attributes.hostName
                 )
@@ -182,7 +184,8 @@ final class LiveActivityManager: ObservableObject {
 
         let updatedAt = Int(Date().timeIntervalSince1970)
         let rawSnapshot = state.makeLiveActivitySnapshot(updatedAt: updatedAt)
-        let snapshot = rawSnapshot.sanitized(
+        let snapshot = Self.localizeSnapshot(
+            rawSnapshot,
             hideTitles: preferences.hideTitles,
             fallbackHostName: hostName.isEmpty ? "codexhost" : hostName
         )
@@ -482,5 +485,57 @@ final class LiveActivityManager: ObservableObject {
             lastSyncContext = nil
             lastRunningContext = nil
         }
+    }
+
+    private static func localizeSnapshot(
+        _ raw: LiveActivitySnapshot,
+        hideTitles: Bool,
+        fallbackHostName: String
+    ) -> LiveActivitySnapshot {
+        var sanitized = raw.sanitized(
+            hideTitles: hideTitles,
+            fallbackHostName: fallbackHostName
+        )
+        let phase = sanitized.parsedPhase
+        let cleanHost = fallbackHostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultHost = cleanHost.isEmpty ? "codexhost" : cleanHost
+
+        if hideTitles {
+            switch phase {
+            case .needsYou:
+                sanitized.title = L10n.LiveActivity.redactedTitleNeedsYou
+                sanitized.subtitle = sanitized.pendingCount > 1
+                    ? L10n.LiveActivity.redactedSubtitleNeedsYouMany(sanitized.pendingCount)
+                    : L10n.LiveActivity.redactedSubtitleNeedsYouOne(hostName: defaultHost)
+            case .running:
+                sanitized.title = L10n.LiveActivity.redactedTitleRunning
+                sanitized.subtitle = sanitized.runningCount > 1
+                    ? L10n.LiveActivity.redactedSubtitleRunningMany(sanitized.runningCount)
+                    : L10n.LiveActivity.redactedSubtitleRunningOne(hostName: defaultHost)
+            case .completed:
+                sanitized.title = L10n.LiveActivity.redactedTitleCompleted
+                sanitized.subtitle = L10n.LiveActivity.redactedSubtitleCompleted(hostName: defaultHost)
+            case .error:
+                sanitized.title = L10n.LiveActivity.redactedTitleError
+                sanitized.subtitle = L10n.LiveActivity.redactedSubtitleError(hostName: defaultHost)
+            case .idle:
+                sanitized.title = "codexhost"
+                sanitized.subtitle = defaultHost
+            }
+        } else if raw.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch phase {
+            case .needsYou:
+                sanitized.subtitle = L10n.LiveActivity.fallbackNeedsYou
+            case .running:
+                sanitized.subtitle = L10n.LiveActivity.fallbackRunning
+            case .completed:
+                sanitized.subtitle = L10n.LiveActivity.fallbackCompleted
+            case .error:
+                sanitized.subtitle = L10n.LiveActivity.fallbackError
+            case .idle:
+                sanitized.subtitle = L10n.LiveActivity.fallbackActive
+            }
+        }
+        return sanitized
     }
 }

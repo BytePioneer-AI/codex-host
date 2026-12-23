@@ -1,6 +1,7 @@
 name: CodexHost
 options:
   bundleIdPrefix: ai.bytepioneer.codexhost
+  developmentLanguage: en
   deploymentTarget:
     iOS: "17.0"
   xcodeVersion: "16.0"
@@ -29,7 +30,10 @@ targets:
     sources:
       - path: App/Sources
       - path: Shared
-      - path: App/Resources/Assets.xcassets
+      - path: App/Resources
+        excludes:
+          - Info.plist
+          - CodexHost.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.bytepioneer.codexhost.ios
@@ -54,6 +58,12 @@ targets:
         excludes:
           - Info.plist
       - path: Shared
+      - path: App/Resources
+        excludes:
+          - Assets.xcassets
+          - Info.plist
+          - CodexHost.entitlements
+          - "**/*.lproj/InfoPlist.strings"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.bytepioneer.codexhost.ios.LiveActivity

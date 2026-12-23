@@ -963,6 +963,62 @@ it("deletes local threads via thread/delete, clears archived/pinned state, and r
   assert.ok(removed.includes("native-live"));
 });
 
+it("checks every local parent and revalidates confirmed Side Chats before deleting any", async (t) => {
+  const { host, root, call, rpc } = setup(t, nativeCodex(new FakeChHost()));
+  const side = host.add("side", root);
+  side.attachedToThreadId = "active";
+  const other = host.add("native-other", root, "other");
+  other.attachedToThreadId = "archived";
+  other.modelProvider = "openai";
+  host.archivedIds.add(other.id);
+  const base = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/list" && params.attachedToThreadId && !params.cursor)
+      return { data: [], nextCursor: "second" } as T;
+    return base<T>(method, params);
+  };
+  const method = "codexhost/deleteSessionSideChats";
+  const sessionIds = ["active", "archived"];
+  const preview = await call(method, { sessionIds });
+  assert.deepEqual(preview, [
+    {
+      parentId: "active",
+      childId: "side",
+      title: "side",
+      archived: false,
+      external: true,
+      running: false,
+    },
+    {
+      parentId: "archived",
+      childId: "native-other",
+      title: "other",
+      archived: true,
+      external: false,
+      running: false,
+    },
+  ]);
+  assert.deepEqual(await call(method, { sessionIds: ["official"] }), []);
+  const request = { sessionIds, confirmed: preview };
+  const confirm = () => rpc.dispatch(method, { args: { request } });
+  for (const type of ["active", "unknown"]) {
+    other.status = { type };
+    assert.equal((await confirm()).ok, false);
+  }
+  other.status = { type: "idle" };
+  other.attachedToThreadId = "active";
+  assert.equal((await confirm()).ok, false);
+  assert.equal(host.threads.has("side"), true);
+  other.attachedToThreadId = "archived";
+  const parent = host.threads.get("archived");
+  assert.ok(parent);
+  parent.ephemeral = true;
+  assert.equal((await confirm()).ok, false);
+  parent.ephemeral = false;
+  assert.deepEqual(await call(method, request), []);
+  assert.deepEqual([...host.threads.keys()], ["active", "archived", "official"]);
+});
+
 it("removes a 0-turn unmaterialized official handoff thread cleanly when archive returns deleted", async (t) => {
   const host = nativeCodex(new FakeChChannel());
   const bench = setup(t, host);

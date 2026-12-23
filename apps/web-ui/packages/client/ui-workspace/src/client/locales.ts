@@ -180,6 +180,16 @@ export const zh = {
   "delete.session.title": "删除会话",
   "delete.session.description": "确定要删除「{title}」吗？此操作无法撤销。",
   "delete.session.action": "删除",
+  "delete.session.side.title": "同时删除 {n} 个侧边聊天？",
+  "delete.session.side.single": "删除「{title}」前，需要先删除以下侧边聊天。此操作无法撤销。",
+  "delete.session.side.subtree":
+    "删除「{title}」及其 {n} 个子会话前，需要先删除以下侧边聊天。此操作无法撤销。",
+  "delete.session.side.confirm": "全部删除",
+  "delete.session.side.external": "外部 Agent 的原生历史将保留，仅移除 CodexHost 中的记录。",
+  "delete.session.side.active": "（运行中）",
+  "delete.session.side.archived": "（已归档）",
+  "delete.session.side.blocked": "请先停止运行中的侧边聊天，再重新发起删除。",
+  "delete.session.side.failed": "无法完成删除。请刷新并核对剩余会话和侧边聊天。",
   "delete.session.pending": "正在删除…",
   "delete.session.runningHint": "存在正在运行的会话，删除将中断当前任务。",
   "delete.session.children.title": "删除父会话",
@@ -524,6 +534,19 @@ export const en = {
   "delete.session.title": "Delete session",
   "delete.session.description": "Delete “{title}”? This action cannot be undone.",
   "delete.session.action": "Delete",
+  "delete.session.side.title": "Also delete {n} Side Chats?",
+  "delete.session.side.single":
+    "Deleting “{title}” requires deleting these Side Chats first. This cannot be undone.",
+  "delete.session.side.subtree":
+    "Deleting “{title}” and its {n} child sessions requires deleting these Side Chats first. This cannot be undone.",
+  "delete.session.side.confirm": "Delete all",
+  "delete.session.side.external":
+    "External agents keep their native history. Only their CodexHost records are removed.",
+  "delete.session.side.active": " (running)",
+  "delete.session.side.archived": " (archived)",
+  "delete.session.side.blocked": "Stop running Side Chats before starting deletion again.",
+  "delete.session.side.failed":
+    "Deletion could not be completed. Refresh and check the remaining sessions and Side Chats.",
   "delete.session.pending": "Deleting…",
   "delete.session.runningHint": "Active work is running and will be stopped.",
   "delete.session.children.title": "Delete parent session",

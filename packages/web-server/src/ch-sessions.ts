@@ -95,6 +95,7 @@ import {
   guardHiddenDirectSessionLookup,
 } from "./related-threads-relation.ts";
 import { SessionMessageSearchIndex, extractIndexableMessages } from "./session-message-search.ts";
+import { registerSessionDeletion } from "./session-deletion.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
@@ -4655,12 +4656,7 @@ export class ChSessions {
           ? { archivedSessionIds: this.workspaces.archivedSessionIds() }
           : {};
       });
-    for (const method of ["workspace/deleteSession", "session/delete"] as const)
-      rpc.register(method, async (args) => {
-        const { sessionId } = requestOf<{ sessionId: string }>(args);
-        await this.deleteSession(sessionId);
-        return {};
-      });
+    registerSessionDeletion(rpc, this.host, this.drafts, (id) => this.deleteSession(id));
     streams.register("session/control", async (_args, sink) => {
       const projections: Record<string, unknown> = {};
       for (const draft of this.drafts.values())

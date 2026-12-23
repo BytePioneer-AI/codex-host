@@ -15,6 +15,10 @@
  * its relative time and its trailing status line. Export discipline:
  * packages/client/AGENTS.md.
  */
+import { WEB_DELETE_SESSION_SIDE_CHATS_METHOD } from "@codexhost/shared-contracts/constants";
+import type { WebSessionSideChat } from "@codexhost/shared-contracts";
+import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
+import { isRemoteSessionSummary } from "./session-actions/capabilities.ts";
 import { writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context } from "@deepseek-ai/cordis";
@@ -204,6 +208,7 @@ const NS = "workspace";
  * declaration through `slots.inject()` instead of assuming order.
  */
 export const inject = [
+  "connection",
   "slots",
   "sessions",
   "uiSession",
@@ -647,7 +652,25 @@ export function apply(ctx: Context): void {
     dismiss: () => {
       deleteRequest.set(null);
     },
-    deleteSession: async (request, includeChildren) => {
+    deleteSession: async (request, includeChildren, confirmed) => {
+      // Check the whole local selection before deleting even the first display-tree leaf.
+      // Peers have their own deletion route; their IDs must never reach the local Host.
+      const sessionsById = sessions.list.getSnapshot().byId;
+      const selected = includeChildren
+        ? [...request.children.map(({ id }) => id), request.sessionId]
+        : [request.sessionId];
+      const sessionIds = selected.filter(
+        (id) => !id.startsWith("web-remote:") && !isRemoteSessionSummary(sessionsById[id]),
+      );
+      if (sessionIds.length) {
+        const connection = ctx.get("connection") as ConnectionHandle;
+        const reply = await connection.rpc.call("/api", WEB_DELETE_SESSION_SIDE_CHATS_METHOD, {
+          args: { sessionIds, confirmed },
+        });
+        if (!reply.ok || !Array.isArray(reply.value))
+          throw new Error(ctx.locale.bind(NS)("delete.session.side.failed"));
+        if (reply.value.length) return reply.value as WebSessionSideChat[];
+      }
       let failedChildren = 0;
       if (includeChildren) {
         for (const child of request.children) {
@@ -663,6 +686,7 @@ export function apply(ctx: Context): void {
         kind: "deleted",
         ...(failedChildren > 0 ? { failedChildren } : {}),
       });
+      return [];
     },
   });
   const markUnreadInjected = (): MarkSessionUnreadInjected => ({

@@ -898,7 +898,7 @@ new WebGit(
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
     ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   },
-  { dataDir: data },
+  { dataDir: data, worktreeStorage: chHost },
 ).register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),

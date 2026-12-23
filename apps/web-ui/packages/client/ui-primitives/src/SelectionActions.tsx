@@ -44,6 +44,8 @@ export interface SelectionAnnotationDraft {
 export interface SelectionExtraAction {
   readonly id: string;
   readonly label: string;
+  /** When provided, the action is only offered for hosts that satisfy this check. */
+  readonly available?: ((host: Element) => boolean) | undefined;
   readonly onSelect: (draft: SelectionAnnotationDraft, host: Element) => boolean;
 }
 
@@ -259,6 +261,7 @@ interface ComposingSelection extends AnswerSelection {
 export function SelectionActions({
   labels,
   onAdd,
+  canAdd,
   extraActions,
   container,
   portalZIndex,
@@ -266,6 +269,8 @@ export function SelectionActions({
 }: {
   labels: SelectionActionsLabels;
   onAdd: (annotation: SelectionAnnotationDraft, host: Element) => boolean;
+  /** When provided, "addToChat" is only offered for hosts that satisfy this check. */
+  canAdd?: ((host: Element) => boolean) | undefined;
   extraActions?: readonly SelectionExtraAction[] | undefined;
   container: RefObject<Element | null>;
   /** The toolbar and note editor are both portaled outside the originating surface. */
@@ -572,40 +577,42 @@ export function SelectionActions({
         event.preventDefault();
       }}
     >
-      <button
-        type="button"
-        className={css.action}
-        onClick={() => {
-          if (!stillInTranscript()) return;
-          // Streaming answers can still append text while a long turn runs, so attach
-          // text-only annotations without fragile DOM offsets until the answer settles.
-          const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
-            ? undefined
-            : captureResponseAnnotationAnchor(selection.host, selection.range);
-          const annotation: SelectionAnnotationDraft =
-            anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
-          if (!onAdd(annotation, selection.host)) return;
-          clearSelection(selection.host);
-          updateSelection(null);
-        }}
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+      {(canAdd === undefined || canAdd(selection.host)) && (
+        <button
+          type="button"
+          className={css.action}
+          onClick={() => {
+            if (!stillInTranscript() || canAdd?.(selection.host) === false) return;
+            // Streaming answers can still append text while a long turn runs, so attach
+            // text-only annotations without fragile DOM offsets until the answer settles.
+            const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
+              ? undefined
+              : captureResponseAnnotationAnchor(selection.host, selection.range);
+            const annotation: SelectionAnnotationDraft =
+              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
+            if (!onAdd(annotation, selection.host)) return;
+            clearSelection(selection.host);
+            updateSelection(null);
+          }}
         >
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          <path d="M12 7v6" />
-          <path d="M9 10h6" />
-        </svg>
-        <span>{labels.addToChat}</span>
-      </button>
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            <path d="M12 7v6" />
+            <path d="M9 10h6" />
+          </svg>
+          <span>{labels.addToChat}</span>
+        </button>
+      )}
       <button
         type="button"
         className={css.action}
@@ -630,25 +637,27 @@ export function SelectionActions({
       >
         <span>{labels.comment}</span>
       </button>
-      {extraActions?.map((action) => (
-        <button
-          key={action.id}
-          type="button"
-          className={css.action}
-          data-selection-extra-action={action.id}
-          onClick={() => {
-            if (!stillInTranscript()) return;
-            const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
-            const draft: SelectionAnnotationDraft =
-              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
-            if (!action.onSelect(draft, selection.host)) return;
-            clearSelection(selection.host);
-            updateSelection(null);
-          }}
-        >
-          <span>{action.label}</span>
-        </button>
-      ))}
+      {extraActions
+        ?.filter((action) => action.available?.(selection.host) !== false)
+        .map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            className={css.action}
+            data-selection-extra-action={action.id}
+            onClick={() => {
+              if (!stillInTranscript() || action.available?.(selection.host) === false) return;
+              const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
+              const draft: SelectionAnnotationDraft =
+                anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
+              if (!action.onSelect(draft, selection.host)) return;
+              clearSelection(selection.host);
+              updateSelection(null);
+            }}
+          >
+            <span>{action.label}</span>
+          </button>
+        ))}
     </div>,
     document.body,
   );

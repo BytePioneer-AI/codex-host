@@ -64,6 +64,7 @@ import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
 import { useMessageFork } from "./use-message-fork.ts";
 import {
+  isCompletedAnswerHost,
   SelectionActions,
   type SelectionAnnotationDraft,
   type SelectionExtraAction,
@@ -413,9 +414,9 @@ export function ChatView({
     !sessionId.startsWith("draft-") &&
     !sessionId.startsWith("web-remote:");
   const askInSideChat = useCallback(
-    (draft: SelectionAnnotationDraft): boolean => {
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
       const trimmed = draft.text.trim();
-      if (!trimmed || typeof window === "undefined") return false;
+      if (!trimmed || typeof window === "undefined" || !isCompletedAnswerHost(host)) return false;
       const event = new CustomEvent<SideChatQuoteAskDetail>(SIDE_CHAT_QUOTE_ASK_EVENT, {
         cancelable: true,
         detail: { sessionId, text: trimmed, action: "ask" },
@@ -431,6 +432,7 @@ export function ChatView({
             {
               id: "ask-in-side-chat",
               label: t("selection.askInSideChat"),
+              available: isCompletedAnswerHost,
               onSelect: askInSideChat,
             },
           ]

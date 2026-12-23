@@ -48,7 +48,7 @@ import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatRows.tsx";
-import { SelectionActions } from "./SelectionActions.tsx";
+import { isCompletedAnswerHost, SelectionActions } from "./SelectionActions.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import css from "./ChatView.module.css";
@@ -615,7 +615,9 @@ function BoundTranscript({
               cancel: t("message.edit.cancel"),
               unavailable: t("selection.commentUnavailable"),
             }}
-            onAdd={(draft) =>
+            canAdd={isCompletedAnswerHost}
+            onAdd={(draft, host) =>
+              isCompletedAnswerHost(host) &&
               onQuoteSelection({
                 text: draft.text,
                 ...(draft.annotation !== undefined ? { annotation: draft.annotation } : {}),

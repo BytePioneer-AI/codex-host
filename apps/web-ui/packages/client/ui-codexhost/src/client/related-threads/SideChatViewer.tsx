@@ -755,17 +755,22 @@ function SideChatDetailView({
         text: trimmedText,
         ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
       };
-      const uniqueQuotes: RelatedSideChatQuote[] = [];
-      for (const entry of [
-        ...quotesRef.current,
-        ...pendingQuotesRef.current.map((item) => item.quote),
-      ]) {
-        if (!uniqueQuotes.some((existing) => isSameSideChatQuote(existing, entry))) {
-          uniqueQuotes.push(entry);
+      const current = quotesRef.current;
+      const isDuplicate =
+        current.some((entry) => isSameSideChatQuote(entry, nextQuote)) ||
+        pendingQuotesRef.current.some((item) => isSameSideChatQuote(item.quote, nextQuote));
+      // Composer enforces the cap against the actual quote array length, so count
+      // every occupied slot and only deduplicate distinct queued additions.
+      const distinctPending: RelatedSideChatQuote[] = [];
+      for (const item of pendingQuotesRef.current) {
+        if (
+          !current.some((entry) => isSameSideChatQuote(entry, item.quote)) &&
+          !distinctPending.some((entry) => isSameSideChatQuote(entry, item.quote))
+        ) {
+          distinctPending.push(item.quote);
         }
       }
-      const isDuplicate = uniqueQuotes.some((entry) => isSameSideChatQuote(entry, nextQuote));
-      if (!isDuplicate && uniqueQuotes.length >= SIDE_CHAT_MAX_QUOTES) {
+      if (!isDuplicate && current.length + distinctPending.length >= SIDE_CHAT_MAX_QUOTES) {
         setComposerError(
           t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
         );

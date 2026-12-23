@@ -178,8 +178,8 @@ import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
 import {
+  createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
-  type RemoteWorkspaceDialogFace,
 } from "./remote-workspace-dialog-controller.ts";
 import { LazyRemoteWorkspaceDialog } from "./LazyRemoteWorkspaceDialog.tsx";
 import {
@@ -2033,21 +2033,7 @@ export function apply(ctx: ClientContext): void {
         name: "shell.overlay",
         id: "codexhost.remote-workspace-dialog",
         locale: NS,
-        inject: (): RemoteWorkspaceDialogFace => ({
-          controller: remoteWorkspaceDialog,
-          workspaces: ctx.workspaces,
-          ...(typeof ctx.uiWorkspace.listDirectory === "function"
-            ? {
-                listLocalDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),
-              }
-            : {}),
-          ...(typeof ctx.uiWorkspace.createDirectory === "function"
-            ? {
-                createLocalDirectory: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
-              }
-            : {}),
-          startLocalSession: (workspaceId) => ctx.uiWorkspace.startSession(workspaceId),
-        }),
+        inject: () => createRemoteWorkspaceDialogFace(remoteWorkspaceDialog, ctx),
       },
       LazyRemoteWorkspaceDialog,
     ),

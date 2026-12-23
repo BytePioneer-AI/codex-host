@@ -34,6 +34,7 @@ import {
   readPeerJson,
   retryTransientPeerRead,
 } from "./peer-request-error.ts";
+import { startSelectedRemoteThread } from "./remote-projectless.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
@@ -613,6 +614,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsProjectlessWorkspaces: capabilities?.projectlessWorkspaces === 1,
             supportsRelayV2: capabilities?.relayV2 === 1,
           }
         : {}),
@@ -1479,26 +1481,12 @@ export class PeerHostClient {
         return rpc("codexhost/thread/usage/inspect", base);
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
-      case "startSelected": {
-        const result = (await rpc("thread/start", {
-          cwd: op.cwd,
-          historyMode: "paginated",
-          model: op.model,
-          ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
-          ...(op.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
-          ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
-          ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
-          ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
-        })) as { thread: { id: string } };
-        const owner = await rpc("codexhost/thread/inspect", { threadId: result.thread.id });
-        if ((owner.owner === "codex" ? "codex" : owner.harnessId) !== op.harnessId) {
-          await rpc("thread/archive", { threadId: result.thread.id }).catch(() => undefined);
-          throw Error("Selected Harness not confirmed");
-        }
-        return owner.owner === "external" && owner.nativeAutoTitle === true
-          ? { ...result, nativeAutoTitle: true }
-          : result;
-      }
+      case "startSelected":
+        return startSelectedRemoteThread(
+          rpc,
+          op,
+          this.manifest?.capabilities?.projectlessWorkspaces === 1,
+        );
       case "configure":
         return op.modelId
           ? rpc("codexhost/thread/model/select", {

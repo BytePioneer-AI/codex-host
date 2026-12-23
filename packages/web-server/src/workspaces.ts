@@ -15,6 +15,7 @@ import {
 
 import { nativeProjectRootOwners } from "./ch-project-groups.ts";
 import { expandHomePath } from "./data-paths.ts";
+import { remoteWorkspaceHostId } from "./remote-workspaces.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 import * as workspaceOverrides from "./workspace-overrides.ts";
@@ -100,25 +101,6 @@ interface WorkspaceState {
 }
 
 const FILE = "workspaces.json";
-
-function remoteWorkspaceHostId(workspaceId: string): string | undefined {
-  if (!workspaceId.startsWith("remote-workspace:")) return undefined;
-  const payload = workspaceId.slice("remote-workspace:".length);
-  try {
-    const parsed: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      parsed[0]
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    /* Non-base64url remote workspace IDs have no encoded hostId. */
-  }
-  return undefined;
-}
 
 /**
  * Merge persisted `displayOrder` (retaining offline remote slots) with currently visible workspaces.
@@ -423,13 +405,16 @@ export class Workspaces {
     return this.data.path(...parts);
   }
 
-  rememberRemoteProject(sessionId: string, projectId: string): void {
-    (this.state.remoteProjectIds ??= {})[sessionId] = projectId;
+  /** `null` records an explicitly projectless Thread, persisted as an empty ID. */
+  rememberRemoteProject(sessionId: string, projectId: string | null): void {
+    (this.state.remoteProjectIds ??= {})[sessionId] = projectId ?? "";
     this.save();
   }
 
-  remoteProjectId(sessionId: string): string | undefined {
-    return this.state.remoteProjectIds?.[sessionId];
+  /** `null` means explicitly projectless; `undefined` means no recorded assignment. */
+  remoteProjectId(sessionId: string): string | null | undefined {
+    const projectId = this.state.remoteProjectIds?.[sessionId];
+    return projectId === "" ? null : projectId;
   }
 
   private broadcast(frame: unknown, sectionCapability?: boolean): void {

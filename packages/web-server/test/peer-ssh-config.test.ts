@@ -163,3 +163,38 @@ it("clears active aliases on malformed or empty Host and Match directives", (t) 
     boundaries.map((_, index) => ({ alias: `before-${index}`, hostName: "example.test" })),
   );
 });
+
+it("ignores non-integer or out-of-range Port directives instead of truncating them", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-config-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const configPath = join(root, "config");
+
+  writeFileSync(
+    configPath,
+    [
+      "Host trailing-chars",
+      "  Port 2222abc",
+      "Host decimal-port",
+      "  Port 22.5",
+      "Host zero-port",
+      "  Port 0",
+      "Host high-port",
+      "  Port 70000",
+      "Host invalid-then-valid",
+      "  Port 2222abc",
+      "  Port 2200",
+      "Host valid-port",
+      "  Port 2222",
+    ].join("\n"),
+    "utf8",
+  );
+
+  assert.deepEqual(readSshConfigHosts({ configPath, homeDir: root }), [
+    { alias: "trailing-chars" },
+    { alias: "decimal-port" },
+    { alias: "zero-port" },
+    { alias: "high-port" },
+    { alias: "invalid-then-valid" },
+    { alias: "valid-port", port: 2222 },
+  ]);
+});

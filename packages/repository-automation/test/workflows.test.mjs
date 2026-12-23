@@ -10,6 +10,7 @@ const read = (file) => readFile(path.join(root, file), "utf8");
 describe("workflow and form contracts", () => {
   it.each([
     ".github/workflows/android-apk.yml",
+    ".github/workflows/build-electron-runtime.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/ios-testflight.yml",
     ".github/workflows/repository-maintenance.yml",
@@ -80,7 +81,10 @@ describe("workflow and form contracts", () => {
     expect(packageJob).toContain(
       "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3",
     );
-    expect(packageJob).toContain("apps/desktop-shell/src-tauri -> target");
+    expect(packageJob).not.toContain("apps/desktop-shell/src-tauri");
+    expect(packageJob).toContain(
+      "--electron-runtime-dir build/electron-runtime/${{ matrix.target }}",
+    );
     expect(packageJob).toContain("shared-key: release-${{ matrix.target }}");
     expect(packageJob).toContain(
       "save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}",
@@ -197,6 +201,7 @@ describe("workflow and form contracts", () => {
 
   it("pins external Actions and release build/publish checkouts to immutable SHAs", async () => {
     for (const file of [
+      ".github/workflows/build-electron-runtime.yml",
       ".github/workflows/repository-maintenance.yml",
       ".github/workflows/release-packages.yml",
       ".github/workflows/sync-cnb-release.yml",

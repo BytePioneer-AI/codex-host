@@ -48,9 +48,9 @@ const HOME_WEB_MAIN_ONLY: IpcPermissionRule = {
 };
 
 /**
- * Exhaustive per-command permission matrix mirroring `src-tauri/capabilities/*.json`
- * and `src-tauri/src/lib.rs`. Switching to a remote Peer sets the frame tier to `active_web`,
- * blocking every `HOME_WEB_MAIN_ONLY` privileged command in the main process.
+ * Exhaustive per-command permission matrix enforcing three-tier origin isolation
+ * (`embedded` / `active_web` / `home_web`). Switching to a remote Peer sets the frame tier
+ * to `active_web`, blocking every `HOME_WEB_MAIN_ONLY` privileged command in the main process.
  */
 export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermissionRule>> = {
   // Embedded pages only (main window)

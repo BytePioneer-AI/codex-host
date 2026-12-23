@@ -142,21 +142,14 @@ impl InstalledResources {
         let executable_suffix = env::consts::EXE_SUFFIX;
 
         let shell_name = format!("codexhost-shell{executable_suffix}");
-        let profile = build_directory.file_name()?;
         let shell_app = repository_root.join("apps/desktop-shell");
         let development_electron = shell_app.join(DEVELOPMENT_ELECTRON);
         let (desktop_shell, desktop_shell_app_dir) = if development_electron.is_file() {
             (Some(development_electron), Some(shell_app))
         } else {
-            let shell = [
-                build_directory.join(&shell_name),
-                shell_app
-                    .join("src-tauri/target")
-                    .join(profile)
-                    .join(&shell_name),
-            ]
-            .into_iter()
-            .find(|path| path.is_file());
+            let shell = [build_directory.join(&shell_name)]
+                .into_iter()
+                .find(|path| path.is_file());
             (shell, None)
         };
         let packed_web_runtime =
@@ -433,28 +426,22 @@ mod tests {
     }
 
     #[test]
-    fn finds_shell_in_the_tauri_workspace_after_checking_the_launcher_build_directory() {
+    fn finds_shell_in_the_launcher_build_directory_when_dev_electron_is_absent() {
         use std::fs;
 
-        let root = env::temp_dir().join(format!("codexhost-shell-tauri-{}", std::process::id()));
+        let root = env::temp_dir().join(format!("codexhost-shell-dev-{}", std::process::id()));
         let shell = format!("codexhost-shell{}", env::consts::EXE_SUFFIX);
         for profile in ["debug", "release"] {
             let build = root.join("target").join(profile);
             let launcher = build.join("codexhost");
             let sibling = build.join(&shell);
-            let tauri_shell = root
-                .join("apps/desktop-shell/src-tauri/target")
-                .join(profile)
-                .join(&shell);
-            fs::create_dir_all(tauri_shell.parent().unwrap()).unwrap();
-            fs::write(&tauri_shell, "fixture").unwrap();
+            fs::create_dir_all(&build).unwrap();
             let locate = || {
                 InstalledResources::from_source_checkout(&launcher)
                     .unwrap()
                     .desktop_shell
             };
-            assert_eq!(locate(), Some(tauri_shell));
-            fs::create_dir_all(build).unwrap();
+            assert_eq!(locate(), None);
             fs::write(&sibling, "fixture").unwrap();
             assert_eq!(locate(), Some(sibling));
         }

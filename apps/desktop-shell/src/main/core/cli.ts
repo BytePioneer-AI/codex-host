@@ -209,7 +209,7 @@ export function extractCliArgsFromProcessArgv(
 }
 
 /**
- * Parses desktop shell CLI arguments matching `crates/launcher` and `src-tauri/src/launcher.rs`.
+ * Parses desktop shell CLI arguments passed by `crates/launcher` or direct invocation.
  * Electron/Chromium flags and macOS `-psn_*` launch tokens are ignored transparently.
  */
 export function parseCliOptions(

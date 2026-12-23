@@ -7,7 +7,7 @@ transparent outer corners.
 
 macOS packaging creates its ICNS sizes directly from this PNG. Windows launchers,
 the desktop shell, and the Inno Setup installer use `codexhost.ico` (mirrored to
-`apps/desktop-shell/src-tauri/icons/icon.ico`), with 16, 24, 32, 48, 64, 128,
+`apps/desktop-shell/icons/icon.ico`), with 16, 24, 32, 48, 64, 128,
 and 256 pixel PNG frames. Desktop and Start menu shortcuts, and the uninstall
 listing, use the launcher icon.
 

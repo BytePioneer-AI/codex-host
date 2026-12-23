@@ -2214,8 +2214,7 @@ export class AppServerHost {
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
-      steerTurn: (member, turnId, context, imagePaths) =>
-        maintenanceOperation(() => this.#steerGroupTurn(member, turnId, context, imagePaths)),
+      steerTurn: (...args) => maintenanceOperation(() => this.#steerGroupTurn(...args)),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -3886,10 +3885,9 @@ export class AppServerHost {
       // Usage reads may wait on quota or history I/O. Track them for shutdown,
       // but do not let that optional inspection hold the Thread's routing queue.
       const sharedGroupNotification = isSharedGroupNotificationMethod(request.method);
-      const queueThreadId =
-        request.method === "codexhost/thread/usage/inspect" || sharedGroupNotification
-          ? undefined
-          : threadId;
+      const queueThreadId = sharedGroupNotification
+        ? undefined
+        : this.#desktopRequests.routingKey(request, threadId);
       this.#dispatchDesktopRequest(() =>
         this.#desktopRequests.run(queueThreadId, () =>
           this.#externalRuntime.idleRelease.runOperation(
@@ -6581,41 +6579,38 @@ export class AppServerHost {
     turnId: string,
     context: string,
     imagePaths: readonly string[],
+    beforeSend: () => void,
   ): Promise<boolean | "unconfirmed"> {
     const { threadId, hostId } = member;
     if (hostId !== undefined)
-      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths);
+      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths, beforeSend);
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
       if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
       let sent = false;
       try {
-        const response = await this.#requestOfficial(
+        const input = [
+          { type: "text", text: context },
+          ...imagePaths.map((path) => ({ type: "localImage", path })),
+        ];
+        const { error, result } = await this.#requestOfficial(
           "turn/steer",
-          {
-            threadId,
-            expectedTurnId: turnId,
-            input: [
-              { type: "text", text: context },
-              ...imagePaths.map((path) => ({ type: "localImage", path })),
-            ],
-          },
+          { threadId, expectedTurnId: turnId, input },
           true,
           () => {
+            beforeSend();
             sent = true;
           },
         );
-        if (response.error) return false;
-        return isRecord(response.result) && response.result.turnId === turnId
-          ? true
-          : "unconfirmed";
+        if (error) return false;
+        return isRecord(result) && result.turnId === turnId ? true : "unconfirmed";
       } catch (error) {
         if (!sent) throw error;
         this.#diagnose(error);
         return "unconfirmed";
       }
     }
-    return this.#desktopRequests.run(threadId, async () => {
+    return this.#desktopRequests.groupSteer(threadId, turnId, async () => {
       // A group correction must never take the cancel-and-restart fallback.
       if (
         !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||
@@ -6627,7 +6622,7 @@ export class AppServerHost {
       try {
         await this.#insertExternalInput(
           thread,
-          { turnId: thread.activeTurnId, text: context, group: { imagePaths } },
+          { turnId: thread.activeTurnId, text: context, group: { imagePaths, beforeSend } },
           true,
         );
         return true;

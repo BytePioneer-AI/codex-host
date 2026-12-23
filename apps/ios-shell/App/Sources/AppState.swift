@@ -126,6 +126,7 @@ final class AppState: ObservableObject {
         ) else {
             return
         }
+        pendingNotificationClick = nil
         if activeHostID != targetHostID {
             openHost(targetHostID)
         }

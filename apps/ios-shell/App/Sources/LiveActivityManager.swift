@@ -29,6 +29,8 @@ final class LiveActivityManager: ObservableObject {
     private var pushToStartTask: Task<Void, Never>?
     private var activityUpdatesTask: Task<Void, Never>?
     private var perActivityTasks: [String: (hostId: String, token: Task<Void, Never>, state: Task<Void, Never>)] = [:]
+    private var lifecycleGeneration: UInt64 = 0
+    private var lastLiveActivityEnabled = true
     private var lastSyncedKey: String?
     private var lastSyncContext: SyncContext?
     private var lastRunningContext: RunningContext?
@@ -94,10 +96,15 @@ final class LiveActivityManager: ObservableObject {
 
     func reapplyPreferences(_ preferences: MobileNotificationPreferences) {
         refreshAuthorizationStatus()
+        lastLiveActivityEnabled = preferences.liveActivityEnabled
 
         guard preferences.liveActivityEnabled, areActivitiesEnabled else {
             endAllActivities(immediate: true)
             return
+        }
+
+        if preferences.hideTitles {
+            dismissEndedActivitiesImmediately()
         }
 
         let activeActivities = currentActiveActivities()
@@ -166,6 +173,7 @@ final class LiveActivityManager: ObservableObject {
         preferences: MobileNotificationPreferences
     ) {
         refreshAuthorizationStatus()
+        lastLiveActivityEnabled = preferences.liveActivityEnabled
 
         guard preferences.liveActivityEnabled, areActivitiesEnabled else {
             endAllActivities(immediate: true)
@@ -183,6 +191,7 @@ final class LiveActivityManager: ObservableObject {
         let activeActivities = currentActiveActivities()
 
         if phase == .idle {
+            lifecycleGeneration &+= 1
             lastSyncedKey = nil
             lastSyncContext = nil
             lastRunningContext = nil
@@ -259,6 +268,7 @@ final class LiveActivityManager: ObservableObject {
         )
 
         if phase.isTerminal {
+            lifecycleGeneration &+= 1
             lastRunningContext = nil
             guard !activeActivities.isEmpty else {
                 lastSyncedKey = nil
@@ -273,7 +283,8 @@ final class LiveActivityManager: ObservableObject {
             let finalContent = ActivityContent(state: contentState, staleDate: dismissDate)
             Task { [weak self] in
                 for activity in activeActivities {
-                    await activity.end(finalContent, dismissalPolicy: .after(dismissDate))
+                    let content = activity.attributes.hostId == hostId ? finalContent : nil
+                    await activity.end(content, dismissalPolicy: .after(dismissDate))
                 }
                 await MainActor.run {
                     self?.clearTokensForHostsWithoutActiveActivity(endedHostIds)
@@ -306,6 +317,7 @@ final class LiveActivityManager: ObservableObject {
         )
 
         if let matching = matchingActivity {
+            lifecycleGeneration &+= 1
             let extras = activeActivities.filter { $0.id != matching.id }
             let extraHostIds = Set(extras.map { $0.attributes.hostId }).subtracting([hostId])
             Task { [weak self] in
@@ -320,6 +332,8 @@ final class LiveActivityManager: ObservableObject {
             return
         }
 
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
         let replacedHostIds = Set(activeActivities.map { $0.attributes.hostId }).subtracting([hostId])
         let attributes = CodexHostLiveActivityAttributes(
             hostId: hostId,
@@ -329,17 +343,32 @@ final class LiveActivityManager: ObservableObject {
             for existing in activeActivities {
                 await existing.end(nil, dismissalPolicy: .immediate)
             }
-            await MainActor.run {
-                self?.clearTokensForHostsWithoutActiveActivity(replacedHostIds)
+            let canCreate = await MainActor.run { [weak self] () -> Bool in
+                guard let self else { return false }
+                self.clearTokensForHostsWithoutActiveActivity(replacedHostIds)
+                return self.lifecycleGeneration == generation
+                    && self.areActivitiesEnabled
+                    && self.lastLiveActivityEnabled
             }
+            guard canCreate else { return }
             do {
                 let created = try Activity<CodexHostLiveActivityAttributes>.request(
                     attributes: attributes,
                     content: content,
                     pushType: .token
                 )
-                await MainActor.run {
-                    self?.observeActivity(created)
+                let shouldObserve = await MainActor.run { [weak self] () -> Bool in
+                    guard let self,
+                          self.lifecycleGeneration == generation,
+                          self.areActivitiesEnabled,
+                          self.lastLiveActivityEnabled else {
+                        return false
+                    }
+                    self.observeActivity(created)
+                    return true
+                }
+                if !shouldObserve {
+                    await created.end(nil, dismissalPolicy: .immediate)
                 }
             } catch {
                 // Live Activity creation can fail if disabled or background-restricted; push-to-start covers background starts.
@@ -348,13 +377,17 @@ final class LiveActivityManager: ObservableObject {
     }
 
     func endAllActivities(immediate: Bool = true) {
+        lifecycleGeneration &+= 1
         lastSyncedKey = nil
         lastSyncContext = nil
         lastRunningContext = nil
         let activeActivities = currentActiveActivities()
+        let activitiesToEnd = immediate
+            ? activeActivities + currentVisibleEndedActivities()
+            : activeActivities
         let affectedHostIds = Set(activeActivities.map { $0.attributes.hostId })
             .union(perActivityTasks.values.map { $0.hostId })
-        guard !activeActivities.isEmpty else {
+        guard !activitiesToEnd.isEmpty else {
             clearTokensForHostsWithoutActiveActivity(affectedHostIds)
             return
         }
@@ -362,7 +395,7 @@ final class LiveActivityManager: ObservableObject {
             ? .immediate
             : .after(Date().addingTimeInterval(90))
         Task { [weak self] in
-            for activity in activeActivities {
+            for activity in activitiesToEnd {
                 await activity.end(nil, dismissalPolicy: policy)
             }
             await MainActor.run {
@@ -376,6 +409,22 @@ final class LiveActivityManager: ObservableObject {
     private func currentActiveActivities() -> [Activity<CodexHostLiveActivityAttributes>] {
         Activity<CodexHostLiveActivityAttributes>.activities.filter {
             $0.activityState == .active || $0.activityState == .stale
+        }
+    }
+
+    private func currentVisibleEndedActivities() -> [Activity<CodexHostLiveActivityAttributes>] {
+        Activity<CodexHostLiveActivityAttributes>.activities.filter {
+            $0.activityState == .ended
+        }
+    }
+
+    private func dismissEndedActivitiesImmediately() {
+        let endedActivities = currentVisibleEndedActivities()
+        guard !endedActivities.isEmpty else { return }
+        Task {
+            for activity in endedActivities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
         }
     }
 
@@ -402,6 +451,7 @@ final class LiveActivityManager: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let hex = ApnsTokenFormatting.hexString(from: tokenData)
                 await MainActor.run {
+                    guard self?.perActivityTasks[activityId] != nil else { return }
                     self?.onActivityTokenChange?(hostId, hex)
                 }
             }

@@ -43,6 +43,7 @@ export {
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  MONO_FONT_VARIABLE,
   getAccentSwatchColor,
   isAccentColorPreset,
   normalizeAccentColor,

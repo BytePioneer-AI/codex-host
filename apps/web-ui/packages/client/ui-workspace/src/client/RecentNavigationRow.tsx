@@ -1,10 +1,13 @@
 /** General → Display preferences owned by Workspace tabs, saved only by ConfigForms. */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type TransitionEvent } from "react";
+import clsx from "clsx";
 import {
   IconChevronDownOutlineRegular,
   Menu,
+  SettingsRow,
   Switch,
   Tag,
+  settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type {
@@ -120,21 +123,21 @@ export function RecentNavigationRow({
   };
   return (
     <div>
-      <div className={css.row}>
-        <div className={css.text}>
-          <div className={css.titleLine}>
-            <span className={css.title}>{t("recent.settings.title")}</span>
-            <Tag tone="neutral">{t("recent.settings.mobile")}</Tag>
-          </div>
-          <div className={css.description}>{t("recent.settings.description")}</div>
-        </div>
-        <Switch
-          checked={enabled}
-          disabled={busy}
-          label={`${t("recent.settings.title")} · ${t("recent.settings.mobile")}`}
-          onChange={(next) => save(() => setEnabled(next))}
-        />
-      </div>
+      <SettingsRow
+        title={t("recent.settings.title")}
+        titleAccessory={<Tag tone="neutral">{t("recent.settings.mobile")}</Tag>}
+        description={failed ? t("recent.settings.error") : t("recent.settings.description")}
+        descriptionTone={failed ? "error" : "default"}
+        descriptionRole={failed ? "alert" : undefined}
+        control={
+          <Switch
+            checked={enabled}
+            disabled={busy}
+            label={`${t("recent.settings.title")} · ${t("recent.settings.mobile")}`}
+            onChange={(next) => save(() => setEnabled(next))}
+          />
+        }
+      />
       {timeoutPhase !== "closed" && (
         <div
           ref={timeoutWrapRef}
@@ -144,55 +147,54 @@ export function RecentNavigationRow({
           onTransitionEnd={handleTimeoutTransitionEnd}
         >
           <div className={css.timeoutInner}>
-            <div className={`${css.row} ${css.timeoutRow}`}>
-              <div className={css.text}>
-                <div className={css.title} id={`${timeoutId}-label`}>
-                  {t("recent.timeout.title")}
-                </div>
-              </div>
-              <Menu
-                className={css.menu}
-                open={open && enabled && !busy}
-                onClose={() => setOpen(false)}
-                items={TAB_IDLE_TIMEOUT_OPTIONS.map((value) => ({
-                  id: String(value),
-                  label:
-                    value === DEFAULT_TAB_IDLE_TIMEOUT_MINUTES
-                      ? t("recent.timeout.default", { value: label(value) })
-                      : label(value),
-                }))}
-                selectedId={String(minutes)}
-                onSelect={(id) => {
-                  const value = TAB_IDLE_TIMEOUT_OPTIONS.find((option) => String(option) === id);
-                  if (value !== undefined) save(() => setIdleTimeout(value));
-                }}
-                align="end"
-                portal
-                anchor={
-                  <button
-                    type="button"
-                    className={css.selector}
-                    disabled={!enabled || busy || timeoutPhase === "closing"}
-                    aria-labelledby={`${timeoutId}-label ${timeoutId}-value`}
-                    aria-haspopup="menu"
-                    aria-expanded={open && enabled && !busy}
-                    onClick={() => setOpen((value) => !value)}
-                  >
-                    <span id={`${timeoutId}-value`}>{label(minutes)}</span>
-                    <IconChevronDownOutlineRegular
-                      size={14}
-                      className={open && enabled && !busy ? css.chevronOpen : css.chevron}
-                    />
-                  </button>
-                }
-              />
-            </div>
+            <SettingsRow
+              className={css.timeoutRow}
+              title={t("recent.timeout.title")}
+              titleId={`${timeoutId}-label`}
+              control={
+                <Menu
+                  className={css.menu}
+                  open={open && enabled && !busy}
+                  onClose={() => setOpen(false)}
+                  items={TAB_IDLE_TIMEOUT_OPTIONS.map((value) => ({
+                    id: String(value),
+                    label:
+                      value === DEFAULT_TAB_IDLE_TIMEOUT_MINUTES
+                        ? t("recent.timeout.default", { value: label(value) })
+                        : label(value),
+                  }))}
+                  selectedId={String(minutes)}
+                  onSelect={(id) => {
+                    const value = TAB_IDLE_TIMEOUT_OPTIONS.find((option) => String(option) === id);
+                    if (value !== undefined) save(() => setIdleTimeout(value));
+                  }}
+                  align="end"
+                  portal
+                  anchor={
+                    <button
+                      type="button"
+                      className={clsx(settingsControlStyles.trigger, css.selector)}
+                      disabled={!enabled || busy || timeoutPhase === "closing"}
+                      aria-labelledby={`${timeoutId}-label ${timeoutId}-value`}
+                      aria-haspopup="menu"
+                      aria-expanded={open && enabled && !busy}
+                      onClick={() => setOpen((value) => !value)}
+                    >
+                      <span id={`${timeoutId}-value`}>{label(minutes)}</span>
+                      <IconChevronDownOutlineRegular
+                        size={14}
+                        className={
+                          open && enabled && !busy
+                            ? settingsControlStyles.chevronOpen
+                            : settingsControlStyles.chevron
+                        }
+                      />
+                    </button>
+                  }
+                />
+              }
+            />
           </div>
-        </div>
-      )}
-      {failed && (
-        <div className={css.error} role="alert">
-          {t("recent.settings.error")}
         </div>
       )}
     </div>

@@ -33,12 +33,19 @@ interface PromptChain {
   handler: AntigravityActivePromptHandler;
   interrupted: AbortController;
   requestIds: Set<JsonRpcId>;
-  pendingWireIds: Array<(id: JsonRpcId) => void>;
+  promises: Set<Promise<AntigravityPromptResult>>;
   awaitingResponses: number;
   pending: number;
   started: boolean;
   acceptCallbacks: boolean;
   responded: boolean;
+  parked: boolean;
+  failed: boolean;
+}
+
+interface PendingPromptWrite {
+  chain: PromptChain;
+  assignWireId: (id: JsonRpcId) => void;
 }
 
 function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
@@ -137,6 +144,8 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   #sessionHandler: AntigravitySessionEventHandler | null = null;
   #sessionInteractionHandler: AntigravitySessionInteractionHandler | null = null;
   #active: PromptChain | null = null;
+  #parked = new Set<PromptChain>();
+  #pendingPromptWrites: PendingPromptWrite[] = [];
   #callbacks = new Map<() => void, "prompt" | "session">();
   #acceptedCallbacks = new WeakSet<object>();
   #opening: Array<{ sessionId: string; event: AntigravityAcpEvent }> | null = null;
@@ -237,15 +246,13 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const writer = stream.writable.getWriter();
       stream.writable = new WritableStream<AnyMessage>({
         write: (message) => {
-          if (
-            this.#active &&
-            "method" in message &&
-            message.method === "session/prompt" &&
-            "id" in message
-          ) {
-            this.#active.requestIds.add(message.id);
-            this.#active.started = true;
-            this.#active.pendingWireIds.shift()?.(message.id);
+          if ("method" in message && message.method === "session/prompt" && "id" in message) {
+            const pendingWrite = this.#pendingPromptWrites.shift();
+            if (pendingWrite) {
+              pendingWrite.chain.requestIds.add(message.id);
+              pendingWrite.chain.started = true;
+              pendingWrite.assignWireId(message.id);
+            }
           }
           return writer.write(message);
         },
@@ -286,20 +293,28 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
                   this.#acceptedCallbacks.add(message.params);
               }
             }
-            const active = this.#active;
             if (
-              active &&
               !("method" in message) &&
               "id" in message &&
-              ("result" in message || "error" in message) &&
-              active.requestIds.delete(message.id) &&
-              --active.awaitingResponses === 0
+              ("result" in message || "error" in message)
             ) {
-              // The next update is idle output, even if the SDK has not settled prompt().
-              active.acceptCallbacks = false;
-              if (!active.responded) {
-                active.responded = true;
-                active.handler.onResponse?.();
+              const active = this.#active;
+              if (active?.requestIds.delete(message.id)) {
+                if (--active.awaitingResponses === 0) {
+                  // The next update is idle output, even if the SDK has not settled prompt().
+                  active.acceptCallbacks = false;
+                  if (!active.responded) {
+                    active.responded = true;
+                    active.handler.onResponse?.();
+                  }
+                }
+              } else {
+                for (const parked of this.#parked) {
+                  if (parked.requestIds.delete(message.id)) {
+                    if (parked.awaitingResponses > 0) parked.awaitingResponses--;
+                    break;
+                  }
+                }
               }
             }
             controller.enqueue(message);
@@ -367,7 +382,14 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     input: AntigravityOpenAcpSessionInput,
   ): Promise<{ opened: AntigravityAcpSessionOpenResult }> {
     await this.initialize();
-    if (this.#closed || !this.#connection || this.#active || this.#opening || this.#sessionId)
+    if (
+      this.#closed ||
+      !this.#connection ||
+      this.#active ||
+      this.#parked.size > 0 ||
+      this.#opening ||
+      this.#sessionId
+    )
       throw new AntigravityTransportError(
         "unavailable",
         "Close the current ACP session before opening another",
@@ -376,6 +398,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     const buffered: Array<{ sessionId: string; event: AntigravityAcpEvent }> = [];
     this.#opening = buffered;
     this.#pendingEvents = [];
+    this.#pendingPromptWrites = [];
     const params = {
       cwd: input.cwd,
       mcpServers: [],
@@ -435,23 +458,30 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     return response.configOptions as AntigravityAcpConfigOption[];
   }
 
-  async prompt(
+  prompt(
     parts: readonly AntigravityPromptInputPart[],
     handler: AntigravityActivePromptHandler,
   ): Promise<AntigravityPromptResult> {
-    const session = this.#session();
-    if (this.#active)
-      throw new AntigravityTransportError("unavailable", "An ACP prompt is already active");
+    let session: { connection: ClientSideConnection; sessionId: string };
+    try {
+      session = this.#session();
+      if (this.#active)
+        throw new AntigravityTransportError("unavailable", "An ACP prompt is already active");
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const active = (this.#active = {
       handler,
       interrupted: new AbortController(),
       requestIds: new Set<JsonRpcId>(),
-      pendingWireIds: [],
+      promises: new Set<Promise<AntigravityPromptResult>>(),
       awaitingResponses: 0,
       pending: 0,
       started: false,
       acceptCallbacks: true,
       responded: false,
+      parked: false,
+      failed: false,
     });
     return this.#sendPrompt(session, active, parts);
   }
@@ -463,49 +493,113 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     return this.#sendPrompt(this.#session(), active, parts);
   }
 
-  async #sendPrompt(
+  parkActivePrompt(): boolean {
+    const active = this.#active;
+    if (this.#closed || !active) return false;
+    active.parked = true;
+    active.acceptCallbacks = false;
+    this.#active = null;
+    this.#parked.add(active);
+    this.#clearCallbacks("prompt");
+    // Parked prompts remain open in the background; absorb rejections on shutdown or fault.
+    for (const promise of active.promises) promise.catch(() => {});
+    return true;
+  }
+
+  hasParkedPrompt(): boolean {
+    return this.#parked.size > 0;
+  }
+
+  #sendPrompt(
+    session: { connection: ClientSideConnection; sessionId: string },
+    active: PromptChain,
+    parts: readonly AntigravityPromptInputPart[],
+  ): Promise<AntigravityPromptResult> {
+    let settled = false;
+    const promise: Promise<AntigravityPromptResult> = this.#runPrompt(
+      session,
+      active,
+      parts,
+      () => {
+        settled = true;
+        active.promises.delete(promise);
+      },
+    );
+    if (!settled) active.promises.add(promise);
+    return promise;
+  }
+
+  async #runPrompt(
     { connection, sessionId }: { connection: ClientSideConnection; sessionId: string },
     active: PromptChain,
     parts: readonly AntigravityPromptInputPart[],
+    onSettled: () => void,
   ): Promise<AntigravityPromptResult> {
     // Count queued writes as well as requests that already have a wire ID.
     active.awaitingResponses++;
     active.pending++;
     let wireId: JsonRpcId | undefined;
-    const assignWireId = (id: JsonRpcId) => {
-      wireId = id;
+    const pendingWrite: PendingPromptWrite = {
+      chain: active,
+      assignWireId: (id) => {
+        wireId = id;
+      },
     };
-    active.pendingWireIds.push(assignWireId);
+    this.#pendingPromptWrites.push(pendingWrite);
+    let resolvedNormally = false;
     try {
-      return await this.#request(
+      const result = await this.#request(
         connection.prompt({ sessionId, prompt: [...parts] }) as Promise<AntigravityPromptResult>,
         "session/prompt",
         null,
         active.interrupted.signal,
       );
+      resolvedNormally = true;
+      return result;
+    } catch (error) {
+      active.failed = true;
+      throw error;
     } finally {
+      onSettled();
       active.pending--;
       let unresponded = false;
       if (wireId !== undefined) {
         unresponded = active.requestIds.delete(wireId);
       } else {
-        const index = active.pendingWireIds.indexOf(assignWireId);
-        if (index !== -1) active.pendingWireIds.splice(index, 1);
+        if (!active.interrupted.signal.aborted && !this.#faultSignal.signal.aborted) {
+          const index = this.#pendingPromptWrites.indexOf(pendingWrite);
+          if (index !== -1) this.#pendingPromptWrites.splice(index, 1);
+        }
         unresponded = true;
       }
       if (unresponded && active.awaitingResponses > 0) {
         active.awaitingResponses--;
         if (active.awaitingResponses === 0) {
           active.acceptCallbacks = false;
-          if (!active.responded) {
+          if (!active.parked && !active.responded) {
             active.responded = true;
             active.handler.onResponse?.();
           }
         }
       }
-      if (active.pending === 0 && this.#active === active) {
-        this.#clearCallbacks("prompt");
-        this.#active = null;
+      if (active.pending === 0) {
+        if (this.#active === active) {
+          this.#clearCallbacks("prompt");
+          this.#active = null;
+        }
+        const wasParked = this.#parked.delete(active);
+        if (
+          wasParked &&
+          resolvedNormally &&
+          !active.failed &&
+          this.#parked.size === 0 &&
+          this.#active === null &&
+          !this.#closed &&
+          !this.#faultSignal.signal.aborted &&
+          !active.interrupted.signal.aborted
+        ) {
+          this.options.onParkedPromptSettled?.();
+        }
       }
     }
   }
@@ -513,6 +607,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   async cancel(): Promise<void> {
     const { connection, sessionId } = this.#session();
     if (this.#active) this.#active.acceptCallbacks = false;
+    for (const parked of this.#parked) parked.acceptCallbacks = false;
     this.#clearCallbacks("prompt");
     await this.#request(connection.cancel({ sessionId }), "session/cancel");
   }
@@ -520,10 +615,14 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   #clearSessionState(): string | null {
     const sessionId = this.#sessionId;
     this.#sessionId = null;
-    this.#active?.interrupted.abort(
-      new AntigravityTransportError("unavailable", "ACP session closed"),
-    );
+    const closed = new AntigravityTransportError("unavailable", "ACP session closed");
+    this.#active?.interrupted.abort(closed);
     this.#active = null;
+    for (const parked of this.#parked) {
+      parked.acceptCallbacks = false;
+      parked.interrupted.abort(closed);
+    }
+    this.#parked.clear();
     this.#pendingEvents = [];
     this.#clearCallbacks();
     this.#sessionInteractionHandler = null;
@@ -555,6 +654,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     // End stdin without sending session/close: in agy ACP, session/close
     // force-cancels any background tasks and subagents owned by the conversation.
     this.#clearSessionState();
+    this.#pendingPromptWrites = [];
     this.#faultSignal.abort(new AntigravityTransportError("unavailable", "Antigravity ACP closed"));
     this.#opening = null;
     this.#sessionHandler = null;

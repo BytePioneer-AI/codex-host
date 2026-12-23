@@ -30,6 +30,7 @@ export interface SettingsLauncherFace {
 }
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
+const UPDATE_RECONNECT_COOLDOWN_MS = 60_000;
 const CLI_INITIAL_FETCH_DELAY_MS = 4_000;
 const CLI_REFRESH_INTERVAL_MS = CLI_INSTALLATION_CACHE_TTL_MS;
 const CLI_DONE_DWELL_MS = 2_000;
@@ -112,6 +113,8 @@ export function SettingsLauncher({
   const cliControllerRef = useRef<AbortController | null>(null);
   const cliLastFetchedAtRef = useRef(0);
   const prevSettingsOpenRef = useRef(settingsOpen);
+  const updateLastCheckedAtRef = useRef(0);
+  const prevUpdateSettingsOpenRef = useRef(settingsOpen);
 
   useEffect(() => {
     sharedCliUpdateRunner.setPopoverOpen(cliPopoverOpen);
@@ -132,6 +135,8 @@ export function SettingsLauncher({
   }, [settingsOpen]);
 
   useEffect(() => {
+    const wasSettingsOpen = prevUpdateSettingsOpenRef.current;
+    prevUpdateSettingsOpenRef.current = settingsOpen;
     if (!connected || settingsOpen) return;
     let activeController: AbortController | null = null;
     const refresh = (): void => {
@@ -164,9 +169,20 @@ export function SettingsLauncher({
             setReadyVersion(staged);
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            updateLastCheckedAtRef.current = Date.now();
+          }
+        });
     };
-    refresh();
+    if (
+      wasSettingsOpen ||
+      updateLastCheckedAtRef.current === 0 ||
+      Date.now() - updateLastCheckedAtRef.current >= UPDATE_RECONNECT_COOLDOWN_MS
+    ) {
+      refresh();
+    }
     const timer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
       refresh();

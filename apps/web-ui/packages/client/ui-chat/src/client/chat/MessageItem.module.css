@@ -416,7 +416,8 @@
   .compactionDisclosureIcon,
   .retrySummary::after,
   button.fileCard,
-  .editAction {
+  .editAction,
+  .editAction svg {
     transition: none;
   }
 }
@@ -584,16 +585,15 @@ button.fileCard:active {
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   padding: 0;
-  width: calc(26px + var(--dsh-content-font-delta, 0px));
-  height: calc(26px + var(--dsh-content-font-delta, 0px));
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
   border-radius: var(--dsw-radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .editAction:hover {
@@ -601,13 +601,28 @@ button.fileCard:active {
   color: var(--dsw-alias-label-primary);
 }
 
-.editAction:active {
-  transform: scale(0.92);
+.editAction:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .editAction svg {
-  width: calc(14px + var(--dsh-content-font-delta, 0px));
-  height: calc(14px + var(--dsh-content-font-delta, 0px));
+  display: block;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.editAction:active svg {
+  transform: scale(0.9);
+}
+
+@media (pointer: coarse) {
+  .editAction {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .userStack:has(.sentEditor) {

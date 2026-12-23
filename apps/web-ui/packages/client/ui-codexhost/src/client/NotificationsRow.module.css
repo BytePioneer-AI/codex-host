@@ -1,94 +1,26 @@
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 16px 0;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-
-.rowText {
-  flex: 1 1 220px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .actions {
   display: flex;
   gap: 8px;
 }
 
-.title {
-  font-size: 14px;
-  line-height: 22px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.desc {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
 .styleControl {
+  flex: 1 0 100%;
   align-self: flex-start;
   max-width: 100%;
-  margin-top: 4px;
-}
-
-.button {
-  flex: none;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  font: inherit;
-  font-size: 14px;
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
-}
-
-.button:active:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-active);
-  transform: scale(var(--dsw-press-scale));
-}
-
-.button:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
-}
-
-.button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .button:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
+  margin-top: 2px;
 }
 
 @media (max-width: 640px) {
-  .row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-    padding: 12px 0;
+  .controlSlot {
+    flex: 1 0 100%;
+    justify-content: stretch;
   }
 
-  .rowText {
-    flex: auto;
+  .actions {
+    width: 100%;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
   }
 
   .styleControl {
@@ -99,22 +31,10 @@
   .styleControl > button {
     padding-inline: 4px;
   }
-
-  .actions {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-  }
 }
 
 @media (pointer: coarse) {
   .styleControl > button {
     min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .button {
-    transition: none;
   }
 }

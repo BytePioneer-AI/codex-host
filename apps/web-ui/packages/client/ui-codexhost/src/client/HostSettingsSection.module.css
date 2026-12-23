@@ -7,8 +7,8 @@
 .loading {
   margin: 0;
   color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 .srOnly {
@@ -26,25 +26,30 @@
 .skeletonWrap {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 28px;
   width: 100%;
+  max-width: 660px;
+  margin-inline: auto;
+  padding: 8px 0 24px;
+  box-sizing: border-box;
   min-width: 0;
 }
 
 .skeletonHeader {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .skeletonCard {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 16px 20px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 12px 16px;
+  border: 0;
+  border-radius: var(--dsw-alias-settings-card-radius);
+  background: var(--dsw-alias-settings-card-fill);
+  box-shadow: var(--dsw-elevation-settings-card);
 }
 
 .skeletonRow {
@@ -112,10 +117,14 @@
 }
 
 .error {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 660px;
+  margin-inline: auto;
   padding: 16px 0;
   color: var(--dsw-alias-state-error-primary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 @media (max-width: 640px) {
@@ -124,19 +133,26 @@
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
+  .skeletonWrap {
+    gap: 16px;
+    padding: 0 0 12px;
+  }
+
   .skeletonTitle {
     display: none;
   }
 
   .skeletonCard {
-    padding: 14px;
+    padding: 12px 14px;
+    background: var(--dsh-settings-mobile-surface, var(--dsw-alias-settings-card-fill));
   }
 
   .error {
     padding: 14px;
-    border: 0.5px solid var(--dsw-alias-border-l2);
-    border-radius: 16px;
-    background: var(--dsw-alias-bg-layer-2);
+    border: 0;
+    border-radius: var(--dsw-alias-settings-card-radius);
+    background: var(--dsh-settings-mobile-surface, var(--dsw-alias-settings-card-fill));
+    box-shadow: var(--dsw-elevation-settings-card);
   }
 }
 

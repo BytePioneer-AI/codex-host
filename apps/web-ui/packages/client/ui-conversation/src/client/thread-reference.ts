@@ -1,3 +1,5 @@
+import { encodeThreadLinkComponent } from "@codexhost/shared-contracts/constants";
+
 /** Native Thread references shared by messages, sidebar drag, menu, and Composer. */
 export const THREAD_REFERENCE_MIME = "application/x-codexhost-thread-reference";
 export const THREAD_REFERENCE_SOURCE = "codexhost-thread";
@@ -5,7 +7,7 @@ const REMOTE_HOST_ID_PATTERN = /^remote-(?:peer:|ssh(?:-|:)|control:).+/u;
 
 /** Bare message links, excluding surrounding prose punctuation and embedded URL schemes. */
 export const THREAD_LINK_PATTERN =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、]+(?<![.,;!])/gu;
+  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!])/gu;
 
 export interface ThreadReference {
   threadId: string;
@@ -35,23 +37,33 @@ export function threadReferenceOf(session: {
 }
 
 export function threadReferenceUri(reference: ThreadReference): string {
-  const id = encodeURIComponent(reference.threadId).replace(
-    /[!'()*]/gu,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `thread://${id}?hostId=${encodeURIComponent(reference.hostId)}`;
+  return `thread://${encodeThreadLinkComponent(reference.threadId)}?hostId=${encodeThreadLinkComponent(reference.hostId)}`;
 }
 
-/** Web Session identity for an explicit native Thread link, never inferred from titles. */
-export function localThreadId(href: string): string | undefined {
+/**
+ * Web Session identity for a native Thread link, optionally scoped to the viewing Session's host.
+ * Explicit `thread://<id>?hostId=<hostId>` always honors its declared host; `codex://threads/<id>`
+ * resolves on `defaultHostId`; bare `thread://<id>` resolves only when scoped to a valid remote host.
+ */
+export function resolveThreadLinkSessionId(
+  href: string,
+  defaultHostId = "local",
+): string | undefined {
   if (href.trim() !== href) return;
-  const match =
-    /^codex:\/\/threads\/([^/?#\s<>]+)$/u.exec(href) ??
-    /^thread:\/\/([^/?#\s<>]+)\?hostId=([^&#\s]+)$/u.exec(href);
+  const hostScopedMatch = /^thread:\/\/([^/?#\s<>]+)\?hostId=([^&#\s]+)$/u.exec(href);
+  const codexMatch =
+    hostScopedMatch === null ? /^codex:\/\/threads\/([^/?#\s<>]+)$/u.exec(href) : null;
+  const bareThreadMatch =
+    hostScopedMatch === null && codexMatch === null
+      ? /^thread:\/\/([^/?#\s<>]+)$/u.exec(href)
+      : null;
+  const match = hostScopedMatch ?? codexMatch ?? bareThreadMatch;
   if (match?.[1] === undefined) return;
+  if (bareThreadMatch !== null && defaultHostId === "local") return;
   try {
     const id = decodeURIComponent(match[1]);
-    const hostId = decodeURIComponent(match[2] ?? "local");
+    const hostId =
+      hostScopedMatch?.[2] !== undefined ? decodeURIComponent(hostScopedMatch[2]) : defaultHostId;
     if (!id || !hostId || /[\u0000-\u001f\u007f]/u.test(id + hostId)) return;
     if (hostId === "local") return id;
     if (!REMOTE_HOST_ID_PATTERN.test(hostId)) return;
@@ -66,6 +78,11 @@ export function localThreadId(href: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Web Session identity for an explicit native Thread link, never inferred from titles. */
+export function localThreadId(href: string): string | undefined {
+  return resolveThreadLinkSessionId(href, "local");
 }
 
 export function threadReferenceInsert(reference: ThreadReference) {
@@ -103,4 +120,128 @@ export function parseThreadReferenceDrag(text: string): ThreadReference | undefi
   } catch {
     return;
   }
+}
+
+interface ActiveThreadReferenceDrag {
+  readonly reference: ThreadReference;
+  readonly sourceElement: Element;
+  readonly document: Document;
+  readonly dispose: () => void;
+}
+
+let activeThreadDrag: ActiveThreadReferenceDrag | null = null;
+
+function isSameDocumentTarget(target: EventTarget | null, doc: Document): boolean {
+  if (target === null) return false;
+  if (target === doc || target === doc.defaultView) return true;
+  if ("ownerDocument" in target) {
+    return (target as Node).ownerDocument === doc;
+  }
+  return false;
+}
+
+function matchesDragDocument(
+  event: DragEvent,
+  doc: Document,
+  fallbackDoc?: Document | null,
+): boolean {
+  if (event.target !== null) return isSameDocumentTarget(event.target, doc);
+  if (event.currentTarget !== null) return isSameDocumentTarget(event.currentTarget, doc);
+  return fallbackDoc === doc;
+}
+
+function activeThreadReferenceDrag(
+  event: DragEvent,
+  fallbackDoc?: Document | null,
+): ThreadReference | undefined {
+  const current = activeThreadDrag;
+  if (current === null) return undefined;
+  if (!current.sourceElement.isConnected) {
+    clearThreadReferenceDrag();
+    return undefined;
+  }
+  if (!matchesDragDocument(event, current.document, fallbackDoc)) return undefined;
+  return current.reference;
+}
+
+function dataTransferThreadReference(transfer: DataTransfer | null): DataTransfer | null {
+  return transfer !== null &&
+    transfer.types.includes(THREAD_REFERENCE_MIME) &&
+    !transfer.types.includes("Files")
+    ? transfer
+    : null;
+}
+
+/** Clear any active in-document thread drag and detach its document/window listeners. */
+export function clearThreadReferenceDrag(): void {
+  const current = activeThreadDrag;
+  if (current === null) return;
+  activeThreadDrag = null;
+  current.dispose();
+}
+
+/**
+ * Record an in-document sidebar thread drag so WebKit/WKWebView clipboard contamination
+ * (stale `Files` types and dropped custom MIME data) cannot break split or reference drops.
+ */
+export function beginThreadReferenceDrag(reference: ThreadReference, sourceElement: Element): void {
+  clearThreadReferenceDrag();
+  const doc = sourceElement.ownerDocument;
+  const view = doc.defaultView;
+  const clear = () => {
+    clearThreadReferenceDrag();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape") clearThreadReferenceDrag();
+  };
+  doc.addEventListener("dragstart", clear, true);
+  doc.addEventListener("drop", clear);
+  doc.addEventListener("pointerdown", clear, true);
+  if (view !== null) {
+    view.addEventListener("dragend", clear, true);
+    view.addEventListener("blur", clear);
+    view.addEventListener("keydown", onKeyDown, true);
+  } else {
+    doc.addEventListener("dragend", clear, true);
+    doc.addEventListener("keydown", onKeyDown, true);
+  }
+  activeThreadDrag = {
+    reference,
+    sourceElement,
+    document: doc,
+    dispose: () => {
+      doc.removeEventListener("dragstart", clear, true);
+      doc.removeEventListener("drop", clear);
+      doc.removeEventListener("pointerdown", clear, true);
+      if (view !== null) {
+        view.removeEventListener("dragend", clear, true);
+        view.removeEventListener("blur", clear);
+        view.removeEventListener("keydown", onKeyDown, true);
+      } else {
+        doc.removeEventListener("dragend", clear, true);
+        doc.removeEventListener("keydown", onKeyDown, true);
+      }
+    },
+  };
+}
+
+/** Whether a drag event represents an active in-document or DataTransfer thread drag. */
+export function hasThreadReferenceDrag(event: DragEvent, fallbackDoc?: Document | null): boolean {
+  return (
+    activeThreadReferenceDrag(event, fallbackDoc) !== undefined ||
+    dataTransferThreadReference(event.dataTransfer) !== null
+  );
+}
+
+/** Read the dragged thread reference from the in-document channel or DataTransfer fallback. */
+export function readThreadReferenceDrag(
+  event: DragEvent,
+  fallbackDoc?: Document | null,
+): ThreadReference | undefined {
+  const active = activeThreadReferenceDrag(event, fallbackDoc);
+  if (active !== undefined) return active;
+  const transfer = dataTransferThreadReference(event.dataTransfer);
+  if (transfer === null) return undefined;
+  const raw = transfer.getData(THREAD_REFERENCE_MIME);
+  return raw ? parseThreadReferenceDrag(raw) : undefined;
 }

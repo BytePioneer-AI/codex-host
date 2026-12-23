@@ -196,13 +196,22 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	quotaExceeded := s.isMonthlyQuotaExceeded()
+	quotaDraining := !quotaExceeded && s.isMonthlyQuotaDraining()
 	if err := conn.WriteJSON(RegisteredMessage{
 		Type:                "registered",
 		HostID:              session.hostID,
 		HeartbeatIntervalMs: s.cfg.HeartbeatInterval.Milliseconds(),
 		StandbyPoolSize:     s.cfg.MaxStandbyPerHost,
+		QuotaDraining:       quotaDraining,
+		QuotaExceeded:       quotaExceeded,
 	}); err != nil {
 		return
+	}
+	if quotaExceeded {
+		conn.SendQuotaWarning(SoftDrainRetryAfterMs, "monthly_quota_exceeded", time.Now().Add(s.cfg.WriteTimeout))
+	} else if quotaDraining {
+		conn.SendQuotaWarning(SoftDrainRetryAfterMs, "monthly_quota_draining", time.Now().Add(s.cfg.WriteTimeout))
 	}
 
 	_ = rawConn.SetReadDeadline(time.Time{})

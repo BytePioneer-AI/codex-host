@@ -49,6 +49,8 @@ export type {
 export { MenuSurface } from "./MenuSurface.tsx";
 export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { BottomSheet } from "./BottomSheet.tsx";
+export type { BottomSheetProps } from "./BottomSheet.tsx";
 export { Modal } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
@@ -57,7 +59,34 @@ export type { TooltipSide } from "./Tooltip.tsx";
 export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
-export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export {
+  ImageLightboxGalleryProvider,
+  OPEN_IMAGE_LIGHTBOX_EVENT,
+  dedupeAdjacentGalleryEntries,
+  findGalleryEntryIndex,
+  useImageLightboxGallery,
+} from "./ImageLightboxGallery.tsx";
+export type {
+  ImageLightboxGalleryContextValue,
+  ImageLightboxGalleryLabels,
+  ImageLightboxGalleryProviderProps,
+  LightboxGalleryEntry,
+  LightboxOriginalLease,
+  OpenImageLightboxEventDetail,
+  OpenLightboxImageRequest,
+} from "./ImageLightboxGallery.tsx";
+export {
+  extractMarkdownImages,
+  isLightboxRenderableImagePath,
+  lightboxImageNameOf,
+  normalizeGalleryFilePath,
+  normalizeLightboxImageUrl,
+} from "./markdown/extract-images.ts";
+export type {
+  ExtractMarkdownImagesOptions,
+  ExtractedMarkdownImage,
+} from "./markdown/extract-images.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
 export {
@@ -85,6 +114,38 @@ export type {
   ImageAnnotatorLabels,
   ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
+export {
+  PAN_EDGE_PADDING,
+  SMALL_AUTO_MAX_ZOOM,
+  TALL_IMAGE_MIN_RATIO,
+  ZOOM_STEPS,
+  clamp,
+  clampPan,
+  clientToImagePoint,
+  computeActualTarget,
+  computeDoubleClickTarget,
+  computeFitTarget,
+  computeFitWidthTarget,
+  computeInitialViewport,
+  computeStageBounds,
+  computeWheelZoom,
+  computeZoomLimits,
+  detectZoomPreset,
+  getImageVisualRect,
+  isPointInRect,
+  normalizeWheelDelta,
+  stepZoom,
+  zoomAtAnchor,
+} from "./image-viewport-math.ts";
+export type {
+  InitialViewportMode,
+  InitialViewportResult,
+  StageBounds,
+  ViewportState,
+  VisualRect,
+  ZoomLimits,
+  ZoomPreset,
+} from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 
@@ -151,9 +212,12 @@ export {
 export type { ResponseAnnotationAnchor } from "./response-selection.ts";
 export { projectUserText, type UserTextReferences } from "./user-text.tsx";
 
-/* ==================== Settings Form ==================== */
+/* ==================== Settings Form & Layout ==================== */
 
 export { default as preferenceRowStyles } from "./settings-form/PreferenceRow.module.css";
+export { default as settingsControlStyles } from "./SettingsLayout.module.css";
+export { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout.tsx";
+export type { SettingsGroupProps, SettingsPageProps, SettingsRowProps } from "./SettingsLayout.tsx";
 export { SettingsForm } from "./settings-form/SettingsForm.tsx";
 export type { SettingsFormLabels, SettingsFormProps } from "./settings-form/SettingsForm.tsx";
 export { SettingsSecretField, SettingsValueField } from "./settings-form/fields.tsx";
@@ -331,6 +395,16 @@ export {
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export {
+  triggerMobileHapticImpact,
+  triggerMobileHapticNotification,
+  triggerMobileHapticSelection,
+} from "./mobile-haptics.ts";
+export type {
+  MobileHapticImpactStyle,
+  MobileHapticNotificationType,
+  MobileHapticsBridge,
+} from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
 export { writeClipboard } from "./clipboard.ts";
@@ -388,7 +462,10 @@ export {
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
+  readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
 } from "./chat-scroll/virtual-helpers.ts";
+export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";

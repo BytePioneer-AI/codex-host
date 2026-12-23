@@ -46,6 +46,7 @@ interface DropRegistry {
 const registries = new WeakMap<Document, DropRegistry>();
 const GROUP_CHAT_SURFACE = "[data-group-chat-page]";
 const EMBEDDED_CONTENT = '[data-conversation-variant="embedded"]';
+const SIDE_CHAT_SURFACE = "[data-side-chat-viewer], [data-side-chat-composer]";
 
 function isElementHidden(element: Element): boolean {
   if (element.closest("[inert], [hidden]") !== null) return true;
@@ -108,6 +109,7 @@ function targetAt(
   origin: Element | null = eventElement(event),
 ): DropTarget | undefined {
   const foreground = foregroundModal(registry.document);
+  if (origin?.closest(SIDE_CHAT_SURFACE) != null) return undefined;
   const group = origin?.closest(GROUP_CHAT_SURFACE) ?? null;
   const candidates = [...registry.targets].filter(
     (target) =>
@@ -203,11 +205,22 @@ function installRegistry(registry: DropRegistry): void {
     registry.elementDragSource = null;
     resetAll(registry);
   };
+  const onDragEnterCapture = (event: DragEvent): void => {
+    if (registry.active === undefined || fileTransfer(event) === null) return;
+    if (targetAt(registry, event) === undefined) resetAll(registry);
+  };
+  const onDragOverCapture = (event: DragEvent): void => {
+    if (registry.active === undefined || fileTransfer(event) === null) return;
+    if (targetAt(registry, event) === undefined) resetAll(registry);
+  };
+  const onDropCapture = (): void => {
+    if (registry.active !== undefined) resetAll(registry);
+  };
   const onDragEnter = (event: DragEvent): void => {
     if (fileTransfer(event) === null) return;
     const target = targetAt(registry, event);
     if (target === undefined) {
-      resetAll(registry);
+      if (registry.active !== undefined) resetAll(registry);
       return;
     }
     event.preventDefault();
@@ -220,7 +233,11 @@ function installRegistry(registry: DropRegistry): void {
     if (dataTransfer === null) return;
     const target = targetAt(registry, event);
     if (target === undefined) {
-      resetAll(registry);
+      if (registry.active !== undefined) resetAll(registry);
+      if (!event.defaultPrevented && eventElement(event)?.closest(SIDE_CHAT_SURFACE) != null) {
+        event.preventDefault();
+        dataTransfer.dropEffect = "none";
+      }
       return;
     }
     event.preventDefault();
@@ -271,8 +288,13 @@ function installRegistry(registry: DropRegistry): void {
     const dataTransfer = fileTransfer(event);
     if (dataTransfer === null) return;
     const target = targetAt(registry, event);
-    resetAll(registry);
-    if (target === undefined) return;
+    if (registry.active !== undefined) resetAll(registry);
+    if (target === undefined) {
+      if (!event.defaultPrevented && eventElement(event)?.closest(SIDE_CHAT_SURFACE) != null) {
+        event.preventDefault();
+      }
+      return;
+    }
     event.preventDefault();
     if (target.canAcceptDrop) {
       const files = [...dataTransfer.files];
@@ -300,6 +322,9 @@ function installRegistry(registry: DropRegistry): void {
     detail.accepted = result instanceof Promise ? result : result === true;
   };
   document.addEventListener("dragstart", onDragStart, true);
+  document.addEventListener("dragenter", onDragEnterCapture, true);
+  document.addEventListener("dragover", onDragOverCapture, true);
+  document.addEventListener("drop", onDropCapture, true);
   document.addEventListener("dragenter", onDragEnter);
   document.addEventListener("dragover", onDragOver);
   document.addEventListener("dragleave", onDragLeave);
@@ -309,6 +334,9 @@ function installRegistry(registry: DropRegistry): void {
   view?.addEventListener("blur", onDragEnd);
   registry.uninstall = () => {
     document.removeEventListener("dragstart", onDragStart, true);
+    document.removeEventListener("dragenter", onDragEnterCapture, true);
+    document.removeEventListener("dragover", onDragOverCapture, true);
+    document.removeEventListener("drop", onDropCapture, true);
     document.removeEventListener("dragenter", onDragEnter);
     document.removeEventListener("dragover", onDragOver);
     document.removeEventListener("dragleave", onDragLeave);

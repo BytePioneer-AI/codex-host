@@ -47,3 +47,24 @@ export function webBuildCommand(app, target) {
     ],
   };
 }
+
+export function sharedWebBuildCommand({ app, platformDepsOutput, targets }) {
+  const targetKeys = targets.map(
+    (target) => `${target.hostPlatform}-${target.installerArchitecture}`,
+  );
+  return {
+    label: "Shared Web release build",
+    command: process.execPath,
+    args: [
+      "--import",
+      "tsx",
+      "packages/web-server/scripts/build-release.ts",
+      "--output",
+      app,
+      "--platform-deps-output",
+      platformDepsOutput,
+      "--targets",
+      targetKeys.join(","),
+    ],
+  };
+}

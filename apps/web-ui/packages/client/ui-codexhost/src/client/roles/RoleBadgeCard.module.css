@@ -878,6 +878,10 @@
   overflow: hidden;
 }
 
+.preview .dossierBox {
+  min-height: 0;
+}
+
 :global(body[data-ds-dark-theme]) .dossierBox {
   border-color: rgb(255 255 255 / 11%);
   background: rgb(11 13 19 / 64%);

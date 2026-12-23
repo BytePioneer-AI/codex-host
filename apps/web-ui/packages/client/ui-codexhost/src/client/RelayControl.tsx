@@ -1,6 +1,21 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { Check, CheckCircle2, Copy, ExternalLink, KeyRound, Power, Zap } from "lucide-react";
-import { Button, DisclosureRow } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Power,
+  RefreshCw,
+  Zap,
+} from "lucide-react";
+import {
+  Button,
+  DisclosureRow,
+  Tag,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   webRelayHostSchema,
@@ -10,6 +25,8 @@ import {
   type WebAccessState,
   type WebRelayKind,
   type WebRelayProtocol,
+  type WebRelayV2Node,
+  type WebRelayV2NodeStatus,
 } from "@codexhost/shared-contracts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { isIpLiteralUrl, parseRelayV2Input, type WebRelaySetSettings } from "./relay-v2-link.ts";
@@ -18,8 +35,77 @@ import css from "./ConnectDevicesSection.module.css";
 const SELF_HOSTED_V2_INSTALL_CMD = "curl -fsSL https://app.chost.dev/install.sh | sudo bash";
 const SELF_HOSTED_DOCS_URL =
   "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md";
+const OFFICIAL_RELAY_HEALTH_HISTORY_URL = "https://ext-stats.chost.dev/v1/relay/health.json";
+const HEALTH_HISTORY_TIMEOUT_MS = 3_000;
+const HEALTH_HISTORY_BUCKETS = 24;
 
 type RelayState = NonNullable<WebAccessState["relay"]>["state"];
+type HealthHistoryBucket = "ok" | "degraded" | "down" | "unknown";
+
+function normalizeHealthBucket(raw: unknown): HealthHistoryBucket {
+  if (raw === "ok" || raw === "degraded" || raw === "down" || raw === "unknown") return raw;
+  return "unknown";
+}
+
+function normalizeBucketsArray(raw: unknown): HealthHistoryBucket[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const trimmed = raw.slice(-HEALTH_HISTORY_BUCKETS).map(normalizeHealthBucket);
+  if (trimmed.length < HEALTH_HISTORY_BUCKETS) {
+    const pad = Array<HealthHistoryBucket>(HEALTH_HISTORY_BUCKETS - trimmed.length).fill("unknown");
+    return [...pad, ...trimmed];
+  }
+  return trimmed;
+}
+
+/**
+ * Parse the optional 24-bucket health history response from `ext-stats.chost.dev/v1/relay/health.json`.
+ * Purely observational UI metadata — never used for routing.
+ */
+export function parseRelayHealthHistory(
+  raw: unknown,
+): ReadonlyMap<string, readonly HealthHistoryBucket[]> {
+  const out = new Map<string, readonly HealthHistoryBucket[]>();
+  if (!raw || typeof raw !== "object") return out;
+  const record = raw as Record<string, unknown>;
+  const source = record.nodes !== undefined ? record.nodes : record;
+
+  if (Array.isArray(source)) {
+    for (const item of source) {
+      if (!item || typeof item !== "object") continue;
+      const entry = item as Record<string, unknown>;
+      const id = typeof entry.id === "string" ? entry.id.trim().toLowerCase() : "";
+      if (!id) continue;
+      const buckets = normalizeBucketsArray(entry.buckets ?? entry.history ?? entry.hours);
+      if (buckets) out.set(id, buckets);
+    }
+    return out;
+  }
+
+  if (source && typeof source === "object") {
+    for (const [rawId, val] of Object.entries(source as Record<string, unknown>)) {
+      const id = rawId.trim().toLowerCase();
+      if (!id) continue;
+      const buckets = Array.isArray(val)
+        ? normalizeBucketsArray(val)
+        : val && typeof val === "object"
+          ? normalizeBucketsArray(
+              (val as Record<string, unknown>).buckets ??
+                (val as Record<string, unknown>).history ??
+                (val as Record<string, unknown>).hours,
+            )
+          : undefined;
+      if (buckets) out.set(id, buckets);
+    }
+  }
+  return out;
+}
+
+function resolveNodeStatus(node: WebRelayV2Node): WebRelayV2NodeStatus {
+  if (node.status) return node.status;
+  if (node.healthy === false) return "unavailable";
+  if (node.accepting === false) return "busy";
+  return "healthy";
+}
 
 /**
  * Registration and (in v1) the first certificate are one "preparing" step for users; certificates
@@ -38,6 +124,7 @@ function relayConnectingMessage(
 ): string {
   if (state.reason === "full") return t("connectDevices.relay.full");
   if (state.reason === "draining") return t("connectDevices.relay.draining");
+  if (state.reason === "quota-draining") return t("connectDevices.relay.quotaDraining");
   switch (state.errorCode) {
     case "timeout":
       return t("connectDevices.relay.connectionFailed.timeout");
@@ -65,10 +152,10 @@ export function RelayControl({
   kind,
   relay,
   protocol,
-  onProtocolChange: _onProtocolChange,
   busy,
   onChange,
   onRefresh,
+  onProbeNodes,
   onOpenV2Migration,
   v2MigrationPeerHint,
   children,
@@ -77,10 +164,10 @@ export function RelayControl({
   kind: WebRelayKind;
   relay: NonNullable<WebAccessState["relay"]>;
   protocol: WebRelayProtocol;
-  onProtocolChange(next: WebRelayProtocol): void;
   busy: boolean;
   onChange(enabled: boolean, settings?: WebRelaySetSettings): void;
   onRefresh(): void;
+  onProbeNodes?: (() => Promise<void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   children?: ReactNode;
@@ -132,6 +219,113 @@ export function RelayControl({
   const v2UrlInputId = useId();
   const v2UrlHint = useId();
   const v2PinHint = useId();
+
+  // Official Relay v2 two-layer read-only multi-node panel
+  const officialNodes = (relay.v2Nodes ?? []).filter(
+    (node) => node.tier === undefined || node.tier === "official",
+  );
+  const showOfficialMultiNodeStatus = official && isV2 && officialNodes.length >= 2;
+  const [nodesOpen, setNodesOpen] = useState(false);
+  const [probingNodes, setProbingNodes] = useState(false);
+  const [healthHistory, setHealthHistory] = useState<
+    ReadonlyMap<string, readonly HealthHistoryBucket[]>
+  >(() => new Map());
+  const nodesPanelId = useId();
+
+  // Fetch optional 24-bucket health history on-demand ONLY when Layer 2 is expanded.
+  useEffect(() => {
+    if (!nodesOpen || !showOfficialMultiNodeStatus) return;
+    if (typeof fetch !== "function") return;
+    let cancelled = false;
+    const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+    const timer = setTimeout(() => controller?.abort(), HEALTH_HISTORY_TIMEOUT_MS);
+
+    void fetch(OFFICIAL_RELAY_HEALTH_HISTORY_URL, {
+      cache: "no-store",
+      headers: { accept: "application/json" },
+      ...(controller ? { signal: controller.signal } : {}),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: unknown) => {
+        if (cancelled || !json) return;
+        const parsed = parseRelayHealthHistory(json);
+        if (parsed.size > 0) setHealthHistory(parsed);
+      })
+      .catch(() => {
+        // Silently hide history column when unavailable.
+      })
+      .finally(() => {
+        clearTimeout(timer);
+      });
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [nodesOpen, showOfficialMultiNodeStatus]);
+
+  const activeNode =
+    current && state.status === "connected"
+      ? officialNodes.find(
+          (node) =>
+            (state.nodeId !== undefined && node.id === state.nodeId) ||
+            (state.relayUrl !== undefined && node.url === state.relayUrl),
+        )
+      : undefined;
+  const resolveDisplayNodeStatus = (
+    node: WebRelayV2Node,
+    isConnectedActive: boolean,
+  ): WebRelayV2NodeStatus => {
+    const resolved = resolveNodeStatus(node);
+    if (isConnectedActive && resolved === "unavailable") return "healthy";
+    return resolved;
+  };
+  const activeRegionLabel =
+    activeNode?.label ??
+    activeNode?.region ??
+    (current && state.status === "connected" ? (state.nodeLabel ?? state.nodeId) : undefined);
+  const activeRttMs = activeNode?.rttMs !== undefined ? Math.round(activeNode.rttMs) : undefined;
+  const summaryDotStatus: WebRelayV2NodeStatus = activeNode
+    ? resolveDisplayNodeStatus(activeNode, true)
+    : current && state.status === "connected"
+      ? "healthy"
+      : officialNodes.some((node) => resolveNodeStatus(node) === "healthy")
+        ? "healthy"
+        : officialNodes.some((node) => resolveNodeStatus(node) === "busy")
+          ? "busy"
+          : "unavailable";
+  const summaryText =
+    activeRegionLabel !== undefined && activeRttMs !== undefined
+      ? t("connectDevices.relay.v2NodesSummaryWithRtt", {
+          region: activeRegionLabel,
+          ms: activeRttMs,
+          count: officialNodes.length,
+        })
+      : activeRegionLabel !== undefined
+        ? t("connectDevices.relay.v2NodesSummaryRegion", {
+            region: activeRegionLabel,
+            count: officialNodes.length,
+          })
+        : t("connectDevices.relay.v2NodesSummaryCount", {
+            count: officialNodes.length,
+          });
+  const anyNodeHasHistory = officialNodes.some((node) => healthHistory.has(node.id.toLowerCase()));
+
+  const handleRetestNodes = (): void => {
+    if (probingNodes || busy) return;
+    setProbingNodes(true);
+    const runProbe = onProbeNodes
+      ? onProbeNodes()
+      : adapter.accessToken.probeRelayNodes
+        ? adapter.accessToken.probeRelayNodes().then(() => {
+            onRefresh();
+          })
+        : Promise.resolve(onRefresh());
+    void Promise.resolve(runProbe)
+      .catch(() => undefined)
+      .finally(() => setProbingNodes(false));
+  };
 
   useEffect(() => {
     if (installCmdCopied === "idle") return;
@@ -223,13 +417,118 @@ export function RelayControl({
     if (v2ParsedFromLink) setV2ParsedFromLink(false);
   };
 
+  const officialMultiNodeSection = showOfficialMultiNodeStatus ? (
+    <div className={css.stackSm} data-relay-v2-nodes="">
+      <button
+        type="button"
+        className={css.v2NodesSummaryBtn}
+        aria-expanded={nodesOpen}
+        aria-controls={nodesPanelId}
+        data-relay-v2-nodes-summary=""
+        onClick={() => setNodesOpen((open) => !open)}
+      >
+        <span
+          className={css.v2NodeStatusDot}
+          data-node-status={summaryDotStatus}
+          aria-hidden="true"
+        />
+        <span className={css.v2NodesSummaryText}>{summaryText}</span>
+        <ChevronRight
+          size={14}
+          strokeWidth={1.7}
+          className={nodesOpen ? css.v2NodeChevronOpen : css.v2NodeChevron}
+          aria-hidden="true"
+        />
+      </button>
+      {nodesOpen && (
+        <div id={nodesPanelId} className={css.subpanel} data-relay-v2-nodes-panel="">
+          <ul className={css.subpanelList}>
+            {officialNodes.map((node) => {
+              const isCurrentNode = activeNode?.id === node.id;
+              const nodeStatus = resolveDisplayNodeStatus(node, isCurrentNode);
+              const buckets = healthHistory.get(node.id.toLowerCase());
+              const statusLabel =
+                nodeStatus === "healthy"
+                  ? t("connectDevices.relay.v2NodeStatusHealthy")
+                  : nodeStatus === "busy"
+                    ? t("connectDevices.relay.v2NodeStatusBusy")
+                    : t("connectDevices.relay.v2NodeStatusUnavailable");
+              return (
+                <li
+                  key={node.id}
+                  className={css.v2NodeListItem}
+                  data-relay-v2-node-row={node.id}
+                  data-current={isCurrentNode ? "true" : undefined}
+                >
+                  <div className={css.rowFlex}>
+                    <span
+                      className={css.v2NodeStatusDot}
+                      data-node-status={nodeStatus}
+                      aria-hidden="true"
+                    />
+                    <span className={css.itemName}>{node.label ?? node.region ?? node.id}</span>
+                    {isCurrentNode && (
+                      <Tag tone="success">{t("connectDevices.relay.v2NodeCurrent")}</Tag>
+                    )}
+                    <span className={css.v2NodeStatusText} data-node-status={nodeStatus}>
+                      {statusLabel}
+                    </span>
+                  </div>
+                  <div className={css.v2NodeMetrics}>
+                    {anyNodeHasHistory && buckets !== undefined && (
+                      <span
+                        className={css.v2NodeHistoryBar}
+                        data-relay-v2-health-bar={node.id}
+                        role="img"
+                        aria-label={t("connectDevices.relay.v2NodeHistory24h")}
+                      >
+                        {buckets.map((bucket, idx) => (
+                          <span
+                            key={idx}
+                            className={css.v2NodeHistorySegment}
+                            data-bucket={bucket}
+                          />
+                        ))}
+                      </span>
+                    )}
+                    <span className={css.v2NodeRtt}>
+                      {node.rttMs !== undefined && nodeStatus !== "unavailable"
+                        ? t("connectDevices.relay.v2NodeRtt", { ms: Math.round(node.rttMs) })
+                        : "—"}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className={css.v2NodesFooter} data-relay-v2-nodes-footer="">
+            <span className={css.meta}>{t("connectDevices.relay.v2NodesAutoNote")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy || probingNodes}
+              aria-busy={probingNodes}
+              data-relay-v2-retest=""
+              onClick={handleRetestNodes}
+            >
+              <RefreshCw
+                size={12}
+                strokeWidth={1.7}
+                className={probingNodes ? css.spin : undefined}
+                aria-hidden="true"
+              />
+              <span>{t("connectDevices.relay.v2NodesRetest")}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   return (
-    <div
-      className={css.connectionHelp}
-      data-relay-status={state.status}
-      data-relay-protocol={protocol}
-    >
-      <div className={css.connectionHelp}>
+    <div className={css.stackSm} data-relay-status={state.status} data-relay-protocol={protocol}>
+      <div className={css.stackSm}>
         {activeAddressLabel && (
           <p className={css.meta}>
             {t("connectDevices.selfRelay.address", { host: activeAddressLabel })}
@@ -253,14 +552,18 @@ export function RelayControl({
         {paused && (
           <p className={css.meta}>{failure?.detail ?? t("connectDevices.relay.unreachable")}</p>
         )}
+        {officialMultiNodeSection}
         {state.status === "off" ? (
           <form
-            className={css.connectionHelp}
+            className={css.stackSm}
             onSubmit={(event) => {
               event.preventDefault();
               if (isV2) {
                 if (official) {
-                  onChange(true, { kind: "official", protocol: "v2" });
+                  onChange(true, {
+                    kind: "official",
+                    protocol: "v2",
+                  });
                   return;
                 }
                 const resolvedUrl = parsedV2?.relayUrl ?? trimmedV2Url;
@@ -284,13 +587,13 @@ export function RelayControl({
             }}
           >
             {isV2 && !official && (
-              <div className={css.v2SetupFlow} data-self-relay-v2-setup="">
-                <div className={css.v2SetupStep}>
-                  <div className={css.v2StepHeader}>
+              <div className={css.stack} data-self-relay-v2-setup="">
+                <div className={css.stackSm}>
+                  <div className={css.rowInline}>
                     <span className={css.v2StepBadge} aria-hidden="true">
                       1
                     </span>
-                    <span className={css.v2StepTitle}>
+                    <span className={css.itemName}>
                       {t("connectDevices.selfRelay.v2Step1Title")}
                     </span>
                   </div>
@@ -302,7 +605,6 @@ export function RelayControl({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className={css.v2CmdCopyBtn}
                       disabled={busy}
                       onClick={() => {
                         void adapter.copyText(SELF_HOSTED_V2_INSTALL_CMD).then(
@@ -346,19 +648,19 @@ export function RelayControl({
                   </p>
                 </div>
 
-                <div className={css.v2SetupStep}>
-                  <label className={css.v2StepHeader} htmlFor={v2UrlInputId}>
+                <div className={css.stackSm}>
+                  <label className={css.rowInline} htmlFor={v2UrlInputId}>
                     <span className={css.v2StepBadge} aria-hidden="true">
                       2
                     </span>
-                    <span className={css.v2StepTitle}>
+                    <span className={css.itemName}>
                       {t("connectDevices.selfRelay.v2Step2Title")}
                     </span>
                   </label>
-                  <div className={css.v2LinkRow}>
+                  <div className={css.actions}>
                     <input
                       id={v2UrlInputId}
-                      className={css.input}
+                      className={`${settingsControlStyles.input} ${css.addressInput}`}
                       value={v2UrlInput}
                       placeholder="https://...#accessKey=chrv2_..."
                       onChange={(event) => handleV2UrlChange(event.target.value)}
@@ -370,7 +672,8 @@ export function RelayControl({
                     />
                     <Button
                       type="submit"
-                      variant="primary"
+                      variant="tinted"
+                      className={settingsControlStyles.tintedAction}
                       disabled={busy || blocked || !validV2Url || invalidV2Pin}
                       aria-busy={busy}
                     >
@@ -394,7 +697,7 @@ export function RelayControl({
                       {t("connectDevices.selfRelay.v2InvalidUrl")}
                     </p>
                   )}
-                  <div className={css.v2ManualDisclosure} data-self-relay-manual-toggle="">
+                  <div className={css.stackSm} data-self-relay-manual-toggle="">
                     <DisclosureRow
                       icon={<KeyRound size={13} strokeWidth={1.7} />}
                       title={t("connectDevices.selfRelay.v2ManualKeyToggle")}
@@ -402,15 +705,15 @@ export function RelayControl({
                       expandable
                       expandOnRowClick
                       onToggle={() => setV2ManualOpen((open) => !open)}
-                      rowClassName={css.v2ManualRow}
-                      titleClassName={css.v2ManualTitle}
+                      rowClassName={css.compactDisclosureRow}
+                      titleClassName={css.compactDisclosureTitle}
                     >
                       <div className={css.v2ManualFields}>
-                        <label className={`${css.relayField} ${css.notice}`}>
+                        <label className={`${css.routeText} ${css.notice}`}>
                           {t("connectDevices.selfRelay.v2AccessKey")}
                           <input
                             type="password"
-                            className={css.input}
+                            className={settingsControlStyles.input}
                             value={v2AccessKey}
                             placeholder={t(
                               relay.v2AccessKeyConfigured
@@ -426,10 +729,10 @@ export function RelayControl({
                         </label>
                         {showV2PinField && (
                           <>
-                            <label className={`${css.relayField} ${css.notice}`}>
+                            <label className={`${css.routeText} ${css.notice}`}>
                               {t("connectDevices.selfRelay.v2Pin")}
                               <input
-                                className={css.input}
+                                className={settingsControlStyles.input}
                                 value={v2Pin}
                                 placeholder="base64url SPKI SHA-256 (43 chars)"
                                 onChange={(event) => setV2Pin(event.target.value)}
@@ -461,11 +764,11 @@ export function RelayControl({
             )}
 
             {!isV2 && !official && (
-              <div className={css.relayFields}>
-                <label className={`${css.relayField} ${css.notice}`}>
+              <div className={css.stackSm}>
+                <label className={`${css.routeText} ${css.notice}`}>
                   {t("connectDevices.selfRelay.host")}
                   <input
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={domain}
                     placeholder="example.com"
                     onChange={(event) => setDomain(event.target.value.toLowerCase())}
@@ -487,10 +790,10 @@ export function RelayControl({
                       : "connectDevices.selfRelay.hostHint",
                   )}
                 </p>
-                <label className={`${css.relayField} ${css.notice}`}>
+                <label className={`${css.routeText} ${css.notice}`}>
                   {t("connectDevices.selfRelay.name")}
                   <input
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={name}
                     placeholder="mycomputer"
                     onChange={(event) => setName(event.target.value.toLowerCase())}
@@ -534,7 +837,7 @@ export function RelayControl({
             )}
 
             {!isV2 && official && hostname === undefined && (
-              <div className={css.relayFields}>
+              <div className={css.stackSm}>
                 {showInvite && (
                   <p className={css.meta}>
                     {t("connectDevices.relay.beta")}{" "}
@@ -548,10 +851,10 @@ export function RelayControl({
                     </a>
                   </p>
                 )}
-                <label className={`${css.relayField} ${css.notice}`}>
+                <label className={`${css.routeText} ${css.notice}`}>
                   {t("connectDevices.relay.name")}
                   <input
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={name}
                     onChange={(event) => setName(event.target.value)}
                     pattern="[a-z0-9]{4,20}"
@@ -566,10 +869,10 @@ export function RelayControl({
                   {t("connectDevices.relay.nameHint")}
                 </p>
                 {showInvite && (
-                  <label className={`${css.relayField} ${css.notice}`}>
+                  <label className={`${css.routeText} ${css.notice}`}>
                     {t("connectDevices.relay.inviteLabel")}
                     <input
-                      className={css.input}
+                      className={settingsControlStyles.input}
                       value={invite}
                       onChange={(event) => setInvite(event.target.value)}
                       autoCapitalize="none"
@@ -585,7 +888,8 @@ export function RelayControl({
               <div className={css.actions}>
                 <Button
                   type="submit"
-                  variant="primary"
+                  variant="tinted"
+                  className={settingsControlStyles.tintedAction}
                   disabled={
                     busy ||
                     blocked ||
@@ -612,7 +916,7 @@ export function RelayControl({
           <>
             {children}
             {usable ? (
-              <div className={css.relayFooterActions}>
+              <div className={css.actions}>
                 <button
                   type="button"
                   className={css.quietDangerButton}
@@ -625,10 +929,20 @@ export function RelayControl({
               </div>
             ) : (
               <div className={css.actions}>
-                <Button variant="outline" disabled={busy} onClick={onRefresh}>
+                <Button
+                  variant="outline"
+                  className={css.inlineAction}
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
                   {t("connectDevices.refresh")}
                 </Button>
-                <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
+                <Button
+                  variant="outline"
+                  className={css.inlineAction}
+                  disabled={busy}
+                  onClick={() => onChange(false, { kind })}
+                >
                   {t("connectDevices.relay.disable")}
                 </Button>
               </div>
@@ -638,7 +952,7 @@ export function RelayControl({
               !isV2 &&
               state.status === "connected" &&
               onOpenV2Migration !== undefined && (
-                <div className={css.v2UpgradeCard} data-relay-v2-upgrade-card="">
+                <div className={css.subpanel} data-relay-v2-upgrade-card="">
                   <div className={css.v2UpgradeHeader}>
                     <Zap
                       size={15}
@@ -648,13 +962,11 @@ export function RelayControl({
                     />
                     <span>{t("connectDevices.relay.v2Upgrade.title")}</span>
                   </div>
-                  <p className={css.v2UpgradeDescription}>
-                    {t("connectDevices.relay.v2Upgrade.description")}
-                  </p>
+                  <p className={css.notice}>{t("connectDevices.relay.v2Upgrade.description")}</p>
                   {v2MigrationPeerHint !== undefined && (
-                    <p className={css.v2UpgradePeerNote}>{v2MigrationPeerHint}</p>
+                    <p className={`${css.meta} ${css.tabular}`}>{v2MigrationPeerHint}</p>
                   )}
-                  <div className={css.v2UpgradeActions}>
+                  <div className={css.actions}>
                     <Button variant="outline" size="sm" disabled={busy} onClick={onOpenV2Migration}>
                       <span>{t("connectDevices.relay.v2Upgrade.cta")}</span>
                       <ExternalLink size={13} strokeWidth={1.7} />

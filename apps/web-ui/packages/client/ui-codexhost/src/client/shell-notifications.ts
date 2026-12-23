@@ -51,6 +51,7 @@ type NativeShellWindow = Window & {
   __codexhostNotifications?: Partial<ShellNotificationBridge>;
   __CODEXHOST_DESKTOP_SHELL__?: boolean;
   __CODEXHOST_NATIVE_SHELL__?: boolean;
+  __codexhostMobileHostSwitcher?: unknown;
   __codexhostAndroidHostSwitcher?: unknown;
 };
 
@@ -86,6 +87,7 @@ export function isNativeShell(
   return (
     candidate.__CODEXHOST_DESKTOP_SHELL__ === true ||
     candidate.__CODEXHOST_NATIVE_SHELL__ === true ||
+    candidate.__codexhostMobileHostSwitcher != null ||
     candidate.__codexhostAndroidHostSwitcher != null
   );
 }

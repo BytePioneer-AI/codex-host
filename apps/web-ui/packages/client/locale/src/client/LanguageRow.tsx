@@ -8,7 +8,7 @@ import clsx from "clsx";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { createLanguageRowStore } from "./settings-store.ts";
-import { preferenceRowStyles as css } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SettingsRow, preferenceRowStyles as css } from "@deepseek-ai/dsh-client-ui-primitives";
 
 /** Injected business face: the preference write (t rides the standard locale seat). */
 export interface LanguageRowInjected {
@@ -55,43 +55,42 @@ export function LanguageRow({ t, setLocale, useStore }: LanguageRowComponentProp
   } as CSSProperties;
 
   return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title} id={titleId}>
-          {t("language.title")}
+    <SettingsRow
+      title={t("language.title")}
+      titleId={titleId}
+      control={
+        <div
+          className={clsx(css.choices, css.choicesSliding)}
+          style={indicatorStyle}
+          role="group"
+          aria-labelledby={titleId}
+        >
+          <span aria-hidden="true" className={css.choiceIndicator} />
+          {options.map((option) => {
+            const selected = option.id === optimistic;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                className={css.choice}
+                lang={option.id}
+                aria-pressed={selected}
+                onClick={() => {
+                  if (option.id === optimistic) return;
+                  setOptimistic(option.id);
+                  if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+                  rafRef.current = window.requestAnimationFrame(() => {
+                    rafRef.current = null;
+                    setLocale(option.id);
+                  });
+                }}
+              >
+                {option.label}
+              </button>
+            );
+          })}
         </div>
-      </div>
-      <div
-        className={clsx(css.choices, css.choicesSliding)}
-        style={indicatorStyle}
-        role="group"
-        aria-labelledby={titleId}
-      >
-        <span aria-hidden="true" className={css.choiceIndicator} />
-        {options.map((option) => {
-          const selected = option.id === optimistic;
-          return (
-            <button
-              key={option.id}
-              type="button"
-              className={css.choice}
-              lang={option.id}
-              aria-pressed={selected}
-              onClick={() => {
-                if (option.id === optimistic) return;
-                setOptimistic(option.id);
-                if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
-                rafRef.current = window.requestAnimationFrame(() => {
-                  rafRef.current = null;
-                  setLocale(option.id);
-                });
-              }}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
-    </div>
+      }
+    />
   );
 }

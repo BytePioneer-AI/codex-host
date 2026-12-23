@@ -3,8 +3,13 @@
  * preference ledger and group rows by domain so each page stays focused and
  * scannable.
  */
-import { useId, useState } from "react";
-import { DisclosureRow, IconSlidersTwoOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { useState } from "react";
+import {
+  DisclosureRow,
+  IconSlidersTwoOutlineRegular,
+  SettingsGroup,
+  SettingsPage,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   HostObservable,
   InjectFace,
@@ -97,7 +102,6 @@ function GroupedPreferencesSection({
   t: GeneralSectionComponentProps["t"];
   useItems: GeneralSectionComponentProps["useItems"];
 }) {
-  const headingId = useId();
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const renderItem = useRenderGeneralItem();
   const items = useItems((value) => value);
@@ -114,30 +118,17 @@ function GroupedPreferencesSection({
   const resolvedAdvancedItems = items.filter((id) => advancedItems.includes(id));
 
   return (
-    <div className={css.section}>
-      <header className={css.heading}>
-        <h2 className={css.title}>{t(titleKey)}</h2>
-        <p className={css.description}>{t(descriptionKey)}</p>
-      </header>
+    <SettingsPage title={t(titleKey)} description={t(descriptionKey)}>
       {resolvedGroups
         .filter((group) => group.items.length > 0)
         .map((group) => (
-          <section
-            className={css.group}
-            key={group.title}
-            aria-labelledby={`${headingId}-${group.title}`}
-          >
-            <h3 className={css.groupTitle} id={`${headingId}-${group.title}`}>
-              {t(group.title)}
-            </h3>
-            <div className={css.card}>
-              {group.items.map((id) => (
-                <div className={css.item} key={id}>
-                  {renderItem(id)}
-                </div>
-              ))}
-            </div>
-          </section>
+          <SettingsGroup key={group.title} title={t(group.title)}>
+            {group.items.map((id) => (
+              <div className={css.item} key={id}>
+                {renderItem(id)}
+              </div>
+            ))}
+          </SettingsGroup>
         ))}
       {resolvedAdvancedItems.length > 0 && (
         <section className={css.advanced} aria-label={t("general.advanced")}>
@@ -151,17 +142,17 @@ function GroupedPreferencesSection({
             titleClassName={css.advancedTitle}
             onToggle={() => setAdvancedOpen((value) => !value)}
           >
-            <div className={css.card}>
+            <SettingsGroup aria-label={t("general.advanced")} className={css.advancedGroup}>
               {resolvedAdvancedItems.map((id) => (
                 <div className={css.item} key={id}>
                   {renderItem(id)}
                 </div>
               ))}
-            </div>
+            </SettingsGroup>
           </DisclosureRow>
         </section>
       )}
-    </div>
+    </SettingsPage>
   );
 }
 

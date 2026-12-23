@@ -228,3 +228,40 @@ it("does not interpret ordinary dollar-prefixed text as a selected Skill", async
   expect(calls).toContainEqual({ method: "turn/start", params: { threadId: "official", input } });
   expect(calls.some(({ method }) => method === "skills/list")).toBe(false);
 });
+
+it("restores every Codex Skill carrier and resolves each distinct Skill once", async () => {
+  const { calls, send } = await officialFixture();
+  const link = (invocation: string) => `[@${invocation}](${harnessCommandMentionPath(invocation)})`;
+  const input = [
+    {
+      type: "text",
+      text: `Run ${link("$build")} with ${link("$test")} and ${link("$build")} again`,
+    },
+  ];
+  expect(await send("turn/start", { input })).not.toHaveProperty("error");
+  expect(calls).toContainEqual({
+    method: "turn/start",
+    params: {
+      threadId: "official",
+      input: [
+        { type: "text", text: "Run $build with $test and $build again" },
+        { type: "skill", name: "build", path: workspaceSkill.path },
+        { type: "skill", name: "test", path: workspaceSkill.path },
+      ],
+    },
+  });
+  expect(calls.filter(({ method }) => method === "skills/list")).toEqual([
+    { method: "skills/list", params: { cwds: ["/workspace"] } },
+  ]);
+});
+
+it("rejects the submission when any later-mentioned Codex Skill is unavailable", async () => {
+  const { calls, send } = await officialFixture();
+  const link = (invocation: string) => `[@${invocation}](${harnessCommandMentionPath(invocation)})`;
+  expect(
+    await send("turn/start", {
+      input: [{ type: "text", text: `Use ${link("$build")} and ${link("$missing")}` }],
+    }),
+  ).toHaveProperty("error.message", "Codex Skill 'missing' is unavailable");
+  expect(calls.some(({ method }) => method === "turn/start")).toBe(false);
+});

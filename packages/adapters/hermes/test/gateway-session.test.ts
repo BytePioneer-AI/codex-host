@@ -814,6 +814,62 @@ describe("Hermes gateway native turn projection", () => {
       ),
     ).rejects.toThrow("unavailable");
   });
+  it.each([
+    [{ status: "preview", lines: ["Preview only"] }, undefined, "cancelled"],
+    [{ status: "noop", message: "Nothing to compress" }, "noop", "cancelled"],
+    [
+      { compressed: false, lock_held: true, message: "Compression already running" },
+      undefined,
+      "cancelled",
+    ],
+    [{ lock_held: true }, undefined, "cancelled"],
+    [{ target_session_id: "next", message_count: 4 }, "committed", "succeeded"],
+    [{ status: "compressed" }, "committed", "succeeded"],
+    [{ status: "aborted", summary: { aborted: true } }, "failed", "failed"],
+    [{ status: "unrecognized" }, "unconfirmed", "failed"],
+  ] as const)("preserves the manual compression receipt for %j", async (reply, status, outcome) => {
+    const f = fixture();
+    const request = f.request.getMockImplementation()!;
+    f.request.mockImplementation(async (method, ...args) =>
+      method === "session.mutate" && args[0]?.operation === "compress"
+        ? reply
+        : request(method, ...args),
+    );
+    const session = makeSession(f);
+    try {
+      const outputs = outputsUntilComplete(session);
+      await session.commands.execute({
+        turnId: hostTurnIdSchema.parse("manual-compression"),
+        commandId: "hermes.compress",
+      });
+      const completed = await outputs;
+      if ("lock_held" in reply) {
+        const message = completed.find(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "item.completed" &&
+            o.event.snapshot.item.type === "agentMessage",
+        );
+        expect(message).toHaveProperty(
+          "event.snapshot.item.text",
+          "message" in reply ? reply.message : "Compression skipped: could not acquire the lock",
+        );
+      }
+      const receipt = completed.find(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.snapshot.item.type === "contextCompaction",
+      );
+      expect(receipt).toMatchObject({ event: { snapshot: { outcome: { status: outcome } } } });
+      if (status === undefined)
+        expect(receipt).not.toHaveProperty("event.snapshot.item.compactionResult");
+      else expect(receipt).toHaveProperty("event.snapshot.item.compactionResult", status);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("reports native summary-generation abort as failed compression, not user cancellation", async () => {
     const f = fixture();
     const request = f.request.getMockImplementation();

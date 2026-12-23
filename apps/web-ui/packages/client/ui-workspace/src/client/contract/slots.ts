@@ -146,7 +146,7 @@ export interface SidebarGroupMemberItem {
   /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
   readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
-  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  /** Whether this member Thread can be opened from the Web sidebar (false for offline uncached or transitive foreign-peer members). */
   readonly openable: boolean;
   readonly remote?:
     | {
@@ -242,6 +242,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     };
     /** Same per-session identity presentation, owned by the separate horizontal shortcuts entry. */
     "workspace.recent.shortcut.identity": {
+      kind: "list";
+      scope: "root";
+      owner: SessionRowScheduleOwnerProps;
+    };
+    /** Same per-session identity presentation, owned by the Hero recent-sessions resume strip. */
+    "workspace.hero.recent.identity": {
       kind: "list";
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
@@ -803,4 +809,15 @@ export type WorkspacePickerProps = PropsRuntime<"conversation.hero.workspace"> &
   PropsRenderSlots<"conversation.hero.workspace.directoryFlow"> &
   Omit<WorkspacePickerInjected, "hooks"> &
   PropsHooks<WorkspacePickerInjected["hooks"]> &
+  PropsLocale<"workspace">;
+
+/** Injected callback for opening a recent Session from the Hero resume strip. */
+export type HeroRecentSessionsInjected = {
+  openSession: (id: SessionId) => void;
+};
+
+/** Full Hero recent-sessions strip props. */
+export type HeroRecentSessionsProps = PropsRuntime<"conversation.hero.recent"> &
+  PropsRenderSlots<"workspace.hero.recent.identity"> &
+  HeroRecentSessionsInjected &
   PropsLocale<"workspace">;

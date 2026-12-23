@@ -78,6 +78,10 @@ export function projectCredentialError() {
 export class ProjectToken {
   #cached: { scope: string; token: string; expiresAt: number; fingerprint: string } | undefined;
 
+  invalidate(token: string): void {
+    if (this.#cached?.token === token) this.#cached = undefined;
+  }
+
   async resolve(
     credential: ProjectCredential,
     appVersion: string,

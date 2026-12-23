@@ -929,6 +929,7 @@ return { source: "tunnel", verified: false, response: fallbackRes, body: null };
 }
 const CLOSE_CODE_BAD_REQUEST = 4400;
 const CLOSE_CODE_UNAUTHORIZED = 4401;
+const CLOSE_CODE_FORBIDDEN = 4403;
 const CLOSE_CODE_OFFLINE = 4404;
 const CLOSE_CODE_TIMEOUT = 4408;
 const CLOSE_CODE_REPLACED = 4409;
@@ -1033,6 +1034,16 @@ parsed.search = "";
 parsed.hash = "";
 return parsed.toString();
 }
+function buildRelayNodesUrl(entryUrl) {
+const parsed = new URL(entryUrl);
+if (parsed.protocol === "wss:") parsed.protocol = "https:";
+else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+const basePath = parsed.pathname.replace(/\/index\.html$/iu, "").replace(/\/+$/, "");
+parsed.pathname = `${basePath}/v2/nodes.json`;
+parsed.search = "";
+parsed.hash = "";
+return parsed.toString();
+}
 class RelayV2MuxSession {
 constructor({
 relayUrl,
@@ -1081,10 +1092,10 @@ this._sendChain = Promise.resolve();
 this._recvChain = Promise.resolve();
 this._readyWaiters = [];
 }
-start() {
+start({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
 this._closedByUser = false;
 this._clearTimers();
-this._openSocket();
+this._openSocket({ prePairedWs, pairedCdnBaseUrl });
 }
 retryNow() {
 if (this._closedByUser) return;
@@ -1099,6 +1110,37 @@ if (!preserve) {
 this._failAllStreams(new Error("Reconnecting tunnel"));
 }
 this._openSocket();
+}
+switchRelayUrl(
+nextRelayUrl,
+{ prePairedWs = null, pairedCdnBaseUrl = "", WebSocketImpl = null, pin = undefined } = {},
+) {
+if (this._closedByUser || !nextRelayUrl) {
+if (prePairedWs) {
+try {
+prePairedWs.close(1000, "cancelled");
+} catch {
+}
+}
+return;
+}
+if (
+nextRelayUrl === this.relayUrl &&
+!prePairedWs &&
+(!WebSocketImpl || WebSocketImpl === this._WebSocket) &&
+(pin === undefined || pin === this.pin)
+) {
+return;
+}
+this.relayUrl = nextRelayUrl;
+if (WebSocketImpl) this._WebSocket = WebSocketImpl;
+if (pin !== undefined) this.pin = pin;
+this._reconnectAttempt = 0;
+this._clearTimers();
+this._clearResumeState();
+this._teardownSocket({ preserveSession: false });
+this._failAllStreams(new Error("Switching relay node"));
+this._openSocket({ prePairedWs, pairedCdnBaseUrl });
 }
 probeLiveness({ timeoutMs } = {}) {
 if (this._closedByUser) return Promise.resolve(false);
@@ -1330,9 +1372,16 @@ if (w.timer) clearTimeout(w.timer);
 w.reject(err);
 }
 }
-_openSocket() {
-const preserveSession = this._hasResumableSession();
+_openSocket({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+const preserveSession = !prePairedWs && this._hasResumableSession();
 this._teardownSocket({ preserveSession });
+let ws;
+if (prePairedWs) {
+ws = prePairedWs;
+ws.binaryType = "arraybuffer";
+this._ws = ws;
+this.pairedCdnBaseUrl = typeof pairedCdnBaseUrl === "string" ? pairedCdnBaseUrl.trim() : "";
+} else {
 let wsUrl;
 try {
 wsUrl = buildRelayConnectWsUrl(this.relayUrl, this.hostId);
@@ -1342,10 +1391,12 @@ return;
 }
 this._setState("connecting", { attempt: this._reconnectAttempt, resuming: preserveSession });
 this.pairedCdnBaseUrl = "";
-const ws = new this._WebSocket(wsUrl);
+ws = new this._WebSocket(wsUrl);
 ws.binaryType = "arraybuffer";
 this._ws = ws;
-let phase = "pairing"; // pairing -> resuming | handshaking -> ready
+}
+let phase = prePairedWs ? "handshaking" : "pairing"; // pairing -> resuming | handshaking -> ready
+let opened = Boolean(prePairedWs);
 let finishHandshake = null;
 let pendingResume = null;
 let drainDelayMs = null;
@@ -1398,8 +1449,10 @@ this._rejectReadyWaiters(err);
 ws.close(CLOSE_CODE_UNAUTHORIZED, "handshake init failed");
 });
 };
+armHandshakeTimeout();
 ws.onopen = () => {
 if (this._ws !== ws) return;
+opened = true;
 armHandshakeTimeout();
 };
 ws.onmessage = (event) => {
@@ -1665,9 +1718,12 @@ this._clearAckTimer();
 this._clearActiveProbe(false);
 this._ws = null;
 this._transportReady = false;
+const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
+const lowerCloseReason = closeReason.toLowerCase();
 const preserve =
 !this._closedByUser &&
 event.code !== CLOSE_CODE_UNAUTHORIZED &&
+event.code !== CLOSE_CODE_FORBIDDEN &&
 this.state !== "auth-error" &&
 this._hasResumableSession() &&
 (phase === "ready" || this._disconnectedAt > 0);
@@ -1682,13 +1738,34 @@ if (this._closedByUser) return;
 if (event.code === CLOSE_CODE_UNAUTHORIZED || this.state === "auth-error") {
 const err = new Error("Access key rejected by host");
 err.code = "AUTH_FAILED";
-this._setState("auth-error", { code: event.code });
+this._setState("auth-error", {
+code: event.code,
+closeReason,
+nodeFailoverEligible: false,
+});
+this._rejectReadyWaiters(err);
+return;
+}
+if (event.code === CLOSE_CODE_FORBIDDEN) {
+const err = new Error("Host disabled on relay");
+err.code = "HOST_DISABLED";
+this._setState("error", {
+reason: "disabled",
+closeReason: closeReason || "disabled",
+code: event.code,
+nodeFailoverEligible: false,
+});
 this._rejectReadyWaiters(err);
 return;
 }
 if (drainDelayMs !== null) {
 const waitMs = Math.max(250, drainDelayMs);
-this._scheduleReconnect(waitMs, "draining", { code: event.code, retryInMs: waitMs });
+this._scheduleReconnect(waitMs, "draining", {
+code: event.code,
+closeReason,
+retryInMs: waitMs,
+nodeFailoverEligible: true,
+});
 return;
 }
 const backoff =
@@ -1698,25 +1775,49 @@ if (event.code === CLOSE_CODE_OFFLINE) {
 const offlineWait = Math.max(backoff, 1500);
 this._scheduleReconnect(offlineWait, "offline", {
 code: event.code,
+closeReason,
 retryInMs: offlineWait,
+nodeFailoverEligible: true,
 });
 return;
 }
 if (event.code === CLOSE_CODE_TOO_MANY) {
-this._scheduleReconnect(Math.max(backoff, 4000), "error", {
-reason: "too-many",
+const isNodeMonthlyQuota =
+lowerCloseReason === "monthly_quota_draining" ||
+lowerCloseReason === "monthly_quota_exceeded";
+const reason = isNodeMonthlyQuota
+? lowerCloseReason
+: lowerCloseReason === "daily_quota_exceeded"
+? "daily_quota_exceeded"
+: "too-many";
+const waitMs = Math.max(backoff, 4000);
+this._scheduleReconnect(waitMs, "error", {
+reason,
+closeReason,
 code: event.code,
-retryInMs: Math.max(backoff, 4000),
+retryInMs: waitMs,
+nodeFailoverEligible: isNodeMonthlyQuota,
 });
 return;
 }
+const preUpgradeFailure = !opened;
 this._scheduleReconnect(backoff, "reconnecting", {
 code: event.code,
-reason: event.reason || "disconnected",
+reason: closeReason || "disconnected",
+closeReason,
 retryInMs: backoff,
 resumable: preserve,
+preUpgradeFailure,
+nodeFailoverEligible: !preserve || preUpgradeFailure,
 });
 };
+if (prePairedWs) {
+this._setState("handshaking", {
+pairedCdnBaseUrl: this.pairedCdnBaseUrl,
+resuming: false,
+});
+startFullHandshake();
+}
 }
 _scheduleReconnect(delayMs, stateName, detail) {
 this._setState(stateName, detail);
@@ -3613,8 +3714,481 @@ return await decodeQrFromSource(img, { multiScale: true });
 URL.revokeObjectURL(url);
 }
 }
+const PINNED_NODE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const PINNED_SPKI_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
+const STD_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const STD_BASE64_DECODE = (() => {
+const table = new Int16Array(128).fill(-1);
+for (let i = 0; i < STD_BASE64_ALPHABET.length; i += 1) {
+table[STD_BASE64_ALPHABET.charCodeAt(i)] = i;
+}
+return table;
+})();
+function getNativeRelayTransport(win = globalThis) {
+const bridge = win && typeof win === "object" ? win.__codexhostNativeRelayTransport : null;
+if (!bridge || typeof bridge !== "object") return null;
+if (bridge.version !== 1 || bridge.supportsPinnedIp !== true) return null;
+if (
+typeof bridge.fetchJson !== "function" ||
+typeof bridge.openWebSocket !== "function" ||
+typeof bridge.sendWebSocketText !== "function" ||
+typeof bridge.sendWebSocketBinary !== "function" ||
+typeof bridge.closeWebSocket !== "function"
+) {
+return null;
+}
+return bridge;
+}
+function encodeNativeBridgeBase64(input) {
+const bytes =
+input instanceof Uint8Array
+? input
+: input instanceof ArrayBuffer
+? new Uint8Array(input)
+: ArrayBuffer.isView(input)
+? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+: new Uint8Array(0);
+if (bytes.byteLength === 0) return "";
+let out = "";
+for (let i = 0; i < bytes.byteLength; i += 3) {
+const b0 = bytes[i];
+const has1 = i + 1 < bytes.byteLength;
+const has2 = i + 2 < bytes.byteLength;
+const b1 = has1 ? bytes[i + 1] : 0;
+const b2 = has2 ? bytes[i + 2] : 0;
+out += STD_BASE64_ALPHABET[b0 >>> 2];
+out += STD_BASE64_ALPHABET[((b0 & 0x03) << 4) | (b1 >>> 4)];
+out += has1 ? STD_BASE64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >>> 6)] : "=";
+out += has2 ? STD_BASE64_ALPHABET[b2 & 0x3f] : "=";
+}
+return out;
+}
+function decodeNativeBridgeBase64(raw) {
+if (typeof raw !== "string" || raw.length === 0) return new Uint8Array(0);
+const cleaned = raw.replace(/\s+/g, "");
+if (cleaned.length === 0) return new Uint8Array(0);
+const padLen = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+const effectiveLen = cleaned.length - padLen;
+const byteLen = Math.floor((effectiveLen * 3) / 4);
+const out = new Uint8Array(byteLen);
+let offset = 0;
+for (let i = 0; i < effectiveLen; i += 4) {
+const code0 = cleaned.charCodeAt(i);
+const code1 = cleaned.charCodeAt(i + 1);
+const c0 = code0 < 128 ? STD_BASE64_DECODE[code0] : -1;
+const c1 = code1 < 128 ? STD_BASE64_DECODE[code1] : -1;
+const has2 = i + 2 < effectiveLen;
+const has3 = i + 3 < effectiveLen;
+const code2 = has2 ? cleaned.charCodeAt(i + 2) : -1;
+const code3 = has3 ? cleaned.charCodeAt(i + 3) : -1;
+const c2 = has2 ? (code2 < 128 ? STD_BASE64_DECODE[code2] : -1) : -2;
+const c3 = has3 ? (code3 < 128 ? STD_BASE64_DECODE[code3] : -1) : -2;
+if (c0 < 0 || c1 < 0 || c2 === -1 || c3 === -1) {
+throw new Error("Invalid base64 payload from native relay bridge");
+}
+if (offset < byteLen) out[offset++] = (c0 << 2) | (c1 >>> 4);
+if (c2 >= 0 && offset < byteLen) out[offset++] = ((c1 & 0x0f) << 4) | (c2 >>> 2);
+if (c3 >= 0 && offset < byteLen) out[offset++] = ((c2 & 0x03) << 6) | c3;
+}
+return out;
+}
+function parseIpv4Octets(ip) {
+if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return null;
+const parts = ip.split(".").map((n) => Number(n));
+if (parts.join(".") !== ip) return null;
+if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+return null;
+}
+return parts;
+}
+function parseIpv6Groups(rawIp) {
+if (!rawIp || rawIp.includes("%")) return null;
+const halves = rawIp.split("::");
+if (halves.length > 2) return null;
+const parsePart = (part) => {
+if (!part) return [];
+const tokens = part.split(":");
+const groups = [];
+for (let i = 0; i < tokens.length; i += 1) {
+const tok = tokens[i];
+if (tok.includes(".")) {
+if (i !== tokens.length - 1) return null;
+const octets = parseIpv4Octets(tok);
+if (!octets) return null;
+groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+} else {
+if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+groups.push(Number.parseInt(tok, 16));
+}
+}
+return groups;
+};
+const left = parsePart(halves[0]);
+if (!left) return null;
+if (halves.length === 1) return left.length === 8 ? left : null;
+const right = parsePart(halves[1]);
+if (!right) return null;
+const missing = 8 - left.length - right.length;
+if (missing < 1) return null;
+return [...left, ...new Array(missing).fill(0), ...right];
+}
+function isValidPinnedNodeIp(rawIp) {
+if (!rawIp || typeof rawIp !== "string") return false;
+const ip = rawIp.startsWith("[") && rawIp.endsWith("]") ? rawIp.slice(1, -1) : rawIp;
+const v4 = parseIpv4Octets(ip);
+if (v4) {
+const [a, b, c] = v4;
+if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64.0.0/10
+if (a === 169 && b === 254) return false; // Link-local
+if (a === 172 && b >= 16 && b <= 31) return false; // RFC1918
+if (a === 192 && b === 0 && c === 0) return false; // IETF protocol
+if (a === 192 && ((b === 0 && c === 2) || (b === 88 && c === 99))) return false;
+if (a === 198 && b === 51 && c === 100) return false;
+if (a === 203 && b === 0 && c === 113) return false;
+if (a === 192 && b === 168) return false; // RFC1918
+if (a === 198 && (b === 18 || b === 19)) return false; // Benchmarking
+return true;
+}
+if (ip.includes(":")) {
+const groups = parseIpv6Groups(ip);
+if (!groups || groups.length !== 8) return false;
+if (
+groups[0] === 0 &&
+groups[1] === 0 &&
+groups[2] === 0 &&
+groups[3] === 0 &&
+groups[4] === 0 &&
+groups[5] === 0xffff
+) {
+return false;
+}
+if (groups[0] === 0x2001 && (groups[1] === 0xdb8 || (groups[1] === 2 && groups[2] === 0)))
+return false;
+if (groups[0] === 0x2002 || (groups[0] === 0x3fff && groups[1] < 0x1000)) return false;
+return (groups[0] & 0xe000) === 0x2000;
+}
+return false;
+}
+function normalizePinnedCatalogNodeUrl(rawUrl) {
+if (!rawUrl || typeof rawUrl !== "string") return "";
+const literal = /^https:\/\/(\[[0-9a-f:.]+\]|[0-9.]+):[1-9]\d{3,4}\/*$/i.exec(rawUrl.trim());
+if (!literal || (!literal[1].startsWith("[") && !parseIpv4Octets(literal[1]))) return "";
+try {
+const parsed = new URL(rawUrl.trim());
+if (parsed.protocol !== "https:") return "";
+if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+if (parsed.pathname.replace(/\/+$/, "") !== "") return "";
+if (!parsed.port || !/^\d+$/.test(parsed.port)) return "";
+const port = Number(parsed.port);
+if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 80 || port === 443) {
+return "";
+}
+if (!isValidPinnedNodeIp(parsed.hostname)) return "";
+return `https://${parsed.hostname}:${port}`;
+} catch {
+return "";
+}
+}
+function parsePinnedNodesCatalog(raw) {
+if (!raw || typeof raw !== "object" || !Array.isArray(raw.pinnedNodes)) return [];
+const out = [];
+const seen = new Set();
+for (const item of raw.pinnedNodes) {
+if (!item || typeof item !== "object") continue;
+const id = typeof item.id === "string" ? item.id.trim().toLowerCase() : "";
+if (!PINNED_NODE_ID_RE.test(id) || seen.has(id)) continue;
+const normalizedUrl = normalizePinnedCatalogNodeUrl(item.url);
+if (!normalizedUrl) continue;
+const pin = typeof item.pin === "string" ? item.pin.trim() : "";
+if (!PINNED_SPKI_PIN_RE.test(pin)) continue;
+const rawTier =
+typeof item.tier === "string" && item.tier.trim().length > 0
+? item.tier.trim().toLowerCase()
+: "official";
+if (rawTier !== "official") continue;
+const healthy = typeof item.healthy === "boolean" ? item.healthy : true;
+const weight =
+typeof item.weight === "number" && Number.isFinite(item.weight) && item.weight >= 0
+? Math.floor(item.weight)
+: 100;
+seen.add(id);
+out.push({
+id,
+url: normalizedUrl,
+pin,
+region: typeof item.region === "string" ? item.region.trim() : "",
+label: typeof item.label === "string" ? item.label.trim() : "",
+tier: "official",
+weight,
+healthy,
+});
+}
+return out;
+}
+function validateNativeTarget(url, protocol, pin) {
+const target = new URL(url);
+if (target.protocol !== protocol || target.username || target.password) {
+throw new Error("Native relay requires TLS without URL credentials");
+}
+if (pin && !PINNED_SPKI_PIN_RE.test(pin)) throw new Error("Invalid relay SPKI pin");
+}
+async function fetchJsonViaNativeBridge(bridge, { url, pin = "", timeoutMs = 4000 }) {
+if (!bridge || !url) return { ok: false, status: 0, data: null };
+try {
+validateNativeTarget(url, "https:", pin);
+const req = {
+url,
+...(pin ? { pin } : {}),
+timeoutMs,
+headers: { Accept: "application/json" },
+};
+const res = await bridge.fetchJson(req);
+const status = typeof res?.status === "number" ? res.status : 0;
+if (status < 200 || status >= 300 || typeof res?.bodyText !== "string") {
+return { ok: false, status, data: null };
+}
+return { ok: true, status, data: JSON.parse(res.bodyText) };
+} catch {
+return { ok: false, status: 0, data: null };
+}
+}
+function makeCloseEvent(code, reason, wasClean) {
+if (typeof CloseEvent === "function") {
+return new CloseEvent("close", { code, reason, wasClean });
+}
+const ev = new Event("close");
+ev.code = code;
+ev.reason = reason;
+ev.wasClean = wasClean;
+return ev;
+}
+function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
+const cleanPin = typeof pin === "string" ? pin.trim() : "";
+class NativeBridgeWebSocket extends EventTarget {
+static CONNECTING = 0;
+static OPEN = 1;
+static CLOSING = 2;
+static CLOSED = 3;
+constructor(url, protocols) {
+super();
+this._url = String(url);
+this._readyState = 0;
+this._bufferedAmount = 0;
+this._extensions = "";
+this._protocol = "";
+this._binaryType = "blob";
+this._onopen = null;
+this._onmessage = null;
+this._onerror = null;
+this._onclose = null;
+this._socketId = "";
+this._unsubscribe = null;
+const protoList = Array.isArray(protocols)
+? protocols.map(String)
+: protocols
+? [String(protocols)]
+: undefined;
+const handlers = {
+onOpen: (ev) => {
+if (this._readyState !== 0) return;
+this._protocol = typeof ev?.protocol === "string" ? ev.protocol : "";
+this._readyState = 1;
+this._emit("open", new Event("open"));
+},
+onMessage: (ev) => {
+if (this._readyState !== 1 || !ev) return;
+if (ev.kind === "text") {
+this._emit("message", new MessageEvent("message", { data: String(ev.data ?? "") }));
+return;
+}
+if (ev.kind === "binary") {
+let bytes;
+try {
+bytes = decodeNativeBridgeBase64(
+typeof ev.base64Data === "string" ? ev.base64Data : "",
+);
+} catch (err) {
+this._emitError(err?.message || "Invalid base64 binary frame");
+return;
+}
+let payload;
+if (this._binaryType === "arraybuffer") {
+payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+} else if (typeof Blob !== "undefined") {
+payload = new Blob([bytes]);
+} else {
+payload = bytes;
+}
+this._emit("message", new MessageEvent("message", { data: payload }));
+}
+},
+onError: (ev) => {
+this._emitError(typeof ev?.message === "string" ? ev.message : "Native WebSocket error");
+},
+onClose: (ev) => {
+if (this._readyState === 3) return;
+this._readyState = 3;
+this._cleanupSubscription();
+const code = typeof ev?.code === "number" ? ev.code : 1006;
+const reason = typeof ev?.reason === "string" ? ev.reason : "";
+const wasClean = typeof ev?.wasClean === "boolean" ? ev.wasClean : code === 1000;
+this._emit("close", makeCloseEvent(code, reason, wasClean));
+},
+};
+const req = {
+url: this._url,
+...(cleanPin ? { pin: cleanPin } : {}),
+...(protoList && protoList.length > 0 ? { protocols: protoList } : {}),
+};
+try {
+validateNativeTarget(this._url, "wss:", pin);
+if (typeof bridge.subscribeWebSocket === "function") {
+this._socketId = bridge.openWebSocket(req);
+this._unsubscribe = bridge.subscribeWebSocket(this._socketId, handlers);
+} else {
+this._socketId = bridge.openWebSocket(req, handlers);
+}
+} catch (err) {
+if (this._socketId) {
+try {
+bridge.closeWebSocket(this._socketId, 1000, "subscription failed");
+} catch {
+}
+}
+const message = err?.message || String(err);
+queueMicrotask(() => {
+if (this._readyState === 3) return;
+this._readyState = 3;
+this._emitError(message);
+this._emit("close", makeCloseEvent(1006, message, false));
+});
+}
+}
+get CONNECTING() {
+return 0;
+}
+get OPEN() {
+return 1;
+}
+get CLOSING() {
+return 2;
+}
+get CLOSED() {
+return 3;
+}
+get url() {
+return this._url;
+}
+get readyState() {
+return this._readyState;
+}
+get bufferedAmount() {
+return this._bufferedAmount;
+}
+get extensions() {
+return this._extensions;
+}
+get protocol() {
+return this._protocol;
+}
+get binaryType() {
+return this._binaryType;
+}
+set binaryType(val) {
+if (val === "blob" || val === "arraybuffer") {
+this._binaryType = val;
+}
+}
+get onopen() {
+return this._onopen;
+}
+set onopen(fn) {
+this._onopen = typeof fn === "function" ? fn : null;
+}
+get onmessage() {
+return this._onmessage;
+}
+set onmessage(fn) {
+this._onmessage = typeof fn === "function" ? fn : null;
+}
+get onerror() {
+return this._onerror;
+}
+set onerror(fn) {
+this._onerror = typeof fn === "function" ? fn : null;
+}
+get onclose() {
+return this._onclose;
+}
+set onclose(fn) {
+this._onclose = typeof fn === "function" ? fn : null;
+}
+_cleanupSubscription() {
+const unsub = this._unsubscribe;
+this._unsubscribe = null;
+if (typeof unsub === "function") {
+try {
+unsub();
+} catch {
+}
+}
+}
+_emitError(message) {
+const ev = new Event("error");
+if (message) ev.message = message;
+this._emit("error", ev);
+}
+_emit(type, event) {
+const handler = this[`_on${type}`];
+if (typeof handler === "function") {
+try {
+handler.call(this, event);
+} catch (err) {
+console.error(err);
+}
+}
+this.dispatchEvent(event);
+}
+send(data) {
+if (this._readyState !== 1 || !this._socketId) {
+throw new DOMException("WebSocket is not open", "InvalidStateError");
+}
+if (typeof data === "string") {
+bridge.sendWebSocketText(this._socketId, data);
+} else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+bridge.sendWebSocketBinary(this._socketId, encodeNativeBridgeBase64(data));
+} else if (typeof Blob !== "undefined" && data instanceof Blob) {
+void data
+.arrayBuffer()
+.then((buf) => {
+if (this._readyState === 1 && this._socketId) {
+bridge.sendWebSocketBinary(this._socketId, encodeNativeBridgeBase64(buf));
+}
+})
+.catch(() => {});
+} else {
+bridge.sendWebSocketText(this._socketId, String(data));
+}
+}
+close(code = 1000, reason = "") {
+if (this._readyState === 2 || this._readyState === 3) return;
+this._readyState = 2;
+if (this._socketId) {
+try {
+bridge.closeWebSocket(this._socketId, code, reason);
+} catch {
+this._readyState = 3;
+this._cleanupSubscription();
+}
+}
+}
+}
+return NativeBridgeWebSocket;
+}
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
+const LAST_PINNED_NODE_KEY = "codexhost.relayV2.lastPinnedNode.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_HOST = "ws.chost.dev";
@@ -4122,12 +4696,13 @@ const normalizedRelay = normalizeCompactRelayParam(relayUrl)
 .replace(/^ws:/i, "http:");
 if (!normalizedRelay) return null;
 const normalizedEntry = normalizeEntryBaseUrl(webEntryUrl);
-const officialRelay = isOfficialRelayUrl(normalizedRelay);
+const isDefaultOfficialRelay =
+normalizedRelay.toLowerCase() === OFFICIAL_RELAY_URL.toLowerCase();
 const officialEntry =
 !normalizedEntry ||
 new URL(normalizedEntry).hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST;
 const sameAsEntry = Boolean(normalizedEntry) && normalizedRelay === normalizedEntry;
-if (!((officialRelay && officialEntry) || sameAsEntry)) {
+if (!((isDefaultOfficialRelay && officialEntry) || sameAsEntry)) {
 const shortVal = normalizedRelay.startsWith("https://")
 ? normalizedRelay.slice("https://".length)
 : normalizedRelay;
@@ -4204,11 +4779,417 @@ return { relayUrl, hostId, key, pin, label };
 function parsePasteInput(raw, options = {}) {
 return parseFragmentProfile(raw, options);
 }
+const NODE_DISCOVERY_COOLDOWN_MS = 10_000;
+const NODE_CATALOG_TTL_MS = 60_000;
+const NODE_CATALOG_STALE_FALLBACK_MS = 120_000;
+const NODE_CATALOG_FETCH_TIMEOUT_MS = 3_000;
+const NODE_PROBE_TIMEOUT_MS = 3_500;
+const NODE_PROBE_TOTAL_BUDGET_MS = 8_000;
+const PINNED_CONNECT_TIMEOUT_MS = 2_500;
+const PINNED_TOTAL_BUDGET_MS = 3_500;
+const NODE_PROBE_CONCURRENCY = 4;
+const OFFICIAL_WEB_ENTRY_URL = "https://app.chost.dev";
+const OFFICIAL_RELAY_DIRECTORY_SUFFIX = ".n.chost.dev";
+let cachedNodesCatalog = {
+fetchedAt: 0,
+hasSuccess: false,
+nodes: [],
+pinnedNodes: [],
+fetchedViaBridge: false,
+};
+function resetNodesCatalogCacheForTests() {
+cachedNodesCatalog = {
+fetchedAt: 0,
+hasSuccess: false,
+nodes: [],
+pinnedNodes: [],
+fetchedViaBridge: false,
+};
+}
+function loadLastPinnedNode(hostId) {
+if (!hostId) return null;
+try {
+const raw = localStorage.getItem(LAST_PINNED_NODE_KEY);
+if (!raw) return null;
+const parsed = JSON.parse(raw);
+const entry = parsed && typeof parsed === "object" ? parsed[hostId] : null;
+if (entry && typeof entry.url === "string" && typeof entry.pin === "string") {
+return { url: entry.url, pin: entry.pin };
+}
+} catch {
+}
+return null;
+}
+function saveLastPinnedNode(hostId, entry) {
+if (!hostId) return;
+try {
+const raw = localStorage.getItem(LAST_PINNED_NODE_KEY);
+const map = raw ? JSON.parse(raw) : {};
+const next = map && typeof map === "object" && !Array.isArray(map) ? { ...map } : {};
+if (entry && entry.url && entry.pin) {
+delete next[hostId];
+next[hostId] = { url: entry.url, pin: entry.pin };
+const keys = Object.keys(next);
+while (keys.length > 20) {
+delete next[keys.shift()];
+}
+} else {
+delete next[hostId];
+}
+localStorage.setItem(LAST_PINNED_NODE_KEY, JSON.stringify(next));
+} catch {
+}
+}
+function orderPinnedCandidatesForHost(pinnedNodes, hostId) {
+const healthy = (Array.isArray(pinnedNodes) ? pinnedNodes : []).filter(
+(node) => node && node.tier === "official" && node.healthy && node.url && node.pin,
+);
+if (healthy.length <= 1 || !hostId) return healthy;
+const remembered = loadLastPinnedNode(hostId);
+if (!remembered) return healthy;
+const matchIdx = healthy.findIndex(
+(node) =>
+node.url.toLowerCase() === remembered.url.toLowerCase() && node.pin === remembered.pin,
+);
+if (matchIdx <= 0) return healthy;
+return [healthy[matchIdx], ...healthy.slice(0, matchIdx), ...healthy.slice(matchIdx + 1)];
+}
+function normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp = false } = {}) {
+if (!rawUrl || typeof rawUrl !== "string") return "";
+try {
+const parsed = new URL(rawUrl.trim());
+if (parsed.protocol === "wss:") parsed.protocol = "https:";
+else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+if (parsed.protocol === "http:" && !allowInsecureHttp) return "";
+if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+const basePath = parsed.pathname.replace(/\/+$/, "");
+return `${parsed.origin}${basePath}`;
+} catch {
+return "";
+}
+}
+function parseNodesCatalog(raw) {
+const list = Array.isArray(raw) ? raw : raw && Array.isArray(raw.nodes) ? raw.nodes : [];
+const out = [];
+const seen = new Set();
+for (const item of list) {
+if (!item || typeof item !== "object") continue;
+const id = typeof item.id === "string" ? item.id.trim().toLowerCase() : "";
+if (!id || seen.has(id)) continue;
+const normalizedUrl = normalizeCatalogRelayUrl(String(item.url || ""), {
+allowInsecureHttp: false,
+});
+if (!normalizedUrl) continue;
+const rawTier =
+typeof item.tier === "string" && item.tier.trim().length > 0
+? item.tier.trim().toLowerCase()
+: "official";
+if (rawTier !== "official") continue;
+const healthy = typeof item.healthy === "boolean" ? item.healthy : true;
+seen.add(id);
+out.push({
+id,
+url: normalizedUrl,
+region: typeof item.region === "string" ? item.region.trim() : "",
+label: typeof item.label === "string" ? item.label.trim() : "",
+tier: "official",
+healthy,
+});
+}
+return out;
+}
+function resolveFailoverCandidateUrls(
+failedRelayUrl,
+catalog,
+{ pin = "", trustDomain = "" } = {},
+) {
+if (pin || trustDomain === "self-hosted") return [];
+const normalizedFailed = normalizeCatalogRelayUrl(failedRelayUrl, {
+allowInsecureHttp: true,
+}).toLowerCase();
+if (!normalizedFailed) return [];
+const officialDefaultLower = OFFICIAL_RELAY_URL.toLowerCase();
+const list = Array.isArray(catalog) ? catalog : [];
+const matched = list.find(
+(n) => n.tier === "official" && n.url.toLowerCase() === normalizedFailed,
+);
+const isOfficialDefault = normalizedFailed === officialDefaultLower;
+let isOfficialSubdomain = false;
+try {
+isOfficialSubdomain = new URL(normalizedFailed).hostname
+.toLowerCase()
+.endsWith(OFFICIAL_RELAY_DIRECTORY_SUFFIX);
+} catch {
+isOfficialSubdomain = false;
+}
+if (!matched && !isOfficialDefault && !isOfficialSubdomain && trustDomain !== "official") {
+return [];
+}
+const candidates = [];
+const seen = new Set([normalizedFailed]);
+for (const node of list) {
+if (node.tier !== "official" || !node.healthy) continue;
+const key = node.url.toLowerCase();
+if (seen.has(key)) continue;
+seen.add(key);
+candidates.push(node.url);
+}
+const defaultInCatalog = list.find(
+(node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
+);
+if (!seen.has(officialDefaultLower) && !defaultInCatalog) {
+candidates.push(OFFICIAL_RELAY_URL);
+}
+return candidates;
+}
+async function probeHostOnCandidateNodes({
+candidateUrls,
+candidates,
+hostId,
+WebSocketImpl = NativeWebSocket,
+createWebSocketImpl = null,
+timeoutMs = NODE_PROBE_TIMEOUT_MS,
+totalBudgetMs = NODE_PROBE_TOTAL_BUDGET_MS,
+concurrency = NODE_PROBE_CONCURRENCY,
+keepWinnerSocket = false,
+}) {
+const normalizedCandidates =
+Array.isArray(candidates) && candidates.length > 0
+? candidates
+: Array.isArray(candidateUrls)
+? candidateUrls.map((url) => ({ url, pin: "" }))
+: [];
+if (
+normalizedCandidates.length === 0 ||
+!hostId ||
+(!WebSocketImpl && typeof createWebSocketImpl !== "function")
+) {
+return null;
+}
+const deadline = Date.now() + Math.max(100, totalBudgetMs);
+for (let start = 0; start < normalizedCandidates.length; start += concurrency) {
+const remainingBudget = deadline - Date.now();
+if (remainingBudget <= 50) return null;
+const batchTimeout = Math.max(50, Math.min(timeoutMs, remainingBudget));
+const batch = normalizedCandidates.slice(start, start + concurrency);
+const winner = await new Promise((resolve) => {
+let settled = false;
+let remaining = batch.length;
+const sockets = [];
+const finish = (result) => {
+if (settled) return;
+settled = true;
+clearTimeout(timer);
+const keptWs = keepWinnerSocket && result ? result.ws : null;
+for (const ws of sockets) {
+ws.onmessage = null;
+ws.onerror = null;
+ws.onclose = null;
+if (ws === keptWs) continue;
+try {
+ws.close(1000, "probe done");
+} catch {
+}
+}
+resolve(result);
+};
+const oneDone = () => {
+remaining -= 1;
+if (remaining <= 0) finish(null);
+};
+const timer = setTimeout(() => finish(null), batchTimeout);
+for (const candidate of batch) {
+const candidateUrl = typeof candidate === "string" ? candidate : candidate?.url;
+const candidatePin = typeof candidate === "string" ? "" : candidate?.pin || "";
+const WsCtor =
+typeof createWebSocketImpl === "function"
+? createWebSocketImpl({ url: candidateUrl, pin: candidatePin })
+: WebSocketImpl;
+if (!candidateUrl || !WsCtor) {
+oneDone();
+continue;
+}
+let ws;
+try {
+ws = new WsCtor(buildRelayConnectWsUrl(candidateUrl, hostId));
+} catch {
+oneDone();
+continue;
+}
+sockets.push(ws);
+let handled = false;
+const failOne = () => {
+if (handled) return;
+handled = true;
+oneDone();
+};
+ws.onmessage = (event) => {
+if (settled || handled || typeof event.data !== "string") return;
+try {
+const msg = JSON.parse(event.data);
+if (msg?.type === "paired") {
+handled = true;
+const pairedCdnBaseUrl =
+typeof msg.cdnBaseUrl === "string" ? msg.cdnBaseUrl.trim() : "";
+finish(
+keepWinnerSocket
+? {
+url: candidateUrl,
+...(candidatePin ? { pin: candidatePin } : {}),
+ws,
+pairedCdnBaseUrl,
+}
+: candidateUrl,
+);
+}
+} catch {
+}
+};
+ws.onerror = failOne;
+ws.onclose = failOne;
+}
+});
+if (winner) return winner;
+}
+return null;
+}
+async function fetchNodesCatalog({
+force = false,
+timeoutMs = NODE_CATALOG_FETCH_TIMEOUT_MS,
+includePinned = false,
+} = {}) {
+const bridge = getNativeRelayTransport();
+const formatResult = (nodes, pinnedNodes) => (includePinned ? { nodes, pinnedNodes } : nodes);
+const now = Date.now();
+if (bridge) {
+if (
+!force &&
+cachedNodesCatalog.hasSuccess &&
+cachedNodesCatalog.fetchedViaBridge &&
+now - cachedNodesCatalog.fetchedAt < NODE_CATALOG_TTL_MS
+) {
+return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
+}
+const fallbackOnError = () => {
+if (
+cachedNodesCatalog.hasSuccess &&
+cachedNodesCatalog.fetchedViaBridge &&
+Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
+) {
+return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
+}
+return formatResult([], []);
+};
+const res = await fetchJsonViaNativeBridge(bridge, {
+url: buildRelayNodesUrl(OFFICIAL_WEB_ENTRY_URL),
+timeoutMs: Math.max(50, timeoutMs),
+});
+if (!res.ok) return fallbackOnError();
+const json = res.data;
+const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
+if (!isValidContainer) return fallbackOnError();
+const nodes = parseNodesCatalog(json);
+const pinnedNodes = parsePinnedNodesCatalog(json);
+cachedNodesCatalog = {
+fetchedAt: Date.now(),
+hasSuccess: true,
+nodes,
+pinnedNodes,
+fetchedViaBridge: true,
+};
+return formatResult(nodes, pinnedNodes);
+}
+const fetchImpl = globalThis.fetch || NativeFetch;
+if (!fetchImpl) return formatResult(cachedNodesCatalog.nodes, []);
+if (
+!force &&
+cachedNodesCatalog.hasSuccess &&
+now - cachedNodesCatalog.fetchedAt < NODE_CATALOG_TTL_MS
+) {
+return formatResult(cachedNodesCatalog.nodes, []);
+}
+const fallbackOnError = () => {
+if (
+cachedNodesCatalog.hasSuccess &&
+Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
+) {
+return formatResult(cachedNodesCatalog.nodes, []);
+}
+return formatResult([], []);
+};
+const controller = typeof AbortController === "function" ? new AbortController() : null;
+let timer = null;
+try {
+const fetchPromise = fetchImpl(buildRelayNodesUrl(OFFICIAL_WEB_ENTRY_URL), {
+cache: "no-store",
+headers: { accept: "application/json" },
+...(controller ? { signal: controller.signal } : {}),
+});
+const timeoutPromise = new Promise((_, reject) => {
+timer = setTimeout(
+() => {
+try {
+controller?.abort();
+} catch {
+}
+reject(new Error("nodes catalog fetch timed out"));
+},
+Math.max(50, timeoutMs),
+);
+});
+const res = await Promise.race([fetchPromise, timeoutPromise]);
+if (!res || !res.ok) return fallbackOnError();
+const json = await res.json();
+const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
+if (!isValidContainer) return fallbackOnError();
+const parsed = parseNodesCatalog(json);
+cachedNodesCatalog = {
+fetchedAt: Date.now(),
+hasSuccess: true,
+nodes: parsed,
+pinnedNodes: [],
+fetchedViaBridge: false,
+};
+return formatResult(parsed, []);
+} catch {
+return fallbackOnError();
+} finally {
+if (timer !== null) clearTimeout(timer);
+}
+}
+function migrateSavedHostRelayUrl(hostId, oldRelayUrl, nextRelayUrl) {
+if (!hostId || !nextRelayUrl || oldRelayUrl === nextRelayUrl) return null;
+const hosts = loadSavedHosts();
+const idx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === oldRelayUrl);
+if (idx < 0) return null;
+const migrated = { ...hosts[idx], relayUrl: nextRelayUrl };
+hosts.splice(idx, 1);
+const dupIdx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === nextRelayUrl);
+if (dupIdx >= 0) hosts.splice(dupIdx, 1);
+hosts.unshift(migrated);
+saveHosts(hosts.slice(0, 20));
+const active = loadActiveHostRef();
+if (active && active.hostId === hostId && active.relayUrl === oldRelayUrl) {
+saveActiveHostRef(migrated);
+}
+return migrated;
+}
 function isOfficialRelayUrl(relayUrl) {
 if (!relayUrl) return true;
 try {
 const parsed = new URL(relayUrl);
-return parsed.hostname.toLowerCase() === OFFICIAL_RELAY_HOST;
+const host = parsed.hostname.toLowerCase();
+if (host === OFFICIAL_RELAY_HOST || host.endsWith(OFFICIAL_RELAY_DIRECTORY_SUFFIX)) return true;
+const normalized = normalizeCatalogRelayUrl(relayUrl, {
+allowInsecureHttp: false,
+}).toLowerCase();
+return Boolean(
+normalized &&
+cachedNodesCatalog.nodes.some(
+(n) => n.tier === "official" && n.url.toLowerCase() === normalized,
+),
+);
 } catch {
 return false;
 }
@@ -4273,6 +5254,9 @@ label,
 customLabel,
 lastConnectedAt: profile.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
 lastAppVersion: profile.lastAppVersion ?? existing?.lastAppVersion ?? "",
+...(profile.trustDomain || existing?.trustDomain
+? { trustDomain: profile.trustDomain ?? existing?.trustDomain }
+: {}),
 ...(platform ? { platform } : {}),
 };
 if (idx >= 0) {
@@ -4607,9 +5591,22 @@ if (globalThis.__CODEXHOST_WS_PROXY_INSTALLED__) return;
 globalThis.__CODEXHOST_WS_PROXY_INSTALLED__ = true;
 globalThis.WebSocket = createProxiedWebSocketClass(getSession, NativeWebSocket);
 }
-async function fetchRelayInfo(relayUrl) {
+async function fetchRelayInfo(relayUrl, { pin = "" } = {}) {
 try {
 const infoUrl = buildRelayInfoUrl(relayUrl);
+const bridge = getNativeRelayTransport();
+if (bridge && (pin || isOfficialRelayUrl(relayUrl))) {
+const res = await fetchJsonViaNativeBridge(bridge, {
+url: infoUrl,
+pin,
+timeoutMs: 4000,
+});
+if (!res.ok || !res.data || typeof res.data !== "object") return { cdnBaseUrl: "" };
+return {
+cdnBaseUrl: typeof res.data.cdnBaseUrl === "string" ? res.data.cdnBaseUrl.trim() : "",
+version: typeof res.data.version === "string" ? res.data.version : "",
+};
+}
 const controller = new AbortController();
 const timer = setTimeout(() => controller.abort(), 4000);
 try {
@@ -8595,6 +9592,8 @@ this.cdnBaseUrl = "";
 this.assetSource = "";
 this.assetIntegrity = {};
 this._wsImpl = options.WebSocketImpl || NativeWebSocket;
+this._hasCustomWsImpl = Boolean(options.WebSocketImpl);
+this._connectSeq = 0;
 this._infoFallbackStarted = false;
 this.retryCountdownTimer = null;
 this.retryRemainingSec = 0;
@@ -8866,6 +9865,7 @@ this.showManualForm = false;
 this._resetForm();
 }
 signOut() {
+this._connectSeq += 1;
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -8898,6 +9898,7 @@ this.view = { kind: "hosts" };
 this.render();
 }
 switchHost() {
+this._connectSeq += 1;
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -8922,7 +9923,14 @@ this.confirmClearAll = false;
 this.view = { kind: "hosts" };
 this.render();
 }
+_resolvePublicWebSocketImpl(bridge) {
+if (bridge && !this._hasCustomWsImpl) {
+return createNativeRelayWebSocketClass(bridge, { pin: "" });
+}
+return this._wsImpl;
+}
 connect(profile) {
+const connectSeq = ++this._connectSeq;
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -8939,17 +9947,100 @@ this.cdnBaseUrl = "";
 this.assetSource = "";
 this.assetIntegrity = {};
 this._infoFallbackStarted = false;
+this._nodeDiscoveryInFlight = false;
+this._lastNodeDiscoveryAt = 0;
+this._pendingRelayMigration = null;
 this.editingHostKey = null;
 this.confirmDeleteKey = null;
 this.confirmClearAll = false;
 this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
 this.render();
+const bridge = getNativeRelayTransport();
+if (bridge) {
+if (profile.pin) {
+const wsImpl = createNativeRelayWebSocketClass(bridge, { pin: profile.pin });
+const session = new RelayV2MuxSession({
+relayUrl: profile.relayUrl,
+hostId: profile.hostId,
+key: profile.key,
+pin: profile.pin,
+WebSocketImpl: wsImpl,
+onStateChange: (ev) => this._onSessionState(session, ev),
+});
+this.session = session;
+session.start();
+return;
+}
+const isOfficialProfile =
+profile.trustDomain !== "self-hosted" &&
+(profile.trustDomain === "official" || isOfficialRelayUrl(profile.relayUrl));
+if (isOfficialProfile) {
+void this._connectOfficialWithNativeBridge(profile, bridge, connectSeq);
+return;
+}
+}
 const session = new RelayV2MuxSession({
 relayUrl: profile.relayUrl,
 hostId: profile.hostId,
 key: profile.key,
 pin: profile.pin || "",
 WebSocketImpl: this._wsImpl,
+onStateChange: (ev) => this._onSessionState(session, ev),
+});
+this.session = session;
+session.start();
+}
+async _connectOfficialWithNativeBridge(profile, bridge, connectSeq) {
+const catalogResult = await fetchNodesCatalog({
+force: !cachedNodesCatalog.fetchedViaBridge,
+includePinned: true,
+});
+if (connectSeq !== this._connectSeq) return;
+const orderedPinned = orderPinnedCandidatesForHost(catalogResult.pinnedNodes, profile.hostId);
+if (orderedPinned.length > 0) {
+const winner = await probeHostOnCandidateNodes({
+candidates: orderedPinned,
+hostId: profile.hostId,
+createWebSocketImpl: (cand) => createNativeRelayWebSocketClass(bridge, { pin: cand.pin }),
+timeoutMs: PINNED_CONNECT_TIMEOUT_MS,
+totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
+keepWinnerSocket: true,
+});
+if (connectSeq !== this._connectSeq) {
+if (winner?.ws) {
+try {
+winner.ws.close(1000, "cancelled");
+} catch {
+}
+}
+return;
+}
+if (winner) {
+saveLastPinnedNode(profile.hostId, { url: winner.url, pin: winner.pin });
+const pinnedWsImpl = createNativeRelayWebSocketClass(bridge, { pin: winner.pin });
+const session = new RelayV2MuxSession({
+relayUrl: winner.url,
+hostId: profile.hostId,
+key: this.activeProfile.key,
+pin: winner.pin,
+WebSocketImpl: pinnedWsImpl,
+onStateChange: (ev) => this._onSessionState(session, ev),
+});
+this.session = session;
+session.start({
+prePairedWs: winner.ws,
+pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+});
+return;
+}
+}
+if (connectSeq !== this._connectSeq) return;
+const session = new RelayV2MuxSession({
+relayUrl: profile.relayUrl,
+hostId: profile.hostId,
+key: this.activeProfile.key,
+pin: "",
+WebSocketImpl: this._resolvePublicWebSocketImpl(bridge),
 onStateChange: (ev) => this._onSessionState(session, ev),
 });
 this.session = session;
@@ -8971,10 +10062,19 @@ if (ev.state === "handshaking") {
 this._stopCountdown();
 if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
 this.cdnBaseUrl = ev.pairedCdnBaseUrl;
-} else if (!this._infoFallbackStarted && this.activeProfile?.relayUrl) {
+} else if (!this._infoFallbackStarted && (session.relayUrl || this.activeProfile?.relayUrl)) {
 this._infoFallbackStarted = true;
-void fetchRelayInfo(this.activeProfile.relayUrl).then((info) => {
-if (this.session !== session || this.cdnBaseUrl || !info.cdnBaseUrl) return;
+const infoTargetUrl = session.relayUrl || this.activeProfile.relayUrl;
+const infoPin = session.pin || "";
+void fetchRelayInfo(infoTargetUrl, { pin: infoPin }).then((info) => {
+if (
+this.session !== session ||
+session.relayUrl !== infoTargetUrl ||
+session.pin !== infoPin ||
+this.cdnBaseUrl ||
+!info.cdnBaseUrl
+)
+return;
 this.cdnBaseUrl = info.cdnBaseUrl;
 this.swBridge?.setCdnBaseUrl(info.cdnBaseUrl);
 });
@@ -8988,6 +10088,30 @@ return;
 if (ev.state === "ready") {
 this._stopCountdown();
 this._updateRuntimeBanner(null);
+if (
+this._pendingRelayMigration &&
+this._pendingRelayMigration.session === session &&
+session.relayUrl === this._pendingRelayMigration.toRelayUrl &&
+this.activeProfile
+) {
+const { toRelayUrl, isPinned, toPin } = this._pendingRelayMigration;
+this._pendingRelayMigration = null;
+if (isPinned) {
+saveLastPinnedNode(this.activeProfile.hostId, { url: toRelayUrl, pin: toPin || "" });
+} else {
+const previousProfileRelayUrl = this.activeProfile.relayUrl;
+this.activeProfile = { ...this.activeProfile, relayUrl: toRelayUrl };
+if (!this.activeProfile.ephemeral) {
+migrateSavedHostRelayUrl(
+this.activeProfile.hostId,
+previousProfileRelayUrl,
+toRelayUrl,
+);
+}
+}
+} else if (this._pendingRelayMigration?.session === session) {
+this._pendingRelayMigration = null;
+}
 const appVersion = String(ev.meta?.appVersion || "dev");
 if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
 this.cdnBaseUrl = ev.pairedCdnBaseUrl;
@@ -9055,8 +10179,10 @@ swUnavailable = true;
 if (this.session !== session) return;
 if (swUnavailable) {
 this.noSw = true;
-if (!this.cdnBaseUrl && this.activeProfile?.relayUrl) {
-const info = await fetchRelayInfo(this.activeProfile.relayUrl);
+if (!this.cdnBaseUrl && (session.relayUrl || this.activeProfile?.relayUrl)) {
+const info = await fetchRelayInfo(session.relayUrl || this.activeProfile.relayUrl, {
+pin: session.pin || "",
+});
 if (this.session !== session) return;
 if (info.cdnBaseUrl) this.cdnBaseUrl = info.cdnBaseUrl;
 }
@@ -9115,6 +10241,20 @@ ev.state === "draining" ||
 ev.state === "reconnecting" ||
 ev.state === "error"
 ) {
+if (
+this._pendingRelayMigration &&
+this._pendingRelayMigration.session === session &&
+session.relayUrl === this._pendingRelayMigration.toRelayUrl
+) {
+const { fromRelayUrl, fromPin, fromWebSocketImpl } = this._pendingRelayMigration;
+this._pendingRelayMigration = null;
+session.relayUrl = fromRelayUrl;
+if (fromPin !== undefined) session.pin = fromPin;
+if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
+}
+if (ev.nodeFailoverEligible === true) {
+void this._maybeDiscoverHostNode(session);
+}
 if (this.appMounted) {
 this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
 return;
@@ -9134,6 +10274,17 @@ this.render();
 return;
 }
 if (ev.state === "auth-error") {
+if (
+this._pendingRelayMigration &&
+this._pendingRelayMigration.session === session &&
+session.relayUrl === this._pendingRelayMigration.toRelayUrl
+) {
+const { fromRelayUrl, fromPin, fromWebSocketImpl } = this._pendingRelayMigration;
+this._pendingRelayMigration = null;
+session.relayUrl = fromRelayUrl;
+if (fromPin !== undefined) session.pin = fromPin;
+if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
+}
 this._stopCountdown();
 if (this.appMounted) {
 this._updateRuntimeBanner("auth-error");
@@ -9141,6 +10292,134 @@ return;
 }
 this.view = { kind: "auth-error", message: ev.message || "" };
 this.render();
+}
+}
+async _maybeDiscoverHostNode(session) {
+if (this.session !== session || !this.activeProfile) return;
+if (this._nodeDiscoveryInFlight) return;
+const now = Date.now();
+if (
+this._lastNodeDiscoveryAt > 0 &&
+now - this._lastNodeDiscoveryAt < NODE_DISCOVERY_COOLDOWN_MS
+) {
+return;
+}
+const profile = this.activeProfile;
+if (profile.pin || profile.trustDomain === "self-hosted") return;
+if (profile.trustDomain !== "official" && !isOfficialRelayUrl(profile.relayUrl)) {
+return;
+}
+this._nodeDiscoveryInFlight = true;
+this._lastNodeDiscoveryAt = now;
+try {
+const bridge = getNativeRelayTransport();
+const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
+const catalog = catalogResult.nodes;
+if (this.session !== session || session.state === "ready") return;
+const currentSessionUrl = session.relayUrl || profile.relayUrl;
+const currentSessionPin = session.pin || "";
+const currentSessionWsImpl = session._WebSocket;
+if (bridge) {
+const pinnedCandidates = orderPinnedCandidatesForHost(
+catalogResult.pinnedNodes,
+profile.hostId,
+).filter(
+(node) =>
+node.url.toLowerCase() !== currentSessionUrl.toLowerCase() ||
+node.pin !== currentSessionPin,
+);
+if (pinnedCandidates.length > 0) {
+const pinnedWinner = await probeHostOnCandidateNodes({
+candidates: pinnedCandidates,
+hostId: profile.hostId,
+createWebSocketImpl: (cand) =>
+createNativeRelayWebSocketClass(bridge, { pin: cand.pin }),
+timeoutMs: PINNED_CONNECT_TIMEOUT_MS,
+totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
+keepWinnerSocket: true,
+});
+if (pinnedWinner) {
+if (this.session !== session || session.state === "ready") {
+try {
+pinnedWinner.ws.close(1000, "cancelled");
+} catch {
+}
+return;
+}
+const nextWsImpl = createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin });
+this._pendingRelayMigration = {
+session,
+fromRelayUrl: currentSessionUrl,
+fromPin: currentSessionPin,
+fromWebSocketImpl: currentSessionWsImpl,
+toRelayUrl: pinnedWinner.url,
+toPin: pinnedWinner.pin,
+isPinned: true,
+};
+session.switchRelayUrl(pinnedWinner.url, {
+prePairedWs: pinnedWinner.ws,
+pairedCdnBaseUrl: pinnedWinner.pairedCdnBaseUrl,
+WebSocketImpl: nextWsImpl,
+pin: pinnedWinner.pin,
+});
+return;
+}
+}
+}
+if (this.session !== session || session.state === "ready") return;
+const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
+pin: profile.pin || "",
+trustDomain: profile.trustDomain || "",
+});
+const candidates =
+currentSessionPin && profile.relayUrl
+? [
+profile.relayUrl,
+...publicCandidates.filter((u) => u.toLowerCase() !== profile.relayUrl.toLowerCase()),
+]
+: publicCandidates;
+if (candidates.length === 0) return;
+const publicWsImpl = this._resolvePublicWebSocketImpl(bridge);
+const winner = await probeHostOnCandidateNodes({
+candidateUrls: candidates,
+hostId: profile.hostId,
+WebSocketImpl: publicWsImpl,
+keepWinnerSocket: true,
+});
+if (!winner || this.session !== session || session.state === "ready") {
+if (winner?.ws) {
+try {
+winner.ws.close(1000, "cancelled");
+} catch {
+}
+}
+return;
+}
+const previousUrl = this.activeProfile?.relayUrl || profile.relayUrl;
+if (!currentSessionPin && winner.url === previousUrl) {
+try {
+winner.ws.close(1000, "same node");
+} catch {
+}
+return;
+}
+this._pendingRelayMigration = {
+session,
+fromRelayUrl: currentSessionUrl,
+fromPin: currentSessionPin,
+fromWebSocketImpl: currentSessionWsImpl,
+toRelayUrl: winner.url,
+toPin: "",
+isPinned: false,
+};
+session.switchRelayUrl(winner.url, {
+prePairedWs: winner.ws,
+pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+WebSocketImpl: publicWsImpl,
+pin: "",
+});
+} finally {
+if (this.session === session) this._nodeDiscoveryInFlight = false;
 }
 }
 _startCountdown(ms) {
@@ -9197,6 +10476,13 @@ const dotDark = isError ? "#ef6a74" : "#e5a93c";
 shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.92);--fg:#14171c;--muted:#5c6472;--bd:rgba(15,23,42,.1);--sep:rgba(15,23,42,.12);--hv:rgba(15,23,42,.05);--acc:#1e6b61;--acc-h:#195c53;--afg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(20,22,27,.92);--fg:#eef1f5;--muted:#98a1b0;--bd:rgba(255,255,255,.11);--sep:rgba(255,255,255,.11);--hv:rgba(255,255,255,.07);--acc:#1f8274;--acc-h:#259585;--afg:#fff;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:9px;max-width:calc(100vw - 24px);padding:5px 5px 5px 13px;border-radius:999px;border:.5px solid var(--bd);background:var(--bg);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.05),0 12px 28px -12px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;letter-spacing:-0.01em;-webkit-font-smoothing:antialiased;backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%)}.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--sep);flex:none}.act{display:inline-flex;align-items:center;gap:4px;flex:none}button{height:28px;border:none;background:transparent;color:var(--muted);border-radius:999px;padding:0 11px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:background-color 140ms ease,color 140ms ease}button.primary{background:var(--acc);color:var(--afg)}button:active{transform:scale(.97)}button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:var(--hv);color:var(--fg)}button.primary:hover{background:var(--acc-h);color:var(--afg)}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#14161b}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.38}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
 shadow.getElementById("retry")?.addEventListener("click", () => this.session?.retryNow());
 shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
+}
+_resolveEffectiveFormRelayUrl() {
+const candidate = this.formState.relayUrl.trim();
+if (this.relayMode === "official") {
+return candidate && isOfficialRelayUrl(candidate) ? candidate : OFFICIAL_RELAY_URL;
+}
+return candidate;
 }
 _canSubmitManual() {
 const hostOk = this.formState.hostId.trim().length > 0;
@@ -9367,7 +10653,7 @@ const official = isOfficialRelayUrl(parsed.relayUrl);
 this.relayMode = official ? "official" : "self-hosted";
 Object.assign(this.formState, {
 paste: rawValue,
-relayUrl: official ? OFFICIAL_RELAY_URL : parsed.relayUrl,
+relayUrl: parsed.relayUrl,
 hostId: parsed.hostId,
 key: parsed.key,
 pin: parsed.pin,
@@ -10094,7 +11380,7 @@ ${this._renderE2eeHub(true)}
 `;
 }
 if (showParsedSummary) {
-const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
+const effectiveRelay = this._resolveEffectiveFormRelayUrl();
 const relayHost = formatRelayHost(effectiveRelay);
 const hasPin = Boolean(this.formState.pin.trim());
 const routeText = !isSelfHosted
@@ -10348,6 +11634,10 @@ const mode = btn.getAttribute("data-mode");
 if (mode !== "official" && mode !== "self-hosted") return;
 if (mode === this.relayMode) return;
 this.relayMode = mode;
+if (mode === "official" && !isOfficialRelayUrl(this.formState.relayUrl.trim())) {
+this.formState.relayUrl = "";
+this.formState.pin = "";
+}
 this.formError = "";
 this.render();
 } else if (action === "paste-clipboard") {
@@ -10615,8 +11905,7 @@ this.formError = t("pasteInvalidLink");
 this.render();
 return;
 }
-const relayUrl =
-this.relayMode === "official" ? OFFICIAL_RELAY_URL : this.formState.relayUrl.trim();
+const relayUrl = this._resolveEffectiveFormRelayUrl();
 const hostId = this.formState.hostId.trim();
 const key = this.formState.key.trim();
 const label = this.formState.label.trim();

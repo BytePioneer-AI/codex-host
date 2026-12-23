@@ -20,6 +20,7 @@ const MAX_OBSERVED_SESSION_STATES = 128;
 export class ObservedSessionUsage {
   readonly #states = new Map<string, State>();
   readonly #pending = new Map<string, Promise<void>>();
+  readonly #invalidated = new Set<string>();
   readonly #abort = new AbortController();
   #initializeParams: JsonObject | null = null;
   constructor(
@@ -151,11 +152,21 @@ export class ObservedSessionUsage {
     return [...changed];
   }
 
+  invalidateLive(sessionId: string): void {
+    const state = this.#states.get(sessionId);
+    if (state) {
+      state.live = null;
+      state.history = null;
+      state.revision++;
+    }
+    if (this.#pending.has(sessionId)) this.#invalidated.add(sessionId);
+  }
+
   async read(sessionId: string): Promise<HostUsage | null> {
     if (this.#abort.signal.aborted) return null;
     let pending = this.#pending.get(sessionId);
     if (!pending) {
-      pending = this.#refresh(sessionId).finally(() => this.#pending.delete(sessionId));
+      pending = this.#refreshUntilCurrent(sessionId);
       this.#pending.set(sessionId, pending);
     }
     await pending;
@@ -167,13 +178,23 @@ export class ObservedSessionUsage {
     return result;
   }
 
+  async #refreshUntilCurrent(sessionId: string): Promise<void> {
+    try {
+      do {
+        await this.#refresh(sessionId);
+      } while (this.#invalidated.delete(sessionId) && !this.#abort.signal.aborted);
+    } finally {
+      this.#pending.delete(sessionId);
+    }
+  }
+
   async #refresh(sessionId: string): Promise<void> {
     const existing = this.#states.get(sessionId);
     for (const provider of existing ? [existing.provider] : this.providers()) {
       const revision = existing?.revision ?? 0;
       try {
         const history = await provider.read(sessionId, this.#abort.signal);
-        if (this.#abort.signal.aborted) return;
+        if (this.#abort.signal.aborted || this.#invalidated.has(sessionId)) return;
         if (!history) {
           if (existing?.meter.metered) existing.meter.recordHistory(false);
           continue;

@@ -27,11 +27,22 @@ static void applyTrafficLights(NSWindow *window, CGFloat x, CGFloat centerY, BOO
     }
     CGFloat height = fmax(centerY * 2.0, closeFrame.size.height + 12.0);
     CGFloat containerY = window.frame.size.height - height;
+    CGFloat closeX = round(x);
     CGFloat closeY = round((height - closeFrame.size.height) * 0.5);
+    CGFloat miniX = round(x + spacing);
+    CGFloat miniY = round((height - mini.frame.size.height) * 0.5);
+    BOOL zoomMatches = (zoom == nil) ||
+        (fabs(zoom.frame.origin.x - round(x + 2.0 * spacing)) < 0.5 &&
+         fabs(zoom.frame.origin.y - round((height - zoom.frame.size.height) * 0.5)) < 0.5);
     if (fabs(container.frame.size.height - height) < 0.5 &&
         fabs(container.frame.origin.y - containerY) < 0.5 &&
-        fabs(closeFrame.origin.x - round(x)) < 0.5 &&
-        fabs(closeFrame.origin.y - closeY) < 0.5) {
+        fabs(titlebar.frame.size.height - height) < 0.5 &&
+        fabs(titlebar.frame.origin.y) < 0.5 &&
+        fabs(closeFrame.origin.x - closeX) < 0.5 &&
+        fabs(closeFrame.origin.y - closeY) < 0.5 &&
+        fabs(mini.frame.origin.x - miniX) < 0.5 &&
+        fabs(mini.frame.origin.y - miniY) < 0.5 &&
+        zoomMatches) {
         return;
     }
 
@@ -62,11 +73,15 @@ void *codexhost_macos_install_traffic_lights(void *ns_window_ptr, double x, doub
     }
     NSWindow *window = (__bridge NSWindow *)ns_window_ptr;
     NSButton *close = [window standardWindowButton:NSWindowCloseButton];
-    close.postsFrameChangedNotifications = YES;
+    NSView *titlebar = close.superview;
+    NSView *container = titlebar.superview;
 
     __weak NSWindow *weakWindow = window;
     __block BOOL applying = NO;
     void (^reapply)(void) = ^{
+        if (applying) {
+            return;
+        }
         applyTrafficLights(weakWindow, (CGFloat)x, (CGFloat)center_y, &applying);
         dispatch_async(dispatch_get_main_queue(), ^{
             applyTrafficLights(weakWindow, (CGFloat)x, (CGFloat)center_y, &applying);
@@ -75,10 +90,12 @@ void *codexhost_macos_install_traffic_lights(void *ns_window_ptr, double x, doub
     reapply();
 
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    NSMutableArray<id<NSObject>> *observers = [NSMutableArray arrayWithCapacity:3];
+    NSMutableArray<id<NSObject>> *observers = [NSMutableArray arrayWithCapacity:7];
     for (NSNotificationName name in @[
         NSWindowDidResizeNotification,
         NSWindowDidExitFullScreenNotification,
+        NSWindowDidDeminiaturizeNotification,
+        NSWindowDidChangeBackingPropertiesNotification,
     ]) {
         [observers addObject:[center addObserverForName:name
                                                  object:window
@@ -87,9 +104,15 @@ void *codexhost_macos_install_traffic_lights(void *ns_window_ptr, double x, doub
             reapply();
         }]];
     }
-    if (close != nil) {
+    NSView *observedViews[] = { close, titlebar, container };
+    for (size_t i = 0; i < sizeof(observedViews) / sizeof(observedViews[0]); i++) {
+        NSView *view = observedViews[i];
+        if (view == nil) {
+            continue;
+        }
+        view.postsFrameChangedNotifications = YES;
         [observers addObject:[center addObserverForName:NSViewFrameDidChangeNotification
-                                                 object:close
+                                                 object:view
                                                   queue:nil
                                              usingBlock:^(__unused NSNotification *note) {
             reapply();

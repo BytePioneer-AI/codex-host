@@ -171,15 +171,20 @@ export async function openWorkspaceFile(
       CONTROL_CHAR_PATTERN.test(application))
   )
     throw new RpcError("gateway/bad-request", "Invalid application identifier.");
-  if (action === "reveal") {
-    const info = await stat(target);
+  const info = await stat(target);
+  if (action === "reveal" || application === undefined) {
     if (!info.isFile() && !info.isDirectory())
       throw new RpcError(
         "gateway/bad-request",
-        "Only regular files and directories can be revealed.",
+        action === "reveal"
+          ? "Only regular files and directories can be revealed."
+          : "Only regular files and directories can be opened.",
       );
-  } else {
-    await requireRegularFile(target);
+  } else if (!info.isFile()) {
+    throw new RpcError(
+      "gateway/bad-request",
+      "Only regular files can be opened with a selected application.",
+    );
   }
   const args =
     action === "reveal"
@@ -263,6 +268,25 @@ export interface RemoteWorkspaceDownloadDelegate {
   ): Promise<boolean>;
 }
 
+function resolveLocalDownloadPath(
+  root: string | undefined,
+  path: string | null,
+): string | undefined {
+  if (
+    root === undefined ||
+    !path ||
+    CONTROL_CHAR_PATTERN.test(path) ||
+    UNC_OR_DEVICE_PATH_PATTERN.test(path)
+  ) {
+    return undefined;
+  }
+  const nativePath = process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(nativePath)) return undefined;
+  if (isAbsolute(nativePath)) return resolve(nativePath);
+  if (!root) return undefined;
+  return resolve(root, nativePath);
+}
+
 /** Issue a short-lived ticket scoped to one verified workspace file. */
 export async function issueWorkspaceDownloadTicket(
   response: ServerResponse,
@@ -292,13 +316,14 @@ export async function issueWorkspaceDownloadTicket(
   }
   const root = await workspace(sessionId);
   if (response.destroyed || response.writableEnded) return;
-  if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
+  const target = resolveLocalDownloadPath(root, path);
+  if (!target) {
     response.writeHead(404).end();
     return;
   }
   let file;
   try {
-    file = await open(resolve(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
+    file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
     const ticket = tickets.issue({
@@ -364,17 +389,18 @@ export async function downloadWorkspaceFile(
   const path = grant ? grant.path : url.searchParams.get("path");
   const root = await workspace(sessionId);
   if (response.destroyed || response.writableEnded) return;
-  if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
+  const target = resolveLocalDownloadPath(root, path);
+  if (!target) {
     response.writeHead(404).end();
     return;
   }
   let file;
   try {
-    // Match workspace preview: absolute paths may name files outside the cwd.
-    file = await open(resolve(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
+    // Match workspace preview: absolute paths may name files outside the cwd or without a cwd.
+    file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
-    const name = basename(path);
+    const name = basename(target);
     response.writeHead(200, {
       "Content-Type": "application/octet-stream",
       "Content-Disposition": formatAttachmentContentDisposition(name),

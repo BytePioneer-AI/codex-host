@@ -9,12 +9,14 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { ChevronDown } from "lucide-react";
 import {
   Button,
   Checkbox,
   Modal,
   SlidingTabs,
   Switch,
+  settingsControlStyles,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
@@ -92,18 +94,7 @@ function hasCompleteConnectionLink(raw: string): boolean {
 function ChevronDownIcon({ className, expanded }: { className?: string; expanded: boolean }) {
   return (
     <span className={className} data-expanded={expanded} aria-hidden="true">
-      <svg
-        width={13}
-        height={13}
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M4.25 6.25L8 10l3.75-3.75" />
-      </svg>
+      <ChevronDown size={13} strokeWidth={1.7} />
     </span>
   );
 }
@@ -777,8 +768,8 @@ export function AddPeerModal({
         inSshSetupStep ? (
           <>
             <Button
-              variant="outline"
-              size="sm"
+              variant="ghost"
+              className={css.inlineAction}
               disabled={sshSetupBusy}
               onClick={() => {
                 setSshSetupStep(null);
@@ -788,8 +779,8 @@ export function AddPeerModal({
               {t("remotePeers.ssh.setup.back")}
             </Button>
             <Button
-              variant="primary"
-              size="sm"
+              variant="tinted"
+              className={settingsControlStyles.tintedAction}
               disabled={sshSetupBusy}
               aria-busy={sshSetupBusy}
               onClick={() => void handleRunSshSetup()}
@@ -800,8 +791,16 @@ export function AddPeerModal({
         ) : (
           <>
             <Button
+              variant="ghost"
+              className={css.inlineAction}
+              disabled={modalBusy}
+              onClick={closeAndClearSecrets}
+            >
+              {t("connectDevices.cancel")}
+            </Button>
+            <Button
               variant="outline"
-              size="sm"
+              className={css.inlineAction}
               disabled={modalBusy || testing}
               aria-busy={testing}
               onClick={() => void handleTest()}
@@ -809,8 +808,8 @@ export function AddPeerModal({
               {t(testing ? "remotePeers.testing" : "remotePeers.testConnection")}
             </Button>
             <Button
-              variant="primary"
-              size="sm"
+              variant="tinted"
+              className={settingsControlStyles.tintedAction}
               type="submit"
               form={formId}
               disabled={modalBusy}
@@ -845,7 +844,7 @@ export function AddPeerModal({
           <SlidingTabs<AddConnectionTab>
             aria-label={t("remotePeers.ssh.tabLabel")}
             variant="tray"
-            size="md"
+            size="lg"
             kind="tabs"
             fullWidth
             value={connectionTab}
@@ -929,7 +928,7 @@ export function AddPeerModal({
                   </div>
                   <input
                     id={linkId}
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={connectionUrl}
                     disabled={adding}
                     placeholder={t("remotePeers.placeholder.link")}
@@ -963,7 +962,7 @@ export function AddPeerModal({
                     </div>
                     <input
                       id={originId}
-                      className={css.input}
+                      className={settingsControlStyles.input}
                       value={origin}
                       disabled={adding}
                       placeholder={t("remotePeers.placeholder.origin")}
@@ -983,7 +982,7 @@ export function AddPeerModal({
                     <input
                       id={tokenId}
                       type="password"
-                      className={css.input}
+                      className={settingsControlStyles.input}
                       value={token}
                       disabled={adding}
                       placeholder={t("remotePeers.placeholder.token")}
@@ -1005,7 +1004,7 @@ export function AddPeerModal({
             </label>
             <input
               id={nameId}
-              className={css.input}
+              className={settingsControlStyles.input}
               value={displayName}
               disabled={modalBusy}
               maxLength={120}
@@ -1303,12 +1302,12 @@ export function EditPeerModal({
       className={css.addModal}
       footer={
         <>
-          <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>
+          <Button variant="ghost" className={css.inlineAction} disabled={saving} onClick={onClose}>
             {t("connectDevices.cancel")}
           </Button>
           <Button
-            variant="primary"
-            size="sm"
+            variant="tinted"
+            className={settingsControlStyles.tintedAction}
             type="submit"
             form={editFormId}
             disabled={saving}
@@ -1326,7 +1325,7 @@ export function EditPeerModal({
           </label>
           <input
             id={nameId}
-            className={css.input}
+            className={settingsControlStyles.input}
             value={name}
             disabled={saving}
             maxLength={120}
@@ -1390,7 +1389,7 @@ export function EditPeerModal({
                 </label>
                 <input
                   id={linkId}
-                  className={css.input}
+                  className={settingsControlStyles.input}
                   value={connectionUrl}
                   disabled={saving}
                   placeholder={t("remotePeers.placeholder.link")}
@@ -1407,7 +1406,7 @@ export function EditPeerModal({
                   </label>
                   <input
                     id={originId}
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={origin}
                     disabled={saving}
                     placeholder={t("remotePeers.placeholder.origin")}
@@ -1423,7 +1422,7 @@ export function EditPeerModal({
                   <input
                     id={tokenId}
                     type="password"
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={token}
                     disabled={saving}
                     placeholder={t("remotePeers.placeholder.tokenKeep")}
@@ -1500,12 +1499,12 @@ export function EditLocalComputerModal({
       className={css.addModal}
       footer={
         <>
-          <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>
+          <Button variant="ghost" className={css.inlineAction} disabled={saving} onClick={onClose}>
             {t("connectDevices.cancel")}
           </Button>
           <Button
-            variant="primary"
-            size="sm"
+            variant="tinted"
+            className={settingsControlStyles.tintedAction}
             type="submit"
             form={editFormId}
             disabled={saving}
@@ -1523,7 +1522,7 @@ export function EditLocalComputerModal({
           </label>
           <input
             id={nameId}
-            className={css.input}
+            className={settingsControlStyles.input}
             value={name}
             placeholder={defaultName || undefined}
             disabled={saving}
@@ -1580,13 +1579,12 @@ export function RemovePeerModal({
       className={css.confirm}
       footer={
         <>
-          <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>
+          <Button variant="ghost" className={css.inlineAction} disabled={busy} onClick={onClose}>
             {t("connectDevices.cancel")}
           </Button>
           <Button
             variant="primary"
-            size="sm"
-            className={css.dangerConfirm}
+            className={`${css.inlineAction} ${css.dangerConfirm}`}
             disabled={busy}
             aria-busy={busy}
             onClick={onConfirm}

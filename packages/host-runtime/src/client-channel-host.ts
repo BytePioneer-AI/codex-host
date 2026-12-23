@@ -14,7 +14,11 @@ import {
   THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_INSPECT_METHOD,
   voiceConfigUpdateParamsSchema,
+  worktreeCreateParamsSchema,
+  worktreeInspectParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -22,6 +26,7 @@ import {
   clientWorkspaceReadCapabilitiesSchema,
   harnessModelRefSchema,
   sameHarnessModelRef,
+  harnessCommandReferences,
   restoreHarnessCommandMentions,
   harnessInstallationRequestTimeoutMs,
   jsonValueSchema,
@@ -43,6 +48,8 @@ import {
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
+import { DelegationControlError } from "./delegation-types.js";
+import { createManagedWorktree, inspectWorktreeDirectory } from "./delegation-worktree.js";
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
@@ -288,6 +295,16 @@ export class ClientChannelHost {
     return (this.#native?.interactions(threadId)?.length ?? 0) > 0;
   }
 
+  nativePendingInteractionKind(threadId: string): "approval" | "question" | undefined {
+    const items = this.#native?.interactions(threadId) ?? [];
+    let fallback: "question" | undefined;
+    for (const item of items) {
+      if (item.kind === "approval") return "approval";
+      if (item.kind === "question") fallback = "question";
+    }
+    return fallback;
+  }
+
   pendingNativeInteractionThreadIds(): string[] {
     return this.#native?.pendingInteractionThreadIds() ?? [];
   }
@@ -348,6 +365,43 @@ export class ClientChannelHost {
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
+    if (method === WORKTREE_INSPECT_METHOD) {
+      const inspected = worktreeInspectParamsSchema.safeParse(params);
+      if (!inspected.success)
+        return { error: { code: -32602, message: "Invalid worktree inspect parameters" } };
+      return {
+        result: jsonValueSchema.parse(
+          await inspectWorktreeDirectory(inspected.data.cwd, {
+            environment: this.#host.environment(),
+          }),
+        ),
+      };
+    }
+    if (method === WORKTREE_CREATE_METHOD) {
+      const createInput = worktreeCreateParamsSchema.safeParse(params);
+      if (!createInput.success)
+        return { error: { code: -32602, message: "Invalid worktree create parameters" } };
+      try {
+        return {
+          result: jsonValueSchema.parse(
+            await createManagedWorktree({
+              ...createInput.data,
+              environment: this.#host.environment(),
+            }),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof DelegationControlError) {
+          return {
+            error: {
+              code: error.code === "INVALID_ARGUMENT" ? -32602 : -32090,
+              message: error.message,
+            },
+          };
+        }
+        throw error;
+      }
+    }
     if (method === "codexhost/workspace/read") {
       const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
       if (!capabilities.success)
@@ -464,16 +518,17 @@ export class ClientChannelHost {
           },
         };
       let nativeParams = params;
-      let skillName: string | undefined;
+      const skillNames = new Set<string>();
       if (Array.isArray(params.input))
         nativeParams = {
           ...params,
           input: params.input.map((part) => {
             if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string")
               return part;
-            const text = restoreHarnessCommandMentions(part.text);
-            if (text !== part.text) skillName ??= /^\$([A-Za-z0-9._:-]+)(?:\s|$)/u.exec(text)?.[1];
-            return { ...part, text };
+            for (const reference of harnessCommandReferences(part.text))
+              if (reference.invocation.startsWith("$"))
+                skillNames.add(reference.invocation.slice(1));
+            return { ...part, text: restoreHarnessCommandMentions(part.text) };
           }),
         };
       if (
@@ -481,12 +536,12 @@ export class ClientChannelHost {
         typeof params.threadId === "string" &&
         Array.isArray(nativeParams.input)
       ) {
-        if (
-          skillName &&
-          !nativeParams.input.some(
-            (part) => isRecord(part) && part.type === "skill" && part.name === skillName,
-          )
-        ) {
+        const input = nativeParams.input;
+        const missingSkills = [...skillNames].filter(
+          (name) =>
+            !input.some((part) => isRecord(part) && part.type === "skill" && part.name === name),
+        );
+        if (missingSkills.length) {
           const read = await nativeChannel.request("thread/read", {
             threadId: params.threadId,
             includeTurns: false,
@@ -498,15 +553,15 @@ export class ClientChannelHost {
             return { error: { code: -32078, message: "Codex Thread has no Skill workspace" } };
           const listed = await nativeChannel.request("skills/list", { cwds: [thread.cwd] });
           if ("error" in listed) return normalize(listed);
-          const skill = nativeThreadSkillInput(
-            isRecord(listed.result) ? (listed.result as JsonObject) : {},
-            skillName,
-          );
-          if (!skill)
-            return {
-              error: { code: -32078, message: `Codex Skill '${skillName}' is unavailable` },
-            };
-          nativeParams = { ...nativeParams, input: [...nativeParams.input, skill] };
+          const catalog = isRecord(listed.result) ? (listed.result as JsonObject) : {};
+          const skills: JsonObject[] = [];
+          for (const name of missingSkills) {
+            const skill = nativeThreadSkillInput(catalog, name);
+            if (!skill)
+              return { error: { code: -32078, message: `Codex Skill '${name}' is unavailable` } };
+            skills.push(skill);
+          }
+          nativeParams = { ...nativeParams, input: [...input, ...skills] };
         }
       }
       if (

@@ -1,16 +1,15 @@
 /**
- * Workspace file service: read-only file previews, workspace directory
- * listings, and the filesystem-observation change feed, exposed as
- * `workspaceFiles`.
+ * Workspace file service: read-only file previews, directory listings, and the
+ * filesystem-observation change feed, exposed as `workspaceFiles`.
  *
- * File reads follow the composed filesystem's read access, including paths
- * outside the workspace. The selected Session header supplies the base for
- * relative paths, with the sandbox policy root as its no-cwd fallback, not a
- * read-containment restriction. Requested paths may carry the POSIX-style
- * drive prefix (`/D:/…`) harness-written links use; it is canonicalized away
- * before resolution. Directory listings and change observations
- * remain workspace-scoped. File-kind checks and configured read caps apply to
- * every preview; this service exposes no mutations.
+ * File reads, directory listings, and change observations follow the composed
+ * filesystem's access, including paths outside the workspace and symlinks
+ * resolving to regular files or directories. The selected Session header
+ * supplies the base for relative paths, with the sandbox policy root as its
+ * no-cwd fallback, not a containment restriction. Requested paths may carry
+ * the POSIX-style drive prefix (`/D:/…`) harness-written links use; it is
+ * canonicalized away before resolution. File-kind checks and configured read
+ * caps apply to every preview; this service exposes no mutations.
  *
  * A page is cut from `streamText`, which decodes and rejects non-UTF-8 as it
  * goes, so the file is read only up to the first character past the page and
@@ -182,18 +181,27 @@ async function cutPage(
 }
 
 /**
- * Workspace path of `target` relative to `root`, derived from the two canonical
- * `file:` URIs so the answer is `/`-joined on every platform. Empty for the root.
+ * Directory path reported by `list`: `/`-joined workspace-relative path (empty
+ * for the root) when `target` is inside `root`, or the canonical `/`-separated
+ * absolute path when `target` lies outside the workspace.
  */
-function workspacePathOf(rootUrl: string, targetUrl: string): string {
-  const root = new URL(rootUrl).pathname.replace(/\/+$/, "");
-  const target = new URL(targetUrl).pathname;
-  if (target === root) return "";
-  return target
-    .slice(root.length + 1)
-    .split("/")
-    .map(decodeURIComponent)
-    .join("/");
+function listingPathOf(
+  contains: boolean,
+  rootUrl: string,
+  targetUrl: string,
+  targetProcessPath: string,
+): string {
+  if (contains) {
+    const root = new URL(rootUrl).pathname.replace(/\/+$/, "");
+    const target = new URL(targetUrl).pathname;
+    if (target === root) return "";
+    return target
+      .slice(root.length + 1)
+      .split("/")
+      .map(decodeURIComponent)
+      .join("/");
+  }
+  return process.platform === "win32" ? targetProcessPath.replace(/\\/g, "/") : targetProcessPath;
 }
 
 /** Strip the resolved child target: the wire carries names and metadata only. */
@@ -360,9 +368,9 @@ export class WorkspaceFiles extends TypertRemoteService {
   }
 
   /**
-   * List the direct children of one directory inside the Session's workspace.
+   * List the direct children of one directory reachable by the filesystem backend.
    * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
-   * @param path - workspace path, absolute or relative to the workspace root.
+   * @param path - absolute path or path relative to the workspace root; directories outside it are allowed.
    * @param signal - caller cancellation.
    * @returns the directory's children in the backend's stable name order, bounded by the entry cap.
    */
@@ -374,29 +382,34 @@ export class WorkspaceFiles extends TypertRemoteService {
   ): Promise<WorkspaceDirectoryListing> {
     path = stripPosixDrivePrefix(path);
     const { root, workspaceRoot, entry } = await this.inspect(workspaceFileScope, path, signal);
-    // A final link — a Windows junction or a symlink — is listed through the
-    // directory it resolves to, matching the child type `listDir` reports for
-    // that entry; `read` keeps its own no-follow gate on the final component.
     if (entry.type !== "directory" && entry.type !== "symlink") {
       throw new RemoteError("workspace-file/not-directory", `"${path}" is a ${entry.type}`, {
         path,
         kind: entry.type,
       });
     }
-    const target = await this.confine(root, workspaceRoot, path, signal);
+    const target = await this.ctx.fs.resolve(path, { cwd: workspaceRoot, signal });
     if (entry.type === "symlink") {
       const info = await this.ctx.fs.stat(target, signal);
-      if (info?.type !== "directory") {
+      if (info === undefined) {
+        throw new RemoteError("workspace-file/not-found", `no entry at "${path}"`, { path });
+      }
+      if (info.type !== "directory") {
         throw new RemoteError(
           "workspace-file/not-directory",
           `"${path}" does not resolve to a directory`,
-          { path, kind: "symlink" },
+          { path, kind: info.type },
         );
       }
     }
     const children = await this.ctx.fs.listDir(target, signal);
     return {
-      path: workspacePathOf(this.ctx.fs.fileUrl(root), this.ctx.fs.fileUrl(target)),
+      path: listingPathOf(
+        this.ctx.fs.contains(root, target),
+        this.ctx.fs.fileUrl(root),
+        this.ctx.fs.fileUrl(target),
+        this.ctx.fs.processPath(target),
+      ),
       entries: children.slice(0, this.config.maxEntries).map(directoryEntry),
       truncated: children.length > this.config.maxEntries,
     };
@@ -404,12 +417,11 @@ export class WorkspaceFiles extends TypertRemoteService {
 
   /**
    * Watch one file or a directory's direct entries in the Session's filesystem.
-   * Files use the backend's read authority; directories remain workspace-scoped.
    * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
-   * @param path - target path; the Host determines its type and confines directories to the workspace.
+   * @param path - target path, absolute or relative to the workspace root.
    * @param signal - generation cancellation.
    * @returns `ready` once the target watch is active, then current metadata for queued and live invalidations.
-   * @throws RemoteError when watching is unavailable or a directory is outside the workspace.
+   * @throws RemoteError when watching is unavailable.
    */
   @Remote({ mode: "stream" })
   changes(
@@ -487,7 +499,7 @@ export class WorkspaceFiles extends TypertRemoteService {
   }
   /**
    * Inspect the requested path itself before resolution follows its final
-   * component. Directory containment is checked separately by `list`.
+   * component.
    */
   private async inspect(
     workspaceFileScope: WorkspaceFileScope,
@@ -505,28 +517,9 @@ export class WorkspaceFiles extends TypertRemoteService {
     return { root, workspaceRoot, entry };
   }
 
-  /** Resolve an inspected path and refuse it unless the workspace contains it. */
-  private async confine(
-    root: FsTarget,
-    workspaceRoot: string,
-    path: string,
-    signal: AbortSignal,
-  ): Promise<FsTarget> {
-    const target = await this.ctx.fs.resolve(path, { cwd: workspaceRoot, signal });
-    if (!this.ctx.fs.contains(root, target)) {
-      throw new RemoteError(
-        "workspace-file/outside-workspace",
-        `"${path}" is outside the workspace`,
-        { path },
-      );
-    }
-    return target;
-  }
-
   /**
-   * All gates for a regular file, ending in the one stat that names its version
-   * and size. The stat re-checks what `lstat` saw: the file may have gone or
-   * changed kind in between.
+   * All gates for a regular file (including a symlink resolving to a regular
+   * file), ending in the one stat that names its version and size.
    */
   private async locateFile(
     workspaceFileScope: WorkspaceFileScope,
@@ -534,7 +527,7 @@ export class WorkspaceFiles extends TypertRemoteService {
     signal: AbortSignal,
   ): Promise<{ target: FsTarget; info: FsInfo }> {
     const { workspaceRoot, entry } = await this.inspect(workspaceFileScope, path, signal);
-    if (entry.type !== "file") {
+    if (entry.type !== "file" && entry.type !== "symlink") {
       throw new RemoteError("workspace-file/not-regular-file", `"${path}" is a ${entry.type}`, {
         path,
         kind: entry.type,

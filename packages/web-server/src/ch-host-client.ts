@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   THREAD_TREE_DETACH_METHOD,
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
@@ -48,6 +49,7 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   PROJECTLESS_WORKSPACE_GET_METHOD,
   PROJECTLESS_WORKSPACE_SET_METHOD,
@@ -59,6 +61,8 @@ import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_INSPECT_METHOD,
   clientThreadPinsSchema,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
@@ -134,6 +138,7 @@ const METHODS = new Set([
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   PROJECTLESS_WORKSPACE_GET_METHOD,
@@ -152,6 +157,7 @@ const METHODS = new Set([
   "thread/archive",
   "thread/unarchive",
   "thread/delete",
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   "turn/start",
   "turn/interrupt",
   "turn/steer",
@@ -217,6 +223,8 @@ const METHODS = new Set([
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  WORKTREE_INSPECT_METHOD,
+  WORKTREE_CREATE_METHOD,
 ]);
 
 async function requestPins(

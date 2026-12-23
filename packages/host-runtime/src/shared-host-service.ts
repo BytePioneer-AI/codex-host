@@ -16,6 +16,7 @@ import { prepareLocalCodex } from "./native-account-host.js";
 import { startClientChannelServer } from "./client-channel-server.js";
 import { startConsoleControlServer } from "./console-control-server.js";
 import { SharedThreadOwner } from "./shared-thread-owner.js";
+import { DelegatedThreadActivity } from "./delegated-thread-activity.js";
 import { nativeRelaySession } from "./native-relay.js";
 import { sharedHostDesktop } from "./shared-host-desktop.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
@@ -138,6 +139,7 @@ export async function runSharedHostService(
           authSlotsDir: path.join(env.CODEXHOST_DATA_DIR, "auth-slots"),
         });
         const owner = new SharedThreadOwner();
+        const delegatedThreadActivity = new DelegatedThreadActivity();
         const desktops = new Set<AppServerHost>();
         const desktopRuns = new Set<Promise<number>>();
         let delegation: DelegationControlRegistration | undefined;
@@ -183,6 +185,7 @@ export async function runSharedHostService(
           desktopConnected: () => desktops.size > 0,
           mappingStore: store,
           closeMappingStoreOnExit: false,
+          delegatedThreadActivity,
           officialRuntimeScope: official.officialRuntimeScope,
           codexRuntimeControl: official.codexRuntimeControl,
           accountControl: official.accountControl,
@@ -237,6 +240,7 @@ export async function runSharedHostService(
           official,
           owner,
           sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
+          delegatedThreadActivity,
           hostExtensions: host.hostExtensions,
           store,
           prices,

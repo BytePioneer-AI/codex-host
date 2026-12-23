@@ -5,8 +5,9 @@ import { DRAGOVER_COMMAND, DROP_COMMAND } from "lexical";
 import { ReferenceIconRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConversationContentProps } from "../contract/slots.ts";
 import {
-  THREAD_REFERENCE_MIME,
-  parseThreadReferenceDrag,
+  clearThreadReferenceDrag,
+  hasThreadReferenceDrag,
+  readThreadReferenceDrag,
   threadReferenceOf,
   localThreadId,
   threadReferenceUri,
@@ -51,23 +52,14 @@ export function ThreadReferenceDropTarget({
       setReference(null);
     };
     const editable = () => editor.isEditable() && editor.getRootElement() !== null;
-    const transferOf = (event: DragEvent) => {
-      const transfer = event.dataTransfer;
-      return transfer?.types.includes(THREAD_REFERENCE_MIME) && !transfer.types.includes("Files")
-        ? transfer
-        : null;
-    };
     const supported = (candidate: ThreadReference | undefined) => {
       const id = candidate === undefined ? undefined : localThreadId(threadReferenceUri(candidate));
       const session = id === undefined ? undefined : catalog.current[id];
       return session !== undefined && threadReferenceOf(session) !== undefined;
     };
-    const resolveCandidate = (transfer: DataTransfer): ThreadReference | undefined => {
-      if (dragged !== undefined) return dragged;
-      const raw = transfer.getData(THREAD_REFERENCE_MIME);
-      if (!raw) return undefined;
-      const parsed = parseThreadReferenceDrag(raw);
-      return supported(parsed) ? parsed : undefined;
+    const resolveCandidate = (event: DragEvent): ThreadReference | undefined => {
+      const candidate = readThreadReferenceDrag(event, resolvedContainer.ownerDocument) ?? dragged;
+      return supported(candidate) ? candidate : undefined;
     };
     const insideContainer = (target: EventTarget | null) => {
       if (!(target instanceof Node) || !resolvedContainer.contains(target)) return false;
@@ -76,24 +68,22 @@ export function ThreadReferenceDropTarget({
     };
     const start = (event: DragEvent) => {
       reset();
-      const transfer = transferOf(event);
-      const candidate =
-        transfer === null
-          ? undefined
-          : parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME));
+      const candidate = readThreadReferenceDrag(event, resolvedContainer.ownerDocument);
       if (supported(candidate)) dragged = candidate;
     };
     const over = (event: DragEvent) => {
-      const transfer = transferOf(event);
-      if (transfer === null || !insideContainer(event.target)) {
+      if (
+        !hasThreadReferenceDrag(event, resolvedContainer.ownerDocument) ||
+        !insideContainer(event.target)
+      ) {
         clearHover();
         return;
       }
-      const candidate = resolveCandidate(transfer);
+      const candidate = resolveCandidate(event);
       if (!editable() || !supported(candidate)) {
         event.preventDefault();
         event.stopPropagation();
-        transfer.dropEffect = "none";
+        if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "none";
         clearHover();
         return;
       }
@@ -117,9 +107,9 @@ export function ThreadReferenceDropTarget({
         clearHover();
     };
     const drop = (event: DragEvent) => {
-      const transfer = transferOf(event);
-      if (transfer !== null && insideContainer(event.target)) {
-        const candidate = parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME));
+      const doc = resolvedContainer.ownerDocument;
+      if (hasThreadReferenceDrag(event, doc) && insideContainer(event.target)) {
+        const candidate = readThreadReferenceDrag(event, doc);
         const matchesDragged =
           dragged === undefined ||
           (candidate?.threadId === dragged.threadId && candidate?.hostId === dragged.hostId);
@@ -128,8 +118,9 @@ export function ThreadReferenceDropTarget({
         } else {
           event.preventDefault();
           event.stopPropagation();
-          transfer.dropEffect = "none";
+          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "none";
         }
+        clearThreadReferenceDrag();
       }
       reset();
     };

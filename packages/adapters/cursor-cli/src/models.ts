@@ -2,13 +2,27 @@ import {
   catalogModelForRef,
   harnessModelRefSchema,
   harnessPermissionModeCatalogSchema,
+  type HarnessModel,
+  type HarnessModelCatalog,
   type HarnessModelRef,
+  type HarnessThinkingOptionId,
 } from "@codexhost/shared-contracts";
-import type { HarnessModelCatalog, HarnessSessionCapabilities } from "@codexhost/harness-adapter";
+import type { HarnessSessionCapabilities } from "@codexhost/harness-adapter";
 import type { CursorSessionInfo, CursorNativeModel } from "./transport.js";
 import type { SessionConfigOption } from "@agentclientprotocol/sdk";
 import { cursorThinking, cursorThinkingState } from "./thinking.js";
+import {
+  decodePercentUtf8,
+  decodeStrictBase64UrlUtf8,
+  encodeCursorThinkingOptionId,
+  encodePercentUtf8,
+  isEscapedModelUnreservedByte,
+} from "./thinking-codec.js";
 import { cursorForkAvailable } from "./fork-support.js";
+
+const LEGACY_CURSOR_MODEL_PREFIX = "cursor.";
+const ESCAPED_CURSOR_MODEL_PREFIX = "cursor-native:";
+const RESERVED_TIER_SUFFIX = /~(fast|ultrafast)$/u;
 
 export const CURSOR_CAPABILITIES: HarnessSessionCapabilities = {
   configuration: {
@@ -53,8 +67,59 @@ export const CURSOR_MODES = harnessPermissionModeCatalogSchema.parse({
     },
   ],
 });
-export const cursorModelRef = (nativeId: string) =>
-  harnessModelRefSchema.parse({ id: `cursor.${Buffer.from(nativeId).toString("base64url")}` });
+
+function needsEscapedCursorModelId(nativeId: string): boolean {
+  return (
+    nativeId.length === 0 ||
+    nativeId.startsWith(LEGACY_CURSOR_MODEL_PREFIX) ||
+    nativeId.startsWith(ESCAPED_CURSOR_MODEL_PREFIX) ||
+    RESERVED_TIER_SUFFIX.test(nativeId) ||
+    /\p{Cc}/u.test(nativeId)
+  );
+}
+
+function encodeCursorModelId(nativeId: string): string {
+  if (!needsEscapedCursorModelId(nativeId)) return nativeId;
+  const encoded = encodePercentUtf8(nativeId, isEscapedModelUnreservedByte);
+  if (encoded === undefined) throw new Error("Cursor model identifier is not valid UTF-8");
+  return `${ESCAPED_CURSOR_MODEL_PREFIX}${encoded}`;
+}
+
+function decodeEscapedCursorModelId(id: string): string | undefined {
+  if (!id.startsWith(ESCAPED_CURSOR_MODEL_PREFIX)) return undefined;
+  const decoded = decodePercentUtf8(
+    id.slice(ESCAPED_CURSOR_MODEL_PREFIX.length),
+    isEscapedModelUnreservedByte,
+  );
+  if (decoded === undefined || !needsEscapedCursorModelId(decoded)) return undefined;
+  return encodeCursorModelId(decoded) === id ? decoded : undefined;
+}
+
+function decodeCursorModelIdToNative(id: string): string | undefined {
+  if (id.startsWith(ESCAPED_CURSOR_MODEL_PREFIX)) return decodeEscapedCursorModelId(id);
+  if (
+    id.length === 0 ||
+    id.startsWith(LEGACY_CURSOR_MODEL_PREFIX) ||
+    RESERVED_TIER_SUFFIX.test(id) ||
+    /\p{Cc}/u.test(id)
+  )
+    return undefined;
+  return id;
+}
+
+/**
+ * Construct a Cursor Host Model Ref from an opaque native `model.value`.
+ * Ordinary native values are exposed verbatim; values colliding with reserved
+ * tier suffixes (`~fast`, `~ultrafast`), the legacy `cursor.` namespace, the
+ * escape prefix itself, or control characters use a reversible `cursor-native:` escape.
+ */
+export function cursorModelRef(nativeId: string, serviceTier?: "priority"): HarnessModelRef {
+  return harnessModelRefSchema.parse({
+    id: encodeCursorModelId(nativeId),
+    ...(serviceTier ? { serviceTier } : {}),
+  });
+}
+
 export function cursorModels(info: CursorSessionInfo) {
   const option = info.configOptions?.find((option) => option.id === "model");
   if (!option || option.type !== "select")
@@ -62,7 +127,8 @@ export function cursorModels(info: CursorSessionInfo) {
   const models = option.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options));
   return { models, current: option.currentValue };
 }
-function isCursorFastOption(option: SessionConfigOption): boolean {
+
+export function isCursorFastOption(option: SessionConfigOption): boolean {
   if (option.id !== "fast" || option.category !== "model_config" || option.type !== "select")
     return false;
   const values = option.options.flatMap((entry) =>
@@ -70,6 +136,17 @@ function isCursorFastOption(option: SessionConfigOption): boolean {
   );
   return values.includes("true") && values.includes("false");
 }
+
+function modelConfigOptions(
+  info: CursorSessionInfo,
+  nativeModel: string,
+  currentModel: string,
+): SessionConfigOption[] | undefined {
+  return nativeModel === currentModel
+    ? (info.configOptions ?? undefined)
+    : info.nativeModels?.find((entry) => entry.value === nativeModel)?.configOptions;
+}
+
 export function cursorCatalog(info: CursorSessionInfo): HarnessModelCatalog {
   const native = cursorModels(info);
   const thinking = new Map<
@@ -77,22 +154,13 @@ export function cursorCatalog(info: CursorSessionInfo): HarnessModelCatalog {
     { id: ReturnType<typeof cursorThinking>[number]["id"]; label: string }
   >();
   const models = native.models.map((model) => {
-    const live = model.value === native.current;
-    const config = live
-      ? info.configOptions
-      : info.nativeModels?.find((entry) => entry.value === model.value)?.configOptions;
+    const config = modelConfigOptions(info, model.value, native.current);
     const options = cursorThinking(config);
     for (const { id, label } of options) thinking.set(id, { id, label });
-    // Pin only `fast` so every Model keeps the same Ref in inspection and live catalogs, while
-    // leaving other `model_config` parameters (such as `context`) to Cursor's per-model settings.
     const fast = config?.find(isCursorFastOption);
-    const withFast = (option: SessionConfigOption, value: string) =>
-      cursorConfiguredModelRef(model.value, [
-        { ...option, currentValue: value } as SessionConfigOption,
-      ]);
     return {
-      ref: fast ? withFast(fast, "false") : cursorModelRef(model.value),
-      ...(fast ? { fastModel: withFast(fast, "true") } : {}),
+      ref: cursorModelRef(model.value),
+      ...(fast ? { fastModel: cursorModelRef(model.value, "priority") } : {}),
       label: model.name,
       supportedThinkingOptionIds: options.map(({ id }) => id),
     };
@@ -106,6 +174,7 @@ export function cursorCatalog(info: CursorSessionInfo): HarnessModelCatalog {
     ...(current ? { defaultThinkingOptionId: current } : {}),
   };
 }
+
 export function cursorNativeModel(info: CursorSessionInfo, ref: string): string {
   const native = cursorModels(info).models.find((model) => cursorModelRef(model.value).id === ref);
   if (!native) throw new Error("Model is not in this Cursor session's native catalog");
@@ -174,10 +243,9 @@ export function parseCursorNativeModels(input: Record<string, unknown>): CursorN
   });
 }
 
-function decodeCursorModelRef(ref: string): string | undefined {
-  if (!ref.startsWith("cursor.")) return undefined;
-  const decoded = Buffer.from(ref.slice(7), "base64url").toString();
-  return cursorModelRef(decoded).id === ref ? decoded : undefined;
+function decodeLegacyCursorModelRefId(id: string): string | undefined {
+  if (!id.startsWith(LEGACY_CURSOR_MODEL_PREFIX)) return undefined;
+  return decodeStrictBase64UrlUtf8(id.slice(LEGACY_CURSOR_MODEL_PREFIX.length));
 }
 
 function parseCursorParameters(raw: string): Array<[string, string]> | undefined {
@@ -192,74 +260,176 @@ function parseCursorParameters(raw: string): Array<[string, string]> | undefined
   return parameters;
 }
 
-function catalogEntryBaseModel(entry: HarnessModelCatalog["models"][number]): string | undefined {
-  const decoded = decodeCursorModelRef(entry.ref.id);
-  if (!decoded) return undefined;
-  if (entry.fastModel) {
-    const match = /^([^\[\]]+)\[([^\[\]]*)\]$/u.exec(decoded);
-    const parameters = match ? parseCursorParameters(match[2] ?? "") : undefined;
-    if (
-      match?.[1] &&
-      parameters?.length === 1 &&
-      parameters[0]?.[0] === "fast" &&
-      parameters[0]?.[1] === "false"
-    )
-      return match[1];
-  }
-  return decoded;
+function parseLegacyBracketedModel(
+  decoded: string,
+): { baseModel: string; parameters: Array<[string, string]> } | undefined {
+  if (!decoded.includes("[") && !decoded.includes("]")) return undefined;
+  const match = /^([^\[\]]+)\[([^\[\]]*)\]$/u.exec(decoded);
+  if (!match?.[1]) return undefined;
+  const parameters = parseCursorParameters(match[2] ?? "");
+  if (!parameters) return undefined;
+  return { baseModel: match[1], parameters };
 }
 
-/** Map a stored Cursor Model Ref (including legacy parameterized forms) to the matching catalog entry. */
+function findUniqueCatalogEntryByNativeId(
+  catalog: HarnessModelCatalog,
+  nativeId: string,
+): HarnessModel | undefined {
+  const matches = catalog.models.filter(
+    (entry) => decodeCursorModelIdToNative(entry.ref.id) === nativeId,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Map a stored Cursor Model Ref (including legacy Base64URL and parameterized forms) to the matching catalog entry. */
 export function normalizeStoredCursorModelRef(
   ref: HarnessModelRef,
   catalog: HarnessModelCatalog,
 ): HarnessModelRef | undefined {
   if (catalogModelForRef(catalog, ref)) return ref;
   if (ref.serviceTier) return undefined;
-  const decoded = decodeCursorModelRef(ref.id);
-  if (!decoded) return undefined;
-  let baseModel = decoded;
-  let fastValue: string | undefined;
-  if (decoded.includes("[") || decoded.includes("]")) {
-    const match = /^([^\[\]]+)\[([^\[\]]*)\]$/u.exec(decoded);
-    const parameters = match ? parseCursorParameters(match[2] ?? "") : undefined;
-    if (!match?.[1] || !parameters) return undefined;
-    baseModel = match[1];
-    fastValue = parameters.find(([id]) => id === "fast")?.[1];
-    if (fastValue !== undefined && fastValue !== "true" && fastValue !== "false") return undefined;
-  }
-  const entry = catalog.models.find((model) => catalogEntryBaseModel(model) === baseModel);
+  const decoded = decodeLegacyCursorModelRefId(ref.id);
+  if (decoded === undefined) return undefined;
+  const exact = findUniqueCatalogEntryByNativeId(catalog, decoded);
+  if (exact) return exact.ref;
+  const bracketed = parseLegacyBracketedModel(decoded);
+  if (!bracketed) return undefined;
+  const fastValue = bracketed.parameters.find(([id]) => id === "fast")?.[1];
+  if (fastValue !== undefined && fastValue !== "true" && fastValue !== "false") return undefined;
+  const entry = findUniqueCatalogEntryByNativeId(catalog, bracketed.baseModel);
   if (!entry) return undefined;
-  return fastValue === "true" && entry.fastModel ? entry.fastModel : entry.ref;
+  const targetRef = fastValue === "true" ? entry.fastModel : entry.ref;
+  if (!targetRef) return undefined;
+  const thinkingEntries = bracketed.parameters.filter(([id]) => id !== "fast" && id !== "context");
+  if (thinkingEntries.length && !recoverStoredCursorThinkingOption(ref, entry)) {
+    return undefined;
+  }
+  return targetRef;
 }
 
-export function cursorModelSelection(
+/**
+ * Recover a canonical Thinking option ID from a legacy parameterized Cursor Model Ref
+ * (such as `alpha[thinking=true,context=1m,effort=low]` or `auto-smart[optimize_for=cost]`).
+ */
+export function recoverStoredCursorThinkingOption(
+  stored: HarnessModelRef,
+  model: HarnessModel,
+): HarnessThinkingOptionId | undefined {
+  if (stored.serviceTier) return undefined;
+  const supported = model.supportedThinkingOptionIds;
+  if (!supported?.length) return undefined;
+  const decoded = decodeLegacyCursorModelRefId(stored.id);
+  if (decoded === undefined) return undefined;
+  const targetNative = decodeCursorModelIdToNative(model.ref.id);
+  if (targetNative === undefined || decoded === targetNative) return undefined;
+  const bracketed = parseLegacyBracketedModel(decoded);
+  if (!bracketed || bracketed.baseModel !== targetNative) return undefined;
+  const fastValue = bracketed.parameters.find(([id]) => id === "fast")?.[1];
+  if (fastValue !== undefined && fastValue !== "true" && fastValue !== "false") return undefined;
+  const thinkingEntries = bracketed.parameters.filter(([id]) => id !== "fast" && id !== "context");
+  if (!thinkingEntries.length) return undefined;
+  const canonical = encodeCursorThinkingOptionId(thinkingEntries);
+  if (!canonical) return undefined;
+  return supported.includes(canonical) ? canonical : undefined;
+}
+
+export interface CursorModelSelectionPlan {
+  nativeModel: string;
+  /** Set for standard and unparameterized legacy refs; undefined for explicit legacy bracketed selections. */
+  expectedServiceTier?: "normal" | "priority";
+  selections: Array<[string, string]>;
+}
+
+function buildStandardSelectionPlan(
   info: CursorSessionInfo,
-  ref: string,
-): Array<[string, string]> {
-  const exact = cursorModels(info).models.find((model) => cursorModelRef(model.value).id === ref);
-  if (exact) return [["model", exact.value]];
-  // Revalidate bracketed refs against native parameter metadata before changing anything.
-  if (!ref.startsWith("cursor.")) throw new Error("Unknown Cursor model reference");
-  const decoded = decodeCursorModelRef(ref);
+  nativeModel: string,
+  currentModel: string,
+  serviceTier: "priority" | undefined,
+): CursorModelSelectionPlan {
+  const config = modelConfigOptions(info, nativeModel, currentModel);
+  const fast = config?.find(isCursorFastOption);
+  if (serviceTier === "priority") {
+    if (!fast) throw new Error("Cursor model does not support Fast mode");
+    return {
+      nativeModel,
+      expectedServiceTier: "priority",
+      selections: [
+        ["model", nativeModel],
+        ["fast", "true"],
+      ],
+    };
+  }
+  return {
+    nativeModel,
+    expectedServiceTier: "normal",
+    selections: fast
+      ? [
+          ["model", nativeModel],
+          ["fast", "false"],
+        ]
+      : [["model", nativeModel]],
+  };
+}
+
+export function resolveCursorModelSelection(
+  info: CursorSessionInfo,
+  ref: HarnessModelRef,
+): CursorModelSelectionPlan {
+  if (ref.serviceTier !== undefined && ref.serviceTier !== "priority") {
+    throw new Error("Unsupported Cursor model service tier");
+  }
+  const native = cursorModels(info);
+  const exact = native.models.find((model) => cursorModelRef(model.value).id === ref.id);
+  if (exact) {
+    return buildStandardSelectionPlan(info, exact.value, native.current, ref.serviceTier);
+  }
+  if (!ref.id.startsWith(LEGACY_CURSOR_MODEL_PREFIX)) {
+    throw new Error("Model is not in this Cursor session's native catalog");
+  }
+  if (ref.serviceTier !== undefined) {
+    throw new Error("Legacy Cursor model reference cannot specify serviceTier");
+  }
+  const decoded = decodeLegacyCursorModelRefId(ref.id);
   if (decoded === undefined) throw new Error("Invalid Cursor model reference");
-  const match = /^([^\[\]]+)\[([^\[\]]*)\]$/u.exec(decoded);
-  const model = match && info.nativeModels?.find((entry) => entry.value === match[1]);
-  if (!match || !model) throw new Error("Model is not in this Cursor session's native catalog");
-  const parameters = parseCursorParameters(match[2] ?? "");
-  if (!parameters) throw new Error("Invalid Cursor model parameters");
-  for (const [id, value] of parameters) {
-    const option = model.configOptions.find((option) => option.id === id);
+  const exactLegacy = native.models.find((model) => model.value === decoded);
+  if (exactLegacy) {
+    return buildStandardSelectionPlan(info, exactLegacy.value, native.current, undefined);
+  }
+  // Revalidate explicit legacy bracketed refs against native parameter metadata before changing anything.
+  const bracketed = parseLegacyBracketedModel(decoded);
+  if (!bracketed) throw new Error("Invalid Cursor model parameters");
+  const nativeModelEntry = native.models.find((entry) => entry.value === bracketed.baseModel);
+  const configOptions = nativeModelEntry
+    ? modelConfigOptions(info, nativeModelEntry.value, native.current)
+    : undefined;
+  if (!nativeModelEntry || !configOptions)
+    throw new Error("Model is not in this Cursor session's native catalog");
+  for (const [id, value] of bracketed.parameters) {
+    if (id === "model" || id === "mode")
+      throw new Error("Legacy Cursor model parameter is not selectable in the native catalog");
+    const option = configOptions.find((option) => option.id === id);
     if (
       !option ||
       option.type !== "select" ||
+      (option.category !== "model_config" && option.category !== "thought_level") ||
+      (id === "fast" && !isCursorFastOption(option)) ||
       !option.options
         .flatMap((entry) => ("value" in entry ? [entry] : entry.options))
         .some((entry) => entry.value === value)
     )
       throw new Error("Legacy Cursor model parameter is not selectable in the native catalog");
   }
-  return [["model", model.value], ...parameters];
+  return {
+    nativeModel: nativeModelEntry.value,
+    selections: [["model", nativeModelEntry.value], ...bracketed.parameters],
+  };
+}
+
+export function cursorModelSelection(
+  info: CursorSessionInfo,
+  ref: HarnessModelRef,
+): Array<[string, string]> {
+  return resolveCursorModelSelection(info, ref).selections;
 }
 
 export function cursorCapabilities(info: CursorSessionInfo): HarnessSessionCapabilities {
@@ -272,8 +442,11 @@ export function cursorCapabilities(info: CursorSessionInfo): HarnessSessionCapab
   };
 }
 
-/** Encode the model ID with its Fast toggle when advertised, omitting session-scoped parameters. */
-export function cursorConfiguredModelRef(model: string, options?: SessionConfigOption[] | null) {
+/** Build the effective Model Ref for a native model and its live configuration options. */
+export function cursorConfiguredModelRef(
+  model: string,
+  options?: SessionConfigOption[] | null,
+): HarnessModelRef {
   const fast = options?.find(isCursorFastOption);
-  return cursorModelRef(fast ? `${model}[fast=${fast.currentValue}]` : model);
+  return cursorModelRef(model, fast?.currentValue === "true" ? "priority" : undefined);
 }

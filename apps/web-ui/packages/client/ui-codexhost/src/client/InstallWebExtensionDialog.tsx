@@ -2,6 +2,7 @@
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type DragEvent,
@@ -13,7 +14,12 @@ import {
   IconPaperclipOutlineRegular,
   IconShieldOutlineRegular,
   Modal,
+  SettingsGroup,
+  SettingsRow,
+  SlidingTabs,
   observeComposition,
+  settingsControlStyles,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -88,6 +94,15 @@ export function InstallWebExtensionDialog({
       composition.current = null;
     };
   }, [open, defaultMode]);
+
+  const modeOptions = useMemo<readonly SlidingTabOption<InstallMode>[]>(
+    () => [
+      { value: "zip", label: t("extensions.installDialog.tabZip") },
+      { value: "github", label: t("extensions.installDialog.tabGitHub") },
+      { value: "localDir", label: t("extensions.installDialog.tabLocalDir") },
+    ],
+    [t],
+  );
 
   const validateAndSelectFile = (file: File | null): void => {
     setLocalError(null);
@@ -242,34 +257,21 @@ export function InstallWebExtensionDialog({
           }
         }}
       >
-        <div
+        <SlidingTabs
           className={css.modeTabs}
-          role="tablist"
+          variant="tray"
+          size="lg"
+          kind="tabs"
+          fullWidth
+          disabled={busy}
           aria-label={t("extensions.installDialog.modeLabel")}
-        >
-          {(
-            [
-              ["zip", "extensions.installDialog.tabZip"],
-              ["github", "extensions.installDialog.tabGitHub"],
-              ["localDir", "extensions.installDialog.tabLocalDir"],
-            ] as const
-          ).map(([id, labelKey]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              className={css.modeTab}
-              aria-selected={mode === id}
-              disabled={busy}
-              onClick={() => {
-                setMode(id);
-                setLocalError(null);
-              }}
-            >
-              {t(labelKey)}
-            </button>
-          ))}
-        </div>
+          value={mode}
+          options={modeOptions}
+          onChange={(nextMode) => {
+            setMode(nextMode);
+            setLocalError(null);
+          }}
+        />
 
         {mode === "zip" && (
           <div className={css.panel}>
@@ -317,142 +319,164 @@ export function InstallWebExtensionDialog({
             </div>
 
             {selectedFile !== null && (
-              <div className={css.selectedFile}>
-                <span className={css.selectedFileName}>
-                  {t("extensions.installDialog.zipSelected", {
-                    name: selectedFile.name,
-                    size: formatByteSize(selectedFile.size),
-                  })}
-                </span>
-                <button
-                  type="button"
-                  className={css.clearFileButton}
-                  disabled={busy}
-                  onClick={() => {
-                    setSelectedFile(null);
-                    setLocalError(null);
-                    if (fileInputRef.current) fileInputRef.current.value = "";
-                  }}
-                >
-                  {t("extensions.installDialog.clearZip")}
-                </button>
-              </div>
+              <SettingsGroup aria-label={t("extensions.installDialog.tabZip")}>
+                <SettingsRow
+                  title={
+                    <span className={css.selectedFileName}>
+                      {t("extensions.installDialog.zipSelected", {
+                        name: selectedFile.name,
+                        size: formatByteSize(selectedFile.size),
+                      })}
+                    </span>
+                  }
+                  control={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => {
+                        setSelectedFile(null);
+                        setLocalError(null);
+                        if (fileInputRef.current) fileInputRef.current.value = "";
+                      }}
+                    >
+                      {t("extensions.installDialog.clearZip")}
+                    </Button>
+                  }
+                />
+              </SettingsGroup>
             )}
           </div>
         )}
 
         {mode === "github" && (
           <div className={css.panel}>
-            <label className={css.field}>
-              <span>{t("extensions.installDialog.repoLabel")}</span>
-              <input
-                type="text"
-                data-modal-autofocus
-                value={repository}
-                placeholder="owner/repo or https://github.com/owner/repo"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={(event) => {
-                  setRepository(event.currentTarget.value);
-                  setLocalError(null);
-                }}
-              />
-            </label>
-            <div className={css.fieldRow}>
-              <label className={css.field}>
-                <span>{t("extensions.installDialog.refLabel")}</span>
+            <SettingsGroup
+              aria-label={t("extensions.installDialog.tabGitHub")}
+              description={t("extensions.installDialog.githubHint")}
+            >
+              <SettingsRow layout="vertical" title={t("extensions.installDialog.repoLabel")}>
                 <input
                   type="text"
-                  value={refName}
-                  placeholder="main"
+                  className={settingsControlStyles.input}
+                  data-modal-autofocus
+                  value={repository}
+                  placeholder="owner/repo or https://github.com/owner/repo"
+                  aria-label={t("extensions.installDialog.repoLabel")}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   disabled={busy}
                   onChange={(event) => {
-                    setRefName(event.currentTarget.value);
+                    setRepository(event.currentTarget.value);
                     setLocalError(null);
                   }}
                 />
-              </label>
-              <label className={css.field}>
-                <span>{t("extensions.installDialog.subpathLabel")}</span>
-                <input
-                  type="text"
-                  value={subpath}
-                  placeholder="packages/my-plugin"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setSubpath(event.currentTarget.value);
-                    setLocalError(null);
-                  }}
-                />
-              </label>
-            </div>
-            <div className={css.fieldRow}>
-              <label className={css.field}>
-                <span>{t("extensions.installDialog.tagLabel")}</span>
-                <input
-                  type="text"
-                  value={tag}
-                  placeholder={t("extensions.installDialog.tagPlaceholder")}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setTag(event.currentTarget.value);
-                    setLocalError(null);
-                  }}
-                />
-              </label>
-              <label className={css.field}>
-                <span>{t("extensions.installDialog.assetLabel")}</span>
-                <input
-                  type="text"
-                  value={asset}
-                  placeholder="my-plugin.zip"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setAsset(event.currentTarget.value);
-                    setLocalError(null);
-                  }}
-                />
-              </label>
-            </div>
-            <p className={css.hint}>{t("extensions.installDialog.githubHint")}</p>
+              </SettingsRow>
+              <div className={css.fieldRow}>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("extensions.installDialog.refLabel")}</span>
+                  <input
+                    type="text"
+                    className={settingsControlStyles.input}
+                    value={refName}
+                    placeholder="main"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setRefName(event.currentTarget.value);
+                      setLocalError(null);
+                    }}
+                  />
+                </label>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>
+                    {t("extensions.installDialog.subpathLabel")}
+                  </span>
+                  <input
+                    type="text"
+                    className={settingsControlStyles.input}
+                    value={subpath}
+                    placeholder="packages/my-plugin"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setSubpath(event.currentTarget.value);
+                      setLocalError(null);
+                    }}
+                  />
+                </label>
+              </div>
+              <div className={css.fieldRow}>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("extensions.installDialog.tagLabel")}</span>
+                  <input
+                    type="text"
+                    className={settingsControlStyles.input}
+                    value={tag}
+                    placeholder={t("extensions.installDialog.tagPlaceholder")}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setTag(event.currentTarget.value);
+                      setLocalError(null);
+                    }}
+                  />
+                </label>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("extensions.installDialog.assetLabel")}</span>
+                  <input
+                    type="text"
+                    className={settingsControlStyles.input}
+                    value={asset}
+                    placeholder="my-plugin.zip"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setAsset(event.currentTarget.value);
+                      setLocalError(null);
+                    }}
+                  />
+                </label>
+              </div>
+            </SettingsGroup>
           </div>
         )}
 
         {mode === "localDir" && (
           <div className={css.panel}>
-            <label className={css.field}>
-              <span>{t("extensions.installDialog.localDirLabel")}</span>
-              <input
-                type="text"
-                data-modal-autofocus
-                value={localDir}
-                placeholder="/path/to/my-plugin"
-                aria-describedby={displayError === null ? undefined : errorId}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={(event) => {
-                  setLocalDir(event.currentTarget.value);
-                  setLocalError(null);
-                }}
-              />
-            </label>
-            <p className={css.hint}>{t("extensions.installDialog.localDirHint")}</p>
+            <SettingsGroup
+              aria-label={t("extensions.installDialog.tabLocalDir")}
+              description={t("extensions.installDialog.localDirHint")}
+            >
+              <SettingsRow layout="vertical" title={t("extensions.installDialog.localDirLabel")}>
+                <input
+                  type="text"
+                  className={settingsControlStyles.input}
+                  data-modal-autofocus
+                  value={localDir}
+                  placeholder="/path/to/my-plugin"
+                  aria-label={t("extensions.installDialog.localDirLabel")}
+                  aria-describedby={displayError === null ? undefined : errorId}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setLocalDir(event.currentTarget.value);
+                    setLocalError(null);
+                  }}
+                />
+              </SettingsRow>
+            </SettingsGroup>
           </div>
         )}
 

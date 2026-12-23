@@ -1,5 +1,13 @@
 /** Web resources shared by the installer and npm platform packages. */
-import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { build } from "esbuild";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS } from "./plugins.ts";
@@ -97,15 +105,12 @@ export function sanitizePlaywrightCoreManifest(
 const RELEASE_ESM_BANNER =
   'import { createRequire as __codexhostCreateRequire } from "node:module"; const require = __codexhostCreateRequire(import.meta.url);';
 
-/** Pack the pruned external runtime dependencies shared by Web release bundles. */
-export async function packReleaseWebDependencies(options: {
+/** Pack platform-independent pruned external runtime dependencies shared by Web release bundles. */
+export async function packReleaseWebSharedDependencies(options: {
   root: string;
   dependencies: string;
-  platform: string;
-  architecture: string;
-  fetch?: typeof fetch;
 }): Promise<void> {
-  const { root, dependencies, platform, architecture, fetch: download } = options;
+  const { root, dependencies } = options;
   const playwrightSource = join(root, "node_modules/playwright-core");
   const playwrightOutput = join(dependencies, "playwright-core");
   cpSync(playwrightSource, playwrightOutput, {
@@ -140,14 +145,6 @@ export async function packReleaseWebDependencies(options: {
     cpSync(join(koffiSource, file), destination, { dereference: true });
   }
 
-  await packKoffiBinding({
-    root,
-    dependencies,
-    platform,
-    architecture,
-    ...(download ? { fetch: download } : {}),
-  });
-
   const kit = "@deepseek-ai/libreoffice-kit";
   const kitSource = join(root, "node_modules", kit);
   const kitOutput = join(dependencies, kit);
@@ -178,6 +175,55 @@ export async function packReleaseWebDependencies(options: {
   });
 }
 
+/** Pack target-specific native bindings (`node-pty` prebuild + `@koromix/koffi-*`). */
+export async function packReleaseWebTargetDependencies(options: {
+  root: string;
+  dependencies: string;
+  platform: string;
+  architecture: string;
+  fetch?: typeof fetch;
+}): Promise<void> {
+  const { root, dependencies, platform, architecture, fetch: download } = options;
+  const pty = join(root, "node_modules/node-pty");
+  const prebuildRelative = `prebuilds/${platform}-${architecture}`;
+  const prebuildDestination = join(dependencies, "node-pty", prebuildRelative);
+  cpSync(join(pty, prebuildRelative), prebuildDestination, {
+    recursive: true,
+    dereference: true,
+    filter: (source) => !/\.(?:map|pdb)$/u.test(source) && !source.endsWith(".test.js"),
+  });
+  if (platform === "darwin" && process.platform !== "win32") {
+    const spawnHelper = join(prebuildDestination, "spawn-helper");
+    if (existsSync(spawnHelper)) chmodSync(spawnHelper, 0o755);
+  }
+  await packKoffiBinding({
+    root,
+    dependencies,
+    platform,
+    architecture,
+    ...(download ? { fetch: download } : {}),
+  });
+}
+
+/** Pack the pruned external runtime dependencies shared by Web release bundles. */
+export async function packReleaseWebDependencies(options: {
+  root: string;
+  dependencies: string;
+  platform: string;
+  architecture: string;
+  fetch?: typeof fetch;
+}): Promise<void> {
+  const { root, dependencies, platform, architecture, fetch: download } = options;
+  await packReleaseWebSharedDependencies({ root, dependencies });
+  await packKoffiBinding({
+    root,
+    dependencies,
+    platform,
+    architecture,
+    ...(download ? { fetch: download } : {}),
+  });
+}
+
 /** Preserve the official, locked engine artifacts without shipping or downloading an engine. */
 export function officeEngineArtifacts(lock: { packages: Record<string, LockedPackage> }) {
   const entry = lock.packages["node_modules/@deepseek-ai/libreoffice-kit"];
@@ -196,14 +242,13 @@ export function officeEngineArtifacts(lock: { packages: Record<string, LockedPac
   });
 }
 
-export async function packReleaseWeb(options: {
+/** Pack all platform-independent Web UI, server, runtime, and license resources. */
+export async function packReleaseWebShared(options: {
   root: string;
   app: string;
   browserBuild: string;
-  platform: string;
-  architecture: string;
 }): Promise<void> {
-  const { root, app, browserBuild, platform, architecture } = options;
+  const { root, app, browserBuild } = options;
   const frontend = join(root, "apps/web-ui");
   const modules = join(app, "web-modules");
   const dependencies = join(modules, "node_modules");
@@ -262,13 +307,13 @@ export async function packReleaseWeb(options: {
   });
 
   const pty = join(root, "node_modules/node-pty");
-  for (const file of ["package.json", "LICENSE", "lib", `prebuilds/${platform}-${architecture}`]) {
+  for (const file of ["package.json", "LICENSE", "lib"]) {
     cpSync(join(pty, file), join(dependencies, "node-pty", file), {
       recursive: true,
       filter: (source) => !/\.(?:map|pdb)$/u.test(source) && !source.endsWith(".test.js"),
     });
   }
-  await packReleaseWebDependencies({ root, dependencies, platform, architecture });
+  await packReleaseWebSharedDependencies({ root, dependencies });
   const engines = officeEngineArtifacts(
     JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")),
   );
@@ -287,4 +332,21 @@ export async function packReleaseWeb(options: {
     ["node_modules/werift/THIRD_PARTY_LICENSES_LIBWEBRTC.txt", "werift-libwebrtc-NOTICES.txt"],
   ] as const)
     cpSync(resolve(root, source), join(licenses, name));
+}
+
+export async function packReleaseWeb(options: {
+  root: string;
+  app: string;
+  browserBuild: string;
+  platform: string;
+  architecture: string;
+}): Promise<void> {
+  const { root, app, browserBuild, platform, architecture } = options;
+  await packReleaseWebShared({ root, app, browserBuild });
+  await packReleaseWebTargetDependencies({
+    root,
+    dependencies: join(app, "web-modules", "node_modules"),
+    platform,
+    architecture,
+  });
 }

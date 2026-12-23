@@ -1,4 +1,4 @@
-/** Confined workspace-scoped filesystem I/O for Peer preview, Office conversion, and downloads. */
+/** Filesystem I/O for Peer preview, directory listing, Office conversion, and downloads. */
 import { constants, type BigIntStats, type Stats } from "node:fs";
 import { lstat, open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
 import { posix, win32 } from "node:path";
@@ -24,7 +24,7 @@ export type PeerWorkspacePathValidation =
   | {
       readonly ok: true;
       readonly realRoot: string;
-      readonly pinnedRootStat: Stats | BigIntStats;
+      readonly pinnedRootStat?: Stats | BigIntStats;
       readonly realPath: string;
     }
   | PeerWorkspaceError;
@@ -164,8 +164,8 @@ function sanitizeInputPath(
   if (normalized.startsWith("\\\\") || normalized.startsWith("//")) {
     return {
       ok: false,
-      code: "workspace-file/outside-workspace",
-      message: `"${rawPath}" is outside the workspace`,
+      code: "gateway/bad-request",
+      message: "UNC and network paths are not supported",
       details: { path: rawPath },
     };
   }
@@ -178,48 +178,6 @@ function sanitizeInputPath(
     };
   }
   return { ok: true, normalized };
-}
-
-async function hasNoSymlinkComponentsFromRoot(
-  canonicalPath: string,
-  pathOps: PathOps,
-  fsOps: PeerWorkspaceFsOps,
-): Promise<boolean> {
-  const parsed = pathOps.parse(canonicalPath);
-  if (!parsed.root) return false;
-  const rel = pathOps.relative(parsed.root, canonicalPath);
-  const segments = rel.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  let cursor = parsed.root;
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") return false;
-    cursor = pathOps.join(cursor, segment);
-    const entryStat = await fsOps.lstat(cursor);
-    if (entryStat.isSymbolicLink()) return false;
-  }
-  return true;
-}
-
-async function hasNoSymlinkComponentsUnderRoot(
-  canonicalTarget: string,
-  realRoot: string,
-  pathOps: PathOps,
-  fsOps: PeerWorkspaceFsOps,
-  allowEqual: boolean,
-): Promise<boolean> {
-  if (!isPathWithinRoot(canonicalTarget, realRoot, fsOps.platform, pathOps, allowEqual)) {
-    return false;
-  }
-  const rel = pathOps.relative(realRoot, canonicalTarget);
-  if (rel === "") return allowEqual;
-  const segments = rel.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  let cursor = realRoot;
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") return false;
-    cursor = pathOps.join(cursor, segment);
-    const entryStat = await fsOps.lstat(cursor);
-    if (entryStat.isSymbolicLink()) return false;
-  }
-  return true;
 }
 
 function statKind(info: Stats | BigIntStats): "directory" | "symlink" | "other" | "file" {
@@ -238,21 +196,11 @@ function cancelledError(): PeerWorkspaceError {
   };
 }
 
-function outsideError(displayPath: string): PeerWorkspaceError {
-  return {
-    ok: false,
-    code: "workspace-file/outside-workspace",
-    message: `"${displayPath}" is outside the workspace`,
-    details: { path: displayPath },
-  };
-}
-
 /**
- * Validate and resolve one requested Peer path:
- * - Directories (`workspaceFiles/list`) remain strictly confined to the thread's workspace root.
- * - Regular files (`read`, `readBytes`, `stat`, `officeToPdf/render`, downloads) allow paths
- *   outside the workspace root to match local workspace preview semantics, while still rejecting
- *   UNC paths, control characters, and non-regular / final-symlink targets.
+ * Validate and resolve one requested Peer path against the thread's workspace root.
+ * Both files and directories may resolve outside the workspace root (including
+ * relative `..` paths and symlinks resolving to regular files or directories),
+ * while rejecting invalid input, control characters, UNC paths, and mismatched entry kinds.
  */
 export async function validatePeerWorkspacePath(input: {
   workspaceRoot: string;
@@ -266,54 +214,52 @@ export async function validatePeerWorkspacePath(input: {
   const fsOps = input.fsOps ?? DEFAULT_FS_OPS;
   const pathOps = pathOpsFor(fsOps.platform);
 
+  let realRoot = "";
+  let pinnedRootStat: Stats | BigIntStats | undefined;
   if (
-    !input.workspaceRoot ||
-    /[\u0000-\u001f\u007f]/u.test(input.workspaceRoot) ||
-    !pathOps.isAbsolute(input.workspaceRoot)
+    input.workspaceRoot &&
+    !/[\u0000-\u001f\u007f]/u.test(input.workspaceRoot) &&
+    pathOps.isAbsolute(input.workspaceRoot)
   ) {
-    return {
-      ok: false,
-      code: "workspace-file/not-found",
-      message: "Workspace root is unavailable",
-      details: { path: typeof input.path === "string" ? input.path : "" },
-    };
+    const resolvedRoot = pathOps.resolve(input.workspaceRoot);
+    try {
+      const candidateRoot = await fsOps.realpath(resolvedRoot);
+      const rootStat = await fsOps.lstat(candidateRoot, { bigint: true });
+      if (!rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        realRoot = candidateRoot;
+        pinnedRootStat = rootStat;
+      }
+    } catch {
+      // Missing or deleted workspaceRoot only blocks relative paths; absolute paths still resolve.
+    }
   }
 
-  const resolvedRoot = pathOps.resolve(input.workspaceRoot);
-  let realRoot: string;
-  let pinnedRootStat: Stats | BigIntStats;
-  try {
-    realRoot = await fsOps.realpath(resolvedRoot);
-    pinnedRootStat = await fsOps.lstat(realRoot, { bigint: true });
-    if (
-      pinnedRootStat.isSymbolicLink() ||
-      !pinnedRootStat.isDirectory() ||
-      !(await hasNoSymlinkComponentsFromRoot(realRoot, pathOps, fsOps))
-    ) {
+  const resolveCandidate = (
+    normalized: string,
+    displayPath: string,
+  ): { readonly ok: true; readonly candidate: string } | PeerWorkspaceError => {
+    if (pathOps.isAbsolute(normalized)) {
+      return { ok: true, candidate: pathOps.resolve(normalized) };
+    }
+    if (!realRoot) {
       return {
         ok: false,
         code: "workspace-file/not-found",
         message: "Workspace root is unavailable",
-        details: { path: typeof input.path === "string" ? input.path : "" },
+        details: { path: displayPath },
       };
     }
-  } catch {
-    return {
-      ok: false,
-      code: "workspace-file/not-found",
-      message: "Workspace root is unavailable",
-      details: { path: typeof input.path === "string" ? input.path : "" },
-    };
-  }
+    return { ok: true, candidate: pathOps.resolve(realRoot, normalized) };
+  };
 
   const resolveRegularFile = async (
     normalized: string,
     displayPath: string,
   ): Promise<PeerWorkspacePathValidation> => {
     if (input.signal?.aborted) return cancelledError();
-    const candidate = pathOps.isAbsolute(normalized)
-      ? pathOps.resolve(normalized)
-      : pathOps.resolve(realRoot, normalized);
+    const resolved = resolveCandidate(normalized, displayPath);
+    if (!resolved.ok) return resolved;
+    const { candidate } = resolved;
 
     let entryStat: Stats;
     try {
@@ -331,7 +277,7 @@ export async function validatePeerWorkspacePath(input: {
     }
 
     const entryKind = statKind(entryStat);
-    if (entryKind !== "file") {
+    if (entryKind !== "file" && entryKind !== "symlink") {
       return {
         ok: false,
         code: "workspace-file/not-regular-file",
@@ -367,79 +313,52 @@ export async function validatePeerWorkspacePath(input: {
       };
     }
 
-    return { ok: true, realRoot, pinnedRootStat, realPath };
+    return {
+      ok: true,
+      realRoot,
+      ...(pinnedRootStat !== undefined ? { pinnedRootStat } : {}),
+      realPath,
+    };
   };
 
-  const resolveDirectoryWithinRoot = async (
+  const resolveDirectory = async (
     normalized: string,
     displayPath: string,
   ): Promise<PeerWorkspacePathValidation> => {
     if (input.signal?.aborted) return cancelledError();
-    const allowEqual = true;
-    let mappedCandidate: string;
-    if (pathOps.isAbsolute(normalized)) {
-      const candidate = pathOps.resolve(normalized);
-      if (isPathWithinRoot(candidate, realRoot, fsOps.platform, pathOps, allowEqual)) {
-        mappedCandidate = candidate;
-      } else if (isPathWithinRoot(candidate, resolvedRoot, fsOps.platform, pathOps, allowEqual)) {
-        const rel = pathOps.relative(resolvedRoot, candidate);
-        mappedCandidate = rel === "" ? realRoot : pathOps.join(realRoot, rel);
-      } else {
-        return outsideError(displayPath);
+    const resolved = resolveCandidate(normalized, displayPath);
+    if (!resolved.ok) return resolved;
+    const { candidate } = resolved;
+
+    let entryStat: Stats;
+    try {
+      entryStat = await fsOps.lstat(candidate);
+    } catch (error) {
+      if (isErrnoCode(error, "ENOENT", "ENOTDIR")) {
+        return {
+          ok: false,
+          code: "workspace-file/not-found",
+          message: `no entry at "${displayPath}"`,
+          details: { path: displayPath },
+        };
       }
-    } else {
-      const candidate = pathOps.resolve(realRoot, normalized);
-      if (!isPathWithinRoot(candidate, realRoot, fsOps.platform, pathOps, allowEqual)) {
-        return outsideError(displayPath);
-      }
-      mappedCandidate = candidate;
+      throw error;
     }
 
-    const relFromRoot = pathOps.relative(realRoot, mappedCandidate);
-    const segments = relFromRoot === "" ? [] : relFromRoot.split(/[\\/]/u).filter(Boolean);
-    let cursor = realRoot;
-    for (let index = 0; index < segments.length; index += 1) {
-      if (input.signal?.aborted) return cancelledError();
-      const segment = segments[index];
-      if (!segment || segment === "." || segment === "..") {
-        return outsideError(displayPath);
-      }
-      cursor = pathOps.join(cursor, segment);
-      let entryStat: Stats;
-      try {
-        entryStat = await fsOps.lstat(cursor);
-      } catch (error) {
-        if (isErrnoCode(error, "ENOENT", "ENOTDIR")) {
-          return {
-            ok: false,
-            code: "workspace-file/not-found",
-            message: `no entry at "${displayPath}"`,
-            details: { path: displayPath },
-          };
-        }
-        throw error;
-      }
-      if (entryStat.isSymbolicLink()) {
-        const linkReal = await fsOps.realpath(cursor).catch(() => null);
-        if (
-          linkReal === null ||
-          !isPathWithinRoot(linkReal, realRoot, fsOps.platform, pathOps, allowEqual)
-        ) {
-          return outsideError(displayPath);
-        }
-      }
+    const entryKind = statKind(entryStat);
+    if (entryKind !== "directory" && entryKind !== "symlink") {
+      return {
+        ok: false,
+        code: "workspace-file/not-directory",
+        message: `"${displayPath}" is a ${entryKind}`,
+        details: { path: displayPath, kind: entryKind },
+      };
     }
 
     let realPath: string;
     let finalStat: Stats;
     try {
-      realPath = await fsOps.realpath(mappedCandidate);
-      if (
-        !isPathWithinRoot(realPath, realRoot, fsOps.platform, pathOps, allowEqual) ||
-        !(await hasNoSymlinkComponentsUnderRoot(realPath, realRoot, pathOps, fsOps, allowEqual))
-      ) {
-        return outsideError(displayPath);
-      }
+      realPath = await fsOps.realpath(candidate);
       finalStat = await fsOps.lstat(realPath);
     } catch (error) {
       if (isErrnoCode(error, "ENOENT", "ENOTDIR")) {
@@ -453,17 +372,22 @@ export async function validatePeerWorkspacePath(input: {
       throw error;
     }
 
-    const kind = statKind(finalStat);
-    if (kind !== "directory") {
+    const finalKind = statKind(finalStat);
+    if (finalKind !== "directory") {
       return {
         ok: false,
         code: "workspace-file/not-directory",
-        message: `"${displayPath}" is a ${kind}`,
-        details: { path: displayPath, kind },
+        message: `"${displayPath}" is a ${finalKind}`,
+        details: { path: displayPath, kind: finalKind },
       };
     }
 
-    return { ok: true, realRoot, pinnedRootStat, realPath };
+    return {
+      ok: true,
+      realRoot,
+      ...(pinnedRootStat !== undefined ? { pinnedRootStat } : {}),
+      realPath,
+    };
   };
 
   if (input.baseFile !== undefined) {
@@ -500,14 +424,14 @@ export async function validatePeerWorkspacePath(input: {
     }
     const joined = pathOps.resolve(pathOps.dirname(baseResult.realPath), relativePosix);
     return input.kind === "directory"
-      ? resolveDirectoryWithinRoot(joined, input.path)
+      ? resolveDirectory(joined, input.path)
       : resolveRegularFile(joined, input.path);
   }
 
   const sanitizedPath = sanitizeInputPath(input.path, fsOps.platform);
   if (!sanitizedPath.ok) return sanitizedPath;
   return input.kind === "directory"
-    ? resolveDirectoryWithinRoot(sanitizedPath.normalized, String(input.path))
+    ? resolveDirectory(sanitizedPath.normalized, String(input.path))
     : resolveRegularFile(sanitizedPath.normalized, String(input.path));
 }
 
@@ -961,32 +885,18 @@ export async function listConfinedWorkspaceDirectory(input: {
   try {
     const preStat = await fsOps.lstat(validated.realPath, { bigint: true });
     if (preStat.isSymbolicLink() || !preStat.isDirectory()) {
-      return outsideError(displayPath);
-    }
-    const postRoot = await fsOps.realpath(input.workspaceRoot);
-    const postReal = await fsOps.realpath(validated.realPath);
-    const currentRootStat = await fsOps.lstat(validated.realRoot, { bigint: true });
-    if (
-      postRoot !== validated.realRoot ||
-      postReal !== validated.realPath ||
-      currentRootStat.isSymbolicLink() ||
-      !currentRootStat.isDirectory() ||
-      !sameFileIdentity(currentRootStat, validated.pinnedRootStat) ||
-      !(await hasNoSymlinkComponentsFromRoot(postReal, pathOps, fsOps))
-    ) {
-      return outsideError(displayPath);
+      const kind = statKind(preStat);
+      return {
+        ok: false,
+        code: "workspace-file/not-directory",
+        message: `"${displayPath}" is a ${kind}`,
+        details: { path: displayPath, kind },
+      };
     }
 
     const readDirFn = fsOps.readdir ?? readdir;
     const dirents = await readDirFn(validated.realPath, { withFileTypes: true, encoding: "utf8" });
     if (input.signal?.aborted) return cancelledError();
-
-    // Post-readdir identity check to guard against directory swap during enumeration.
-    const afterReal = await fsOps.realpath(validated.realPath);
-    const afterStat = await fsOps.lstat(validated.realPath, { bigint: true });
-    if (afterReal !== validated.realPath || !sameFileIdentity(afterStat, preStat)) {
-      return outsideError(displayPath);
-    }
 
     const sorted = [...dirents].sort((a, b) => a.name.localeCompare(b.name));
     const truncated = sorted.length > PEER_FILE_LIMITS.maxDirectoryEntries;
@@ -1006,18 +916,12 @@ export async function listConfinedWorkspaceDirectory(input: {
         });
       } else if (dirent.isSymbolicLink()) {
         const targetReal = await fsOps.realpath(childPath).catch(() => null);
-        if (
-          targetReal !== null &&
-          isPathWithinRoot(targetReal, validated.realRoot, fsOps.platform, pathOps, false)
-        ) {
-          const info = await fsOps.stat(targetReal).catch(() => undefined);
-          if (info?.isDirectory()) {
-            entries.push({ name: dirent.name, type: "directory" });
-          } else if (info?.isFile()) {
-            entries.push({ name: dirent.name, type: "file", size: info.size });
-          } else {
-            entries.push({ name: dirent.name, type: "other" });
-          }
+        const info =
+          targetReal !== null ? await fsOps.stat(targetReal).catch(() => undefined) : undefined;
+        if (info?.isDirectory()) {
+          entries.push({ name: dirent.name, type: "directory" });
+        } else if (info?.isFile()) {
+          entries.push({ name: dirent.name, type: "file", size: info.size });
         } else {
           entries.push({ name: dirent.name, type: "other" });
         }
@@ -1026,12 +930,21 @@ export async function listConfinedWorkspaceDirectory(input: {
       }
     }
 
-    const rel = pathOps.relative(validated.realRoot, validated.realPath);
-    const workspaceRelPosix = rel === "" ? "" : rel.split(/[\\/]/u).join("/");
+    const inWorkspace =
+      validated.realRoot !== "" &&
+      isPathWithinRoot(validated.realPath, validated.realRoot, fsOps.platform, pathOps, true);
+    const listingPath = inWorkspace
+      ? (() => {
+          const rel = pathOps.relative(validated.realRoot, validated.realPath);
+          return rel === "" ? "" : rel.split(/[\\/]/u).join("/");
+        })()
+      : fsOps.platform === "win32"
+        ? validated.realPath.split("\\").join("/")
+        : validated.realPath;
     return {
       ok: true,
       value: {
-        path: workspaceRelPosix,
+        path: listingPath,
         entries,
         truncated,
       },
@@ -1045,6 +958,11 @@ export async function listConfinedWorkspaceDirectory(input: {
         details: { path: displayPath },
       };
     }
-    return outsideError(displayPath);
+    return {
+      ok: false,
+      code: "workspace-file/not-found",
+      message: `unable to list "${displayPath}"`,
+      details: { path: displayPath },
+    };
   }
 }

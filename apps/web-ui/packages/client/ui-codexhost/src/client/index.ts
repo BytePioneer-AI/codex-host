@@ -6,7 +6,7 @@
 import { createElement } from "react";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { allowNativeForegroundHandoff, createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
@@ -39,9 +39,11 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerOpenInNewWindowSidebarAction } from "./open-in-new-window-action.tsx";
 import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
+import { registerWorktreeSlots } from "./git/register-worktree.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
@@ -149,15 +151,14 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
-import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
-import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
-import { SessionOpeningNotice, SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
@@ -167,6 +168,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import {
   THREAD_LINK_PATTERN,
   localThreadId,
+  resolveThreadLinkSessionId,
   threadReferenceOf,
   threadReferenceUri,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
@@ -229,6 +231,11 @@ import {
   isNativeShell,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
+import {
+  clearPendingShellHostRoute,
+  getShellHostNavigationBridge,
+  watchShellHostNavigation,
+} from "./shell-host-navigation.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -420,11 +427,13 @@ export function apply(ctx: ClientContext): void {
           downloads,
           listApplications: (path, signal) =>
             ctx.remote.session.workspacePathApplications({ path }, signal),
-          openPath: ({ sessionId, ...request }) =>
-            ctx.remote.session.openWorkspacePath({
+          openPath: async ({ sessionId, ...request }) => {
+            await allowNativeForegroundHandoff();
+            return ctx.remote.session.openWorkspacePath({
               sessionId: sessionId as SessionId,
               ...request,
-            }),
+            });
+          },
         }),
       },
       LazyDocumentOpenWith,
@@ -873,6 +882,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
   registerCopyConversationMarkdownAction(ctx);
+  registerOpenInNewWindowSidebarAction(ctx);
   registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
@@ -924,6 +934,7 @@ export function apply(ctx: ClientContext): void {
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
+    registerWorktreeSlots(scope, ctx.sessions.list, openGitChanges);
     scope.slots.inject("conversation.session.header.utilities", () =>
       scope.slots.register(
         {
@@ -1155,7 +1166,7 @@ export function apply(ctx: ClientContext): void {
             groupStore.store.subscribe(() => {
               noteRoomHosts();
               const { activeRoomId } = groupStore.store.getSnapshot();
-              roomListReconciling = activeRoomId === seenActiveRoomId;
+              roomListReconciling = activeRoomId === seenActiveRoomId || seenActiveRoomId === null;
               seenActiveRoomId = activeRoomId;
               try {
                 listener();
@@ -1235,7 +1246,7 @@ export function apply(ctx: ClientContext): void {
       () =>
         scope.on("connection/reset", () => {
           recovery.syncPreferences();
-          void groupStore.refreshRooms().catch(() => undefined);
+          groupStore.handleReconnect();
         }),
       "ui-codexhost: refresh groups on reconnect",
     );
@@ -1777,6 +1788,25 @@ export function apply(ctx: ClientContext): void {
     if (reference === undefined) return;
     return { sessionId, title: reference.title };
   };
+  const makeChatLinkResolver = (defaultHostId: () => string) =>
+    Object.assign(
+      (href: string) => {
+        const threadId = resolveThreadLinkSessionId(href, defaultHostId());
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
+        const destination = new URL(window.location.href);
+        destination.searchParams.set("session", sessionId);
+        return {
+          href: destination.href,
+          open: () => ctx.uiWorkspace.openSession(sessionId),
+        };
+      },
+      {
+        autoLinkPattern: THREAD_LINK_PATTERN,
+        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
+      },
+    );
+  const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
   ctx.provide("chatLinks", {
     saveAs: async (sessionId, filePath) => {
       const manager = downloads.peek() ?? (await downloads.load());
@@ -1809,23 +1839,8 @@ export function apply(ctx: ClientContext): void {
         },
       };
     },
-    resolve: Object.assign(
-      (href: string) => {
-        const threadId = localThreadId(href);
-        if (threadId === undefined) return;
-        const sessionId = threadId as SessionId;
-        const destination = new URL(window.location.href);
-        destination.searchParams.set("session", sessionId);
-        return {
-          href: destination.href,
-          open: () => ctx.uiWorkspace.openSession(sessionId),
-        };
-      },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
-      },
-    ),
+    resolve: defaultChatLinkResolver,
+    resolveForSession: (sessionId) => makeChatLinkResolver(() => hostIdOfSession(sessionId)),
   });
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);
@@ -2264,6 +2279,7 @@ export function apply(ctx: ClientContext): void {
   for (const [name, roleSize] of [
     ["sidebar.session.row.identity", 22],
     ["workspace.recent.shortcut.identity", 22],
+    ["workspace.hero.recent.identity", 20],
   ] as const) {
     ctx.slots.inject(name, () =>
       ctx.slots.register(
@@ -2289,42 +2305,7 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.relay-migration-banner",
-        locale: NS,
-      },
-      RelayMigrationBanner,
-    ),
-  );
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.connection",
-        locale: NS,
-        inject: () => ({
-          list: ctx.sessions.list,
-          connection: ctx.get("connection") as ConnectionHandle,
-          retryHistory: (id: SessionId) => ctx.sessions.retryHistory(id),
-        }),
-      },
-      HostConnectionStatus,
-    ),
-  );
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.session-opening",
-        locale: NS,
-        inject: () => ({ navigation: ctx.uiWorkspace }),
-      },
-      SessionOpeningNotice,
-    ),
-  );
+  registerConversationHeaderNotices(ctx, NS);
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
       {
@@ -2561,6 +2542,7 @@ export function apply(ctx: ClientContext): void {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());
     if (parsed.kind === "none") return;
+    clearPendingShellHostRoute();
     if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
       for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
       window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
@@ -2614,6 +2596,23 @@ export function apply(ctx: ClientContext): void {
     else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  const shellHostNavigation = getShellHostNavigationBridge();
+  if (shellHostNavigation !== undefined) {
+    ctx.effect(
+      () =>
+        watchShellHostNavigation({
+          bridge: shellHostNavigation,
+          connection: (ctx.get("connection") as ConnectionHandle).state,
+          target: {
+            openRoom: openGroupRoom,
+            openRelated: (target) => navigateRelated(target),
+            showRelatedUnavailable: () => showRelatedUnavailable(false),
+            openSession: (sessionId) => navigateRelated(sessionId),
+          },
+        }),
+      "ui-codexhost: shell host navigation",
+    );
+  }
   ctx.effect(() => {
     const port = androidPort;
     if (!port) return () => {};

@@ -1,6 +1,7 @@
 /** Peer terminal HTTP & WebSocket endpoints (`/api/peer/v1/terminals/rpc` & `/api/peer/v1/terminals/mux`), called after auth and same-origin gates. */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { WebSocket } from "ws";
+import type { Duplex } from "node:stream";
+import type { WebSocket, WebSocketServer } from "ws";
 import {
   createDshStreamUplink,
   type DshStreamUplink,
@@ -9,7 +10,74 @@ import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts";
 import type { StreamSink } from "./transport.ts";
 
 export const PEER_TERMINALS_HEADER = "x-codexhost-peer-terminals";
+export const PEER_TERMINALS_MUX_PATH = "/api/peer/v1/terminals/mux";
 export const PEER_WORKSPACE_TERMINAL_PREFIX = "peer-workspace:";
+
+export function isPeerTerminalsEnabled(dsh: PeerTerminalsDsh | undefined): dsh is PeerTerminalsDsh {
+  return Boolean(dsh) && process.env.CODEXHOST_DISABLE_PEER_TERMINALS !== "1";
+}
+
+export interface LocalTerminalWorkspaceResolverDeps {
+  listLocalWorkspaces(): readonly {
+    readonly remote?: unknown;
+    readonly workspaceId: string;
+    readonly path: string;
+  }[];
+  terminalWorkspaceRoot(scopeId: string): string | undefined;
+  ensureLocalWorkspaceRoot(scopeId: string, signal?: AbortSignal): Promise<unknown>;
+}
+
+export function createLocalTerminalWorkspaceResolver(deps: LocalTerminalWorkspaceResolverDeps): {
+  resolve(scopeId: string): string | undefined;
+  ensure(scopeId: string, signal?: AbortSignal): Promise<string | undefined>;
+} {
+  const resolve = (scopeId: string): string | undefined => {
+    const peerWorkspace = parsePeerWorkspaceTerminalScope(scopeId);
+    if (peerWorkspace !== undefined) {
+      if (process.env.CODEXHOST_DISABLE_PEER_TERMINALS === "1") return undefined;
+      return deps
+        .listLocalWorkspaces()
+        .find((w) => !w.remote && w.workspaceId === peerWorkspace.workspaceId)?.path;
+    }
+    return deps.terminalWorkspaceRoot(scopeId);
+  };
+  const ensure = async (scopeId: string, signal?: AbortSignal): Promise<string | undefined> => {
+    const existing = resolve(scopeId);
+    if (existing !== undefined) return existing;
+    if (parsePeerWorkspaceTerminalScope(scopeId) !== undefined) return undefined;
+    await deps.ensureLocalWorkspaceRoot(scopeId, signal);
+    return deps.terminalWorkspaceRoot(scopeId);
+  };
+  return { resolve, ensure };
+}
+
+export function upgradePeerTerminalsMux(
+  request: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  upgradeCredential: unknown,
+  wss: WebSocketServer,
+  deps: Pick<PeerTerminalsDeps, "dsh" | "resolveTerminalWorkspaceRoot">,
+): void {
+  if (upgradeCredential === undefined) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  if (!isPeerTerminalsEnabled(deps.dsh)) {
+    socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const dsh = deps.dsh;
+  wss.handleUpgrade(request, socket, head, (ws) =>
+    attachPeerTerminalsMux(ws, {
+      enabled: true,
+      dsh,
+      resolveTerminalWorkspaceRoot: deps.resolveTerminalWorkspaceRoot,
+    }),
+  );
+}
 
 export const PEER_TERMINAL_RPC_METHODS = new Set<string>([
   "terminal/environment",

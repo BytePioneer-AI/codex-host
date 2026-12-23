@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createDshStreamUplink } from "@codexhost/dsh-web-backend/stream-input";
 import {
   attachPeerTerminalsMux,
+  createLocalTerminalWorkspaceResolver,
   formatPeerWorkspaceTerminalScope,
   parsePeerWorkspaceTerminalScope,
   PEER_TERMINALS_HEADER,
@@ -1110,6 +1111,126 @@ describe("remote peer terminals", () => {
       terminals.close();
     } finally {
       await peerServer.close();
+    }
+  });
+
+  it("fails terminal/list when a bound draft scope query fails instead of returning an incomplete list", async () => {
+    const peerDsh: PeerTerminalsDsh = {
+      async handleApiRequest(_req, body, response) {
+        const parsed = JSON.parse(body) as {
+          rpcId: string;
+          method: string;
+          payload?: { args?: Record<string, unknown> };
+        };
+        const scope = String(parsed.payload?.args?.sessionId ?? "");
+        const result =
+          scope === "peer-workspace:proj-1:d1"
+            ? { ok: false, error: { code: "terminal/unavailable", message: "Draft scope boom" } }
+            : { ok: true, value: [{ id: "term-bound", title: "bound" }] };
+        const payload = Buffer.from(
+          JSON.stringify({ type: "server-response", rpcId: parsed.rpcId, result }),
+        );
+        response
+          .writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(payload.byteLength),
+          })
+          .end(payload);
+        return true;
+      },
+      stream() {
+        return false;
+      },
+    };
+    const peerServer = await startPeerTerminalServer({
+      token: "peer-draft-err-secret",
+      knownScopes: {
+        "peer-workspace:proj-1:d1": "/home/dev/project",
+        "thread-99": "/home/dev/project",
+      },
+      dsh: peerDsh,
+    });
+    try {
+      const peerEndpoint: PeerTerminalEndpoint = {
+        record: {
+          peerId: "ubuntu",
+          name: "Ubuntu",
+          origin: peerServer.origin,
+          token: "peer-draft-err-secret",
+          transportKind: "lan",
+          enabled: true,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        state: "connected",
+        manifest: {
+          version: "0.36.0",
+          platform: "linux",
+          hostname: "ubuntu-box",
+          epoch: "ep-1",
+          projects: [],
+          capabilities: { terminals: 1 },
+        },
+        outboundFetchOptions: () => ({ allowLoopback: true }),
+      };
+      const canonicalSessionId = remoteSessionId("remote-peer:ubuntu", "thread-99");
+      const terminals = new RemotePeerTerminals({
+        resolveDraftCanonicalId: () => ({ isDraft: false }),
+        resolveBoundDraftsForCanonicalId: (canonicalId) =>
+          canonicalId === canonicalSessionId
+            ? [
+                {
+                  draftId: "web-remote:draft-d1",
+                  hostId: "remote-peer:ubuntu",
+                  projectId: "proj-1",
+                },
+              ]
+            : [],
+        peerClient: (hostId) => (hostId === "remote-peer:ubuntu" ? peerEndpoint : undefined),
+      });
+      const resp = createMockResponse();
+      await terminals.handleApiRequest(
+        createMockRequest(),
+        JSON.stringify({
+          type: "client-request",
+          rpcId: "rpc-list-err",
+          method: "terminal/list",
+          payload: { args: { sessionId: canonicalSessionId } },
+        }),
+        resp.res,
+      );
+      const done = await resp.done;
+      const body = JSON.parse(done.body) as {
+        rpcId: string;
+        result: { ok: boolean; error?: { code: string; message: string } };
+      };
+      assert.equal(body.rpcId, "rpc-list-err");
+      assert.equal(body.result.ok, false);
+      assert.equal(body.result.error?.code, "terminal/unavailable");
+      assert.equal(body.result.error?.message, "Draft scope boom");
+      terminals.close();
+    } finally {
+      await peerServer.close();
+    }
+  });
+
+  it("refuses synthetic peer-workspace scopes when CODEXHOST_DISABLE_PEER_TERMINALS is 1", async () => {
+    const previous = process.env.CODEXHOST_DISABLE_PEER_TERMINALS;
+    const resolver = createLocalTerminalWorkspaceResolver({
+      listLocalWorkspaces: () => [{ workspaceId: "proj-1", path: "/repo" }],
+      terminalWorkspaceRoot: (scopeId) => (scopeId === "local-1" ? "/local" : undefined),
+      ensureLocalWorkspaceRoot: async () => undefined,
+    });
+    try {
+      delete process.env.CODEXHOST_DISABLE_PEER_TERMINALS;
+      assert.equal(resolver.resolve("peer-workspace:proj-1:d1"), "/repo");
+      process.env.CODEXHOST_DISABLE_PEER_TERMINALS = "1";
+      assert.equal(resolver.resolve("peer-workspace:proj-1:d1"), undefined);
+      assert.equal(await resolver.ensure("peer-workspace:proj-1:d1"), undefined);
+      assert.equal(resolver.resolve("local-1"), "/local");
+    } finally {
+      if (previous === undefined) delete process.env.CODEXHOST_DISABLE_PEER_TERMINALS;
+      else process.env.CODEXHOST_DISABLE_PEER_TERMINALS = previous;
     }
   });
 });

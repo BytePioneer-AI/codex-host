@@ -711,31 +711,55 @@ export class RemotePeerTerminals {
               if (isPlainObject(item) && typeof item.id === "string") seenIds.add(item.id);
             }
             const extraResults = await Promise.all(
-              resolved.fallbackDraftScopes.map(async (draftScope) => {
-                try {
-                  const res = await this.callPeerTerminalRpc(
-                    resolved.peer,
-                    parsed,
-                    payload,
-                    args,
-                    `${rpcId}:draft`,
-                    method,
-                    field,
-                    draftScope,
-                    combinedSignal,
-                  );
-                  return { draftScope, res };
-                } catch {
-                  return undefined;
-                }
-              }),
+              resolved.fallbackDraftScopes.map(async (draftScope) => ({
+                draftScope,
+                res: await this.callPeerTerminalRpc(
+                  resolved.peer,
+                  parsed,
+                  payload,
+                  args,
+                  `${rpcId}:draft`,
+                  method,
+                  field,
+                  draftScope,
+                  combinedSignal,
+                ),
+              })),
             );
             if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) {
               return true;
             }
             for (const entry of extraResults) {
-              if (!entry || !entry.res.ok || !entry.res.envelope.result.ok) continue;
-              if (!Array.isArray(entry.res.envelope.result.value)) continue;
+              if (!entry.res.ok) {
+                writeTypertError(
+                  response,
+                  rpcId,
+                  entry.res.code,
+                  entry.res.message,
+                  entry.res.details ?? {},
+                );
+                return true;
+              }
+              if (!entry.res.envelope.result.ok) {
+                const err = entry.res.envelope.result.error;
+                writeTypertError(
+                  response,
+                  rpcId,
+                  err?.code ?? "remote/unavailable",
+                  err?.message ?? "Failed to list draft terminals on remote host.",
+                  err?.details ?? {},
+                );
+                return true;
+              }
+              if (!Array.isArray(entry.res.envelope.result.value)) {
+                writeTypertError(
+                  response,
+                  rpcId,
+                  "remote/unavailable",
+                  "Remote host returned an invalid draft terminal list.",
+                );
+                return true;
+              }
               for (const item of entry.res.envelope.result.value) {
                 if (!isPlainObject(item) || typeof item.id !== "string" || item.id.length === 0) {
                   continue;

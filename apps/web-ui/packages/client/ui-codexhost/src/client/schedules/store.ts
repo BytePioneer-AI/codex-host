@@ -11,6 +11,7 @@ import type {
   ScheduleRecord,
   ScheduleRunRecord,
   ScheduleTarget,
+  ScheduleTrigger,
 } from "@codexhost/shared-contracts/schedules";
 import {
   isSchedulesUnsupportedError,
@@ -32,6 +33,9 @@ export type ScheduleEditorRequest =
       readonly mode: "create";
       readonly presetTarget?: ScheduleTarget | undefined;
       readonly presetName?: string | undefined;
+      readonly presetPrompt?: string | undefined;
+      readonly presetTrigger?: ScheduleTrigger | undefined;
+      readonly presetSilentNoReply?: boolean | undefined;
       readonly defaultCwd?: string | undefined;
     }
   | {
@@ -163,6 +167,9 @@ export interface SchedulesStore {
   openCreateEditor(options?: {
     readonly presetTarget?: ScheduleTarget | undefined;
     readonly presetName?: string | undefined;
+    readonly presetPrompt?: string | undefined;
+    readonly presetTrigger?: ScheduleTrigger | undefined;
+    readonly presetSilentNoReply?: boolean | undefined;
     readonly defaultCwd?: string | undefined;
   }): void;
   openEditEditor(schedule: ScheduleRecord): void;
@@ -427,6 +434,11 @@ export function createSchedulesStore(): SchedulesStore {
           mode: "create",
           ...(options?.presetTarget !== undefined ? { presetTarget: options.presetTarget } : {}),
           ...(options?.presetName !== undefined ? { presetName: options.presetName } : {}),
+          ...(options?.presetPrompt !== undefined ? { presetPrompt: options.presetPrompt } : {}),
+          ...(options?.presetTrigger !== undefined ? { presetTrigger: options.presetTrigger } : {}),
+          ...(options?.presetSilentNoReply !== undefined
+            ? { presetSilentNoReply: options.presetSilentNoReply }
+            : {}),
           ...(options?.defaultCwd !== undefined ? { defaultCwd: options.defaultCwd } : {}),
         },
       });

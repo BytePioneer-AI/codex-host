@@ -16,10 +16,14 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  Activity,
   AlertTriangle,
   ArrowUpRight,
+  CalendarCheck2,
   CalendarClock,
   Clock,
+  FileText,
+  GitPullRequest,
   History,
   MessageSquare,
   MessageSquarePlus,
@@ -28,6 +32,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   Users,
 } from "lucide-react";
@@ -53,11 +59,17 @@ import { SelectField, type SelectFieldOption } from "../SelectField.tsx";
 import type { GroupStore } from "../groups/store.ts";
 import {
   canResetScheduleBinding,
+  detectLocalTimezone,
   formatScheduleTimestamp,
   formatTriggerSummary,
 } from "./format.ts";
 import { runStatusLocaleKey, runStatusTone } from "./ScheduleRunsDrawer.tsx";
 import type { SchedulesStore } from "./store.ts";
+import {
+  buildScheduleStarterTemplates,
+  type ScheduleStarterTemplate,
+  type ScheduleTemplateIconId,
+} from "./templates.ts";
 import css from "./SchedulesPage.module.css";
 
 export interface SchedulesLocaleSource {
@@ -361,6 +373,35 @@ export function SchedulesPage({
     }
   };
 
+  const starterTemplates = useMemo(() => buildScheduleStarterTemplates(detectLocalTimezone()), []);
+
+  const renderTemplateIcon = (icon: ScheduleTemplateIconId): ReactNode => {
+    switch (icon) {
+      case "changes":
+        return <GitPullRequest size={18} strokeWidth={1.7} aria-hidden="true" />;
+      case "health":
+        return <ShieldCheck size={18} strokeWidth={1.7} aria-hidden="true" />;
+      case "standup":
+        return <Users size={18} strokeWidth={1.7} aria-hidden="true" />;
+      case "dailyReport":
+        return <FileText size={18} strokeWidth={1.7} aria-hidden="true" />;
+      case "weeklyReview":
+        return <Sparkles size={18} strokeWidth={1.7} aria-hidden="true" />;
+      case "watch":
+        return <Activity size={18} strokeWidth={1.7} aria-hidden="true" />;
+    }
+  };
+
+  const handleSelectTemplate = (template: ScheduleStarterTemplate): void => {
+    schedulesStore.openCreateEditor({
+      presetName: t(template.titleKey),
+      presetPrompt: t(template.promptKey),
+      presetTarget: template.target,
+      presetTrigger: template.trigger,
+      presetSilentNoReply: template.silentNoReply,
+    });
+  };
+
   const targetIcon = (kind: ScheduleRecord["target"]["kind"]): ReactNode => {
     if (kind === "group") return <Users size={13} strokeWidth={1.7} aria-hidden="true" />;
     if (kind === "new_thread") {
@@ -410,7 +451,7 @@ export function SchedulesPage({
           </div>
         </header>
 
-        {state.status !== "unsupported" && (
+        {state.status !== "unsupported" && state.schedules.length > 0 && (
           <div className={css.toolbar}>
             <div className={css.filterGroup}>
               <SegmentedControl<TargetFilter>
@@ -495,16 +536,40 @@ export function SchedulesPage({
           </section>
         )}
 
-        {/* Empty (no schedules at all) */}
+        {/* Empty (no schedules at all): onboarding hero + starter template gallery */}
         {state.status === "ready" && state.schedules.length === 0 && (
-          <section className={css.emptyCard} data-schedules-empty="">
-            <div className={css.emptyGlyph}>
-              <CalendarClock size={26} strokeWidth={1.7} aria-hidden="true" />
+          <section className={css.onboarding} data-schedules-empty="">
+            <div className={css.onboardingHero}>
+              <div className={css.onboardingGlyph}>
+                <CalendarCheck2 size={28} strokeWidth={1.6} aria-hidden="true" />
+              </div>
+              <h2 className={css.onboardingTitle}>{t("page.empty.title")}</h2>
+              <p className={css.onboardingSubtitle}>{t("page.empty.body")}</p>
             </div>
-            <h2 className={css.emptyTitle}>{t("page.empty.title")}</h2>
-            <p className={css.emptyBody}>{t("page.empty.body")}</p>
-            <Button variant="tinted" onClick={() => schedulesStore.openCreateEditor()}>
-              <Plus size={15} strokeWidth={1.7} aria-hidden="true" />
+
+            <div className={css.templateGrid} data-schedules-templates="">
+              {starterTemplates.map((template) => (
+                <button
+                  key={template.id}
+                  type="button"
+                  className={css.templateCard}
+                  data-schedule-template={template.id}
+                  onClick={() => handleSelectTemplate(template)}
+                >
+                  <span className={css.templateIcon}>{renderTemplateIcon(template.icon)}</span>
+                  <span className={css.templateCopy}>
+                    <span className={css.templateTopRow}>
+                      <span className={css.templateTitle}>{t(template.titleKey)}</span>
+                      <span className={css.templateCadence}>{t(template.cadenceKey)}</span>
+                    </span>
+                    <span className={css.templateDesc}>{t(template.descKey)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <Button variant="ghost" onClick={() => schedulesStore.openCreateEditor()}>
+              <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
               <span>{t("page.empty.cta")}</span>
             </Button>
           </section>

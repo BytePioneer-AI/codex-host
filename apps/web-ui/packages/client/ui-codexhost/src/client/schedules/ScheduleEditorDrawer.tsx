@@ -30,6 +30,7 @@ import {
   SegmentedControl,
   Switch,
   Textarea,
+  Toast,
   useModalLayer,
   usePortalContainer,
   usePresenceExit,
@@ -190,10 +191,17 @@ function createInitialDraft(
   }
 
   const preset = request?.presetTarget;
+  const presetTrigger = request?.presetTrigger;
   const presetKind: TargetKind = preset?.kind ?? "new_thread";
+  const resolvedCwd =
+    preset?.kind === "new_thread" && preset.cwd.trim() !== ""
+      ? preset.cwd
+      : (request?.defaultCwd ?? defaultCwd);
+  const resolvedRoomId =
+    preset?.kind === "group" && preset.roomId.trim() !== "" ? preset.roomId : firstRoomId;
   return {
     name: request?.presetName ?? "",
-    prompt: "",
+    prompt: request?.presetPrompt ?? "",
     targetKind: presetKind,
     threadId: preset?.kind === "thread" ? preset.threadId : "",
     sessionMode: preset?.kind === "new_thread" ? preset.sessionMode : "per_run",
@@ -202,24 +210,30 @@ function createInitialDraft(
     roleSlug: preset?.kind === "new_thread" ? (preset.roleSlug ?? "") : "",
     model: preset?.kind === "new_thread" ? (preset.model ?? "") : "",
     permissionModeId: preset?.kind === "new_thread" ? (preset.permissionModeId ?? "") : "",
-    cwd: preset?.kind === "new_thread" ? preset.cwd : (request?.defaultCwd ?? defaultCwd),
+    cwd: resolvedCwd,
     worktree: preset?.kind === "new_thread" ? (preset.worktree ?? "") : "",
     titlePrefix: preset?.kind === "new_thread" ? (preset.titlePrefix ?? "") : "",
     showInSidebar:
       preset?.kind === "new_thread"
         ? (preset.showInSidebar ?? preset.sessionMode === "reuse")
         : false,
-    roomId: preset?.kind === "group" ? preset.roomId : firstRoomId,
+    roomId: resolvedRoomId,
     mentionMode: preset?.kind === "group" ? preset.mentionMode : "room_default",
     targetMemberIds: preset?.kind === "group" ? (preset.targetMemberIds ?? []) : [],
-    triggerKind: "daily",
-    onceLocal: defaultOnceLocal(),
-    intervalMinutes: "30",
-    timeHm: "09:00",
-    weekdays: [1, 2, 3, 4, 5],
-    cronExpression: "0 9 * * 1-5",
+    triggerKind: presetTrigger?.kind ?? "daily",
+    onceLocal:
+      presetTrigger?.kind === "once"
+        ? toDatetimeLocalValue(presetTrigger.runAt)
+        : defaultOnceLocal(),
+    intervalMinutes: presetTrigger?.kind === "every" ? String(presetTrigger.intervalMinutes) : "30",
+    timeHm:
+      presetTrigger?.kind === "daily" || presetTrigger?.kind === "weekly"
+        ? formatTimeHm(presetTrigger.hour, presetTrigger.minute)
+        : "09:00",
+    weekdays: presetTrigger?.kind === "weekly" ? [...presetTrigger.weekdays] : [1, 2, 3, 4, 5],
+    cronExpression: presetTrigger?.kind === "cron" ? presetTrigger.expression : "0 9 * * 1-5",
     timezone: localTz,
-    silentNoReply: true,
+    silentNoReply: request?.presetSilentNoReply ?? true,
   };
 }
 
@@ -279,6 +293,9 @@ export function ScheduleEditorDrawer({
   const isMobile = useIsMobileViewport();
   const portalContainer = usePortalContainer();
   const drawerRef = useRef<HTMLElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const cwdInputRef = useRef<HTMLInputElement | null>(null);
   const { mounted, leaving } = usePresenceExit(open && !isMobile, DRAWER_EXIT_MS);
   const ime = useImeGuard(request);
 
@@ -319,14 +336,25 @@ export function ScheduleEditorDrawer({
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<{
+    readonly id: number;
+    readonly message: string;
+  } | null>(null);
   const localTimezone = useMemo(() => detectLocalTimezone(), []);
+
+  const showErrorToast = (message: string, focusTarget?: HTMLElement | null): void => {
+    setErrorToast({ id: Date.now(), message });
+    if (focusTarget) {
+      focusTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+      focusTarget.focus({ preventScroll: true });
+    }
+  };
 
   useEffect(() => {
     if (request === null) return;
     setLastRequest(request);
     setDraft(createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId));
-    setSubmitError(null);
+    setErrorToast(null);
     setAdvancedOpen(
       request.mode === "edit" &&
         (!request.schedule.silentNoReply || request.schedule.trigger.timezone !== localTimezone),
@@ -552,27 +580,27 @@ export function ScheduleEditorDrawer({
 
   const handleSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setSubmitError(null);
+    setErrorToast(null);
 
     const name = draft.name.trim();
     if (!name) {
-      setSubmitError(t("editor.validation.nameRequired"));
+      showErrorToast(t("editor.validation.nameRequired"), nameInputRef.current);
       return;
     }
     const prompt = draft.prompt.trim();
     if (!prompt) {
-      setSubmitError(t("editor.validation.promptRequired"));
+      showErrorToast(t("editor.validation.promptRequired"), promptInputRef.current);
       return;
     }
     if (triggerAnalysis.error || triggerAnalysis.trigger === null) {
-      setSubmitError(triggerAnalysis.error ?? t("editor.previewEmpty"));
+      showErrorToast(triggerAnalysis.error ?? t("editor.previewEmpty"));
       return;
     }
 
     let target: ScheduleTarget;
     if (draft.targetKind === "thread") {
       if (!draft.threadId) {
-        setSubmitError(t("editor.validation.threadRequired"));
+        showErrorToast(t("editor.validation.threadRequired"));
         return;
       }
       const matched = sessions.byId[draft.threadId as keyof typeof sessions.byId];
@@ -585,13 +613,13 @@ export function ScheduleEditorDrawer({
     } else if (draft.targetKind === "new_thread") {
       const cwd = draft.cwd.trim();
       if (!cwd) {
-        setSubmitError(t("editor.validation.cwdRequired"));
+        showErrorToast(t("editor.validation.cwdRequired"), cwdInputRef.current);
         return;
       }
       const harnessId = draft.harnessId.trim() || undefined;
       const roleSlug = draft.roleSlug.trim() || undefined;
       if (!harnessId && !roleSlug) {
-        setSubmitError(t("editor.validation.harnessOrRoleRequired"));
+        showErrorToast(t("editor.validation.harnessOrRoleRequired"));
         return;
       }
       const existingBound =
@@ -617,11 +645,11 @@ export function ScheduleEditorDrawer({
       };
     } else {
       if (!draft.roomId) {
-        setSubmitError(t("editor.validation.groupRequired"));
+        showErrorToast(t("editor.validation.groupRequired"));
         return;
       }
       if (draft.mentionMode === "members" && draft.targetMemberIds.length === 0) {
-        setSubmitError(t("editor.validation.membersRequired"));
+        showErrorToast(t("editor.validation.membersRequired"));
         return;
       }
       target = {
@@ -657,7 +685,7 @@ export function ScheduleEditorDrawer({
       onSaved?.(saved);
       onClose();
     } catch (error: unknown) {
-      setSubmitError(error instanceof Error ? error.message : String(error));
+      showErrorToast(error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
     }
@@ -683,6 +711,7 @@ export function ScheduleEditorDrawer({
         <label className={css.field}>
           <span className={css.label}>{t("editor.nameLabel")}</span>
           <Input
+            ref={nameInputRef}
             value={draft.name}
             maxLength={SCHEDULE_MAX_NAME_LENGTH}
             placeholder={t("editor.namePlaceholder")}
@@ -697,6 +726,7 @@ export function ScheduleEditorDrawer({
         <label className={css.field}>
           <span className={css.label}>{t("editor.promptLabel")}</span>
           <Textarea
+            ref={promptInputRef}
             value={draft.prompt}
             rows={4}
             placeholder={t("editor.promptPlaceholder")}
@@ -859,6 +889,7 @@ export function ScheduleEditorDrawer({
                 />
               )}
               <Input
+                ref={cwdInputRef}
                 value={draft.cwd}
                 placeholder={t("editor.cwdPlaceholder")}
                 onChange={(event) => setDraft((prev) => ({ ...prev, cwd: event.target.value }))}
@@ -1198,13 +1229,6 @@ export function ScheduleEditorDrawer({
           </div>
         )}
       </section>
-
-      {submitError && (
-        <div className={css.submitError} role="alert">
-          <AlertCircle size={15} strokeWidth={1.7} aria-hidden="true" />
-          <span>{submitError}</span>
-        </div>
-      )}
     </form>
   );
 
@@ -1224,62 +1248,84 @@ export function ScheduleEditorDrawer({
     </div>
   );
 
+  const errorToastNode =
+    errorToast !== null ? (
+      <Toast
+        key={errorToast.id}
+        text={errorToast.message}
+        icon={<AlertCircle size={16} strokeWidth={1.7} aria-hidden="true" />}
+        anchor={isMobile ? null : drawerRef.current}
+        holdMs={3500}
+        onDone={() => setErrorToast(null)}
+      />
+    ) : null;
+
   if (isMobile) {
     return (
-      <BottomSheet
-        open={open}
-        onClose={onClose}
-        title={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
-        dataSheet="schedule-editor"
-        header={
-          <div className={css.sheetHeader}>
-            <h2 className={css.title}>
-              {isEdit ? t("editor.editTitle") : t("editor.createTitle")}
-            </h2>
+      <>
+        <BottomSheet
+          open={open}
+          onClose={onClose}
+          title={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
+          dataSheet="schedule-editor"
+          header={
+            <div className={css.sheetHeader}>
+              <h2 className={css.title}>
+                {isEdit ? t("editor.editTitle") : t("editor.createTitle")}
+              </h2>
+            </div>
+          }
+        >
+          <div className={css.sheetBody}>
+            {renderFormBody()}
+            {footerActions}
           </div>
-        }
-      >
-        <div className={css.sheetBody}>
-          {renderFormBody()}
-          {footerActions}
-        </div>
-      </BottomSheet>
+        </BottomSheet>
+        {errorToastNode}
+      </>
     );
   }
 
   if (!mounted || !activeRequest) return null;
 
-  return createPortal(
-    <div
-      className={clsx(css.backdrop, leaving && css.backdropExiting)}
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
-      <aside
-        ref={drawerRef}
-        className={clsx(css.drawer, leaving && css.drawerExiting)}
-        role="dialog"
-        aria-modal="true"
-        aria-label={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
-        data-schedule-editor-drawer=""
-      >
-        <header className={css.drawerHeader}>
-          <h2 className={css.title}>{isEdit ? t("editor.editTitle") : t("editor.createTitle")}</h2>
-          <button
-            type="button"
-            className={css.closeBtn}
-            aria-label={t("editor.close")}
-            disabled={saving}
-            onClick={onClose}
+  return (
+    <>
+      {createPortal(
+        <div
+          className={clsx(css.backdrop, leaving && css.backdropExiting)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !saving) onClose();
+          }}
+        >
+          <aside
+            ref={drawerRef}
+            className={clsx(css.drawer, leaving && css.drawerExiting)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
+            data-schedule-editor-drawer=""
           >
-            <X size={16} strokeWidth={1.7} aria-hidden="true" />
-          </button>
-        </header>
-        <div className={css.drawerBody}>{renderFormBody()}</div>
-        {footerActions}
-      </aside>
-    </div>,
-    portalContainer,
+            <header className={css.drawerHeader}>
+              <h2 className={css.title}>
+                {isEdit ? t("editor.editTitle") : t("editor.createTitle")}
+              </h2>
+              <button
+                type="button"
+                className={css.closeBtn}
+                aria-label={t("editor.close")}
+                disabled={saving}
+                onClick={onClose}
+              >
+                <X size={16} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            </header>
+            <div className={css.drawerBody}>{renderFormBody()}</div>
+            {footerActions}
+          </aside>
+        </div>,
+        portalContainer,
+      )}
+      {errorToastNode}
+    </>
   );
 }

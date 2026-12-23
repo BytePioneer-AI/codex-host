@@ -363,20 +363,6 @@
   transform: rotate(180deg);
 }
 
-.submitError {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--dsw-radius-sm);
-  border: var(--dsw-hairline-width) solid
-    color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
-  color: var(--dsw-alias-state-error-primary);
-  font-size: var(--dsw-font-xxs-12-font-size);
-  line-height: 1.45;
-}
-
 .footer {
   display: flex;
   align-items: center;

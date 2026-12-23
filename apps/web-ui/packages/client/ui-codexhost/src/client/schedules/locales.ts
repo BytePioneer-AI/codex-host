@@ -24,9 +24,39 @@ export const zh = {
   "page.filter.hostAria": "按主机筛选",
   "page.filter.host.all": "全部主机",
   "page.filter.host.local": "本机",
-  "page.empty.title": "还没有定时任务",
-  "page.empty.body": "可以定时巡检代码、汇报进度，或按计划在群聊中发起协作。",
-  "page.empty.cta": "新建第一个定时任务",
+  "page.empty.title": "安排定时任务",
+  "page.empty.body": "让智能体按计划自动处理巡检、汇总或群聊协作，不必事事亲自动手。",
+  "page.empty.cta": "或从空白开始创建",
+  "template.dailyChanges.title": "每日代码变更速报",
+  "template.dailyChanges.desc": "早上梳理最近 24 小时的提交、潜在风险与待跟进事项。",
+  "template.dailyChanges.cadence": "工作日 09:30",
+  "template.dailyChanges.prompt":
+    "请检查当前仓库最近 24 小时的 git 提交记录与主要改动，按「关键变更 / 潜在风险 / 建议跟进」整理一份简明晨报。若过去 24 小时无任何新提交，请仅回复 [[NO_REPLY]]。",
+  "template.repoHealth.title": "仓库健康与构建巡检",
+  "template.repoHealth.desc": "定期排查未提交风险、失败测试或待处理异常，有情况再提醒。",
+  "template.repoHealth.cadence": "每天 09:00",
+  "template.repoHealth.prompt":
+    "请检查当前仓库的状态、最新构建或测试健康度，重点标记失败项与阻塞风险。如果一切正常无需处理，请仅回复 [[NO_REPLY]]。",
+  "template.groupStandup.title": "群聊每日站会同步",
+  "template.groupStandup.desc": "按计划在群聊中发起同步，汇总各方进展与下一步安排。",
+  "template.groupStandup.cadence": "工作日 10:00",
+  "template.groupStandup.prompt":
+    "早安，开始今天的进度同步：请各自简短汇报昨日完成事项、今日计划以及需要协助的阻塞点。",
+  "template.dailyReport.title": "工作日进度日报",
+  "template.dailyReport.desc": "傍晚汇总今天完成的改动与任务，生成可直接发送的简明日报。",
+  "template.dailyReport.cadence": "工作日 18:00",
+  "template.dailyReport.prompt":
+    "请根据当前仓库今天的提交和改动，按「今日完成 / 进行中 / 明日计划」整理一份简洁的日报草稿。若今日无任何产出，请仅回复 [[NO_REPLY]]。",
+  "template.weeklyReview.title": "每周复盘与周报整理",
+  "template.weeklyReview.desc": "周五整理本周核心产出、遗留问题与下周优先事项。",
+  "template.weeklyReview.cadence": "每周五 17:30",
+  "template.weeklyReview.prompt":
+    "请回顾当前仓库本周的提交与里程碑，整理一份结构化周报（本周成果、关键问题与解决方案、下周重点）。",
+  "template.taskWatch.title": "长任务定时巡查",
+  "template.taskWatch.desc": "每隔一段时间在固定会话中检查运行状态，无异常则静默跳过。",
+  "template.taskWatch.cadence": "每 30 分钟",
+  "template.taskWatch.prompt":
+    "请检查当前关注任务或服务的最新状态与日志。如果运行正常且无新变化，请仅回复 [[NO_REPLY]]；如发现异常或已完成，请简明汇报结果。",
   "page.empty.filteredTitle": "没有匹配的定时任务",
   "page.empty.filteredBody": "调整筛选条件或清空搜索后再试。",
   "page.empty.clearFilters": "清空筛选",
@@ -229,9 +259,46 @@ export const en: Record<SchedulesLocaleKey, string> = {
   "page.filter.hostAria": "Filter by host",
   "page.filter.host.all": "All hosts",
   "page.filter.host.local": "Local",
-  "page.empty.title": "No schedules yet",
-  "page.empty.body": "Automate recurring checks, progress summaries, or scheduled group check-ins.",
-  "page.empty.cta": "Create first schedule",
+  "page.empty.title": "Schedule tasks",
+  "page.empty.body":
+    "Let agents handle recurring checks, summaries, and group check-ins automatically.",
+  "page.empty.cta": "Or start from scratch",
+  "template.dailyChanges.title": "Daily code digest",
+  "template.dailyChanges.desc":
+    "Summarize commits, risks, and follow-ups from the last 24 hours each morning.",
+  "template.dailyChanges.cadence": "Weekdays 09:30",
+  "template.dailyChanges.prompt":
+    "Review git commits from the past 24 hours in this repository and summarize key changes, potential risks, and suggested follow-ups. If there were no new commits, reply only with [[NO_REPLY]].",
+  "template.repoHealth.title": "Repository health check",
+  "template.repoHealth.desc":
+    "Check for failing tests, build issues, or anomalies and alert only when needed.",
+  "template.repoHealth.cadence": "Daily 09:00",
+  "template.repoHealth.prompt":
+    "Inspect repository status and recent build or test health, highlighting failures or blockers. If everything looks healthy and no action is needed, reply only with [[NO_REPLY]].",
+  "template.groupStandup.title": "Daily group standup",
+  "template.groupStandup.desc":
+    "Kick off a scheduled group check-in to align progress, blockers, and next steps.",
+  "template.groupStandup.cadence": "Weekdays 10:00",
+  "template.groupStandup.prompt":
+    "Good morning! Time for our daily sync — please share what you finished, what you are working on next, and any blockers.",
+  "template.dailyReport.title": "End-of-day summary",
+  "template.dailyReport.desc":
+    "Compile today's commits and changes into a concise ready-to-share daily update.",
+  "template.dailyReport.cadence": "Weekdays 18:00",
+  "template.dailyReport.prompt":
+    "Based on today's repository activity, draft a concise daily update covering Completed, In Progress, and Next. If there was no activity today, reply only with [[NO_REPLY]].",
+  "template.weeklyReview.title": "Weekly recap & report",
+  "template.weeklyReview.desc":
+    "Pull together the week's key outcomes, open issues, and priorities for next week.",
+  "template.weeklyReview.cadence": "Fridays 17:30",
+  "template.weeklyReview.prompt":
+    "Review this week's commits and milestones in this repository and produce a structured weekly recap covering outcomes, issues resolved, and next week's priorities.",
+  "template.taskWatch.title": "Periodic status watch",
+  "template.taskWatch.desc":
+    "Check a long-running job on an interval in a fixed thread, staying silent when normal.",
+  "template.taskWatch.cadence": "Every 30 min",
+  "template.taskWatch.prompt":
+    "Check the latest status and logs of the tracked task or service. Reply only with [[NO_REPLY]] if everything is normal with no updates; otherwise report the change concisely.",
   "page.empty.filteredTitle": "No matching schedules",
   "page.empty.filteredBody": "Try adjusting your filters or clearing the search query.",
   "page.empty.clearFilters": "Clear filters",

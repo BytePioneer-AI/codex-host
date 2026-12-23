@@ -25,6 +25,8 @@ import {
   BottomSheet,
   Button,
   Input,
+  RoleAvatar,
+  RoleBadgeGlyph,
   SegmentedControl,
   Switch,
   Textarea,
@@ -44,6 +46,7 @@ import {
 } from "@codexhost/shared-contracts/schedules";
 import type { AgentRole, GroupRoom } from "@codexhost/shared-contracts";
 import { SelectField, type SelectFieldOption } from "../SelectField.tsx";
+import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import type { GroupStore } from "../groups/store.ts";
 import { useImeGuard } from "../groups/ime-guard.ts";
@@ -369,24 +372,50 @@ export function ScheduleEditorDrawer({
   }, [sessions.byId, draft.threadId, activeRequest, t]);
 
   const roleOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
-    const base: SelectFieldOption<string>[] = [{ value: "", label: t("editor.roleNone") }];
+    const base: SelectFieldOption<string>[] = [
+      {
+        value: "",
+        label: t("editor.roleNone"),
+        icon: <RoleBadgeGlyph size={14} />,
+      },
+    ];
     for (const role of rolesState.roles as readonly AgentRole[]) {
       base.push({
         value: role.slug,
         label: role.name,
         description: role.harnessId,
+        icon: (
+          <RoleAvatar
+            avatar={role.avatar}
+            accentColor={role.accentColor}
+            size={18}
+            fallback={<RoleHarnessIcon harnessId={role.harnessId} size={14} />}
+          />
+        ),
+      });
+    }
+    if (draft.roleSlug && !base.some((opt) => opt.value === draft.roleSlug)) {
+      base.push({
+        value: draft.roleSlug,
+        label: draft.roleSlug,
+        icon: <RoleBadgeGlyph size={14} />,
       });
     }
     return base;
-  }, [rolesState.roles, t]);
+  }, [rolesState.roles, draft.roleSlug, t]);
 
   const harnessOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const list: SelectFieldOption<string>[] = harnessGroups.map((group) => ({
       value: group.id,
       label: group.name,
+      icon: <RoleHarnessIcon harnessId={group.id} size={16} />,
     }));
     if (draft.harnessId && !list.some((item) => item.value === draft.harnessId)) {
-      list.unshift({ value: draft.harnessId, label: draft.harnessId });
+      list.unshift({
+        value: draft.harnessId,
+        label: draft.harnessId,
+        icon: <RoleHarnessIcon harnessId={draft.harnessId} size={16} />,
+      });
     }
     return list;
   }, [harnessGroups, draft.harnessId]);

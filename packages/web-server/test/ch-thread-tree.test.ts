@@ -748,6 +748,55 @@ it("counts live grandchildren through an unloaded archived native Codex bridge",
   assert.equal(root?.projections.values.threadTreeDescendantCount, 2);
 });
 
+for (const active of [true, false]) {
+  it(`checks a loaded member's catalog subagent status from the Host when it is ${active ? "active" : "idle"}`, async (t) => {
+    const { host, add, list, sessions, call, dispatch, mutations } = fixture(t);
+    add("root");
+    add("member");
+    host.parents = { member: "root" };
+    host.pageIds = new Set(["root", "member"]);
+    await list();
+    await call("session/projections", { sessionId: "member" });
+    const memberView = (
+      sessions as unknown as {
+        threads: {
+          view(
+            id: string,
+          ): { log: { setProjection(key: string, value: unknown): void } } | undefined;
+        };
+      }
+    ).threads.view("member");
+    assert.ok(memberView);
+    const subagent = add("subagent");
+    subagent.parentThreadId = "member";
+    subagent.status = { type: active ? "active" : "idle" };
+    memberView.log.setProjection("subagentCatalog", [
+      { id: "subagent", createdAt: 1000, mode: "continuable", label: "Worker" },
+    ]);
+    const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+    if (active) {
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, "session/archive-partial");
+      assert.deepEqual(result.error.details, {
+        failedSessionIds: ["member"],
+        parentArchived: true,
+      });
+      assert.deepEqual(
+        mutations().map((request) => request.params.threadId),
+        ["root"],
+      );
+      assert.deepEqual([...host.archivedIds], ["root"]);
+    } else {
+      assert.ok(result.ok);
+      assert.deepEqual(
+        mutations().map((request) => request.params.threadId),
+        ["root", "member"],
+      );
+      assert.deepEqual([...host.archivedIds].sort(), ["member", "root"]);
+    }
+  });
+}
+
 it("archives unloaded idle descendants from a paginated tree scope", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   for (const id of ["root", "child", "grandchild"]) add(id);

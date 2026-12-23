@@ -701,10 +701,17 @@ export class ChSessions {
     if (this.rows.get(memberId)?.status.type === "active") return true;
     const stack = [memberId];
     const seen = new Set<string>();
+    const confirmedIdle = new Set<string>();
     while (stack.length > 0) {
       const parentId = stack.pop()!;
       if (seen.has(parentId)) continue;
       seen.add(parentId);
+      if (
+        parentId !== memberId &&
+        !confirmedIdle.has(parentId) &&
+        (await this.descendantActive(parentId))
+      )
+        return true;
       const raw = this.threads.view(parentId)?.log.projections.subagentCatalog;
       if (Array.isArray(raw)) {
         for (const entry of raw) {
@@ -720,10 +727,30 @@ export class ChSessions {
       // subagents from the Host before deciding the descendant is idle.
       for (const child of await this.listNativeSubagentChildren(parentId)) {
         if (child.active || this.rows.get(child.id)?.status.type === "active") return true;
+        confirmedIdle.add(child.id);
         stack.push(child.id);
       }
     }
     return false;
+  }
+
+  /**
+   * Confirm one descendant's own status. Catalog entries carry no status, so a subagent
+   * without a cached row is read from the Host; a cached row is trusted without another read.
+   */
+  private async descendantActive(id: string): Promise<boolean> {
+    const cached = this.rows.get(id);
+    if (cached !== undefined) return cached.status.type === "active";
+    try {
+      const reply = await this.host.request<{ thread?: { status?: { type?: unknown } } }>(
+        "thread/read",
+        { threadId: id, includeTurns: false },
+      );
+      return reply?.thread?.status?.type === "active";
+    } catch {
+      // Best effort: an unreadable subagent keeps the existing idle behavior.
+      return false;
+    }
   }
 
   /**

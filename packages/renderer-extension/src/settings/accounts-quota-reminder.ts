@@ -79,13 +79,17 @@ export function createAccountsQuotaReminderController(
         QUOTA_REMINDER_THRESHOLD_STORAGE_KEY,
         String(threshold),
       );
+    } catch {
+      // Keep the current tab synchronized even when persistence is unavailable.
+    }
+    try {
       if (typeof CustomEvent === "function") {
         document.defaultView?.dispatchEvent(
           new CustomEvent(QUOTA_REMINDER_CHANGE_EVENT, { detail: { threshold } }),
         );
       }
     } catch {
-      // Ignore storage or dispatch failures in restricted contexts.
+      // Event dispatch is best-effort in restricted contexts.
     }
   };
 
@@ -129,21 +133,24 @@ export function createAccountsQuotaReminderController(
   syncPressed();
   control.append(label, group);
 
-  const syncFromExternal = (): void => {
+  const syncFromExternal = (next: QuotaReminderThreshold): void => {
     if (disposed) return;
-    const next = readThreshold();
+    inMemoryThreshold = next;
     if (next === currentThreshold) return;
     currentThreshold = next;
     syncPressed();
     onThresholdChanged();
   };
 
-  const onCustomChange = (): void => {
-    syncFromExternal();
+  const onCustomChange = (event: Event): void => {
+    const value = (event as CustomEvent<{ threshold?: unknown }>).detail?.threshold;
+    syncFromExternal(
+      value === undefined ? readThreshold() : normalizeQuotaReminderThreshold(value),
+    );
   };
   const onStorageChange = (event: StorageEvent): void => {
     if (event.key === QUOTA_REMINDER_THRESHOLD_STORAGE_KEY) {
-      syncFromExternal();
+      syncFromExternal(readThreshold());
     }
   };
 
@@ -199,11 +206,9 @@ export function renderLowQuotaAlertBanner(
       : topSummary;
   copy.append(
     createRendererSettingsIcon("alert", 13),
-    document.createTextNode(
-      messages.harnessAuth.lowQuotaAlertSummary
-        .replace("{summary}", summaryText)
-        .replace("{threshold}", String(threshold)),
-    ),
+    messages.harnessAuth.lowQuotaAlertSummary
+      .replace("{summary}", summaryText)
+      .replace("{threshold}", String(threshold)),
   );
   banner.append(copy);
 

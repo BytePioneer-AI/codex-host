@@ -6,6 +6,8 @@ type CreditsWindow = {
 } & { product?: string | undefined };
 
 export interface AccountCreditsPresentedWindow {
+  /** Source scope, product and period, independent of translated presentation labels. */
+  readonly windowKey: string;
   readonly label: string;
   readonly scopeLabel?: string;
   readonly periodType?: AccountCreditsSnapshot["periodType"];
@@ -138,6 +140,11 @@ export function groupAccountCreditsWindows(
     section.windows.push({
       order: groupedScope ? periodOrder(entry.periodType) : 0,
       window: {
+        windowKey: JSON.stringify([
+          entry.scope?.id ?? null,
+          "product" in entry ? entry.product : null,
+          entry.periodType ?? null,
+        ]),
         label,
         ...(inlineScope ? { scopeLabel: inlineScope } : {}),
         ...(entry.periodType === undefined ? {} : { periodType: entry.periodType }),

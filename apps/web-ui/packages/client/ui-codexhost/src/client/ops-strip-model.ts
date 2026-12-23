@@ -12,6 +12,8 @@ import type { QuotaOrbEdge, QuotaOrbPosition } from "./ops-preferences-store.ts"
 export type QuotaTone = "normal" | "warn" | "critical";
 
 export interface OpsQuotaWindow {
+  /** Native source identity for snapshot windows; legacy Codex windows are keyed by period. */
+  readonly windowKey?: string;
   readonly label: string;
   readonly compactLabel?: string;
   readonly scopeLabel?: string;
@@ -266,6 +268,7 @@ function extractCreditsWindows(
       const scopeLabel = item.scopeLabel ?? section.title;
       const compactLabel = resolveCompactPeriodLabel(item.label, locale, labels);
       windows.push({
+        windowKey: item.windowKey,
         label: item.label,
         ...(compactLabel !== item.label ? { compactLabel } : {}),
         ...(scopeLabel ? { scopeLabel } : {}),

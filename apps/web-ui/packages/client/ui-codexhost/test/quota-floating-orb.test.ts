@@ -17,6 +17,7 @@ vi.mock("../src/client/api.ts", () => ({ opsStripApi: api }));
 
 import { QuotaFloatingOrb } from "../src/client/QuotaFloatingOrb.tsx";
 import {
+  opsPreferencesStore,
   reloadOpsPreferences,
   setQuotaOrbAccountHidden,
   setQuotaReminderThreshold,
@@ -402,6 +403,18 @@ describe("QuotaFloatingOrb low-quota threshold reminder", () => {
       await settleFetch();
     });
   }
+
+  it("keeps the threshold disabled in this tab when storage refuses writes", () => {
+    const failedWrite = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage full");
+    });
+    try {
+      setQuotaReminderThreshold(0);
+      expect(opsPreferencesStore.getSnapshot().quotaReminderThreshold).toBe(0);
+    } finally {
+      failedWrite.mockRestore();
+    }
+  });
 
   it("alerts from existing orb snapshot, navigates to accounts without auto-switching, and scopes dismissal to reset cycle", async () => {
     const lowSnapshot = (resetsAt: string) => ({

@@ -918,7 +918,11 @@ export function renderExternalAccountRow(
 
   grid.append(person, quota, actions);
   row.append(grid);
-  if (item.isCurrent || !item.isSecondarySlot) {
+  const eligibleForReminder =
+    item.isCurrent ||
+    authStatus?.mode === "coexistence" ||
+    (!item.accountId && !!item.telemetry?.credits);
+  if (eligibleForReminder) {
     const lowQuotaBanner = renderLowQuotaAlertBanner(
       document,
       activeCredits,

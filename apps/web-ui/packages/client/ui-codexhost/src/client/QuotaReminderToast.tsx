@@ -44,7 +44,7 @@ export function selectActiveLowQuotaReminder(
       const dismissKey = buildQuotaReminderDismissKey({
         harnessId: account.harnessId,
         accountKey: account.accountKey,
-        windowKey: `${window.scopeLabel ?? ""}::${window.period ?? ""}::${window.label}`,
+        windowKey: window.windowKey ?? JSON.stringify([null, null, window.period ?? null]),
         resetsAt: window.resetsAt,
       });
       if (dismissed.has(dismissKey)) continue;

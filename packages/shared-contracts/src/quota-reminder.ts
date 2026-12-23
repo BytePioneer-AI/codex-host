@@ -61,13 +61,8 @@ export function evaluateLowQuotaWindows(
       if (remainingPercent > thresholdPercent) continue;
       const scopeLabel = section.title ?? window.scopeLabel;
       const displayLabel = scopeLabel ? `${scopeLabel} · ${window.label}` : window.label;
-      const windowKey = [
-        section.id ?? scopeLabel ?? "",
-        window.periodType ?? "",
-        window.label,
-      ].join("::");
       matches.push({
-        windowKey,
+        windowKey: window.windowKey,
         label: displayLabel,
         ...(scopeLabel ? { scopeLabel } : {}),
         remainingPercent,

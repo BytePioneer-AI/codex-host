@@ -550,9 +550,10 @@ export function reloadOpsPreferences(): void {
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener(QUOTA_REMINDER_CHANGE_EVENT, () => {
+  window.addEventListener(QUOTA_REMINDER_CHANGE_EVENT, (event) => {
+    const value = (event as CustomEvent<{ threshold?: unknown }>).detail?.threshold;
     const nextThreshold = normalizeQuotaReminderThreshold(
-      readStorage(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY),
+      value ?? readStorage(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY),
     );
     updateSnapshot({ quotaReminderThreshold: nextThreshold });
   });

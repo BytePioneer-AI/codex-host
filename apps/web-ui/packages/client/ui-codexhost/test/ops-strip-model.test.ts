@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { selectActiveLowQuotaReminder } from "../src/client/QuotaReminderToast.tsx";
 import {
   CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
@@ -95,6 +96,49 @@ const LABELS: OpsQuotaPeriodLabels = {
 };
 
 describe("ops-strip-model", () => {
+  it("keeps dismissed quota windows across locale changes without conflating model pools", () => {
+    const getAccounts = (locale: string, labels: OpsQuotaPeriodLabels) =>
+      summarizeAccountQuotas({
+        locale,
+        labels,
+        codexAccounts: [
+          {
+            account: { accountId: "acc", label: "Acc" },
+            usage: {
+              accountId: "acc",
+              usage: { planFiveHourUsedPercent: 95, planFiveHourResetsAtUnix: 1800000000 },
+              freshness: "live",
+              observedAt: null,
+            },
+          },
+        ],
+        harnessInspections: [
+          {
+            harnessId: "pi",
+            harnessName: "Pi",
+            account: {
+              label: "Primary",
+              credits: {
+                productUsage: ["pool-a", "pool-b"].map((product) => ({
+                  product,
+                  scope: { id: product, label: "Shared display label" },
+                  periodType: "five_hour" as const,
+                  usagePercent: 95,
+                  resetsAt: "2027-01-01T00:00:00Z",
+                })),
+              },
+            },
+          },
+        ],
+      });
+    const english = selectActiveLowQuotaReminder(getAccounts("en-US", LABELS), 20, []);
+    expect(english?.totalHits).toBe(3);
+    expect(new Set(english!.dismissKeys).size).toBe(3);
+    expect(
+      selectActiveLowQuotaReminder(getAccounts("zh-CN", ZH_LABELS), 20, english!.dismissKeys),
+    ).toBeNull();
+  });
+
   it("computes remaining percent and urgency tone thresholds", () => {
     expect(remainingPercent(0)).toBe(100);
     expect(remainingPercent(68)).toBe(32);

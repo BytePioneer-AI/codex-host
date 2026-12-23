@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  renderExternalAccountRow,
+  type UnifiedExternalAccountRow,
+} from "../../src/settings/accounts-list.js";
+import { createAccountsQuotaReminderController } from "../../src/settings/accounts-quota-reminder.js";
+import {
   QUOTA_REMINDER_CHANGE_EVENT,
   QUOTA_REMINDER_THRESHOLD_STORAGE_KEY,
   type CodexAccountListResult,
@@ -62,6 +67,82 @@ describe("Accounts settings page low-quota reminder", () => {
     clearAccountsPageSnapshot(document);
     clearPausedAccountProbes(document);
     window.localStorage.clear();
+  });
+
+  it("alerts on coexisting accounts and observed telemetry, not inactive single slots by row position", () => {
+    const credits = { usedPercent: 90, periodType: "weekly" as const };
+    const row = (overrides: Partial<UnifiedExternalAccountRow>) =>
+      renderExternalAccountRow(
+        document,
+        {
+          key: "row",
+          harnessId: ANTIGRAVITY_ID,
+          harnessName: "Agent",
+          displayName: "Account",
+          plan: null,
+          provider: null,
+          isCurrent: false,
+          cachedQuotaSummary: null,
+          importLookupLabel: "Account",
+          cachedCredits: credits,
+          ...overrides,
+        },
+        rendererSettingsMessages("en-US"),
+        {
+          display: "remaining",
+          hideEmails: false,
+          busy: false,
+          grouped: true,
+          quotaReminderThreshold: 20,
+        },
+      );
+    const auth = { harnessId: ANTIGRAVITY_ID, authenticated: true, accounts: [], methods: [] };
+    expect(
+      row({ authStatus: { ...auth, mode: "coexistence" }, isSecondarySlot: true }).querySelector(
+        "[data-account-low-quota]",
+      ),
+    ).not.toBeNull();
+    expect(
+      row({
+        authStatus: { ...auth, mode: "single-slot" },
+        accountId: "standby",
+        isSecondarySlot: false,
+      }).querySelector("[data-account-low-quota]"),
+    ).toBeNull();
+    expect(
+      row({
+        telemetry: { harnessId: ANTIGRAVITY_ID, harnessName: "Agent", credits },
+      }).querySelector("[data-account-low-quota]"),
+    ).not.toBeNull();
+  });
+
+  it("broadcasts and accepts the in-memory threshold even when storage refuses writes", () => {
+    window.localStorage.setItem(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY, "20");
+    const failedWrite = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage full");
+    });
+    const first = createAccountsQuotaReminderController(
+      document,
+      rendererSettingsMessages("en-US"),
+      () => {},
+    );
+    const second = createAccountsQuotaReminderController(
+      document,
+      rendererSettingsMessages("en-US"),
+      () => {},
+    );
+    try {
+      first.control
+        .querySelector<HTMLButtonElement>('[data-quota-reminder-threshold="0"]')!
+        .click();
+      expect(first.getThreshold()).toBe(0);
+      expect(second.getThreshold()).toBe(0);
+      expect(window.localStorage.getItem(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY)).toBe("20");
+    } finally {
+      failedWrite.mockRestore();
+      first.dispose();
+      second.dispose();
+    }
   });
 
   it("shows low-quota reminders from existing snapshots without extra RPCs and expands collapsed Codex standby slots", async () => {

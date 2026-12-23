@@ -229,7 +229,12 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       }}
     >
       <span className={css.avatarSlot} title={remoteGlobe?.label}>
-        <GroupAvatarStack members={room.members} avatar={room.avatar} size="xs" />
+        <GroupAvatarStack
+          members={room.members}
+          avatar={room.avatar}
+          hostId={room.remote?.hostId}
+          size="xs"
+        />
         {remoteGlobe !== null && (
           <span
             className={css.remoteHostGlobe}

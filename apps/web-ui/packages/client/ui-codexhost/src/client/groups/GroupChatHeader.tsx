@@ -925,7 +925,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-mobile-identity=""
                 onClick={() => openMobileSheet("home")}
               >
-                <GroupAvatarStack members={members} avatar={room.avatar} size="sm" />
+                <GroupAvatarStack
+                  members={members}
+                  avatar={room.avatar}
+                  hostId={room.remote?.hostId}
+                  size="sm"
+                />
                 <span className={css.mobileTitleStack}>
                   <span className={css.mobileTitleLine}>
                     <h1 className={css.mobileRoomTitle} title={room.title}>
@@ -1310,7 +1315,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   t={t}
                 />
               ) : (
-                <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+                <GroupAvatarStack
+                  members={room.members}
+                  avatar={room.avatar}
+                  hostId={room.remote?.hostId}
+                  size="md"
+                />
               )}
               <div className={css.headerTitleBlock}>
                 <h1 className={css.roomTitle} title={room.title}>

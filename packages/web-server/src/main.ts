@@ -164,6 +164,12 @@ import {
   type RemoteGroupAttachmentsProxy,
 } from "./group-attachments-http.ts";
 import {
+  GROUP_AVATAR_CUSTOM_PREFIX,
+  GROUP_AVATAR_UPLOAD_PATH,
+  serveCustomGroupAvatar,
+  serveGroupAvatarUpload,
+} from "./group-avatars-http.ts";
+import {
   PEER_ROLE_AVATAR_PREFIX,
   serveCatalogRoleAvatar,
   servePeerRoleAvatar,
@@ -1378,6 +1384,10 @@ const server = createWebServer((request, response) => {
         await serveRoleAvatarUpload(request, response, displayDirectory);
         return;
       }
+      if (pathname === GROUP_AVATAR_UPLOAD_PATH) {
+        await serveGroupAvatarUpload(request, response, displayDirectory);
+        return;
+      }
       if (pathname === GROUP_ATTACHMENT_UPLOAD_PATH) {
         await serveGroupAttachmentUpload(files, request, response, remoteGroupAttachments);
         return;
@@ -1567,7 +1577,18 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (pathname.startsWith("/group-avatars/")) {
-      if (pathname.startsWith("/group-avatars/builtin/")) {
+      if (pathname.startsWith(GROUP_AVATAR_CUSTOM_PREFIX)) {
+        let filename: string | undefined;
+        try {
+          filename = decodeURIComponent(pathname.slice(GROUP_AVATAR_CUSTOM_PREFIX.length));
+        } catch {
+          filename = undefined;
+        }
+        if (filename !== undefined) {
+          await serveCustomGroupAvatar(request, response, displayDirectory, filename);
+          return;
+        }
+      } else if (pathname.startsWith("/group-avatars/builtin/")) {
         await send(
           request,
           response,

@@ -1230,6 +1230,14 @@ it("blocks avatar updates to remote peers without groupRoomAvatar capability and
   });
   assert.equal((allowed.value as { room: GroupRoom }).room.avatar, "builtin:studio-core-dev");
 
+  const customBlocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: MODERN_PROJECTED_ROOM_ID, avatar: "custom:local-upload.webp" },
+  });
+  assert.equal(customBlocked.ok, false);
+  if (!customBlocked.ok) {
+    assert.equal(customBlocked.error.code, "groups/unsupported");
+  }
+
   groups.close();
 });
 

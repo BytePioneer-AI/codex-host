@@ -850,6 +850,16 @@ export class WebGroups {
           "Remote peer does not support custom group avatars; update the remote host.",
         );
       }
+      if (
+        peer !== undefined &&
+        typeof parsed.avatar === "string" &&
+        parsed.avatar.startsWith("custom:")
+      ) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Uploaded custom group avatars are currently only supported for local groups.",
+        );
+      }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, {
         ...parsed,

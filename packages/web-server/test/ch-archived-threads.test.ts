@@ -963,6 +963,51 @@ it("deletes local threads via thread/delete, clears archived/pinned state, and r
   assert.ok(removed.includes("native-live"));
 });
 
+it("requires owner proof for a single parent if the attachment list is unavailable", async (t) => {
+  const { host, root, rpc, call } = setup(t, nativeCodex(new FakeChHost()));
+  const base = host.request.bind(host);
+  const method = "codexhost/deleteSessionSideChats";
+  const preview = (sessionIds: string[]) =>
+    rpc.dispatch(method, { args: { request: { sessionIds } } });
+  let checks = 0;
+  let ready = true;
+  host.request = async <T>(name: string, params: Record<string, unknown>): Promise<T> => {
+    if (name === "thread/list" && params.attachedToThreadId && params.archived)
+      throw new RpcError("host/rejected", "Thread list aggregation failed", { hostCode: -32082 });
+    if (name === "codexhost/thread/sideChat/delete") {
+      checks++;
+      assert.deepEqual(params, { threadId: "active", mode: "checkParent" });
+      return { ready } as T;
+    }
+    return base<T>(name, params);
+  };
+  assert.deepEqual(await call(method, { sessionIds: ["active"] }), []);
+  assert.equal(checks, 1);
+  ready = false;
+  assert.equal((await preview(["active"])).ok, false);
+  assert.equal(checks, 2);
+  ready = true;
+  assert.equal((await preview(["active", "archived"])).ok, false);
+  host.add("child", root).attachedToThreadId = "active";
+  assert.equal((await preview(["active"])).ok, false);
+  assert.equal(
+    (
+      await rpc.dispatch(method, {
+        args: {
+          request: {
+            sessionIds: ["active"],
+            confirmed: [{ parentId: "active", childId: "child", external: true, archived: false }],
+          },
+        },
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(checks, 2);
+  assert.ok(host.threads.has("child") && host.threads.has("active"));
+  assert.ok(!host.requests.some((r) => r.method === "thread/delete"));
+});
+
 it("checks every local parent and revalidates confirmed Side Chats before deleting any", async (t) => {
   const { host, root, call, rpc, events } = setup(t, nativeCodex(new FakeChHost()));
   const removed: unknown[] = [];

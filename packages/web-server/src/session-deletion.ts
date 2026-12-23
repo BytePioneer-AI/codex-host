@@ -1,4 +1,5 @@
 import {
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   threadOwnershipListResultSchema,
   webDeleteSessionSideChatsSchema,
   type WebSessionSideChat,
@@ -47,15 +48,16 @@ async function listAttachments(
   host: ChHostClient,
   parentId: string,
   result: Map<string, WebSessionSideChat>,
+  allowParentCheck: boolean,
 ) {
   let checkedParent = false;
   for (const archived of [false, true]) {
     const seen = new Set<string>();
     let cursor: string | null = null;
     do {
-      const page: { data: ChThread[]; nextCursor?: string | null } = await host.request(
-        "thread/list",
-        {
+      let page: { data: ChThread[]; nextCursor?: string | null };
+      try {
+        page = await host.request("thread/list", {
           attachedToThreadId: parentId,
           archived,
           limit: 50,
@@ -63,8 +65,24 @@ async function listAttachments(
           sortDirection: "desc",
           modelProviders: [],
           ...(cursor ? { cursor } : {}),
-        },
-      );
+        });
+      } catch (error) {
+        // An unavailable aggregate list is not evidence of absence. For one ordinary
+        // external source its owner can check the same mappings as thread/delete.
+        if (
+          !allowParentCheck ||
+          checkedParent ||
+          cursor ||
+          !(error instanceof RpcError && error.code === "host/rejected")
+        )
+          throw error;
+        const proof = await host.request<{ ready?: boolean }>(EXTERNAL_SIDE_CHAT_DELETE_METHOD, {
+          threadId: parentId,
+          mode: "checkParent",
+        });
+        if (proof?.ready !== true) throw error;
+        return;
+      }
       const candidates = page.data.filter(
         (row) => row.attachedToThreadId === parentId && !row.ephemeral,
       );
@@ -181,7 +199,13 @@ export function registerSessionDeletion(
       if (!draft || draft.canonicalId) parents.add(draft?.canonicalId ?? id);
     }
     const pending = new Map<string, WebSessionSideChat>();
-    for (const parent of parents) await listAttachments(host, parent, pending);
+    for (const parent of parents) {
+      const allowParentCheck =
+        !confirmed &&
+        sessionIds.length === 1 &&
+        ![...uncertain.values()].some((attempt) => attempt.parentId === parent);
+      await listAttachments(host, parent, pending, allowParentCheck);
+    }
     for (const [childId, attempt] of uncertain) {
       if (!parents.has(attempt.parentId)) continue;
       if (pending.has(childId)) uncertain.delete(childId);

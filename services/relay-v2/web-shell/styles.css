@@ -498,6 +498,13 @@ code,
   display: block;
 }
 
+.brand-icon img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  display: block;
+}
+
 .otter-body {
   fill: var(--otter-body);
 }
@@ -2404,11 +2411,9 @@ code,
   position: relative;
   width: 66px;
   height: 66px;
-  border-radius: 18px;
-  background: #ffffff;
-  box-shadow:
-    0 0 0 0.5px rgba(15, 23, 42, 0.08),
-    0 12px 28px -10px rgba(16, 20, 26, 0.16);
+  border-radius: 16px;
+  background: transparent;
+  box-shadow: 0 12px 28px -10px rgba(16, 20, 26, 0.24);
   display: grid;
   place-items: center;
   margin-bottom: 22px;
@@ -2425,9 +2430,10 @@ code,
   animation: gentle-pulse 2.6s ease-in-out infinite;
 }
 
-.loading-emblem svg {
-  width: 38px;
-  height: 38px;
+.loading-emblem img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
   display: block;
 }
 

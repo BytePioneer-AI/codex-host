@@ -16,6 +16,8 @@ const thinkingId = "native/compute-budget";
 const modelId = "native/model-picker";
 const low = devinThinkingOptionId("budget: low");
 const high = devinThinkingOptionId("budget: high");
+const legacyThinkingId = (value: string) =>
+  harnessThinkingOptionIdSchema.parse(`devin.${Buffer.from(value, "utf8").toString("base64url")}`);
 const nativeRef = nativeSessionRefSchema.parse({
   harnessId: "devin",
   nativeSessionId: "thinking-session",
@@ -132,10 +134,10 @@ describe("Devin native Thinking discovery", () => {
         capabilities: { configuration: { selectThinkingOption: true } },
         catalog: {
           thinkingOptions: [
-            { id: low, label: "Native budget: low" },
-            { id: high, label: "Native budget: high" },
+            { id: "budget: low", label: "Native budget: low" },
+            { id: "budget: high", label: "Native budget: high" },
           ],
-          defaultThinkingOptionId: low,
+          defaultThinkingOptionId: "budget: low",
         },
       });
       const catalog = devinCatalog(info());
@@ -199,6 +201,249 @@ describe("Devin native Thinking discovery", () => {
   });
   it("rejects an inconsistent native current value instead of claiming a default", () => {
     expect(() => devinCatalog(info(thinking(["low"], "missing")))).toThrow(/current value/);
+  });
+  it("exposes normal native thought_level values verbatim, including spaces, CJK and symbols", async () => {
+    const values = [
+      "low",
+      "medium",
+      "high",
+      "budget: low",
+      "预算 高",
+      "reasoning/high",
+      "effort=high,mode=fast",
+      "tier@max",
+      "--deep",
+      "  padded  ",
+    ];
+    const initial = info(thinking(values, "预算 高"));
+    vi.spyOn(DevinTransport.prototype, "open").mockResolvedValue(initial);
+    vi.spyOn(DevinTransport.prototype, "close").mockResolvedValue();
+    const adapter = new DevinAdapter({ environment: {} });
+    const f = fixture(initial);
+    try {
+      const result = await adapter.inspect();
+      expect(harnessInspectionSchema.safeParse(result).success).toBe(true);
+      expect(result).toMatchObject({
+        status: "ready",
+        catalog: {
+          thinkingOptions: values.map((value) => ({ id: value, label: `Native ${value}` })),
+          defaultThinkingOptionId: "预算 高",
+        },
+      });
+      for (const value of values) {
+        expect(devinThinkingOptionId(value)).toBe(value);
+        expect(
+          (
+            await f.session.execute({
+              type: "thinking.select",
+              thinkingOptionId: harnessThinkingOptionIdSchema.parse(value),
+            })
+          ).ok,
+        ).toBe(true);
+        expect(f.configure).toHaveBeenLastCalledWith(thinkingId, value);
+        expect(f.session.initialState.effectiveThinkingOptionId).toBe(value);
+      }
+    } finally {
+      await f.close();
+      await adapter.close();
+    }
+  });
+  it("escapes reserved devin. namespace values reversibly without colliding with legacy IDs", async () => {
+    const nativeValues = ["high", "devin.aGlnaA", "devin.raw:foo", "devin.高 强度"];
+    const expectedIds = [
+      "high",
+      "devin.raw:devin.aGlnaA",
+      "devin.raw:devin.raw%3Afoo",
+      "devin.raw:devin.%E9%AB%98%20%E5%BC%BA%E5%BA%A6",
+    ];
+    const initial = info(thinking(nativeValues, "devin.aGlnaA"));
+    const catalog = devinCatalog(initial);
+    expect(catalog.thinkingOptions.map(({ id }) => id)).toEqual(expectedIds);
+    expect(catalog.defaultThinkingOptionId).toBe("devin.raw:devin.aGlnaA");
+    const adapter = new DevinAdapter({ environment: {} });
+    const activeModel = devinModelRef("swe-2-high");
+    // Legacy devin.<base64url> of "high" maps to native "high", never native "devin.aGlnaA".
+    expect(
+      adapter.normalizeStoredThinkingOptionId(legacyThinkingId("high"), catalog, activeModel),
+    ).toBe("high");
+    // Legacy devin.<base64url> of native "devin.aGlnaA" maps to the escaped canonical ID.
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        legacyThinkingId("devin.aGlnaA"),
+        catalog,
+        activeModel,
+      ),
+    ).toBe("devin.raw:devin.aGlnaA");
+    const f = fixture(initial);
+    try {
+      expect(f.session.initialState.effectiveThinkingOptionId).toBe("devin.raw:devin.aGlnaA");
+      for (let i = 0; i < nativeValues.length; i++) {
+        const expectedId = harnessThinkingOptionIdSchema.parse(expectedIds[i]);
+        expect(
+          (await f.session.execute({ type: "thinking.select", thinkingOptionId: expectedId })).ok,
+        ).toBe(true);
+        expect(f.configure).toHaveBeenLastCalledWith(thinkingId, nativeValues[i]);
+        expect(f.session.initialState.effectiveThinkingOptionId).toBe(expectedId);
+      }
+      // Selecting legacy devin.aGlnaA routes to native "high", not native "devin.aGlnaA".
+      expect(
+        (
+          await f.session.execute({
+            type: "thinking.select",
+            thinkingOptionId: legacyThinkingId("high"),
+          })
+        ).ok,
+      ).toBe(true);
+      expect(f.configure).toHaveBeenLastCalledWith(thinkingId, "high");
+      expect(f.session.initialState.effectiveThinkingOptionId).toBe("high");
+      // Selecting legacy encoding of "devin.aGlnaA" routes to native "devin.aGlnaA".
+      expect(
+        (
+          await f.session.execute({
+            type: "thinking.select",
+            thinkingOptionId: legacyThinkingId("devin.aGlnaA"),
+          })
+        ).ok,
+      ).toBe(true);
+      expect(f.configure).toHaveBeenLastCalledWith(thinkingId, "devin.aGlnaA");
+      expect(f.session.initialState.effectiveThinkingOptionId).toBe("devin.raw:devin.aGlnaA");
+    } finally {
+      await f.close();
+      await adapter.close();
+    }
+  });
+
+  it("skips thought_level values whose escaped devin.raw: ID exceeds 128 characters without failing the catalog", () => {
+    const overlong = `devin.${"高".repeat(14)}`;
+    expect(() => devinThinkingOptionId(overlong)).toThrow();
+    const catalog = devinCatalog(info(thinking(["low", overlong], overlong)));
+    expect(catalog.thinkingOptions.map(({ id }) => id)).toEqual(["low"]);
+    expect(catalog.models[0]?.supportedThinkingOptionIds).toEqual(["low"]);
+    expect(catalog.defaultThinkingOptionId).toBeUndefined();
+  });
+});
+
+describe("Devin legacy Thinking normalization and activeModel deferral", () => {
+  it("normalizes valid legacy IDs for activeModel and defers validation for other catalog Models", () => {
+    const adapter = new DevinAdapter({ environment: {} });
+    const catalog = devinCatalog(info(thinking(["budget: low", "budget: high"], "budget: low")));
+    const activeModel = devinModelRef("swe-2-high");
+    const otherModel = devinModelRef("other-low");
+    const unknownModel = devinModelRef("missing-model");
+
+    // Active model: only supported options are accepted.
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        legacyThinkingId("budget: high"),
+        catalog,
+        activeModel,
+      ),
+    ).toBe("budget: high");
+    expect(
+      adapter.normalizeStoredThinkingOptionId(legacyThinkingId("max"), catalog, activeModel),
+    ).toBeUndefined();
+
+    // Non-active model in activeModel catalog: syntactically normalize without rejecting.
+    expect(
+      adapter.normalizeStoredThinkingOptionId(legacyThinkingId("max"), catalog, otherModel),
+    ).toBe("max");
+    expect(
+      adapter.normalizeStoredThinkingOptionId(legacyThinkingId("预算 高"), catalog, otherModel),
+    ).toBe("预算 高");
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        legacyThinkingId("devin.aGlnaA"),
+        catalog,
+        otherModel,
+      ),
+    ).toBe("devin.raw:devin.aGlnaA");
+
+    // Unknown target model (omitted) in activeModel catalog: syntax-normalize for deferred checks.
+    expect(adapter.normalizeStoredThinkingOptionId(legacyThinkingId("max"), catalog)).toBe("max");
+
+    // Model absent from catalog: rejected.
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        legacyThinkingId("budget: high"),
+        catalog,
+        unknownModel,
+      ),
+    ).toBeUndefined();
+
+    // Active model without any thinking selector still defers non-active models.
+    const noThinkingCatalog = devinCatalog(withoutThinking());
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        legacyThinkingId("new"),
+        noThinkingCatalog,
+        activeModel,
+      ),
+    ).toBeUndefined();
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        legacyThinkingId("new"),
+        noThinkingCatalog,
+        otherModel,
+      ),
+    ).toBe("new");
+
+    // Already-native IDs are not rewritten by legacy normalization.
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        harnessThinkingOptionIdSchema.parse("budget: high"),
+        catalog,
+        activeModel,
+      ),
+    ).toBeUndefined();
+    expect(
+      adapter.normalizeStoredThinkingOptionId(
+        harnessThinkingOptionIdSchema.parse("devin.raw:devin.aGlnaA"),
+        catalog,
+        otherModel,
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["empty payload", "devin."],
+    ["invalid base64url length", "devin.a"],
+    ["padded base64", "devin.aGlnaA=="],
+    ["non-canonical trailing bits", "devin.aGlnaB"],
+    ["standard base64 slash", "devin.aGl/aA"],
+    ["standard base64 plus", "devin.aGl+aA"],
+    ["invalid UTF-8 bytes", "devin.__4"],
+    ["UTF-8 encoded surrogate", "devin.7aCA"],
+    ["overlong UTF-8", "devin.wIA"],
+    ["decoded whitespace only", "devin.IA"],
+    ["decoded NUL control char", "devin.AA"],
+    ["decoded newline control char", "devin.aGlnaAo"],
+    ["non-canonical escaped normal value", "devin.raw:high"],
+    ["lowercase percent hex", "devin.raw:devin.%e9%ab%98"],
+    ["malformed percent escape", "devin.raw:%ZZ"],
+    [
+      "escaped canonical exceeds 128 code units",
+      `devin.${Buffer.from(`devin.${"高".repeat(20)}`, "utf8").toString("base64url")}`,
+    ],
+  ])("rejects malformed or hostile Thinking ID (%s)", async (_label, raw) => {
+    const id = harnessThinkingOptionIdSchema.parse(raw);
+    const adapter = new DevinAdapter({ environment: {} });
+    const catalog = devinCatalog(info(thinking(["high", "devin.aGlnaA"], "high")));
+    expect(
+      adapter.normalizeStoredThinkingOptionId(id, catalog, devinModelRef("swe-2-high")),
+    ).toBeUndefined();
+    expect(
+      adapter.normalizeStoredThinkingOptionId(id, catalog, devinModelRef("other-low")),
+    ).toBeUndefined();
+    const f = fixture(info(thinking(["high", "devin.aGlnaA"], "high")));
+    try {
+      expect(
+        await f.session.execute({ type: "thinking.select", thinkingOptionId: id }),
+      ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      expect(f.configure).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+      await adapter.close();
+    }
   });
 });
 
@@ -581,6 +826,40 @@ describe("Devin create/resume Thinking hints", () => {
       await adapter.close();
     }
   });
+  it.each(["create", "resume"] as const)(
+    "applies %s legacy Thinking hint and exposes canonical effective state",
+    async (kind) => {
+      vi.spyOn(DevinTransport.prototype, "open").mockImplementation(async function (
+        this: DevinTransport,
+      ) {
+        this.sessionId = nativeRef.nativeSessionId;
+        return info();
+      });
+      const close = vi.spyOn(DevinTransport.prototype, "close").mockResolvedValue();
+      const changed = info(thinking(["new"], "new"), "other-low");
+      const configure = vi
+        .spyOn(DevinTransport.prototype, "configure")
+        .mockResolvedValue({ configOptions: changed.configOptions });
+      const adapter = new DevinAdapter({ environment: {} });
+      try {
+        const result = await adapter.open({
+          kind,
+          nativeRef,
+          cwd: process.cwd(),
+          model: devinModelRef("other-low"),
+          thinkingOptionId: legacyThinkingId("new"),
+        });
+        expect(configure.mock.calls).toEqual([
+          [modelId, "other-low"],
+          [thinkingId, "new"],
+        ]);
+        expect(result.ok && result.value.initialState.effectiveThinkingOptionId).toBe("new");
+        expect(close).not.toHaveBeenCalled();
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
   it.each(["create", "resume"] as const)(
     "returns typed unsupported for %s hints on an old CLI",
     async (kind) => {

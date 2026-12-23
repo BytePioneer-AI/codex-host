@@ -508,7 +508,7 @@ describe("Codex UI projector", () => {
           item: {
             type: "commandExecution",
             status: "completed",
-            aggregatedOutput: null,
+            aggregatedOutput: "done\n",
             exitCode: 0,
             durationMs: 25,
           },
@@ -951,6 +951,23 @@ describe("Codex UI projector", () => {
     );
   });
 
+  it("keeps a compaction receipt in the client snapshot, not on the Desktop wire", () => {
+    const value = projector();
+    const item = { type: "contextCompaction" as const, itemId: itemId("manual") };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item });
+    const { messages } = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...item, compactionResult: "committed" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(value.snapshotTurn().items).toMatchObject([{ compactionResult: "committed" }]);
+    expect(JSON.stringify(messages)).not.toContain("compactionResult");
+  });
+
   it("projects native context compaction before the continued Agent reply", () => {
     const value = projector();
     const compactionId = itemId("compaction-1");
@@ -1181,6 +1198,41 @@ describe("Codex UI projector", () => {
         outcome: { status: "cancelled", reason: "user" },
       }).completedTurn,
     ).toMatchObject({ status: "interrupted", items: [] });
+  });
+
+  it("retains streamed Command output when item.completed omits snapshot output", () => {
+    const value = projector();
+    const commandId = itemId("command-streamed-omitted-final");
+    const command: HostCommandExecutionItem = {
+      type: "commandExecution",
+      itemId: commandId,
+      command: "printf done",
+    };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item: command });
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: commandId,
+      update: { type: "output.append", text: "part 1\n" },
+    });
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: commandId,
+      update: { type: "output.append", text: "part 2\n" },
+    });
+    const completed = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: { ...command, exitCode: 0 }, outcome: { status: "succeeded" } },
+    });
+    expect(completed.messages).toMatchObject([
+      {
+        method: "item/completed",
+        params: { item: { aggregatedOutput: "part 1\npart 2\n", exitCode: 0 } },
+      },
+    ]);
   });
 
   it("keeps final Command output when no output delta was projected", () => {
@@ -1638,7 +1690,7 @@ describe("Codex UI projector", () => {
             type: "commandExecution",
             command: "read src/app.ts",
             status: "completed",
-            aggregatedOutput: null,
+            aggregatedOutput: "export const app = 1;\n",
           },
         },
       },

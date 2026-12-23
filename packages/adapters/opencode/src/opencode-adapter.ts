@@ -60,6 +60,7 @@ import {
   type TurnSteerCommand,
 } from "@codexhost/harness-adapter";
 import {
+  catalogModelForRef,
   harnessCommandCatalogSchema,
   harnessIdSchema,
   harnessPermissionModeIdSchema,
@@ -67,8 +68,10 @@ import {
   hostItemIdSchema,
   jsonValueSchema,
   nativeCheckpointRefSchema,
+  type HarnessModelCatalog,
   type HarnessPermissionModeId,
   type HarnessId,
+  type HarnessThinkingOptionId,
   type HostInteractionId,
   type HostItemId,
   type NativeCheckpointRef,
@@ -84,13 +87,15 @@ import {
 } from "./history.js";
 import {
   decodeOpenCodeModelRef,
-  decodeOpenCodeVariant,
   encodeOpenCodeModelRef,
   encodeOpenCodeVariant,
   normalizeOpenCodeModelCatalog,
+  normalizeStoredOpenCodeThinkingOptionId,
+  resolveOpenCodeVariantSelection,
   type OpenCodeModelCatalogSnapshot,
   type OpenCodeNativeModelRef,
   type OpenCodeProviderCatalog,
+  type OpenCodeVariantSelection,
 } from "./model-catalog.js";
 import {
   decodeOpenCodePermissionModeId,
@@ -247,13 +252,21 @@ function sessionState(
   permissionModeId: HarnessPermissionModeId = OPENCODE_DEFAULT_PERMISSION_MODE_ID,
 ): HarnessSessionState {
   const effectiveModel = model ? encodeOpenCodeModelRef(model, index) : undefined;
-  const modelEntry = effectiveModel
-    ? modelCatalog.models.find(({ ref }) => ref.id === effectiveModel.id)
-    : undefined;
+  const modelEntry = catalogModelForRef(modelCatalog, effectiveModel);
   const availableThinkingOptions = modelEntry?.supportedThinkingOptionIds
     ?.map((id) => modelCatalog.thinkingOptions.find((option) => option.id === id))
     .filter((option): option is (typeof modelCatalog.thinkingOptions)[number] => Boolean(option));
-  const effectiveThinkingOptionId = encodeOpenCodeVariant(variant);
+  let effectiveThinkingOptionId: HarnessThinkingOptionId | undefined;
+  if (availableThinkingOptions?.length) {
+    try {
+      const candidate = encodeOpenCodeVariant(variant);
+      if (availableThinkingOptions.some((option) => option.id === candidate)) {
+        effectiveThinkingOptionId = candidate;
+      }
+    } catch {
+      effectiveThinkingOptionId = undefined;
+    }
+  }
   return {
     nativeRef: openCodeNativeSessionRef(session, executionPolicy),
     ...(effectiveModel ? { effectiveModel } : {}),
@@ -261,7 +274,10 @@ function sessionState(
       ? { resolvedModelLabel: modelEntry.resolvedModelLabel }
       : {}),
     ...(availableThinkingOptions?.length
-      ? { availableThinkingOptions, effectiveThinkingOptionId }
+      ? {
+          availableThinkingOptions,
+          ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+        }
       : {}),
     effectivePermissionModeId: permissionModeId,
   };
@@ -727,9 +743,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     const modelRef = this.#model
       ? encodeOpenCodeModelRef(this.#model, this.#modelCatalog.index)
       : undefined;
-    const model = modelRef
-      ? this.#modelCatalog.catalog.models.find(({ ref }) => ref.id === modelRef.id)
-      : undefined;
+    const model = catalogModelForRef(this.#modelCatalog.catalog, modelRef);
     if (!model?.supportedThinkingOptionIds?.includes(command.thinkingOptionId)) {
       return {
         ok: false,
@@ -740,12 +754,13 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
         },
       };
     }
-    let variant: string | undefined;
+    let selection: OpenCodeVariantSelection;
     try {
-      variant = decodeOpenCodeVariant(command.thinkingOptionId);
+      selection = resolveOpenCodeVariantSelection(command.thinkingOptionId);
     } catch (error) {
       return { ok: false, error: normalizeError(error, "invalidRequest") };
     }
+    const variant = selection.kind === "variant" ? selection.variant : undefined;
     if (!this.#model) {
       return { ok: false, error: invalidState("OpenCode Thinking selection requires a Model") };
     }
@@ -1565,6 +1580,9 @@ type OpenCodeInspection =
 export class OpenCodeAdapter implements HarnessAdapter {
   readonly commandCatalog = openCodeCommandCatalog;
   readonly harnessId: HarnessId = openCodeHarnessId;
+  readonly normalizeStoredThinkingOptionId: NonNullable<
+    HarnessAdapter["normalizeStoredThinkingOptionId"]
+  > = (id, catalog, model) => normalizeStoredOpenCodeThinkingOptionId(id, catalog, model);
   readonly #closeTimeoutMs: number;
   readonly #createConnection: OpenCodeAdapterDependencies["createConnection"];
   readonly #createTransport: OpenCodeAdapterDependencies["createTransport"];
@@ -1609,15 +1627,15 @@ export class OpenCodeAdapter implements HarnessAdapter {
       };
     }
     const cwd = input.cwd ?? process.cwd();
-    const inFlight = this.#inspectionInFlight.get(cwd);
     if (input.refresh) {
       this.#inspectionCache.clear();
       this.#inspectionInFlight.clear();
-      if (inFlight) this.#inspectionInFlight.set(cwd, inFlight);
+    } else {
+      const inFlight = this.#inspectionInFlight.get(cwd);
+      if (inFlight) return inFlight;
+      const cached = this.#inspectionCache.get(cwd);
+      if (cached) return cached;
     }
-    if (inFlight) return inFlight;
-    const cached = this.#inspectionCache.get(cwd);
-    if (cached) return cached;
     const inspection = this.#inspectCwd(cwd).then((result) => {
       if (result.status === "ready" && this.#inspectionInFlight.get(cwd) === inspection)
         this.#inspectionCache.set(cwd, result);
@@ -1747,22 +1765,68 @@ export class OpenCodeAdapter implements HarnessAdapter {
       const modelCatalog = normalizeOpenCodeModelCatalog(providers);
       let session: Session;
       if (input.kind === "create") {
-        const model = input.model
-          ? decodeOpenCodeModelRef(input.model, modelCatalog.index)
-          : undefined;
-        const variant = input.thinkingOptionId
-          ? decodeOpenCodeVariant(input.thinkingOptionId)
-          : undefined;
+        let model: OpenCodeNativeModelRef | undefined;
+        let modelEntry: HarnessModelCatalog["models"][number] | undefined;
+        if (input.model) {
+          modelEntry = catalogModelForRef(modelCatalog.catalog, input.model);
+          try {
+            model = decodeOpenCodeModelRef(input.model, modelCatalog.index);
+          } catch (error) {
+            await transport.close().catch(() => undefined);
+            await connection.close().catch(() => undefined);
+            return { ok: false, error: normalizeError(error, "invalidRequest") };
+          }
+          if (!modelEntry) {
+            await transport.close().catch(() => undefined);
+            await connection.close().catch(() => undefined);
+            return {
+              ok: false,
+              error: {
+                code: "invalidRequest",
+                message: "OpenCode Model is absent from the connected Provider catalog",
+                retryable: false,
+              },
+            };
+          }
+        }
+        let variantSelection: OpenCodeVariantSelection = { kind: "unspecified" };
+        if (input.thinkingOptionId) {
+          if (!modelEntry?.supportedThinkingOptionIds?.includes(input.thinkingOptionId)) {
+            await transport.close().catch(() => undefined);
+            await connection.close().catch(() => undefined);
+            return {
+              ok: false,
+              error: {
+                code: "invalidRequest",
+                message: "OpenCode Thinking option is unavailable for the selected Model",
+                retryable: false,
+              },
+            };
+          }
+          try {
+            variantSelection = resolveOpenCodeVariantSelection(input.thinkingOptionId);
+          } catch (error) {
+            await transport.close().catch(() => undefined);
+            await connection.close().catch(() => undefined);
+            return { ok: false, error: normalizeError(error, "invalidRequest") };
+          }
+        }
         const permission =
           requestedPermissionMode && requestedPermissionMode !== "default"
             ? requestedPermissionRules(undefined, requestedPermissionMode)
             : undefined;
         session = await transport.createSession({
           ...(model ? { model } : {}),
-          ...(variant ? { variant } : {}),
+          ...(variantSelection.kind === "variant" ? { variant: variantSelection.variant } : {}),
           ...(permission ? { permission } : {}),
         });
         createdForCleanup = session;
+        if (model && variantSelection.kind === "clear") {
+          session = await transport.updateSessionMetadata(
+            session.id,
+            selectionMetadata(session, model, undefined),
+          );
+        }
       } else {
         if (!sourceRef) {
           throw new OpenCodeTransportError("protocolError", "OpenCode source ref is missing");

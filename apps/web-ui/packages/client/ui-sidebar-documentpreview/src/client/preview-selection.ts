@@ -1,8 +1,8 @@
 /**
  * Document-preview selection helpers: 1-based line-range resolution, compact
- * file-location formatting, and two-stage delivery (fullscreen floating chat
- * CustomEvent first, then native conversation `addResponseAnnotation`).
+ * file-location formatting, and delivery to the composer that owns the preview.
  */
+import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { SelectionAnnotationDraft } from "@deepseek-ai/dsh-client-ui-primitives";
 
 /** Cancelable window event consumed by fullscreen preview floating chat when active. */
@@ -20,6 +20,14 @@ export interface PreviewQuoteAskDetail {
   readonly endLine?: number;
   readonly annotation?: string;
   readonly action: "ask";
+}
+
+/**
+ * A panel may borrow a Session to read files while owning a different draft.
+ * null selects ordinary chat, undefined means the panel has no ready destination.
+ */
+export interface PreviewPanelComposer extends ObservableSnapshot<string | null | undefined> {
+  add(owner: string, sessionId: string, draft: SelectionAnnotationDraft): boolean;
 }
 
 export interface PreviewResponseAnnotationSink {
@@ -223,19 +231,20 @@ export function resolvePreviewSelectionLineRange(
   return undefined;
 }
 
-/**
- * Deliver a document-preview selection:
- * 1. Dispatch cancelable `codexhost:preview-quote-ask`; if fullscreen floating chat
- *    handles it (`defaultPrevented`), return `true`.
- * 2. Otherwise attach directly to the main composer's native `responseAnnotations`
- *    via `addResponseAnnotation(..., { focus: "end" })`.
- */
+/** A panel owns both acceptance and refusal. Ordinary chat keeps fullscreen-first delivery. */
 export function deliverPreviewSelection(params: {
   readonly draft: SelectionAnnotationDraft;
   readonly filePath: string;
   readonly range?: PreviewLineRange | undefined;
   readonly dispatchEvent?: ((event: CustomEvent<PreviewQuoteAskDetail>) => boolean) | undefined;
   readonly inputActions?: PreviewResponseAnnotationSink | undefined;
+  readonly destination?:
+    | {
+        readonly composer: PreviewPanelComposer;
+        readonly owner: string | null | undefined;
+        readonly sessionId: string;
+      }
+    | undefined;
 }): boolean {
   const trimmedText = params.draft.text.trim();
   if (trimmedText === "") return false;
@@ -244,6 +253,19 @@ export function deliverPreviewSelection(params: {
   const annotation =
     trimmedAnnotation !== undefined && trimmedAnnotation !== "" ? trimmedAnnotation : undefined;
   const compactPath = compactPreviewFilePath(params.filePath);
+
+  const payload = formatPreviewAnnotationDraft({
+    text: trimmedText,
+    filePath: compactPath,
+    range: params.range,
+    annotation,
+  });
+  const destination = params.destination;
+  if (destination) {
+    const { composer, owner, sessionId } = destination;
+    if (owner === undefined || composer.getSnapshot() !== owner) return false;
+    if (owner !== null) return composer.add(owner, sessionId, payload);
+  }
 
   const detail: PreviewQuoteAskDetail = {
     text: trimmedText,
@@ -271,11 +293,5 @@ export function deliverPreviewSelection(params: {
   }
 
   if (params.inputActions === undefined) return false;
-  const payload = formatPreviewAnnotationDraft({
-    text: trimmedText,
-    filePath: compactPath,
-    range: params.range,
-    annotation,
-  });
   return params.inputActions.addResponseAnnotation(payload, { focus: "end" }) !== undefined;
 }

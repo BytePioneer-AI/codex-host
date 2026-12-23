@@ -9,18 +9,14 @@ const MAX_ENTRIES: usize = 256;
 /// Longest path the Host's resolve request accepts, in UTF-16 code units as zod counts.
 const MAX_PATH_UNITS: usize = 4096;
 
-/// Whether a page URL is the loopback Web page, whose Host runs on this machine.
-pub(crate) fn is_loopback_page(url: &str) -> bool {
-    let Ok(url) = url::Url::parse(url) else {
+/// Whether a page URL matches the exact registered local home origin
+/// (scheme + host + exact port, without userinfo). SSH loopback tunnels use
+/// different ports and must not receive local desktop paths.
+pub(crate) fn matches_home_origin(url: &str, home_login: Option<&url::Url>) -> bool {
+    let (Ok(parsed), Some(home)) = (url::Url::parse(url), home_login) else {
         return false;
     };
-    matches!(url.scheme(), "http" | "https")
-        && match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-            None => false,
-        }
+    crate::navigation::is_same_web_origin(&parsed, home)
 }
 
 /// A path the resolve request can carry: absolute, UTF-8, named, and within
@@ -72,18 +68,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_only_to_the_loopback_web_page() {
+    fn reports_only_to_the_exact_home_origin() {
+        let home = url::Url::parse("http://127.0.0.1:4400/?token=x").unwrap();
         for (url, expected) in [
             ("http://127.0.0.1:4400/?token=x", true),
-            ("http://localhost:4400/", true),
-            ("http://[::1]:4400/", true),
+            ("http://127.0.0.1:4400/workspace", true),
+            ("http://127.0.0.1:54321/", false),
+            ("http://localhost:4400/", false),
+            ("http://[::1]:4400/", false),
+            ("https://127.0.0.1:4400/", false),
+            ("http://user@127.0.0.1:4400/", false),
             ("https://example.com/", false),
             ("http://192.168.1.2:4400/", false),
             ("tauri://localhost/loading.html", false),
             ("not a url", false),
         ] {
-            assert_eq!(is_loopback_page(url), expected, "{url}");
+            assert_eq!(matches_home_origin(url, Some(&home)), expected, "{url}");
         }
+        assert!(!matches_home_origin("http://127.0.0.1:4400/", None));
     }
 
     #[test]

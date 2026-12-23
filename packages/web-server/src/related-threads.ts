@@ -1,8 +1,9 @@
 /**
- * Parent-scoped, strictly read-only Web Facade for viewing hidden related Threads
- * (direct native/external subagents and persistent attached Desktop Side Chats)
- * in the right sidebar without mutating `ChSessions.rows` or triggering `thread/resume`
- * / `adapter.open({ kind: "resume" })`.
+ * Parent-scoped Web Facade for direct native/external subagents and persistent
+ * attached Desktop Side Chats. Viewing hidden related Threads in the right sidebar
+ * never mutates `ChSessions.rows` or triggers `thread/resume` or a Harness resume.
+ * Side Chat actions verify the direct attachment before writing. For external
+ * deletion the owning Host also enforces the attachment and idle checks at commit.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -15,13 +16,18 @@ import {
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
   RELATED_THREADS_TURN_DIFFS_METHOD,
   RELATED_THREAD_IMAGE_PATH,
   THREAD_CATALOG_READ_METHOD,
+  agentPathLeaf,
+  isGenericSubagentToolName,
+  resolveSubagentIdentityTitle,
   relatedSideChatCreateRequestSchema,
-  relatedSideChatInterruptRequestSchema,
+  relatedSideChatTargetSchema,
+  type RelatedSideChatTarget,
   relatedSideChatSendRequestSchema,
   relatedThreadFollowRequestSchema,
   relatedThreadHostReadResultSchema,
@@ -31,7 +37,7 @@ import {
   threadCatalogReadResultSchema,
   threadOwnershipListResultSchema,
   type RelatedSideChatCreateResponse,
-  type RelatedSideChatInterruptResponse,
+  type RelatedSideChatActionResponse,
   type RelatedSideChatSendResponse,
   type RelatedThreadFollowFrame,
   type RelatedThreadImage,
@@ -75,6 +81,7 @@ import {
   interruptAttachedSideChat,
   sendAttachedSideChatMessage,
 } from "./related-threads-side-chat.ts";
+import { deleteSideChat } from "./side-chat-deletion.ts";
 import {
   RpcError,
   type EventHub,
@@ -83,8 +90,9 @@ import {
   type StreamSink,
 } from "./transport.ts";
 import {
+  WEB_IMAGE_LIMITS,
   inspectImage,
-  isSafeLocalImagePath,
+  isReadableLocalImagePath,
   normalizeLocalImagePath,
   readImageFileAsync,
   type ReadImageFileOptions,
@@ -142,40 +150,6 @@ function isUrgentChangeMethod(method: string | undefined): boolean {
   );
 }
 
-function agentPathLeaf(rawPath: unknown): string | undefined {
-  const text = nonEmptyString(rawPath);
-  if (!text) return undefined;
-  const segments = text.split(/[\\/]+/u).filter(Boolean);
-  const leaf = segments.at(-1)?.trim();
-  if (!leaf || leaf.toLowerCase() === "root") return undefined;
-  return leaf;
-}
-
-function resolveSubagentIdentityTitle(
-  nickname: string | undefined,
-  pathLabel: string | undefined,
-  role: string | undefined,
-): string | undefined {
-  if (nickname && pathLabel && nickname.toLowerCase() !== pathLabel.toLowerCase()) {
-    return `${nickname} · ${pathLabel}`;
-  }
-  if (
-    nickname &&
-    role &&
-    role.toLowerCase() !== "default" &&
-    nickname.toLowerCase() !== role.toLowerCase()
-  ) {
-    return `${nickname} · ${role}`;
-  }
-  return nickname ?? pathLabel ?? role;
-}
-
-const GENERIC_SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "send_message"]);
-
-function isGenericSubagentToolName(value: string | undefined): boolean {
-  return value !== undefined && GENERIC_SUBAGENT_TOOL_NAMES.has(value.trim().toLowerCase());
-}
-
 function resolveRelatedThreadTitle(
   kind: RelatedThreadKind,
   thread: ChThread,
@@ -229,9 +203,10 @@ export interface RelatedThreadsServiceOptions {
   readonly resolveAlias?: (id: string) => string;
   readonly harnessName?: (harnessId: string) => Promise<string>;
   readonly isHostOnline?: () => boolean;
-  readonly webImages?: Pick<WebImages, "idForPath">;
+  readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   readonly readLocalImage?: (filePath: string, options?: ReadImageFileOptions) => Promise<Buffer>;
   readonly reconcileInteractions?: (threadId: string) => void;
+  /** Total byte budget across concurrent local image reads; defaults to 64 MiB. */
   readonly maxInflightImageBytes?: number;
   readonly debounceMs?: number;
   readonly followRetryMs?: number;
@@ -240,7 +215,14 @@ export interface RelatedThreadsServiceOptions {
 const MAX_IMAGE_TOKENS = 256;
 const MAX_IMAGE_VIEW_OBSERVATIONS = 4096;
 const MAX_INFLIGHT_IMAGE_READS = 4;
-const MAX_INFLIGHT_IMAGE_BYTES = 32 * 1024 * 1024;
+/** One image may be as large as the send gate's per-image cap. */
+const MAX_IMAGE_FILE_BYTES = WEB_IMAGE_LIMITS.maxImageBytes;
+/**
+ * Concurrent read budget: holds one maximum-size image plus room for smaller reads while
+ * bounding buffered bytes. Separate from the per-file cap so a valid maximum-size image never
+ * fails its own read.
+ */
+const MAX_INFLIGHT_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_FOLLOW_RETRY_MS = 30_000;
 const ARCHIVED_PHASE_START_CURSOR = "__archived_start__";
 
@@ -268,7 +250,7 @@ export class RelatedThreadsService {
   private readonly resolveAlias: (id: string) => string;
   private readonly harnessName: (harnessId: string) => Promise<string>;
   private readonly isHostOnline: () => boolean;
-  private readonly webImages?: Pick<WebImages, "idForPath">;
+  private readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   private readonly readLocalImage: (
     filePath: string,
     options?: ReadImageFileOptions,
@@ -329,8 +311,11 @@ export class RelatedThreadsService {
     rpc.register(RELATED_THREADS_SIDE_CHAT_SEND_METHOD, (args) =>
       this.handleSendSideChat(relatedThreadRequestOf(args)),
     );
+    rpc.register(RELATED_THREADS_SIDE_CHAT_DELETE_METHOD, (args) =>
+      this.handleSideChatAction(relatedThreadRequestOf(args), "delete"),
+    );
     rpc.register(RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD, (args) =>
-      this.handleInterruptSideChat(relatedThreadRequestOf(args)),
+      this.handleSideChatAction(relatedThreadRequestOf(args), "interrupt"),
     );
     streams.register(RELATED_THREADS_FOLLOW_METHOD, (args, sink) =>
       this.handleFollow(relatedThreadRequestOf(args), sink),
@@ -454,7 +439,7 @@ export class RelatedThreadsService {
     };
     try {
       const bytes = await this.readLocalImage(filePath, {
-        maxBytes: this.maxInflightImageBytes,
+        maxBytes: MAX_IMAGE_FILE_BYTES,
         beforeAlloc: (size) => {
           if (this.inflightImageBytes + size > this.maxInflightImageBytes) {
             budgetRejected = true;
@@ -495,8 +480,8 @@ export class RelatedThreadsService {
     }
     const normalized = normalizeLocalImagePath(rawPath);
     const label = name ?? (basename(normalized.replaceAll("\\", "/")) || "image");
-    // Reject UNC (including mixed separators), device paths, relative, traversal, and control chars BEFORE any syscall.
-    if (!isSafeLocalImagePath(normalized)) {
+    // Reject UNC (including mixed separators), device paths, relative paths, ADS, and control chars BEFORE any syscall.
+    if (!isReadableLocalImagePath(normalized)) {
       return { name: label, available: false };
     }
     // Plain-text envelopes without structured localImage/image parts may ONLY resolve verifiable Web-owned images.
@@ -657,7 +642,7 @@ export class RelatedThreadsService {
         return;
       }
       const entry = this.imageTokensById.get(id);
-      if (!entry || entry.epoch !== this.epoch || !isSafeLocalImagePath(entry.path)) {
+      if (!entry || entry.epoch !== this.epoch || !isReadableLocalImagePath(entry.path)) {
         if (entry && entry.epoch !== this.epoch) this.imageTokensById.delete(id);
         notFound();
         return;
@@ -1566,21 +1551,16 @@ export class RelatedThreadsService {
         "Invalid relatedThreads/sideChat/send request.",
       );
     }
-    const { hostId } = parsed.data;
-    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
-    const parentId = this.resolveAlias(parsed.data.parentId);
-    const childId = this.resolveAlias(parsed.data.childId);
-    const requestEpoch = this.epoch;
-
-    // Strictly verify that target is a persistent Side Chat directly attached to parentId.
-    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
-    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
+    const { hostId, parentId, childId, verified } = await this.verifySideChatTarget(parsed.data);
 
     const sent = await sendAttachedSideChatMessage({
       host: this.host,
+      owner: verified.owner.owner,
       thread: verified.thread,
       text: parsed.data.text,
       ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),
+      ...(parsed.data.images !== undefined ? { images: parsed.data.images } : {}),
+      ...(this.webImages ? { webImages: this.webImages } : {}),
       ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
       ...(parsed.data.reasoningEffort !== undefined
         ? { reasoningEffort: parsed.data.reasoningEffort }
@@ -1601,41 +1581,42 @@ export class RelatedThreadsService {
     };
   }
 
-  async handleInterruptSideChat(
-    raw: Record<string, unknown>,
-  ): Promise<RelatedSideChatInterruptResponse> {
-    this.assertOnline();
-    const parsed = relatedSideChatInterruptRequestSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new RpcError(
-        "related-thread/invalid-request",
-        "Invalid relatedThreads/sideChat/interrupt request.",
-      );
-    }
-    const { hostId } = parsed.data;
-    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
-    const parentId = this.resolveAlias(parsed.data.parentId);
-    const childId = this.resolveAlias(parsed.data.childId);
+  private async verifySideChatTarget(target: RelatedSideChatTarget) {
+    this.assertLocalHost(target.hostId, target.parentId, target.childId);
+    const parentId = this.resolveAlias(target.parentId);
+    const childId = this.resolveAlias(target.childId);
     const requestEpoch = this.epoch;
-
     const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
     this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
+    return { hostId: target.hostId, parentId, childId, verified };
+  }
 
-    await interruptAttachedSideChat({
-      host: this.host,
-      parentId,
-      thread: verified.thread,
-      owner: verified.owner,
-      harnessId: verified.harnessId,
-    });
-    this.scheduleRefresh(childId, 0);
-
-    return {
-      hostId,
-      parentId,
-      childId,
-      accepted: true,
-    };
+  private async handleSideChatAction(
+    raw: Record<string, unknown>,
+    action: "interrupt" | "delete",
+  ): Promise<RelatedSideChatActionResponse> {
+    this.assertOnline();
+    const parsed = relatedSideChatTargetSchema.safeParse(raw);
+    if (!parsed.success)
+      throw new RpcError(
+        "related-thread/invalid-request",
+        `Invalid relatedThreads/sideChat/${action} request.`,
+      );
+    const { hostId, parentId, childId, verified } = await this.verifySideChatTarget(parsed.data);
+    if (action === "delete") {
+      const status = mapThreadStatus(verified.thread.status);
+      if (status === "running" || status === "unknown")
+        throw new RpcError("related-thread/not-idle", "Stop the Side Chat before deleting it.");
+      const external = verified.owner.owner === "external";
+      const archived = verified.thread.archived ?? false;
+      await deleteSideChat(this.host, { parentId, childId, external, archived }, "delete");
+      this.closeDeletedChild(childId);
+      this.scheduleCatalogChanged(parentId, "sidechat", childId);
+    } else {
+      await interruptAttachedSideChat({ host: this.host, parentId, ...verified });
+      this.scheduleRefresh(childId, 0);
+    }
+    return { hostId, parentId, childId, accepted: true };
   }
 
   private async handleFollow(raw: Record<string, unknown>, sink: StreamSink): Promise<void> {
@@ -1714,6 +1695,26 @@ export class RelatedThreadsService {
     clearTimeout(watched.retryTimer);
     delete watched.timer;
     delete watched.retryTimer;
+  }
+
+  private closeDeletedChild(childId: string): void {
+    this.knownChildren.delete(childId);
+    this.purgeImageTokensForThread(childId, true);
+    const watched = this.watched.get(childId);
+    if (!watched) return;
+    this.clearFollowTimers(watched);
+    watched.controller.abort();
+    for (const f of watched.followers) {
+      if (f.sink.closed) continue;
+      f.sink.push({
+        type: "unavailable",
+        code: "related-thread/deleted",
+        message: "This related Thread was deleted.",
+      });
+      f.sink.end();
+    }
+    watched.followers.clear();
+    this.watched.delete(childId);
   }
 
   private async ensureFollowThread(watched: WatchedChild): Promise<void> {
@@ -1892,47 +1893,27 @@ export class RelatedThreadsService {
           event.method === "thread/deleted" ||
           event.method === "turn/started" ||
           event.method === "turn/completed")
-      ) {
-        if (event.method === "thread/deleted") this.knownChildren.delete(event.threadId);
+      )
         this.scheduleCatalogChanged(knownChild.parentId, knownChild.kind, event.threadId);
-      }
-      if (event.method === "thread/deleted" || event.method === "thread/archived") {
-        this.purgeImageTokensForThread(event.threadId, event.method === "thread/deleted");
-      }
+      if (event.method === "thread/archived") this.purgeImageTokensForThread(event.threadId, false);
       if (
         event.method === "thread/archived" ||
         event.method === "thread/deleted" ||
         event.method === "thread/unarchived"
       ) {
         for (const entry of this.watched.values()) {
-          const affected = [...entry.followers].filter(
-            (follower) => follower.parentId === event.threadId,
-          );
+          const affected = [...entry.followers].filter((f) => f.parentId === event.threadId);
           if (!affected.length) continue;
           for (const follower of affected) follower.revision++;
           void this.queueSnapshots(entry, affected);
         }
       }
-      const watched = this.watched.get(event.threadId);
-      if (!watched) return;
-      if (event.method === "thread/closed") return;
       if (event.method === "thread/deleted") {
-        this.clearFollowTimers(watched);
-        watched.controller.abort();
-        for (const follower of watched.followers) {
-          if (!follower.sink.closed) {
-            follower.sink.push({
-              type: "unavailable",
-              code: "related-thread/deleted",
-              message: "This related Thread was deleted.",
-            } satisfies RelatedThreadFollowFrame);
-            follower.sink.end();
-          }
-        }
-        watched.followers.clear();
-        this.watched.delete(event.threadId);
+        this.closeDeletedChild(event.threadId);
         return;
       }
+      const watched = this.watched.get(event.threadId);
+      if (!watched || event.method === "thread/closed") return;
       if (
         watched.followers.size > 0 &&
         [...watched.followers].some((follower) => follower.kind === "sidechat") &&

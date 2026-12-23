@@ -15,6 +15,7 @@ import {
   clientThreadTreeSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
+  harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
@@ -166,6 +167,79 @@ describe("thread-handoff packer", () => {
       preview: contextText,
       createdAtMs: 1_700_000_000_000,
     });
+  });
+
+  it("displays ..-prefixed workspace files relatively and keeps outside paths absolute", () => {
+    const cwd = path.resolve(tmpdir(), "handoff-dotdot-cwd");
+    const dotDotFile = path.join(cwd, "..notes.md");
+    const dotDotNested = path.join(cwd, "..dir", "file.ts");
+    const outsideFile = path.resolve(cwd, "..", "outside.md");
+    const built = buildThreadHandoffPackage({
+      sourceThreadId: "src-thread-dotdot",
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      sourceHarnessLabel: "Codex",
+      sourceModel: "gpt-5.4",
+      targetHarnessId: harnessIdSchema.parse("claude-code"),
+      targetHarnessLabel: "Claude Code",
+      targetModel: "claude-sonnet-4-5",
+      cwd,
+      turns: [
+        makeTurn(1, "Edit dotdot files", "Done", {
+          extraItems: [
+            {
+              id: "fc-1",
+              type: "fileChange",
+              changes: [
+                { path: dotDotFile, kind: "update" },
+                { path: dotDotNested, kind: "update" },
+                { path: outsideFile, kind: "update" },
+              ],
+            },
+          ],
+        }),
+      ],
+      createdAtMs: 1_700_000_000_000,
+    });
+
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const { contextText } = built.value;
+    expect(contextText).toContain("[edited ..notes.md]");
+    expect(contextText).toContain("[edited ..dir/file.ts]");
+    expect(contextText).toContain(`[edited ${outsideFile}]`);
+
+    if (path.sep === "/") {
+      const literalBackslash = path.join(cwd, "..dir\\file.ts");
+      const posixBuilt = buildThreadHandoffPackage({
+        sourceThreadId: "src-thread-posix-backslash",
+        sourceHarnessId: harnessIdSchema.parse("codex"),
+        sourceHarnessLabel: "Codex",
+        sourceModel: "gpt-5.4",
+        targetHarnessId: harnessIdSchema.parse("claude-code"),
+        targetHarnessLabel: "Claude Code",
+        targetModel: "claude-sonnet-4-5",
+        cwd,
+        turns: [
+          makeTurn(1, "Edit slash and backslash files", "Done", {
+            extraItems: [
+              {
+                id: "fc-posix",
+                type: "fileChange",
+                changes: [
+                  { path: dotDotNested, kind: "update" },
+                  { path: literalBackslash, kind: "update" },
+                ],
+              },
+            ],
+          }),
+        ],
+        createdAtMs: 1_700_000_000_000,
+      });
+      expect(posixBuilt.ok).toBe(true);
+      if (!posixBuilt.ok) return;
+      expect(posixBuilt.value.contextText).toContain("[edited ..dir/file.ts]");
+      expect(posixBuilt.value.contextText).toContain("[edited ..dir\\file.ts]");
+    }
   });
 
   it("enforces 16 KB UTF-8 budget, keeps Turn 1 user prompt only, truncates asymmetrically, and caps TOC", () => {
@@ -601,6 +675,22 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   it("hands off External A -> External B, defers slash commands, strips prefix on replay, and exposes inspect metadata", async () => {
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const explicit = "alpha[thinking=true,context=1m,effort=low]";
+    const nativeOpen = claudeAdapter.open.bind(claudeAdapter);
+    const open = vi
+      .spyOn(claudeAdapter, "open")
+      .mockImplementation((input) =>
+        nativeOpen(
+          input.kind === "create" && input.model?.id === explicit
+            ? { ...input, model: claudeAdapter.catalog.models[0]!.ref }
+            : input,
+        ),
+      );
+    Object.assign(claudeAdapter, {
+      normalizeStoredModelRef: () => ({ id: "fake-model-v1.primary" }),
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
+    });
     const fixture = createFixture({
       externalAdapters: new Map([
         ["pi", piAdapter],
@@ -617,9 +707,15 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const response = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
       sourceThreadId: sourceId,
       targetHarnessId: "claude-code",
-      targetModel: "fake-model-v1.primary",
-      targetThinkingOptionId: "high",
+      targetModel: explicit,
+      targetThinkingOptionId: "old-high",
     });
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { id: explicit },
+        thinkingOptionId: "high",
+      }),
+    );
     const parsed = threadHandoffResultSchema.parse(response.result);
     expect(parsed.threadId).not.toBe(sourceId);
     expect(parsed.handoff.sourceThreadId).toBe(sourceId);
@@ -741,6 +837,10 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
 
   it("hands off to a configured Role with its Harness, Model, Thinking option, prompt, and identity", async () => {
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    Object.assign(piAdapter, {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
+    });
     const fixture = createFixture({ externalAdapters: new Map([["pi", piAdapter]]) });
     cleanups.push(() => stopFixture(fixture));
     const officialState = {
@@ -772,7 +872,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       name: "Pi Reviewer",
       harnessId: "pi",
       model: "fake-model-v1.primary",
-      thinkingOptionId: "high",
+      thinkingOptionId: "old-high",
     });
     const codexRole = await saveRole(4, {
       ...roleFields,

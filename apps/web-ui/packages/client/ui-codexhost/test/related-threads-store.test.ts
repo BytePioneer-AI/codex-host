@@ -366,6 +366,60 @@ describe("related navigation", () => {
     }
   });
 
+  it.each(["ready", "timeout"])(
+    "keeps a notification pending until sidebar %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const probe = { hidden: true, viewable: true, target: TARGET };
+      vi.stubGlobal("fetch", async () => Response.json({ result: { ok: true, value: probe } }));
+      try {
+        const navigation = new AbortController();
+        const waiting = Promise.withResolvers<() => void>();
+        let readyId: string | undefined;
+        const unsubscribe = vi.fn();
+        const ready = {
+          getSnapshot: () => readyId,
+          subscribe: (check: () => void) => {
+            waiting.resolve(check);
+            return unsubscribe;
+          },
+        };
+        const events: string[] = [];
+        const path = navigateRelatedLink(TARGET.childId, navigation.signal, {
+          openSession: () => {
+            throw new Error("unexpected main session");
+          },
+          showUnavailable: () => {
+            throw new Error("unexpected rejection");
+          },
+          openRelated: (target, signal) =>
+            waitForRelatedParent(
+              target.parentId,
+              ready,
+              signal,
+              () => events.push(target.childId),
+              () => {},
+            ),
+        }).then((result) => events.push(String(result)));
+        const check = await waiting.promise;
+        await Promise.resolve();
+        expect(events).toEqual([]);
+        if (outcome === "ready") {
+          readyId = TARGET.parentId;
+          check();
+        } else {
+          vi.advanceTimersByTime(10_000);
+        }
+        await path;
+        expect(events).toEqual(outcome === "ready" ? [TARGET.childId, "related"] : ["retry"]);
+        expect(unsubscribe).toHaveBeenCalledOnce();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("ignores delayed probes, verification errors and a sidebar that becomes ready after leaving", async () => {
     vi.useFakeTimers();
     const lateProbe = Promise.withResolvers<Response>();
@@ -392,7 +446,7 @@ describe("related navigation", () => {
         },
       };
       const open = vi.fn();
-      waitForRelatedParent(TARGET.parentId, ready, next.signal, open, () =>
+      const pending = waitForRelatedParent(TARGET.parentId, ready, next.signal, open, () =>
         route.showUnavailable(false),
       );
       next.abort();
@@ -400,7 +454,7 @@ describe("related navigation", () => {
       lateRead.reject(new TypeError("Failed to fetch"));
       readyId = TARGET.parentId;
       for (const listener of watchers) listener();
-      await Promise.all([probe, read]);
+      expect(await Promise.all([probe, read, pending])).toEqual(["cancelled", "cancelled", false]);
       vi.runAllTimers();
       expect(open).not.toHaveBeenCalled();
       expect(route.openSession).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import {
   decodeThreadListRequest,
   decodeThreadMetadataUpdateRequest,
   decodeThreadRevertRequest,
+  decodeThreadRewindRequest,
   decodeThreadRollbackRequest,
   decodeThreadSectionMoveRequest,
   type DecodedThreadForkRequest,
@@ -19,6 +20,7 @@ import {
   type JsonValue,
 } from "@codexhost/protocol-core";
 import {
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
@@ -69,6 +71,7 @@ const EXPLICIT_EXTERNAL_THREAD_METHODS = new Set([
   "thread/read",
   "thread/resume",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/rollback",
   "thread/searchOccurrences",
   "thread/section/move",
@@ -118,6 +121,7 @@ export interface DesktopThreadRoutingHost {
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
     role?: AgentRole,
+    inheritedRoleModel?: boolean,
   ): Promise<void>;
   forkExternalThreadFromRenderer(request: JsonRpcRequest): Promise<void>;
   handoffThread(request: JsonRpcRequest): Promise<void>;
@@ -142,8 +146,7 @@ export interface DesktopThreadRoutingHost {
   executeThreadCommand(request: JsonRpcRequest): Promise<void>;
   sendQueuedExternalTurnNow(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   hasExternalQueuedItems(threadId: string): boolean;
-  /** Lists a Thread's follow-up queue without opening its Harness Session. */
-  listUnloadedExternalQueue(request: JsonRpcRequest, threadId: string): Promise<void>;
+  handleStoredQueueRequest(request: JsonRpcRequest, threadId: string): Promise<void>;
   handleExternalQueueRequest(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   listSectionThreads(
     request: JsonRpcRequest,
@@ -176,6 +179,11 @@ export interface DesktopThreadRoutingHost {
     request: JsonRpcRequest,
     thread: ExternalThread,
     revert: DecodedThreadRevertRequest,
+  ): Promise<void>;
+  rewindExternalThread(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    rewind: DecodedThreadRevertRequest,
   ): Promise<void>;
   rollbackExternalThread(
     request: JsonRpcRequest,
@@ -231,7 +239,11 @@ export interface DesktopThreadRoutingHost {
     location: ExternalLocation,
     name: JsonValue | undefined,
   ): Promise<void>;
-  deleteExternalThread(request: JsonRpcRequest, location: ExternalLocation): Promise<void>;
+  deleteExternalThread(
+    request: JsonRpcRequest,
+    location: ExternalLocation,
+    mode: "check" | "delete",
+  ): Promise<void>;
   injectExternalThreadItems(request: JsonRpcRequest, location: ExternalLocation): Promise<void>;
   cleanExternalBackgroundTerminals(request: JsonRpcRequest, threadId: string): Promise<void>;
   startExternalCompaction(request: JsonRpcRequest, threadId: string): Promise<void>;
@@ -254,6 +266,7 @@ export class DesktopThreadRouting {
     frame: Buffer<ArrayBufferLike>,
     origin: HostRequestOrigin,
     role?: AgentRole,
+    inheritedRoleModel?: boolean,
   ): Promise<boolean> {
     if (request.method === THREAD_ARCHIVE_CONFIRM_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.confirmThreadArchived(request));
@@ -366,35 +379,36 @@ export class DesktopThreadRouting {
       );
       return true;
     }
-    if (request.method === "thread/queue/list") {
-      // An unloaded Thread with an empty queue needs only persisted ownership. The request
-      // stays in the per-Thread Desktop queue, so it cannot pass an earlier write.
+    if (request.method.startsWith("thread/queue/")) {
       const threadId = routingParams(request).threadId;
-      if (typeof threadId === "string") {
+      if (typeof threadId !== "string") return false;
+      const storedRequest =
+        request.method === "thread/queue/list" || request.method === "thread/queue/delete";
+      if (storedRequest) {
         const location = await this.#host.locateExternalThread(threadId);
         if (await this.#host.writeResolutionError(request, location)) return true;
-        if (location.kind === "official") return false;
+        if (location.kind !== "external") return false;
+        // A faulted Side Chat must allow explicit queue cleanup even if it cannot resume.
+        // Ordinary Threads still restore on reconnect unless listing an empty unloaded queue.
         if (
-          location.kind === "external" &&
-          !location.thread &&
-          !this.#host.hasExternalQueuedItems(threadId)
+          (location.record.attachedToThreadId && !location.record.ephemeral) ||
+          (request.method === "thread/queue/list" &&
+            !location.thread &&
+            !this.#host.hasExternalQueuedItems(threadId))
         ) {
-          await this.#host.listUnloadedExternalQueue(request, threadId);
+          await this.#host.handleStoredQueueRequest(request, threadId);
           return true;
         }
       }
-    }
-    if (request.method.startsWith("thread/queue/")) {
-      const params = routingParams(request);
-      const resolution =
-        typeof params.threadId === "string"
-          ? await this.#host.resolveExternalThread(params.threadId)
-          : ({ kind: "official" } as const);
+      const resolution = await this.#host.resolveExternalThread(threadId);
       if (await this.#host.writeResolutionError(request, resolution)) return true;
       if (resolution.kind === "external") {
         this.#host.dispatchReply(
           request,
-          () => this.#host.handleExternalQueueRequest(request, resolution.thread),
+          () =>
+            storedRequest
+              ? this.#host.handleStoredQueueRequest(request, resolution.thread.id)
+              : this.#host.handleExternalQueueRequest(request, resolution.thread),
           resolution.thread.id,
         );
         return true;
@@ -535,7 +549,12 @@ export class DesktopThreadRouting {
       );
     }
     if (createRoute && createRoute.selectedHarness !== "codex") {
-      await this.#host.startExternalThread(request, createRoute.selectedHarness, role);
+      await this.#host.startExternalThread(
+        request,
+        createRoute.selectedHarness,
+        role,
+        inheritedRoleModel,
+      );
       return true;
     }
     if (request.method === "thread/fork") {
@@ -587,6 +606,32 @@ export class DesktopThreadRouting {
           return true;
         }
         await this.#host.revertExternalThread(request, resolution.thread, revert);
+        return true;
+      }
+    }
+    if (request.method === "codexhost/thread/rewind") {
+      const params = isRecord(request.params) ? request.params : {};
+      const resolution =
+        typeof params.threadId === "string"
+          ? await this.#host.resolveExternalThread(params.threadId)
+          : ({ kind: "official" } as const);
+      if (resolution.kind === "error") {
+        await this.#host.writeJson(
+          rpcError(request, resolution.error.code, resolution.error.message),
+        );
+        return true;
+      }
+      if (resolution.kind === "external") {
+        let rewind: DecodedThreadRevertRequest;
+        try {
+          const decoded = decodeThreadRewindRequest(request);
+          if (!decoded) throw new Error("Expected codexhost/thread/rewind request");
+          rewind = decoded;
+        } catch (error) {
+          await this.#host.writeJson(rpcError(request, -32602, errorMessage(error)));
+          return true;
+        }
+        await this.#host.rewindExternalThread(request, resolution.thread, rewind);
         return true;
       }
     }
@@ -860,18 +905,51 @@ export class DesktopThreadRouting {
         }
       }
     }
-    if (request.method === "thread/name/set" || request.method === "thread/delete") {
+    if (
+      request.method === "thread/name/set" ||
+      request.method === "thread/delete" ||
+      request.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD
+    ) {
       const params = routingParams(request);
       const location =
         typeof params.threadId === "string"
           ? await this.#host.locateExternalThread(params.threadId)
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
+      if (request.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD) {
+        // Never forward this request to native Codex or interpret an unknown mode as consent.
+        if (location.kind === "external" && !location.record.ephemeral) {
+          const parentId = location.record.attachedToThreadId;
+          if (
+            parentId &&
+            parentId === params.parentId &&
+            location.record.archived === params.archived &&
+            (params.mode === "check" || params.mode === "delete")
+          ) {
+            await this.#host.deleteExternalThread(request, location, params.mode);
+            return true;
+          }
+          // Only the external source's owner can rule out archived and live attachments
+          // independently of the aggregate list. This path can never delete the source.
+          if (
+            params.mode === "checkParent" &&
+            location.record.state === "ready" &&
+            params.parentId === undefined &&
+            !parentId &&
+            !location.record.subagent
+          ) {
+            await this.#host.deleteExternalThread(request, location, "check");
+            return true;
+          }
+        }
+        await this.#host.writeJson(rpcError(request, -32602, "Invalid Side Chat deletion target"));
+        return true;
+      }
       if (location.kind === "external") {
         if (request.method === "thread/name/set") {
           await this.#host.setExternalThreadName(request, location, params.name);
         } else {
-          await this.#host.deleteExternalThread(request, location);
+          await this.#host.deleteExternalThread(request, location, "delete");
         }
         return true;
       }
@@ -884,6 +962,12 @@ export class DesktopThreadRouting {
         if (await this.#host.writeResolutionError(request, location)) return true;
         if (location.kind === "external") {
           await this.#host.injectExternalThreadItems(request, location);
+          return true;
+        }
+        // Client Channel already dispatched native requests. A queued external target
+        // may have been deleted since that ownership check.
+        if (origin === "client") {
+          await this.#host.writeJson(rpcError(request, -32078, "External Thread is unavailable"));
           return true;
         }
       }

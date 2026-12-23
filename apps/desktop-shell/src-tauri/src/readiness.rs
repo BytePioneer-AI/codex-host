@@ -15,6 +15,7 @@ const SHELL_READY: &str = "desktop-shell-ready.json";
 const WEB_READY: &str = "web-service-ready.json";
 const CONNECTING_POLL_INTERVAL: Duration = Duration::from_millis(600);
 const STEADY_POLL_INTERVAL: Duration = Duration::from_secs(8);
+const RECONNECT_GRACE_WINDOW: Duration = Duration::from_secs(6);
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub(crate) const fn watch_poll_interval(connected: bool) -> Duration {
@@ -91,15 +92,24 @@ struct WebRecord {
     pid: u32,
     started_at_micros: u64,
     web_pid: u32,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    runtime: Option<PathBuf>,
+    #[serde(default)]
+    dev_web_ui: Option<PathBuf>,
     #[serde(rename = "loginUrl")]
     login_url: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WebReady {
     pid: u32,
     started_at_micros: u64,
     web_pid: u32,
+    version: Option<String>,
+    runtime: Option<PathBuf>,
+    dev_web_ui: Option<PathBuf>,
     pub login_url: Url,
 }
 
@@ -141,6 +151,16 @@ impl WebReady {
         clean.as_str().trim_end_matches('/').to_owned()
     }
 
+    /// Whether `other` serves the same loopback session and installation fingerprint as `self`,
+    /// allowing a quick same-version restart (where only `web_pid` or supervisor PID changes)
+    /// without kicking the healthy WebView back to `loading.html` and `/`.
+    pub(crate) fn same_web_session(&self, other: &Self) -> bool {
+        self.login_url == other.login_url
+            && self.version == other.version
+            && self.runtime == other.runtime
+            && self.dev_web_ui == other.dev_web_ui
+    }
+
     pub(crate) fn read_live_optional(data_dir: &Path) -> Option<Self> {
         Self::read_live(data_dir).ok()
     }
@@ -156,6 +176,9 @@ impl WebReady {
             pid: record.pid,
             started_at_micros: record.started_at_micros,
             web_pid: record.web_pid,
+            version: record.version,
+            runtime: record.runtime,
+            dev_web_ui: record.dev_web_ui,
             login_url: login_url(&record.login_url)?,
         })
     }
@@ -180,10 +203,74 @@ impl WebReady {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WebEvent {
     Connected(WebReady),
     Reconnecting,
     Error(String),
+}
+
+#[derive(Default)]
+struct WatchState {
+    connected: Option<WebReady>,
+    outage_since: Option<Instant>,
+    deadline: Option<Instant>,
+}
+
+impl WatchState {
+    fn reset_for_ensure(&mut self, deadline: Option<Instant>) {
+        self.connected = None;
+        self.outage_since = None;
+        self.deadline = deadline;
+    }
+
+    fn poll_interval(&self) -> Duration {
+        watch_poll_interval(self.connected.is_some() && self.outage_since.is_none())
+    }
+
+    fn observe(
+        &mut self,
+        observed: Result<WebReady, &'static str>,
+        now: Instant,
+    ) -> Option<WebEvent> {
+        match (&self.connected, observed) {
+            (Some(current), Ok(live)) if current.same_web_session(&live) => {
+                self.outage_since = None;
+                self.connected = Some(live);
+                None
+            }
+            (Some(_), Ok(_)) => {
+                self.connected = None;
+                self.outage_since = None;
+                self.deadline = Some(now + READY_TIMEOUT);
+                Some(WebEvent::Reconnecting)
+            }
+            (Some(_), Err(_)) => {
+                let since = *self.outage_since.get_or_insert(now);
+                if now.duration_since(since) >= RECONNECT_GRACE_WINDOW {
+                    self.connected = None;
+                    self.outage_since = None;
+                    self.deadline = Some(now + READY_TIMEOUT);
+                    Some(WebEvent::Reconnecting)
+                } else {
+                    None
+                }
+            }
+            (None, Ok(live)) => {
+                self.connected = Some(live.clone());
+                self.outage_since = None;
+                self.deadline = None;
+                Some(WebEvent::Connected(live))
+            }
+            (None, Err(reason)) if self.deadline.is_some_and(|deadline| now >= deadline) => {
+                self.deadline = None;
+                Some(WebEvent::Error(format!(
+                    "Web service readiness timed out. {reason}"
+                )))
+            }
+            (None, Err(_)) => None,
+        }
+    }
 }
 
 /// Ensure the background Web service is running and return its live loopback access info.
@@ -216,41 +303,23 @@ pub(crate) fn watch(launcher: &Launcher, requests: Receiver<()>, report: impl Fn
         return;
     }
     let mut ensure = true;
-    let mut connected = None;
-    let mut deadline = None;
+    let mut state = WatchState::default();
     while !launcher.is_stopping() {
         if ensure {
-            connected = None;
-            deadline = match launcher.run(&["web", "--background"]) {
+            let deadline = match launcher.run(&["web", "--background"]) {
                 Ok(()) => Some(Instant::now() + READY_TIMEOUT),
                 Err(error) => {
                     report(WebEvent::Error(error));
                     None
                 }
             };
+            state.reset_for_ensure(deadline);
         }
         let observed = WebReady::read_live(&launcher.data_dir);
-        match (&connected, observed) {
-            (Some(current), Ok(ref live)) if live == current => (),
-            (Some(_), _) => {
-                connected = None;
-                deadline = Some(Instant::now() + READY_TIMEOUT);
-                report(WebEvent::Reconnecting);
-            }
-            (None, Ok(live)) => {
-                connected = Some(live.clone());
-                deadline = None;
-                report(WebEvent::Connected(live));
-            }
-            (None, Err(reason)) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
-                deadline = None;
-                report(WebEvent::Error(format!(
-                    "Web service readiness timed out. {reason}"
-                )));
-            }
-            (None, Err(_)) => (),
+        if let Some(event) = state.observe(observed, Instant::now()) {
+            report(event);
         }
-        let interval = watch_poll_interval(connected.is_some());
+        let interval = state.poll_interval();
         ensure = match requests.recv_timeout(interval) {
             Ok(()) => true,
             Err(RecvTimeoutError::Timeout) => false,
@@ -302,6 +371,188 @@ mod tests {
     fn backs_off_poll_interval_once_connected() {
         assert_eq!(watch_poll_interval(false), Duration::from_millis(600));
         assert_eq!(watch_poll_interval(true), Duration::from_secs(8));
+    }
+
+    fn fixture_ready(
+        web_pid: u32,
+        login_url: &str,
+        version: Option<&str>,
+        runtime: Option<&str>,
+    ) -> WebReady {
+        let mut record = serde_json::json!({
+            "pid": 18,
+            "started_at_micros": 42,
+            "web_pid": web_pid,
+            "loginUrl": login_url,
+        });
+        if let Some(version) = version {
+            record["version"] = serde_json::json!(version);
+        }
+        if let Some(runtime) = runtime {
+            record["runtime"] = serde_json::json!(runtime);
+        }
+        WebReady::parse(record.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn silently_updates_web_pid_when_login_url_and_version_are_unchanged() {
+        let now = Instant::now();
+        let initial = fixture_ready(
+            20,
+            "http://127.0.0.1:4400/?token=fixture",
+            Some("1.0.0"),
+            Some("/app/server.mjs"),
+        );
+        let restarted = fixture_ready(
+            21,
+            "http://127.0.0.1:4400/?token=fixture",
+            Some("1.0.0"),
+            Some("/app/server.mjs"),
+        );
+        let mut state = WatchState::default();
+        assert_eq!(
+            state.observe(Ok(initial.clone()), now),
+            Some(WebEvent::Connected(initial))
+        );
+        assert_eq!(state.poll_interval(), STEADY_POLL_INTERVAL);
+
+        assert_eq!(
+            state.observe(Ok(restarted.clone()), now + Duration::from_secs(8)),
+            None
+        );
+        assert_eq!(state.connected.as_ref(), Some(&restarted));
+        assert_eq!(state.poll_interval(), STEADY_POLL_INTERVAL);
+    }
+
+    #[test]
+    fn absorbs_brief_probe_failures_within_grace_window_without_reloading() {
+        let start = Instant::now();
+        let initial = fixture_ready(
+            20,
+            "http://127.0.0.1:4400/?token=fixture",
+            Some("1.0.0"),
+            Some("/app/server.mjs"),
+        );
+        let restarted = fixture_ready(
+            21,
+            "http://127.0.0.1:4400/?token=fixture",
+            Some("1.0.0"),
+            Some("/app/server.mjs"),
+        );
+        let mut state = WatchState::default();
+        assert_eq!(
+            state.observe(Ok(initial.clone()), start),
+            Some(WebEvent::Connected(initial))
+        );
+
+        let outage = start + Duration::from_secs(8);
+        assert_eq!(
+            state.observe(Err("The Web service has stopped."), outage),
+            None
+        );
+        assert_eq!(state.poll_interval(), CONNECTING_POLL_INTERVAL);
+        assert_eq!(
+            state.observe(
+                Err("The Web service is not accepting loopback connections."),
+                outage + Duration::from_secs(2),
+            ),
+            None
+        );
+
+        // Quick same-version restart returns before grace expires: no Reconnecting or reload.
+        assert_eq!(
+            state.observe(Ok(restarted.clone()), outage + Duration::from_secs(3)),
+            None
+        );
+        assert_eq!(state.connected.as_ref(), Some(&restarted));
+        assert_eq!(state.outage_since, None);
+        assert_eq!(state.poll_interval(), STEADY_POLL_INTERVAL);
+    }
+
+    #[test]
+    fn triggers_reconnecting_and_reload_on_sustained_outage_or_login_or_version_change() {
+        let start = Instant::now();
+        let initial = fixture_ready(
+            20,
+            "http://127.0.0.1:4400/?token=fixture",
+            Some("1.0.0"),
+            Some("/app/server.mjs"),
+        );
+
+        // Sustained outage beyond the grace window switches to loading and reloads on recovery.
+        let mut outage_state = WatchState::default();
+        assert_eq!(
+            outage_state.observe(Ok(initial.clone()), start),
+            Some(WebEvent::Connected(initial.clone()))
+        );
+        let outage_start = start + Duration::from_secs(8);
+        assert_eq!(
+            outage_state.observe(Err("The Web service has stopped."), outage_start),
+            None
+        );
+        assert_eq!(
+            outage_state.observe(
+                Err("The Web service has stopped."),
+                outage_start + RECONNECT_GRACE_WINDOW - Duration::from_millis(1),
+            ),
+            None
+        );
+        assert_eq!(
+            outage_state.observe(
+                Err("The Web service has stopped."),
+                outage_start + RECONNECT_GRACE_WINDOW,
+            ),
+            Some(WebEvent::Reconnecting)
+        );
+        let recovered = fixture_ready(
+            22,
+            "http://127.0.0.1:4400/?token=fixture",
+            Some("1.0.0"),
+            Some("/app/server.mjs"),
+        );
+        assert_eq!(
+            outage_state.observe(
+                Ok(recovered.clone()),
+                outage_start + RECONNECT_GRACE_WINDOW + Duration::from_secs(1),
+            ),
+            Some(WebEvent::Connected(recovered))
+        );
+
+        // Port, token, or version changes immediately trigger Reconnecting -> Connected.
+        for changed in [
+            fixture_ready(
+                23,
+                "http://127.0.0.1:4401/?token=fixture",
+                Some("1.0.0"),
+                Some("/app/server.mjs"),
+            ),
+            fixture_ready(
+                24,
+                "http://127.0.0.1:4400/?token=rotated",
+                Some("1.0.0"),
+                Some("/app/server.mjs"),
+            ),
+            fixture_ready(
+                25,
+                "http://127.0.0.1:4400/?token=fixture",
+                Some("1.0.1"),
+                Some("/app/server.mjs"),
+            ),
+        ] {
+            let mut state = WatchState::default();
+            assert_eq!(
+                state.observe(Ok(initial.clone()), start),
+                Some(WebEvent::Connected(initial.clone()))
+            );
+            assert_eq!(
+                state.observe(Ok(changed.clone()), start + Duration::from_secs(8)),
+                Some(WebEvent::Reconnecting)
+            );
+            assert_eq!(
+                state.observe(Ok(changed.clone()), start + Duration::from_secs(9)),
+                Some(WebEvent::Connected(changed))
+            );
+        }
     }
 
     #[test]

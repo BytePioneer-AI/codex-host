@@ -6,6 +6,7 @@ import { NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { CODEX_APPROVE_FOR_ME_MODE } from "../src/codex-runtime/native-permission-presets.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
+import { FIRST_HISTORY_DEADLINE_MS } from "../src/native-first-history.js";
 
 const thread: JsonObject = {
   id: "native-thread",
@@ -1559,25 +1560,109 @@ it("treats an empty page or the not-materialized error before the first send as 
   }
 });
 
-it("ends a persistent opening page with a read error after five reads, never an empty page", async () => {
-  const empty = firstHistoryChannel([emptyPage]);
-  await expect(empty.read("turnSeen")).rejects.toMatchObject({
-    message: "First-turn history is not ready yet",
-  });
-  expect(empty.lists()).toBe(5);
-  const unsupported = firstHistoryChannel([{ error: listTurnsUnsupportedError }]);
-  await expect(unsupported.read("new")).rejects.toMatchObject(listTurnsUnsupportedError);
-  expect(unsupported.lists()).toBe(5);
+it("waits past the short empty-rollout window when first-turn history materializes during cold start", async () => {
+  vi.useFakeTimers();
+  try {
+    const { channel, request } = snapshotChannel();
+    const implementation = request.getMockImplementation();
+    if (!implementation) throw new Error("Missing native fixture");
+    const started = performance.now();
+    request.mockImplementation(async (method) => {
+      if (method !== "thread/turns/list") return implementation(method);
+      if (performance.now() - started < 2_000) return emptyPage;
+      return { result: { data: [openedTurn], nextCursor: null } };
+    });
+
+    const pending = channel.snapshot("native-thread", {
+      acknowledgeHistory: true,
+      nativeFirstHistory: "turnSeen",
+    });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect((await pending).turnsPage.data).toEqual([openedTurn]);
+    const listCalls = request.mock.calls.filter(
+      ([method]) => method === "thread/turns/list",
+    ).length;
+    expect(listCalls).toBe(8);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("ends a persistent opening page with a read error at the shared deadline, never an empty page", async () => {
+  vi.useFakeTimers();
+  try {
+    const empty = firstHistoryChannel([emptyPage]);
+    const emptyRead = empty.read("turnSeen");
+    const emptyExpect = expect(emptyRead).rejects.toMatchObject({
+      message: "First-turn history is not ready yet",
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await emptyExpect;
+    expect(empty.lists()).toBe(23);
+
+    const unsupported = firstHistoryChannel([{ error: listTurnsUnsupportedError }]);
+    const unsupportedRead = unsupported.read("new");
+    const unsupportedExpect =
+      expect(unsupportedRead).rejects.toMatchObject(listTurnsUnsupportedError);
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await unsupportedExpect;
+    expect(unsupported.lists()).toBe(23);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("gives up at the shared deadline without waiting for a stuck retry or publishing it", async () => {
-  const { lists, read } = firstHistoryChannel([emptyPage, "hang"]);
-  const started = performance.now();
-  await expect(read("turnSeen")).rejects.toMatchObject({
-    message: "First-turn history is not ready yet",
-  });
-  expect(performance.now() - started).toBeLessThan(3000);
-  expect(lists()).toBe(2);
+  vi.useFakeTimers();
+  try {
+    const { lists, read } = firstHistoryChannel([emptyPage, "hang"]);
+    const started = performance.now();
+    let settled = false;
+    const pending = read("turnSeen").finally(() => {
+      settled = true;
+    });
+    const rejected = expect(pending).rejects.toMatchObject({
+      message: "First-turn history is not ready yet",
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(performance.now() - started).toBe(FIRST_HISTORY_DEADLINE_MS);
+    expect(lists()).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shares one deadline across thread/read and thread/turns/list retries in a first-turn snapshot", async () => {
+  vi.useFakeTimers();
+  try {
+    const { channel, request } = snapshotChannel();
+    const implementation = request.getMockImplementation();
+    if (!implementation) throw new Error("Missing native fixture");
+    const started = performance.now();
+    request.mockImplementation(async (method) => {
+      if (method === "thread/read" && performance.now() - started < 6_000) {
+        return { error: emptyRolloutError };
+      }
+      if (method === "thread/turns/list") return emptyPage;
+      return implementation(method);
+    });
+
+    const pending = channel.snapshot("native-thread", {
+      acknowledgeHistory: true,
+      nativeFirstHistory: "turnSeen",
+    });
+    const rejected = expect(pending).rejects.toMatchObject({
+      message: "First-turn history is not ready yet",
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await rejected;
+    expect(performance.now() - started).toBeLessThanOrEqual(FIRST_HISTORY_DEADLINE_MS);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([

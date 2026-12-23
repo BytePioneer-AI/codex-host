@@ -283,6 +283,7 @@ export type PropsRuntime<
 export interface RenderOpts<EntryKey extends string = string> {
   entryKey?: EntryKey;
   only?: string;
+  exclude?: string;
   fallback?: ReactNode;
   /** Type-erased runtime seat; PropsRenderSlots narrows or removes it per slot declaration. */
   hookContext?: unknown;
@@ -1465,6 +1466,15 @@ export class SlotCore {
       if (rec.entries.includes(entry)) return true;
     }
     return false;
+  }
+
+  /**
+   * Whether a registered entry has already abdicated from its cell after crashing.
+   * @param entry - a previously read entry.
+   * @returns true if the entry retired via abdication.
+   */
+  isAbdicated(entry: StoredEntry): boolean {
+    return this.abdicated.has(entry);
   }
 
   /**

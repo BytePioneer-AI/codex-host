@@ -131,6 +131,7 @@ export function assertDelegationTextCommand(command: string): void {
     case "delegate start":
     case "thread send":
     case "thread cancel":
+    case "thread rename":
     case "thread read":
     case "thread wait":
     case "thread answer":

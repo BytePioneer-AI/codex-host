@@ -498,7 +498,14 @@ export class SessionManager {
         if (controller.signal.aborted) return;
         if (result.ok) {
           if (result.value !== null) {
-            store.seed({ ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) });
+            // A concurrent frame may have updated same-seq keys while the RPC was in flight;
+            // only let a fresh baseline override equal-seq rows.
+            store.seed(
+              { ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) },
+              undefined,
+              undefined,
+              store.revision === initialRevision,
+            );
           } else if (store.revision === initialRevision) {
             // A later frame proves existence independently of an earlier missing read.
             store.clear();
@@ -1311,6 +1318,10 @@ function applyMutation(
       );
       if (index === -1) return [mutation.summary, ...summaries];
       const existing = summaries[index]!;
+      const nextUpdatedAt =
+        mutation.kind === "upsert" && mutation.summary.updatedAt > existing.updatedAt
+          ? mutation.summary.updatedAt
+          : existing.updatedAt;
       const filled: SessionSummary = {
         ...existing,
         // Blank only lowers: a stale true (session-added racing the local
@@ -1320,6 +1331,7 @@ function applyMutation(
           ? {
               agentAvailable: mutation.summary.agentAvailable,
               running: mutation.summary.running,
+              updatedAt: nextUpdatedAt,
             }
           : {}),
         ...(existing.cwd === undefined && mutation.summary.cwd !== undefined
@@ -1338,7 +1350,8 @@ function applyMutation(
         filled.origin === existing.origin &&
         filled.blank === existing.blank &&
         filled.agentAvailable === existing.agentAvailable &&
-        filled.running === existing.running
+        filled.running === existing.running &&
+        filled.updatedAt === existing.updatedAt
       )
         return summaries as SessionSummary[];
       const next = [...summaries];

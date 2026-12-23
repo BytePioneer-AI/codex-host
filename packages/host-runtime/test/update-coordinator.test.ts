@@ -726,6 +726,8 @@ describe("Host update coordinator", () => {
       );
       await mkdir(operation, { recursive: true });
       const serviceStopOutput = "Shared Host stopped; interrupted 7 running task(s)\n";
+      const recovery =
+        phase === "failed" ? { rollback: "restored", serviceRecovery: "failed" } : {};
       await writeFile(
         path.join(operation, "status-v1.json"),
         JSON.stringify({
@@ -735,6 +737,7 @@ describe("Host update coordinator", () => {
           phase,
           updatedAt: Math.floor(Date.now() / 1000),
           serviceStopOutput,
+          ...recovery,
         }),
       );
       const coordinator = createHostUpdateCoordinator({
@@ -745,10 +748,10 @@ describe("Host update coordinator", () => {
         fetchLatest: async () => release(),
       });
       await expect(coordinator.check()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       await expect(coordinator.status()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_401_000);
       try {

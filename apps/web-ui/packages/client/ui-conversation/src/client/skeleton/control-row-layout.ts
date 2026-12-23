@@ -66,11 +66,12 @@ export function observeControlRow(
   };
 
   const measure = (): void => {
-    if (disposed) return;
+    if (disposed || !row.isConnected || row.closest("[hidden]") !== null) return;
     const phone = row.closest("[data-phone]") !== null;
     // Opening a sidebar can leave a desktop frame with a phone-sized composer.
     // Share the scrollport, but keep its media actions inline outside phone mode.
     const width = row.getBoundingClientRect().width;
+    if (width <= 0) return;
     const singleLine = phone || (width > 0 && width <= 560);
     setAttr(row, "data-phone-toolbar", singleLine);
     if (row.hasAttribute("data-toolbar-activity")) {

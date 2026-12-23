@@ -5,7 +5,8 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
-import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2/client";
+import type * as OpencodeV2ClientSdk from "@opencode-ai/sdk/v2/client";
+import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 
@@ -35,12 +36,14 @@ interface SpawnOptions {
   cwd?: string;
 }
 
+let sdk: Promise<typeof OpencodeV2ClientSdk> | undefined;
+
 export interface OpenCodeServerDependencies {
   createClient(options: {
     baseUrl: string;
     directory?: string;
     headers: Record<string, string>;
-  }): OpencodeClient;
+  }): OpencodeClient | Promise<OpencodeClient>;
   randomPassword(): string;
   spawn(command: string, args: string[], options: SpawnOptions): ChildProcessWithoutNullStreams;
   sleep(milliseconds: number): Promise<void>;
@@ -217,7 +220,10 @@ export class OpenCodeServerConnection implements OpenCodeServerConnectionLike {
   constructor(
     options: OpenCodeServerOptions = {},
     dependencies: OpenCodeServerDependencies = {
-      createClient: (input) => createOpencodeClient(input),
+      createClient: async (input) => {
+        const { createOpencodeClient } = await (sdk ??= import("@opencode-ai/sdk/v2/client"));
+        return createOpencodeClient(input);
+      },
       randomPassword: () => randomBytes(32).toString("base64url"),
       spawn: (command, args, spawnOptions) =>
         spawn(command, args, {
@@ -398,7 +404,7 @@ export class OpenCodeServerConnection implements OpenCodeServerConnectionLike {
     try {
       const baseUrl = await withTimeout(address, this.#startupTimeoutMs, "OpenCode Server startup");
       const authorization = `Basic ${Buffer.from(`${SERVER_USERNAME}:${password}`, "utf8").toString("base64")}`;
-      const client = this.#dependencies.createClient({
+      const client = await this.#dependencies.createClient({
         baseUrl,
         headers: { Authorization: authorization },
       });

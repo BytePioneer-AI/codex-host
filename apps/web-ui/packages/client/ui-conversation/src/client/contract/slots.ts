@@ -129,8 +129,18 @@ export interface ComposerAttachmentsOwnerProps {
    * Add one dropped batch through the composer's validation path.
    * @param files - dropped, pasted, or picked browser files in source order.
    * @param directories - members of `files` the drop source identified as directories.
+   * @returns whether the composer accepted the batch (or a promise settling to that result).
    */
-  onAddFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
+  onAddFiles: (
+    files: readonly File[],
+    directories?: DroppedDirectories,
+  ) => boolean | Promise<boolean> | void;
+  /**
+   * Atomically validate and replace one staged draft attachment with a new file.
+   * Preserves the existing attachment whenever validation or admission rejects the replacement.
+   */
+  onReplaceAttachment?:
+    ((id: DraftAttachmentId, file: File) => boolean | Promise<boolean>) | undefined;
   /** Remove one draft attachment through the Conversation service. */
   onRemoveAttachment: (id: DraftAttachmentId) => void;
   /** Current per-draft upload states for all attachments. */
@@ -310,6 +320,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session-maybe";
       owner: HeroAgentPresetOwnerProps;
     };
+    /** Compact recent-sessions strip rendered below the blank-session Hero composer. */
+    "conversation.hero.recent": {
+      kind: "single";
+      scope: "root";
+      owner: HeroRecentOwnerProps;
+    };
     /** Full-width entries above the composer card. */
     "conversation.input.dock": { kind: "list"; scope: "session"; owner: InputZone };
     /** Floating entries rendered inside the resident composer card. */
@@ -318,6 +334,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.input.notice": { kind: "list"; scope: "session" };
     /** Ambient entries below the composer card. */
     "conversation.composer.dock": { kind: "list"; scope: "session" };
+    /** Compact controls below the blank-session Hero composer card. */
+    "conversation.hero.dock": {
+      kind: "list";
+      scope: "session";
+      ownerProps: { readonly setSubmitHold?: (token: string, held: boolean) => void };
+    };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
     /**
@@ -377,6 +399,7 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
         "conversation.hero.brand.mark": { kind: "single"; scope: "root" };
         "conversation.hero.workspace": { kind: "single"; scope: "root" };
         "conversation.hero.agentPreset": { kind: "single"; scope: "session-maybe" };
+        "conversation.hero.recent": { kind: "single"; scope: "root" };
       };
       inject: ConversationInjected;
       locale: "conversation";
@@ -414,6 +437,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 /** Owner share of the Hero agent-preset control. */
 export interface HeroAgentPresetOwnerProps {
   /** Marker field: the occupant owns its roster and staged selection. */
+  children?: never;
+}
+
+/** Owner share of the Hero recent-sessions resume strip. */
+export interface HeroRecentOwnerProps {
+  /** Marker field: the occupant reads recent Sessions from workspace/session stores. */
   children?: never;
 }
 
@@ -577,7 +606,7 @@ export interface ComposerFileIntakeTarget {
   /** Whether this composer currently accepts pasted files. */
   accepts(): boolean;
   /** Deliver pasted files through the composer's normal intake and validation path. */
-  add(files: readonly File[], directories?: DroppedDirectories): void;
+  add(files: readonly File[], directories?: DroppedDirectories): boolean | Promise<boolean> | void;
 }
 
 /** Register one mounted composer with the plugin's document-level file-paste router. */
@@ -607,6 +636,21 @@ export interface ComposerBarInjected {
       ) => string | null | Promise<string | null | undefined>)
     | undefined;
   removeAttachment: ((id: DraftAttachmentId) => void) | undefined;
+  /**
+   * Stage and upload a replacement image outside the sendable draft, then atomically swap it
+   * in place of `id` once ready. Resolves to `null` on success or an error string on failure.
+   */
+  replaceAttachment?:
+    | ((
+        id: DraftAttachmentId,
+        file: File,
+        limits?: {
+          readonly maxImagesPerMessage: number;
+          readonly maxImageBytes: number;
+          readonly maxMessageImageBytes: number;
+        },
+      ) => Promise<string | null>)
+    | undefined;
   resolveDraftAttachments:
     ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined;
   /** Restart one failed file upload; absent without a session. */

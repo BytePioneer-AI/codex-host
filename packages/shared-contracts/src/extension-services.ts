@@ -9,6 +9,13 @@ export const extensionHarnessPresentationSchema = harnessPluginDescriptorSchema.
 });
 export type ExtensionHarnessPresentation = z.infer<typeof extensionHarnessPresentationSchema>;
 
+export const extensionNotificationKindSchema = z.enum([
+  "completed",
+  "failed",
+  "approval",
+  "question",
+]);
+
 const extensionActivitySessionSchema = z.strictObject({
   threadId: z.string().max(1024),
   title: z.string().max(240),
@@ -18,6 +25,10 @@ const extensionActivitySessionSchema = z.strictObject({
     .optional(),
   state: z.enum(["idle", "running", "waiting", "completed", "failed"]),
   updatedAt: z.number().nonnegative(),
+  /** Native subagent identity, present only when the Thread or its spawn source carries it. */
+  parentThreadId: z.string().min(1).max(1024).optional(),
+  agentNickname: z.string().min(1).max(240).optional(),
+  agentRole: z.string().min(1).max(240).optional(),
 });
 
 export const extensionActivitySchema = z.strictObject({
@@ -31,7 +42,7 @@ export const extensionActivitySchema = z.strictObject({
       z.strictObject({
         threadId: z.string().max(1024),
         key: z.string().max(4096),
-        kind: z.enum(["completed", "failed", "approval", "question"]),
+        kind: extensionNotificationKindSchema,
         revision: z.int().nonnegative(),
       }),
     )
@@ -39,6 +50,24 @@ export const extensionActivitySchema = z.strictObject({
 });
 
 export type ExtensionActivitySnapshot = z.infer<typeof extensionActivitySchema>;
+
+/** Stable, redacted metadata for one host-generated notification. Never contains a session
+ * title (it may be derived from the first prompt), prompt, reply, command, tool arguments,
+ * filesystem paths, or credentials; consumers derive fixed display text from `kind`. */
+export const extensionNotificationEventSchema = z.strictObject({
+  /** Host event-stream epoch; changes when the host restarts. */
+  epoch: z.string().max(128),
+  threadId: z.string().max(1024),
+  kind: extensionNotificationKindSchema,
+  /** Stable deduplication key for the turn or interaction that produced this event. */
+  key: z.string().max(4096),
+  revision: z.int().nonnegative(),
+  timestamp: z.number().nonnegative(),
+  roomId: z.string().max(1024).optional(),
+  turnId: z.string().max(1024).optional(),
+  requestId: z.union([z.string().max(1024), z.int()]).optional(),
+});
+export type ExtensionNotificationEvent = z.infer<typeof extensionNotificationEventSchema>;
 
 /** Thread ids mapped to their authoritative native read state. Null means the state is
  * unavailable; consumers must not treat it as read. */
@@ -59,6 +88,12 @@ export interface ExtensionBackendServices {
       threadIds: readonly string[],
       callback: (snapshot: ExtensionThreadUnreadSnapshot) => void,
     ): () => void;
+  };
+  notifications: {
+    /** Subscribe to host-generated notification events after the host's existing
+     * deduplication and filtering. Requires the `notifications:subscribe` manifest
+     * permission; older hosts omit `ctx.notifications`. */
+    subscribe(listener: (event: ExtensionNotificationEvent) => void): () => void;
   };
   harnesses: { describe(id: string): Promise<ExtensionHarnessPresentation | null> };
   windows: {

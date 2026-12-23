@@ -289,7 +289,9 @@ export class DoubaoAdapter implements HarnessAdapter {
       this.#sessions.add(session);
       return { ok: true, value: session };
     } catch (error) {
+      const stderrTail = connection?.acp.stderrTail;
       const failure = doubaoError(error);
+      if (!failure.stderrTail && stderrTail) failure.stderrTail = stderrTail;
       try {
         if (session) await session.close();
         else await connection?.close();

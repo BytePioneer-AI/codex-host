@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { isAbsolute, join } from "node:path";
 import { discoverHostClientChannel } from "./host-client-channel.js";
@@ -141,8 +142,12 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
   }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
+  const source = { ...process.env, ...options.environment };
   const env = Object.fromEntries(
-    Object.entries({ ...process.env, ...options.environment }).filter(([key, value]) => {
+    Object.entries(source).filter(([key, value]) => {
+      // Let the service launcher rediscover system settings instead of inheriting
+      // an unmarked proxy that would look like an explicit user override.
+      if (isSystemProxyVariable(source, key)) return false;
       const upper = key.toUpperCase();
       if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
       if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
@@ -166,4 +171,14 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });
+}
+
+/** Match launcher metadata and unchanged Windows proxy fallbacks, never explicit overrides. */
+export function isSystemProxyVariable(source: NodeJS.ProcessEnv, key: string): boolean {
+  const upper = key.toUpperCase();
+  if (/^CODEXHOST_SYSTEM_(HTTP|HTTPS|ALL)_PROXY$/.test(upper)) return true;
+  if (!["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].includes(upper)) return false;
+  const digest = source[`CODEXHOST_SYSTEM_${upper}`];
+  const value = source[key];
+  return !!digest && !!value && createHash("sha256").update(value).digest("hex") === digest;
 }

@@ -37,6 +37,8 @@ function makeRoom(
     readonly threadId: string;
     readonly formerThreadIds?: string[];
     readonly status?: "active" | "muted" | "removed";
+    readonly hostId?: GroupRoom["members"][number]["hostId"];
+    readonly remote?: GroupRoom["members"][number]["remote"];
     readonly showInSidebar?: boolean;
   }>,
   overrides: Partial<GroupRoom> = {},
@@ -59,6 +61,8 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+      ...(member.remote !== undefined ? { remote: member.remote } : {}),
       ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.memberId,
@@ -158,6 +162,27 @@ describe("deriveSessionGroupPrefixes", () => {
 });
 
 describe("deriveSidebarGroupRooms", () => {
+  it("flags unread group messages only when a recorded read cursor is behind and the room is not selected", () => {
+    const rooms = [
+      makeRoom("room-no-cursor", "No cursor", [{ memberId: "m1", threadId: "t1" }]),
+      makeRoom("room-behind", "Behind", [{ memberId: "m2", threadId: "t2" }], { lastSeq: 9 }),
+      makeRoom("room-caught-up", "Caught up", [{ memberId: "m3", threadId: "t3" }], { lastSeq: 4 }),
+      makeRoom("room-selected", "Selected", [{ memberId: "m4", threadId: "t4" }], { lastSeq: 9 }),
+    ];
+    const items = deriveSidebarGroupRooms(rooms, undefined, {
+      lastReadSeqByRoom: { "room-behind": 5, "room-caught-up": 4, "room-selected": 5 },
+      selectedRoomId: "room-selected",
+    });
+    expect(Object.fromEntries(items.map((item) => [item.roomId, item.hasUnreadMessages]))).toEqual({
+      "room-no-cursor": false,
+      "room-behind": true,
+      "room-caught-up": false,
+      "room-selected": false,
+    });
+    // Callers that do not pass read cursors keep the legacy projection shape.
+    expect(deriveSidebarGroupRooms(rooms)[0]).not.toHaveProperty("hasUnreadMessages");
+  });
+
   it("keeps legacy members without showInSidebar visible and hides only explicit showInSidebar: false", () => {
     expect(isGroupMemberVisibleInSidebar({})).toBe(true);
     expect(isGroupMemberVisibleInSidebar({ showInSidebar: true })).toBe(true);
@@ -195,6 +220,7 @@ describe("deriveSidebarGroupRooms", () => {
       {
         memberId: "m-hidden",
         threadId: SessionId("t-hidden"),
+        formerThreadIds: [SessionId("t-former")],
         displayName: "m-hidden",
         openable: true,
       },
@@ -207,13 +233,91 @@ describe("deriveSidebarGroupRooms", () => {
     ]);
   });
 
-  it("retains openable=false and remote metadata on members of remote or mixed rooms", () => {
+  it("derives remote member openable from peer online state while keeping transitive foreign-peer members disabled", () => {
     const rooms = deriveSidebarGroupRooms([
-      makeRoom("room-remote", "Remote", [{ memberId: "m-r", threadId: "t-r", status: "active" }], {
-        remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
-      }),
+      makeRoom(
+        "room-remote-online",
+        "Remote Online",
+        [
+          { memberId: "m-online", threadId: "web-remote:p1-t1", status: "active" },
+          {
+            memberId: "m-transitive",
+            threadId: "web-remote:p1-p2-t2",
+            hostId: "remote-peer:p2",
+            status: "active",
+          },
+        ],
+        {
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            color: "#123456",
+          },
+        },
+      ),
+      makeRoom(
+        "room-remote-offline",
+        "Remote Offline",
+        [{ memberId: "m-r", threadId: "t-r", status: "active" }],
+        {
+          remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
+        },
+      ),
+      makeRoom("room-local-mixed", "Local Mixed", [
+        {
+          memberId: "m-mixed-on",
+          threadId: "web-remote:p1-t3",
+          hostId: "remote-peer:p1",
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            online: true,
+          },
+          status: "active",
+        },
+        {
+          memberId: "m-mixed-off",
+          threadId: "web-remote:p2-t4",
+          hostId: "remote-peer:p2",
+          remote: {
+            hostId: "remote-peer:p2",
+            displayName: "Peer Two",
+            state: "offline",
+            online: false,
+          },
+          status: "active",
+        },
+      ]),
     ]);
     expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-online",
+        threadId: SessionId("web-remote:p1-t1"),
+        displayName: "m-online",
+        openable: true,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "connected",
+          color: "#123456",
+          online: true,
+        },
+      },
+      {
+        memberId: "m-transitive",
+        threadId: SessionId("web-remote:p1-p2-t2"),
+        displayName: "m-transitive",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p2",
+          displayName: "p2",
+          online: false,
+        },
+      },
+    ]);
+    expect(rooms[1]?.members).toEqual([
       {
         memberId: "m-r",
         threadId: SessionId("t-r"),
@@ -222,6 +326,32 @@ describe("deriveSidebarGroupRooms", () => {
         remote: {
           hostId: "remote-peer:p1",
           displayName: "Peer One",
+          state: "offline",
+          online: false,
+        },
+      },
+    ]);
+    expect(rooms[2]?.members).toEqual([
+      {
+        memberId: "m-mixed-on",
+        threadId: SessionId("web-remote:p1-t3"),
+        displayName: "m-mixed-on",
+        openable: true,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "connected",
+          online: true,
+        },
+      },
+      {
+        memberId: "m-mixed-off",
+        threadId: SessionId("web-remote:p2-t4"),
+        displayName: "m-mixed-off",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p2",
+          displayName: "Peer Two",
           state: "offline",
           online: false,
         },
@@ -1144,6 +1274,55 @@ describe("groups timeout, recovery, and remote capability gates", () => {
         remote: { hostId: "h2", displayName: "Legacy" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("GroupStore group message read cursor", () => {
+  it("projects unread group messages from the read cursor and selected room, and advances the cursor on batch mark read", () => {
+    let panelActive = false;
+    const room1 = makeRoom("room-1", "Room 1", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 5,
+    });
+    const room2 = makeRoom("room-2", "Room 2", [{ memberId: "m2", threadId: "t2" }], {
+      lastSeq: 7,
+    });
+    const store = makeGroupStore([room1, room2], true, {
+      isGroupPanelActive: () => panelActive,
+    });
+    const unreadFlags = () =>
+      Object.fromEntries(
+        store.sidebarRooms.getSnapshot().map((room) => [room.roomId, room.hasUnreadMessages]),
+      );
+
+    // Without a recorded read cursor a room is never reported unread (matches GroupSidebarRow).
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
+    store.store.update((draft) => {
+      draft.lastReadSeqByRoom = { "room-1": 5, "room-2": 7 };
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
+
+    // A background reply bumps room-2's lastSeq while it is not being viewed.
+    store.store.update((draft) => {
+      draft.rooms = [room1, { ...room2, lastSeq: 10 }];
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": true });
+
+    // Selecting the room in an active Group Chat panel hides its unread flag without moving the cursor.
+    panelActive = true;
+    store.store.update((draft) => {
+      draft.activeRoomId = "room-2";
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
+    expect(store.store.getSnapshot().lastReadSeqByRoom["room-2"]).toBe(7);
+    store.store.update((draft) => {
+      draft.activeRoomId = "room-1";
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": true });
+
+    // "Mark all read" advances the cursor to the latest sequence, ignoring duplicate and unknown ids.
+    store.markGroupRoomsRead(["room-2", "room-2", "missing-room"]);
+    expect(store.store.getSnapshot().lastReadSeqByRoom).toEqual({ "room-1": 5, "room-2": 10 });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
   });
 });
 

@@ -38,6 +38,7 @@ import type {
   HarnessAccountInspectResult,
   HarnessAccountSourceListResult,
   HarnessCommandCatalog,
+  HarnessInspection,
   HarnessInstallationState,
   HarnessInstallationTask,
   HarnessPluginListResult,
@@ -61,6 +62,8 @@ import type {
   RemotePeerPairingReport,
   RemotePeerRemoveResult,
   RemotePeerRenameWorkspaceParams,
+  RemotePeerSetLocalNameResult,
+  RemotePeerSwitchTargetResult,
   RemotePeerSyncLinksParams,
   RemotePeerSyncMeshParams,
   RemotePeerTestParams,
@@ -73,8 +76,11 @@ import type {
   ThreadCommandExecuteResult,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
@@ -84,12 +90,15 @@ import type {
   WebBackgroundState,
   WebFileDiff,
   WebRelayState,
+  WebRelayV2Node,
   WebTailscaleState,
   WebThreadMarkdownResult,
+  WebThreadTreeDetachResult,
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
+import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
   parseRemotePeerListResultWithSsh,
@@ -125,7 +134,11 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, args: Record<string, unknown>): Promise<T> {
+async function call<T>(
+  method: string,
+  args: Record<string, unknown>,
+  options?: { readonly signal?: AbortSignal },
+): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
     credentials: "same-origin",
@@ -136,6 +149,7 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
       method,
       payload: { args },
     }),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -711,12 +725,15 @@ export async function copyText(text: string): Promise<void> {
 export const accessTokenApi = {
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+  probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
+    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,
       params as unknown as Record<string, unknown>,
     ),
-  lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+  lan: (enabled: boolean) =>
+    call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean): Promise<WebBackgroundState["autostart"]> =>
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
@@ -750,6 +767,22 @@ export const pushApi = {
   unsubscribe: (endpoint: string) =>
     call<{ subscribed: boolean }>("codexhost/pushUnsubscribe", { endpoint }),
   test: (endpoint: string) => call<{ sent: number }>("codexhost/pushTest", { endpoint }),
+};
+
+export const apnsApi = {
+  register: (payload: {
+    deviceId: string;
+    alertToken?: string;
+    pushToStartToken?: string;
+    activityToken?: string;
+    environment: "production" | "sandbox";
+    gatewayUrl?: string;
+    preferences: MobileApnsPreferences;
+  }) => call<{ registered: true; devices: number }>("codexhost/apnsRegister", payload),
+  unregister: (deviceId: string) =>
+    call<{ registered: false; devices: number }>("codexhost/apnsUnregister", { deviceId }),
+  test: (deviceId: string) =>
+    call<{ sent: number; reason?: string }>("codexhost/apnsTest", { deviceId }),
 };
 
 export const importApi = {
@@ -790,6 +823,14 @@ export const threadMarkdownApi = {
     }),
 };
 
+/** Detach a delegated child Thread from its parent so it stands as a top-level root. */
+export const threadTreeApi = {
+  detachParent: (sessionId: string): Promise<WebThreadTreeDetachResult> =>
+    call<WebThreadTreeDetachResult>("codexhost/detachThreadParent", {
+      request: { sessionId },
+    }),
+};
+
 /** Edits address a displayed occurrence; the gateway resolves its native identity. */
 export const sentMessageEditApi = {
   send: (sessionId: string, atSeq: number, text: string) =>
@@ -797,6 +838,19 @@ export const sentMessageEditApi = {
       "codexhost/editMessage",
       { request: { sessionId, atSeq, text } },
     ),
+};
+
+/** In-place rewind withdraws the target Turn (and later Turns) and returns its text for composer refill. */
+export const messageRewindApi = {
+  rewind: (sessionId: string, atSeq: number) =>
+    call<{
+      status: "rewound" | "rejected" | "unconfirmed";
+      text?: string;
+      rpcId?: string;
+      interrupted?: boolean;
+      turnsRemoved?: number;
+      message?: string;
+    }>("codexhost/rewindMessage", { request: { sessionId, atSeq } }),
 };
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
@@ -814,6 +868,7 @@ export const handoffApi = {
     targetThinkingOptionId?: string;
     targetRoleSlug?: string;
     rebindGroupMembers?: boolean;
+    rebindWatches?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
     call<{
@@ -821,6 +876,9 @@ export const handoffApi = {
       handoff: ThreadHandoffMetadata;
       reboundGroups?: ThreadHandoffReboundGroup[];
       groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+      reboundWatches?: ThreadHandoffReboundWatch[];
+      inFlightWatches?: ThreadHandoffInFlightWatch[];
+      watchRebindFailures?: ThreadHandoffWatchRebindFailure[];
     }>("session/handoff", {
       request,
     }),
@@ -890,6 +948,13 @@ export const remotePeersApi = {
         options?.refreshLatest ? { refreshLatest: true } : {},
       ),
     ),
+  setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
+    call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),
+  switchTarget: async (
+    peerId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<RemotePeerSwitchTargetResult> =>
+    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }, options),
   upgrade: async (input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult> =>
     call<RemotePeerUpgradeResult>(
       REMOTE_PEERS_METHODS.upgrade,
@@ -960,6 +1025,21 @@ export const remotePeersApi = {
     input: RemotePeerDeleteWorkspaceParams,
   ): Promise<RemotePeerWorkspaceMutationResult> =>
     call<RemotePeerWorkspaceMutationResult>(REMOTE_PEERS_METHODS.deleteWorkspace, input),
+};
+
+export const harnessInspectApi = {
+  inspect: async (params: {
+    harnessId: string;
+    cwd?: string;
+    hostId?: string;
+    refresh?: boolean;
+  }): Promise<HarnessInspection> =>
+    call<HarnessInspection>("codexhost/harness/inspect", {
+      harnessId: params.harnessId,
+      ...(params.cwd ? { cwd: params.cwd } : {}),
+      ...(params.hostId && params.hostId !== "local" ? { hostId: params.hostId } : {}),
+      ...(params.refresh ? { refresh: true } : {}),
+    }),
 };
 
 export const remoteDelegationApi = {

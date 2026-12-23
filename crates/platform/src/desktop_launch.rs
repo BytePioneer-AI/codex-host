@@ -347,6 +347,7 @@ pub fn launch_stock_desktop(
         Some(appx_activation) => super::windows_desktop::activate_stock_desktop(
             &appx_activation.package_full_name,
             &appx_activation.app_user_model_id,
+            &installation.desktop_executable,
         ),
         None => {
             let child = stock_desktop_command(installation)?
@@ -413,6 +414,16 @@ pub fn reveal_file(path: &Path) -> Result<(), PlatformError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn allow_set_foreground_any() -> bool {
+    super::windows_ui::allow_set_foreground_any()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn allow_set_foreground_any() -> bool {
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -653,6 +664,7 @@ pub fn launch_desktop_with_removed_environment(
             }
             super::windows_desktop::activate_packaged_desktop(
                 appx_activation,
+                &installation.desktop_executable,
                 owl,
                 additional_arguments,
                 &environment,
@@ -1533,7 +1545,7 @@ mod tests {
                     .stdout(Stdio::null())
                     .spawn()
                     .unwrap();
-                let root = process_snapshot(desktop.id()).unwrap();
+                let root = spawned_sleep_snapshot(desktop.id());
                 let mut branch = command("spawner")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())

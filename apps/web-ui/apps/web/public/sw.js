@@ -22,6 +22,16 @@ function scopeBaseUrl() {
   return new URL(self.registration?.scope || "./", self.location?.href || "https://localhost/");
 }
 
+function isLoopbackOrigin(url) {
+  const host = (url?.hostname || "").toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "[::1]" ||
+    host === "::1" ||
+    /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u.test(host)
+  );
+}
+
 function enqueueShellCache(task) {
   const next = shellCacheQueue.then(task, task);
   shellCacheQueue = next.catch(() => undefined);
@@ -73,7 +83,10 @@ function clearShellCache() {
   return enqueueShellCache(async () => {
     const store = cachesStore();
     if (!store) return;
-    await store.delete(SHELL_CACHE).catch(() => false);
+    await Promise.all([
+      store.delete(SHELL_CACHE).catch(() => false),
+      store.delete(ASSET_CACHE).catch(() => false),
+    ]);
   });
 }
 
@@ -84,16 +97,29 @@ self.addEventListener("install", () => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
+      const loopback = isLoopbackOrigin(scopeBaseUrl());
+      if (loopback) {
+        invalidateShellInFlight();
+      }
       const store = cachesStore();
-      if (store && typeof store.keys === "function") {
-        const keys = await store.keys().catch(() => []);
-        await Promise.all(
-          keys
-            .filter(
-              (key) => key.startsWith("codexhost-") && key !== SHELL_CACHE && key !== ASSET_CACHE,
-            )
-            .map((key) => store.delete(key).catch(() => false)),
-        );
+      if (store) {
+        if (typeof store.keys === "function") {
+          const keys = await store.keys().catch(() => []);
+          await Promise.all(
+            keys
+              .filter(
+                (key) =>
+                  key.startsWith("codexhost-") &&
+                  (loopback || (key !== SHELL_CACHE && key !== ASSET_CACHE)),
+              )
+              .map((key) => store.delete(key).catch(() => false)),
+          );
+        } else if (loopback && typeof store.delete === "function") {
+          await Promise.all([
+            store.delete(SHELL_CACHE).catch(() => false),
+            store.delete(ASSET_CACHE).catch(() => false),
+          ]);
+        }
       }
       await self.clients.claim();
     })(),
@@ -111,6 +137,8 @@ self.addEventListener("fetch", (event) => {
   const method = request.method ?? "GET";
   const url = new URL(request.url);
   const scope = scopeBaseUrl();
+  // Local loopback accesses hit the on-disk web server directly without SW shell/asset caching.
+  if (isLoopbackOrigin(scope)) return;
   if (url.origin !== scope.origin) return;
   const apiPrefix = new URL("api/", scope).pathname;
   // Never intercept API navigations (such as file downloads) with the offline timeout wrapper.
@@ -142,11 +170,15 @@ function isCacheableShellNavigation(request, url, scope) {
   return url.pathname === scope.pathname || url.pathname === indexPathname;
 }
 
+function isHtmlContentType(response) {
+  const contentType = response?.headers?.get?.("content-type") ?? "";
+  return contentType.toLowerCase().includes("text/html");
+}
+
 function isHtmlShellResponse(response) {
   if (!response || response.status !== 200 || response.redirected) return false;
   if (typeof response.clone !== "function") return false;
-  const contentType = response.headers?.get?.("content-type") ?? "";
-  return contentType.includes("text/html");
+  return isHtmlContentType(response);
 }
 
 function unescapeHtmlAttr(value) {
@@ -233,7 +265,7 @@ async function areAssetsCached(store, assetUrls) {
         assetCache.match(assetUrl, { ignoreVary: true }).catch(() => undefined),
       ),
     );
-    return hits.every(Boolean);
+    return hits.every((hit) => Boolean(hit) && !isHtmlContentType(hit));
   } catch {
     return false;
   }
@@ -288,6 +320,7 @@ function clearShellCacheIfAssetRequired(store, assetUrl, scope) {
   return enqueueShellCache(async () => {
     const activeUrls = await getActiveShellAssetUrls(store, scope);
     if (!activeUrls.has(assetUrl)) return;
+    if (await areAssetsCached(store, [assetUrl])) return;
     invalidateShellInFlight();
     await store.delete(SHELL_CACHE).catch(() => false);
   });
@@ -364,7 +397,13 @@ async function precacheSingleAsset(store, assetUrl) {
     .open(ASSET_CACHE)
     .then((cache) => cache.match(assetUrl, { ignoreVary: true }))
     .catch(() => undefined);
-  if (cached) return "ok";
+  if (cached && !isHtmlContentType(cached)) return "ok";
+  if (cached) {
+    await store
+      .open(ASSET_CACHE)
+      .then((cache) => cache.delete(assetUrl, { ignoreVary: true }))
+      .catch(() => undefined);
+  }
 
   const existingWrite = inFlightAssetWrites.get(assetUrl);
   if (existingWrite) {
@@ -375,7 +414,7 @@ async function precacheSingleAsset(store, assetUrl) {
         .open(ASSET_CACHE)
         .then((cache) => cache.match(assetUrl, { ignoreVary: true }))
         .catch(() => undefined);
-      if (afterWrite) return "ok";
+      if (afterWrite && !isHtmlContentType(afterWrite)) return "ok";
     }
   }
 
@@ -397,7 +436,9 @@ async function precacheSingleAsset(store, assetUrl) {
       );
       if (!response) return "failed";
       if (response.status === 401) return "unauthorized";
-      if (response.status !== 200 || response.redirected) return "failed";
+      if (response.status !== 200 || response.redirected || isHtmlContentType(response)) {
+        return "failed";
+      }
       const buffered = await bufferResponseWithIdleTimeout(response, controller);
       if (!buffered) return "failed";
       const written = await writeAssetToCache(store, assetUrl, buffered);
@@ -552,7 +593,13 @@ async function serveImmutableAsset(event) {
     .open(ASSET_CACHE)
     .then((cache) => cache.match(request, { ignoreVary: true }))
     .catch(() => undefined);
-  if (cached) return cached;
+  if (cached && !isHtmlContentType(cached)) return cached;
+  if (cached) {
+    await store
+      .open(ASSET_CACHE)
+      .then((cache) => cache.delete(request, { ignoreVary: true }))
+      .catch(() => undefined);
+  }
 
   let resolveWrite;
   let writeSettled = false;
@@ -591,7 +638,7 @@ async function serveImmutableAsset(event) {
     return response;
   }
 
-  if (response && response.status === 404) {
+  if (response && (response.status === 404 || isHtmlContentType(response))) {
     finishWriteGate("failed");
     event.waitUntil?.(clearShellCacheIfAssetRequired(store, assetUrl, scope));
     return response;

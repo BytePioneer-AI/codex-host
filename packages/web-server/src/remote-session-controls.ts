@@ -361,18 +361,10 @@ export async function selectRemoteModel(
       }
     }
   }
-  const availableThinkingOptions =
-    currentConfiguration.owner === "external"
-      ? currentConfiguration.availableThinkingOptions
-      : undefined;
-  const skipThinkingAfterModelSwitch =
-    switchedModel &&
-    availableThinkingOptions !== undefined &&
-    !availableThinkingOptions.some((option) => option.id === request.reasoningEffort);
+  // The Peer owns alias normalization and validates against its post-switch Session.
   if (
     typeof request.reasoningEffort === "string" &&
     (!changed || refreshedAfterModel) &&
-    !skipThinkingAfterModelSwitch &&
     request.reasoningEffort !== currentConfiguration.effectiveThinkingOptionId
   ) {
     await configure(entry, { thinkingOptionId: request.reasoningEffort });

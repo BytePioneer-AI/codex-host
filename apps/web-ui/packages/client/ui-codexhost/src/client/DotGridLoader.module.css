@@ -1,0 +1,101 @@
+/* Pure-CSS 3x3 diagonal wave dot-grid loader inspired by BoardUI Agent Thinking (MIT).
+   Uses compositor-only opacity keyframes with zero JS animation frames. */
+
+.grid {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 3px);
+  gap: 2px;
+  flex: none;
+  align-items: center;
+  justify-items: center;
+}
+
+.dot {
+  width: 3px;
+  height: 3px;
+  /* ui-style-allow: 1px micro-dot corner matching 3x3 pixel-grid geometry */
+  border-radius: 1px;
+  background-color: currentColor;
+  will-change: opacity;
+  animation: dot-grid-wave 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Negative delays start mid-wave on frame 0 and sweep top-left (0) to bottom-right (4). */
+.dot[data-diagonal="0"] {
+  animation-delay: -0.6s;
+}
+
+.dot[data-diagonal="1"] {
+  animation-delay: -0.46s;
+}
+
+.dot[data-diagonal="2"] {
+  animation-delay: -0.32s;
+}
+
+.dot[data-diagonal="3"] {
+  animation-delay: -0.18s;
+}
+
+.dot[data-diagonal="4"] {
+  animation-delay: -0.04s;
+}
+
+@keyframes dot-grid-wave {
+  0% {
+    opacity: 0.14;
+  }
+  14% {
+    opacity: 1;
+  }
+  48% {
+    opacity: 0.14;
+  }
+  100% {
+    opacity: 0.14;
+  }
+}
+
+/* Resting static gradient frame matching BoardUI DOTS_SEED under reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  .dot {
+    animation: none;
+    will-change: auto;
+  }
+
+  .dot:nth-child(1) {
+    opacity: 0.55;
+  }
+
+  .dot:nth-child(2) {
+    opacity: 0.3;
+  }
+
+  .dot:nth-child(3) {
+    opacity: 0.15;
+  }
+
+  .dot:nth-child(4) {
+    opacity: 0.85;
+  }
+
+  .dot:nth-child(5) {
+    opacity: 0.55;
+  }
+
+  .dot:nth-child(6) {
+    opacity: 0.3;
+  }
+
+  .dot:nth-child(7) {
+    opacity: 1;
+  }
+
+  .dot:nth-child(8) {
+    opacity: 0.85;
+  }
+
+  .dot:nth-child(9) {
+    opacity: 0.55;
+  }
+}

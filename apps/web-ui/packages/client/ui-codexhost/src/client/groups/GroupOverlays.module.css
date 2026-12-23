@@ -1,0 +1,141 @@
+/* Styles for rename-group and dissolve-group confirmation modals. */
+
+.renameField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.renameInput {
+  width: 100%;
+}
+
+.deleteBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dangerConfirmBtn {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dangerConfirmBtn:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
+}
+
+.archiveBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.archiveHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.archiveHeading {
+  font-size: var(--dsw-font-xs-strong-13-font-size);
+  line-height: var(--dsw-font-xs-strong-13-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.quickActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.quickActionBtn {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.quickActionBtnPrimary {
+  color: var(--dsw-alias-link);
+}
+
+.candidateList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.candidateRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  color: var(--dsw-alias-label-primary);
+}
+
+.candidateRowSelected {
+  background: var(--dsw-alias-settings-subpanel-fill);
+}
+
+.candidateLabel {
+  min-width: 0;
+  flex: 1 1 160px;
+  overflow: hidden;
+}
+
+.candidateBadges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.remoteHint {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.archivingStatus {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.errorText {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (pointer: coarse) {
+  .quickActionBtn {
+    min-height: 44px;
+    min-width: 44px;
+    height: auto;
+    padding: 0 12px;
+    font-size: var(--dsw-font-xs-13-font-size);
+  }
+}

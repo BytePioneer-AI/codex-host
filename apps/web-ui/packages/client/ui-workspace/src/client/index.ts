@@ -15,6 +15,10 @@
  * its relative time and its trailing status line. Export discipline:
  * packages/client/AGENTS.md.
  */
+import { WEB_DELETE_SESSION_SIDE_CHATS_METHOD } from "@codexhost/shared-contracts/constants";
+import type { WebSessionSideChat } from "@codexhost/shared-contracts";
+import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
+import { isRemoteSessionSummary } from "./session-actions/capabilities.ts";
 import { writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context } from "@deepseek-ai/cordis";
@@ -57,15 +61,19 @@ import {
   type SessionArchiveConfirmRequest,
   type RenameSessionInjected,
   type RowToast,
+  type HeroRecentSessionsInjected,
   type RowToastInjected,
   type RowToastState,
   type SessionRenameDialogInjected,
   type WorkspaceBrowserInjected,
   type WorkspacePickerInjected,
 } from "./contract/slots.ts";
+import { HeroRecentSessions } from "./HeroRecentSessions.tsx";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
+import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
 import { registerRecentNavigation } from "./recent-navigation.ts";
+import { registerNavigationHistoryInput } from "./navigation-history-input.ts";
 import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.tsx";
@@ -167,6 +175,8 @@ export type {
   WorkspacePickerProps,
 } from "./contract/slots.ts";
 export type { WorkspaceKey } from "./locales.ts";
+export type { PanelSubView } from "./navigation-history-controller.ts";
+export type { NavigationHistoryState } from "./navigation-history.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface GlobalStandardProps {
@@ -198,6 +208,7 @@ const NS = "workspace";
  * declaration through `slots.inject()` instead of assuming order.
  */
 export const inject = [
+  "connection",
   "slots",
   "sessions",
   "uiSession",
@@ -253,6 +264,28 @@ export function apply(ctx: Context): void {
     ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
+  ctx.effect(() => {
+    const uiSession = ctx.get("uiSession");
+    if (!uiSession?.onMainSessionVisible || !uiSession?.markAutomaticCompletionsRead) {
+      return () => {};
+    }
+    return registerDelegatedCompletionAutoAck(
+      {
+        sessions,
+        archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        unreadSessionIds: () => {
+          const unread = new Set<SessionId>();
+          for (const [id, status] of uiSession.sessionStatus.getSnapshot()) {
+            if (status.completionUnread) unread.add(id);
+          }
+          return unread;
+        },
+        markAutomaticCompletionsRead: (sessionIds) =>
+          uiSession.markAutomaticCompletionsRead(sessionIds),
+      },
+      (listener) => uiSession.onMainSessionVisible(listener),
+    );
+  }, "ui-workspace: acknowledge completed delegated children");
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);
   ctx.slots.provideRoot({ hooks: { workspaces: workspaces.list } });
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-workspace: dictionaries");
@@ -300,6 +333,8 @@ export function apply(ctx: Context): void {
       }
     }
     uiWorkspace.openSession(sessionId);
+    const opening = uiWorkspace.opening.getSnapshot();
+    if (opening.state === "loading" && opening.sessionId === sessionId) return "pending";
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
   const pinnedSet = derive(
@@ -360,6 +395,9 @@ export function apply(ctx: Context): void {
     viewInstance,
     (snapshot) => snapshot.archivedFilter ?? "default",
   );
+  const orderBySource = derive(viewInstance, (snapshot) =>
+    snapshot.orderBy === "manual" ? "manual" : "updated",
+  );
   const sectionMoveCoordinator = createSectionMoveCoordinator({
     execute: (sessionId, sectionId, beforeSessionId, expectedSourceSectionId) => {
       if (!workspaces.moveSessionToSection)
@@ -387,6 +425,7 @@ export function apply(ctx: Context): void {
       sectionSessions: sessions.list,
       scopedSessionIds: scopedSessionIdsStore,
       archivedFilter: archivedFilterSource,
+      orderBy: orderBySource,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
     },
     requestMove: (request) => threadSectionMove.set(request),
@@ -569,6 +608,14 @@ export function apply(ctx: Context): void {
     unarchiveSession,
   });
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession);
+  registerNavigationHistoryInput(
+    ctx,
+    uiWorkspace,
+    (direction) =>
+      ctx.locale.bind(NS)(direction === "back" ? "navigation.back" : "navigation.forward"),
+    // Mobile Web leaves Back to the system gesture (ui-layout use-mobile-web-back).
+    () => ctx.get("mobileWebBack") !== true,
+  );
   const chooseArchiveScope = (): ArchiveChildrenInjected => ({
     hooks: { archiveChildrenRequest },
     dismiss: () => archiveChildrenRequest.set(null),
@@ -605,7 +652,31 @@ export function apply(ctx: Context): void {
     dismiss: () => {
       deleteRequest.set(null);
     },
-    deleteSession: async (request, includeChildren) => {
+    deleteSession: async (request, includeChildren, confirmed) => {
+      // Check the whole local selection before deleting even the first display-tree leaf.
+      // Peers have their own deletion route; their IDs must never reach the local Host.
+      const sessionsById = sessions.list.getSnapshot().byId;
+      const selected = includeChildren
+        ? [...request.children.map(({ id }) => id), request.sessionId]
+        : [request.sessionId];
+      const sessionIds = selected.filter(
+        (id) => !id.startsWith("web-remote:") && !isRemoteSessionSummary(sessionsById[id]),
+      );
+      if (sessionIds.length) {
+        const connection = ctx.get("connection") as ConnectionHandle;
+        const reply = await connection.rpc.call("/api", WEB_DELETE_SESSION_SIDE_CHATS_METHOD, {
+          args: { sessionIds, confirmed },
+        });
+        if (!reply.ok || !Array.isArray(reply.value)) {
+          const t = ctx.locale.bind(NS);
+          if (!reply.ok && reply.error.code === "side-chat/guard-unavailable")
+            throw new Error(t("delete.session.side.updateHost"));
+          if (!reply.ok && reply.error.code === "side-chat/busy")
+            throw new Error(t("delete.session.side.busy"));
+          throw new Error(t("delete.session.side.failed"));
+        }
+        if (reply.value.length) return reply.value as WebSessionSideChat[];
+      }
       let failedChildren = 0;
       if (includeChildren) {
         for (const child of request.children) {
@@ -621,6 +692,7 @@ export function apply(ctx: Context): void {
         kind: "deleted",
         ...(failedChildren > 0 ? { failedChildren } : {}),
       });
+      return [];
     },
   });
   const markUnreadInjected = (): MarkSessionUnreadInjected => ({
@@ -708,6 +780,9 @@ export function apply(ctx: Context): void {
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
+    },
+    markGroupRoomsRead: (roomIds) => {
+      uiWorkspace.markGroupRoomsRead(roomIds);
     },
     searchSessions,
     refreshSessions: () => {
@@ -1079,6 +1154,23 @@ export function apply(ctx: Context): void {
         locale: NS,
       },
       WorkspacePicker,
+    ),
+  );
+  ctx.slots.inject("conversation.hero.recent", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.hero.recent",
+        children: {
+          "workspace.hero.recent.identity": { kind: "list", scope: "root" },
+        },
+        inject: (): HeroRecentSessionsInjected => ({
+          openSession: (id) => {
+            uiWorkspace.openSession(id);
+          },
+        }),
+        locale: NS,
+      },
+      HeroRecentSessions,
     ),
   );
 }

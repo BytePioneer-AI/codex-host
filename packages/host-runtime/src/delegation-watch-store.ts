@@ -15,6 +15,8 @@ export interface PersistedWatch extends ThreadWatchEntry {
   timeoutMs: number;
   /** Epoch milliseconds; downtime counts against it. */
   deadline: number;
+  /** Question interaction IDs intentionally skipped by this watch. */
+  skipQuestions?: string[];
   deliveryDeadline?: number;
   /** A send was started and its outcome was not recorded; deliver again after a restart. */
   delivering?: boolean;
@@ -51,6 +53,7 @@ const watchSchema = entrySchema
     id: z.string().regex(/^[a-zA-Z0-9-]{1,64}$/u),
     timeoutMs: z.int(),
     deadline: z.number(),
+    skipQuestions: z.array(z.string()).optional(),
     deliveryDeadline: z.number().optional(),
     mailDelivered: z.literal(true).optional(),
     delivering: z.boolean().optional(),

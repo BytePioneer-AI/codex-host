@@ -2551,7 +2551,7 @@ it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hos
     token: key,
     transportKind: "relay-v2",
     encrypted: true,
-    relayV2: { relayUrl: OFFICIAL_RELAY_V2_URL, hostId },
+    relayV2: { relayUrl: OFFICIAL_RELAY_V2_URL, hostId, trustDomain: "official" },
   });
 
   // 2) Self-hosted domain same-origin with compact: true omits &r=.

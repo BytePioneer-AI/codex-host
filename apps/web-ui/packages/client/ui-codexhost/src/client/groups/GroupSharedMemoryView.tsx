@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { Maximize2, Minimize2 } from "lucide-react";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_BYTES,
@@ -17,6 +18,10 @@ import {
   groupUtf8ByteLength,
 } from "@codexhost/shared-contracts/group-chat";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import {
+  THREAD_LINK_PATTERN,
+  resolveThreadLinkSessionId,
+} from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import {
   Button,
   IconCloseOutlineRegular,
@@ -49,7 +54,6 @@ import css from "./GroupSharedMemoryView.module.css";
 type MemoryViewMode = "preview" | "edit";
 
 const NEAR_LIMIT_RATIO = 0.85;
-const THREAD_REF_AUTO_PATTERN = /\b(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()[\]`"',;!?]+/gu;
 
 export function parseThreadIdFromMemoryLink(href: string): string | undefined {
   const trimmed = href.trim();
@@ -74,6 +78,26 @@ export function parseThreadIdFromMemoryLink(href: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Resolve a Group Shared Memory Thread link into the target Web SessionId.
+ * Explicit `?hostId=` links honor their declared host (`local` or valid `remote-*`),
+ * rejecting malformed `hostId` values; host-relative `codex://threads/<id>` and bare
+ * `thread://<id>` links inherit `defaultHostId` (the room's remote Peer host, if any).
+ */
+export function resolveMemoryThreadLink(href: string, defaultHostId = "local"): string | undefined {
+  const trimmed = href.trim();
+  const explicit = resolveThreadLinkSessionId(trimmed, defaultHostId);
+  if (explicit !== undefined) return explicit;
+  if (/[?&]hostId=/u.test(trimmed)) return undefined;
+  const fallbackId = parseThreadIdFromMemoryLink(trimmed);
+  if (fallbackId === undefined) return undefined;
+  if (defaultHostId === "local") return fallbackId;
+  return resolveThreadLinkSessionId(
+    `codex://threads/${encodeURIComponent(fallbackId)}`,
+    defaultHostId,
+  );
 }
 
 function formatKbValue(kb: number): string {
@@ -112,34 +136,10 @@ function isMacLikePlatform(): boolean {
 }
 
 function ExpandToggleIcon({ expanded }: { readonly expanded: boolean }): ReactNode {
-  return (
-    <svg
-      width={14}
-      height={14}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.4}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {expanded ? (
-        <>
-          <path d="M6 2.5V6H2.5" />
-          <path d="M10 13.5V10H13.5" />
-          <path d="M2.5 2.5L6 6" />
-          <path d="M13.5 13.5L10 10" />
-        </>
-      ) : (
-        <>
-          <path d="M9.5 2.5H13.5V6.5" />
-          <path d="M6.5 13.5H2.5V9.5" />
-          <path d="M13.5 2.5L9.25 6.75" />
-          <path d="M2.5 13.5L6.75 9.25" />
-        </>
-      )}
-    </svg>
+  return expanded ? (
+    <Minimize2 size={14} strokeWidth={1.75} aria-hidden="true" />
+  ) : (
+    <Maximize2 size={14} strokeWidth={1.75} aria-hidden="true" />
   );
 }
 
@@ -477,7 +477,10 @@ export function GroupSharedMemoryView({
 
   const resolveMemoryLink = useMemo<MarkdownLinkResolver>(() => {
     const resolver = (href: string) => {
-      const threadId = parseThreadIdFromMemoryLink(href);
+      const roomHostId =
+        groupStore.store.getSnapshot().rooms.find((room) => room.roomId === roomId)?.remote
+          ?.hostId ?? "local";
+      const threadId = resolveMemoryThreadLink(href, roomHostId);
       if (threadId === undefined) return undefined;
       const safeUrl =
         typeof window !== "undefined"
@@ -498,7 +501,7 @@ export function GroupSharedMemoryView({
         },
       };
     };
-    return Object.assign(resolver, { autoLinkPattern: THREAD_REF_AUTO_PATTERN });
+    return Object.assign(resolver, { autoLinkPattern: THREAD_LINK_PATTERN });
   }, [groupStore, onJumpThread, roomId]);
 
   const memoryBytes = groupUtf8ByteLength(draft);

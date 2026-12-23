@@ -27,7 +27,24 @@ fn main() {
             .flag("-Wall")
             .flag("-Wextra")
             .compile("codexhost_macos_occlusion");
+
+        println!("cargo:rerun-if-changed=src/macos_traffic_lights.m");
+        cc::Build::new()
+            .file("src/macos_traffic_lights.m")
+            .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
+            .compile("codexhost_macos_traffic_lights");
         println!("cargo:rustc-link-lib=framework=AppKit");
+
+        println!("cargo:rerun-if-changed=src/macos_navigation_failure.m");
+        cc::Build::new()
+            .file("src/macos_navigation_failure.m")
+            .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
+            .compile("codexhost_macos_navigation_failure");
+        println!("cargo:rustc-link-lib=framework=WebKit");
     }
     // Unbundled macOS debug runs (`npm start app`) need an embedded Info.plist
     // so WKWebView exposes `navigator.mediaDevices` for voice input.
@@ -65,6 +82,8 @@ fn main() {
                 "window_minimize",
                 "window_toggle_maximize",
                 "window_close",
+                "window_open_session",
+                "window_allow_foreground",
                 "window_set_theme",
                 "window_chrome_state",
                 "show_page_menu",
@@ -73,7 +92,13 @@ fn main() {
                 "window_zoom_step",
                 "window_zoom_set",
                 "shortcut_recording_set",
+                "resolve_host_route_dispatch",
+                "host_switch_state",
+                "host_switch_navigate",
+                "host_switch_return_home",
                 "startup_diagnostic_report",
+                "window_set_memory_draft",
+                "notification_take_click",
                 "notification_get_state",
                 "notification_request_permission",
                 "notification_set_enabled",

@@ -39,6 +39,8 @@ import {
   type ThreadAnswerResult,
   type ThreadCancelInput,
   type ThreadCancelResult,
+  type ThreadRenameInput,
+  type ThreadRenameResult,
   type DelegationThreadListItem,
   type ThreadListInput,
   type ThreadReadInput,
@@ -163,7 +165,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   readonly #remoteWaitPollIntervalsMs: readonly number[] | undefined;
   readonly #remoteOriginHops = new Map<string, number>();
   readonly #peerStartLocks = new Map<string, Promise<unknown>>();
-  readonly #peerStartCache = new Map<string, { configHash: string; result: unknown }>();
+  readonly #peerStartCache = new Map<
+    string,
+    { configHash: string; rawConfigHash?: string; result: unknown }
+  >();
   readonly #refs: ThreadRefsStore | undefined;
   readonly #environment: NodeJS.ProcessEnv | undefined;
 
@@ -422,6 +427,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   /** Handle an authenticated inbound Peer delegation request arriving over the local Client Channel. */
   async handlePeerDelegationChannelRequest(params: unknown): Promise<{ result: JsonValue }> {
     const result = await dispatchPeerDelegationRequest(this, params, {
+      normalizeStartSelection: async (input) =>
+        (await this.#registrationForStart(input)).normalizeStartSelection?.(input),
       roleHarness: async (slug, input) =>
         (await this.#registrationForStart(input)).roleHarness?.(slug),
       onRemoteThreadStarted: (threadId, hopCount) => {
@@ -846,6 +853,20 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.cancel(local.threadId, async () =>
       (await this.#registrationForThread(local.threadId)).cancel(local),
     );
+  }
+
+  async rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    if (typeof input.threadId !== "string" || !input.threadId.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+    }
+    if (typeof input.title !== "string" || !input.title.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
+    }
+    const registration = await this.#registrationForThread(input.threadId);
+    if (!registration.rename) {
+      throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+    }
+    return registration.rename({ threadId: input.threadId, title: input.title.trim() });
   }
 
   async read(input: ThreadReadInput) {

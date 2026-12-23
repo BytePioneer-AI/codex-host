@@ -309,7 +309,7 @@ html[data-windows-titlebar] .page-onboarding .shell-page {
 
 html[data-platform="darwin"]:not([data-fullscreen]) .page-onboarding .top-bar {
   top: 12px;
-  left: max(20px, calc(84px / var(--dsh-shell-zoom, 1)));
+  left: max(20px, calc(92px / var(--dsh-shell-zoom, 1)));
 }
 
 html[data-windows-titlebar] .page-onboarding .top-bar {
@@ -344,25 +344,17 @@ html[data-windows-titlebar] .page-onboarding .top-bar {
 .brand-icon {
   width: 20px;
   height: 20px;
-  border-radius: 6px;
-  background: #ffffff;
+  border-radius: 5px;
   display: grid;
   place-items: center;
-  box-shadow: 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
 }
 
-.brand-icon svg {
-  width: 15px;
-  height: 15px;
+.brand-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
   display: block;
-}
-
-.otter-body {
-  fill: var(--otter-body);
-}
-
-.otter-accent {
-  fill: var(--otter-accent);
 }
 
 .lang-toggle {
@@ -502,6 +494,18 @@ html[data-windows-titlebar] .page-onboarding .top-bar {
   flex-shrink: 0;
   background: #ffffff;
   box-shadow: 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+}
+
+.icon-tile--brand {
+  background: transparent;
+  box-shadow: none;
+}
+
+.icon-tile--brand img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  display: block;
 }
 
 .icon-tile--codex {
@@ -986,11 +990,9 @@ html[data-windows-titlebar] .page-onboarding .top-bar {
   position: relative;
   width: 66px;
   height: 66px;
-  border-radius: 18px;
-  background: #ffffff;
-  box-shadow:
-    0 0 0 0.5px rgba(15, 23, 42, 0.08),
-    0 12px 28px -10px rgba(16, 20, 26, 0.16);
+  border-radius: 16px;
+  background: transparent;
+  box-shadow: 0 12px 28px -10px rgba(16, 20, 26, 0.24);
   display: grid;
   place-items: center;
   margin-bottom: 22px;
@@ -1021,9 +1023,10 @@ html[data-windows-titlebar] .page-onboarding .top-bar {
   opacity: 0.36;
 }
 
-.loading-emblem svg {
-  width: 38px;
-  height: 38px;
+.loading-emblem img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
   display: block;
 }
 

@@ -4,7 +4,7 @@ codexhost has a proven Pi text Session and is adding Tool/Cancel Host semantics 
 
 The local baseline for this change is Claude Code `2.1.220` and official `@anthropic-ai/claude-agent-sdk` `0.3.220`; the SDK manifest declares that same Claude Code version. Initial ignored local experiments already established that the SDK can initialize without persisting an empty Session, preserve caller-assigned Session/User UUIDs, execute multiple Turns in one Query, resume and fork native history, surface Tool/Question callbacks, expose native structured patches, interrupt a running Tool, and continue afterward. They also exposed important edge behavior: clearing `settingSources` removes the local OAuth context, `result.subtype === "success"` can still carry `is_error === true`, Bash did not emit Tool Progress in the tested run, and Fork remaps message UUIDs.
 
-Paseo is an AGPL reference implementation, not a source dependency. Its Claude provider demonstrates a long-lived SDK Query, explicit process ownership, preallocated UUIDs, and permission routing, but also owns a large persistent Timeline and contains file-change inference paths that conflict with codexhost's single-source-of-truth and reliable-native-Patch rules.
+The target Adapter design uses a long-lived SDK Query, explicit process ownership, preallocated UUIDs, and permission routing, while avoiding any large persistent normalized Timeline or file-change inference paths that conflict with codexhost's single-source-of-truth and reliable-native-Patch rules.
 
 This change is a technical Gate. It must not race the Tool/Cancel change by editing shared production modules, and it must not turn Claude Code into a product-visible Agent.
 
@@ -25,7 +25,7 @@ This change is a technical Gate. It must not race the Tool/Cancel change by edit
 - No parsing of TUI text and no direct use of CLI `stream-json` as the preferred production seam when the official SDK exposes the required structured operation.
 - No scanning or import of the user's existing Claude Sessions.
 - No persistence of Prompt, Transcript, Tool output, credentials, account details, complete native IDs, or local absolute paths in Git.
-- No copying of Paseo code or adoption of its persisted normalized Timeline.
+- No adoption of a persisted normalized Timeline or copied third-party provider code.
 
 ## Decisions
 
@@ -37,7 +37,7 @@ The SDK provides typed `query()`, `startup()`, `Query.interrupt()`, `canUseTool`
 
 Alternative: directly implement the undocumented control-request protocol. Rejected because it duplicates the official SDK's request correlation, callback routing, process compatibility, and evolving message normalization.
 
-Alternative: reuse Paseo's Claude provider. Rejected because of AGPL boundaries, a much wider product model, Timeline persistence, and semantics that do not match codexhost.
+Alternative: reuse a third-party AGPL Claude provider. Rejected because of license boundaries, a much wider product model, Timeline persistence, and semantics that do not match codexhost.
 
 ### 2. Separate deterministic checks from real native behavior
 
@@ -99,13 +99,13 @@ The source Host Turn's Native Checkpoint therefore cannot serve as the derived S
 
 ### 10. Keep real evidence local and conclusions reviewable
 
-Raw JSONL, Session files, prompts, model text, complete IDs, account data, local paths, Tool output, stderr, and live reports remain under `.codexhost/claude-code-probe/`. Committed Fixtures use fixed synthetic values generated without reading local evidence. A tracked Chinese investigation record cites official package declarations, local command categories, sanitized scenario results, and Paseo reference paths without copying source.
+Raw JSONL, Session files, prompts, model text, complete IDs, account data, local paths, Tool output, stderr, and live reports remain under `.codexhost/claude-code-probe/`. Committed Fixtures use fixed synthetic values generated without reading local evidence. A tracked Chinese investigation record cites official package declarations, local command categories, and sanitized scenario results without copying external source.
 
 The Gate verdict is `PASS`, `FAIL`, or `BLOCKED` per scenario plus an overall recommendation. Missing installation/auth/network produces BLOCKED. A proven lifecycle or safety invariant failure produces FAIL. Optional Progress, unified patch strings, persistent permission actions, and catalogs are capability results rather than automatic failure unless required by the later slice.
 
 ### 11. Keep legal, distribution, and billing decisions outside the technical verdict
 
-The npm packages state that use is subject to Anthropic legal agreements. Paseo's documentation also warns that third-party Agent SDK use can have programmatic-usage billing rules, but this change cannot treat Paseo as the policy authority. The report records this as an unresolved release dependency and links the official package/legal references. It does not claim subscription entitlement, bundle redistribution rights, or billing behavior.
+The npm packages state that use is subject to Anthropic legal agreements. Third-party Agent SDK use can also involve programmatic-usage billing rules, so this change treats policy questions as unresolved release dependencies and links the official package/legal references. It does not claim subscription entitlement, bundle redistribution rights, or billing behavior.
 
 ## Risks / Trade-offs
 
@@ -114,7 +114,7 @@ The npm packages state that use is subject to Anthropic legal agreements. Paseo'
 - [User settings are required for OAuth but can load custom behavior] -> Separate inspect from live profiles, constrain Tool sets, use temporary cwd, and record exactly which setting sources each scenario loads.
 - [The SDK may clean only the direct child while Tools create descendants] -> Use process-spawn injection and platform process supervision in the future Adapter; Gate running Tool cancellation and bounded close explicitly.
 - [Native structured patches differ from Pi Unified Patch] -> Keep Host File Change semantic and define deterministic conversion in the concrete Adapter; do not weaken the reliable-native-data rule.
-- [Paseo offers useful behavior but carries incompatible design and license obligations] -> Cite behavior and independently implement; do not copy code or persisted Timeline semantics.
+- [External patterns carry incompatible design and license obligations] -> Independently implement only verified behavior; do not copy third-party code or persisted Timeline semantics.
 - [Official web documentation is unavailable in the current environment] -> Use exact official npm package declarations and local executable behavior as primary evidence; mark policy claims unresolved rather than relying on secondary prose.
 - [Parallel Tool/Cancel work changes the shared contract] -> Do not edit shared modules in this change; compare findings only after the Tool/Cancel change lands.
 
@@ -122,7 +122,7 @@ The npm packages state that use is subject to Anthropic legal agreements. Paseo'
 
 1. Add Gate-only dependencies, tooling, Hermetic tests, ignored local output, and explicit inspect/live commands.
 2. Reproduce the sanitized local scenarios and write the tracked investigation record.
-3. Validate the OpenSpec change and normal repository checks; audit that raw/native evidence and the ignored Paseo reference are not tracked.
+3. Validate the OpenSpec change and normal repository checks; audit that raw/native evidence is not tracked.
 4. Feed only confirmed cross-Harness semantic differences into the later `implement-claude-code-contract-slice` after Tool/Cancel lands.
 5. Remove the Gate-only SDK dependency if the later production Adapter chooses a different dependency owner; no runtime migration is required because this change adds no product path.
 

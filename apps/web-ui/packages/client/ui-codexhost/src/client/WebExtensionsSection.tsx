@@ -1,12 +1,13 @@
 /**
  * Unified Plugins workspace backed by the shared Host (`codexhost/extensions/*`).
  *
- * Designed with Kettu-inspired clarity: centered reading column, title row with direct Create and
+ * Designed for clarity: centered reading column, title row with direct Create and
  * Import actions, single sticky navigation bar (All / Installed | business categories + compact
  * search + Filter popover + More menu), Featured 3-column showcase cards, borderless 2-column
  * community rows, cross-mount snapshot caching, SWR catalog hydration, and non-blank fading icons.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ArrowUpDown, SlidersHorizontal, Upload } from "lucide-react";
 import {
   Button,
   IconCheckOutlineRegular,
@@ -17,8 +18,13 @@ import {
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
   IconSparkleRegular,
+  MenuSurface,
   Modal,
+  SlidingListHighlight,
+  SlidingTabs,
   Switch,
+  type SlidingTabOption,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -113,6 +119,7 @@ type SelectedRef =
 type Feedback = ExtensionsFeedback;
 
 const INSTALL_STAR_PRECHECK_TIMEOUT_MS = 3_500;
+const DROPDOWN_EXIT_MS = 140;
 /** Waits after each failed attempt to record the installed-plugins Star prompt as shown. */
 const STAR_BACKFILL_SHOWN_RETRY_MS = [1_000, 3_000, 0] as const;
 
@@ -202,83 +209,19 @@ export interface WebExtensionsFace {
 }
 
 function SlidersIcon(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <line x1="4" y1="6" x2="20" y2="6" />
-      <line x1="7" y1="12" x2="17" y2="12" />
-      <line x1="10" y1="18" x2="14" y2="18" />
-    </svg>
-  );
+  return <SlidersHorizontal size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function SortArrowsIcon(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="m7 15 3 3 3-3" />
-      <path d="M10 18V6" />
-      <path d="m17 9-3-3-3 3" />
-      <path d="M14 6v12" />
-    </svg>
-  );
+  return <ArrowUpDown size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function UploadArrowIcon(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <polyline points="17 8 12 3 7 8" />
-      <line x1="12" y1="3" x2="12" y2="15" />
-    </svg>
-  );
+  return <Upload size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function UpdateArrowIcon(): ReactNode {
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polyline points="17 11 12 6 7 11" />
-      <line x1="12" y1="6" x2="12" y2="18" />
-    </svg>
-  );
+  return <ArrowUp size={12} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function MarketSkeleton(): ReactNode {
@@ -288,16 +231,18 @@ function MarketSkeleton(): ReactNode {
         <div className={`${css.skeletonBar} ${css.skeletonHeading}`} />
         <div className={css.featuredGrid}>
           {[0, 1, 2].map((i) => (
-            <div key={i} className={css.skeletonFeaturedCard}>
-              <div className={css.featuredTop}>
+            <div key={i} className={css.skeletonCard}>
+              <div className={css.cardHeader}>
                 <div className={css.skeletonIcon} />
-                <div className={css.skeletonBtn} />
-              </div>
-              <div className={css.skeletonFeaturedBody}>
                 <div className={`${css.skeletonBar} ${css.skeletonTitle}`} />
-                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+              </div>
+              <div className={css.skeletonBody}>
                 <div className={`${css.skeletonBar} ${css.skeletonDesc}`} />
                 <div className={`${css.skeletonBar} ${css.skeletonDescShort}`} />
+              </div>
+              <div className={css.cardFooter}>
+                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+                <div className={css.skeletonBtn} />
               </div>
             </div>
           ))}
@@ -306,13 +251,19 @@ function MarketSkeleton(): ReactNode {
       <div className={css.section}>
         <div className={`${css.skeletonBar} ${css.skeletonHeading}`} />
         <div className={css.rowGrid}>
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className={css.skeletonRow}>
-              <div className={css.skeletonIcon} />
-              <div className={css.skeletonRowLines}>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className={css.skeletonCard}>
+              <div className={css.cardHeader}>
+                <div className={css.skeletonIcon} />
                 <div className={`${css.skeletonBar} ${css.skeletonTitle}`} />
-                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+              </div>
+              <div className={css.skeletonBody}>
                 <div className={`${css.skeletonBar} ${css.skeletonDesc}`} />
+                <div className={`${css.skeletonBar} ${css.skeletonDescShort}`} />
+              </div>
+              <div className={css.cardFooter}>
+                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+                <div className={css.skeletonBtn} />
               </div>
             </div>
           ))}
@@ -326,12 +277,18 @@ function InstalledSkeleton(): ReactNode {
   return (
     <div className={css.rowGrid} aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
-        <div key={i} className={css.skeletonRow}>
-          <div className={css.skeletonIcon} />
-          <div className={css.skeletonRowLines}>
+        <div key={i} className={css.skeletonCard}>
+          <div className={css.cardHeader}>
+            <div className={css.skeletonIcon} />
             <div className={`${css.skeletonBar} ${css.skeletonTitle}`} />
-            <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+          </div>
+          <div className={css.skeletonBody}>
             <div className={`${css.skeletonBar} ${css.skeletonDesc}`} />
+            <div className={`${css.skeletonBar} ${css.skeletonDescShort}`} />
+          </div>
+          <div className={css.cardFooter}>
+            <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+            <div className={css.skeletonBtn} />
           </div>
         </div>
       ))}
@@ -1576,6 +1533,43 @@ export function WebExtensionsSection({
     }
   };
   const supportsOpenPage = Boolean(adapter.openPage || selectPage);
+  const sortPresence = usePresenceExit(
+    sortMenuOpen && !isInstalledView && listView.kind !== "disabled",
+    DROPDOWN_EXIT_MS,
+  );
+  const filterPresence = usePresenceExit(
+    filterMenuOpen && listView.kind !== "disabled",
+    DROPDOWN_EXIT_MS,
+  );
+  const morePresence = usePresenceExit(
+    moreMenuOpen && listView.kind !== "disabled",
+    DROPDOWN_EXIT_MS,
+  );
+  const installedCount = listView.kind === "ready" ? extensions.length : null;
+  const navTabOptions = useMemo<SlidingTabOption<NavView>[]>(
+    () => [
+      { value: "all", label: t("extensions.tabAll") },
+      {
+        value: "installed",
+        label: (
+          <span className={css.navTabInstalled}>
+            <span>
+              {installedCount !== null
+                ? t("extensions.tabInstalled", { count: String(installedCount) })
+                : t("extensions.installed")}
+            </span>
+            {hasInstalledUpdates && <span className={css.tabUpdateDot} aria-hidden="true" />}
+          </span>
+        ),
+        title: hasInstalledUpdates ? t("extensions.installedUpdatesAvailable") : undefined,
+      },
+      ...availableCategories.map((cat) => ({
+        value: cat,
+        label: categoryLabelForLocale(cat, contentLocale),
+      })),
+    ],
+    [availableCategories, contentLocale, hasInstalledUpdates, installedCount, t],
+  );
 
   if (selectedPage !== null && renderStandalonePage) {
     return (
@@ -1626,43 +1620,45 @@ export function WebExtensionsSection({
           ? "installed"
           : "installed-disabled";
 
+    const archived = isHostExtensionArchived(entry);
     const actionButton =
       installState === "available" ? (
-        <button
-          type="button"
-          className={css.quietInstallButton}
+        <Button
+          variant={archived ? "outline" : "tinted"}
+          size="sm"
+          className={css.cardActionBtn}
           data-action="install"
           disabled={controlsDisabled}
           aria-busy={isInstalling}
           onClick={() => handleInstallMarket(entry)}
         >
           {t(isInstalling ? "extensions.installing" : "extensions.install")}
-        </button>
+        </Button>
       ) : installState === "update" && validInstalled ? (
-        <button
-          type="button"
-          className={css.updateButton}
+        <Button
+          variant="tinted"
+          size="sm"
+          className={css.cardActionBtn}
           data-action="update"
           disabled={controlsDisabled}
           aria-busy={isUpdating}
+          icon={!isUpdating ? <UpdateArrowIcon /> : undefined}
           title={t("extensions.updateToVersion", { version: entry.version.replace(/^v/u, "") })}
           onClick={() => handleUpdate(validInstalled, entry)}
         >
-          {!isUpdating && <UpdateArrowIcon />}
-          <span>
-            {t(
-              isUpdating
-                ? "extensions.updating"
-                : isHostUpdateFailed
-                  ? "extensions.retryUpdate"
-                  : "extensions.update",
-            )}
-          </span>
-        </button>
+          {t(
+            isUpdating
+              ? "extensions.updating"
+              : isHostUpdateFailed
+                ? "extensions.retryUpdate"
+                : "extensions.update",
+          )}
+        </Button>
       ) : installState === "installed-disabled" ? (
-        <button
-          type="button"
-          className={css.installedDisabledButton}
+        <Button
+          variant="ghost"
+          size="sm"
+          className={css.cardActionBtn}
           data-action="installed-disabled"
           disabled={isEntryBusy || recovering}
           title={t("extensions.installedDisabledBadge")}
@@ -1674,13 +1670,15 @@ export function WebExtensionsSection({
         >
           <span className={css.installedOffDot} aria-hidden="true" />
           <span>{t("extensions.installedDisabledBadge")}</span>
-        </button>
+        </Button>
       ) : (
-        <button
-          type="button"
-          className={layout === "featured" ? css.featuredInstalledButton : css.installedButton}
+        <Button
+          variant="outline"
+          size="sm"
+          className={`${css.cardActionBtn} ${css.installedStateBtn}`}
           data-action="installed"
           disabled={isEntryBusy || recovering}
+          icon={<InstalledCheckIcon />}
           title={t("extensions.installedBadge")}
           aria-label={t("extensions.installedBadge")}
           onClick={() => {
@@ -1688,9 +1686,8 @@ export function WebExtensionsSection({
             setSelectedRef({ kind: "market", id: entry.id });
           }}
         >
-          <InstalledCheckIcon />
-          {layout !== "featured" && <span>{t("extensions.installedBadge")}</span>}
-        </button>
+          {t("extensions.installedBadge")}
+        </Button>
       );
 
     const marketStatusDot = isHostUpdateFailed
@@ -1865,28 +1862,27 @@ export function WebExtensionsSection({
                   version: catalogEntry.version.replace(/^v/u, ""),
                 }),
                 action: (
-                  <button
-                    type="button"
-                    className={css.inlineUpdateButton}
+                  <Button
+                    variant="tinted"
+                    size="sm"
+                    className={css.cardActionBtn}
                     data-action="update-extension"
                     disabled={controlsDisabled || !canInstall}
                     aria-busy={isUpdating}
+                    icon={!isUpdating ? <UpdateArrowIcon /> : undefined}
                     title={t("extensions.updateToVersion", {
                       version: catalogEntry.version.replace(/^v/u, ""),
                     })}
                     onClick={() => handleUpdate(validItem, catalogEntry)}
                   >
-                    {!isUpdating && <UpdateArrowIcon />}
-                    <span>
-                      {t(
-                        isUpdating
-                          ? "extensions.updating"
-                          : isHostUpdateFailed
-                            ? "extensions.retryUpdate"
-                            : "extensions.update",
-                      )}
-                    </span>
-                  </button>
+                    {t(
+                      isUpdating
+                        ? "extensions.updating"
+                        : isHostUpdateFailed
+                          ? "extensions.retryUpdate"
+                          : "extensions.update",
+                    )}
+                  </Button>
                 ),
               }
             : undefined
@@ -1897,16 +1893,17 @@ export function WebExtensionsSection({
         t={t}
         secondaryAction={
           canOpenPage && validItem ? (
-            <button
-              type="button"
-              className={css.openPageButton}
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.cardActionBtn}
               data-action="open-page"
               data-extension-id={validItem.id}
               disabled={controlsDisabled}
               onClick={() => handleOpenPage(validItem)}
             >
               {t("extensions.page.open")}
-            </button>
+            </Button>
           ) : undefined
         }
         actionControl={
@@ -1938,29 +1935,31 @@ export function WebExtensionsSection({
         <p className={css.subtitle}>{t("extensions.subtitle")}</p>
         {listView.kind !== "disabled" && (
           <div className={css.heroActions}>
-            <button
-              type="button"
-              className={css.createHeaderButton}
+            <Button
+              variant="tinted"
+              size="sm"
+              className={css.headerActionButton}
               data-action="open-create"
               disabled={recovering}
+              icon={<IconSparkleRegular size={13} />}
               onClick={() => setCreateOpen(true)}
             >
-              <IconSparkleRegular size={13} />
-              <span>{t("extensions.create.button")}</span>
-            </button>
-            <button
-              type="button"
-              className={css.importHeaderButton}
+              {t("extensions.create.button")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.headerActionButton}
               data-action="open-import"
               disabled={!canMutate || !canInstall || recovering || manualInstalling}
+              icon={<UploadArrowIcon />}
               onClick={() => {
                 setInstallError(null);
                 setInstallOpen(true);
               }}
             >
-              <UploadArrowIcon />
-              <span>{t("extensions.add")}</span>
-            </button>
+              {t("extensions.add")}
+            </Button>
           </div>
         )}
         {onClose !== undefined && (
@@ -1973,49 +1972,20 @@ export function WebExtensionsSection({
       {/* Single sticky bar: All + Installed | categories on left; Search + Filter + More on right */}
       {listView.kind !== "disabled" && (
         <div className={css.stickyBar}>
-          <nav className={css.navTabs} role="tablist" aria-label={t("extensions.tabListLabel")}>
-            <button
-              type="button"
-              role="tab"
-              className={css.navTab}
-              aria-selected={activeView === "all"}
-              onClick={() => setActiveView("all")}
-            >
-              {t("extensions.tabAll")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className={`${css.navTab} ${css.navTabInstalled}`}
-              aria-selected={activeView === "installed"}
-              aria-description={
-                hasInstalledUpdates ? t("extensions.installedUpdatesAvailable") : undefined
-              }
-              onClick={() => setActiveView("installed")}
-            >
-              <span>
-                {listView.kind === "ready"
-                  ? t("extensions.tabInstalled", { count: String(extensions.length) })
-                  : t("extensions.installed")}
-              </span>
-              {hasInstalledUpdates && <span className={css.tabUpdateDot} aria-hidden="true" />}
-            </button>
-            {availableCategories.length > 0 && (
-              <span className={css.navDivider} aria-hidden="true" />
-            )}
-            {availableCategories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                role="tab"
-                className={css.navTab}
-                aria-selected={activeView === cat}
-                onClick={() => setActiveView(cat)}
-              >
-                {categoryLabelForLocale(cat, contentLocale)}
-              </button>
-            ))}
-          </nav>
+          <SlidingTabs
+            className={
+              availableCategories.length > 0
+                ? `${css.navTabs} ${css.navTabsWithDivider}`
+                : css.navTabs
+            }
+            variant="ghost"
+            size="md"
+            kind="tabs"
+            aria-label={t("extensions.tabListLabel")}
+            value={activeView}
+            options={navTabOptions}
+            onChange={setActiveView}
+          />
 
           <div className={css.barActions}>
             <div className={css.searchBox}>
@@ -2068,43 +2038,55 @@ export function WebExtensionsSection({
                   <IconChevronDownOutlineRegular size={11} />
                 </button>
 
-                {sortMenuOpen && (
-                  <div
+                {sortPresence.mounted && (
+                  <MenuSurface
+                    compact
+                    animateSide="bottom"
+                    animateAlign="end"
+                    leaving={sortPresence.leaving}
                     className={`${css.menu} ${css.menuCompact}`}
                     role="menu"
                     aria-label={t("extensions.sort.label")}
                     data-sort-options
                   >
-                    {SORT_MODE_ORDER.map((mode) => {
-                      const selected = sortMode === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={selected}
-                          data-sort-option={mode}
-                          className={`${css.menuItem} ${css.menuItemRadio}`}
-                          onClick={() => {
-                            setSortMode(mode);
-                            setMarket((prev) =>
-                              prev.rankingLikes === prev.likes
-                                ? prev
-                                : { ...prev, rankingLikes: prev.likes },
-                            );
-                            setSortMenuOpen(false);
-                          }}
-                        >
-                          <span>{sortModeLabel(mode, t)}</span>
-                          {selected && (
-                            <span className={css.menuCheck} aria-hidden="true">
-                              <IconCheckOutlineRegular size={13} />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                    <SlidingListHighlight
+                      className={css.menuList}
+                      role="presentation"
+                      itemSelector='[role="menuitem"], [role="menuitemradio"]'
+                      disabled={sortPresence.leaving}
+                    >
+                      {SORT_MODE_ORDER.map((mode) => {
+                        const selected = sortMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            data-sort-option={mode}
+                            className={`${css.menuItem} ${css.menuItemRadio}`}
+                            onClick={() => {
+                              if (sortPresence.leaving) return;
+                              setSortMode(mode);
+                              setMarket((prev) =>
+                                prev.rankingLikes === prev.likes
+                                  ? prev
+                                  : { ...prev, rankingLikes: prev.likes },
+                              );
+                              setSortMenuOpen(false);
+                            }}
+                          >
+                            <span>{sortModeLabel(mode, t)}</span>
+                            {selected && (
+                              <span className={css.menuCheck} aria-hidden="true">
+                                <IconCheckOutlineRegular size={13} />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </SlidingListHighlight>
+                  </MenuSurface>
                 )}
               </div>
             )}
@@ -2135,38 +2117,50 @@ export function WebExtensionsSection({
                 <IconChevronDownOutlineRegular size={11} />
               </button>
 
-              {filterMenuOpen && (
-                <div
+              {filterPresence.mounted && (
+                <MenuSurface
+                  compact
+                  animateSide="bottom"
+                  animateAlign="end"
+                  leaving={filterPresence.leaving}
                   className={`${css.menu} ${css.menuCompact}`}
                   role="menu"
                   aria-label={t("extensions.filter.label")}
                   data-capability-filters
                 >
-                  {CAPABILITY_FILTER_ORDER.map((filter) => {
-                    const selected = capabilityFilter === filter;
-                    return (
-                      <button
-                        key={filter}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        data-capability-filter={filter}
-                        className={`${css.menuItem} ${css.menuItemRadio}`}
-                        onClick={() => {
-                          setCapabilityFilter(filter);
-                          setFilterMenuOpen(false);
-                        }}
-                      >
-                        <span>{capabilityFilterLabel(filter, t)}</span>
-                        {selected && (
-                          <span className={css.menuCheck} aria-hidden="true">
-                            <IconCheckOutlineRegular size={13} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <SlidingListHighlight
+                    className={css.menuList}
+                    role="presentation"
+                    itemSelector='[role="menuitem"], [role="menuitemradio"]'
+                    disabled={filterPresence.leaving}
+                  >
+                    {CAPABILITY_FILTER_ORDER.map((filter) => {
+                      const selected = capabilityFilter === filter;
+                      return (
+                        <button
+                          key={filter}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          data-capability-filter={filter}
+                          className={`${css.menuItem} ${css.menuItemRadio}`}
+                          onClick={() => {
+                            if (filterPresence.leaving) return;
+                            setCapabilityFilter(filter);
+                            setFilterMenuOpen(false);
+                          }}
+                        >
+                          <span>{capabilityFilterLabel(filter, t)}</span>
+                          {selected && (
+                            <span className={css.menuCheck} aria-hidden="true">
+                              <IconCheckOutlineRegular size={13} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </SlidingListHighlight>
+                </MenuSurface>
               )}
             </div>
 
@@ -2190,119 +2184,141 @@ export function WebExtensionsSection({
                 <IconEllipsisOutlineRegular size={16} />
               </button>
 
-              {moreMenuOpen && (
-                <div className={css.menu} role="menu" aria-label={t("extensions.moreActions")}>
-                  <div className={css.menuHeading}>{t("extensions.languageMenuLabel")}</div>
-                  {(
-                    [
-                      ["system", t("extensions.contentLocaleFollowSystem")],
-                      ["zh-CN", t("extensions.contentLocaleZh")],
-                      ["en", t("extensions.contentLocaleEn")],
-                    ] as const
-                  ).map(([value, label]) => {
-                    const selected = contentLocalePref === value;
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        className={`${css.menuItem} ${css.menuItemRadio}`}
-                        onClick={() => {
-                          selectContentLocale(value);
-                          setMoreMenuOpen(false);
-                        }}
-                      >
-                        <span>{label}</span>
-                        {selected && (
-                          <span className={css.menuCheck} aria-hidden="true">
-                            <IconCheckOutlineRegular size={13} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                  <div className={css.menuDivider} role="separator" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={css.menuItem}
-                    disabled={recovering || market.loading}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      handleRefreshAll();
-                    }}
+              {morePresence.mounted && (
+                <MenuSurface
+                  compact
+                  animateSide="bottom"
+                  animateAlign="end"
+                  leaving={morePresence.leaving}
+                  className={css.menu}
+                  role="menu"
+                  aria-label={t("extensions.moreActions")}
+                >
+                  <SlidingListHighlight
+                    className={css.menuList}
+                    role="presentation"
+                    itemSelector='[role="menuitem"], [role="menuitemradio"]'
+                    disabled={morePresence.leaving}
                   >
-                    <IconRefreshOutlineRegular size={13} />
-                    <span>{t("extensions.refreshMarket")}</span>
-                  </button>
-                  {canMutate && (
-                    <>
-                      <div className={css.menuDivider} role="separator" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`${css.menuItem} ${css.menuItemDanger}`}
-                        disabled={hasPendingTasks}
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          setRecoverOpen(true);
-                        }}
-                      >
-                        {t("extensions.recover.action")}
-                      </button>
-                    </>
-                  )}
-                  {(adapter.extraMenuActions ?? []).map((extra) => (
-                    <div key={extra.id}>
-                      {extra.dividerBefore && <div className={css.menuDivider} role="separator" />}
-                      {extra.kind === "link" ? (
-                        <a
-                          className={css.menuItem}
-                          role="menuitem"
-                          href={extra.href}
-                          onClick={() => setMoreMenuOpen(false)}
+                    <div className={css.menuHeading}>{t("extensions.languageMenuLabel")}</div>
+                    {(
+                      [
+                        ["system", t("extensions.contentLocaleFollowSystem")],
+                        ["zh-CN", t("extensions.contentLocaleZh")],
+                        ["en", t("extensions.contentLocaleEn")],
+                      ] as const
+                    ).map(([value, label]) => {
+                      const selected = contentLocalePref === value;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={`${css.menuItem} ${css.menuItemRadio}`}
+                          onClick={() => {
+                            if (morePresence.leaving) return;
+                            selectContentLocale(value);
+                            setMoreMenuOpen(false);
+                          }}
                         >
-                          {extra.sublabel ? (
-                            <span className={css.menuItemCopy}>
-                              <span>{extra.label}</span>
-                              <code className={css.menuItemSub}>{extra.sublabel}</code>
+                          <span>{label}</span>
+                          {selected && (
+                            <span className={css.menuCheck} aria-hidden="true">
+                              <IconCheckOutlineRegular size={13} />
                             </span>
-                          ) : (
-                            extra.label
                           )}
-                        </a>
-                      ) : (
+                        </button>
+                      );
+                    })}
+                    <div className={css.menuDivider} role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={css.menuItem}
+                      disabled={recovering || market.loading}
+                      onClick={() => {
+                        if (morePresence.leaving) return;
+                        setMoreMenuOpen(false);
+                        handleRefreshAll();
+                      }}
+                    >
+                      <IconRefreshOutlineRegular size={13} />
+                      <span>{t("extensions.refreshMarket")}</span>
+                    </button>
+                    {canMutate && (
+                      <>
+                        <div className={css.menuDivider} role="separator" />
                         <button
                           type="button"
                           role="menuitem"
-                          className={css.menuItem}
-                          data-extra-menu-action={extra.id}
+                          data-danger=""
+                          className={`${css.menuItem} ${css.menuItemDanger}`}
+                          disabled={hasPendingTasks}
                           onClick={() => {
+                            if (morePresence.leaving) return;
                             setMoreMenuOpen(false);
-                            void Promise.resolve(extra.onSelect()).then(
-                              (result) => {
-                                if (result && mountedRef.current) setFeedback(result);
-                              },
-                              () => {
-                                // Action callback handles its own failure feedback.
-                              },
-                            );
+                            setRecoverOpen(true);
                           }}
                         >
-                          {extra.sublabel ? (
-                            <span className={css.menuItemCopy}>
-                              <span>{extra.label}</span>
-                              <code className={css.menuItemSub}>{extra.sublabel}</code>
-                            </span>
-                          ) : (
-                            extra.label
-                          )}
+                          {t("extensions.recover.action")}
                         </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                      </>
+                    )}
+                    {(adapter.extraMenuActions ?? []).map((extra) => (
+                      <div key={extra.id}>
+                        {extra.dividerBefore && (
+                          <div className={css.menuDivider} role="separator" />
+                        )}
+                        {extra.kind === "link" ? (
+                          <a
+                            className={css.menuItem}
+                            role="menuitem"
+                            href={extra.href}
+                            onClick={() => setMoreMenuOpen(false)}
+                          >
+                            {extra.sublabel ? (
+                              <span className={css.menuItemCopy}>
+                                <span>{extra.label}</span>
+                                <code className={css.menuItemSub}>{extra.sublabel}</code>
+                              </span>
+                            ) : (
+                              extra.label
+                            )}
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={css.menuItem}
+                            data-extra-menu-action={extra.id}
+                            onClick={() => {
+                              if (morePresence.leaving) return;
+                              setMoreMenuOpen(false);
+                              void Promise.resolve(extra.onSelect()).then(
+                                (result) => {
+                                  if (result && mountedRef.current) setFeedback(result);
+                                },
+                                () => {
+                                  // Action callback handles its own failure feedback.
+                                },
+                              );
+                            }}
+                          >
+                            {extra.sublabel ? (
+                              <span className={css.menuItemCopy}>
+                                <span>{extra.label}</span>
+                                <code className={css.menuItemSub}>{extra.sublabel}</code>
+                              </span>
+                            ) : (
+                              extra.label
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </SlidingListHighlight>
+                </MenuSurface>
               )}
             </div>
           </div>
@@ -2374,7 +2390,7 @@ export function WebExtensionsSection({
                   <p className={css.emptyDesc}>{t("extensions.emptyHint")}</p>
                 </div>
                 <div className={css.emptyActions}>
-                  <Button variant="primary" size="sm" onClick={() => setActiveView("all")}>
+                  <Button variant="tinted" size="sm" onClick={() => setActiveView("all")}>
                     {t("extensions.goToMarket")}
                   </Button>
                   <Button

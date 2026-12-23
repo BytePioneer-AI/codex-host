@@ -51,6 +51,8 @@ import {
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
   HARNESS_PREFERENCES_GET_METHOD,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
+  harnessNormalizeSelectionParamsSchema,
   HARNESS_PREFERENCES_PATCH_METHOD,
   harnessAccountInspectParamsSchema,
   harnessAccountInspectResultSchema,
@@ -81,6 +83,21 @@ import {
   SESSIONS_RECYCLE_METHOD,
   sessionsRecycleParamsSchema,
   sessionsRecycleResultSchema,
+  STORAGE_CACHE_CLEAN_METHOD,
+  storageCacheCleanParamsSchema,
+  STORAGE_OPEN_FOLDER_METHOD,
+  storageOpenFolderParamsSchema,
+  STORAGE_SUMMARY_METHOD,
+  storageSummaryParamsSchema,
+  isStorageRpcMethod,
+  WORKTREE_STORAGE_CLEAN_METHOD,
+  worktreeStorageCleanParamsSchema,
+  WORKTREE_STORAGE_LIST_METHOD,
+  worktreeStorageListParamsSchema,
+  WORKTREE_STORAGE_SETTINGS_GET_METHOD,
+  worktreeStorageSettingsGetParamsSchema,
+  WORKTREE_STORAGE_SETTINGS_SET_METHOD,
+  worktreeStorageSettingsSetParamsSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessAuthParams,
@@ -95,6 +112,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import type { CodexAuthCapability } from "./account/codex-auth.js";
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
@@ -133,6 +151,39 @@ import {
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  cleanManagedWorktrees,
+  cleanStorageCache,
+  getStorageSummary,
+  getWorktreeStorageSettings,
+  listManagedWorktrees,
+  openStorageFolder,
+  setWorktreeStorageSettings,
+} from "./worktree-storage.js";
+
+async function readRunningSharedHostBuildDirs(
+  environment: NodeJS.ProcessEnv,
+): Promise<readonly string[]> {
+  const dataDir = codexhostDataDirectory(environment);
+  let record: unknown;
+  try {
+    record = JSON.parse(await readFile(path.join(dataDir, "shared-host-ready.json"), "utf8"));
+  } catch {
+    return [];
+  }
+  if (!record || typeof record !== "object" || Array.isArray(record)) return [];
+  const { pid, runtime } = record as { pid?: unknown; runtime?: unknown };
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return [];
+  if (typeof runtime !== "string" || runtime.length === 0) return [];
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return [];
+  }
+  return [runtime];
+}
 
 /** The Host state and handlers that Host-level Desktop control requests act on. */
 export interface DesktopControlRequestHost {
@@ -144,6 +195,7 @@ export interface DesktopControlRequestHost {
   readonly environment: NodeJS.ProcessEnv;
   readonly hostExtensions: HostExtensionManager | undefined;
   readonly preferences: HarnessPreferencesStore;
+  sessionCatalog?(threadId: string, harnessId: string): HarnessModelCatalog | undefined;
   inspectCodexModels(): Promise<HarnessModelCatalog | undefined>;
   readonly displaySettings: HarnessDisplaySettingsStore;
   readonly launchSettings: HarnessLaunchSettingsStore;
@@ -155,6 +207,8 @@ export interface DesktopControlRequestHost {
   readonly codexEngine?: CodexEngineController;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
   listLoadedSessions(): LoadedSession[];
+  listActiveWorktreePaths?(): Promise<readonly string[]> | readonly string[];
+  listKnownRepoPaths?(): Promise<readonly string[]> | readonly string[];
   applyHarnessPreferences(snapshot: HarnessPreferenceSnapshot): void;
   attachUsageStatistics(): void;
   inspectHarnessAccount(
@@ -275,6 +329,10 @@ function shouldPrepareAuthSessionInterrupt(
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
+  readonly #migrationCatalogs = new WeakMap<
+    HarnessAdapter,
+    { catalog: HarnessModelCatalog; until: number }
+  >();
   readonly #installationTasks = new HarnessInstallationTasks();
   readonly #codexInstallationTasks = new CodexInstallationTasks();
   readonly #authAuthenticated = new Map<string, boolean>();
@@ -445,6 +503,35 @@ export class DesktopControlRequests {
       });
       return true;
     }
+    if (request.method === HARNESS_NORMALIZE_SELECTION_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const parsed = harnessNormalizeSelectionParamsSchema.safeParse(request.params);
+        if (!parsed.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid Harness selection"));
+          return;
+        }
+        const { harnessId, threadId, cwd, ...saved } = parsed.data;
+        await this.#host.waitForPlugins();
+        const adapter = this.#host.externalAdapters.get(harnessId as ExternalHarnessId);
+        const selection = await normalizeAdapterSelection(
+          adapter,
+          saved,
+          cwd,
+          threadId ? this.#host.sessionCatalog?.(threadId, harnessId) : undefined,
+        );
+        await this.#host.writeJson(
+          rpcEnvelope(request, {
+            result: jsonValueSchema.parse({
+              ...(selection.model ? { model: selection.model } : {}),
+              ...(selection.thinkingOptionId
+                ? { thinkingOptionId: selection.thinkingOptionId }
+                : {}),
+            }),
+          }),
+        );
+      });
+      return true;
+    }
     if (
       request.method === HARNESS_PREFERENCES_GET_METHOD ||
       request.method === HARNESS_PREFERENCES_PATCH_METHOD
@@ -452,6 +539,7 @@ export class DesktopControlRequests {
       this.#host.dispatchReply(request, async () => {
         try {
           const migrateModels = storedPreferenceModelMigration({
+            catalogs: this.#migrationCatalogs,
             adapters: this.#host.externalAdapters,
             loadAdapters: () => this.#host.waitForPlugins(),
             inspectCodex: () => this.#host.inspectCodexModels(),
@@ -581,6 +669,105 @@ export class DesktopControlRequests {
       await this.#host.writeJson(rpcEnvelope(request, { result: this.#host.listLoadedSessions() }));
       return true;
     }
+    if (isStorageRpcMethod(request.method)) {
+      this.#host.dispatchReply(request, async () => {
+        const activeHostBuildDirs = await readRunningSharedHostBuildDirs(this.#host.environment);
+        const storageOptions = {
+          environment: this.#host.environment,
+          ...(activeHostBuildDirs.length > 0 ? { activeHostBuildDirs } : {}),
+          ...(this.#host.listActiveWorktreePaths
+            ? { activeWorktreePaths: () => this.#host.listActiveWorktreePaths!() }
+            : {}),
+          ...(this.#host.listKnownRepoPaths
+            ? { knownRepoPaths: () => this.#host.listKnownRepoPaths!() }
+            : {}),
+        };
+        try {
+          let result: unknown;
+          if (request.method === WORKTREE_STORAGE_SETTINGS_GET_METHOD) {
+            const parsed = worktreeStorageSettingsGetParamsSchema.safeParse(request.params ?? {});
+            if (!parsed.success) {
+              await this.#host.writeJson(
+                rpcError(request, -32602, "Invalid worktree storage settings get params"),
+              );
+              return;
+            }
+            result = await getWorktreeStorageSettings(this.#host.environment);
+          } else if (request.method === WORKTREE_STORAGE_SETTINGS_SET_METHOD) {
+            const parsed = worktreeStorageSettingsSetParamsSchema.safeParse(request.params);
+            if (!parsed.success) {
+              await this.#host.writeJson(
+                rpcError(request, -32602, "Invalid worktree storage settings params"),
+              );
+              return;
+            }
+            result = await setWorktreeStorageSettings(parsed.data, storageOptions);
+          } else if (request.method === WORKTREE_STORAGE_LIST_METHOD) {
+            const parsed = worktreeStorageListParamsSchema.safeParse(request.params ?? {});
+            if (!parsed.success) {
+              await this.#host.writeJson(
+                rpcError(request, -32602, "Invalid worktree storage list params"),
+              );
+              return;
+            }
+            result = await listManagedWorktrees(parsed.data, storageOptions);
+          } else if (request.method === WORKTREE_STORAGE_CLEAN_METHOD) {
+            const parsed = worktreeStorageCleanParamsSchema.safeParse(request.params);
+            if (!parsed.success) {
+              await this.#host.writeJson(
+                rpcError(request, -32602, "Invalid worktree storage clean params"),
+              );
+              return;
+            }
+            result = await cleanManagedWorktrees(parsed.data, storageOptions);
+          } else if (request.method === STORAGE_SUMMARY_METHOD) {
+            const parsed = storageSummaryParamsSchema.safeParse(request.params ?? {});
+            if (!parsed.success) {
+              await this.#host.writeJson(
+                rpcError(request, -32602, "Invalid storage summary params"),
+              );
+              return;
+            }
+            result = await getStorageSummary(parsed.data, storageOptions);
+          } else if (request.method === STORAGE_CACHE_CLEAN_METHOD) {
+            const parsed = storageCacheCleanParamsSchema.safeParse(request.params ?? {});
+            if (!parsed.success) {
+              await this.#host.writeJson(
+                rpcError(request, -32602, "Invalid storage cache clean params"),
+              );
+              return;
+            }
+            result = await cleanStorageCache(parsed.data, storageOptions);
+          } else if (request.method === STORAGE_OPEN_FOLDER_METHOD) {
+            const parsed = storageOpenFolderParamsSchema.safeParse(request.params);
+            if (!parsed.success) {
+              await this.#host.writeJson(rpcError(request, -32602, "Invalid open folder params"));
+              return;
+            }
+            result = await openStorageFolder(parsed.data, storageOptions);
+          }
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          if (error instanceof DelegationControlError) {
+            const code =
+              error.code === "INVALID_ARGUMENT"
+                ? -32602
+                : error.code === "FORBIDDEN"
+                  ? -32003
+                  : error.code === "CONFLICT"
+                    ? -32009
+                    : -32000;
+            await this.#host.writeJson(rpcError(request, code, error.message));
+            return;
+          }
+          this.#host.diagnose(error);
+          await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
+        }
+      });
+      return true;
+    }
     if (request.method === SESSIONS_RECYCLE_METHOD) {
       this.#host.dispatchReply(request, async () => {
         const params = sessionsRecycleParamsSchema.safeParse(request.params ?? {});
@@ -633,10 +820,7 @@ export class DesktopControlRequests {
     if (
       request.method === "codexhost/update/check" ||
       request.method === "codexhost/update/start" ||
-      request.method === "codexhost/update/status" ||
-      request.method === "codexhost/update/macos-signing/status" ||
-      request.method === "codexhost/update/macos-signing/setup" ||
-      request.method === "codexhost/update/macos-signing/remove"
+      request.method === "codexhost/update/status"
     ) {
       this.#host.dispatchReply(request, () => this.#host.handleUpdateRequest(request));
       return true;

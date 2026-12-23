@@ -369,7 +369,9 @@ export default defineConfig({
   ],
   build: {
     target: "es2022",
-    sourcemap: true,
+    // Emit .map files without appending sourceMappingURL comments so dev and release builds
+    // produce identical chunk bytes and SHA-256 SRI digests.
+    sourcemap: "hidden",
     rollupOptions: {
       input: {
         index: src("./index.html"),

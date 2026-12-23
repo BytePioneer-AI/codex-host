@@ -1,0 +1,41 @@
+/* Token-backed shimmer skeleton that pauses under prefers-reduced-motion. */
+
+.root {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  width: 100%;
+  height: 16px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-skeleton, var(--dsw-alias-interactive-bg-hover));
+}
+
+.root::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent) 50%,
+    transparent 100%
+  );
+  animation: dsh-skeleton-shimmer calc(var(--dsw-duration-slow) * 5) var(--dsw-ease-out) infinite;
+}
+
+@keyframes dsh-skeleton-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root::after {
+    animation: none;
+    display: none;
+  }
+}

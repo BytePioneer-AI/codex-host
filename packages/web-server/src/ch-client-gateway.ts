@@ -24,7 +24,9 @@ import {
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
+  STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -199,11 +201,14 @@ export async function serveChClientGateway(
         });
         return;
       }
-      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+      if (
+        input.method === RELATED_THREADS_HOST_READ_METHOD ||
+        input.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD
+      ) {
         await reply(403, {
           error: {
             code: -32601,
-            message: "Related Thread Host read is internal to the Web server",
+            message: "Related Thread Host method is internal to the Web server",
           },
         });
         return;
@@ -247,6 +252,15 @@ export async function serveChClientGateway(
       }
       if (input.method === EXTENSION_STAR_BACKFILL_SET_METHOD && !localOwner) {
         await reply(200, { result: { status: "failed", starred: 0 } });
+        return;
+      }
+      if (input.method === STORAGE_OPEN_FOLDER_METHOD && !localOwner) {
+        await reply(403, {
+          error: {
+            code: -32003,
+            message: "Opening local folders is restricted to local clients",
+          },
+        });
         return;
       }
       if (input.method === PRODUCT_TELEMETRY_SIGNAL_METHOD) {

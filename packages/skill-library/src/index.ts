@@ -3,10 +3,12 @@ import { join, resolve } from "node:path";
 
 import {
   globalRoots,
+  projectAncestors,
   projectRoots,
   SKILL_LIBRARY_LIMITS as limits,
   type SkillRoot,
 } from "./directories.js";
+import { dedupeSkillRoots, expandHome, ompRoots } from "./omp-plugins.js";
 import { exists, scanRoot, type LibrarySkill, type RootSnapshot } from "./scan.js";
 
 export { SKILL_DIRECTORIES, SKILL_LIBRARY_LIMITS } from "./directories.js";
@@ -22,6 +24,7 @@ export interface SkillLibrarySnapshot {
 interface Index {
   cwd?: string;
   roots: Map<string, RootSnapshot>;
+  ompSources: Map<string, SkillRoot[]>;
   complete: boolean;
   checkedAt: number;
   pending?: Promise<void>;
@@ -31,21 +34,40 @@ interface Index {
 export class SkillLibrary {
   readonly #home: string;
   readonly #codexHome: string;
+  readonly #ompAgentDir: string;
+  readonly #ompPluginsDir: string;
   readonly #global: Index = this.#index();
   readonly #workspaces = new Map<string, Index>();
   readonly #listeners = new Set<(cwd?: string) => void>();
   #revision = 0;
   #disposed = false;
 
-  constructor(options: { home?: string; codexHome?: string } = {}) {
+  constructor(
+    options: {
+      home?: string;
+      environment?: NodeJS.ProcessEnv;
+      codexHome?: string;
+      ompAgentDir?: string;
+      ompPluginsDir?: string;
+    } = {},
+  ) {
     this.#home = options.home ?? homedir();
-    this.#codexHome = options.codexHome ?? process.env.CODEX_HOME ?? join(this.#home, ".codex");
+    const environment = options.environment ?? process.env;
+    this.#codexHome = options.codexHome ?? environment.CODEX_HOME ?? join(this.#home, ".codex");
+    const agent =
+      options.ompAgentDir ??
+      (options.environment || !options.home ? environment.PI_CODING_AGENT_DIR : undefined);
+    this.#ompAgentDir = agent
+      ? resolve(expandHome(agent, this.#home))
+      : join(this.#home, ".omp", "agent");
+    this.#ompPluginsDir = options.ompPluginsDir ?? join(this.#home, ".omp", "plugins");
   }
 
   #index(cwd?: string): Index {
     return {
       ...(cwd ? { cwd } : {}),
       roots: new Map(),
+      ompSources: new Map(),
       complete: false,
       checkedAt: 0,
       warnings: [],
@@ -113,8 +135,10 @@ export class SkillLibrary {
 
   #warnings(index: Index): string[] {
     return [
-      ...index.warnings,
-      ...[...index.roots.values()].flatMap((root) => root.warnings),
+      ...new Set([
+        ...index.warnings,
+        ...[...index.roots.values()].flatMap((root) => root.warnings),
+      ]),
     ].sort();
   }
 
@@ -122,10 +146,22 @@ export class SkillLibrary {
     if (index.pending || this.#disposed) return;
     index.pending = (async () => {
       let roots: SkillRoot[];
+      let rootWarnings: string[] = [];
       try {
-        roots = index.cwd
-          ? await projectRoots(index.cwd, exists)
-          : globalRoots(this.#home, this.#codexHome);
+        const ancestors = index.cwd ? await projectAncestors(index.cwd, exists) : undefined;
+        const standard = ancestors
+          ? projectRoots(ancestors)
+          : globalRoots(this.#home, this.#codexHome, this.#ompAgentDir);
+        const omp = await ompRoots(
+          this.#home,
+          this.#ompAgentDir,
+          this.#ompPluginsDir,
+          index.ompSources,
+          ancestors,
+        );
+        roots = dedupeSkillRoots([...standard, ...omp.roots]);
+        rootWarnings = omp.warnings;
+        index.ompSources = omp.sources;
       } catch (error) {
         if (this.#current(index)) {
           const before = this.#signature(index);
@@ -149,7 +185,7 @@ export class SkillLibrary {
       if (!this.#current(index)) return;
       const before = this.#signature(index);
       index.roots = new Map(results);
-      index.warnings = [];
+      index.warnings = rootWarnings;
       index.complete = true;
       this.#publish(index, before);
     })().finally(() => {
@@ -184,7 +220,7 @@ export class SkillLibrary {
         seen.add(skill.path);
         return true;
       });
-    const warnings = indexes.flatMap((index) => this.#warnings(index));
+    const warnings = [...new Set(indexes.flatMap((index) => this.#warnings(index)))];
     return {
       revision: this.#revision,
       complete: indexes.every((index) => index.complete),

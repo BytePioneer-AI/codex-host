@@ -43,9 +43,14 @@ describe("Native steering", () => {
         });
       await expect(submit()).resolves.toMatchObject({ result: { delivery: "rejected" } });
       expect(session.steers).toHaveLength(0);
-      session.capabilities.confirmedSteer = "text";
+      Object.assign(session, {
+        readCapabilities: async (options?: { requireConfirmation?: true }) => ({
+          ...session.capabilities,
+          ...(options?.requireConfirmation ? { confirmedSteer: "text" } : {}),
+        }),
+      });
       await expect(submit()).resolves.toMatchObject({ result: { turnId, delivery: "activeTurn" } });
-      expect(session.steers.map((s) => s.turnId)).toEqual([turnId]);
+      expect(session.steers).toMatchObject([{ turnId, requireConfirmation: true }]);
     } finally {
       await stopFixture(fixture);
     }

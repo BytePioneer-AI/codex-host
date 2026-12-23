@@ -1,4 +1,5 @@
 /** Watch and read ownership for the Files panel's expanded directory tree. */
+import { childPath } from "./root.ts";
 import type { DirLevel } from "./store.ts";
 
 /** One open directory and its active child nodes; cached view preferences live in the store. */
@@ -82,7 +83,8 @@ export class DirectoryNode {
    * @returns once the child subtree's reads and watches have ended.
    */
   async collapse(path: string): Promise<void> {
-    this.restore = this.restore.filter((value) => value !== path && !value.startsWith(`${path}/`));
+    const prefix = path === "/" ? "/" : `${path.replace(/[/\\]+$/u, "")}/`;
+    this.restore = this.restore.filter((value) => value !== path && !value.startsWith(prefix));
     const child = this.children.get(path);
     this.children.delete(path);
     await child?.close();
@@ -154,7 +156,7 @@ export class DirectoryNode {
         const directories = new Set(
           level.entries
             .filter((entry) => entry.type === "directory")
-            .map((entry) => `${this.path.replace(/[/\\]+$/, "")}/${entry.name}`),
+            .map((entry) => childPath(this.path, entry.name)),
         );
         for (const path of this.children.keys()) {
           if (!directories.has(path)) await this.collapse(path);

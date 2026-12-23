@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -186,30 +186,70 @@ describe("native ACP Subagent observation", () => {
       resultSummary: "done",
     });
   });
-  it("reports a terminal transcript error as failed rather than successful idle", async () => {
-    const f = await fixture();
-    const db = new DatabaseSync(nativeConversationSummariesDbPath(f.home));
-    db.prepare(
-      "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
-    ).run(f.childId);
-    db.close();
-    await writeFile(
-      f.log,
-      transcript("progress") +
-        JSON.stringify({
-          step_index: 2,
-          source: "MODEL",
-          type: "ERROR",
-          status: "ERROR",
-          content: "native error",
-        }) +
-        "\n",
-    );
-    f.observer.track(f.childId, f.item);
-    await f.observer.refresh();
-    expect(f.observer.state(f.childId)?.status).toBe("failed");
-    expect(f.observer.running).toBe(false);
-  });
+  it.each(["completed", "failed"])(
+    "observes appends and replacement, then settles %s without rereading an unchanged log",
+    async (status) => {
+      vi.useFakeTimers();
+      const f = await fixture();
+      const changes = () =>
+        f.events.filter((event) => event.type === "subagent.transcript.changed");
+      f.observer.track(f.childId, f.item);
+      await f.observer.refresh();
+      const step = {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: status === "failed" ? "ERROR" : "DONE",
+        content: "draft",
+      };
+      await appendFile(f.log, `${JSON.stringify(step)}\n`);
+      await f.observer.refresh();
+      expect(changes()).toHaveLength(2);
+      expect(f.observer.state(f.childId)?.resultSummary).toBe("draft");
+      await writeFile(
+        `${f.log}.new`,
+        transcript("progress") + JSON.stringify({ ...step, content: "final" }) + "\n",
+      );
+      await rename(`${f.log}.new`, f.log);
+      await f.observer.refresh();
+      expect(changes()).toHaveLength(3);
+      expect(f.observer.state(f.childId)).toMatchObject({
+        status: "running",
+        resultSummary: "final",
+      });
+
+      const handle = await open(f.log, "r");
+      const prototype = Object.getPrototypeOf(handle) as typeof handle;
+      await handle.close();
+      const read = vi.spyOn(prototype, "read").mockRejectedValue(new Error("unexpected reread"));
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(100);
+        await f.observer.refresh();
+      }
+      expect(changes()).toHaveLength(3);
+      const db = new DatabaseSync(nativeConversationSummariesDbPath(f.home));
+      db.exec("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE'");
+      db.close();
+      await f.observer.refresh();
+      expect(read).not.toHaveBeenCalled();
+      expect(f.events).toContainEqual({
+        type: "subagent.state.changed",
+        nativeSubagentId: f.childId,
+        status,
+        resultSummary: "final",
+      });
+      expect(changes()).toHaveLength(4);
+      expect(f.observer.running).toBe(false);
+
+      // A new observation must not settle from the previous run's fingerprint.
+      f.observer.track(f.childId, f.item);
+      await f.observer.refresh();
+      expect(f.observer.running).toBe(true);
+      read.mockRestore();
+      await f.observer.refresh();
+      expect(f.observer.state(f.childId)?.status).toBe(status);
+    },
+  );
   it("does not invent completion when native status is unavailable or belongs to another parent", async () => {
     const f = await fixture();
     f.observer.track(f.childId, f.item);
@@ -351,6 +391,9 @@ describe("native ACP Subagent observation", () => {
     await f.observer.refresh();
     expect(vi.getTimerCount()).toBe(1);
     const refresh = f.observer.refresh();
+    f.observer.stop();
+    expect(f.observer.running).toBe(false);
+    expect(f.observer.state(f.childId)).toBeUndefined();
     await f.observer.close();
     await refresh;
     expect(vi.getTimerCount()).toBe(0);

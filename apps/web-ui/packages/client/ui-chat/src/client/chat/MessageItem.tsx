@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { Pencil } from "lucide-react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   parseAnnotatedMessage,
@@ -19,13 +20,13 @@ import type { MessageImageSource } from "@deepseek-ai/dsh-client-ui-conversation
 import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
-  IconEditOutlineRegular,
   fileExtension,
   FileTypeIcon,
   JsonBlock,
   projectUserText,
   StateDot,
   TextShimmer,
+  useMarkdownDelegate,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SentMessageEditing,
@@ -44,6 +45,7 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
+import { MessageRewindControl } from "./MessageRewindControl.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
 import { userBubbleText } from "./user-bubble-text.ts";
@@ -275,6 +277,7 @@ function TurnMaxTokensItem({ t }: { t: ChatViewSlotProps["t"] }) {
 /** Right-aligned bubble shared by user and steering rows. */
 function UserStyleBubble({
   content,
+  bubbleKey,
   renderMessageImages,
   actions,
   pending = false,
@@ -291,6 +294,8 @@ function UserStyleBubble({
   t,
 }: {
   content: readonly unknown[];
+  /** Stable node key for preserving manual expand/collapse across virtual row unmount. */
+  bubbleKey?: string | undefined;
   /** Selected passages the message carried, shown above the bubble. */
   responseAnnotations?: readonly ResponseAnnotation[] | undefined;
   links?: ChatLinks | undefined;
@@ -315,6 +320,7 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { text, attachments: contentAttachments, rest } = contentParts(content);
+  const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
@@ -326,6 +332,7 @@ function UserStyleBubble({
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
+    bubbleKey,
   );
   return (
     <div
@@ -438,7 +445,7 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
-                        links?.resolve.autoLinkPattern,
+                        resolveLink ?? links?.resolve,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock
@@ -612,6 +619,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   openFile,
   openSkill,
   messageEditing,
+  messageRewind,
   useProjection,
   links,
   sessionId,
@@ -629,6 +637,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   return (
     <UserStyleBubble
       content={data.content}
+      bubbleKey={node.key}
       editor={
         messageEditing?.draft?.seq === data.seq ? (
           <SentMessageEditor editing={messageEditing} t={t} />
@@ -646,21 +655,37 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       actions={(text, sourceText) => (
         <MessageIconActions
           extraActions={
-            node.kind === "user" &&
-            sourceText !== null &&
-            messageEditing?.targetSeq === data.seq &&
-            !messageEditing.draft ? (
-              <button
-                type="button"
-                className={css.editAction}
-                aria-label={t("message.edit")}
-                title={t("message.edit")}
-                onClick={() =>
-                  messageEditing.begin(data.seq, sourceText, data.content, data.responseAnnotations)
-                }
-              >
-                <IconEditOutlineRegular />
-              </button>
+            node.kind === "user" ? (
+              <>
+                {messageRewind?.targets.has(data.seq) && (
+                  <MessageRewindControl
+                    seq={data.seq}
+                    fallbackText={sourceText ?? text}
+                    rewind={messageRewind}
+                    t={t}
+                  />
+                )}
+                {sourceText !== null &&
+                  messageEditing?.targetSeq === data.seq &&
+                  !messageEditing.draft && (
+                    <button
+                      type="button"
+                      className={css.editAction}
+                      aria-label={t("message.edit")}
+                      title={t("message.edit")}
+                      onClick={() =>
+                        messageEditing.begin(
+                          data.seq,
+                          sourceText,
+                          data.content,
+                          data.responseAnnotations,
+                        )
+                      }
+                    >
+                      <Pencil strokeWidth={1.7} aria-hidden="true" />
+                    </button>
+                  )}
+              </>
             ) : null
           }
           text={text}

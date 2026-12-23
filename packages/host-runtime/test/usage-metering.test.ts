@@ -32,6 +32,26 @@ function completeMeter(...requests: unknown[]) {
 }
 
 describe("UsageMeter cost", () => {
+  it("sanitizes native fallback when derived cost overflows validation", () => {
+    const meter = completeMeter(request("overflow"));
+    const native = {
+      tokenUsageUnknown: true as const,
+      cacheHitRatePercent: 25,
+      contextUsedTokens: 5,
+      contextWindowTokens: 200,
+      sessionCacheUsage: { inputTokens: 100, cachedInputTokens: 25 },
+    };
+    const result = meter.derive(native, {
+      find: () => ({ input: Number.MAX_VALUE, output: 0 }),
+    });
+    expect(result).toEqual({
+      cacheHitRatePercent: 25,
+      contextUsedTokens: 5,
+      contextWindowTokens: 200,
+    });
+    expect(native).toHaveProperty("tokenUsageUnknown", true);
+  });
+
   it("derives native session cache average without taking over fees or TPS", () => {
     const meter = new UsageMeter();
     expect(

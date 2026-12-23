@@ -2,18 +2,24 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import clsx from "clsx";
-import type { RelatedThreadSummary, RelatedThreadTarget } from "@codexhost/shared-contracts";
+import { SideChatActions, SideChatDeleteDialog } from "./SideChatActions.tsx";
+import type {
+  RelatedSideChatQuote,
+  RelatedThreadSummary,
+  RelatedThreadTarget,
+} from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
   type ApprovalCardLabels,
   type MenuEntry,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
@@ -31,7 +37,16 @@ import {
   isTerminalRelatedUnavailable,
   RelatedThreadTranscriptBody,
 } from "./RelatedThreadTranscriptBody.tsx";
-import { SideChatComposer, type SideChatComposerSubmitPayload } from "./SideChatComposer.tsx";
+import {
+  isSameSideChatQuote,
+  SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS,
+  SIDE_CHAT_MAX_QUOTE_CHARS,
+  SIDE_CHAT_MAX_QUOTES,
+  SideChatComposer,
+  type SideChatComposerSubmitPayload,
+  type SideChatPendingQuote,
+} from "./SideChatComposer.tsx";
+import { sideChatSendErrorMessage } from "./side-chat-composer-images.ts";
 import { SideChatBranchIcon } from "./SideChatIcon.tsx";
 import {
   parseRelatedThreadAddress,
@@ -233,6 +248,7 @@ function SideChatListView({
   locale,
   onSelect,
   onNewSideChat,
+  onDeleted,
   t,
 }: {
   readonly sessionId: string;
@@ -244,8 +260,13 @@ function SideChatListView({
   readonly locale: string;
   readonly onSelect: (target: RelatedThreadTarget) => void;
   readonly onNewSideChat: () => void;
+  readonly onDeleted: (childId: string) => void;
   readonly t: SideChatViewerProps["t"];
 }): ReactNode {
+  // Refreshing page one can unmount the selected row while deletion is pending.
+  const [selected, setSelected] = useState<RelatedThreadSummary | null>(null);
+  const current = selected && items.find((item) => item.childId === selected.childId);
+  if (current && current !== selected) setSelected(current);
   const hasActive = items.some((item) => isActiveRelatedStatus(item.status));
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -304,42 +325,53 @@ function SideChatListView({
                   : t("list.status.working")
                 : formatRelatedRelativeTime(item.updatedAt, nowMs, locale);
               return (
-                <button
-                  key={`sidechat:${item.childId}`}
-                  type="button"
-                  className={clsx(css.listRow)}
-                  data-related-list-item={item.childId}
-                  data-related-kind="sidechat"
-                  onClick={() =>
-                    onSelect({
-                      hostId: item.hostId,
-                      parentId: item.parentId,
-                      childId: item.childId,
-                      kind: "sidechat",
-                    })
-                  }
-                >
-                  <span className={css.rowAvatar} aria-hidden="true">
-                    <span className={css.sidechatIconBox}>
-                      <SideChatBranchIcon size={15} />
+                <div className={css.sideChatRow} key={item.childId}>
+                  <button
+                    type="button"
+                    className={css.listRow}
+                    data-related-list-item={item.childId}
+                    data-related-kind="sidechat"
+                    onClick={() =>
+                      onSelect({
+                        hostId: item.hostId,
+                        parentId: item.parentId,
+                        childId: item.childId,
+                        kind: "sidechat",
+                      })
+                    }
+                  >
+                    <span className={css.rowAvatar} aria-hidden="true">
+                      <span className={css.sidechatIconBox}>
+                        <SideChatBranchIcon size={15} />
+                      </span>
                     </span>
-                  </span>
-                  <span className={css.rowText}>
-                    <span className={css.rowTitle} title={item.title}>
-                      {item.title}
+                    <span className={css.rowText}>
+                      <span className={css.rowTitle} title={item.title}>
+                        {item.title}
+                      </span>
                     </span>
-                  </span>
-                  <span className={css.rowTrailing}>
-                    {item.status === "failed" ? (
-                      <span className={css.rowFailedTag}>{t("list.status.failed")}</span>
-                    ) : null}
-                    <span>{trailingTime}</span>
-                  </span>
-                </button>
+                    <span className={css.rowTrailing}>
+                      {item.status === "failed" ? (
+                        <span className={css.rowFailedTag}>{t("list.status.failed")}</span>
+                      ) : null}
+                      <span>{trailingTime}</span>
+                    </span>
+                  </button>
+                  <SideChatActions item={item} onDelete={setSelected} t={t} />
+                </div>
               );
             })}
           </div>
 
+          {selected && (
+            <SideChatDeleteDialog
+              item={selected}
+              store={store}
+              t={t}
+              onClose={() => setSelected(null)}
+              onDeleted={onDeleted}
+            />
+          )}
           {nextCursor ? (
             <button
               type="button"
@@ -384,6 +416,14 @@ function NewSideChatView({
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingCreated, setPendingCreated] = useState<PendingCreatedSideChat | null>(null);
+  const pendingQuote = useSyncExternalStore(
+    useCallback(
+      (listener) => store.subscribePendingSideChatQuote(sessionId, listener),
+      [sessionId, store],
+    ),
+    useCallback(() => store.getPendingSideChatQuote(sessionId), [sessionId, store]),
+    useCallback(() => store.getPendingSideChatQuote(sessionId), [sessionId, store]),
+  );
 
   const handleSubmit = useCallback(
     async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
@@ -416,6 +456,7 @@ function NewSideChatView({
           childId: activeCreated.childId,
           text: payload.text,
           ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          ...(payload.images.length > 0 ? { images: [...payload.images] } : {}),
           ...(pendingCreated && payload.selection ? { model: payload.selection.model } : {}),
           requestId: randomUUID(),
         });
@@ -429,12 +470,11 @@ function NewSideChatView({
         });
         return true;
       } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : activeCreated
-              ? t("sidechat.composer.sendError")
-              : t("sidechat.composer.createError");
+        const message = sideChatSendErrorMessage(
+          error,
+          t,
+          activeCreated ? t("sidechat.composer.sendError") : t("sidechat.composer.createError"),
+        );
         if (!activeCreated) {
           onCreatingChange(false);
         }
@@ -504,6 +544,8 @@ function NewSideChatView({
         currentModelLabel={pendingCreated?.model ?? null}
         errorMessage={errorMessage}
         onDismissError={() => setErrorMessage(null)}
+        incomingQuote={pendingQuote}
+        onClaimIncomingQuote={(id) => store.claimPendingSideChatQuote(sessionId, id)}
         onSubmit={handleSubmit}
         t={t}
       />
@@ -593,6 +635,7 @@ function SideChatDetailView({
   target,
   store,
   useSessionStatus,
+  onBringToMain,
   renderSlot,
   onBack,
   onSelect,
@@ -602,6 +645,11 @@ function SideChatDetailView({
   readonly target: RelatedThreadTarget;
   readonly store: RelatedThreadsStore;
   readonly useSessionStatus: SideChatViewerProps["useSessionStatus"];
+  readonly onBringToMain: (payload: {
+    readonly text: string;
+    readonly title?: string | undefined;
+    readonly childId: string;
+  }) => boolean;
   readonly renderSlot: SideChatViewerProps["renderSlot"];
   readonly onBack: () => void;
   readonly onSelect: (target: RelatedThreadTarget) => void;
@@ -610,12 +658,19 @@ function SideChatDetailView({
 }): ReactNode {
   const [submitting, setSubmitting] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [pendingQuotes, setPendingQuotes] = useState<readonly SideChatPendingQuote[]>([]);
+  const pendingQuotesRef = useRef<readonly SideChatPendingQuote[]>([]);
+  pendingQuotesRef.current = pendingQuotes;
+  const quotesRef = useRef<readonly RelatedSideChatQuote[]>([]);
   const [fallbackNotice, setFallbackNotice] = useState<string | undefined>(() =>
     store.getSideChatFallbackNotice(target.childId),
   );
 
   useEffect(() => {
     setComposerError(null);
+    pendingQuotesRef.current = [];
+    setPendingQuotes([]);
+    quotesRef.current = [];
     setFallbackNotice(store.getSideChatFallbackNotice(target.childId));
   }, [store, target.childId]);
 
@@ -656,16 +711,13 @@ function SideChatDetailView({
           childId: target.childId,
           text: payload.text,
           ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          ...(payload.images.length > 0 ? { images: [...payload.images] } : {}),
           ...(payload.selection ? { model: payload.selection.model } : {}),
           requestId: randomUUID(),
         });
         return true;
       } catch (error) {
-        setComposerError(
-          error instanceof Error && error.message
-            ? error.message
-            : t("sidechat.composer.sendError"),
-        );
+        setComposerError(sideChatSendErrorMessage(error, t, t("sidechat.composer.sendError")));
         return false;
       } finally {
         setSubmitting(false);
@@ -688,6 +740,67 @@ function SideChatDetailView({
       );
     }
   }, [store, t, target.childId, target.hostId, target.parentId]);
+
+  const handleDetailBringToMain = useCallback(
+    (text: string): boolean =>
+      onBringToMain({ text, title: summary?.title, childId: target.childId }),
+    [onBringToMain, summary?.title, target.childId],
+  );
+
+  const canQuoteSelection = summary?.archived !== true && !isComposerDisabled;
+  const handleQuoteSelection = useCallback(
+    (draft: SelectionAnnotationDraft): boolean => {
+      if (!canQuoteSelection || submitting) return false;
+      const trimmedText = draft.text.trim();
+      const trimmedAnnotation = draft.annotation?.trim();
+      if (trimmedText.length === 0) return false;
+      if (trimmedText.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+        setComposerError(
+          t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+        );
+        return false;
+      }
+      if (trimmedAnnotation && trimmedAnnotation.length > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS) {
+        setComposerError(
+          t("sidechat.composer.quoteNoteTooLong", {
+            max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
+          }),
+        );
+        return false;
+      }
+      const nextQuote: RelatedSideChatQuote = {
+        text: trimmedText,
+        ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
+      };
+      const current = quotesRef.current;
+      const isDuplicate =
+        current.some((entry) => isSameSideChatQuote(entry, nextQuote)) ||
+        pendingQuotesRef.current.some((item) => isSameSideChatQuote(item.quote, nextQuote));
+      // Composer enforces the cap against the actual quote array length, so count
+      // every occupied slot and only deduplicate distinct queued additions.
+      const distinctPending: RelatedSideChatQuote[] = [];
+      for (const item of pendingQuotesRef.current) {
+        if (
+          !current.some((entry) => isSameSideChatQuote(entry, item.quote)) &&
+          !distinctPending.some((entry) => isSameSideChatQuote(entry, item.quote))
+        ) {
+          distinctPending.push(item.quote);
+        }
+      }
+      if (!isDuplicate && current.length + distinctPending.length >= SIDE_CHAT_MAX_QUOTES) {
+        setComposerError(
+          t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
+        );
+        return false;
+      }
+      setComposerError(null);
+      const nextQueue = [...pendingQuotesRef.current, { id: randomUUID(), quote: nextQuote }];
+      pendingQuotesRef.current = nextQueue;
+      setPendingQuotes(nextQueue);
+      return true;
+    },
+    [canQuoteSelection, submitting, t],
+  );
 
   return (
     <>
@@ -764,6 +877,8 @@ function SideChatDetailView({
         target={target}
         snapshot={snapshot}
         store={store}
+        onBringToMain={handleDetailBringToMain}
+        onQuoteSelection={canQuoteSelection ? handleQuoteSelection : undefined}
         renderSlot={(_slotName, props) => renderSlot("conversation.chat.readonly.sidechat", props)}
         t={t}
       />
@@ -784,6 +899,15 @@ function SideChatDetailView({
             currentModelLabel={summary?.model ?? null}
             errorMessage={composerError}
             onDismissError={() => setComposerError(null)}
+            incomingQuote={pendingQuotes[0] ?? null}
+            onIncomingQuoteHandled={(id) => {
+              const next = pendingQuotesRef.current.filter((item) => item.id !== id);
+              pendingQuotesRef.current = next;
+              setPendingQuotes(next);
+            }}
+            onQuotesChange={(nextQuotes) => {
+              quotesRef.current = nextQuotes;
+            }}
             onSubmit={handleSideChatSend}
             onInterrupt={handleSideChatInterrupt}
             t={t}
@@ -799,11 +923,42 @@ export function SideChatViewer({
   useTabInfo,
   useProjection,
   useSessionStatus,
+  useInput,
+  inputActions,
   renderSlot,
   store,
   getLocale,
   t,
 }: SideChatViewerProps): ReactNode {
+  const existingAnnotations = useInput((state) => state.responseAnnotations);
+  const annotationsRef = useRef(existingAnnotations);
+  annotationsRef.current = existingAnnotations;
+  const handleBringToMain = useCallback(
+    (payload: {
+      readonly text: string;
+      readonly title?: string | undefined;
+      readonly childId: string;
+    }): boolean => {
+      const trimmed = payload.text.trim();
+      if (trimmed.length === 0) return false;
+      const cleanTitle = payload.title?.trim();
+      const from =
+        cleanTitle && cleanTitle !== payload.childId
+          ? `${t("sidechat.tab.title")} · ${cleanTitle}`
+          : t("sidechat.tab.title");
+      const sourceId = payload.childId;
+      if (
+        annotationsRef.current.some((item) => item.text === trimmed && item.sourceId === sourceId)
+      ) {
+        return true;
+      }
+      const id = inputActions.addResponseAnnotation({ text: trimmed, from, sourceId });
+      if (id === undefined) return false;
+      annotationsRef.current = [...annotationsRef.current, { id, text: trimmed, from, sourceId }];
+      return true;
+    },
+    [inputActions, t],
+  );
   const { tab } = useTabInfo();
   const parentHarnessId = useProjection("harnessIdentity")?.id;
   const navParams = tab.navigation.params;
@@ -916,6 +1071,7 @@ export function SideChatViewer({
           target={activeTarget}
           store={store}
           useSessionStatus={useSessionStatus}
+          onBringToMain={handleBringToMain}
           renderSlot={renderSlot}
           onBack={() => navigate({ mode: "list" })}
           onSelect={(target) => navigate({ mode: "detail", target })}
@@ -939,6 +1095,7 @@ export function SideChatViewer({
         </div>
       ) : showList ? (
         <SideChatListView
+          key={sessionId}
           sessionId={sessionId}
           items={sidechats.items}
           status={sidechats.status}
@@ -948,6 +1105,9 @@ export function SideChatViewer({
           locale={getLocale()}
           onSelect={(target) => navigate({ mode: "detail", target })}
           onNewSideChat={() => navigate({ mode: "new" })}
+          onDeleted={(childId) =>
+            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev))
+          }
           t={t}
         />
       ) : (

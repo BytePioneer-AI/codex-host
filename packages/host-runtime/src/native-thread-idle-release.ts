@@ -13,6 +13,7 @@ const UNSUBSCRIBE_TIMEOUT_MS = 30_000;
 
 interface TrackedNativeThread {
   lastActivity: number;
+  ephemeral: boolean;
   title?: string | undefined;
 }
 
@@ -51,6 +52,7 @@ const NATIVE_ACTIVITY_METHODS = new Set([
   "thread/compact/start",
   "thread/rollback",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/shellCommand",
   "thread/inject_items",
   "thread/queue/add",
@@ -93,7 +95,7 @@ export class NativeThreadIdleRelease {
     private readonly options: {
       isRunning(threadId: string): boolean;
       canRelease(threadId: string): boolean;
-      mustStaySubscribed?(threadId: string): Promise<boolean>;
+      mustStaySubscribed?(threadId: string, ephemeral: boolean): Promise<boolean>;
       unsubscribe(threadId: string): Promise<void>;
       onUnsubscribed?(threadId: string): void;
       queue: DesktopRequestQueue;
@@ -116,10 +118,12 @@ export class NativeThreadIdleRelease {
     return { ...settings };
   }
 
-  track(threadId: string, title?: string): void {
-    const resolvedTitle = title ?? this.#threads.get(threadId)?.title;
+  track(threadId: string, title?: string, ephemeral?: boolean): void {
+    const previous = this.#threads.get(threadId);
+    const resolvedTitle = title ?? previous?.title;
     this.#threads.set(threadId, {
       lastActivity: Date.now(),
+      ephemeral: ephemeral ?? previous?.ephemeral ?? false,
       ...(resolvedTitle !== undefined ? { title: resolvedTitle } : {}),
     });
   }
@@ -249,8 +253,9 @@ export class NativeThreadIdleRelease {
           // Requests, Turns, or settings may have changed while this candidate was queued.
           if (!this.#eligible(threadId)) return;
           if (this.options.mustStaySubscribed) {
-            if (await this.options.mustStaySubscribed(threadId)) return;
-            if (!this.#eligible(threadId)) return;
+            const candidate = this.#threads.get(threadId)!;
+            if (await this.options.mustStaySubscribed(threadId, candidate.ephemeral)) return;
+            if (candidate !== this.#threads.get(threadId) || !this.#eligible(threadId)) return;
           }
           await this.#release(threadId);
         })
@@ -344,7 +349,13 @@ export function observeOfficialResponseForIdleRelease(
   const resultId = thread ? nonEmptyString(thread.id) : undefined;
   if (method === "thread/fork" && (!resultId || resultId === params.threadId)) return;
   const openedId = resultId ?? (method === "thread/resume" ? threadId : undefined);
-  if (openedId) idleRelease.track(openedId, nativeThreadTitle(thread));
+  if (openedId) {
+    idleRelease.track(
+      openedId,
+      nativeThreadTitle(thread),
+      typeof thread?.ephemeral === "boolean" ? thread.ephemeral : undefined,
+    );
+  }
 }
 
 export function observeOfficialOutputForIdleRelease(

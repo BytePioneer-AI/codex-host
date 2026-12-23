@@ -13,6 +13,7 @@ import {
   type HarnessListInput,
   type ThreadAnswerInput,
   type ThreadCancelInput,
+  type ThreadRenameInput,
   type ThreadListInput,
   type ThreadMailInput,
   type ThreadSendInput,
@@ -27,8 +28,12 @@ import { verifyDelegationBearerToken } from "./bearer-token.js";
 import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import {
+  GROUP_CLI_CREATE,
+  GROUP_CLI_DELETE,
   GROUP_CLI_LIST,
+  GROUP_CLI_MEMBER_ADD,
   GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMBER_REMOVE,
   GROUP_CLI_MEMBER_RESET,
   GROUP_CLI_MEMORY_READ,
   GROUP_CLI_MEMORY_UPDATE,
@@ -278,8 +283,12 @@ export async function routeDelegationRequest(
 ): Promise<unknown> {
   switch (route) {
     case GROUP_CLI_LIST:
+    case GROUP_CLI_CREATE:
+    case GROUP_CLI_DELETE:
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:
+    case GROUP_CLI_MEMBER_ADD:
+    case GROUP_CLI_MEMBER_REMOVE:
     case GROUP_CLI_MEMBER_REBIND:
     case GROUP_CLI_MEMBER_RESET:
     case GROUP_CLI_RESET:
@@ -417,6 +426,26 @@ export async function routeDelegationRequest(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadCancelInput,
       );
     }
+    case "/v1/thread/rename": {
+      const normalized = normalizeThreadTargetBody(body);
+      if (isRemoteHostId(normalized.hostId as string | undefined)) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread renaming is not supported",
+        );
+      }
+      if (typeof normalized.title !== "string" || !normalized.title.trim()) {
+        throw new DelegationControlError("INVALID_ARGUMENT", "title must be a non-empty string");
+      }
+      if (!handlers.api.rename) {
+        throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+      }
+      const input: ThreadRenameInput = {
+        threadId: normalized.threadId as string,
+        title: normalized.title.trim(),
+      };
+      return handlers.api.rename(input);
+    }
     case "/v1/thread/export": {
       const normalized = normalizeThreadTargetBody(body);
       if (isRemotePeerHostId(normalized.hostId as string | undefined)) {
@@ -488,6 +517,17 @@ export async function routeDelegationRequest(
       }
       if (typeof normalized.notifyThreadId === "string") {
         normalized.notifyThreadId = normalizeLocalNotifyTarget(normalized.notifyThreadId);
+      }
+      const { skipQuestions } = normalized;
+      if (
+        skipQuestions !== undefined &&
+        (!Array.isArray(skipQuestions) ||
+          skipQuestions.some((id) => typeof id !== "string" || !id.trim()))
+      ) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "skipQuestions must be an array of non-empty interaction IDs",
+        );
       }
       return watchApi(handlers.watchApi).watch(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadWatchInput,

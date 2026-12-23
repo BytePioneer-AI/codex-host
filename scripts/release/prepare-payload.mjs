@@ -5,13 +5,13 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { isHostChunk, validateHostChunks } from "./host-chunks.mjs";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
-  buildPreinstalledHarnessPlugins,
   isPreinstalledHarnessPluginSharedChunk,
   preinstalledHarnessPluginPaths,
   validatePreinstalledHarnessPluginSharedChunks,
-} from "./harness-plugins.mjs";
+} from "./harness-plugins-metadata.mjs";
 import {
   linuxGlibcCargoArguments,
   stripLinuxDebugInfo,
@@ -19,6 +19,7 @@ import {
 } from "./linux-glibc.mjs";
 import { MACOS_SHELL_BUNDLE_PATHS, stageMacosShellBundle } from "./macos-shell-bundle.mjs";
 import { ensureNodeArchive, extractNodeRuntime } from "./node-runtime.mjs";
+import { stageSharedJs } from "./shared-js.mjs";
 import { parseReleaseArguments, releaseUsage } from "./targets.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -147,16 +148,21 @@ export function releaseBuildCommands(
   platform = process.platform,
   environment = process.env,
   nodePath = process.execPath,
+  { skipJsBuild = false } = {},
 ) {
   return [
-    {
-      label: "TypeScript build",
-      ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
-    },
-    {
-      label: "Renderer build",
-      ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
-    },
+    ...(skipJsBuild
+      ? []
+      : [
+          {
+            label: "TypeScript build",
+            ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
+          },
+          {
+            label: "Renderer build",
+            ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
+          },
+        ]),
     {
       label: "Rust release build",
       command: "cargo",
@@ -420,6 +426,7 @@ export async function validatePayload({ payloadRoot, target, root }) {
     (relative) =>
       !expected.includes(relative) &&
       !isWebResource(relative, target) &&
+      !isHostChunk(relative) &&
       !isPreinstalledHarnessPluginSharedChunk(relative),
   );
   if (missing.length > 0)
@@ -427,6 +434,7 @@ export async function validatePayload({ payloadRoot, target, root }) {
   if (extra.length > 0) {
     throw new Error(`release Payload contains non-allowlist files: ${extra.join(", ")}`);
   }
+  await validateHostChunks(payloadRoot, actual);
   await validatePreinstalledHarnessPluginSharedChunks({
     rootDirectory: payloadRoot,
     actualFiles: actual,
@@ -454,13 +462,23 @@ export async function validatePayload({ payloadRoot, target, root }) {
   return actual;
 }
 
-export async function prepareReleasePayload({ target, root = repositoryRoot }) {
+export async function prepareReleasePayload({
+  target,
+  root = repositoryRoot,
+  skipBuild = false,
+  reuseSharedJs,
+}) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
       `release target '${target.id}' requires host platform '${target.hostPlatform}', current host is '${process.platform}'`,
     );
   }
-  for (const command of releaseBuildCommands(target)) await runCommand(command, root);
+  if (!skipBuild) {
+    for (const command of releaseBuildCommands(target, undefined, undefined, undefined, {
+      skipJsBuild: Boolean(reuseSharedJs),
+    }))
+      await runCommand(command, root);
+  }
 
   const version = await productVersion(root);
   const installerVersion = numericPackageVersion(version);
@@ -538,69 +556,82 @@ export async function prepareReleasePayload({ target, root = repositoryRoot }) {
     );
   }
 
-  await runCommand(
-    {
-      label: "production Host Bundle build",
-      command: process.execPath,
-      args: [
-        "packages/host-runtime/scripts/build-release.mjs",
-        "--output",
-        path.join(payloadRoot, "app", "host-runtime.mjs"),
-      ],
-    },
-    root,
-  );
-  await buildPreinstalledHarnessPlugins({
-    repositoryRoot: root,
-    outputDirectory: path.join(payloadRoot, "app", "plugins"),
-  });
-  await runCommand(
-    {
-      label: "Desktop Controller Bundle build",
-      command: process.execPath,
-      args: [
-        "packages/desktop-control/scripts/build-release.mjs",
-        "--output",
-        path.join(payloadRoot, "app", "desktop-controller.mjs"),
-      ],
-    },
-    root,
-  );
-  await runCommand(
-    {
-      label: "Console Server Bundle build",
-      command: process.execPath,
-      args: [
-        "packages/console-server/scripts/build-release.mjs",
-        "--output",
-        path.join(payloadRoot, "app", "console-server.mjs"),
-      ],
-    },
-    root,
-  );
-  await copyReleaseFile(
-    path.join(root, "packages", "renderer-extension", "dist", "production.js"),
-    path.join(payloadRoot, "app", "renderer-extension.js"),
-    "production Renderer Bundle",
-  );
-  await copyReleaseFile(
-    path.join(root, "packages", "renderer-extension", "dist", "console.js"),
-    path.join(payloadRoot, "app", "console-web.js"),
-    "console page Bundle",
-  );
-  await writeDistributionMetadata(path.join(payloadRoot, "app", "codexhost-distribution.json"), {
-    version,
-    distribution: "installer",
-    target: target.id,
-  });
+  if (reuseSharedJs) {
+    await stageSharedJs({
+      sharedJsRoot: path.resolve(root, reuseSharedJs),
+      destinationRoot: payloadRoot,
+      target,
+      distribution: "installer",
+      version,
+    });
+  } else {
+    const { buildPreinstalledHarnessPlugins } = await import("./harness-plugins.mjs");
+    await runCommand(
+      {
+        label: "production Host Bundle build",
+        command: process.execPath,
+        args: [
+          "packages/host-runtime/scripts/build-release.mjs",
+          "--output",
+          path.join(payloadRoot, "app", "host-runtime.mjs"),
+        ],
+      },
+      root,
+    );
+    await buildPreinstalledHarnessPlugins({
+      repositoryRoot: root,
+      outputDirectory: path.join(payloadRoot, "app", "plugins"),
+    });
+    await runCommand(
+      {
+        label: "Desktop Controller Bundle build",
+        command: process.execPath,
+        args: [
+          "packages/desktop-control/scripts/build-release.mjs",
+          "--output",
+          path.join(payloadRoot, "app", "desktop-controller.mjs"),
+        ],
+      },
+      root,
+    );
+    await runCommand(
+      {
+        label: "Console Server Bundle build",
+        command: process.execPath,
+        args: [
+          "packages/console-server/scripts/build-release.mjs",
+          "--output",
+          path.join(payloadRoot, "app", "console-server.mjs"),
+        ],
+      },
+      root,
+    );
+    await copyReleaseFile(
+      path.join(root, "packages", "renderer-extension", "dist", "production.js"),
+      path.join(payloadRoot, "app", "renderer-extension.js"),
+      "production Renderer Bundle",
+    );
+    await copyReleaseFile(
+      path.join(root, "packages", "renderer-extension", "dist", "console.js"),
+      path.join(payloadRoot, "app", "console-web.js"),
+      "console page Bundle",
+    );
+    await writeDistributionMetadata(path.join(payloadRoot, "app", "codexhost-distribution.json"), {
+      version,
+      distribution: "installer",
+      target: target.id,
+    });
+  }
 
   const archivePath = await ensureNodeArchive({
     target,
     cacheDirectory: path.join(root, ".codexhost", "release-cache", "node"),
   });
   await extractNodeRuntime({ target, archivePath, payloadRoot });
-  await runCommand(webBuildCommand(path.join(payloadRoot, "app"), target), root);
-  await writeThirdPartyNotices(root, payloadRoot);
+  if (!reuseSharedJs) {
+    await runCommand(webBuildCommand(path.join(payloadRoot, "app"), target), root);
+    await writeThirdPartyNotices(root, payloadRoot);
+  }
   await validatePayload({ payloadRoot, target, root });
   return { version, installerVersion, outputRoot, payloadRoot };
 }
@@ -639,8 +670,13 @@ export function linuxArchiveCommand({ payloadRoot, artifactPath, rootName }) {
   };
 }
 
-export async function packageReleaseTarget({ target, root = repositoryRoot }) {
-  const prepared = await prepareReleasePayload({ target, root });
+export async function packageReleaseTarget({
+  target,
+  root = repositoryRoot,
+  skipBuild = false,
+  reuseSharedJs,
+}) {
+  const prepared = await prepareReleasePayload({ target, root, skipBuild, reuseSharedJs });
   const artifactName = `codexhost-${prepared.version}-${target.id}`;
   const artifactBase = path.join(prepared.outputRoot, artifactName);
   const artifactPath = `${artifactBase}${releaseArtifactExtension(target)}`;
@@ -711,7 +747,11 @@ export async function runReleaseCli(arguments_) {
     console.log(releaseUsage());
     return;
   }
-  const result = await packageReleaseTarget({ target: parsed.target });
+  const result = await packageReleaseTarget({
+    target: parsed.target,
+    skipBuild: parsed.skipBuild,
+    reuseSharedJs: parsed.reuseSharedJs,
+  });
   console.log(`payload=${result.payloadRoot}`);
   console.log(`artifact=${result.artifactPath}`);
 }

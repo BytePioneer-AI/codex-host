@@ -102,9 +102,13 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&cfg.ACMEHTTPListen, "acme-http-listen", cfg.ACMEHTTPListen, "HTTP-01 challenge and HTTPS redirect listen address when --tls-domain is set")
 	fs.StringVar(&cfg.ACMEEmail, "acme-email", "", "optional contact email for ACME certificate registration")
 	fs.StringVar(&cfg.CDNBaseURL, "cdn-base-url", "", "optional versioned web-ui CDN base URL advertised in /v2/info")
+	fs.StringVar(&cfg.NodesFile, "nodes-file", "", "optional JSON node catalog file served at GET /v2/nodes.json")
 	fs.StringVar(&cfg.WebDir, "web-dir", "", "optional directory containing static web-shell assets")
 	fs.IntVar(&cfg.MaxConns, "max-conns", cfg.MaxConns, "maximum concurrent WebSocket connections")
 	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")
+	fs.IntVar(&cfg.SoftMaxConns, "soft-max-conns", cfg.SoftMaxConns, "soft concurrent connection cap for load-aware multi-node routing (0 = disabled)")
+	var softBandwidthStr string
+	fs.StringVar(&softBandwidthStr, "soft-bandwidth", "0", "soft throughput watermark for load-aware multi-node routing (e.g. 3Mbps, 500KB/s, 0 = disabled)")
 	var monthlyQuotaStr, dailyQuotaStr, rateStr string
 	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
 	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
@@ -115,6 +119,12 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
 	fs.StringVar(&cfg.StatusPath, "status-path", "", "optional path on main listener for aggregate-only HTML status page (e.g. /status-secret)")
 	fs.StringVar(&cfg.StatusToken, "status-token", "", "optional token protecting the status page via HTTP Basic Auth or ?token= cookie")
+	fs.StringVar(&cfg.APNSKeyPath, "apns-key-path", "", "path to Apple APNs ECDSA P-256 .p8 private key file")
+	fs.StringVar(&cfg.APNSKeyID, "apns-key-id", "", "10-character Apple APNs Key ID")
+	fs.StringVar(&cfg.APNSTeamID, "apns-team-id", "", "10-character Apple Developer Team ID")
+	fs.StringVar(&cfg.APNSTopic, "apns-topic", cfg.APNSTopic, "APNs bundle identifier topic")
+	fs.BoolVar(&cfg.APNSAllowSandbox, "apns-allow-sandbox", cfg.APNSAllowSandbox, "allow APNs sandbox environment requests")
+	fs.StringVar(&cfg.APNSAuthToken, "apns-auth-token", "", "optional bearer token protecting POST /v2/push/apns")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -140,6 +150,12 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
 		return fmt.Errorf("invalid --rate: %w", err)
+	}
+	if cfg.SoftMaxConns < 0 {
+		return fmt.Errorf("invalid --soft-max-conns: must be non-negative")
+	}
+	if cfg.SoftBandwidthBps, err = relay.ParseBandwidthRate(softBandwidthStr); err != nil {
+		return fmt.Errorf("invalid --soft-bandwidth: %w", err)
 	}
 	if err := relay.ValidateBillingDay(cfg.BillingDay); err != nil {
 		return fmt.Errorf("invalid --billing-day: %w", err)

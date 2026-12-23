@@ -1,8 +1,9 @@
 import type { WatchSetSnapshot } from "./delegation-watch-set.js";
-import type {
-  HarnessAccountInspectResult,
-  HarnessModelRef,
-  SessionsRecycleResult,
+import {
+  encodeThreadLinkComponent,
+  type HarnessAccountInspectResult,
+  type HarnessModelRef,
+  type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
 import type { DelegationCliCommand } from "./delegation-cli-help.js";
@@ -15,6 +16,7 @@ import {
   type HarnessInspectResult,
   type ThreadAnswerResult,
   type ThreadCancelResult,
+  type ThreadRenameResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
   type ThreadUnwatchResult,
@@ -57,7 +59,7 @@ function accountRow(inspection: HarnessAccountInspectResult): {
 function threadLink(threadId: string, hostId?: string): string {
   return hostId && hostId !== "local"
     ? remoteThreadLink(threadId, hostId)
-    : `codex://threads/${threadId}`;
+    : `codex://threads/${encodeThreadLinkComponent(threadId)}`;
 }
 
 function watchOutput(watch: DelegationStartResult["watch"] | ThreadSendMailboxResult["watch"]): {
@@ -70,6 +72,9 @@ function watchOutput(watch: DelegationStartResult["watch"] | ThreadSendMailboxRe
       state: watch.state,
       notify: targetLink(watch.notifyThreadId),
       timeoutMs: watch.timeoutMs,
+      ...("skipQuestions" in watch && watch.skipQuestions?.length
+        ? { skipQuestions: watch.skipQuestions }
+        : {}),
       ...("pendingQuestions" in watch && watch.pendingQuestions?.length
         ? { pendingQuestions: watch.pendingQuestions }
         : {}),
@@ -140,7 +145,7 @@ function snapshotOutput(
 ): unknown {
   const common = {
     thread: snapshot.hostId
-      ? `thread://${snapshot.threadId}?hostId=${encodeURIComponent(snapshot.hostId)}`
+      ? remoteThreadLink(snapshot.threadId, snapshot.hostId)
       : threadLink(snapshot.threadId),
     harnessId: snapshot.harnessId,
     status: snapshot.status,
@@ -240,6 +245,14 @@ export function compactDelegationOutput(
         cancelRequested: result.cancelled,
       };
     }
+    case "thread rename": {
+      const result = body as ThreadRenameResult;
+      return {
+        thread: threadLink(result.threadId),
+        harnessId: result.harnessId,
+        title: result.title,
+      };
+    }
     case "thread read":
     case "thread wait":
       return snapshotOutput(body as DelegationThreadSnapshot, view);
@@ -274,6 +287,7 @@ export function compactDelegationOutput(
         state: result.state,
         status: result.status,
         timeoutMs: result.timeoutMs,
+        ...(result.skipQuestions?.length ? { skipQuestions: result.skipQuestions } : {}),
         ...(result.pendingQuestions?.length ? { pendingQuestions: result.pendingQuestions } : {}),
       };
     }

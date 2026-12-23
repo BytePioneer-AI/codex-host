@@ -197,7 +197,10 @@ const STATE_LABEL: Record<RemotePeerState, Parameters<Translate>[0]> = {
 const CONNECTING_POLL_DELAYS_MS = [800, 1_200, 1_500, 2_000, 2_500, 3_000] as const;
 const UPGRADING_POLL_INTERVAL_MS = 1_500;
 
-function upgradePhaseLabel(upgrade: RemotePeerUpgradeState | undefined, t: Translate): string {
+export function upgradePhaseLabel(
+  upgrade: RemotePeerUpgradeState | undefined,
+  t: Translate,
+): string {
   if (!upgrade) return t("remotePeers.upgrade.phase.starting");
   switch (upgrade.phase) {
     case "starting":
@@ -234,8 +237,36 @@ function upgradePhaseLabel(upgrade: RemotePeerUpgradeState | undefined, t: Trans
     case "succeeded":
       return t("remotePeers.upgrade.succeeded");
     case "failed":
-      return upgrade.error ?? t("remotePeers.upgrade.retry");
+      return t("remotePeers.upgrade.retry");
   }
+}
+
+export interface RemotePeerUpgradeDisplayState {
+  upgrading: boolean;
+  activeUpgradePhase: RemotePeerUpgradeState["phase"] | undefined;
+  activeUpgradeLabel: string | undefined;
+  upgradeSucceeded: boolean;
+  upgradeFailed: boolean;
+}
+
+export function resolveRemotePeerUpgradeDisplay(
+  upgrade: RemotePeerUpgradeState | undefined,
+  options: {
+    requestPending: boolean;
+    dismissed: boolean;
+    t: Translate;
+  },
+): RemotePeerUpgradeDisplayState {
+  const hasActivePhase = isRemotePeerUpgradeActivePhase(upgrade?.phase);
+  const activeUpgrade = hasActivePhase ? upgrade : undefined;
+  const upgrading = options.requestPending || hasActivePhase;
+  return {
+    upgrading,
+    activeUpgradePhase: upgrading ? (activeUpgrade?.phase ?? "starting") : undefined,
+    activeUpgradeLabel: upgrading ? upgradePhaseLabel(activeUpgrade, options.t) : undefined,
+    upgradeSucceeded: !upgrading && upgrade?.phase === "succeeded" && !options.dismissed,
+    upgradeFailed: !upgrading && upgrade?.phase === "failed" && !options.dismissed,
+  };
 }
 
 export function RemotePeersPanel({
@@ -942,12 +973,17 @@ export function RemotePeersPanel({
               const upgradeDismissKey = upgrade
                 ? `${peer.peerId}:${upgrade.phase}:${String(upgrade.updatedAt)}`
                 : "";
-              const upgrading =
-                upgradingIds.has(peer.peerId) || isRemotePeerUpgradeActivePhase(upgrade?.phase);
-              const upgradeSucceeded =
-                upgrade?.phase === "succeeded" && !dismissedUpgradeKeys.has(upgradeDismissKey);
-              const upgradeFailed =
-                upgrade?.phase === "failed" && !dismissedUpgradeKeys.has(upgradeDismissKey);
+              const {
+                upgrading,
+                activeUpgradePhase,
+                activeUpgradeLabel,
+                upgradeSucceeded,
+                upgradeFailed,
+              } = resolveRemotePeerUpgradeDisplay(upgrade, {
+                requestPending: upgradingIds.has(peer.peerId),
+                dismissed: dismissedUpgradeKeys.has(upgradeDismissKey),
+                t,
+              });
               const outdated =
                 connected &&
                 !upgrading &&
@@ -1131,12 +1167,14 @@ export function RemotePeersPanel({
                               className={css.updateStatusPill}
                               data-tone="active"
                               role="status"
-                              data-peer-upgrade-state={upgrade?.phase ?? "starting"}
+                              data-peer-upgrade-state={activeUpgradePhase ?? "starting"}
                             >
                               <span className={css.spinner}>
                                 <IconLoadingOutlineRegular size={12} />
                               </span>
-                              <span>{upgradePhaseLabel(upgrade, t)}</span>
+                              <span className={css.updateStatusPillLabel}>
+                                {activeUpgradeLabel}
+                              </span>
                             </span>
                           ) : upgradeSucceeded ? (
                             <Tooltip
@@ -1154,7 +1192,9 @@ export function RemotePeersPanel({
                                 data-peer-upgrade-state="succeeded"
                               >
                                 <CheckMarkIcon className={css.updateSuccessIcon} />
-                                <span>{t("remotePeers.upgrade.succeeded")}</span>
+                                <span className={css.updateStatusPillLabel}>
+                                  {t("remotePeers.upgrade.succeeded")}
+                                </span>
                               </span>
                             </Tooltip>
                           ) : outdated && latestVersion ? (

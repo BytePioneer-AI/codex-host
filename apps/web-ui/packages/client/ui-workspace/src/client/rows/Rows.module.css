@@ -280,6 +280,17 @@
   pointer-events: none;
 }
 
+/* Promote the mounted row fill onto its own CoreAnimation layer on Apple WebKit
+   so its rounded-rect pixels never rasterize into the shared `.content` tile
+   surface; unmounting detaches the layer atomically without partial dirty-rect
+   remnants. At most 1-2 rows mount `.rowSurface` at a time (selected / open menu). */
+@supports (font: -apple-system-body) {
+  .rowSurface {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+}
+
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
 .sessionRow:is(:focus-visible, :has(:focus-visible), .menuOpen) {
   --dsh-row-surface: color-mix(

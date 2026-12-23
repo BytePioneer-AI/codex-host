@@ -162,12 +162,7 @@
 }
 
 .summary [data-thread-tree-activity="running"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary),
-    var(--dsw-alias-state-success-primary)
-  );
-  animation: summary-breathe 2.4s ease-in-out infinite;
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .summary [data-thread-tree-activity="pending"] {
@@ -176,16 +171,6 @@
 
 .summary [data-thread-tree-activity="completed"] {
   color: var(--dsw-alias-state-business-primary);
-}
-
-@keyframes summary-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.65;
-  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -198,10 +183,6 @@
   .moreChildren,
   .summary {
     transition: none;
-  }
-
-  .summary [data-thread-tree-activity="running"] {
-    animation: none;
   }
 }
 

@@ -511,15 +511,7 @@ func (g *APNSGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isAPNSGone(status int, reason string) bool {
-	if status == http.StatusGone {
-		return true
-	}
-	switch reason {
-	case "Unregistered", "BadDeviceToken", "DeviceTokenNotForTopic":
-		return true
-	default:
-		return false
-	}
+	return status == http.StatusGone || reason == "Unregistered"
 }
 
 func bearerTokenMatches(authHeader, expected string) bool {

@@ -368,10 +368,10 @@ func TestAPNSValidationErrorsAndAppleStatusMapping(t *testing.T) {
 		t.Fatalf("huge body status=%d, want 413", resp.StatusCode)
 	}
 
-	// Apple 400 BadDeviceToken -> 410 gone:true
+	// Apple 400 BadDeviceToken -> 502 (may be environment mismatch; keep token)
 	nextStatus = http.StatusBadRequest
 	nextBody = `{"reason":"BadDeviceToken"}`
-	if code, out := post(`{"deviceToken":"` + validToken + `","environment":"production","pushType":"alert","payload":{"aps":{"alert":"x"}}}`); code != 410 || !out.Gone || out.Reason != "BadDeviceToken" {
+	if code, out := post(`{"deviceToken":"` + validToken + `","environment":"production","pushType":"alert","payload":{"aps":{"alert":"x"}}}`); code != 502 || out.Gone || out.Reason != "BadDeviceToken" {
 		t.Fatalf("BadDeviceToken: code=%d out=%+v", code, out)
 	}
 
@@ -382,10 +382,10 @@ func TestAPNSValidationErrorsAndAppleStatusMapping(t *testing.T) {
 		t.Fatalf("Unregistered: code=%d out=%+v", code, out)
 	}
 
-	// Apple 400 DeviceTokenNotForTopic -> 410 gone:true
+	// Apple 400 DeviceTokenNotForTopic -> 502 (topic mismatch; keep token)
 	nextStatus = http.StatusBadRequest
 	nextBody = `{"reason":"DeviceTokenNotForTopic"}`
-	if code, out := post(`{"deviceToken":"` + validToken + `","environment":"production","pushType":"alert","payload":{"aps":{"alert":"x"}}}`); code != 410 || !out.Gone || out.Reason != "DeviceTokenNotForTopic" {
+	if code, out := post(`{"deviceToken":"` + validToken + `","environment":"production","pushType":"alert","payload":{"aps":{"alert":"x"}}}`); code != 502 || out.Gone || out.Reason != "DeviceTokenNotForTopic" {
 		t.Fatalf("DeviceTokenNotForTopic: code=%d out=%+v", code, out)
 	}
 

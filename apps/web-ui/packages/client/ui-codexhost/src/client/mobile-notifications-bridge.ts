@@ -49,16 +49,31 @@ export interface MobileNotificationsApi {
   test: typeof apnsApi.test;
 }
 
+export interface MobileForegroundCopy {
+  readonly needsYou: string;
+  readonly running: string;
+  readonly runningCount: (count: number) => string;
+  readonly completed: string;
+}
+
 export interface MobileNotificationsBridgeOptions {
   readonly bridge: MobileNotificationsBridge;
   readonly connection: MobileConnectionState;
   readonly openNotification: (payload: { sessionId?: string; roomId?: string }) => void;
   readonly api?: MobileNotificationsApi;
   readonly foregroundSource?: MobileForegroundSource;
+  readonly getForegroundCopy?: () => MobileForegroundCopy;
+  readonly subscribeLocale?: (listener: () => void) => () => void;
   readonly throttleMs?: number;
 }
 
 const DEFAULT_THROTTLE_MS = 300;
+const DEFAULT_FOREGROUND_COPY: MobileForegroundCopy = {
+  needsYou: "等待处理",
+  running: "运行中",
+  runningCount: (count) => `${String(count)} 个任务运行中`,
+  completed: "已完成",
+};
 
 function isUnregisterPayload(payload: ApnsRegistrationSyncPayload): boolean {
   return (
@@ -72,6 +87,7 @@ function isUnregisterPayload(payload: ApnsRegistrationSyncPayload): boolean {
 export function computeMobileForegroundState(
   source: MobileForegroundSource,
   wasActive: boolean,
+  copy: MobileForegroundCopy = DEFAULT_FOREGROUND_COPY,
 ): { readonly state: MobileForegroundState; readonly active: boolean } {
   const visible = source.isVisible();
   const activeRoomId = visible ? source.activeRoomId() : null;
@@ -142,7 +158,7 @@ export function computeMobileForegroundState(
         pendingCount,
         phase: "needs_you",
         ...(primaryPending?.displayTitle ? { title: primaryPending.displayTitle } : {}),
-        subtitle: "等待处理",
+        subtitle: copy.needsYou,
         ...(primaryPending?.id ? { sessionId: primaryPending.id } : {}),
       },
     };
@@ -159,7 +175,7 @@ export function computeMobileForegroundState(
         pendingCount: 0,
         phase: "running",
         ...(primaryRunning?.displayTitle ? { title: primaryRunning.displayTitle } : {}),
-        subtitle: runningCount > 1 ? `${String(runningCount)} 个任务运行中` : "运行中",
+        subtitle: runningCount > 1 ? copy.runningCount(runningCount) : copy.running,
         ...(primaryRunning?.id ? { sessionId: primaryRunning.id } : {}),
       },
     };
@@ -174,7 +190,7 @@ export function computeMobileForegroundState(
       runningCount: 0,
       pendingCount: 0,
       phase: wasActive ? "completed" : "idle",
-      ...(wasActive ? { subtitle: "已完成" } : {}),
+      ...(wasActive ? { subtitle: copy.completed } : {}),
     },
   };
 }
@@ -189,6 +205,8 @@ export function startMobileNotificationsBridge(
     openNotification,
     api = apnsApi,
     foregroundSource,
+    getForegroundCopy = () => DEFAULT_FOREGROUND_COPY,
+    subscribeLocale,
     throttleMs = DEFAULT_THROTTLE_MS,
   } = options;
 
@@ -196,6 +214,9 @@ export function startMobileNotificationsBridge(
   let latestRegistration: ApnsRegistrationSyncPayload | undefined;
   let registrationSeq = 0;
   let lastSyncedSeq = 0;
+  let syncInFlight = false;
+  let pendingSyncForce = false;
+  let pendingSyncQueued = false;
   let wasConnected = connection.getSnapshot() === "connected";
   let pendingClick: { sessionId?: string; roomId?: string } | undefined;
 
@@ -203,9 +224,15 @@ export function startMobileNotificationsBridge(
 
   const syncRegistration = (force = false): void => {
     if (disposed || latestRegistration === undefined || !isConnected()) return;
+    if (syncInFlight) {
+      pendingSyncQueued = true;
+      if (force) pendingSyncForce = true;
+      return;
+    }
     const seq = registrationSeq;
     if (!force && lastSyncedSeq === seq) return;
     const payload = latestRegistration;
+    syncInFlight = true;
     const run = isUnregisterPayload(payload)
       ? api.unregister(payload.deviceId)
       : api.register({
@@ -219,14 +246,28 @@ export function startMobileNotificationsBridge(
           ...(payload.gatewayUrl === undefined ? {} : { gatewayUrl: payload.gatewayUrl }),
           preferences: payload.preferences!,
         });
+    const finish = (): void => {
+      syncInFlight = false;
+      if (disposed) return;
+      if (pendingSyncQueued) {
+        const nextForce = pendingSyncForce;
+        pendingSyncQueued = false;
+        pendingSyncForce = false;
+        syncRegistration(nextForce);
+      } else if (registrationSeq !== lastSyncedSeq && registrationSeq !== seq) {
+        syncRegistration(true);
+      }
+    };
     void run.then(
       () => {
-        if (!disposed && seq === registrationSeq) {
+        if (!disposed && seq > lastSyncedSeq) {
           lastSyncedSeq = seq;
         }
+        finish();
       },
       () => {
         // Leave `lastSyncedSeq` behind `registrationSeq` so the next reconnect retries.
+        finish();
       },
     );
   };
@@ -289,6 +330,7 @@ export function startMobileNotificationsBridge(
   });
 
   let unsubscribeForeground: (() => void) | undefined;
+  let unsubscribeLocale: (() => void) | undefined;
   let throttleTimer: ReturnType<typeof setTimeout> | undefined;
   let lastEmittedAt = 0;
   let lastSerializedState: string | undefined;
@@ -298,7 +340,11 @@ export function startMobileNotificationsBridge(
     const updateForeground = bridge.updateForegroundState.bind(bridge);
     const emitForegroundState = (): void => {
       if (disposed) return;
-      const { state, active } = computeMobileForegroundState(foregroundSource, wasForegroundActive);
+      const { state, active } = computeMobileForegroundState(
+        foregroundSource,
+        wasForegroundActive,
+        getForegroundCopy(),
+      );
       wasForegroundActive = active;
       const serialized = JSON.stringify(state);
       if (serialized === lastSerializedState) return;
@@ -324,6 +370,7 @@ export function startMobileNotificationsBridge(
       }, throttleMs - elapsed);
     };
     unsubscribeForeground = foregroundSource.subscribe(scheduleForegroundState);
+    unsubscribeLocale = subscribeLocale?.(emitForegroundState);
     emitForegroundState();
   }
 
@@ -334,6 +381,7 @@ export function startMobileNotificationsBridge(
       clearTimeout(throttleTimer);
       throttleTimer = undefined;
     }
+    unsubscribeLocale?.();
     unsubscribeForeground?.();
     unsubscribeClick();
     unsubscribeTest();

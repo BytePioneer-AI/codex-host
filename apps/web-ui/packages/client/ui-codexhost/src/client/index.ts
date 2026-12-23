@@ -2487,6 +2487,13 @@ export function apply(ctx: ClientContext): void {
             bridge: mobileNotifications,
             connection: (ctx.get("connection") as ConnectionHandle).state,
             openNotification,
+            getForegroundCopy: () => ({
+              needsYou: t("notifications.mobile.needsAttention"),
+              running: t("notifications.mobile.running"),
+              runningCount: (count) => t("notifications.mobile.runningCount", { count }),
+              completed: t("notifications.mobile.completed"),
+            }),
+            subscribeLocale: (listener) => ctx.locale.subscribe(listener),
             foregroundSource: createMobileForegroundSource({
               sessionStatus: scope.uiSession.sessionStatus,
               sessionsList: ctx.sessions.list,

@@ -6,6 +6,10 @@
  * stale tokens when the APNs gateway reports `gone: true` (HTTP 410).
  */
 
+import { lookup as dnsLookup } from "node:dns/promises";
+import { statSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { AccessTokenStore } from "./access-tokens.ts";
 import { ChPushNotifications } from "./ch-push-notifications.ts";
@@ -24,7 +28,9 @@ import {
 export { ApnsLiveActivityTracker, type LiveActivityContentState, type LiveActivityInteractionSync };
 
 export const DEFAULT_APNS_GATEWAY_URL = "https://app.chost.dev/v2/push/apns";
+const DEFAULT_APNS_GATEWAY_ORIGIN = new URL(DEFAULT_APNS_GATEWAY_URL).origin;
 const DEVICES_FILE = "apns-devices.json";
+const GATEWAY_CONFIG_FILE = "apns-gateway.json";
 const MAX_APNS_DEVICES = 32;
 const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,256}$/u;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -77,6 +83,12 @@ export interface ApnsPushNotifierOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   gatewayAuthToken?: string;
+  /** Origin bound to `gatewayAuthToken`; defaults to `DEFAULT_APNS_GATEWAY_URL` origin. */
+  gatewayAuthOrigin?: string;
+  /** Optional hostname resolver used for SSRF validation and connection pinning. */
+  resolveHostname?: (
+    hostname: string,
+  ) => Promise<readonly { readonly address: string; readonly family: number }[]>;
   /** Permits `http://` gateway URLs in local unit tests only. */
   allowInsecureGatewayForTest?: boolean;
   now?: () => number;
@@ -236,8 +248,15 @@ export class ApnsPushNotifier {
   private readonly hostNameProvider: () => string;
   private isOwnerValid: ((owner: string) => boolean) | undefined;
   private readonly fetchImpl: typeof fetch;
+  private readonly customFetchProvided: boolean;
   private readonly timeoutMs: number;
   private readonly gatewayAuthToken: string | undefined;
+  private readonly gatewayAuthOrigin: string | undefined;
+  private readonly resolveHostname:
+    | ((
+        hostname: string,
+      ) => Promise<readonly { readonly address: string; readonly family: number }[]>)
+    | undefined;
   private readonly allowInsecureGatewayForTest: boolean;
   private readonly now: () => number;
   private readonly changeListeners = new Set<(device: StoredApnsDevice) => void>();
@@ -249,9 +268,15 @@ export class ApnsPushNotifier {
     this.hostIdProvider = options.hostId ?? (() => "");
     this.hostNameProvider = options.hostName ?? (() => "CodexHost");
     this.isOwnerValid = options.isOwnerValid;
+    this.customFetchProvided = options.fetchImpl !== undefined;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-    this.gatewayAuthToken = options.gatewayAuthToken;
+    this.gatewayAuthToken = options.gatewayAuthToken?.trim() || undefined;
+    this.gatewayAuthOrigin =
+      this.gatewayAuthToken === undefined
+        ? undefined
+        : (options.gatewayAuthOrigin ?? DEFAULT_APNS_GATEWAY_ORIGIN);
+    this.resolveHostname = options.resolveHostname;
     this.allowInsecureGatewayForTest = options.allowInsecureGatewayForTest === true;
     this.now = options.now ?? (() => Date.now());
     const loaded = data.readJson<unknown[]>(DEVICES_FILE, []);
@@ -397,8 +422,20 @@ export class ApnsPushNotifier {
 
       this.devices = this.devices.filter((entry) => entry.deviceId !== deviceId);
       if (this.devices.length >= MAX_APNS_DEVICES) {
-        this.devices.sort((a, b) => a.updatedAt - b.updatedAt);
-        this.devices.splice(0, this.devices.length - (MAX_APNS_DEVICES - 1));
+        const callerOwner = context.auth?.credential;
+        const evictable = this.devices
+          .filter((entry) => context.auth === undefined || entry.owner === callerOwner)
+          .sort((a, b) => a.updatedAt - b.updatedAt);
+        const needToEvict = this.devices.length - (MAX_APNS_DEVICES - 1);
+        if (evictable.length < needToEvict) {
+          throw new RpcError(
+            "apns/capacity-exceeded",
+            "Maximum registered APNs devices reached",
+            {},
+          );
+        }
+        const dropIds = new Set(evictable.slice(0, needToEvict).map((entry) => entry.deviceId));
+        this.devices = this.devices.filter((entry) => !dropIds.has(entry.deviceId));
       }
       this.devices.push(next);
       this.save();
@@ -553,38 +590,156 @@ export class ApnsPushNotifier {
     this.save();
   }
 
+  private parseGatewayResponse(status: number, rawBody: string): ApnsGatewayDeliveryResult {
+    let parsed: { ok?: boolean; gone?: boolean; reason?: string; apnsId?: string } | undefined;
+    try {
+      parsed = JSON.parse(rawBody) as typeof parsed;
+    } catch {
+      parsed = undefined;
+    }
+    if (status >= 200 && status < 300 && parsed?.ok !== false) {
+      return {
+        ok: true,
+        ...(typeof parsed?.apnsId === "string" ? { apnsId: parsed.apnsId } : {}),
+      };
+    }
+    const gone = status === 410 || parsed?.gone === true;
+    const reason =
+      typeof parsed?.reason === "string" && parsed.reason.length > 0
+        ? parsed.reason
+        : `http_${String(status)}`;
+    return { ok: false, ...(gone ? { gone: true } : {}), reason };
+  }
+
+  private async resolvePinnedAddress(
+    parsedUrl: URL,
+  ): Promise<{ address: string; family: number } | undefined> {
+    const bareHost = parsedUrl.hostname.replace(/^\[|\]$/gu, "");
+    const ipFamily = isIP(bareHost);
+    if (ipFamily !== 0) {
+      return isPrivateOrLocalHostname(bareHost)
+        ? undefined
+        : { address: bareHost, family: ipFamily };
+    }
+    const resolver =
+      this.resolveHostname ?? ((host: string) => dnsLookup(host, { all: true, verbatim: true }));
+    const addresses = await resolver(bareHost);
+    if (addresses.length === 0) return undefined;
+    for (const entry of addresses) {
+      if (isPrivateOrLocalHostname(entry.address)) return undefined;
+    }
+    const first = addresses[0]!;
+    return { address: first.address, family: first.family };
+  }
+
+  private postPinnedHttps(
+    parsedUrl: URL,
+    headers: Record<string, string>,
+    payload: string,
+    pinned: { address: string; family: number },
+  ): Promise<ApnsGatewayDeliveryResult> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (result: ApnsGatewayDeliveryResult): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const req = httpsRequest(
+        parsedUrl,
+        {
+          method: "POST",
+          headers: {
+            ...headers,
+            "content-length": String(Buffer.byteLength(payload)),
+          },
+          lookup: (_host, opts, callback) => {
+            if (typeof opts === "object" && opts.all) {
+              callback(null, [pinned]);
+              return;
+            }
+            callback(null, pinned.address, pinned.family);
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.on("end", () => {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            done(this.parseGatewayResponse(res.statusCode ?? 0, raw));
+          });
+          res.on("error", (error) => {
+            done({ ok: false, reason: error.message });
+          });
+        },
+      );
+      const timer = setTimeout(() => {
+        req.destroy(new Error("gateway_request_timeout"));
+      }, this.timeoutMs);
+      timer.unref?.();
+      req.on("error", (error) => {
+        done({ ok: false, reason: error.message || "gateway_request_failed" });
+      });
+      req.end(payload);
+    });
+  }
+
   private async postGateway(
     gatewayUrl: string,
     body: Record<string, unknown>,
   ): Promise<ApnsGatewayDeliveryResult> {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(gatewayUrl);
+    } catch {
+      return { ok: false, reason: "invalid_gateway_url" };
+    }
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (
+      this.gatewayAuthToken !== undefined &&
+      this.gatewayAuthOrigin !== undefined &&
+      parsedUrl.origin === this.gatewayAuthOrigin
+    ) {
+      headers.authorization = `Bearer ${this.gatewayAuthToken}`;
+    }
+    const payload = JSON.stringify(body);
+    try {
+      if (
+        !this.allowInsecureGatewayForTest &&
+        (!this.customFetchProvided || this.resolveHostname)
+      ) {
+        if (isPrivateOrLocalHostname(parsedUrl.hostname)) {
+          return { ok: false, reason: "gateway_address_blocked" };
+        }
+        const pinned = await this.resolvePinnedAddress(parsedUrl);
+        if (pinned === undefined) {
+          return { ok: false, reason: "gateway_address_blocked" };
+        }
+        if (!this.customFetchProvided) {
+          return await this.postPinnedHttps(parsedUrl, headers, payload, pinned);
+        }
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : "gateway_lookup_failed",
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     timer.unref?.();
     try {
       const response = await this.fetchImpl(gatewayUrl, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(this.gatewayAuthToken ? { authorization: `Bearer ${this.gatewayAuthToken}` } : {}),
-        },
-        body: JSON.stringify(body),
+        headers,
+        body: payload,
         redirect: "error",
         signal: controller.signal,
       });
-      const parsed = (await response.json().catch(() => undefined)) as
-        { ok?: boolean; gone?: boolean; reason?: string; apnsId?: string } | undefined;
-      if (response.ok && parsed?.ok !== false) {
-        return {
-          ok: true,
-          ...(typeof parsed?.apnsId === "string" ? { apnsId: parsed.apnsId } : {}),
-        };
-      }
-      const gone = response.status === 410 || parsed?.gone === true;
-      const reason =
-        typeof parsed?.reason === "string" && parsed.reason.length > 0
-          ? parsed.reason
-          : `http_${String(response.status)}`;
-      return { ok: false, ...(gone ? { gone: true } : {}), reason };
+      const rawBody = await response.text().catch(() => "");
+      return this.parseGatewayResponse(response.status, rawBody);
     } catch (error) {
       return {
         ok: false,
@@ -605,6 +760,36 @@ export interface WebNotificationStack {
   close(): void;
 }
 
+function readApnsGatewayConfig(data: DataDir): { authToken?: string; gatewayOrigin?: string } {
+  const filePath = data.path(GATEWAY_CONFIG_FILE);
+  try {
+    const stat = statSync(filePath);
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
+      console.warn(`[apns] ignoring ${GATEWAY_CONFIG_FILE} with permissions wider than 0600`);
+      return {};
+    }
+  } catch {
+    return {};
+  }
+  const raw = data.readJson<unknown>(GATEWAY_CONFIG_FILE, undefined);
+  if (!isRecord(raw)) return {};
+  const authToken =
+    typeof raw.authToken === "string" && raw.authToken.trim().length > 0
+      ? raw.authToken.trim()
+      : undefined;
+  if (authToken === undefined) return {};
+  let gatewayOrigin = DEFAULT_APNS_GATEWAY_ORIGIN;
+  if (typeof raw.gatewayUrl === "string" && raw.gatewayUrl.trim().length > 0) {
+    try {
+      gatewayOrigin = new URL(validateGatewayUrl(raw.gatewayUrl, false)).origin;
+    } catch {
+      console.warn(`[apns] ignoring ${GATEWAY_CONFIG_FILE} with invalid gatewayUrl`);
+      return {};
+    }
+  }
+  return { authToken, gatewayOrigin };
+}
+
 /** Composes Web Push, APNs alerts, Live Activity tracking, and Host realtime subscriptions. */
 export function createWebNotificationStack(options: {
   data: DataDir;
@@ -614,6 +799,9 @@ export function createWebNotificationStack(options: {
   localCredential: string;
   hostId: () => string;
   hostName: () => string;
+  gatewayAuthToken?: string | undefined;
+  gatewayAuthOrigin?: string | undefined;
+  fetchImpl?: typeof fetch | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
   const push = new PushNotifier(data);
@@ -621,10 +809,17 @@ export function createWebNotificationStack(options: {
     accessTokens === undefined
       ? undefined
       : (owner: string) => owner === localCredential || accessTokens.has(owner);
+  const gatewayConfig =
+    options.gatewayAuthToken === undefined ? readApnsGatewayConfig(data) : undefined;
+  const gatewayAuthToken = options.gatewayAuthToken ?? gatewayConfig?.authToken;
+  const gatewayAuthOrigin = options.gatewayAuthOrigin ?? gatewayConfig?.gatewayOrigin;
   const apns = new ApnsPushNotifier(data, {
     hostId,
     hostName,
     ...(isOwnerValid === undefined ? {} : { isOwnerValid }),
+    ...(gatewayAuthToken === undefined ? {} : { gatewayAuthToken }),
+    ...(gatewayAuthOrigin === undefined ? {} : { gatewayAuthOrigin }),
+    ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   });
   if (accessTokens !== undefined && isOwnerValid !== undefined) {
     push.retainOwners(isOwnerValid);

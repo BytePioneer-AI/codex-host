@@ -346,4 +346,128 @@ describe("startMobileNotificationsBridge", () => {
 
     dispose();
   });
+
+  it("serializes concurrent registration syncs so older payloads cannot overtake newer ones", async () => {
+    const fake = makeFakeMobileBridge();
+    const conn = makeFakeConnection("connected");
+    const resolvers: Array<() => void> = [];
+    const seenTokens: string[] = [];
+    const api: MobileNotificationsApi = {
+      register: vi.fn((payload) => {
+        seenTokens.push(payload.alertToken ?? "");
+        return new Promise((resolve) => {
+          resolvers.push(() => resolve({ registered: true as const, devices: 1 }));
+        });
+      }),
+      unregister: vi.fn(async () => ({ registered: false as const, devices: 0 })),
+      test: vi.fn(async () => ({ sent: 1 })),
+    };
+
+    const dispose = startMobileNotificationsBridge({
+      bridge: fake.bridge,
+      connection: conn.connection,
+      openNotification: vi.fn(),
+      api,
+    });
+
+    const prefs = {
+      enabled: true,
+      needsAttention: true,
+      taskFinished: true,
+      hideTitles: false,
+      liveActivityEnabled: true,
+    };
+    fake.emitRegistration({
+      deviceId: "iphone-1",
+      alertToken: "11".repeat(32),
+      environment: "production",
+      preferences: prefs,
+    });
+    fake.emitRegistration({
+      deviceId: "iphone-1",
+      alertToken: "22".repeat(32),
+      environment: "production",
+      preferences: prefs,
+    });
+    fake.emitRegistration({
+      deviceId: "iphone-1",
+      alertToken: "33".repeat(32),
+      environment: "production",
+      preferences: prefs,
+    });
+
+    // Only the first request is sent while it is in flight.
+    expect(seenTokens).toEqual(["11".repeat(32)]);
+    resolvers.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // After completion, only the latest payload is sent (skipping superseded intermediate one).
+    expect(seenTokens).toEqual(["11".repeat(32), "33".repeat(32)]);
+    resolvers.shift()?.();
+    await Promise.resolve();
+
+    dispose();
+  });
+
+  it("uses localized foreground subtitles and re-emits when locale changes", () => {
+    const fake = makeFakeMobileBridge();
+    const conn = makeFakeConnection("connected");
+    let locale: "en" | "zh" = "en";
+    const localeListeners = new Set<() => void>();
+
+    const foregroundSource: MobileForegroundSource = {
+      statuses: () =>
+        new Map<string, MobileSessionStatusEntry>([
+          ["sess-1", { running: true, pendingInteraction: undefined, completionUnread: false }],
+        ]),
+      sessions: () => ({
+        "sess-1": {
+          id: "sess-1",
+          displayTitle: "Build",
+          running: true,
+          blank: false,
+          updatedAt: 100,
+          retainedBy: {},
+        },
+      }),
+      isArchived: () => false,
+      activeRoomId: () => null,
+      isMainViewCovered: () => false,
+      isVisible: () => true,
+      subscribe: () => () => {},
+    };
+
+    const dispose = startMobileNotificationsBridge({
+      bridge: fake.bridge,
+      connection: conn.connection,
+      openNotification: vi.fn(),
+      foregroundSource,
+      getForegroundCopy: () =>
+        locale === "en"
+          ? {
+              needsYou: "Waiting for you",
+              running: "Running",
+              runningCount: (c) => `${String(c)} tasks running`,
+              completed: "Completed",
+            }
+          : {
+              needsYou: "等待处理",
+              running: "运行中",
+              runningCount: (c) => `${String(c)} 个任务运行中`,
+              completed: "已完成",
+            },
+      subscribeLocale: (listener) => {
+        localeListeners.add(listener);
+        return () => localeListeners.delete(listener);
+      },
+    });
+
+    expect(fake.foregroundStates[0]?.subtitle).toBe("Running");
+    locale = "zh";
+    for (const listener of localeListeners) listener();
+    expect(fake.foregroundStates[1]?.subtitle).toBe("运行中");
+
+    dispose();
+  });
 });

@@ -69,6 +69,11 @@ export class ApnsLiveActivityTracker {
   private readonly startedTokensByDevice = new Map<string, string>();
   /** Last delivered active signature per device to suppress duplicate pushes. */
   private readonly lastActiveSignatureByDevice = new Map<string, string>();
+  /** Devices with an active episode awaiting confirmed terminal `end` delivery. */
+  private readonly pendingEndDevices = new Map<
+    string,
+    ReturnType<ApnsLiveActivityTracker["computeSummary"]>
+  >();
   private timer: NodeJS.Timeout | undefined;
   private epoch: string | undefined;
   private online = false;
@@ -114,6 +119,14 @@ export class ApnsLiveActivityTracker {
     this.threads.clear();
     this.startedTokensByDevice.clear();
     this.lastActiveSignatureByDevice.clear();
+    this.pendingEndDevices.clear();
+  }
+
+  private hasActiveThreads(): boolean {
+    for (const thread of this.threads.values()) {
+      if (thread.running || thread.pendingCount > 0) return true;
+    }
+    return false;
   }
 
   private onDeviceUpdated(device: StoredApnsDevice): void {
@@ -123,7 +136,18 @@ export class ApnsLiveActivityTracker {
       this.startedTokensByDevice.delete(device.deviceId);
     }
     this.lastActiveSignatureByDevice.delete(device.deviceId);
-    if (this.wasActive && device.preferences.liveActivityEnabled) {
+    if (!device.preferences.liveActivityEnabled) {
+      this.pendingEndDevices.delete(device.deviceId);
+      return;
+    }
+    if (this.wasActive || this.hasActiveThreads() || this.pendingEndDevices.has(device.deviceId)) {
+      if (this.apns.hasLiveActivityDevices) {
+        for (const thread of this.threads.values()) {
+          if ((thread.running || thread.pendingCount > 0) && !thread.title) {
+            this.queueSnapshotRead(thread.sessionId, this.generation);
+          }
+        }
+      }
       this.scheduleFlush();
     }
   }
@@ -157,6 +181,17 @@ export class ApnsLiveActivityTracker {
         this.epoch = event.cursor.epoch;
         this.generation += 1;
         this.threads.clear();
+        return;
+      }
+      if (event.reset) {
+        this.generation += 1;
+        if (this.apns.hasLiveActivityDevices) {
+          for (const threadId of this.threads.keys()) {
+            this.queueSnapshotRead(threadId, this.generation);
+          }
+        } else {
+          this.threads.clear();
+        }
       }
       return;
     }
@@ -373,13 +408,15 @@ export class ApnsLiveActivityTracker {
 
     if (summary.active) {
       this.wasActive = true;
+      this.pendingEndDevices.clear();
       await Promise.all(
         devices.map(async (device) => {
-          const contentState = this.buildContentState(summary, device, nowSec);
-          if (device.activityToken !== undefined) {
+          let targetDevice = device;
+          const contentState = this.buildContentState(summary, targetDevice, nowSec);
+          if (targetDevice.activityToken !== undefined) {
             const signature = JSON.stringify([
               "update",
-              device.activityToken,
+              targetDevice.activityToken,
               contentState.phase,
               contentState.title,
               contentState.subtitle,
@@ -388,23 +425,35 @@ export class ApnsLiveActivityTracker {
               contentState.sessionId,
               contentState.roomId,
             ]);
-            if (this.lastActiveSignatureByDevice.get(device.deviceId) === signature) return;
-            const result = await this.apns.sendLiveActivity(device, "activityToken", {
+            if (this.lastActiveSignatureByDevice.get(targetDevice.deviceId) === signature) return;
+            const result = await this.apns.sendLiveActivity(targetDevice, "activityToken", {
               timestamp: nowSec,
               event: "update",
               "stale-date": nowSec + ACTIVE_STALE_SECONDS,
               "content-state": contentState,
             });
             if (result.ok) {
-              this.lastActiveSignatureByDevice.set(device.deviceId, signature);
-            }
-            return;
-          }
-          if (device.pushToStartToken !== undefined) {
-            if (this.startedTokensByDevice.get(device.deviceId) === device.pushToStartToken) {
+              this.lastActiveSignatureByDevice.set(targetDevice.deviceId, signature);
               return;
             }
-            const result = await this.apns.sendLiveActivity(device, "pushToStartToken", {
+            if (!result.gone) return;
+            this.lastActiveSignatureByDevice.delete(targetDevice.deviceId);
+            this.startedTokensByDevice.delete(targetDevice.deviceId);
+            const refreshed = this.apns
+              .listDevices()
+              .find((entry) => entry.deviceId === targetDevice.deviceId);
+            if (refreshed === undefined || !refreshed.preferences.liveActivityEnabled) return;
+            if (refreshed.activityToken !== undefined) return;
+            targetDevice = refreshed;
+          }
+          if (targetDevice.pushToStartToken !== undefined) {
+            if (
+              this.startedTokensByDevice.get(targetDevice.deviceId) ===
+              targetDevice.pushToStartToken
+            ) {
+              return;
+            }
+            const result = await this.apns.sendLiveActivity(targetDevice, "pushToStartToken", {
               timestamp: nowSec,
               event: "start",
               "stale-date": nowSec + ACTIVE_STALE_SECONDS,
@@ -416,7 +465,7 @@ export class ApnsLiveActivityTracker {
               "content-state": contentState,
             });
             if (result.ok) {
-              this.startedTokensByDevice.set(device.deviceId, device.pushToStartToken);
+              this.startedTokensByDevice.set(targetDevice.deviceId, targetDevice.pushToStartToken);
             }
           }
         }),
@@ -424,22 +473,38 @@ export class ApnsLiveActivityTracker {
       return;
     }
 
-    if (!this.wasActive) return;
-    this.wasActive = false;
-    this.startedTokensByDevice.clear();
-    this.lastActiveSignatureByDevice.clear();
+    if (this.wasActive) {
+      this.wasActive = false;
+      for (const device of devices) {
+        if (device.activityToken !== undefined || this.startedTokensByDevice.has(device.deviceId)) {
+          this.pendingEndDevices.set(device.deviceId, summary);
+        }
+      }
+      this.startedTokensByDevice.clear();
+      this.lastActiveSignatureByDevice.clear();
+    }
+    if (this.pendingEndDevices.size === 0) return;
 
+    const devicesById = new Map(devices.map((device) => [device.deviceId, device]));
     await Promise.all(
-      devices.map(async (device) => {
+      [...this.pendingEndDevices.entries()].map(async ([deviceId, endSummary]) => {
+        const device = devicesById.get(deviceId);
+        if (device === undefined) {
+          this.pendingEndDevices.delete(deviceId);
+          return;
+        }
         if (device.activityToken === undefined) return;
-        const contentState = this.buildContentState(summary, device, nowSec);
-        await this.apns.sendLiveActivity(device, "activityToken", {
+        const contentState = this.buildContentState(endSummary, device, nowSec);
+        const result = await this.apns.sendLiveActivity(device, "activityToken", {
           timestamp: nowSec,
           event: "end",
           "dismissal-date": nowSec + END_DISMISSAL_SECONDS,
           "stale-date": nowSec + END_STALE_SECONDS,
           "content-state": contentState,
         });
+        if (result.ok || result.gone) {
+          this.pendingEndDevices.delete(deviceId);
+        }
       }),
     );
   }

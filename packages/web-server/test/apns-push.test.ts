@@ -8,11 +8,12 @@ import type { ClientInteraction } from "@codexhost/shared-contracts";
 import {
   ApnsLiveActivityTracker,
   ApnsPushNotifier,
+  createWebNotificationStack,
   DEFAULT_APNS_GATEWAY_URL,
 } from "../src/apns-push.ts";
 import { ChPushNotifications } from "../src/ch-push-notifications.ts";
 import { DataDir } from "../src/store.ts";
-import { RpcRegistry } from "../src/transport.ts";
+import { EventHub, RpcRegistry } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 
 const ALERT_TOKEN_A = "aa".repeat(32);
@@ -22,6 +23,7 @@ const ACTIVITY_TOKEN_A = "dd".repeat(32);
 
 interface CapturedGatewayCall {
   url: string;
+  headers: Headers;
   body: Record<string, unknown>;
 }
 
@@ -32,6 +34,11 @@ function makeFixture(
     hostId?: string;
     hostName?: string;
     isOwnerValid?: (owner: string) => boolean;
+    gatewayAuthToken?: string;
+    gatewayAuthOrigin?: string;
+    resolveHostname?: (
+      hostname: string,
+    ) => Promise<readonly { readonly address: string; readonly family: number }[]>;
     now?: () => number;
   } = {},
 ) {
@@ -42,8 +49,9 @@ function makeFixture(
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers);
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    const call: CapturedGatewayCall = { url, body };
+    const call: CapturedGatewayCall = { url, headers, body };
     calls.push(call);
     const reply = options.responder?.(call) ?? {
       status: 200,
@@ -59,6 +67,9 @@ function makeFixture(
     hostId: () => options.hostId ?? "host-mac-1",
     hostName: () => options.hostName ?? "Studio Mac",
     ...(options.isOwnerValid ? { isOwnerValid: options.isOwnerValid } : {}),
+    ...(options.gatewayAuthToken ? { gatewayAuthToken: options.gatewayAuthToken } : {}),
+    ...(options.gatewayAuthOrigin ? { gatewayAuthOrigin: options.gatewayAuthOrigin } : {}),
+    ...(options.resolveHostname ? { resolveHostname: options.resolveHostname } : {}),
     fetchImpl,
     ...(options.now ? { now: options.now } : {}),
   });
@@ -136,8 +147,11 @@ it("persists APNs registrations with 0600 permissions, validates inputs, and enf
     auth("cred-a"),
   );
   assert.deepEqual(okReg, { ok: true, value: { registered: true, devices: 1 } });
-  const fileMode = statSync(data.path("apns-devices.json")).mode & 0o777;
-  assert.equal(fileMode, 0o600);
+  // Windows reports DOS attributes through stat.mode, not POSIX permission bits.
+  if (process.platform !== "win32") {
+    const fileMode = statSync(data.path("apns-devices.json")).mode & 0o777;
+    assert.equal(fileMode, 0o600);
+  }
   const stored = apns.listDevices()[0];
   assert.equal(stored?.gatewayUrl, DEFAULT_APNS_GATEWAY_URL);
   assert.equal(stored?.alertToken, ALERT_TOKEN_A);
@@ -584,4 +598,260 @@ it("rejects SSRF/wrong-path gatewayUrl and runs Live Activity independently when
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.body.pushType, "liveactivity");
   assert.equal(calls[0]?.body.deviceToken, START_TOKEN_A);
+});
+
+it("handles mid-task registration, same-epoch reset, gone fallback to start, and deferred/retried end", async (t) => {
+  let nowMs = 1_798_040_000_000;
+  let goneToken: string | undefined;
+  let failEndOnce = false;
+  const { apns, rpc, calls } = makeFixture(t, {
+    hostId: "host-edge",
+    hostName: "Edge Mac",
+    now: () => nowMs,
+    responder: (call) => {
+      if (call.body.deviceToken === goneToken) {
+        return { status: 410, body: { ok: false, gone: true, reason: "Unregistered" } };
+      }
+      const aps = (call.body.payload as { aps?: { event?: string } }).aps;
+      if (aps?.event === "end" && failEndOnce) {
+        failEndOnce = false;
+        return { status: 502, body: { ok: false, reason: "upstream_error" } };
+      }
+      return { status: 200, body: { ok: true, apnsId: "la-edge" } };
+    },
+  });
+
+  const host = new FakeChChannel();
+  const row1 = host.add("thread-1", "/workspace", "Task One");
+  row1.turns = [{ id: "t1", status: "inProgress", items: [] }];
+  const tracker = new ApnsLiveActivityTracker(host.realtime, apns, {
+    debounceMs: 15,
+    now: () => nowMs,
+  });
+  t.after(() => tracker.close());
+
+  // 1. Task starts BEFORE any Live Activity device is registered.
+  host.changed(row1.id, "turn/started");
+  await delay(30);
+  assert.equal(calls.length, 0);
+
+  // Registering first device mid-task immediately triggers push-to-start.
+  await rpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "iphone-late",
+      pushToStartToken: START_TOKEN_A,
+      environment: "production",
+      preferences: {
+        enabled: false,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: true,
+      },
+    },
+  });
+  await delay(50);
+  assert.equal(calls.length, 1);
+  assert.equal((calls[0]?.body.payload as { aps: Record<string, unknown> }).aps.event, "start");
+
+  // 2. Task ends BEFORE activityToken arrives; later activityToken registration delivers `end`.
+  nowMs += 5_000;
+  row1.turns = [{ id: "t1", status: "completed", items: [] }];
+  host.changed(row1.id, "turn/completed");
+  await delay(50);
+  assert.equal(calls.length, 1);
+
+  failEndOnce = true;
+  await rpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "iphone-late",
+      activityToken: ACTIVITY_TOKEN_A,
+      environment: "production",
+      preferences: {
+        enabled: false,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: true,
+      },
+    },
+  });
+  await delay(50);
+  assert.equal(calls.length, 2);
+  assert.equal((calls[1]?.body.payload as { aps: Record<string, unknown> }).aps.event, "end");
+
+  // First `end` failed with 502; subsequent flush retries and clears pending end.
+  await tracker.flush();
+  assert.equal(calls.length, 3);
+  assert.equal((calls[2]?.body.payload as { aps: Record<string, unknown> }).aps.event, "end");
+  await tracker.flush();
+  assert.equal(calls.length, 3);
+
+  // 3. Stale activityToken returning 410 falls back immediately to push-to-start.
+  nowMs += 5_000;
+  goneToken = ACTIVITY_TOKEN_A;
+  row1.turns = [{ id: "t2", status: "inProgress", items: [] }];
+  host.changed(row1.id, "turn/started");
+  await delay(50);
+  assert.equal(calls.length, 5);
+  assert.equal(calls[3]?.body.deviceToken, ACTIVITY_TOKEN_A);
+  assert.equal(calls[4]?.body.deviceToken, START_TOKEN_A);
+  assert.equal((calls[4]?.body.payload as { aps: Record<string, unknown> }).aps.event, "start");
+
+  // 4. Same-epoch hello(reset=true) re-reads tracked thread snapshot and sends `end`.
+  goneToken = undefined;
+  await rpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "iphone-late",
+      activityToken: ACTIVITY_TOKEN_A,
+      environment: "production",
+      preferences: {
+        enabled: false,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: true,
+      },
+    },
+  });
+  await delay(40);
+  const countBeforeReset = calls.length;
+  row1.turns = [{ id: "t2", status: "completed", items: [] }];
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: host.sequence },
+      reset: true,
+    });
+  }
+  await delay(60);
+  const postResetEnds = calls
+    .slice(countBeforeReset)
+    .filter((c) => (c.body.payload as { aps: { event?: string } }).aps.event === "end");
+  assert.equal(postResetEnds.length, 1);
+});
+
+it("blocks hostnames resolving to private IPs, protects cross-owner capacity, and binds gateway auth to its origin", async (t) => {
+  // DNS SSRF guard blocks before fetchImpl is invoked.
+  const ssrf = makeFixture(t, {
+    resolveHostname: async () => [{ address: "10.20.30.40", family: 4 }],
+  });
+  await ssrf.rpc.dispatch(
+    "codexhost/apnsRegister",
+    {
+      args: {
+        deviceId: "iphone-dns",
+        alertToken: ALERT_TOKEN_A,
+        environment: "production",
+        gatewayUrl: "https://evil.example.com/v2/push/apns",
+        preferences: {
+          enabled: true,
+          needsAttention: true,
+          taskFinished: true,
+          hideTitles: false,
+          liveActivityEnabled: false,
+        },
+      },
+    },
+    ssrf.auth("cred-a"),
+  );
+  assert.equal(await ssrf.apns.notify({ kind: "turn", title: "T", body: "B", sessionId: "s1" }), 0);
+  assert.equal(ssrf.calls.length, 0);
+
+  // Capacity eviction never removes another owner's devices.
+  const cap = makeFixture(t);
+  const basePrefs = {
+    enabled: true,
+    needsAttention: true,
+    taskFinished: true,
+    hideTitles: false,
+    liveActivityEnabled: false,
+  };
+  for (let i = 0; i < 32; i += 1) {
+    const res = await cap.rpc.dispatch(
+      "codexhost/apnsRegister",
+      {
+        args: {
+          deviceId: `owner-a-${String(i)}`,
+          alertToken: ALERT_TOKEN_A,
+          environment: "production",
+          preferences: basePrefs,
+        },
+      },
+      cap.auth("cred-a"),
+    );
+    assert.equal(res.ok, true);
+  }
+  const evictedAttempt = await cap.rpc.dispatch(
+    "codexhost/apnsRegister",
+    {
+      args: {
+        deviceId: "owner-b-0",
+        alertToken: ALERT_TOKEN_B,
+        environment: "production",
+        preferences: basePrefs,
+      },
+    },
+    cap.auth("cred-b"),
+  );
+  assert.equal(evictedAttempt.ok, false);
+  assert.equal(cap.apns.deviceCount, 32);
+  assert.ok(cap.apns.listDevices().every((d) => d.owner === "cred-a"));
+
+  // Protected apns-gateway.json binds bearer token strictly to its configured gateway origin.
+  const root = mkdtempSync(join(tmpdir(), "codexhost-apns-stack-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  data.writeJson(
+    "apns-gateway.json",
+    { gatewayUrl: "https://relay.example.org/v2/push/apns", authToken: "relay-secret-123" },
+    { mode: 0o600 },
+  );
+  const stackCalls: CapturedGatewayCall[] = [];
+  const stack = createWebNotificationStack({
+    data,
+    events: new EventHub(),
+    localCredential: "local",
+    hostId: () => "h1",
+    hostName: () => "Mac",
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      stackCalls.push({
+        url:
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      });
+      return new Response(JSON.stringify({ ok: true, apnsId: "ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch,
+  });
+  t.after(() => stack.close());
+  const stackRpc = new RpcRegistry();
+  stack.register(stackRpc);
+  await stackRpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "trusted-dev",
+      alertToken: ALERT_TOKEN_A,
+      environment: "production",
+      gatewayUrl: "https://relay.example.org/v2/push/apns",
+      preferences: basePrefs,
+    },
+  });
+  await stackRpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "other-dev",
+      alertToken: ALERT_TOKEN_B,
+      environment: "production",
+      gatewayUrl: "https://public.other.org/v2/push/apns",
+      preferences: basePrefs,
+    },
+  });
+  assert.equal(await stack.apns.notify({ kind: "turn", title: "Hi", body: "Done" }), 2);
+  const trustedCall = stackCalls.find((c) => c.url.startsWith("https://relay.example.org"));
+  const otherCall = stackCalls.find((c) => c.url.startsWith("https://public.other.org"));
+  assert.equal(trustedCall?.headers.get("authorization"), "Bearer relay-secret-123");
+  assert.equal(otherCall?.headers.get("authorization"), null);
 });

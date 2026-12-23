@@ -27,3 +27,24 @@ export function resolveHoveredRowAtPoint(
   if (movements.has(row)) return null;
   return row;
 }
+
+/**
+ * Returns true while the pointer is crossing the narrow inter-row gap bordering
+ * the currently hovered row, so 1px spacing does not tear down and re-trigger
+ * the glide highlight capsule.
+ */
+export function isPointerInRowGap(
+  hoveredRow: HTMLElement | null,
+  point: HoverPoint | null,
+  tolerancePx = 4,
+): boolean {
+  if (hoveredRow === null || point === null || !hoveredRow.isConnected) return false;
+  const rect = hoveredRow.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  return (
+    point.x >= rect.left &&
+    point.x <= rect.right &&
+    point.y >= rect.top - tolerancePx &&
+    point.y <= rect.bottom + tolerancePx
+  );
+}

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveHoveredRowAtPoint } from "../src/client/rows/sidebar-hover.ts";
+import { isPointerInRowGap, resolveHoveredRowAtPoint } from "../src/client/rows/sidebar-hover.ts";
 
 interface MockNode {
   readonly dataset?: { readonly rowKey?: string };
@@ -82,5 +82,40 @@ describe("resolveHoveredRowAtPoint", () => {
     // Null point or missing list
     expect(resolveHoveredRowAtPoint(list, null, new Map())).toBeNull();
     expect(resolveHoveredRowAtPoint(null, { x: 10, y: 10 }, new Map())).toBeNull();
+  });
+});
+
+describe("isPointerInRowGap", () => {
+  function makeRectRow(
+    rect: { left: number; right: number; top: number; bottom: number },
+    connected = true,
+  ): HTMLElement {
+    return {
+      isConnected: connected,
+      getBoundingClientRect: () => ({
+        ...rect,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+      }),
+    } as unknown as HTMLElement;
+  }
+
+  it("keeps hover active across the 1px gap directly above or below the row", () => {
+    const row = makeRectRow({ left: 8, right: 240, top: 100, bottom: 130 });
+    expect(isPointerInRowGap(row, { x: 120, y: 131 })).toBe(true);
+    expect(isPointerInRowGap(row, { x: 120, y: 99 })).toBe(true);
+  });
+
+  it("releases hover when leaving horizontally, far vertically, or disconnected", () => {
+    const row = makeRectRow({ left: 8, right: 240, top: 100, bottom: 130 });
+    expect(isPointerInRowGap(row, { x: 2, y: 131 })).toBe(false);
+    expect(isPointerInRowGap(row, { x: 120, y: 140 })).toBe(false);
+    expect(
+      isPointerInRowGap(makeRectRow({ left: 8, right: 240, top: 100, bottom: 130 }, false), {
+        x: 120,
+        y: 131,
+      }),
+    ).toBe(false);
+    expect(isPointerInRowGap(null, { x: 120, y: 131 })).toBe(false);
   });
 });

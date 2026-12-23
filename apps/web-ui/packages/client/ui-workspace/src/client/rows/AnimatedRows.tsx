@@ -9,7 +9,7 @@ import {
   type UIEventHandler,
 } from "react";
 import css from "./AnimatedRows.module.css";
-import { resolveHoveredRowAtPoint, type HoverPoint } from "./sidebar-hover.ts";
+import { isPointerInRowGap, resolveHoveredRowAtPoint, type HoverPoint } from "./sidebar-hover.ts";
 import {
   focusSidebarTabStop,
   navigateSidebar,
@@ -528,6 +528,15 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     const list = this.list.current;
     if (row === null || list === null || !list.contains(row)) {
+      if (
+        list !== null &&
+        target !== null &&
+        list.contains(target) &&
+        target.closest("button, a, input, [role='button'], [role='heading']") === null &&
+        isPointerInRowGap(this.hoveredRow, this.lastPointer)
+      ) {
+        return;
+      }
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }

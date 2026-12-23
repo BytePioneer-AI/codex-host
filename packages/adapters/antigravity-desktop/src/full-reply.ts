@@ -39,6 +39,7 @@ export class ReplyTail {
   readonly #marker: string;
   #closed: boolean;
   #finishIndex = -1;
+  #updating = false;
 
   constructor(
     private readonly receipt: Receipt,
@@ -62,6 +63,7 @@ export class ReplyTail {
       message?.finished &&
       this.#tasks.delete(message.task) &&
       last &&
+      !this.#updating &&
       message.task < Number(last.step_index) &&
       index > Number(last.step_index) &&
       index > this.#finishIndex
@@ -79,23 +81,37 @@ export class ReplyTail {
         this.#tasks.add(index);
     }
     const follows = this.#finishIndex >= 0 && index > this.#finishIndex;
+    // Desktop can revise a DONE step, including its text and usage. Retain
+    // the earlier reports, but don't publish a revision still streaming.
+    const updates =
+      last !== undefined &&
+      step.step_index === last.step_index &&
+      step.created_at === last.created_at &&
+      step.model === last.model;
     if (
-      follows &&
+      (follows || updates) &&
       step.type === "PLANNER_RESPONSE" &&
       step.source === "MODEL" &&
       step.status === "RUNNING" &&
       !step.error &&
       noTools(step)
-    )
+    ) {
+      this.#updating = updates;
       return;
+    }
+    this.#updating = false;
     const answer = publicAnswer(step);
+    if (updates && answer) {
+      this.#parts[this.#parts.length - 1] = step;
+      return;
+    }
     if (!follows || !answer) this.#parts.length = 0;
     this.#finishIndex = -1;
     if (answer) this.#parts.push(step);
   }
 
   async previous(home: string, reply: string) {
-    if (this.#parts.length < 2 || this.#finishIndex >= 0) return;
+    if (this.#parts.length < 2 || this.#finishIndex >= 0 || this.#updating) return;
     const path = transcriptPath(home, this.receipt.conversationId);
     const full = this.#parts.some(clipped)
       ? await answer(home, join(dirname(path), "transcript_full.jsonl"), this.receipt).catch(

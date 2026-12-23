@@ -20,8 +20,8 @@ function field(key: number, value: string | Buffer) {
   return Buffer.concat([Buffer.from([...varint(key * 8 + 2), ...varint(bytes.length)]), bytes]);
 }
 
-it.each(["agents", "command"])(
-  "interrupts only the current turn's %s and recovers without a second parent Stop",
+it.each(["agents", "command", "command update", "command first", "agent first"])(
+  "interrupts only the current turn and recovers without a second parent Stop (%s)",
   async (kind) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "desktop-stop-children-")));
     const id = randomUUID(),
@@ -95,7 +95,10 @@ it.each(["agents", "command"])(
         "INSERT INTO executor_metadata VALUES(0,X'08041804'); INSERT INTO steps VALUES(4,15,3,NULL,NULL)",
       );
       db.prepare("INSERT INTO steps VALUES(0,14,3,NULL,?)").run(Buffer.from(marker));
-      const children = kind === "agents" ? [randomUUID(), randomUUID()] : [];
+      const mixed = kind === "command first" || kind === "agent first";
+      const commandOnly = kind === "command" || kind === "command update";
+      const children =
+        kind === "agents" ? [randomUUID(), randomUUID()] : mixed ? [randomUUID()] : [];
       const subs = children.map((key, i) => {
         const sub = database(key);
         sub.exec(
@@ -146,7 +149,7 @@ it.each(["agents", "command"])(
         log,
         [
           { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: marker },
-          ...(kind === "command" ? [task(1, true), task(2, false)] : []),
+          ...(commandOnly ? [task(1, true), task(2, false)] : mixed ? [task(2, false)] : []),
           {
             step_index: 4,
             type: "PLANNER_RESPONSE",
@@ -158,26 +161,29 @@ it.each(["agents", "command"])(
           .map((x) => JSON.stringify(x))
           .join("\n"),
       );
-      let reject = kind === "agents";
-      close = await serve(
-        home,
-        home,
-        async () => {
-          throw Error("unexpected prompt");
-        },
-        [],
-        async (method, body) => {
-          if (method === "GetAllCascadeTrajectories") return { trajectorySummaries: summaries };
-          if (method === "CancelCascadeSteps") {
+      let reject = !commandOnly;
+      const start = () =>
+        serve(
+          home,
+          home,
+          async () => {
+            throw Error("unexpected prompt");
+          },
+          [],
+          async (method, body) => {
+            if (method === "GetAllCascadeTrajectories") return { trajectorySummaries: summaries };
+            if (method === "CancelCascadeSteps") {
+              if (reject && kind === "agent first") throw Error("unavailable");
+              sent.push(body!);
+              return {};
+            }
+            if (method !== "CancelCascadeInvocation") throw Error("unexpected RPC");
+            if (reject && kind !== "agent first") throw Error("unavailable");
             sent.push(body!);
             return {};
-          }
-          if (method !== "CancelCascadeInvocation") throw Error("unexpected RPC");
-          if (reject) throw Error("unavailable");
-          sent.push(body!);
-          return {};
-        },
-      );
+          },
+        );
+      close = await start();
       await save(join(root, "pending", requestId + ".json"), { ...receipt, marker, afterStep: -1 });
       await save(join(root, "sessions", id + ".json"), {
         cwd: home,
@@ -192,16 +198,97 @@ it.each(["agents", "command"])(
       db.exec("INSERT INTO steps VALUES(5,14,3,NULL,NULL)");
       await refused();
       db.exec("DELETE FROM steps WHERE idx=5");
-      if (kind === "command") {
+      const update = (status: string) =>
+        writeFile(
+          log,
+          "\n" + JSON.stringify({ step_index: 2, type: "GENERIC", source: "MODEL", status }),
+          { flag: "a" },
+        );
+      if (mixed) {
+        const commandFirst = kind === "command first";
+        const stopCommand = { cascadeId: id, stepIndices: [2] };
+        const stopChild = {
+          cascadeId: children[0],
+          killBackgroundTasks: true,
+          notifyParent: false,
+        };
+        const finishChild = () => {
+          subs[0]!.exec(
+            "UPDATE executor_metadata SET data=X'08021801'; UPDATE steps SET status=6 WHERE idx=1",
+          );
+          index
+            .prepare(
+              "UPDATE conversation_summaries SET status=?, not_fully_idle=0, step_count=2 WHERE parent_conversation_id=?",
+            )
+            .run(idle, id);
+          Object.assign(summaries[children[0]!]!, { status: idle });
+        };
+        await expect(cancel()).rejects.toMatchObject({ code: "nativeFailure" });
+        expect(sent.splice(0)).toEqual([commandFirst ? stopCommand : stopChild]);
+        if (commandFirst) db.exec("UPDATE steps SET status=6 WHERE idx=2");
+        else finishChild();
+        await close();
+        reject = false;
+        close = await start();
+        await recheckStop(home, receipt);
+        await expect(readFile(done)).rejects.toMatchObject({ code: "ENOENT" });
+        if (commandFirst) {
+          // A reactivated parent isn't one of the original background targets.
+          db.exec("INSERT INTO executor_metadata VALUES(1,X'1804')");
+          await refused();
+          db.exec("DELETE FROM executor_metadata WHERE idx=1");
+          task(3, false);
+          await refused();
+          db.exec("DELETE FROM steps WHERE idx=3");
+        } else {
+          // Even an idle child must still belong to the pinned invocation.
+          subs[0]!.exec("INSERT INTO executor_metadata VALUES(1,X'08021801')");
+          await refused();
+          subs[0]!.exec("DELETE FROM executor_metadata WHERE idx=1");
+        }
+        await expect(cancel()).resolves.toEqual(receipt);
+        expect(sent).toEqual([commandFirst ? stopChild : stopCommand]);
+        if (commandFirst) finishChild();
+        else {
+          // The child stopped but the command completed naturally during retry.
+          db.exec("UPDATE steps SET status=3 WHERE idx=2");
+          await update("DONE");
+        }
+        index.exec("UPDATE conversation_summaries SET not_fully_idle=0");
+        await Promise.all([recheckStop(home, receipt), recheckStop(home, receipt)]);
+        expect(JSON.parse(await readFile(done, "utf8"))).toEqual({
+          ...receipt,
+          status: "cancelled",
+          reply: "",
+        });
+        expect(await readdir(join(root, "pending"))).toEqual([]);
+        return;
+      }
+      if (commandOnly) {
         task(2, true);
         await refused();
         task(2, false);
         await expect(cancel()).resolves.toEqual(receipt);
         expect(sent).toEqual([{ cascadeId: id, stepIndices: [2] }]);
+        if (kind === "command update") await update("CANCELED");
         index.exec("UPDATE conversation_summaries SET not_fully_idle=0");
         await recheckStop(home, receipt);
         await expect(readFile(done)).rejects.toMatchObject({ code: "ENOENT" });
+        db.exec("UPDATE steps SET status=3 WHERE idx=2");
+        await recheckStop(home, receipt);
+        await expect(readFile(done)).rejects.toMatchObject({ code: "ENOENT" });
         db.exec("UPDATE steps SET status=6 WHERE idx=2");
+        const tail = await readFile(log);
+        // An appended command status cannot carry the old stop into another tool or input.
+        for (const next of [
+          { step_index: 3, type: "GENERIC", source: "MODEL", status: "DONE" },
+          { step_index: 5, type: "USER_INPUT", source: "USER_EXPLICIT", content: "next" },
+        ]) {
+          await writeFile(log, "\n" + JSON.stringify(next), { flag: "a" });
+          await recheckStop(home, receipt);
+          await expect(readFile(done)).rejects.toMatchObject({ code: "ENOENT" });
+          await writeFile(log, tail);
+        }
         await recheckStop(home, receipt);
         expect(JSON.parse(await readFile(done, "utf8"))).toEqual({
           ...receipt,

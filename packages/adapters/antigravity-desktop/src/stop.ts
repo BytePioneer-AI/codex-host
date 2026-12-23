@@ -201,7 +201,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
   const runningSteps = new Map<number, "placeholder" | "step">();
   const runningTasks = new Set<number>();
   const commands = new Set<number>();
-  let waitingPlanner: number | undefined;
+  let waitingPlanner: { step: number; commands: number[] } | undefined;
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
@@ -281,6 +281,19 @@ async function readTurn(path: string, pending: Pending, home: string) {
         awaitingToolReply = false;
         inputStep = step.step_index;
       } else if (matched) {
+        // A terminal update for an earlier command can be appended after the
+        // idle planner. Keep its boundary for native cancellation checks.
+        if (
+          waitingPlanner?.commands.includes(step.step_index) &&
+          step.step_index < waitingPlanner.step &&
+          step.type === "GENERIC" &&
+          step.source === "MODEL" &&
+          (step.status === "CANCELED" || step.status === "DONE")
+        ) {
+          commands.delete(step.step_index);
+          runningSteps.delete(step.step_index);
+          continue;
+        }
         reminders.length = 0;
         const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
         if (step.status === "RUNNING") {
@@ -305,7 +318,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
         // Outstanding commands still prevent a normal Stop from settling it.
         waitingPlanner =
           planner && !step.error && !awaitingToolReply && step.status === "DONE" && commands.size
-            ? step.step_index
+            ? { step: step.step_index, commands: [...commands] }
             : undefined;
         // Tool steps (including RUN_COMMAND) can fail or be cancelled while
         // the planner is still active. Only a fully idle Stop can close a
@@ -389,6 +402,14 @@ export async function interrupt(
   if (!state || closed()) return false;
   const { pending, turn } = state;
   if (state.active) {
+    // A retry of a targeted background stop must never interrupt a parent
+    // that has since started a new invocation on the same user input.
+    const root = dataRoot(home);
+    const pinned = await stat(backgroundStopPath(root, receipt)).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT",
+    );
+    if (pinned || (await result(root, receipt, "", false)) || closed()) return false;
     const response = await call("CancelCascadeInvocation", { cascadeId: receipt.conversationId });
     if (!record(response) || "error" in response) throw failure("protocolError");
     return true;
@@ -402,7 +423,7 @@ export async function interrupt(
 function waitingWork(turn: VisibleTurn) {
   if (turn.nextInput !== undefined) return;
   if (turn.waitingPlanner !== undefined)
-    return { ...turn, plannerStep: turn.waitingPlanner, commands: [...turn.commands] };
+    return { ...turn, plannerStep: turn.waitingPlanner.step, commands: [...turn.commands] };
   if (turn.plannerStep !== undefined && turn.terminal === "DONE") return { ...turn, commands: [] };
 }
 

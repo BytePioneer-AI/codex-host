@@ -85,7 +85,16 @@ it("keeps the public report before a late task completion and its supplement in 
     JSON.stringify({ ...receipt, status: "succeeded", reply: supplement.content }),
   );
   const progress = { ...reply, step_index: 12, content: "draft", tool_calls: [{ name: "check" }] };
-  await log(transcript, input, background, progress, visible, finished, supplement);
+  await log(
+    transcript,
+    input,
+    background,
+    progress,
+    visible,
+    finished,
+    { ...supplement, content: "checking", output_tokens: 1 },
+    supplement,
+  );
   await log(complete, input, background, progress, full, finished, supplement);
   expect(await displayed()).toMatchObject([
     { phase: "commentary" },
@@ -144,6 +153,16 @@ it("excludes unfinished, unrelated or superseded answers even when a receipt exi
     content: "different",
   });
   expect((await displayed()).at(-1)).toMatchObject({ text: "verified" });
+  for (const update of [
+    { ...supplement, model: "other" },
+    { ...supplement, created_at: "2026-01-01T00:00:03Z" },
+    { ...supplement, status: "RUNNING" },
+    { ...supplement, tool_calls: [{ name: "check" }] },
+    { ...supplement, error: "failed" },
+  ]) {
+    await log(transcript, input, background, report, finished, supplement, update);
+    expect((await displayed()).at(-1)).toMatchObject({ text: "verified" });
+  }
 });
 
 it("retains multiple task follow-ups across streaming updates without duplicating text", async () => {
@@ -158,12 +177,16 @@ it("retains multiple task follow-ups across streaming updates without duplicatin
     input,
     background,
     second,
+    { ...reply, content: "superseded" },
     { ...reply, content: "report" },
     finished,
     { ...supplement, status: "RUNNING", content: "draft", tool_calls: [] },
+    { ...supplement, content: "old result" },
+    { ...supplement, status: "RUNNING", content: "updating" },
     { ...supplement, content: "first result" },
     { ...finished, step_index: 16, content: finished.content.replaceAll("task-11", "task-12") },
     { ...supplement, step_index: 17 },
+    { ...supplement, step_index: 17, output_tokens: 80 },
   );
   expect(await displayed()).toMatchObject([{ text: "report\n\nfirst result\n\nverified" }]);
 });

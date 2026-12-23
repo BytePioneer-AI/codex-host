@@ -73,6 +73,7 @@ async function indexed(
   step: number,
   children: string[],
   settled: boolean,
+  active = children,
 ) {
   const file = join(home, ".gemini", "antigravity", "conversation_summaries.db");
   if (relative(file, await realpath(file))) return false;
@@ -97,10 +98,10 @@ async function indexed(
     const expected = new Set(children);
     for (const row of rows) {
       if (row === root) continue;
-      const target =
-        typeof row.conversation_id === "string" && expected.delete(row.conversation_id);
+      const key = row.conversation_id;
+      const target = typeof key === "string" && expected.delete(key);
       if (target && row.killed) return false;
-      if (!settled && target) {
+      if (!settled && target && active.includes(key)) {
         if (row.status !== running || row.not_fully_idle !== 1) return false;
       } else if (row.status !== idle || row.not_fully_idle !== 0) return false;
     }
@@ -133,11 +134,13 @@ async function parentExecutor(
     )
       return;
     let cancelled = false;
+    const active: number[] = [];
     for (const index of turn.commands) {
       if (index <= turn.inputStep || index >= step) return;
       const status = commandStatus(db, id, index);
-      if (settled ? status !== 6 && status !== 3 : status !== 2) return;
-      if (status === 6) cancelled = true;
+      if (!settled && status === 2) active.push(index);
+      else if (status === 6) cancelled = true;
+      else if (status !== 3) return;
     }
     const row = db
       .prepare(
@@ -158,7 +161,7 @@ async function parentExecutor(
     const end = termination(row.data);
     if (!end || end.lastStep !== step || !(end.reason === 4 || end.reason === 8)) return;
     if (children.every((child) => spawnedHere(db, turn.inputStep, step, child)))
-      return { executor: row.idx, cancelled };
+      return { executor: row.idx, cancelled, active };
   });
 }
 
@@ -205,6 +208,13 @@ async function childState(home: string, root: string, id: string, trajectory: st
   });
 }
 
+async function pinnedChild(home: string, id: string, target: Target, active: boolean) {
+  const state = await childState(home, id, target.id, target.trajectoryId);
+  if (!state || state.executor !== target.executor) return;
+  const { reason } = state;
+  if (active ? !reason : reason === 2 || reason === 4 || reason === 8) return state;
+}
+
 export async function interruptBackground(
   home: string,
   pending: Pending,
@@ -248,25 +258,21 @@ export async function interruptBackground(
     targets.push({ id: key, trajectoryId: row.trajectoryId, executor: active.executor });
   }
   const ids = targets.map((t) => t.id);
-  const commands = turn.commands;
   if (
-    (!ids.length && !commands.length) ||
+    (!ids.length && !turn.commands.length) ||
     !(await indexed(home, id, step, ids, false).catch(() => false))
   )
     return false;
   const initial = await parentExecutor(home, pending, turn, root.trajectoryId, ids);
-  if (!initial || closed()) return false;
-  const { executor } = initial;
+  if (!initial || (!ids.length && !initial.active.length) || closed()) return false;
+  const { executor, active: commands } = initial;
   const dir = dataRoot(home);
   const path = backgroundStopPath(dir, pending);
   // Pin the first attempt across partial failure, retry and Sidecar restart.
-  // A retry can stop fewer children, never a later invocation on the same ID.
+  // Check every original target, but only interrupt those still running.
+  let stop: Stop = { step, trajectory: root.trajectoryId, executor, targets, commands };
   try {
-    await publish(
-      path,
-      JSON.stringify({ step, trajectory: root.trajectoryId, executor, targets, commands }),
-      true,
-    );
+    await publish(path, JSON.stringify(stop), true);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     const saved = parse(await readFile(path, "utf8"));
@@ -283,13 +289,28 @@ export async function interruptBackground(
       )
     )
       return false;
+    stop = saved;
   }
-  for (const target of targets) {
-    const live = await childState(home, id, target.id, target.trajectoryId);
-    if (!live || live.reason || live.executor !== target.executor) return false;
-  }
+  const pinned = stop.targets.map((t) => t.id);
   if (
-    (await parentExecutor(home, pending, turn, root.trajectoryId, ids))?.executor !== executor ||
+    pinned.length !== ids.length &&
+    !(await indexed(home, id, step, pinned, false, ids).catch(() => false))
+  )
+    return false;
+  for (const target of stop.targets) {
+    if (!(await pinnedChild(home, id, target, ids.includes(target.id)))) return false;
+  }
+  const current = await parentExecutor(
+    home,
+    pending,
+    { ...turn, commands: stop.commands },
+    stop.trajectory,
+    pinned,
+  );
+  if (
+    current?.executor !== executor ||
+    (!ids.length && !current.active.length) ||
+    !current.active.every((index) => commands.includes(index)) ||
     (await result(dir, pending, "", false)) ||
     closed()
   )
@@ -303,8 +324,8 @@ export async function interruptBackground(
       notifyParent: false,
     }),
   );
-  if (commands.length)
-    requests.push(call("CancelCascadeSteps", { cascadeId: id, stepIndices: commands }));
+  if (current.active.length)
+    requests.push(call("CancelCascadeSteps", { cascadeId: id, stepIndices: current.active }));
   const answers = await Promise.allSettled(requests);
   for (const answer of answers) {
     if (answer.status === "rejected") throw answer.reason;
@@ -330,11 +351,9 @@ export async function backgroundCancelled(home: string, pending: Pending, turn: 
     if (!(await indexed(home, id, step, ids, true))) return false;
     let cancelled = false;
     for (const target of targets) {
-      const state = await childState(home, id, target.id, target.trajectoryId);
-      if (!state || state.executor !== target.executor) return false;
-      const { reason } = state;
-      if (reason === 2) cancelled = true;
-      else if (reason !== 4 && reason !== 8) return false;
+      const state = await pinnedChild(home, id, target, false);
+      if (!state) return false;
+      if (state.reason === 2) cancelled = true;
     }
     const state = await parentExecutor(home, pending, { ...turn, commands }, trajectory, ids, true);
     return state?.executor === executor && (state.cancelled || cancelled);

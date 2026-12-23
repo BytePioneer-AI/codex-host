@@ -771,7 +771,8 @@ it("projects the same report and follow-up on live Stop and reconnect", async ()
         sender +
         '" finished with result:\nprivate',
     },
-    { ...planner, content: "verified", created_at: "2026-01-01T00:00:03Z" },
+    { ...planner, content: "superseded", created_at: "2026-01-01T00:00:03Z" },
+    { ...planner, step_index: 4, content: "verified", created_at: "2026-01-01T00:00:03Z" },
   ];
   await writeFile(
     file,

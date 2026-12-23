@@ -319,16 +319,16 @@
 
 .projectlessOption {
   border: none;
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   padding: 2px 6px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 500;
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
-  transition: color 120ms ease;
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .projectlessOption:hover:not(:disabled) {

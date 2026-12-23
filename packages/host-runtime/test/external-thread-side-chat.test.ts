@@ -360,6 +360,13 @@ describe("External Side Chats", () => {
       expect((await call(fixture, 8, "thread/delete", { threadId: sourceId })).error).toMatchObject(
         { code: -32602 },
       );
+      const turnId = await startPiTurn(fixture, sideChatId, 13);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      expect(
+        await fixture.host.handleClientRequest("thread/delete", { threadId: sideChatId }),
+      ).toMatchObject({ error: { code: -32072 } });
+      fixture.adapter.sessions[3]!.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
       expect(await call(fixture, 9, "thread/delete", { threadId: sideChatId })).toMatchObject({
         result: {},
       });

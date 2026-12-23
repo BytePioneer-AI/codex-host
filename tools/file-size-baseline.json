@@ -51,7 +51,7 @@
     "packages/adapters/pi/src/pi-rpc-session.ts": 2734,
     "packages/adapters/qoder/src/qoder-sdk-transport.ts": 2556,
     "packages/host-runtime/src/account/codex-auth.ts": 2119,
-    "packages/host-runtime/src/app-server-host.ts": 15695,
+    "packages/host-runtime/src/app-server-host.ts": 15692,
     "packages/host-runtime/src/delegation-watch.ts": 2201,
     "packages/host-runtime/src/external-thread-runtime.ts": 3197,
     "packages/host-runtime/src/group-room-host.ts": 5408,

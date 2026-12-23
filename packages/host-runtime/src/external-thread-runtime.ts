@@ -736,11 +736,12 @@ export class ExternalThreadRuntime {
     this.#coldHistoryCache.delete(threadId);
   }
 
-  /** Confirm release before forgetting either the Session owner or its persisted mapping. */
-  async deleteThread(hostThreadId: StoredThreadRecordV1["hostThreadId"]): Promise<void> {
-    await this.#withLifecycle(hostThreadId, async () => {
+  /** Refuse a busy Side Chat under the lifecycle lock, before closing its Session. */
+  async deleteThread(hostThreadId: StoredThreadRecordV1["hostThreadId"]): Promise<boolean> {
+    return this.#withLifecycle(hostThreadId, async () => {
       const thread = this.#threads.get(hostThreadId);
       if (thread) {
+        if (thread.record.attachedToThreadId && !this.#idleForRestore(thread)) return false;
         thread.sessionUnavailable = true;
         thread.stateObserver.fault(new Error("External Thread is being deleted"));
         await this.#lifecycle.release(hostThreadId, thread.session, thread.outputTask);
@@ -748,6 +749,7 @@ export class ExternalThreadRuntime {
       }
       await this.#repository.removeThread(hostThreadId);
       this.remove(hostThreadId);
+      return true;
     });
   }
 
@@ -888,9 +890,7 @@ export class ExternalThreadRuntime {
     if (thread.running || thread.activeTurnId !== null || thread.admittingTurnId !== null)
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
-    if (this.#hasRunningDescendants(thread.id)) return false;
-    if (hasOpenDetachedCommands(thread)) return false;
-    return true;
+    return !this.#hasRunningDescendants(thread.id) && !hasOpenDetachedCommands(thread);
   }
 
   async #dropIdleSession(thread: ExternalThread): Promise<void> {

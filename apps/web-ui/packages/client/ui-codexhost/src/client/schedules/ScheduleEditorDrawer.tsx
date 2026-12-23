@@ -117,8 +117,7 @@ interface FormDraft {
   targetKind: TargetKind;
   // thread target
   threadId: string;
-  // new_thread target
-  sessionMode: "reuse" | "per_run";
+  // new_thread target (always fixed dedicated session: reuse + showInSidebar: true)
   harnessId: string;
   roleSlug: string;
   model: string;
@@ -126,7 +125,6 @@ interface FormDraft {
   cwd: string;
   worktree: string;
   titlePrefix: string;
-  showInSidebar: boolean;
   // group target
   roomId: string;
   mentionMode: GroupMentionMode;
@@ -178,7 +176,6 @@ function createInitialDraft(
       prompt: s.prompt,
       targetKind: t.kind,
       threadId: t.kind === "thread" ? t.threadId : "",
-      sessionMode: t.kind === "new_thread" ? t.sessionMode : "per_run",
       harnessId: t.kind === "new_thread" ? (t.harnessId ?? "") : defaultHarnessId,
       roleSlug: t.kind === "new_thread" ? (t.roleSlug ?? "") : "",
       model: t.kind === "new_thread" ? (t.model ?? "") : "",
@@ -186,8 +183,6 @@ function createInitialDraft(
       cwd: t.kind === "new_thread" ? t.cwd : defaultCwd,
       worktree: t.kind === "new_thread" ? (t.worktree ?? "") : "",
       titlePrefix: t.kind === "new_thread" ? (t.titlePrefix ?? "") : "",
-      showInSidebar:
-        t.kind === "new_thread" ? (t.showInSidebar ?? t.sessionMode === "reuse") : false,
       roomId: t.kind === "group" ? t.roomId : firstRoomId,
       mentionMode: t.kind === "group" ? t.mentionMode : "room_default",
       targetMemberIds: t.kind === "group" ? (t.targetMemberIds ?? []) : [],
@@ -217,7 +212,6 @@ function createInitialDraft(
     prompt: request?.presetPrompt ?? "",
     targetKind: presetKind,
     threadId: preset?.kind === "thread" ? preset.threadId : "",
-    sessionMode: preset?.kind === "new_thread" ? preset.sessionMode : "per_run",
     harnessId:
       preset?.kind === "new_thread" ? (preset.harnessId ?? defaultHarnessId) : defaultHarnessId,
     roleSlug: preset?.kind === "new_thread" ? (preset.roleSlug ?? "") : "",
@@ -226,10 +220,6 @@ function createInitialDraft(
     cwd: resolvedCwd,
     worktree: preset?.kind === "new_thread" ? (preset.worktree ?? "") : "",
     titlePrefix: preset?.kind === "new_thread" ? (preset.titlePrefix ?? "") : "",
-    showInSidebar:
-      preset?.kind === "new_thread"
-        ? (preset.showInSidebar ?? preset.sessionMode === "reuse")
-        : false,
     roomId: resolvedRoomId,
     mentionMode: preset?.kind === "group" ? preset.mentionMode : "room_default",
     targetMemberIds: preset?.kind === "group" ? (preset.targetMemberIds ?? []) : [],
@@ -632,14 +622,12 @@ export function ScheduleEditorDrawer({
         return;
       }
       const existingBound =
-        activeRequest?.mode === "edit" &&
-        activeRequest.schedule.target.kind === "new_thread" &&
-        draft.sessionMode === "reuse"
+        activeRequest?.mode === "edit" && activeRequest.schedule.target.kind === "new_thread"
           ? activeRequest.schedule.target.boundThreadId
           : undefined;
       target = {
         kind: "new_thread",
-        sessionMode: draft.sessionMode,
+        sessionMode: "reuse",
         ...(existingBound ? { boundThreadId: existingBound } : {}),
         ...(harnessId ? { harnessId } : {}),
         ...(roleSlug ? { roleSlug } : {}),
@@ -650,7 +638,7 @@ export function ScheduleEditorDrawer({
         cwd,
         ...(draft.worktree.trim() ? { worktree: draft.worktree.trim() } : {}),
         ...(draft.titlePrefix.trim() ? { titlePrefix: draft.titlePrefix.trim() } : {}),
-        showInSidebar: draft.showInSidebar,
+        showInSidebar: true,
       };
     } else {
       if (!draft.roomId) {
@@ -775,40 +763,25 @@ export function ScheduleEditorDrawer({
         {draft.targetKind !== "group" && (
           <div className={css.field}>
             <span className={css.label}>{t("editor.directModeLabel")}</span>
-            <SegmentedControl<"existing" | "reuse" | "per_run">
+            <SegmentedControl<"reuse" | "existing">
               id={`${formId}-direct-mode`}
               label={t("editor.directModeLabel")}
-              value={
-                draft.targetKind === "thread"
-                  ? "existing"
-                  : draft.sessionMode === "reuse"
-                    ? "reuse"
-                    : "per_run"
-              }
+              value={draft.targetKind === "thread" ? "existing" : "reuse"}
               options={[
-                { value: "existing", label: t("editor.directMode.existing") },
                 { value: "reuse", label: t("editor.directMode.reuse") },
-                { value: "per_run", label: t("editor.directMode.per_run") },
+                { value: "existing", label: t("editor.directMode.existing") },
               ]}
               onChange={(mode) => {
-                if (mode === "existing") {
-                  setDraft((prev) => ({ ...prev, targetKind: "thread" }));
-                } else {
-                  setDraft((prev) => ({
-                    ...prev,
-                    targetKind: "new_thread",
-                    sessionMode: mode,
-                    showInSidebar: mode === "reuse",
-                  }));
-                }
+                setDraft((prev) => ({
+                  ...prev,
+                  targetKind: mode === "existing" ? "thread" : "new_thread",
+                }));
               }}
             />
             <span className={css.hint}>
               {draft.targetKind === "thread"
                 ? t("editor.directMode.hint.existing")
-                : draft.sessionMode === "reuse"
-                  ? t("editor.directMode.hint.reuse")
-                  : t("editor.directMode.hint.per_run")}
+                : t("editor.directMode.hint.reuse")}
             </span>
           </div>
         )}
@@ -934,18 +907,6 @@ export function ScheduleEditorDrawer({
                   className={css.mobileInput}
                 />
               </label>
-            </div>
-
-            <div className={css.switchRow}>
-              <div className={css.switchMeta}>
-                <span className={css.label}>{t("editor.showInSidebarLabel")}</span>
-                <span className={css.hint}>{t("editor.showInSidebarHint")}</span>
-              </div>
-              <Switch
-                checked={draft.showInSidebar}
-                label={t("editor.showInSidebarLabel")}
-                onChange={(checked) => setDraft((prev) => ({ ...prev, showInSidebar: checked }))}
-              />
             </div>
           </div>
         )}

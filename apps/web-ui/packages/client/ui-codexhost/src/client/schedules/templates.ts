@@ -33,9 +33,9 @@ export function buildScheduleStarterTemplates(
       promptKey: "template.dailyChanges.prompt",
       target: {
         kind: "new_thread",
-        sessionMode: "per_run",
+        sessionMode: "reuse",
         cwd: "",
-        showInSidebar: false,
+        showInSidebar: true,
       },
       trigger: {
         kind: "weekly",
@@ -55,9 +55,9 @@ export function buildScheduleStarterTemplates(
       promptKey: "template.repoHealth.prompt",
       target: {
         kind: "new_thread",
-        sessionMode: "per_run",
+        sessionMode: "reuse",
         cwd: "",
-        showInSidebar: false,
+        showInSidebar: true,
       },
       trigger: {
         kind: "daily",
@@ -119,9 +119,9 @@ export function buildScheduleStarterTemplates(
       promptKey: "template.weeklyReview.prompt",
       target: {
         kind: "new_thread",
-        sessionMode: "per_run",
+        sessionMode: "reuse",
         cwd: "",
-        showInSidebar: false,
+        showInSidebar: true,
       },
       trigger: {
         kind: "weekly",

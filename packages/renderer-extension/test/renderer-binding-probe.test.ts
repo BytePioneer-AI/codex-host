@@ -566,26 +566,34 @@ describe("Renderer Composer DOM behavior", () => {
     const injected = new FakeElement();
     injected.setAttribute(navigation, "reasoning");
     injected.setAttribute("data-codexhost-model-control", "");
-    const attachRetryFiber = (button: FakeElement) => {
+    const attachRetryFiber = (
+      button: FakeElement,
+      children: unknown = [
+        null,
+        { props: { children: { props: { id: "composer.modelPicker.retryModels" } } } },
+      ],
+      withTooltip = true,
+    ) => {
       const onClick = () => {
         throw new Error("Replacing the retry button must not click it");
       };
       const props = {
         [navigation]: "reasoning",
         onClick,
-        children: [
-          null,
-          { props: { children: { props: { id: "composer.modelPicker.retryModels" } } } },
-        ],
+        children,
       };
       Object.assign(button, {
         __reactProps$fixture: props,
         __reactFiber$fixture: {
           stateNode: button,
           memoizedProps: props,
-          return: {
-            memoizedProps: { content: { props: { id: "composer.modelPicker.modelsUnavailable" } } },
-          },
+          return: withTooltip
+            ? {
+                memoizedProps: {
+                  content: { props: { id: "composer.modelPicker.modelsUnavailable" } },
+                },
+              }
+            : { memoizedProps: {} },
         },
       });
     };
@@ -799,6 +807,51 @@ describe("Renderer Composer DOM behavior", () => {
       expect(threadSkeletonLoading.getAttribute("aria-hidden")).toBeNull();
       expect(other.hidden).toBe(false);
       expect(control.nativeModelControl).toBeNull();
+    }
+
+    // Desktop 26.1218 renders the native retry button with plain-string children (no message ID).
+    const makeRetryCandidate = (
+      children: unknown,
+      withTooltip = false,
+      attrs: Record<string, string> = { [navigation]: "reasoning" },
+      disabled = false,
+    ) => {
+      const button = new FakeElement();
+      button.disabled = disabled;
+      for (const [k, v] of Object.entries(attrs)) button.setAttribute(k, v);
+      attachRetryFiber(button, children, withTooltip);
+      return button;
+    };
+    const stringRetries = [
+      makeRetryCandidate("重试加载模型"),
+      makeRetryCandidate("Retry loading models"),
+      makeRetryCandidate(["Retry ", "models"], true),
+    ];
+    const safeButtons = [
+      makeRetryCandidate("重试加载模型", false, {
+        [navigation]: "reasoning",
+        "aria-haspopup": "menu",
+      }),
+      makeRetryCandidate("重试加载模型", false, { type: "submit" }),
+      makeRetryCandidate("Retry loading models later"),
+      makeRetryCandidate(
+        "重试加载模型",
+        false,
+        { [navigation]: "reasoning", "aria-busy": "true" },
+        true,
+      ),
+    ];
+    for (const candidate of stringRetries) {
+      live = [candidate, ...safeButtons];
+      reconcileComposerNativeControls(control, true, true);
+      expect(candidate.hidden).toBe(true);
+      expect(candidate.getAttribute("aria-hidden")).toBe("true");
+      expect(safeButtons.map((b) => [b.hidden, b.getAttribute("aria-hidden")])).toEqual(
+        safeButtons.map(() => [false, null]),
+      );
+      reconcileComposerNativeControls(control, false, false);
+      expect(candidate.hidden).toBe(false);
+      expect(candidate.getAttribute("aria-hidden")).toBeNull();
     }
     vi.unstubAllGlobals();
   });

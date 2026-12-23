@@ -478,3 +478,8 @@
 .modalAction {
   min-width: 72px;
 }
+
+.voiceTranscriptText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

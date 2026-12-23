@@ -1,11 +1,18 @@
 export const WEB_DELETE_SESSION_SIDE_CHATS_METHOD = "codexhost/deleteSessionSideChats";
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
 export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
+export const WEB_REALTIME_TRANSCRIPT_PROJECTION = "codexhostRealtimeTranscript";
+
+export interface WebRealtimeTranscriptProjection {
+  messages: Array<{ id: string; role: "user" | "assistant"; text: string; afterSeq: number }>;
+  supersededUserSeqs: number[];
+}
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
   "codexhostResumableTurnId",
   "codexhostTurnChanges",
   "codexhostToolOutput",

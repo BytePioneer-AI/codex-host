@@ -51,6 +51,8 @@ export {
   WEB_HANDOFF_PROJECTION,
   WEB_OPEN_METHOD,
   WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  type WebRealtimeTranscriptProjection,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
   type WebToolOutputPreview,

@@ -457,6 +457,7 @@ export interface TurnProjectorOptions {
   live: boolean;
   /** Running tool output (accumulated text) for live terminal cards; `undefined` once the tool settles. */
   onToolOutput?: (callId: string, output: string | undefined) => void;
+  onAssistantMessage?: (itemIds: readonly string[], seq: number) => void;
   cwd?: string;
   model?: { provider: string; model: string };
 }
@@ -622,6 +623,10 @@ export class TurnProjector {
     );
     this.log.endAttempt(event);
     this.messageCommitted = true;
+    this.options.onAssistantMessage?.(
+      this.blocks.map((block) => block.itemId),
+      event.seq,
+    );
     return event;
   }
 

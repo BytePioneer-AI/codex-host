@@ -96,6 +96,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/rewind": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
+  "thread/timeline/list": "native",
   "thread/name/set": "native",
   "thread/metadata/update": "native",
   "thread/archive": "native",

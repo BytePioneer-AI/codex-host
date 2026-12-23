@@ -250,6 +250,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/revert",
   "codexhost/thread/rewind",
   "thread/items/list",
+  "thread/timeline/list",
   "thread/start",
   "thread/inject_items",
   "thread/name/set",

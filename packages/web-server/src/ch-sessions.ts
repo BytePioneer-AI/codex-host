@@ -1705,7 +1705,7 @@ export class ChSessions {
     const MAX_UNLOADED_REFRESH_RETRIES = 4;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await view.refresh(force || attempt > 0);
+        await view.refresh(force || attempt > 0, options?.trigger);
       } catch (error) {
         if (
           error instanceof RpcError &&

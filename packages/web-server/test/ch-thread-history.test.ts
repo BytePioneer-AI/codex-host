@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { webToolOutputPreviews } from "@codexhost/shared-contracts";
+import {
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  webToolOutputPreviews,
+  type WebRealtimeTranscriptProjection,
+} from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { formatThreadAsMarkdown } from "../src/ch-thread-markdown.ts";
 import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "../src/ch-resume.ts";
@@ -100,6 +104,113 @@ it("hides marked native resume input in live history, reopened pages, and Markdo
   assert.equal(markdown.split(plainText).length - 1, 1);
   assert.ok(!markdown.includes(earlierInstruction));
   assert.match(markdown, /Answer 6/u);
+});
+
+it("projects only native speech in order, with live and reopened history sharing the same timeline", async () => {
+  const host = new FakeChChannel();
+  const row = host.add("voice-thread", "/project");
+  row.modelProvider = "openai";
+  const handoff = [
+    "<realtime_delegation>",
+    "  <input>Current &lt;request&gt; &amp; reply.</input>",
+    "  <transcript_delta>assistant: Previous reply.",
+    "user: Current &lt;request&gt; &amp; reply.</transcript_delta>",
+    "</realtime_delegation>",
+  ].join("\n");
+  const tail = handoff.replace("  <input>", "  <source>transcript_tail_flush</source>\n  <input>");
+  const user = (id: string, text: string, clientId: string | null = null) => ({
+    id,
+    type: "userMessage",
+    clientId,
+    content: [{ type: "text", text, text_elements: [] }],
+  });
+  const delegated = user("delegated", handoff);
+  const copied = user("typed", handoff, "web-request");
+  const assistant = {
+    id: "written",
+    type: "agentMessage",
+    text: "Identical reply",
+    phase: "final_answer",
+  };
+  const duplicate = user("delegated-again", handoff);
+  const raw = [delegated, assistant, duplicate, user("tail", tail), copied];
+  const turn = {
+    id: "turn-voice",
+    status: "inProgress",
+    items: raw,
+  };
+  row.turns = [turn];
+  row.status = { type: "active" };
+  const boundary = (type: string) => ({ type, turnId: turn.id });
+  const item = (value: object) => ({ type: "item", turnId: turn.id, item: value });
+  const speech = (id: string, role: string, text: string) => ({
+    type: "realtime",
+    item: { type: "transcriptSegment", id, role, text, realtimeSessionId: "call" },
+  });
+  const spokenRequest = speech("heard", "user", "Current <request> & reply.");
+  const spokenReply = speech("spoken", "assistant", "Identical reply");
+  const entries = [
+    { type: "realtime", item: { type: "realtimeSessionStarted", realtimeSessionId: "call" } },
+    boundary("turnStarted"),
+    item(delegated),
+    spokenRequest,
+    item(assistant),
+    spokenReply,
+    item(duplicate),
+    item(raw[3]!),
+    item(copied),
+  ];
+  const request = host.request.bind(host);
+  let materialized = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === "thread/timeline/list") {
+      if (!materialized)
+        throw new RpcError("host/rejected", "thread/timeline/list is not supported yet", {
+          hostCode: -32601,
+        });
+      return {
+        data: [...entries, spokenReply],
+        nextCursor: null,
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const live = new ChThreadHistory(host, row, "codex", () => {});
+  const read = (view: ChThreadHistory) =>
+    view.log.projections[WEB_REALTIME_TRANSCRIPT_PROJECTION] as WebRealtimeTranscriptProjection;
+  const users = (view: ChThreadHistory) =>
+    view.log.events.filter((event) => event.type === "user/message");
+  await live.refresh();
+  assert.deepEqual(read(live).messages, []);
+  materialized = true;
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  assert.deepEqual(
+    read(live).messages.map(({ role, text }) => [role, text]),
+    [
+      ["user", "Current <request> & reply."],
+      ["assistant", "Identical reply"],
+    ],
+  );
+  assert.equal(users(live).length, 3);
+  assert.deepEqual(read(live).supersededUserSeqs, [users(live)[0]?.seq, users(live)[1]?.seq]);
+  assert.match(JSON.stringify(users(live)[2]?.data), /realtime_delegation/u);
+  assert.deepEqual(defined(live.thread.turns[0]).items[0]?.content, delegated.content);
+  turn.status = "completed";
+  row.status = { type: "idle" };
+  entries.push(boundary("turnCompleted"));
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  const reopened = new ChThreadHistory(host, row, "codex", () => {});
+  await reopened.refresh();
+  assert.deepEqual(read(reopened), read(live));
+  const written = defined(
+    reopened.log.events.find(
+      (event) =>
+        event.type === "assistant/message" && JSON.stringify(event.data).includes(assistant.text),
+    ),
+  );
+  assert.ok(read(reopened).messages[0]!.afterSeq < written.seq);
+  assert.equal(read(reopened).messages[1]!.afterSeq, written.seq);
+  assert.deepEqual(defined(reopened.thread.turns[0]).items[0]?.content, delegated.content);
 });
 
 it("opens only the latest five full Turns, then pages backwards without renumbering the tail", async () => {

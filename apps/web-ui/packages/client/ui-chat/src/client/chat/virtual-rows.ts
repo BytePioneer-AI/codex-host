@@ -1,3 +1,4 @@
+import type { WebRealtimeTranscriptProjection } from "@codexhost/shared-contracts";
 /**
  * Pure semantic virtual row projection, size estimation, and message/annotation
  * target resolution for the virtualized primary Chat transcript.
@@ -45,6 +46,10 @@ export type ChatVirtualRow =
       readonly seq?: number | undefined;
     })
   | (VirtualRowBase & {
+      readonly kind: "voice-transcript";
+      readonly message: WebRealtimeTranscriptProjection["messages"][number];
+    })
+  | (VirtualRowBase & {
       readonly kind: "group";
       readonly groupKey: GroupKey;
       readonly groupKind: string | undefined;
@@ -75,6 +80,7 @@ export interface BuildVirtualRowsInput {
   readonly sessionId: string;
   readonly entries: readonly RenderEntry[];
   readonly nodeStore: ChatNodeStore;
+  readonly realtimeTranscript?: WebRealtimeTranscriptProjection | undefined;
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly chatStoreState: Readonly<ChatStoreState>;
   readonly foldCompleted: boolean;
@@ -316,6 +322,36 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     }
   };
 
+  const speech = input.realtimeTranscript?.messages ?? [];
+  const superseded = new Set(input.realtimeTranscript?.supersededUserSeqs);
+  let speechIndex = 0;
+  const appendSpeechBefore = (anchorSeq: number): void => {
+    for (; speechIndex < speech.length; speechIndex++) {
+      const message = speech[speechIndex]!;
+      if (message.afterSeq >= anchorSeq) break;
+      const key = `voice:${message.id}`;
+      raw.push({
+        kind: "voice-transcript",
+        key,
+        turn: null,
+        isUserInput: message.role === "user",
+        isOutputForRunningDivider: message.role === "assistant",
+        isTurnProcessHeader: false,
+        isCompactAnswer: false,
+        isResponsePart: false,
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "voice-transcript",
+          key,
+          message,
+          gapBefore,
+          turn: null,
+          isLatestUserInput,
+          estimatedSize: 56,
+        }),
+      });
+    }
+  };
+
   for (let i = 0; i < input.entries.length; i += 1) {
     const entry = input.entries[i]!;
     if (splicedSubmissionIndex !== -1 && i === input.entries.length - 1) {
@@ -325,6 +361,9 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     if (entry.kind === "node") {
       const node = input.nodeStore.get(entry.key) as ChatNode | undefined;
       if (node === undefined) continue;
+      appendSpeechBefore(node.anchorSeq);
+      if (node.kind === "user" && superseded.has(node.data.seq)) continue;
+      if (node.kind === "steering" && superseded.has(node.anchorSeq)) continue;
       const processPresentation = input.nodeStore.processSource(entry.key).getSnapshot();
       const specTurn = processPresentation?.spec.turn;
       const storedEntry =
@@ -374,6 +413,8 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       const group = input.groupedView?.groupSource(entry.key)?.getSnapshot();
       if (group === undefined || group.members.length === 0) continue;
       const firstKey = group.members[0]?.key ?? "";
+      const firstNode = input.nodeStore.get(firstKey);
+      if (firstNode) appendSpeechBefore(firstNode.anchorSeq);
       const firstProcess = input.nodeStore.processSource(firstKey).getSnapshot();
       const groupTurn = group.data.turn;
       const storedEntry =
@@ -411,6 +452,7 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     }
   }
 
+  appendSpeechBefore(Infinity);
   for (let i = 0; i < input.pendingInputs.length; i += 1) {
     if (i === splicedSubmissionIndex) continue;
     pushPendingItem(input.pendingInputs[i]!);

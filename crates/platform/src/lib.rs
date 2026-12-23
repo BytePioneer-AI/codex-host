@@ -127,7 +127,7 @@ pub use installation::discover_desktop_managed_codex_cli;
 #[cfg(target_os = "windows")]
 pub use installation::discover_registered_codex_desktop;
 #[cfg(target_os = "linux")]
-pub use linux_installation::discover_codex_desktop;
+pub use linux_installation::{discover_codex_desktop, discover_desktop_managed_codex_cli};
 pub use macos_local_signing::{
     DEFAULT_LOCAL_SIGNING_CERT_NAME, MACOS_LOCAL_SIGNING_FILE, MacOsLocalSigningConfig,
     MacOsLocalSigningStatus, inspect_macos_local_signing, read_macos_local_signing_config,

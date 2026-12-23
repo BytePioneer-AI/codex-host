@@ -7,6 +7,7 @@ import {
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChThreadTree } from "./ch-thread-tree.ts";
 import type { ChThread } from "./ch-thread-view.ts";
+import { threadNotLoaded } from "./session-deletion.ts";
 import { requestOf } from "./store.ts";
 import {
   computeThreadTreeArchiveDescendantCounts,
@@ -580,23 +581,11 @@ export class ChSessionArchiveCoordinator {
   }
 
   /**
-   * Read-only absence check for a `thread not loaded` archive rejection: the Host must reject
-   * the read with that same shape and both official catalog branches must be scanned to their
-   * end without listing the Thread before a stale row may be forgotten. A successful read, a
-   * partial scan, or any other failure keeps the row.
+   * For a rejected archive or a lost deletion reply, require a matching "thread not loaded"
+   * read and a complete scan of both catalog branches. A concurrent archive takes precedence.
    */
-  private async confirmedVanishedRow(id: string, operation: symbol): Promise<boolean> {
-    const absent = await this.ctx.host
-      .request("thread/read", { threadId: id, includeTurns: false })
-      .then(
-        () => false,
-        (error: unknown) =>
-          error instanceof RpcError &&
-          error.code === "host/rejected" &&
-          "hostCode" in error.details &&
-          error.details.hostCode === -32600 &&
-          error.message === `thread not loaded: ${id}`,
-      );
+  async confirmedVanishedRow(id: string, operation?: symbol): Promise<boolean> {
+    const absent = await threadNotLoaded(this.ctx.host, id);
     if (!absent || this.ctx.archiveOperations.get(id) !== operation) return false;
     // Drain older catalog merges, then re-check the operation identity before concluding.
     await this.ctx.waitForRefreshing();

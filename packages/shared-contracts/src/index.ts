@@ -95,6 +95,7 @@ export {
   BUILTIN_GROUP_AVATAR_OTTER_IDS,
   BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_AVATAR_FILENAME_PATTERN,
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_PREFIX,
@@ -162,6 +163,7 @@ export {
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isBuiltinGroupAvatarId,
+  isCustomGroupAvatar,
   isGroupNoReply,
   isGroupRoomAvatar,
   maskGroupMentionCode,
@@ -175,6 +177,7 @@ export {
   stripGroupMentionLinks,
   type BuiltinGroupAvatar,
   type BuiltinGroupAvatarId,
+  type CustomGroupAvatar,
   type GroupMentionSegment,
   type GroupRoomAvatar,
   type ParsedGroupContextEntry,
@@ -729,6 +732,7 @@ export {
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   REMOTE_IDENTITY_MAX_LENGTH,
   type RemoteDeliveryReply,
   type RemoteQueueSnapshot,
@@ -951,3 +955,4 @@ export {
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
+export * from "./worktree.js";

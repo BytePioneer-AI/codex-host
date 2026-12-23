@@ -14,7 +14,11 @@ import {
   THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_INSPECT_METHOD,
   voiceConfigUpdateParamsSchema,
+  worktreeCreateParamsSchema,
+  worktreeInspectParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -44,6 +48,8 @@ import {
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
+import { DelegationControlError } from "./delegation-types.js";
+import { createManagedWorktree, inspectWorktreeDirectory } from "./delegation-worktree.js";
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
@@ -66,7 +72,10 @@ import {
   type NativeClientChannelDependencies,
 } from "./native-client-channel.js";
 import { classifyCreateRequestRoute } from "./route-observation.js";
-import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  projectlessWorkspaceAllocationError,
+} from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
@@ -127,9 +136,13 @@ export async function prepareClientNativeThreadStart(
     const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
     if (!choice.success || params.cwd !== undefined || params.ephemeral === true)
       return { error: { code: -32602, message: "Invalid projectless workspace choice" } };
-    nativeParams.cwd = (
-      await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
-    ).cwd;
+    try {
+      nativeParams.cwd = (
+        await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
+      ).cwd;
+    } catch (error) {
+      return { error: projectlessWorkspaceAllocationError(error) };
+    }
     delete nativeParams.projectlessWorkspace;
   }
   return { params: nativeParams };
@@ -359,6 +372,43 @@ export class ClientChannelHost {
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
+    if (method === WORKTREE_INSPECT_METHOD) {
+      const inspected = worktreeInspectParamsSchema.safeParse(params);
+      if (!inspected.success)
+        return { error: { code: -32602, message: "Invalid worktree inspect parameters" } };
+      return {
+        result: jsonValueSchema.parse(
+          await inspectWorktreeDirectory(inspected.data.cwd, {
+            environment: this.#host.environment(),
+          }),
+        ),
+      };
+    }
+    if (method === WORKTREE_CREATE_METHOD) {
+      const createInput = worktreeCreateParamsSchema.safeParse(params);
+      if (!createInput.success)
+        return { error: { code: -32602, message: "Invalid worktree create parameters" } };
+      try {
+        return {
+          result: jsonValueSchema.parse(
+            await createManagedWorktree({
+              ...createInput.data,
+              environment: this.#host.environment(),
+            }),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof DelegationControlError) {
+          return {
+            error: {
+              code: error.code === "INVALID_ARGUMENT" ? -32602 : -32090,
+              message: error.message,
+            },
+          };
+        }
+        throw error;
+      }
+    }
     if (method === "codexhost/workspace/read") {
       const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
       if (!capabilities.success)

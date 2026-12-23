@@ -19,6 +19,7 @@ import type {
   WorkspaceFileText,
 } from "@deepseek-ai/dsh-api-workspace-files/types";
 import type { SessionEvent, SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import type { SelectionAnnotationDraft } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   CommandNode,
   CompactionSummaryNode,
@@ -382,6 +383,8 @@ export interface ReadOnlyChatOwnerProps {
     ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   /** Append one completed assistant reply to the parent session's main draft without sending. */
   readonly bringToMain?: ((text: string) => boolean) | undefined;
+  /** Attach a selected assistant passage (with optional comment) to the current Side Chat draft. */
+  readonly onQuoteSelection?: ((draft: SelectionAnnotationDraft) => boolean) | undefined;
   readonly loadImage: MessageImageLoader;
   readonly topBanner?: ReactNode;
   readonly hasOlder?: boolean;

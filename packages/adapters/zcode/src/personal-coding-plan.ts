@@ -4,10 +4,17 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { plaintextCredential, readCredentials, ZcodeCredentialError } from "./credentials.js";
+import {
+  harnessAccountSnapshotSchema,
+  type HarnessAccountSnapshot,
+} from "@codexhost/shared-contracts";
 import { readLoginChannel, readOAuthUserId, type CredentialReader } from "./oauth-account.js";
 import { ZcodeError } from "./errors.js";
 import type { ZcodeInstallation } from "./installation.js";
 import { ProjectToken, readProjectCredential, type ProjectCredential } from "./project-token.js";
+
+/** Total budget for one quota lookup, including any project-token exchange. */
+export const PERSONAL_CODING_PLAN_QUOTA_TIMEOUT_MS = 10_000;
 
 const familySchema = z.enum(["zai", "bigmodel"]);
 type Family = z.infer<typeof familySchema>;
@@ -155,6 +162,145 @@ async function queryEntitlement(
   }
 }
 
+const asRecord = (value: unknown): Record<string, unknown> =>
+  recordSchema.safeParse(value).data ?? {};
+
+const quotaAmount = (value: unknown): number | null => {
+  const amount =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim()
+        ? Number(value)
+        : Number.NaN;
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+};
+
+/**
+ * Project `GET /api/monitor/usage/quota/limit` (`data.limits[]`) for the selected
+ * Personal Coding Plan. `percentage` is the used share of each window; windows are
+ * assembled 5-hour → 7-day → monthly tool calls regardless of array order. A window
+ * is only recognised by its native type/unit/number triple, as ZCode Desktop does.
+ */
+export function projectPersonalCodingPlanQuota(
+  payload: unknown,
+  label: string,
+): HarnessAccountSnapshot | null {
+  const accountLabel = label.trim().slice(0, 128);
+  if (!accountLabel) return null;
+  const envelope = asRecord(payload);
+  if (envelope.success === false) return null;
+  const data = asRecord(envelope.data);
+  if (!Array.isArray(data.limits)) return null;
+  const plan =
+    typeof data.planName === "string" && data.planName.trim()
+      ? data.planName.trim()
+      : typeof data.level === "string" && data.level.trim()
+        ? data.level.trim()
+        : undefined;
+  const resetsAtOf = (entry: Record<string, unknown>): string | undefined => {
+    const timestamp = quotaAmount(entry.nextResetTime);
+    if (timestamp === null || timestamp <= 0) return undefined;
+    const date = new Date(timestamp);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  };
+  interface QuotaWindow {
+    product: string;
+    periodType: "five_hour" | "seven_day" | "monthly";
+    usagePercent: number;
+    scope?: { id: string; label: string; localizations: Record<string, { label: string }> };
+    used?: number;
+    limit?: number;
+    unit?: string;
+    resetsAt?: string;
+  }
+  let fiveHour: QuotaWindow | undefined;
+  let sevenDay: QuotaWindow | undefined;
+  let toolCalls: QuotaWindow | undefined;
+  for (const entry of data.limits) {
+    const limit = asRecord(entry);
+    const percentage = quotaAmount(limit.percentage);
+    if (percentage === null || percentage > 100) continue;
+    const number = quotaAmount(limit.number);
+    const resetsAt = resetsAtOf(limit);
+    const tokenWindow =
+      limit.type === "TOKENS_LIMIT" || limit.type === "CREDIT_LIMIT" ? limit : undefined;
+    if (tokenWindow && limit.unit === 3 && (number === null || number === 5)) {
+      fiveHour ??= {
+        product: "5-hour window",
+        periodType: "five_hour",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (tokenWindow && limit.unit === 6 && (number === null || number === 1)) {
+      sevenDay ??= {
+        product: "7-day window",
+        periodType: "seven_day",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (
+      limit.type === "TIME_LIMIT" &&
+      limit.unit === 5 &&
+      (number === null || number === 1)
+    ) {
+      const used = quotaAmount(limit.currentValue);
+      const limitTotal = quotaAmount(limit.usage);
+      toolCalls ??= {
+        product: "Monthly tool calls",
+        periodType: "monthly",
+        scope: {
+          id: "tool_calls",
+          label: "Tool calls",
+          localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+        },
+        usagePercent: percentage,
+        ...(used !== null ? { used } : {}),
+        ...(limitTotal !== null ? { limit: limitTotal } : {}),
+        unit: "calls",
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    }
+  }
+  const [primary, ...others] = [fiveHour, sevenDay, toolCalls].filter(
+    (window): window is QuotaWindow => window !== undefined,
+  );
+  if (!primary) return null;
+  const parsed = harnessAccountSnapshotSchema.safeParse({
+    label: accountLabel,
+    ...(plan ? { plan: plan.slice(0, 128) } : {}),
+    credits: {
+      usedPercent: primary.usagePercent,
+      periodType: primary.periodType,
+      ...(primary.scope ? { scope: primary.scope } : {}),
+      ...(primary.used !== undefined ? { used: primary.used } : {}),
+      ...(primary.limit !== undefined ? { limit: primary.limit } : {}),
+      ...(primary.unit ? { unit: primary.unit } : {}),
+      ...(primary.resetsAt ? { resetsAt: primary.resetsAt } : {}),
+      ...(others.length
+        ? {
+            productUsage: others.map((window) => ({
+              product: window.product,
+              periodType: window.periodType,
+              ...(window.scope ? { scope: window.scope } : {}),
+              ...(window.used !== undefined ? { used: window.used } : {}),
+              ...(window.limit !== undefined ? { limit: window.limit } : {}),
+              ...(window.unit ? { unit: window.unit } : {}),
+              usagePercent: window.usagePercent,
+              ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
+            })),
+          }
+        : {}),
+    },
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+export interface PersonalCodingPlanQuotaOutcome {
+  snapshot: HarnessAccountSnapshot | null;
+  /** True only when exchanging a project credential was forbidden; see `quotaSnapshotOutcome`. */
+  skippedForCredentialRefresh: boolean;
+}
+
 /** Per-transport account scope. Keys stay in local reads and are never part of the CLI overlay. */
 export class PersonalCodingPlanAccount {
   #authorized = new Map<string, { family: Family; account: string }>();
@@ -296,6 +442,102 @@ export class PersonalCodingPlanAccount {
       }
       // An unreadable personal key/profile/settings must not break Start or personal Providers.
       return { availability: "unknown", entitled: false, current };
+    }
+  }
+
+  async quotaSnapshot(
+    providerId: string,
+    accountType: string,
+    existingCredential?: CredentialReader,
+    options: {
+      fetch?: typeof fetch;
+      signal?: AbortSignal;
+      allowCredentialRefresh?: boolean;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<HarnessAccountSnapshot | null> {
+    return (await this.quotaSnapshotOutcome(providerId, accountType, existingCredential, options))
+      .snapshot;
+  }
+
+  /**
+   * Read-only quota for the currently selected Personal Coding Plan. The key is sent
+   * only to this family's own business origin, never follows a redirect, and is
+   * rechecked against the account after the response so a Desktop account switch
+   * cannot surface the previous account's quota. Returns null when the plan is not
+   * the current selection or the endpoint reports no usable windows.
+   * `skippedForCredentialRefresh` is true only when the plan is current and
+   * credentialed but a project-token exchange was forbidden; every other null
+   * (not selected, missing credential, failed or rejected query) invalidates a
+   * cached snapshot held by the caller.
+   */
+  async quotaSnapshotOutcome(
+    providerId: string,
+    accountType: string,
+    existingCredential?: CredentialReader,
+    options: {
+      fetch?: typeof fetch;
+      signal?: AbortSignal;
+      allowCredentialRefresh?: boolean;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<PersonalCodingPlanQuotaOutcome> {
+    const skipped = (skippedForCredentialRefresh: boolean): PersonalCodingPlanQuotaOutcome => ({
+      snapshot: null,
+      skippedForCredentialRefresh,
+    });
+    try {
+      const family = familySchema.parse(accountType);
+      const context = await this.#context(providerId, family, existingCredential);
+      if (!context?.current || (!context.project && !context.apiKey)) return skipped(false);
+      if (context.project && options.allowCredentialRefresh === false) return skipped(true);
+      // One deadline covers the token exchange and the quota GET together, so the
+      // pair cannot outlive the Host-side inspection budget.
+      const timeoutMs =
+        options.timeoutMs !== undefined &&
+        Number.isFinite(options.timeoutMs) &&
+        options.timeoutMs > 0
+          ? options.timeoutMs
+          : PERSONAL_CODING_PLAN_QUOTA_TIMEOUT_MS;
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+      signal.throwIfAborted();
+      const apiKey = context.project
+        ? await this.#projectToken.resolve(context.project, this.installation.version, signal)
+        : context.apiKey;
+      const response = await (options.fetch ?? fetch)(
+        `${personalCodingPlanOrigin(family, this.environment)}/api/monitor/usage/quota/limit`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: apiKey
+              .trim()
+              .replace(/^Bearer\s+/i, "")
+              .trim(),
+            Accept: "application/json",
+          },
+          redirect: "error",
+          signal,
+        },
+      );
+      if (context.project && response.status === 401) this.#projectToken.invalidate(apiKey);
+      if (!response.ok) return skipped(false);
+      const payload: unknown = await response.json();
+      const after = await this.#context(providerId, family);
+      if (
+        !after ||
+        !after.current ||
+        after.account !== context.account ||
+        after.apiKey !== context.apiKey ||
+        JSON.stringify(after.project) !== JSON.stringify(context.project)
+      )
+        return skipped(false);
+      return {
+        snapshot: projectPersonalCodingPlanQuota(payload, family === "zai" ? "Z.AI" : "BigModel"),
+        skippedForCredentialRefresh: false,
+      };
+    } catch {
+      return skipped(false);
     }
   }
 

@@ -3,7 +3,6 @@
  * `<relayUrl>/v2/connect/<hostId>` and exposes a local `127.0.0.1:0` HTTP/WebSocket loopback
  * bridge for `PeerHostClient` (`managedLoopbackPort`) and `PeerPortForwardClient`.
  */
-import { randomBytes } from "node:crypto";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -11,14 +10,13 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { WebSocket, WebSocketServer, type ClientOptions, type RawData } from "ws";
 import {
   completeClientHandshake,
   createClientHello,
   createResumeHello,
   decodePingAckPayload,
   decodePongAckPayload,
-  encodePingAckPayload,
   encodePongAckPayload,
   MUX_ACK,
   MUX_HTTP_REQ_BODY,
@@ -51,14 +49,33 @@ import {
   RelayV2CryptoError,
   RelayV2ReplayRing,
   type MuxFrame,
-  type MuxHeaders,
 } from "./remote-relay-v2/crypto.ts";
 import {
   encodeWsMuxFrames,
   splitMuxChunks,
   WsFragmentAssembler,
 } from "./remote-relay-v2/ws-fragments.ts";
-import { buildRelayV2WsUrl, createRelayV2WsOptions } from "./remote-relay-v2/links.ts";
+import {
+  buildRelayV2WsUrl,
+  createRelayV2WsOptions,
+  type RelayV2TransportMode,
+} from "./remote-relay-v2/links.ts";
+import {
+  classifyRelayCloseFrame,
+  classifyUnexpectedRelayHttpResponse,
+  CLOSE_OFFLINE,
+  CLOSE_UNAUTHORIZED,
+  DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS,
+  DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS,
+  isSendableWsCloseCode,
+  isTransientRelayDialError,
+  rawDataToBuffer,
+  RelayV2KeepaliveController,
+  resolveDialAttemptTimeoutMs,
+  resolvePeerRelayV2DialTransports,
+  sanitizeLocalHeaders,
+  toHttpPolicyUrl,
+} from "./peer-relay-v2-dial.ts";
 import {
   parsePeerUrl,
   PeerHostPolicyError,
@@ -81,57 +98,6 @@ const MAX_PENDING_WS_FRAMES = 64;
 const MUX_ACK_BATCH_FRAMES = 16;
 const MUX_ACK_BATCH_BYTES = 64 * 1024;
 const MUX_ACK_COALESCE_MS = 250;
-
-const CLOSE_UNAUTHORIZED = 4401;
-const CLOSE_FORBIDDEN = 4403;
-const CLOSE_OFFLINE = 4404;
-const CLOSE_TOO_MANY = 4429;
-
-const HOP_BY_HOP_HEADERS = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-]);
-
-function rawDataToBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) return Buffer.concat(data);
-  return Buffer.from(data);
-}
-
-function isSendableWsCloseCode(code: number): boolean {
-  if (!Number.isInteger(code)) return false;
-  if (code === 1000 || code === 1001 || code === 1002 || code === 1003) return true;
-  if (code >= 1007 && code <= 1011) return true;
-  return code >= 3000 && code <= 4999;
-}
-
-function sanitizeLocalHeaders(
-  incoming: Record<string, string | string[] | undefined>,
-  stripHost: boolean,
-): MuxHeaders {
-  const out: MuxHeaders = {};
-  for (const [rawKey, value] of Object.entries(incoming)) {
-    if (value === undefined) continue;
-    const key = rawKey.toLowerCase();
-    if (HOP_BY_HOP_HEADERS.has(key)) continue;
-    if (stripHost && key === "host") continue;
-    out[key] = value;
-  }
-  return out;
-}
-
-function toHttpPolicyUrl(relayUrl: string): URL {
-  const parsed = new URL(relayUrl);
-  if (parsed.protocol === "wss:") parsed.protocol = "https:";
-  else if (parsed.protocol === "ws:") parsed.protocol = "http:";
-  return parsed;
-}
 
 interface PendingHttpStream {
   res: ServerResponse;
@@ -159,10 +125,16 @@ export interface PeerRelayV2TunnelOptions {
   readonly resolveFallbackRelayUrls?:
     ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
   readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
+  readonly onConnectionStateChanged?: ((connected: boolean) => void) | undefined;
   readonly resumeGraceMs?: number | undefined;
   readonly replayRingMaxBytes?: number | undefined;
   readonly keepaliveIntervalMs?: number | undefined;
   readonly keepaliveTimeoutMs?: number | undefined;
+  readonly transport?: RelayV2TransportMode | undefined;
+  readonly localHttpConnectTimeoutMs?: number | undefined;
+  readonly primaryRetryDelayMs?: number | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly wsFactory?: ((url: string, options: ClientOptions) => WebSocket) | undefined;
 }
 
 export class PeerRelayV2Tunnel {
@@ -171,6 +143,7 @@ export class PeerRelayV2Tunnel {
   private listeningPromise: Promise<number> | undefined;
   private boundPort: number | undefined;
   private activeRelayUrl: string;
+  private preferredTransport: RelayV2TransportMode | undefined;
   private ws: WebSocket | undefined;
   private pendingWs: WebSocket | undefined;
   private cipher: RelayV2Cipher | undefined;
@@ -178,14 +151,13 @@ export class PeerRelayV2Tunnel {
   private tunnelSessionId: string | undefined;
   private readonly outboundRing: RelayV2ReplayRing;
   private transportReady = false;
+  private lastNotifiedConnected = false;
   private disconnectedAt = 0;
   private connectInFlight: Promise<void> | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private graceTimer: NodeJS.Timeout | undefined;
   private ackTimer: NodeJS.Timeout | undefined;
-  private keepaliveTimer: NodeJS.Timeout | undefined;
-  private pongTimer: NodeJS.Timeout | undefined;
-  private pendingPingTokenHex: string | undefined;
+  private readonly keepalive: RelayV2KeepaliveController;
   private lastSentAckSeq = 0n;
   private unackedRecvFrames = 0;
   private unackedRecvBytes = 0;
@@ -198,25 +170,44 @@ export class PeerRelayV2Tunnel {
   private readonly handshakeTimeoutMs: number;
   private readonly failoverBudgetMs: number;
   private readonly resumeGraceMs: number;
-  private readonly keepaliveIntervalMs: number;
-  private readonly keepaliveTimeoutMs: number;
+  private readonly localHttpConnectTimeoutMs: number;
+  private readonly primaryRetryDelayMs: number;
 
   constructor(private readonly options: PeerRelayV2TunnelOptions) {
     this.activeRelayUrl = options.relayUrl;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     this.failoverBudgetMs = Math.max(200, options.failoverBudgetMs ?? DEFAULT_FAILOVER_BUDGET_MS);
     this.resumeGraceMs = Math.max(0, options.resumeGraceMs ?? DEFAULT_RESUME_GRACE_MS);
-    this.keepaliveIntervalMs = Math.max(
-      0,
-      options.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS,
+    this.localHttpConnectTimeoutMs = Math.max(
+      50,
+      options.localHttpConnectTimeoutMs ?? DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS,
     );
-    this.keepaliveTimeoutMs = Math.max(
-      1,
-      options.keepaliveTimeoutMs ?? DEFAULT_KEEPALIVE_TIMEOUT_MS,
+    this.primaryRetryDelayMs = Math.max(
+      0,
+      options.primaryRetryDelayMs ?? DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS,
     );
     this.outboundRing = new RelayV2ReplayRing(
       options.replayRingMaxBytes ?? RELAY_V2_REPLAY_RING_BYTES,
     );
+    this.keepalive = new RelayV2KeepaliveController({
+      intervalMs: Math.max(0, options.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS),
+      timeoutMs: Math.max(1, options.keepaliveTimeoutMs ?? DEFAULT_KEEPALIVE_TIMEOUT_MS),
+      isActiveWs: (ws) =>
+        !this.closed &&
+        this.ws === ws &&
+        this.transportReady &&
+        ws.readyState === WebSocket.OPEN &&
+        this.cipher !== undefined,
+      preparePingAckSeq: () => {
+        const recvSeq = this.currentLastRecvSeq();
+        this.lastSentAckSeq = recvSeq;
+        this.unackedRecvFrames = 0;
+        this.unackedRecvBytes = 0;
+        this.clearAckTimer();
+        return recvSeq;
+      },
+      sendPingFrame: (payload) => this.sendMux({ type: MUX_PING, streamId: 0, payload }),
+    });
   }
 
   get currentRelayUrl(): string {
@@ -234,6 +225,14 @@ export class PeerRelayV2Tunnel {
       this.ws?.readyState === WebSocket.OPEN &&
       this.cipher !== undefined
     );
+  }
+
+  private notifyConnectionState(): void {
+    if (this.closed) return;
+    const next = this.connected;
+    if (next === this.lastNotifiedConnected) return;
+    this.lastNotifiedConnected = next;
+    this.options.onConnectionStateChanged?.(next);
   }
 
   private currentLastRecvSeq(): bigint {
@@ -265,15 +264,7 @@ export class PeerRelayV2Tunnel {
   }
 
   private clearKeepaliveTimers(): void {
-    if (this.keepaliveTimer !== undefined) {
-      clearTimeout(this.keepaliveTimer);
-      this.keepaliveTimer = undefined;
-    }
-    if (this.pongTimer !== undefined) {
-      clearTimeout(this.pongTimer);
-      this.pongTimer = undefined;
-    }
-    this.pendingPingTokenHex = undefined;
+    this.keepalive.clear();
   }
 
   private armGraceTimer(): void {
@@ -339,65 +330,6 @@ export class PeerRelayV2Tunnel {
         this.flushAck();
       }, MUX_ACK_COALESCE_MS);
       this.ackTimer.unref();
-    }
-  }
-
-  private scheduleKeepalive(ws: WebSocket): void {
-    if (this.keepaliveIntervalMs <= 0 || this.closed || this.ws !== ws || !this.transportReady) {
-      return;
-    }
-    if (this.keepaliveTimer !== undefined) {
-      clearTimeout(this.keepaliveTimer);
-      this.keepaliveTimer = undefined;
-    }
-    if (this.pendingPingTokenHex !== undefined) return;
-    this.keepaliveTimer = setTimeout(() => {
-      this.keepaliveTimer = undefined;
-      this.sendKeepalivePing(ws);
-    }, this.keepaliveIntervalMs);
-    this.keepaliveTimer.unref();
-  }
-
-  private sendKeepalivePing(ws: WebSocket): void {
-    if (
-      this.closed ||
-      this.ws !== ws ||
-      !this.transportReady ||
-      ws.readyState !== WebSocket.OPEN ||
-      !this.cipher
-    ) {
-      return;
-    }
-    if (this.pendingPingTokenHex !== undefined) return;
-    const token = randomBytes(8);
-    const tokenHex = token.toString("hex");
-    this.pendingPingTokenHex = tokenHex;
-    const recvSeq = this.currentLastRecvSeq();
-    this.lastSentAckSeq = recvSeq;
-    this.unackedRecvFrames = 0;
-    this.unackedRecvBytes = 0;
-    this.clearAckTimer();
-
-    if (this.pongTimer !== undefined) {
-      clearTimeout(this.pongTimer);
-    }
-    this.pongTimer = setTimeout(() => {
-      this.pongTimer = undefined;
-      if (this.pendingPingTokenHex !== tokenHex) return;
-      this.pendingPingTokenHex = undefined;
-      if (!this.closed && this.ws === ws) {
-        ws.terminate();
-      }
-    }, this.keepaliveTimeoutMs);
-    this.pongTimer.unref();
-
-    const sent = this.sendMux({
-      type: MUX_PING,
-      streamId: 0,
-      payload: encodePingAckPayload(recvSeq, token),
-    });
-    if (!sent && this.pendingPingTokenHex === tokenHex) {
-      this.clearKeepaliveTimers();
     }
   }
 
@@ -534,13 +466,137 @@ export class PeerRelayV2Tunnel {
     });
   }
 
+  private async waitRetryDelay(delayMs: number): Promise<void> {
+    if (delayMs <= 0 || this.closed) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, delayMs);
+      timer.unref();
+    });
+  }
+
+  private async dialRelayWithTransports(
+    relayUrl: string,
+    dialOptions?: {
+      isFallback?: boolean;
+      deferDropOnOffline?: boolean;
+      timeoutMs?: number;
+      onOfflineClose?: () => void;
+      onFailoverEligibility?: (eligible: boolean) => void;
+    },
+  ): Promise<void> {
+    const isFallback = dialOptions?.isFallback === true;
+    await this.validateRelayHostPolicy(relayUrl);
+    if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
+
+    const connectUrl = buildRelayV2WsUrl(
+      relayUrl,
+      `/v2/connect/${encodeURIComponent(this.options.hostId)}`,
+    );
+    const transports = resolvePeerRelayV2DialTransports(connectUrl, {
+      pin: this.options.pin,
+      transport: this.options.transport,
+      preferredTransport: this.preferredTransport,
+      env: this.options.env,
+    });
+    const startedAt = Date.now();
+    const totalTimeoutMs = Math.max(100, dialOptions?.timeoutMs ?? this.handshakeTimeoutMs);
+    const remainingTimeout = (): number => Math.max(100, totalTimeoutMs - (Date.now() - startedAt));
+
+    let lastErr: unknown;
+    let lastWasTransportError = false;
+    let lastWasTransientError = false;
+    let sawOfflineClose = false;
+    for (let i = 0; i < transports.length; i += 1) {
+      const transport = transports[i];
+      const remainingAttempts = transports.length - i;
+      const hasMoreAttempts = remainingAttempts > 1;
+      let sawTransportError = false;
+      let sawTransientError = false;
+      try {
+        await this.dialSingleRelay(connectUrl, {
+          ...dialOptions,
+          transport,
+          timeoutMs: resolveDialAttemptTimeoutMs(totalTimeoutMs, startedAt, remainingAttempts),
+          deferDropOnError: hasMoreAttempts || (!isFallback && this.primaryRetryDelayMs >= 0),
+          onOfflineClose: () => {
+            sawOfflineClose = true;
+            dialOptions?.onOfflineClose?.();
+          },
+          onTransportError: (transient) => {
+            sawTransportError = true;
+            sawTransientError = transient;
+          },
+        });
+        if (transport !== undefined) {
+          this.preferredTransport = transport;
+        }
+        return;
+      } catch (err) {
+        lastErr = err;
+        lastWasTransportError = sawTransportError;
+        lastWasTransientError = sawTransientError || isTransientRelayDialError(err);
+        if (this.closed || this.authRejected || err instanceof PeerHostPolicyError) {
+          throw err;
+        }
+        if (hasMoreAttempts && (sawTransportError || lastWasTransientError)) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    // Fast single same-node retry on transient socket errors (e.g. ECONNRESET) before falling
+    // over to sibling nodes and burning the full failover budget.
+    if (
+      !isFallback &&
+      !this.closed &&
+      !this.authRejected &&
+      transports.length === 1 &&
+      lastWasTransientError &&
+      lastWasTransportError
+    ) {
+      await this.waitRetryDelay(this.primaryRetryDelayMs);
+      if (!this.closed && !this.authRejected) {
+        try {
+          await this.dialSingleRelay(connectUrl, {
+            ...dialOptions,
+            transport: transports[0],
+            timeoutMs: remainingTimeout(),
+            onOfflineClose: () => {
+              sawOfflineClose = true;
+              dialOptions?.onOfflineClose?.();
+            },
+          });
+          if (transports[0] !== undefined) {
+            this.preferredTransport = transports[0];
+          }
+          return;
+        } catch (retryErr) {
+          lastErr = retryErr;
+        }
+      }
+    }
+
+    if (
+      !isFallback &&
+      !(dialOptions?.deferDropOnOffline && sawOfflineClose) &&
+      !this.hasResumableSession()
+    ) {
+      this.clearResumeState();
+      this.failActiveStreams(
+        lastErr instanceof Error ? lastErr.message : "Relay v2 connection failed",
+      );
+    }
+    throw lastErr;
+  }
+
   private async dialAndHandshake(): Promise<void> {
     const hasFallbackResolver = Boolean(this.options.resolveFallbackRelayUrls);
     let primaryReportedOffline = false;
     let primaryFailoverEligible = true;
     const roundStartedAt = Date.now();
     try {
-      await this.dialSingleRelay(this.activeRelayUrl, {
+      await this.dialRelayWithTransports(this.activeRelayUrl, {
         deferDropOnOffline: hasFallbackResolver,
         onOfflineClose: () => {
           primaryReportedOffline = true;
@@ -614,7 +670,7 @@ export class PeerRelayV2Tunnel {
           remainingMs,
         );
         try {
-          await this.dialSingleRelay(candidateUrl, {
+          await this.dialRelayWithTransports(candidateUrl, {
             isFallback: true,
             timeoutMs: candidateTimeoutMs,
           });
@@ -636,31 +692,30 @@ export class PeerRelayV2Tunnel {
   }
 
   private async dialSingleRelay(
-    relayUrl: string,
+    connectUrl: string,
     dialOptions?: {
       isFallback?: boolean;
       deferDropOnOffline?: boolean;
+      deferDropOnError?: boolean;
       timeoutMs?: number;
+      transport?: RelayV2TransportMode | undefined;
       onOfflineClose?: () => void;
       onFailoverEligibility?: (eligible: boolean) => void;
+      onTransportError?: (transient: boolean) => void;
     },
   ): Promise<void> {
     const isFallback = dialOptions?.isFallback === true;
     const dialTimeoutMs = Math.max(100, dialOptions?.timeoutMs ?? this.handshakeTimeoutMs);
-    await this.validateRelayHostPolicy(relayUrl);
     if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
 
-    const connectUrl = buildRelayV2WsUrl(
-      relayUrl,
-      `/v2/connect/${encodeURIComponent(this.options.hostId)}`,
-    );
-    const ws = new WebSocket(
-      connectUrl,
-      createRelayV2WsOptions(connectUrl, {
-        pin: this.options.pin,
-        maxPayload: RELAY_V2_MAX_FRAME_BYTES,
-      }),
-    );
+    const wsOptions = createRelayV2WsOptions(connectUrl, {
+      pin: this.options.pin,
+      maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+      transport: dialOptions?.transport,
+    });
+    const ws = this.options.wsFactory
+      ? this.options.wsFactory(connectUrl, wsOptions)
+      : new WebSocket(connectUrl, wsOptions);
     this.pendingWs = ws;
 
     await new Promise<void>((resolve, reject) => {
@@ -677,6 +732,7 @@ export class PeerRelayV2Tunnel {
         | undefined;
 
       const timer = setTimeout(() => {
+        dialOptions?.onTransportError?.(false);
         fail(new RpcError("remote/offline", "Relay v2 handshake timed out"));
       }, dialTimeoutMs);
       timer.unref();
@@ -689,19 +745,17 @@ export class PeerRelayV2Tunnel {
         ws.off("message", onMessage);
         ws.off("close", onClose);
         ws.off("unexpected-response", onUnexpectedResponse);
-        // onError stays attached: ws.terminate() reports a CONNECTING socket's
-        // failure as an "error" event on the next tick, and an unhandled one
-        // crashes the process. It is a no-op once settled.
       };
 
       const fail = (err: Error, dropResumable = false) => {
         if (settled) return;
         settled = true;
         cleanupListeners();
-        if (
-          (!isFallback && (dropResumable || !this.hasResumableSession())) ||
-          (isFallback && this.authRejected)
-        ) {
+        const shouldDropStreams =
+          (!isFallback &&
+            (dropResumable || (!dialOptions?.deferDropOnError && !this.hasResumableSession()))) ||
+          (isFallback && this.authRejected);
+        if (shouldDropStreams) {
           this.clearResumeState();
           this.failActiveStreams(err.message);
         }
@@ -721,52 +775,21 @@ export class PeerRelayV2Tunnel {
         });
       };
 
+      const applyClassifiedFailure = (classified: ReturnType<typeof classifyRelayCloseFrame>) => {
+        if (classified.authRejected) this.authRejected = true;
+        if (classified.offline) dialOptions?.onOfflineClose?.();
+        if (classified.transportError) dialOptions?.onTransportError?.(false);
+        dialOptions?.onFailoverEligibility?.(classified.failoverEligible);
+        fail(classified.error, classified.dropResumable);
+      };
+
       const onUnexpectedResponse = (_request: unknown, response: IncomingMessage) => {
         const statusCode = response.statusCode ?? 0;
         const chunks: Buffer[] = [];
         let total = 0;
         const finishResponse = () => {
-          const body = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
-          if (statusCode === 401) {
-            this.authRejected = true;
-            dialOptions?.onFailoverEligibility?.(false);
-            fail(new RpcError("remote/auth-error", "Remote peer rejected the access token"), true);
-            return;
-          }
-          if (statusCode === 403) {
-            dialOptions?.onFailoverEligibility?.(false);
-            fail(new RpcError("remote/offline", "Remote peer is disabled on Relay v2"), true);
-            return;
-          }
-          if (statusCode === 429) {
-            const nonNodeLimit = body.includes("daily_quota_exceeded") || body.includes("too_many");
-            dialOptions?.onFailoverEligibility?.(!nonNodeLimit);
-            fail(
-              new RpcError(
-                "remote/offline",
-                nonNodeLimit
-                  ? "Remote peer reached Relay v2 quota or client limit"
-                  : "Relay v2 node monthly quota reached",
-              ),
-            );
-            return;
-          }
-          if (statusCode === 503 || statusCode >= 500) {
-            dialOptions?.onFailoverEligibility?.(true);
-            fail(
-              new RpcError(
-                "remote/offline",
-                `Relay v2 node unavailable (HTTP ${String(statusCode)})`,
-              ),
-            );
-            return;
-          }
-          dialOptions?.onFailoverEligibility?.(false);
-          fail(
-            new RpcError(
-              "remote/offline",
-              `Relay v2 handshake failed (HTTP ${String(statusCode)})`,
-            ),
+          applyClassifiedFailure(
+            classifyUnexpectedRelayHttpResponse(statusCode, Buffer.concat(chunks).toString("utf8")),
           );
         };
         response.on("data", (chunk: Buffer) => {
@@ -780,48 +803,13 @@ export class PeerRelayV2Tunnel {
       };
 
       const onClose = (code: number, rawReason: Buffer) => {
-        const closeReason = rawReason ? rawReason.toString("utf8").trim().toLowerCase() : "";
-        if (code === CLOSE_UNAUTHORIZED) {
-          this.authRejected = true;
-          dialOptions?.onFailoverEligibility?.(false);
-          fail(new RpcError("remote/auth-error", "Remote peer rejected the access token"), true);
-          return;
-        }
-        if (code === CLOSE_FORBIDDEN) {
-          dialOptions?.onFailoverEligibility?.(false);
-          fail(new RpcError("remote/offline", "Remote peer is disabled on Relay v2"), true);
-          return;
-        }
-        if (code === CLOSE_OFFLINE) {
-          dialOptions?.onOfflineClose?.();
-          dialOptions?.onFailoverEligibility?.(true);
-          fail(
-            new RpcError("remote/offline", "Remote peer is offline on Relay v2"),
-            !dialOptions?.deferDropOnOffline,
-          );
-          return;
-        }
-        if (code === CLOSE_TOO_MANY) {
-          const isNodeMonthlyQuota =
-            closeReason === "monthly_quota_draining" || closeReason === "monthly_quota_exceeded";
-          dialOptions?.onFailoverEligibility?.(isNodeMonthlyQuota);
-          fail(
-            new RpcError(
-              "remote/offline",
-              isNodeMonthlyQuota
-                ? `Relay v2 node monthly quota (${closeReason})`
-                : closeReason === "daily_quota_exceeded"
-                  ? "Remote peer reached daily Relay v2 traffic quota"
-                  : "Remote peer reached Relay v2 client limit",
-            ),
-          );
-          return;
-        }
-        dialOptions?.onFailoverEligibility?.(true);
-        fail(new RpcError("remote/offline", `Relay v2 tunnel closed (${String(code)})`));
+        applyClassifiedFailure(
+          classifyRelayCloseFrame(code, rawReason, dialOptions?.deferDropOnOffline === true),
+        );
       };
 
       const onError = (err: Error) => {
+        dialOptions?.onTransportError?.(isTransientRelayDialError(err));
         fail(new RpcError("remote/offline", err.message || "Relay v2 connection failed"));
       };
 
@@ -959,6 +947,7 @@ export class PeerRelayV2Tunnel {
             // Attach synchronously so server-replayed encrypted frames arriving in the same TCP
             // chunk right after ResumeOk are never dropped before Promise microtasks flush.
             this.attachActiveSession(ws, this.cipher);
+            this.notifyConnectionState();
             resolve();
             return;
           }
@@ -1012,6 +1001,7 @@ export class PeerRelayV2Tunnel {
           this.tunnelSessionId = result.meta.tunnelSessionId;
           this.transportReady = true;
           this.attachActiveSession(ws, result.cipher);
+          this.notifyConnectionState();
           resolve();
         } catch (err) {
           if (err instanceof RelayV2CryptoError && err.code === "auth") {
@@ -1048,7 +1038,7 @@ export class PeerRelayV2Tunnel {
     let draining = false;
     let drainDelayMs = INITIAL_RECONNECT_DELAY_MS;
 
-    this.scheduleKeepalive(ws);
+    this.keepalive.schedule(ws);
 
     const onDisconnect = (code?: number): void => {
       if (this.ws !== ws) return;
@@ -1086,6 +1076,7 @@ export class PeerRelayV2Tunnel {
           draining ? drainDelayMs : preserve ? RESUME_FIRST_RECONNECT_DELAY_MS : undefined,
         );
       }
+      this.notifyConnectionState();
     };
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
@@ -1126,6 +1117,7 @@ export class PeerRelayV2Tunnel {
         return;
       }
       this.handleInboundMuxFrame(ws, frame);
+      this.keepalive.noteInboundTraffic(ws, frame, rawBuf.length);
       if (
         this.tunnelSessionId &&
         frame.type !== MUX_ACK &&
@@ -1351,16 +1343,7 @@ export class PeerRelayV2Tunnel {
             tokenHex = echoedPing.token.toString("hex");
           }
         }
-        if (tokenHex && this.pendingPingTokenHex === tokenHex) {
-          this.pendingPingTokenHex = undefined;
-          if (this.pongTimer !== undefined) {
-            clearTimeout(this.pongTimer);
-            this.pongTimer = undefined;
-          }
-          if (this.ws === ws && this.transportReady) {
-            this.scheduleKeepalive(ws);
-          }
-        }
+        this.keepalive.handlePong(ws, tokenHex);
         return;
       }
       case MUX_ACK:
@@ -1375,16 +1358,32 @@ export class PeerRelayV2Tunnel {
   }
 
   private async handleLocalHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    try {
-      await this.connectSession();
-    } catch (err) {
-      if (res.destroyed || res.writableEnded) return;
-      const status = err instanceof RpcError && err.code === "remote/auth-error" ? 401 : 502;
-      res
-        .writeHead(status, { "content-type": "text/plain" })
-        .end(err instanceof Error ? err.message : "Relay v2 tunnel unavailable");
-      req.resume();
-      return;
+    if (!this.connected) {
+      const waitAbort = new AbortController();
+      const waitTimer = setTimeout(() => {
+        waitAbort.abort(new RpcError("remote/offline", "Relay v2 tunnel reconnect timed out"));
+      }, this.localHttpConnectTimeoutMs);
+      waitTimer.unref();
+      const onResClose = () => {
+        if (!res.writableEnded) {
+          waitAbort.abort(new RpcError("remote/offline", "Local client disconnected"));
+        }
+      };
+      res.once("close", onResClose);
+      try {
+        await this.connectSession(waitAbort.signal);
+      } catch (err) {
+        if (res.destroyed || res.writableEnded) return;
+        const status = err instanceof RpcError && err.code === "remote/auth-error" ? 401 : 502;
+        res
+          .writeHead(status, { "content-type": "text/plain" })
+          .end(err instanceof Error ? err.message : "Relay v2 tunnel unavailable");
+        req.resume();
+        return;
+      } finally {
+        clearTimeout(waitTimer);
+        res.off("close", onResClose);
+      }
     }
 
     const streamId = this.allocateStreamId();

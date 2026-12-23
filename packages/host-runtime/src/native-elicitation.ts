@@ -1,5 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
-import type { ClientInteraction } from "@codexhost/shared-contracts";
+import {
+  BROWSER_ALL_SITES_ACTION,
+  elicitationApprovalResult,
+  type ClientInteraction,
+} from "@codexhost/shared-contracts";
 
 type Approval = Extract<ClientInteraction["interaction"], { type: "approval" }>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -12,6 +17,40 @@ function persistence(params: JsonObject): string[] {
   if (meta.codex_approval_kind !== "mcp_tool_call") return [];
   const values = Array.isArray(meta.persist) ? meta.persist : [meta.persist];
   return ["session", "always"].filter((scope) => values.includes(scope));
+}
+
+const allSitesAction = {
+  id: BROWSER_ALL_SITES_ACTION,
+  label: "Always allow access to all sites",
+  effect: "allowAlways",
+};
+
+export function isPersistentBrowserOrigin(params: JsonObject): boolean {
+  const meta = params._meta;
+  if (
+    params.serverName !== "node_repl" ||
+    !isRecord(meta) ||
+    meta.connector_id !== "browser-use" ||
+    meta.tool_name !== "access_browser_origin" ||
+    typeof meta.origin !== "string" ||
+    !isRecord(meta.tool_params) ||
+    meta.tool_params.origin !== meta.origin ||
+    !persistence(params).includes("always")
+  )
+    return false;
+  const url = URL.parse(meta.origin);
+  return url?.origin === meta.origin && (url.protocol === "https:" || url.protocol === "http:");
+}
+
+function allowsAllSites(requirements: unknown): boolean {
+  if (requirements === null) return true;
+  if (!isRecord(requirements) || requirements.allowBrowserAndComputerUse === false) return false;
+  const policy = requirements.browserUse;
+  if (policy === null) return true;
+  return (
+    isRecord(policy) &&
+    (policy.allowGlobalPersistentApproval === null || policy.allowGlobalPersistentApproval === true)
+  );
 }
 
 /** Empty MCP forms are consent requests; there are no question fields to answer. */
@@ -64,10 +103,20 @@ export function nativeElicitationApproval(params: JsonObject): Approval | undefi
   };
 }
 
+export function browserOriginApproval(approval: Approval, requirements: unknown): Approval {
+  const actions = approval.actions.flatMap((action) => {
+    if (action.id !== "acceptAlways") return [action];
+    const site = { ...action, label: "Always allow this site" };
+    return allowsAllSites(requirements) ? [site, allSitesAction] : [site];
+  });
+  return { ...approval, actions };
+}
+
 /** Validate consent before claiming the request; never broaden its native scope. */
 export function nativeElicitationApprovalResponse(
   params: JsonObject,
   value: JsonValue,
+  approval: Approval,
 ): JsonObject {
   const invalid = (): never => {
     throw new Error(
@@ -80,6 +129,11 @@ export function nativeElicitationApprovalResponse(
   )
     return invalid();
   const meta = value._meta;
+  if (
+    approval.actions.some((action) => action.id === BROWSER_ALL_SITES_ACTION) &&
+    isDeepStrictEqual(value, elicitationApprovalResult(allSitesAction))
+  )
+    return value as JsonObject;
   if (meta != null && (!isRecord(meta) || Object.keys(meta).length !== 1 || !("persist" in meta)))
     return invalid();
   const scope = isRecord(meta) ? meta.persist : undefined;

@@ -957,6 +957,14 @@
 }
 
 /* Rename dialog form matching raised form-control tokens. */
+.renameFieldLabel {
+  margin-bottom: 6px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .renameInput {
   box-sizing: border-box;
   width: 100%;
@@ -1003,6 +1011,34 @@
 .renameInput:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.renamePathRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.renamePathLabel {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.renamePathValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.renameResetButton {
+  margin-inline-end: auto;
 }
 
 .defaultHarnessOptions {

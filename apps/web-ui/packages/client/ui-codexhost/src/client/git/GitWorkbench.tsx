@@ -49,7 +49,8 @@ import {
   WIDE_LAYOUT_BREAKPOINT,
 } from "./git-workbench-layout.ts";
 import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
-import type { AddRepoOutcome, GitWorkbenchStore } from "./git-store.ts";
+import type { GitWorkbenchStore } from "./git-store.ts";
+import { useGitRepoActions } from "./useGitRepoActions.ts";
 import type {
   GitApplyPatchMode,
   GitDiffLineComment,
@@ -863,26 +864,10 @@ export function GitWorkbench({
     [store, sessionId, t],
   );
 
-  const handleAddRepo = useCallback(
-    async (rawPath: string): Promise<AddRepoOutcome> => {
-      const outcome = await store.addRepo(sessionId, rawPath);
-      if (outcome.ok) {
-        store.showNotice(sessionId, "success", t("repos.addedNotice", { name: outcome.repo.name }));
-      }
-      return outcome;
-    },
-    [store, sessionId, t],
-  );
-
-  const handleRemoveRepo = useCallback(
-    (repo: GitRepoDescriptor) => {
-      void store.removeRepo(sessionId, repo.repoRoot).then((ok) => {
-        if (ok) {
-          store.showNotice(sessionId, "info", t("repos.removedNotice", { name: repo.name }));
-        }
-      });
-    },
-    [store, sessionId, t],
+  const { handleAddRepo, handleRemoveRepo, handleRemoveWorktree } = useGitRepoActions(
+    store,
+    sessionId,
+    t,
   );
 
   const handleDraftCommitMessageWithAi = useCallback(
@@ -1308,6 +1293,7 @@ export function GitWorkbench({
 
       {!hasAnyRepo || state.activeSection !== "commits" ? (
         <GitSourceControl
+          key={sessionId}
           repos={state.repos}
           activeRepoRoot={state.activeRepoRoot}
           expandedRepos={state.expandedRepos}
@@ -1335,6 +1321,7 @@ export function GitWorkbench({
           onActivateRepo={(repoRoot) => store.setActiveRepo(sessionId, repoRoot)}
           onOpenAddRepo={() => setAddRepoOpen(true)}
           onRemoveRepo={handleRemoveRepo}
+          onRemoveWorktree={handleRemoveWorktree}
           onRefresh={handleRefresh}
           onSelectFile={handleSelectWorkingFile}
           onStageFiles={(paths, repoRoot) => void store.stage(sessionId, paths, repoRoot)}

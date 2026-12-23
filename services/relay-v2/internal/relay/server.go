@@ -807,6 +807,7 @@ func isReservedHostPath(cleanPath string) bool {
 		"/preview",
 		"/cdn",
 		"/role-avatars",
+		"/group-avatars",
 		"/harness-icons",
 	} {
 		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") {

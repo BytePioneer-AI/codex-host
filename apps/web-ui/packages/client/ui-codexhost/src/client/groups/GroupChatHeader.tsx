@@ -19,7 +19,6 @@ import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   Button,
   IconEditOutlineRegular,
@@ -45,12 +44,13 @@ import {
   deriveRoomDelegatedThreads,
   isRemoteGroupPeerOffline,
   resolveMemberHost,
+  resolveRoomWorkspaceLabel,
   roomRemoteHostSummaries,
   visibleRoomMembers,
   type RemotePeerSummaryLike,
 } from "./derive.ts";
 import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
-import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { GroupRoomAvatar, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
@@ -526,7 +526,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
     [room, sessionList, sessionStatuses],
   );
-  const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+  const workspaceName = resolveRoomWorkspaceLabel(room, workspacesSnapshot);
   const mobileSummary = useMemo(
     () =>
       deriveMobileGroupHeaderSummary({
@@ -925,7 +925,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-mobile-identity=""
                 onClick={() => openMobileSheet("home")}
               >
-                <GroupAvatarStack members={members} avatar={room.avatar} size="sm" />
+                <GroupRoomAvatar room={room} members={members} size="sm" />
                 <span className={css.mobileTitleStack}>
                   <span className={css.mobileTitleLine}>
                     <h1 className={css.mobileRoomTitle} title={room.title}>
@@ -1310,7 +1310,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   t={t}
                 />
               ) : (
-                <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+                <GroupRoomAvatar room={room} size="md" />
               )}
               <div className={css.headerTitleBlock}>
                 <h1 className={css.roomTitle} title={room.title}>

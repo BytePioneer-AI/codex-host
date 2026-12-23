@@ -22,6 +22,8 @@ Codex 临时会话（`ephemeral`）不支持历史分页与排队。达到闲置
 
 `codexhost/thread/archive/confirm {threadId}` 只读确认原生 Codex Thread 的归档成员关系，客户端通道与 Desktop/CDP 使用同一入口。Host 先确认归属，再直接查询官方 `thread/list {archived:true}`，不聚合外部目录或读取正文，不执行归档或恢复。每页最多 100 条，最多 10 页，整个确认查询限时 10 秒；命中立即停止，游标循环、读取失败、预算耗尽或原生后端换代均不能确认。返回 `{confirmed:true}` 仅表示查询确认归档；`false` 表示无法确认，不代表线程存在或未归档。此接口不改变原生 `thread/archive` 的透传语义。
 
+原生 Browser Use 对 HTTP(S) 站点的访问请求声明可长期授权时，审批菜单区分当前站点和所有网站。Host 读取 `configRequirements/read` 确认允许跨站授权后才提供所有网站选项。仅当用户选中此项时，客户端才在 `_meta.persist: "always"` 之外发送 `browser_use_persistent_approval_scope: "all-sites"`。Codex 负责保存及应用授权。上传、下载、开发者工具和桌面应用操作各自审批。
+
 原生命令／文件审批和提问可由 Web 回答。MCP 的空字段表单以确认审批呈现，保留 `message`、风险提示与工具参数，不投影为空问题列表；带 `codex_approval_kind: "mcp_tool_call"` 的请求只提供原生 `_meta.persist` 声明的会话／永久授权范围，普通空表单只提供单次允许与拒绝。审批响应在认领请求前校验 action、空 content 与授权范围，不自动批准，也不接受未声明的持久化权限。审批严格保留原生可选 decision；Web 使用代次限定的不透明请求 ID，服务端再映射到官方 ID，旧页面不能回答重启后复用编号的新请求。首次有效回应后删除待处理项，不自动重放结果未知的响应。未支持的原生权限授予请求不转换成通用允许／拒绝；Web 提问卡片没有密码输入契约，因此含 `isSecret` 的提问也不降级成明文字段。对 Web 不能回答的官方请求，有 Desktop 连接时交由 Desktop；没有 Desktop 连接时立即返回错误并投影原因，不让 Turn 悬挂。
 
 `request_user_input_async` 通过原生 `agentMessage {delivery: "async", questions: [{title, options?}]}` 发布，不是等待工具结果的 server request。客户端通道从实时 Item 与最近 5 轮快照恢复问题，每个问题保留原生 `questionItemId` 和索引，复用 Web 提问卡，支持选项及自由文本。Web 的“跳过”只撤下当前 Host 代次的问题投影，不发送原生输入或取消请求；Host 换代后，原生历史中的未答问题仍可恢复。答案按 Desktop 的 `<send_user_message_question_reply>` 用户消息格式提交：活动 Turn 用带 `expectedTurnId` 的 `turn/steer`，空闲时用 `turn/start`；不伪造工具响应。原生用户消息中已确认的答案会撤下问题卡，发送前再读取当前历史，多个 Web 响应在发送前认领同一问题。结果未知时不重发；明确的原生参数／状态拒绝保留问题供重试。该投影只保存在内存中，Host 换代后从当前快照窗口恢复，不扫描整份历史；原生协议没有跨 Desktop 与 Web 的原子异步答题接口，因此同时提交仍受原生用户输入语义约束。

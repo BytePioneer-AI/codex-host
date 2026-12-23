@@ -1072,8 +1072,13 @@ describe("Group Chat contracts", () => {
     expect(contracts.groupRoomAvatarSchema.parse("builtin:studio-team-lounge")).toBe(
       "builtin:studio-team-lounge",
     );
+    expect(contracts.groupRoomAvatarSchema.parse("custom:upload.png")).toBe("custom:upload.png");
+    expect(contracts.groupRoomAvatarSchema.parse("custom:team_01.webp")).toBe(
+      "custom:team_01.webp",
+    );
     expect(contracts.groupRoomAvatarSchema.safeParse("builtin:unknown-preset").success).toBe(false);
-    expect(contracts.groupRoomAvatarSchema.safeParse("custom:upload.png").success).toBe(false);
+    expect(contracts.groupRoomAvatarSchema.safeParse("custom:../escape.png").success).toBe(false);
+    expect(contracts.groupRoomAvatarSchema.safeParse("custom:vector.svg").success).toBe(false);
 
     expect(contracts.resolveGroupRoomAvatar(undefined)).toBe("mosaic");
     expect(contracts.resolveGroupRoomAvatar(null)).toBe("mosaic");
@@ -1081,6 +1086,8 @@ describe("Group Chat contracts", () => {
     expect(contracts.resolveGroupRoomAvatar("builtin:otter-research")).toBe(
       "builtin:otter-research",
     );
+    expect(contracts.resolveGroupRoomAvatar("custom:team_01.webp")).toBe("custom:team_01.webp");
+    expect(contracts.resolveGroupRoomAvatar("custom:bad.svg")).toBe("mosaic");
     expect(contracts.resolveGroupRoomAvatar("builtin:unknown-future")).toBe("mosaic");
 
     expect(

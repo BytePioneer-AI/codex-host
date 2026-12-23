@@ -553,6 +553,7 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
+            data-harness-trigger=""
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}

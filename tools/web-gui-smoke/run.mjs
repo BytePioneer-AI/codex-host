@@ -418,7 +418,7 @@ async function waitForShellReady(page, timeoutMs) {
       if (!root || root.childElementCount === 0) return false;
       return Boolean(
         document.querySelector("[data-composer-card]") ||
-        document.querySelector('[data-toolbar-fixed="harness"]') ||
+        document.querySelector("[data-harness-trigger]") ||
         document.querySelector("textarea"),
       );
     },
@@ -688,7 +688,7 @@ async function run() {
     });
 
     await runStep("desktop-harness-and-model-menus", async () => {
-      const harnessTrigger = desktopPage.locator('[data-toolbar-fixed="harness"]').first();
+      const harnessTrigger = desktopPage.locator("[data-harness-trigger]").first();
       await harnessTrigger.waitFor({ state: "visible", timeout: options.timeoutMs });
       await harnessTrigger.click();
       const menu = desktopPage.locator('[role="menu"]').first();
@@ -714,9 +714,7 @@ async function run() {
       // Exercise the model/thinking selector menu if visible in the composer toolbar.
       let modelMenuOpened = false;
       const modelTrigger = desktopPage
-        .locator(
-          '[data-composer-card] button[aria-haspopup="menu"]:not([data-toolbar-fixed="harness"])',
-        )
+        .locator('[data-composer-card] button[aria-haspopup="menu"]:not([data-harness-trigger])')
         .first();
       if (await modelTrigger.isVisible().catch(() => false)) {
         await modelTrigger.click();

@@ -9,6 +9,7 @@ import {
   type UIEventHandler,
 } from "react";
 import css from "./AnimatedRows.module.css";
+import { resolveHoveredRowAtPoint, type HoverPoint } from "./sidebar-hover.ts";
 import {
   focusSidebarTabStop,
   navigateSidebar,
@@ -58,6 +59,8 @@ interface RowSnapshot {
   /** Viewport-space top of the anchor row before the commit, used to cancel scroll drift. */
   anchorViewportTop: number;
   anchorKey: string | null;
+  /** Scroll offset before the commit, used to recognize commit-induced scroll events. */
+  scrollTop: number;
   /** False before the first interaction or under prefers-reduced-motion: scroll still compensates, motion does not run. */
   animate: boolean;
 }
@@ -106,6 +109,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private hoveredRow: HTMLElement | null = null;
   private glideTarget: HTMLElement | null = null;
   private glideVisible = false;
+  private lastPointer: HoverPoint | null = null;
+  private hoverSyncFrame: number | null = null;
+  private compensatedScrollTop: number | null = null;
 
   private get list(): RefObject<HTMLDivElement | null> {
     return this.props.scrollRef ?? this.localList;
@@ -113,7 +119,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentDidMount(): void {
     scheduleSidebarTabStop(this.list.current);
-    window.addEventListener("blur", this.hideGlide);
+    window.addEventListener("blur", this.clearPointerAndHideGlide);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
 
@@ -139,6 +145,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       shouldAnimateFlip(previous.rowKeys.length, this.props.rowKeys.length) &&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+    const scrollTop = list.scrollTop;
     const viewport = list.getBoundingClientRect();
     const nextKeys = new Set(this.props.rowKeys);
     if (!animate) {
@@ -148,6 +155,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         removed: new Map(),
         anchorViewportTop: anchor?.viewportTop ?? 0,
         anchorKey: anchor?.key ?? null,
+        scrollTop,
         animate: false,
       };
     }
@@ -183,7 +191,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       anchorViewportTop = row.rect.top - viewport.top;
       break;
     }
-    return { positions, removed, anchorViewportTop, anchorKey, animate };
+    return { positions, removed, anchorViewportTop, anchorKey, scrollTop, animate };
   }
 
   override componentDidUpdate(
@@ -202,6 +210,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         previous.ready !== this.props.ready
       )
         this.clear();
+      if (listChanged) this.syncHoverAtLastPointer();
       return;
     }
 
@@ -210,6 +219,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const overlay = this.overlay.current;
     if (list === null) return;
     this.restoreScroll(snapshot, list);
+    // Re-hit-test the stationary pointer synchronously at the settled post-commit
+    // layout geometry BEFORE FLIP transforms are applied: the replacement row gets
+    // data-hovered="true" (and visible action buttons) with 0ms delay while the
+    // glide pill locks cleanly onto its final destination rect.
+    if (listChanged) this.syncHoverAtLastPointer();
     // Without motion (first interaction pending or reduced motion) the scroll
     // compensation above is the whole job: the rows settle where the commit
     // and the restored offset put them.
@@ -294,9 +308,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentWillUnmount(): void {
-    window.removeEventListener("blur", this.hideGlide);
+    window.removeEventListener("blur", this.clearPointerAndHideGlide);
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-    this.hideGlide();
+    this.clearPointerAndHideGlide();
     this.clear();
   }
 
@@ -310,18 +324,24 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
    * time and slide the anchor row out of view.
    */
   private restoreScroll(snapshot: RowSnapshot, list: HTMLDivElement): void {
-    if (snapshot.anchorKey === null) return;
-    const anchor = list.querySelector<HTMLElement>(
-      `[data-row-key="${CSS.escape(snapshot.anchorKey)}"]`,
-    );
-    if (anchor === null) return;
-    const delta =
-      anchor.getBoundingClientRect().top -
-      list.getBoundingClientRect().top -
-      snapshot.anchorViewportTop;
-    if (delta === 0) return;
-    const max = list.scrollHeight - list.clientHeight;
-    list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
+    if (snapshot.anchorKey !== null) {
+      const anchor = list.querySelector<HTMLElement>(
+        `[data-row-key="${CSS.escape(snapshot.anchorKey)}"]`,
+      );
+      if (anchor !== null) {
+        const delta =
+          anchor.getBoundingClientRect().top -
+          list.getBoundingClientRect().top -
+          snapshot.anchorViewportTop;
+        if (delta !== 0) {
+          const max = Math.max(0, list.scrollHeight - list.clientHeight);
+          list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
+        }
+      }
+    }
+    if (list.scrollTop !== snapshot.scrollTop) {
+      this.compensatedScrollTop = list.scrollTop;
+    }
   }
 
   /** Stop at the first surviving row intersecting the viewport instead of measuring every row in a large list. */
@@ -379,6 +399,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     animation.onfinish = () => {
       this.movements.delete(element);
       animation.cancel();
+      if (this.movements.size === 0 && this.hoveredRow === null) {
+        this.scheduleHoverSync();
+      }
     };
   }
 
@@ -389,11 +412,45 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     if (row !== null) row.dataset.hovered = "true";
   }
 
+  private cancelHoverSync(): void {
+    if (this.hoverSyncFrame !== null) {
+      cancelAnimationFrame(this.hoverSyncFrame);
+      this.hoverSyncFrame = null;
+    }
+  }
+
+  private scheduleHoverSync(): void {
+    if (this.lastPointer === null || document.hidden) return;
+    this.cancelHoverSync();
+    this.hoverSyncFrame = requestAnimationFrame(() => {
+      this.hoverSyncFrame = null;
+      this.syncHoverAtLastPointer();
+    });
+  }
+
+  private syncHoverAtLastPointer(): void {
+    if (this.lastPointer === null || document.hidden) return;
+    const row = resolveHoveredRowAtPoint(this.list.current, this.lastPointer, this.movements);
+    if (row === null) {
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+      return;
+    }
+    this.setHoveredRow(row);
+    this.positionGlide(row);
+  }
+
   private handleVisibilityChange = (): void => {
-    if (document.hidden) this.hideGlide();
+    if (document.hidden) this.clearPointerAndHideGlide();
+  };
+
+  private clearPointerAndHideGlide = (): void => {
+    this.lastPointer = null;
+    this.compensatedScrollTop = null;
+    this.hideGlide();
   };
 
   private hideGlide = (): void => {
+    this.cancelHoverSync();
     this.setHoveredRow(null);
     this.glideTarget = null;
     this.glideVisible = false;
@@ -461,7 +518,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    if (!isHoverPointer(event.pointerType) || event.buttons !== 0) return;
+    if (!isHoverPointer(event.pointerType)) {
+      this.lastPointer = null;
+      return;
+    }
+    if (event.buttons !== 0) return;
+    this.lastPointer = { x: event.clientX, y: event.clientY };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     const list = this.list.current;
@@ -484,6 +546,18 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   };
 
   private handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
+    const compensatedScrollTop = this.compensatedScrollTop;
+    this.compensatedScrollTop = null;
+    if (
+      compensatedScrollTop !== null &&
+      this.list.current !== null &&
+      Math.abs(this.list.current.scrollTop - compensatedScrollTop) <= 0.5
+    ) {
+      if (this.lastPointer !== null) this.syncHoverAtLastPointer();
+      this.props.onScroll?.(event);
+      return;
+    }
+    this.lastPointer = null;
     if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
     this.props.onScroll?.(event);
   };
@@ -491,9 +565,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private handlePointerDownCapture = (event: PointerEvent<HTMLDivElement>): void => {
     this.armed = true;
     if (!isHoverPointer(event.pointerType)) {
+      this.lastPointer = null;
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }
+    this.lastPointer = { x: event.clientX, y: event.clientY };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     if (this.hoveredRow !== null && this.hoveredRow !== row) this.setHoveredRow(null);
@@ -512,6 +588,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       focusVisible = false;
     }
     if (focusVisible) {
+      this.lastPointer = null;
       this.setHoveredRow(null);
       this.positionGlide(row);
     }
@@ -556,13 +633,14 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
           onScroll={this.handleScroll}
           onKeyDown={navigateSidebar}
           onPointerMove={this.handlePointerMove}
-          onPointerLeave={this.hideGlide}
-          onDragStartCapture={this.hideGlide}
+          onPointerLeave={this.clearPointerAndHideGlide}
+          onDragStartCapture={this.clearPointerAndHideGlide}
           onFocusCapture={this.handleFocusCapture}
           onBlurCapture={this.handleBlurCapture}
           onPointerDownCapture={this.handlePointerDownCapture}
           onKeyDownCapture={() => {
             this.armed = true;
+            this.lastPointer = null;
           }}
         >
           <div ref={this.content} className={css.content}>

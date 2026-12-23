@@ -71,6 +71,15 @@ class RelayTransportPolicyTest {
         }
     }
 
+    @Test fun `rejects hostnames with underscores in requests and catalog nodes without throwing`() {
+        val policy = RelayTransportPolicy(officialEntry, officialRelay, null)
+
+        assertNull(policy.authorizeFetchJson("https://bad_host.example/v2/info"))
+        assertNull(policy.authorizeOpenWebSocket("wss://bad_host.example/v2/ws"))
+        assertNull(RelayTransportPolicy.parseOfficialDomainNodeOrigin("https://bad_host.example"))
+        assertNull(RelayTransportPolicy.parseOfficialPinnedIpOrigin("https://bad_host.example:18443"))
+    }
+
     @Test fun `ingests valid official domain nodes and pinned public ip high-port nodes only`() {
         val policy = RelayTransportPolicy(officialEntry, officialRelay, null)
         val payload = """

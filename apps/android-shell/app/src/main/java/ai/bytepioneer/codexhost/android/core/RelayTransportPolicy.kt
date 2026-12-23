@@ -428,7 +428,7 @@ internal class RelayTransportPolicy(
             if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
             val rawPath = uri.rawPath.orEmpty()
             if (rawPath.isNotEmpty() && rawPath != "/") return null
-            val origin = Origin.parseUri(uri) ?: return null
+            val origin = runCatching { Origin.parseUri(uri) }.getOrNull() ?: return null
             if (!origin.secure) return null
             if (!isPublicDomainHost(origin.url.host)) return null
             return origin
@@ -446,7 +446,7 @@ internal class RelayTransportPolicy(
             val port = uri.port
             if (!isHighNonStandardPort(port)) return null
             val rawHost = uri.host ?: return null
-            val origin = Origin.parseUri(uri) ?: return null
+            val origin = runCatching { Origin.parseUri(uri) }.getOrNull() ?: return null
             if (!origin.secure || origin.url.port != port) return null
             if (!isPublicIpLiteral(rawHost, origin.url.host)) return null
             return origin
@@ -525,7 +525,7 @@ internal class RelayTransportPolicy(
             if (uri.rawUserInfo != null || uri.rawFragment != null) return null
             val rawPath = uri.rawPath.orEmpty()
             if (!isSafeRawPath(rawPath)) return null
-            val origin = Origin.parseUri(uri) ?: return null
+            val origin = runCatching { Origin.parseUri(uri) }.getOrNull() ?: return null
             if (!origin.secure) return null
             val httpUrl = rawUrl.toHttpUrlOrNull() ?: return null
             if (!httpUrl.isHttps || httpUrl.encodedPath != rawPath) return null
@@ -543,7 +543,7 @@ internal class RelayTransportPolicy(
             if (!isSafeRawPath(rawPath)) return null
             val httpsEquivalent = "https:${uri.rawSchemeSpecificPart}"
             val httpsUri = runCatching { URI(httpsEquivalent) }.getOrNull() ?: return null
-            val origin = Origin.parseUri(httpsUri) ?: return null
+            val origin = runCatching { Origin.parseUri(httpsUri) }.getOrNull() ?: return null
             if (!origin.secure) return null
             val httpUrl = httpsEquivalent.toHttpUrlOrNull() ?: return null
             if (!httpUrl.isHttps || httpUrl.encodedPath != rawPath) return null

@@ -145,6 +145,7 @@ export interface DesktopThreadRoutingHost {
   inspectThreadCommands(request: JsonRpcRequest, origin: HostRequestOrigin): Promise<void>;
   executeThreadCommand(request: JsonRpcRequest): Promise<void>;
   sendQueuedExternalTurnNow(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
+  hasExternalQueuedItems(threadId: string): boolean;
   handleStoredQueueRequest(request: JsonRpcRequest, threadId: string): Promise<void>;
   handleExternalQueueRequest(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   listSectionThreads(
@@ -378,27 +379,36 @@ export class DesktopThreadRouting {
       );
       return true;
     }
-    if (request.method === "thread/queue/list" || request.method === "thread/queue/delete") {
-      // The Host owns the queue even when a faulted Session can no longer resume.
+    if (request.method.startsWith("thread/queue/")) {
       const threadId = routingParams(request).threadId;
       if (typeof threadId !== "string") return false;
-      const location = await this.#host.locateExternalThread(threadId);
-      if (await this.#host.writeResolutionError(request, location)) return true;
-      if (location.kind !== "external") return false;
-      await this.#host.handleStoredQueueRequest(request, threadId);
-      return true;
-    }
-    if (request.method.startsWith("thread/queue/")) {
-      const params = routingParams(request);
-      const resolution =
-        typeof params.threadId === "string"
-          ? await this.#host.resolveExternalThread(params.threadId)
-          : ({ kind: "official" } as const);
+      const storedRequest =
+        request.method === "thread/queue/list" || request.method === "thread/queue/delete";
+      if (storedRequest) {
+        const location = await this.#host.locateExternalThread(threadId);
+        if (await this.#host.writeResolutionError(request, location)) return true;
+        if (location.kind !== "external") return false;
+        // A faulted Side Chat must allow explicit queue cleanup even if it cannot resume.
+        // Ordinary Threads still restore on reconnect unless listing an empty unloaded queue.
+        if (
+          (location.record.attachedToThreadId && !location.record.ephemeral) ||
+          (request.method === "thread/queue/list" &&
+            !location.thread &&
+            !this.#host.hasExternalQueuedItems(threadId))
+        ) {
+          await this.#host.handleStoredQueueRequest(request, threadId);
+          return true;
+        }
+      }
+      const resolution = await this.#host.resolveExternalThread(threadId);
       if (await this.#host.writeResolutionError(request, resolution)) return true;
       if (resolution.kind === "external") {
         this.#host.dispatchReply(
           request,
-          () => this.#host.handleExternalQueueRequest(request, resolution.thread),
+          () =>
+            storedRequest
+              ? this.#host.handleStoredQueueRequest(request, resolution.thread.id)
+              : this.#host.handleExternalQueueRequest(request, resolution.thread),
           resolution.thread.id,
         );
         return true;

@@ -18,9 +18,11 @@ import {
   OFFICIAL_RELAY_HOST,
   OFFICIAL_RELAY_V2_URL,
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  projectRelayAccess,
   relayHost,
   relayKind,
   relayProtocol,
+  relayV2DialUrl,
   relayV2Url,
   relayV2WebEntryUrl,
 } from "./settings.ts";
@@ -237,16 +239,6 @@ export class RemoteRelay {
 
   get access(): NonNullable<WebAccessState["relay"]> {
     const saved = readServiceOptions(this.data);
-    const officialHostname = saved.relayRegistrations[OFFICIAL_RELAY_HOST]?.hostname;
-    const customHostname = saved.relayHost
-      ? saved.relayRegistrations[saved.relayHost]?.hostname
-      : undefined;
-    const hasV2 =
-      saved.relayProtocol !== undefined ||
-      saved.relayV2Url !== undefined ||
-      saved.relayV2Pin !== undefined ||
-      saved.relayV2AccessKey !== undefined ||
-      saved.relayV2WebEntryUrl !== undefined;
     const connectedRelayUrl =
       this.state.status === "connected" && this.state.protocol === "v2"
         ? this.state.relayUrl
@@ -255,27 +247,13 @@ export class RemoteRelay {
       this.isOfficialV2DirectoryAllowed() && this.v2Catalog.length > 0
         ? toWebRelayV2Nodes(this.v2Catalog, this.v2NodeProbes, { connectedRelayUrl })
         : undefined;
-    return {
+    return projectRelayAccess({
+      saved,
+      authenticated: this.authenticated,
       state: this.state,
-      enabled: saved.relayEnabled && this.authenticated,
-      kind: relayKind(saved),
-      ...(hasV2 ? { protocol: relayProtocol(saved) } : {}),
-      officialHost: OFFICIAL_RELAY_HOST,
-      ...(saved.relayHost ? { customHost: saved.relayHost } : {}),
-      ...(officialHostname ? { officialHostname } : {}),
-      ...(customHostname ? { customHostname } : {}),
-      ...(hasV2
-        ? {
-            v2OfficialUrl: OFFICIAL_RELAY_V2_URL,
-            v2OfficialWebEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
-            ...(saved.relayV2Url ? { v2CustomUrl: saved.relayV2Url } : {}),
-            ...(saved.relayV2Pin ? { v2CustomPin: saved.relayV2Pin } : {}),
-            ...(saved.relayV2AccessKey ? { v2AccessKeyConfigured: true } : {}),
-            ...(v2Nodes ? { v2Nodes } : {}),
-          }
-        : {}),
-      ...(this.quotaUntil ? { quotaUntil: this.quotaUntil } : {}),
-    };
+      v2Nodes,
+      quotaUntil: this.quotaUntil,
+    });
   }
 
   private resolveLocalPort = (): number | undefined => {
@@ -791,9 +769,11 @@ export class RemoteRelay {
       this.v2PinnedChannel.stop();
       const url = relayV2Url(saved);
       if (!url) return;
+      const dialUrl = relayV2DialUrl(saved);
       this.attachV2NodeConnection({
         session,
         relayUrl: url,
+        ...(dialUrl && dialUrl !== url ? { dialUrl } : {}),
         webEntryUrl,
         accessKey: saved.relayV2AccessKey,
         pin: saved.relayV2Pin,
@@ -1277,6 +1257,7 @@ export class RemoteRelay {
   private attachV2NodeConnection(params: {
     session: number;
     relayUrl: string;
+    dialUrl?: string | undefined;
     webEntryUrl: string;
     node?: RelayV2DirectoryNode | undefined;
     transport?: RelayV2TransportMode | undefined;
@@ -1294,6 +1275,7 @@ export class RemoteRelay {
     const {
       session,
       relayUrl,
+      dialUrl,
       webEntryUrl,
       node,
       transport,
@@ -1325,6 +1307,7 @@ export class RemoteRelay {
 
     const handle = connectV2({
       relayUrl,
+      ...(dialUrl && dialUrl !== relayUrl ? { dialUrl } : {}),
       identity: relayIdentity(this.data),
       accessKey,
       pin,
@@ -1569,6 +1552,12 @@ export class RemoteRelay {
       ready.reject(error);
     };
 
+    const targetDialUrl =
+      kind === "self-hosted" &&
+      relayKind(saved) === "self-hosted" &&
+      saved.relayV2Url === targetRelayUrl
+        ? saved.relayV2DialUrl
+        : undefined;
     const isPromotedActive = (): boolean =>
       !promotedDetached &&
       pending.promotedSession !== undefined &&
@@ -1578,6 +1567,7 @@ export class RemoteRelay {
     const handleRef: { current?: RelayV2ClientHandle } = {};
     const handle = connectV2({
       relayUrl: targetRelayUrl,
+      ...(targetDialUrl && targetDialUrl !== targetRelayUrl ? { dialUrl: targetDialUrl } : {}),
       identity: relayIdentity(this.data),
       accessKey: targetAccessKey,
       pin: targetPin,
@@ -1798,6 +1788,9 @@ export class RemoteRelay {
         : {}),
     };
     if (pending.kind === "self-hosted") {
+      if (saved.relayV2Url !== pending.relayUrl) {
+        delete next.relayV2DialUrl;
+      }
       if (pending.accessKeyProvided) {
         if (pending.accessKey === undefined) delete next.relayV2AccessKey;
         else next.relayV2AccessKey = pending.accessKey;
@@ -2091,6 +2084,9 @@ export class RemoteRelay {
     if (configuration.pin !== undefined) {
       if (configuration.pin === "") delete next.relayV2Pin;
       else next.relayV2Pin = configuration.pin;
+    }
+    if (nextKind === "self-hosted" && saved.relayV2Url !== next.relayV2Url) {
+      delete next.relayV2DialUrl;
     }
 
     const configChanged =

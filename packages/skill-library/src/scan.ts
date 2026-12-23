@@ -64,6 +64,39 @@ export function within(path: string, directory: string): boolean {
   return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
 }
 
+const YAML_INDICATOR_START = /^[[{'"|>&*!%@`#]/u;
+
+/**
+ * Quote plain single-line top-level scalars containing `: ` or a trailing `:`
+ * (common in hand-written `description:` fields) without altering YAML blocks,
+ * flow collections, anchors, or already-quoted values.
+ */
+function quoteUnquotedColonScalars(raw: string): string | null {
+  const lines = raw.split(/\r?\n/u);
+  let changed = false;
+  const repaired = lines.map((line, index) => {
+    const next = lines[index + 1];
+    if (next !== undefined && /^[ \t]+\S/u.test(next)) return line;
+    const match = /^([A-Za-z0-9_-]+:[ \t]+)(.+)$/u.exec(line);
+    if (!match) return line;
+    const [, prefix, rawValue] = match;
+    const value = rawValue!.trimEnd();
+    if (!value || YAML_INDICATOR_START.test(value) || !/(?::\s|:$)/u.test(value)) return line;
+    changed = true;
+    return `${prefix}${JSON.stringify(value)}`;
+  });
+  return changed ? repaired.join("\n") : null;
+}
+
+function parseFrontmatter(raw: string) {
+  const strict = parseDocument(raw, { uniqueKeys: true });
+  if (strict.errors.length === 0) return strict;
+  const repaired = quoteUnquotedColonScalars(raw);
+  if (repaired === null) return strict;
+  const fallback = parseDocument(repaired, { uniqueKeys: true });
+  return fallback.errors.length === 0 ? fallback : strict;
+}
+
 async function metadata(
   path: string,
   root: SkillRoot,
@@ -82,7 +115,7 @@ async function metadata(
   });
   const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(prefix);
   if (!match) return { warning: `${path}: Missing or oversized YAML frontmatter` };
-  const document = parseDocument(match[1] ?? "", { uniqueKeys: true });
+  const document = parseFrontmatter(match[1] ?? "");
   if (document.errors.length) return { warning: `${path}: Invalid YAML frontmatter` };
   let value: unknown;
   try {

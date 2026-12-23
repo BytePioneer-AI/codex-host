@@ -516,6 +516,39 @@ describe("Skill Library", () => {
     expect(result.warnings?.join("\n")).toContain("Invalid JSON");
   });
 
+  it("tolerates unquoted colons in single-line frontmatter descriptions and deduplicates symlinked warnings", async () => {
+    const colonDir = join(home, ".agents/skills/relay-edge-tunnel");
+    await fs.mkdir(colonDir, { recursive: true });
+    await fs.writeFile(
+      join(colonDir, "SKILL.md"),
+      [
+        "---",
+        "name: relay-edge-tunnel",
+        "description: Edge tunnel (v1: relay.example.com; v2: app.example.com)",
+        "---",
+        "",
+      ].join("\n"),
+    );
+
+    const brokenDir = join(home, ".agents/skills/broken");
+    await fs.mkdir(brokenDir, { recursive: true });
+    const brokenFile = join(brokenDir, "SKILL.md");
+    await fs.writeFile(brokenFile, "---\nname: [\n---\n");
+    await fs.mkdir(join(home, ".claude/skills"), { recursive: true });
+    await fs.symlink(brokenDir, join(home, ".claude/skills/broken"), "junction");
+
+    const result = await library().list();
+    expect(result.skills).toMatchObject([
+      {
+        name: "relay-edge-tunnel",
+        description: "Edge tunnel (v1: relay.example.com; v2: app.example.com)",
+        scope: "global",
+        source: "Agents",
+      },
+    ]);
+    expect(result.warnings).toEqual([`${brokenFile}: Invalid YAML frontmatter`]);
+  });
+
   it("measures full discovery and unchanged-file validation on 116 temporary skills", async () => {
     await Promise.all(
       Array.from({ length: 116 }, (_, i) =>

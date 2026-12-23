@@ -151,6 +151,19 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
   });
 });
 
+it("mentions the shorter name when a longer one only matches part of the next word", () => {
+  const codex = groupMember("codex", { displayName: "Codex" });
+  const codex2 = groupMember("codex-2", { displayName: "Codex 2" });
+  const link = formatGroupMemberMentionLink("Codex", codex.memberId);
+  const link2 = formatGroupMemberMentionLink("Codex 2", codex2.memberId);
+  expect(
+    canonicalizeAgentGroupMentions(
+      "@Codex 24 tests fail, @Codex 2 please review. Mail @Codex.com or @Codexhost",
+      [codex, codex2],
+    ),
+  ).toBe(`${link} 24 tests fail, ${link2} please review. Mail @Codex.com or @Codexhost`);
+});
+
 it("ignores mentions inside indented code blocks while keeping paragraph continuation mentions active", () => {
   const alice = groupMember("alice", { displayName: "Alice" });
   const bob = groupMember("bob", { displayName: "Bob" });

@@ -231,6 +231,21 @@ export async function disableNotifications(targetWindow?: Window): Promise<Notif
   return "off";
 }
 
+/** Only browser subscriptions support per-device child session filtering. */
+export async function childSessionMute(muted?: boolean): Promise<boolean | undefined> {
+  const worker = await navigator.serviceWorker.getRegistration("./");
+  const subscription = await worker?.pushManager.getSubscription();
+  if (!subscription) return undefined;
+  const config = await pushApi.config(subscription.endpoint);
+  if (
+    !vapidKeysMatch(subscription.options?.applicationServerKey, urlBase64ToBytes(config.publicKey))
+  )
+    return undefined;
+  if (muted === undefined) return config.muteChildSessions;
+  await pushApi.subscribe(subscription.toJSON(), muted);
+  return muted;
+}
+
 export async function sendTestNotification(
   copy?: TestNotificationCopy,
   targetWindow?: Window,

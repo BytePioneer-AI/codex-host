@@ -82,10 +82,12 @@ body[data-codexhost-wallpaper] > #root {
   }
 }
 
-/* Desktop shell (Tauri: WKWebView / WebView2): same frame, but driven by a
-   trackpad or wheel. The shell has no history swipe to keep, so the root's
-   elastic bounce only drags the whole window contents (sidebar, header and
-   composer) away from the edges when an inner scroller hits its end. */
+/* Desktop shell: same frame, but driven by a trackpad or wheel. The shell has
+   no history swipe to keep, so the root's elastic bounce only drags the whole
+   window contents (sidebar, header and composer) away from the edges when an
+   inner scroller hits its end. */
+html[data-codexhost-shell],
+html[data-codexhost-shell] body,
 html[data-tauri-shell],
 html[data-tauri-shell] body {
   overscroll-behavior: none;

@@ -470,12 +470,13 @@ body[data-ds-dark-theme] {
 }
 
 /* Overlays without MenuSurface's opaque backing cannot blur page content over
- * native vibrancy reliably, so their fill stays nearly opaque on Electron macOS. */
-html[data-platform="darwin"]:not([data-tauri-shell]) body {
+ * native vibrancy reliably, so their fill stays nearly opaque on vibrancy macOS shells. */
+html[data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]) body {
   --dsw-specific-menu: rgba(255, 255, 255, 0.96);
 }
 
-html[data-platform="darwin"]:not([data-tauri-shell]) body[data-ds-dark-theme] {
+html[data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell])
+  body[data-ds-dark-theme] {
   --dsw-specific-menu: rgba(38, 38, 38, 0.96);
 }
 

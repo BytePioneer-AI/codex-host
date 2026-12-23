@@ -196,7 +196,7 @@
   background: transparent;
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .frame {
   background:
@@ -214,7 +214,7 @@
     );
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body[data-ds-dark-theme]:not([data-codexhost-wallpaper]))
   .frame {
   background:
@@ -228,7 +228,7 @@
     color-mix(in srgb, var(--dsw-specific-sidebar-fill) 50%, transparent);
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .sidebarCol {
   background: transparent;
@@ -269,7 +269,10 @@
   }
 }
 
-:global(html:is(:not([data-platform="darwin"]), [data-tauri-shell]) body[data-codexhost-wallpaper])
+:global(
+    html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
+      body[data-codexhost-wallpaper]
+  )
   .sidebarCol {
   position: relative;
   isolation: isolate;
@@ -277,7 +280,10 @@
 }
 
 /* Keep the blur off the column so fixed Windows caption controls stay viewport-relative. */
-:global(html:is(:not([data-platform="darwin"]), [data-tauri-shell]) body[data-codexhost-wallpaper])
+:global(
+    html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
+      body[data-codexhost-wallpaper]
+  )
   .sidebarCol::before {
   content: "";
   position: absolute;
@@ -290,7 +296,7 @@
 }
 
 :global(
-    html:is(:not([data-platform="darwin"]), [data-tauri-shell])
+    html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
       body[data-ds-dark-theme][data-codexhost-wallpaper]
   )
   .sidebarCol::before {
@@ -299,7 +305,8 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :global(
-      html:is(:not([data-platform="darwin"]), [data-tauri-shell]) body[data-codexhost-wallpaper]
+      html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
+        body[data-codexhost-wallpaper]
     )
     .sidebarCol::before {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 92%, transparent);
@@ -319,7 +326,9 @@
   --dsh-frame-top-clearance: 48px;
 }
 
-:global(html[data-platform="darwin"][data-tauri-shell]:not([data-fullscreen])) {
+:global(
+  html[data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]):not([data-fullscreen])
+) {
   --dsh-mac-lights-end: calc(76px / var(--dsh-shell-zoom, 1));
   --dsh-mac-lights-bottom: calc(32px / var(--dsh-shell-zoom, 1));
 }
@@ -342,7 +351,7 @@
   --dsh-frame-chrome-top: 0px;
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body[data-codexhost-wallpaper])
   .sidebarCol {
   /* Wallpaper mode on Electron macOS keeps the vibrancy tint scoped to the
@@ -364,7 +373,7 @@
 
 /* Dark drops the blue cast (the light-mode wash reads purple over dark fills)
    and thins the fill so more wallpaper shows; the washes stay. */
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body[data-ds-dark-theme][data-codexhost-wallpaper])
   .sidebarCol {
   background:
@@ -383,30 +392,30 @@
    them with a 90%-opaque fill of the same token in both themes (the dark
    selector repeats so this outranks its thinner fill). */
 @media (prefers-reduced-transparency: reduce) {
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body:not([data-codexhost-wallpaper]))
     .frame,
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body[data-ds-dark-theme]:not([data-codexhost-wallpaper]))
     .frame,
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body[data-codexhost-wallpaper])
     .sidebarCol,
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body[data-ds-dark-theme][data-codexhost-wallpaper])
     .sidebarCol {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 90%, transparent);
   }
 }
 
-/* Tauri macOS shell uses an opaque window rather than Electron vibrancy. */
-:global([data-platform="darwin"][data-tauri-shell])
+/* CodexHost desktop shell uses an opaque window rather than native vibrancy. */
+:global([data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .frame,
-:global([data-platform="darwin"][data-tauri-shell])
+:global([data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .sidebarCol,
-:global([data-platform="darwin"][data-tauri-shell])
+:global([data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]))
   :global(body[data-ds-dark-theme]:not([data-codexhost-wallpaper]))
   .sidebarCol {
   background: var(--dsw-specific-sidebar-fill);

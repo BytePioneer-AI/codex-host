@@ -2742,8 +2742,8 @@ export class AppServerHost {
       executeThreadCommand: (request) => this.#executeThreadCommand(request),
       sendQueuedExternalTurnNow: (request, thread) =>
         this.#sendQueuedExternalTurnNow(request, thread),
-      handleStoredQueueRequest: (request, threadId) =>
-        this.#handleStoredQueueRequest(request, threadId),
+      hasExternalQueuedItems: (threadId) => this.#externalQueue.has(threadId),
+      handleStoredQueueRequest: (request, id) => this.#handleStoredQueueRequest(request, id),
       handleExternalQueueRequest: (request, thread) =>
         this.#handleExternalQueueRequest(request, thread),
       listSectionThreads: (request, frame, query) => {

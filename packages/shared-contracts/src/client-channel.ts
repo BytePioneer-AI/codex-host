@@ -243,6 +243,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/read",
   NATIVE_CODEX_GOAL_METHOD,
   "thread/resume",
+  "thread/realtime/start",
+  "thread/realtime/stop",
   "thread/fork",
   "thread/turns/list",
   "thread/revert",

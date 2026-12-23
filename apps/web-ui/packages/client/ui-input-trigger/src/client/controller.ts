@@ -469,8 +469,12 @@ export class InputTriggerController {
           ? signal.reason
           : new Error("slash adjudication aborted");
       }
-      const normalizedLine =
-        src.trigger === "#" && line.startsWith("\uFF03") ? `#${line.slice(1)}` : line;
+      const alias = src.submitAliases?.find((prefix) => line.startsWith(prefix));
+      const normalizedLine = alias
+        ? `${src.trigger}${line.slice(alias.length)}`
+        : src.trigger === "#" && line.startsWith("\uFF03")
+          ? `#${line.slice(1)}`
+          : line;
       if (src.matchEnter === undefined || !normalizedLine.startsWith(src.trigger)) continue;
       const outcome = await src.matchEnter(projection, normalizedLine, signal, envelope);
       if (outcome !== undefined) return outcome;

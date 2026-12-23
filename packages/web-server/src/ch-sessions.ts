@@ -3158,6 +3158,7 @@ export class ChSessions {
         this.fileWorkspaceRoot(id) ?? (await this.ensureLocalWorkspaceRoot(id, signal)),
     );
     this.fileInputs?.register(rpc);
+    registerRealtimeVoice(rpc, this.host, this.drafts, (draft) => this.commit(draft, ""));
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));
       if (!parsed.success) throw new RpcError("session/diff-invalid", "Invalid Turn diff request.");

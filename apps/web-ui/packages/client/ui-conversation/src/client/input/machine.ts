@@ -204,7 +204,7 @@ export class SubmitMachine {
     const trimmed = draft.trim();
     // Annotations alone address the turn: the message text carries their block.
     if (trimmed === "" && !annotated) return [];
-    if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("/") || trimmed.startsWith("\\")) {
       const attempt = this.beginAttempt(mode, draft, submission);
       this.phase = "adjudicating";
       return [{ type: "adjudicate", attempt, draft }];

@@ -461,6 +461,12 @@ Composer 对带有效目标范围、在普通文本节点内发生的多行 `ins
 
 Web、Desktop Payload 与 npm 原生包均携带 `licenses/DesktopScreenshot-NOTICES.txt`，保留 XCap 及 Windows/macOS 采集依赖的版权和许可文本；源文件位于 `scripts/release/licenses/desktop-screenshot-NOTICES.txt`，升级这些锁定依赖时同步更新。
 
+## 实时语音对话
+
+在本机 Codex 对话的输入框提交 `/voice` 或 `\voice`，也可以点击工具栏的声波按钮。允许麦克风访问后，可以与 Codex 实时对话，并把口头任务交给当前会话执行。再次提交命令或点击结束按钮即可挂断。新对话会按当前项目和模型设置创建 Codex 会话。
+
+浏览器通过 WebRTC 收发音频，当前 Host 的 Codex app-server 负责语音会话和任务委派。需要支持实时语音 WebRTC v3 的 Codex、可用的账号语音权限，以及浏览器安全上下文（本机回环地址或 HTTPS）。当前入口面向本机 Codex 会话。
+
 ## 语音输入
 
 Web 输入框右侧的麦克风与所选 Harness 无关。输入框出现、页面返回前台或语音设置保存后，查询 Host 当前所选语音转写通道是否可用及所需音频格式（`audioFormat`: `"native"` | `"wav"`，按需请求以兼容旧客户端严格校验）：「设置 → 通用 → 语音输入」按协议提供 4 种通道——默认 `Codex 默认`（`codex`）检查本机 Codex ChatGPT 文件登录（无凭证、API Key 登录、仅钥匙串登录或身份字段无效时不显示；过期凭证仍显示入口并在转写时提示重新登录）；`OpenAI 兼容（转写接口）`（`openai-compatible`）配置合法 `https://` 或本机回环 `http://` Base URL 即可用（无需 Codex 登录，本机无鉴权服务可留空 API Key）；`DeepSeek ASR`（`deepseek-asr`）配置非空 API Key 即可用（默认直连 `https://api.deepseek.com/v1/tools/asr`，可选自定义 Base URL）；`多模态 Chat 音频`（`openai-chat-audio`）配置合法 Base URL 与非空 Model 即可用（API Key 可选）。所有自定义端点均禁止内嵌 URL 凭据与敏感查询参数，且更换源站（origin）时不会沿用旧 API Key。旧 Host 不支持语音方法时不显示入口。

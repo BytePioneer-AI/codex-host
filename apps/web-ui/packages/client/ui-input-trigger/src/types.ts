@@ -188,6 +188,8 @@ export interface InputTriggerSource {
   readonly trigger: TriggerChar;
   /** Additional menu triggers for this same source; submission hooks keep the primary invocation. */
   readonly aliases?: readonly TriggerChar[];
+  /** Alternate prefixes accepted for a full submission without opening the trigger menu. */
+  readonly submitAliases?: readonly string[];
   /** Menu group label; unique per trigger — duplicate registration throws. */
   readonly name: string;
   /** Menu group display order (lower = higher in the list; default 0). */

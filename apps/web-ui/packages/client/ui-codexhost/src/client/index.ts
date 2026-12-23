@@ -101,6 +101,7 @@ import {
   type DesktopScreenshotFace,
 } from "./DesktopScreenshotButton.tsx";
 import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
+import { registerRealtimeVoice } from "./register-realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
@@ -551,6 +552,7 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
+  registerRealtimeVoice(ctx);
   let activeGroupStore: GroupStoreCore | undefined;
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
     retainSession: (sessionId) => {

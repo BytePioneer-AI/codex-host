@@ -47,7 +47,10 @@ import { createSponsorSettingsPage } from "../../src/settings/sponsor-page.js";
 
 import { pluginDescriptor } from "../../../../tests/fixtures/harness-plugin-descriptors.js";
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
-import { createConnectionsSettingsPage } from "../../src/settings/connections-page.js";
+import {
+  createConnectionsSettingsPage,
+  requestConnectionsPageFocus,
+} from "../../src/settings/connections-page.js";
 import { createHarnessInstallationPanel } from "../../src/settings/harness-installation-panel.js";
 
 class FakeElement {
@@ -122,8 +125,15 @@ class FakeElement {
     );
   }
   scrollLeft = 0;
+  scrollTop = 0;
   scrollWidth = 0;
+  scrollHeight = 0;
   clientWidth = 0;
+  clientHeight = 0;
+
+  get parentElement(): FakeElement | null {
+    return this.parent ?? null;
+  }
 
   constructor(
     readonly tagName: string,
@@ -3721,7 +3731,15 @@ it("recovers the Inspector switch and groups disabled Agents below the active li
     control.dispatch("change");
     await vi.waitFor(() => expect(row("claude-code")?.dataset.connectionDisabled).toBe("true"));
     const rows = elementWithClass(content, "settings-connection-rows");
-    expect(rows.children.at(-1)).toBe(row("claude-code"));
+    const disabledToggle = descendants(rows).find(
+      ({ dataset }) => dataset.connectionDisabledToggle === "true",
+    );
+    const disabledZone = elementWithClass(rows, "settings-connection-group-disabled");
+    expect(disabledToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(visibleText(disabledToggle!)).toContain("Disabled (1)");
+    expect(disabledZone.hidden).toBe(false);
+    expect(rows.children.at(-1)).toBe(disabledZone);
+    expect(disabledZone.children).toContain(row("claude-code"));
     row("codex")?.dispatch("click", { target: null });
     expect(row("claude-code")?.dataset.connectionSelected).toBe("false");
     expect(row("claude-code")?.tabIndex).toBe(0);
@@ -3765,6 +3783,188 @@ it("recovers the Inspector switch and groups disabled Agents below the active li
     );
     expect(row("claude-code")?.dataset.connectionDisabled).toBe("false");
     expect(switches(inspector())[0]?.checked).toBe(true);
+  } finally {
+    cleanup?.();
+    scope.dispose();
+  }
+});
+
+it("renders unified panes, compact status indicators, drag-revealed empty More, collapsed Disabled group, mobile back scroll restore, and in-place inspector version badge", async () => {
+  const versionCheck = deferred<{
+    currentVersion: string;
+    latestVersion: string;
+    updateAvailable: boolean;
+    canUpdate: boolean;
+  }>();
+  const harnessAuth = vi.fn(async () => ({
+    harnessId: "pi" as const,
+    mode: "single-slot" as const,
+    authenticated: true,
+    activeAccountId: "acct-1",
+    accounts: [{ id: "acct-1", label: "pi@example.com", authKind: "oauth" as const, active: true }],
+    methods: [],
+  }));
+  const piPlugin = pluginDescriptor("pi");
+  const claudePlugin = pluginDescriptor("claude-code");
+  const grokPlugin = pluginDescriptor("grok");
+  const diagnostics: RendererConnectionDiagnostics = {
+    snapshot: () => ({
+      adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+      hosts: [
+        {
+          hostId: "local",
+          active: true,
+          agents: [
+            { agent: "pi", plugin: piPlugin, availability: "ready", error: null },
+            {
+              agent: "grok",
+              plugin: grokPlugin,
+              availability: "error",
+              error: {
+                code: "authenticationRequired",
+                message: "Login needed",
+                retryable: true,
+              },
+            },
+          ],
+          enablement: {
+            writable: true,
+            harnesses: [
+              { plugin: piPlugin, enabled: true, loaded: true, restartToRelease: false },
+              { plugin: grokPlugin, enabled: true, loaded: true, restartToRelease: false },
+              { plugin: claudePlugin, enabled: false, loaded: false, restartToRelease: false },
+            ],
+          },
+        },
+      ],
+    }),
+    refresh: vi.fn(async () => undefined),
+    installation: vi.fn(async (_host, agent) => {
+      if (agent === "pi") return versionCheck.promise;
+      return {
+        currentVersion: "1.0.0",
+        latestVersion: "1.0.0",
+        updateAvailable: false,
+        canUpdate: false,
+      };
+    }),
+    harnessAuth,
+    setHarnessEnabled: vi.fn(async () => undefined),
+    subscribe: () => () => undefined,
+  };
+  const store = createAgentGroupPreferenceStore(null);
+  store.setSyncStatus("ready");
+  store.setWriter((entries) => store.replace(entries));
+  const page = createConnectionsSettingsPage(
+    rendererSettingsMessages("zh-CN"),
+    () => diagnostics,
+    () => store,
+  );
+  const content = new FakeDocument().createElement("main");
+  const scope = new RendererSettingsPageScope();
+  const cleanup = page.mount({
+    content: content as unknown as HTMLElement,
+    signal: scope.signal,
+    runLatest: (op, handlers) => scope.runLatest(op, handlers),
+  });
+  try {
+    expect(page.label).toBe("Agent 与引擎");
+    const layout = elementWithClass(content, "settings-connections-layout");
+    const hostHeader = elementWithClass(layout, "settings-connection-host-header");
+    const panes = elementWithClass(layout, "settings-connections-panes");
+    const list = elementWithClass(panes, "settings-connection-list");
+    const inspector = elementWithClass(panes, "settings-connection-inspector");
+    expect(layout.children[0]).toBe(hostHeader);
+    expect(layout.children.at(-1)).toBe(panes);
+    expect(panes.children).toEqual([list, inspector]);
+    expect(
+      descendants(layout).find((el) => el.className === "settings-connection-table-header"),
+    ).toBeUndefined();
+
+    // Compact status indicator: ready is compact dot, authenticationRequired retains short text.
+    const rowOf = (key: string) =>
+      descendants(list).find(({ dataset }) => dataset.connectionItem === key)!;
+    const statusOf = (key: string) =>
+      elementWithClass(rowOf(key), "settings-connection-row__status");
+    expect(statusOf("pi").dataset.connectionStatusCompact).toBe("true");
+    expect(statusOf("grok").dataset.connectionStatusCompact).toBe("false");
+
+    // Empty More (0) is collapsed statically and reveals drop zone during drag.
+    const rows = elementWithClass(list, "settings-connection-rows");
+    const moreZone = elementWithClass(rows, "settings-connection-group-more");
+    expect(moreZone.dataset.connectionEmpty).toBe("true");
+    expect(moreZone.hidden).toBe(true);
+    rowOf("pi").dispatch("dragstart", {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+      preventDefault: vi.fn(),
+    });
+    expect(rows.dataset.connectionDraggingAny).toBe("true");
+    expect(moreZone.hidden).toBe(false);
+    rowOf("pi").dispatch("dragend");
+    expect(rows.dataset.connectionDraggingAny).toBe("false");
+    expect(moreZone.hidden).toBe(true);
+
+    // Disabled (1) defaults to collapsed and toggles on click + deep-link auto-expands.
+    const disabledToggle = descendants(rows).find(
+      ({ dataset }) => dataset.connectionDisabledToggle === "true",
+    )!;
+    const disabledZone = elementWithClass(rows, "settings-connection-group-disabled");
+    expect(visibleText(disabledToggle)).toContain("已禁用 (1)");
+    expect(disabledToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(disabledZone.hidden).toBe(true);
+    disabledToggle.click();
+    expect(disabledToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(disabledZone.hidden).toBe(false);
+    disabledToggle.click();
+    expect(disabledZone.hidden).toBe(true);
+
+    // Mobile list -> detail -> back restores list scroll position.
+    expect(layout.dataset.connectionMobileView).toBe("list");
+    layout.clientWidth = 390;
+    list.scrollTop = 180;
+    rowOf("pi").dispatch("click", { target: null });
+    expect(layout.dataset.connectionMobileView).toBe("detail");
+    expect(list.scrollTop).toBe(0);
+    const backBtn = descendants(inspector).find(
+      ({ dataset }) => dataset.connectionAction === "mobile-back",
+    )!;
+    expect(visibleText(backBtn)).toContain("返回 Agent 列表");
+    backBtn.click();
+    expect(layout.dataset.connectionMobileView).toBe("list");
+    expect(list.scrollTop).toBe(180);
+
+    // Async version check updates inspector version pill in-place without recreating auth panel.
+    const inspectorHeaderBefore = elementWithClass(
+      inspector,
+      "settings-connection-inspector__header",
+    );
+    const versionBadgeBefore = descendants(inspectorHeaderBefore).find(
+      ({ dataset }) => dataset.connectionInspectorVersion === "true",
+    )!;
+    expect(versionBadgeBefore.hidden).toBe(true);
+    const authCallsBefore = harnessAuth.mock.calls.length;
+    versionCheck.resolve({
+      currentVersion: "2.4.1",
+      latestVersion: "2.5.0",
+      updateAvailable: true,
+      canUpdate: true,
+    });
+    await vi.waitFor(() => {
+      expect(versionBadgeBefore.hidden).toBe(false);
+      expect(versionBadgeBefore.textContent).toBe("v2.4.1");
+    });
+    expect(elementWithClass(inspector, "settings-connection-inspector__header")).toBe(
+      inspectorHeaderBefore,
+    );
+    expect(harnessAuth.mock.calls.length).toBe(authCallsBefore);
+
+    // Deep-link to disabled harness auto-expands Disabled group and opens detail on mobile.
+    requestConnectionsPageFocus("claude-code");
+    await vi.waitFor(() => {
+      expect(disabledZone.hidden).toBe(false);
+      expect(rowOf("claude-code").dataset.connectionSelected).toBe("true");
+      expect(layout.dataset.connectionMobileView).toBe("detail");
+    });
   } finally {
     cleanup?.();
     scope.dispose();

@@ -282,6 +282,9 @@ export function createHarnessVersionPanel(
                   ? messages.harnessVersionManual
                   : "";
     update.disabled = busy || signal.aborted || !state?.canUpdate || !state.updateAvailable;
+    update.className = !update.disabled
+      ? "settings-command-button settings-command-button--tinted"
+      : "settings-command-button settings-command-button--secondary";
     const manualUrl =
       !state?.canUpdate && state?.updateAvailable ? state.manualUpdateUrl : undefined;
     actions.replaceChildren(update);

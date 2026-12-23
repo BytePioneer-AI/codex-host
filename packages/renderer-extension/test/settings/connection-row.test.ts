@@ -16,32 +16,43 @@ function makeItem(code: string, message: string): ConnectionListItem {
   };
 }
 
-describe("createConnectionRowView action button label", () => {
-  it("uses View details for login/config states and View error for failures, updating cached button", () => {
+describe("createConnectionRowView compact status expression", () => {
+  it("shows compact status dot for ready rows and short readable text for login/config/failure states without redundant view-error buttons", () => {
     const messages = rendererSettingsMessages("zh-CN");
     const view = createConnectionRowView(document, messages, false);
     const select = () => undefined;
 
-    view.update(makeItem("authenticationRequired", "Sign in required"), false, select, null);
-    expect(view.element.querySelector(".settings-connection-view-error")?.textContent).toBe(
-      messages.connectionViewDetails,
+    view.update(
+      { key: "agent:kimi-code", name: "Kimi Code", availability: "ready", error: null },
+      false,
+      select,
+      null,
     );
+    const readyStatus = view.element.querySelector<HTMLElement>(".settings-connection-row__status");
+    expect(readyStatus?.dataset.connectionStatusCompact).toBe("true");
+    expect(readyStatus?.getAttribute("aria-label")).toBe(messages.connectionStatusReady);
+    expect(view.element.querySelector(".settings-connection-view-error")).toBeNull();
+
+    view.update(makeItem("authenticationRequired", "Sign in required"), false, select, null);
+    const loginStatus = view.element.querySelector<HTMLElement>(".settings-connection-row__status");
+    expect(loginStatus?.dataset.connectionStatusCompact).toBe("false");
+    expect(loginStatus?.textContent).toBe(messages.connectionLoginRequired);
+    expect(view.element.querySelector(".settings-connection-view-error")).toBeNull();
 
     view.update(makeItem("configurationRequired", "Provider missing"), false, select, null);
-    expect(view.element.querySelector(".settings-connection-view-error")?.textContent).toBe(
-      messages.connectionViewDetails,
-    );
+    expect(loginStatus?.dataset.connectionStatusCompact).toBe("false");
+    expect(loginStatus?.textContent).toBe(messages.connectionConfigurationRequired);
 
     view.update(makeItem("processExited", "exited with code 1"), false, select, null);
-    expect(view.element.querySelector(".settings-connection-view-error")?.textContent).toBe(
-      messages.connectionViewError,
-    );
+    expect(loginStatus?.dataset.connectionStatusCompact).toBe("false");
+    expect(loginStatus?.textContent).toBe(messages.connectionStatusError);
 
     const enMessages = rendererSettingsMessages("en");
     const enView = createConnectionRowView(document, enMessages, false);
     enView.update(makeItem("authenticationRequired", "Sign in required"), false, select, null);
-    expect(enView.element.querySelector(".settings-connection-view-error")?.textContent).toBe(
-      "View details",
-    );
+    const enStatus = enView.element.querySelector<HTMLElement>(".settings-connection-row__status");
+    expect(enStatus?.dataset.connectionStatusCompact).toBe("false");
+    expect(enStatus?.textContent).toBe(enMessages.connectionLoginRequired);
+    expect(enView.element.querySelector(".settings-connection-view-error")).toBeNull();
   });
 });

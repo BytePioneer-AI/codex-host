@@ -28,39 +28,34 @@ import type { RemoteConnectionsControl } from "../remote-connections-control.js"
 import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
 import { createConnectionEnablementSwitch } from "./connection-enablement.js";
 import {
-  connectionStatusLabel,
-  connectionStatusTone,
-  createConnectionIdentityIcon,
+  CODEXHOST_GITHUB_ISSUES_NEW_URL,
+  captureListScrollPosition,
+  copyDiagnosticsToClipboard,
+  inspectorRenderSignature,
+  renderConnectionInspector,
+  shouldMountHarnessAuthPanel,
+  updateInspectorVersionBadge,
+} from "./connection-inspector.js";
+import {
   createConnectionRowView,
   reconcileElementChildren,
   type ConnectionListItem,
   type ConnectionRowGroupController,
   type ConnectionRowView,
 } from "./connection-row.js";
-import {
-  CODEX_OFFICIAL_WEBSITE_URL,
-  createCodexEngineVersions,
-  renderCodexInspectorBody,
-  type CodexEngineVersionPanel,
-} from "./codex-engine-panel.js";
+import { createCodexEngineVersions, type CodexEngineVersionPanel } from "./codex-engine-panel.js";
 import { createConnectionUpdates } from "./connection-updates.js";
 import { createConnectionVersions } from "./connection-versions.js";
 import type { CliInstallationCache } from "./cli-installation-cache.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
-import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
-import {
-  createHarnessLaunchControls,
-  type HarnessLaunchControls,
-  type LaunchPathDraft,
-} from "./harness-launch-controls.js";
+import type { HarnessLaunchControls, LaunchPathDraft } from "./harness-launch-controls.js";
 import { mountHarnessAuthPanel, type HarnessAuthPanelHandle } from "./harness-auth.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
-export const CODEXHOST_GITHUB_ISSUES_NEW_URL =
-  "https://github.com/BytePioneer-AI/codex-host/issues/new";
+export { CODEXHOST_GITHUB_ISSUES_NEW_URL };
 
 export interface RendererConnectionAgentSnapshot {
   readonly agent: ExternalRendererAgent;
@@ -123,63 +118,6 @@ export interface RendererConnectionDiagnostics {
     path: string | null,
   ): Promise<HarnessLaunchSettings>;
   subscribe(listener: () => void): () => void;
-}
-
-function diagnosticText(
-  hostId: string,
-  item: Pick<ConnectionListItem, "name" | "availability" | "error">,
-): string {
-  const error = item.error;
-  return [
-    "codexhost connection diagnostics",
-    `host: ${hostId}`,
-    `agent: ${item.name}`,
-    `status: ${item.availability}`,
-    ...(error
-      ? [
-          `error.code: ${error.code}`,
-          `error.message: ${error.message}`,
-          `retryable: ${error.retryable}`,
-          ...(error.stage ? [`stage: ${error.stage}`] : []),
-          ...(error.durationMs !== undefined ? [`durationMs: ${error.durationMs}`] : []),
-          ...(error.diagnostic ? [`diagnostic: ${error.diagnostic}`] : []),
-          ...(error.stderrTail ? [`stderr:\n${error.stderrTail}`] : []),
-        ]
-      : []),
-  ].join("\n");
-}
-
-function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
-  button.replaceChildren(createRendererSettingsIcon("copy", 16), label);
-}
-
-function showCopyButtonFeedback(
-  button: HTMLButtonElement,
-  label: string,
-  restoreLabel: string,
-): void {
-  setCopyButtonLabel(button, label);
-  button.ownerDocument.defaultView?.setTimeout(() => {
-    setCopyButtonLabel(button, restoreLabel);
-  }, 2_000);
-}
-
-function copyDiagnosticsToClipboard(
-  document: Document,
-  button: HTMLButtonElement,
-  report: string,
-  messages: RendererSettingsMessages,
-  restoreLabel: string,
-): void {
-  const clipboard = document.defaultView?.navigator.clipboard;
-  if (!clipboard) {
-    showCopyButtonFeedback(button, messages.connectionCopyFailed, restoreLabel);
-    return;
-  }
-  void clipboard.writeText(report).then(
-    () => showCopyButtonFeedback(button, messages.connectionCopied, restoreLabel),
-    () => showCopyButtonFeedback(button, messages.connectionCopyFailed, restoreLabel),
-  );
 }
 
 export function connectionHostName(hostId: string, messages: RendererSettingsMessages): string {
@@ -267,355 +205,6 @@ function configureHostScroller(
       ownerWindow?.removeEventListener("resize", updateButtons);
     },
   };
-}
-
-function createInspectorHeader(
-  document: Document,
-  item: ConnectionListItem,
-  messages: RendererSettingsMessages,
-): HTMLElement {
-  const header = document.createElement("header");
-  header.className = "settings-connection-inspector__header";
-  const identity = document.createElement("div");
-  identity.className = "settings-connection-inspector__identity";
-  const title = document.createElement("strong");
-  title.textContent = item.name;
-  identity.append(createConnectionIdentityIcon(document, item, 20), title);
-  const websiteUrl = item.codexSnapshot
-    ? CODEX_OFFICIAL_WEBSITE_URL
-    : (item.agentSnapshot?.plugin?.links?.website ??
-      item.agentSnapshot?.plugin?.links?.documentation);
-  if (websiteUrl) {
-    const website = document.createElement("a");
-    website.className = "settings-connection-website";
-    website.href = websiteUrl;
-    website.target = "_blank";
-    website.rel = "noopener noreferrer";
-    website.title = messages.connectionOfficialWebsite;
-    website.setAttribute("aria-label", `${messages.connectionOfficialWebsite}: ${item.name}`);
-    website.append(createRendererSettingsIcon("external-link", 13));
-    website.addEventListener("click", (event) => event.stopPropagation());
-    identity.append(website);
-  }
-  const status = document.createElement("span");
-  status.className = "settings-connection-row__status";
-  status.dataset.connectionTone = connectionStatusTone(item.availability, item.error !== null);
-  status.textContent =
-    item.codexSnapshot?.status?.status === "outdated"
-      ? messages.codexEngine.statusOutdated.replace(
-          "{minimum}",
-          item.codexSnapshot.status.minimumVersion,
-        )
-      : item.error?.code === "authenticationRequired"
-        ? messages.connectionLoginRequired
-        : item.error?.code === "configurationRequired"
-          ? messages.connectionConfigurationRequired
-          : (item.agentSnapshot || item.codexSnapshot) &&
-              item.availability === "ready" &&
-              !item.error
-            ? item.codexSnapshot
-              ? messages.codexEngine.statusReady
-              : messages.connectionStatusConnected
-            : connectionStatusLabel(item.availability, messages, item.error !== null);
-  header.append(identity, status);
-  return header;
-}
-
-function inspectorRenderSignature(
-  hostId: string,
-  item: ConnectionListItem,
-  messages: RendererSettingsMessages,
-  diagnostics: RendererConnectionDiagnostics | null,
-  codexVersionPanel?: CodexEngineVersionPanel,
-): string {
-  if (item.codexSnapshot) {
-    return JSON.stringify([
-      hostId,
-      item.key,
-      item.name,
-      item.availability,
-      item.codexSnapshot,
-      codexVersionPanel?.codexState ?? null,
-      codexVersionPanel?.statusKind ?? null,
-      codexVersionPanel?.actionError ?? null,
-      Boolean(item.install),
-    ]);
-  }
-  const plugin = item.agentSnapshot?.plugin as
-    | (HarnessPluginDescriptor & { icon?: unknown; iconStyle?: unknown; installation?: unknown })
-    | undefined;
-  const notice = plugin?.notice ? (plugin.notice[messages.locale] ?? plugin.notice.en) : "";
-  const websiteUrl = plugin?.links?.website ?? plugin?.links?.documentation ?? "";
-  const hasLaunchControls =
-    hostId === "local" &&
-    Boolean(item.agentSnapshot?.agent) &&
-    Boolean(plugin?.launchCommand) &&
-    Boolean(diagnostics?.getLaunchSettings && diagnostics?.setLaunchSettings);
-  const hasAuthPanel = shouldMountHarnessAuthPanel(item, diagnostics);
-  return JSON.stringify([
-    hostId,
-    item.key,
-    item.name,
-    item.availability,
-    item.agentSnapshot?.availability ?? null,
-    String(plugin?.icon ?? ""),
-    String(plugin?.iconStyle ?? ""),
-    websiteUrl,
-    notice,
-    item.installError ?? "",
-    Boolean(item.install),
-    plugin?.installation ?? null,
-    Boolean(item.openWebUi),
-    hasLaunchControls,
-    hasAuthPanel,
-    item.error ? diagnosticText(hostId, item) : "",
-    Boolean(item.enablement),
-    item.restartToRelease,
-    item.enablementReadOnly,
-    item.enablementError,
-    item.agentSnapshot?.plugin?.version,
-    item.agentSnapshot?.plugin?.links,
-  ]);
-}
-
-function shouldMountHarnessAuthPanel(
-  item: ConnectionListItem,
-  diagnostics: RendererConnectionDiagnostics | null,
-): boolean {
-  if (!item.agentSnapshot || !diagnostics?.harnessAuth) return false;
-  if (item.availability === "disabled") return false;
-  if (item.agentSnapshot.availability === "notInstalled") return false;
-  if (item.error) {
-    return (
-      item.error.code === "authenticationRequired" ||
-      item.error.code === "configurationRequired" ||
-      item.error.code === "credentialAccessRequired"
-    );
-  }
-  return item.agentSnapshot.availability === "ready";
-}
-
-function renderConnectionInspector(
-  document: Document,
-  inspector: HTMLElement,
-  item: ConnectionListItem,
-  hostId: string,
-  messages: RendererSettingsMessages,
-  diagnostics: RendererConnectionDiagnostics | null,
-  existingLaunchControls: HarnessLaunchControls | null,
-  authPanelElement: HTMLElement | null,
-  refresh: () => void,
-  codexVersionPanel?: CodexEngineVersionPanel,
-  refreshCodex?: () => void,
-  enablementElement?: HTMLElement,
-): HarnessLaunchControls | null {
-  const header = createInspectorHeader(document, item, messages);
-  inspector.replaceChildren(header);
-  const body = document.createElement("div");
-  body.className = "settings-connection-inspector__body";
-  if (enablementElement) body.append(enablementElement);
-  if (item.codexSnapshot) {
-    renderCodexInspectorBody({
-      document,
-      body,
-      hostId,
-      codex: item.codexSnapshot,
-      ...(codexVersionPanel ? { versionPanel: codexVersionPanel } : {}),
-      messages,
-      copy: (button, command, label) =>
-        copyDiagnosticsToClipboard(document, button, command, messages, label),
-      onRecheck: refreshCodex ?? refresh,
-      ...(item.install ? { onInstall: item.install } : {}),
-    });
-    inspector.append(body);
-    return null;
-  }
-  const hint =
-    item.enablementError ??
-    (item.restartToRelease
-      ? messages.connectionEnablementRestart
-      : item.enablementReadOnly
-        ? messages.connectionEnablementReadOnly
-        : undefined);
-  if (hint) {
-    const note = document.createElement("p");
-    note.className = "text-xs text-settings-muted";
-    note.textContent = hint;
-    body.append(note);
-  }
-  if (item.availability === "disabled") {
-    inspector.append(body);
-    return null;
-  }
-  if (item.installError) {
-    const error = document.createElement("div");
-    error.className = "settings-connection-error-summary";
-    error.setAttribute("role", "alert");
-    error.textContent = item.installError;
-    body.append(error);
-  }
-  const notice = item.agentSnapshot?.plugin?.notice;
-  if (notice) {
-    const compatibility = document.createElement("p");
-    compatibility.className = "settings-connection-compatibility";
-    compatibility.textContent = notice[messages.locale] ?? notice.en;
-    body.append(compatibility);
-  }
-
-  if (item.agentSnapshot?.availability === "notInstalled") {
-    const zh = messages.locale === "zh-CN";
-    const busy = item.availability === "installing" || item.availability === "checking";
-    const note = (text: string): void => {
-      const paragraph = document.createElement("p");
-      paragraph.textContent = text;
-      body.append(paragraph);
-    };
-    if (busy) note(messages.connectionInstallRunning);
-    body.append(
-      createHarnessInstallationPanel(
-        document,
-        item.agentSnapshot.plugin,
-        hostId,
-        messages,
-        (button, command, label) =>
-          copyDiagnosticsToClipboard(document, button, command, messages, label),
-        item.install
-          ? {
-              run: item.install,
-              status: busy ? (item.availability as "installing" | "checking") : "idle",
-            }
-          : undefined,
-      ),
-    );
-    const check = document.createElement("button");
-    check.type = "button";
-    check.className = "settings-command-button";
-    check.dataset.connectionAction = "check-install";
-    check.textContent = zh ? "重新检测" : "Check again";
-    check.disabled = busy;
-    check.addEventListener("click", () => {
-      check.disabled = true;
-      check.textContent = messages.connectionRefreshing;
-      refresh();
-    });
-    body.append(check);
-  } else if (item.error) {
-    const summary = document.createElement("div");
-    summary.className = "settings-connection-error-summary";
-    const title = document.createElement("strong");
-    const needsLogin = item.error.code === "authenticationRequired";
-    const needsConfiguration = item.error.code === "configurationRequired";
-    title.textContent = needsLogin
-      ? messages.connectionLoginRequired
-      : needsConfiguration
-        ? messages.connectionConfigurationRequired
-        : messages.connectionErrorTitle;
-    const description = document.createElement("p");
-    description.textContent = needsLogin
-      ? messages.connectionLoginDescription
-      : needsConfiguration
-        ? messages.connectionConfigurationDescription
-        : item.error.message;
-    summary.append(title, description);
-
-    const logHeader = document.createElement("div");
-    logHeader.className = "settings-connection-error-log-header";
-    const logTitle = document.createElement("strong");
-    logTitle.textContent = messages.connectionErrorLog;
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.className = "settings-command-button settings-command-button--secondary";
-    setCopyButtonLabel(copy, messages.connectionCopyDetails);
-    const report = diagnosticText(hostId, item);
-    copy.addEventListener("click", () => {
-      copyDiagnosticsToClipboard(document, copy, report, messages, messages.connectionCopyDetails);
-    });
-    logHeader.append(logTitle, copy);
-    const log = document.createElement("pre");
-    log.className = "settings-connection-stderr";
-    log.textContent = report;
-
-    const actions = document.createElement("div");
-    actions.className = "settings-connection-error-actions";
-    const issue = document.createElement("a");
-    issue.className = "settings-command-button settings-command-button--secondary";
-    issue.href = CODEXHOST_GITHUB_ISSUES_NEW_URL;
-    issue.target = "_blank";
-    issue.rel = "noopener noreferrer";
-    issue.append(messages.connectionOpenIssue, createRendererSettingsIcon("external-link", 14));
-    actions.append(issue);
-    const issueNote = document.createElement("p");
-    issueNote.className = "settings-connection-issue-note";
-    issueNote.textContent = messages.connectionIssueDescription;
-    body.append(summary);
-    if (
-      authPanelElement &&
-      (needsLogin || needsConfiguration || item.error.code === "credentialAccessRequired")
-    ) {
-      body.append(authPanelElement);
-    }
-    body.append(logHeader, log, actions, issueNote);
-  } else {
-    const status = document.createElement("div");
-    status.className = "settings-connection-state-summary";
-    const title = document.createElement("strong");
-    title.textContent = connectionStatusLabel(item.availability, messages);
-    const description = document.createElement("p");
-    description.textContent =
-      item.availability === "updating"
-        ? messages.harnessVersionUpdating
-        : item.availability === "ready"
-          ? messages.connectionReadyDescription
-          : messages.connectionUnavailableDescription;
-    status.append(title, description);
-    if (!item.agentSnapshot || item.availability !== "ready") body.append(status);
-    if (authPanelElement && item.agentSnapshot?.availability === "ready") {
-      body.append(authPanelElement);
-    }
-    if (item.openWebUi) {
-      const open = document.createElement("button");
-      open.type = "button";
-      open.className = "settings-command-button settings-command-button--secondary";
-      open.dataset.connectionAction = "open-web-ui";
-      open.append(
-        messages.connectionOpenHarnessWeb,
-        createRendererSettingsIcon("external-link", 14),
-      );
-      open.addEventListener("click", () => {
-        if (open.disabled) return;
-        open.disabled = true;
-        void item
-          .openWebUi?.()
-          .catch(() => undefined)
-          .finally(() => {
-            open.disabled = false;
-          });
-      });
-      body.append(open);
-    }
-  }
-
-  let launchControls: HarnessLaunchControls | null = null;
-  const agent = item.agentSnapshot?.agent;
-  const getLaunchSettings = diagnostics?.getLaunchSettings?.bind(diagnostics);
-  const setLaunchSettings = diagnostics?.setLaunchSettings?.bind(diagnostics);
-  if (
-    hostId === "local" &&
-    agent &&
-    item.agentSnapshot?.plugin?.launchCommand &&
-    getLaunchSettings &&
-    setLaunchSettings
-  ) {
-    launchControls =
-      existingLaunchControls ??
-      createHarnessLaunchControls(document, messages, agent, {
-        get: (id = agent) => getLaunchSettings(hostId, id),
-        set: (path) => setLaunchSettings(hostId, agent, path),
-      });
-    body.append(launchControls.element);
-  }
-  inspector.append(body);
-  return launchControls;
 }
 
 function connectionItems(
@@ -844,8 +433,11 @@ export function createConnectionsSettingsPage(
         authPanel.controller.abort();
         authPanel = null;
       };
-      let renderedInspector: { signature: string; versionElement: HTMLElement | null } | null =
-        null;
+      let renderedInspector: {
+        signature: string;
+        versionElement: HTMLElement | null;
+        versionBadge: HTMLElement;
+      } | null = null;
       let inspectorSwitch: ReturnType<typeof createConnectionEnablementSwitch> | null = null;
       let inspectorSwitchKey: string | null = null;
       const hostNames = new Map<string, string>();
@@ -919,6 +511,7 @@ export function createConnectionsSettingsPage(
 
       const layout = document.createElement("div");
       layout.className = "settings-connections-layout";
+      layout.dataset.connectionMobileView = "list";
       const list = document.createElement("section");
       list.className = "settings-connection-list";
       const hostStrip = document.createElement("div");
@@ -936,29 +529,65 @@ export function createConnectionsSettingsPage(
       hostHeader.className = "settings-connection-host-header";
       hostHeader.append(hostStrip, updateControls.button);
 
-      const tableHeader = document.createElement("div");
-      tableHeader.className = "settings-connection-table-header";
-      tableHeader.setAttribute("role", "row");
-      const componentHeading = document.createElement("span");
-      componentHeading.textContent = messages.connectionComponent;
-      componentHeading.setAttribute("role", "columnheader");
-      const statusHeading = document.createElement("span");
-      statusHeading.textContent = messages.connectionStatus;
-      statusHeading.setAttribute("role", "columnheader");
-      const actionHeading = document.createElement("span");
-      actionHeading.setAttribute("aria-hidden", "true");
-      tableHeader.append(componentHeading, statusHeading, actionHeading);
-
       const rows = document.createElement("div");
       rows.className = "settings-connection-rows";
       rows.id = panelId;
       rows.setAttribute("role", "rowgroup");
-      list.append(hostHeader, updateControls.result, tableHeader, rows);
+      rows.dataset.connectionDraggingAny = "false";
+      list.append(rows);
+
+      const mobileBackButton = document.createElement("button");
+      mobileBackButton.type = "button";
+      mobileBackButton.className = "settings-connection-mobile-back";
+      mobileBackButton.dataset.connectionAction = "mobile-back";
+      const mobileBackLabel = document.createElement("span");
+      mobileBackLabel.textContent = messages.connectionMobileBack;
+      mobileBackButton.append(createRendererSettingsIcon("chevron-left", 16), mobileBackLabel);
+
+      let mobileDetailOpen = false;
+      let savedListScroll: { element: HTMLElement; scrollTop: number } | null = null;
+
+      const isNarrowLayout = (): boolean => {
+        const width = content.clientWidth || layout.clientWidth;
+        return width > 0 && width < 700;
+      };
+
+      const openMobileDetail = (): void => {
+        if (!mobileDetailOpen) {
+          savedListScroll = captureListScrollPosition(list);
+          mobileDetailOpen = true;
+          layout.dataset.connectionMobileView = "detail";
+          if (isNarrowLayout()) {
+            savedListScroll.element.scrollTop = 0;
+          }
+        }
+      };
+
+      const closeMobileDetail = (): void => {
+        if (!mobileDetailOpen) return;
+        mobileDetailOpen = false;
+        layout.dataset.connectionMobileView = "list";
+        const target = savedListScroll;
+        savedListScroll = null;
+        if (!target) return;
+        target.element.scrollTop = target.scrollTop;
+        document.defaultView?.requestAnimationFrame?.(() => {
+          if (!disposed && !mobileDetailOpen) {
+            target.element.scrollTop = target.scrollTop;
+          }
+        });
+      };
+
+      mobileBackButton.addEventListener("click", closeMobileDetail);
 
       const inspector = document.createElement("aside");
       inspector.className = "settings-connection-inspector";
       inspector.setAttribute("aria-live", "polite");
-      layout.append(list, inspector);
+
+      const panes = document.createElement("div");
+      panes.className = "settings-connections-panes";
+      panes.append(list, inspector);
+      layout.append(hostHeader, updateControls.result, panes);
 
       const hostScroller = configureHostScroller(
         document,
@@ -972,18 +601,32 @@ export function createConnectionsSettingsPage(
 
       const morePanelId = "codexhost-settings-connection-more-panel";
       let moreOpen = false;
+      const disabledPanelId = "codexhost-settings-connection-disabled-panel";
+      let disabledOpen = false;
+      let lastAutoExpandedDisabledKey: string | null = null;
       let deferredFocusAgent: string | null = null;
       const seenMoreErrorKeys = new Set<string>();
       const emptyGroupDivider = createGroupDivider(document);
+      emptyGroupDivider.dataset.connectionEmptyMore = "true";
       const groupDisclosure = createGroupDisclosureToggle(document, morePanelId, () => {
         moreOpen = !moreOpen;
         render(latestSnapshot);
       });
+      groupDisclosure.element.dataset.connectionMoreToggle = "true";
       const moreHint = createGroupMoreHint(document, messages);
       const moreZone = document.createElement("div");
       moreZone.className = "settings-connection-group-more";
       moreZone.id = morePanelId;
       moreZone.setAttribute("role", "presentation");
+      const disabledDisclosure = createGroupDisclosureToggle(document, disabledPanelId, () => {
+        disabledOpen = !disabledOpen;
+        render(latestSnapshot);
+      });
+      disabledDisclosure.element.dataset.connectionDisabledToggle = "true";
+      const disabledZone = document.createElement("div");
+      disabledZone.className = "settings-connection-group-disabled";
+      disabledZone.id = disabledPanelId;
+      disabledZone.setAttribute("role", "presentation");
       // Each Host tab reads and writes the order of its own Host, not the Composer's Host.
       const groupPreference = (): AgentGroupPreferenceStore =>
         groupPreferenceFor(selectedHostId ?? "local");
@@ -999,6 +642,14 @@ export function createConnectionsSettingsPage(
       let currentMainEntries: readonly AgentGroupEntry[] = [];
       let currentMoreEntries: readonly AgentGroupEntry[] = [];
       let currentHostRows = new Map<string, ConnectionRowView>();
+
+      const setDraggingState = (agent: RendererAgent | null): void => {
+        draggingAgent = agent;
+        rows.dataset.connectionDraggingAny = agent ? "true" : "false";
+        if (currentMoreEntries.length === 0) {
+          moreZone.hidden = agent === null;
+        }
+      };
 
       const clearDropIndicators = (): void => {
         for (const view of currentHostRows.values()) {
@@ -1037,7 +688,7 @@ export function createConnectionsSettingsPage(
           target.dataset.connectionDragOver = "false";
           if (groupDisabled || !draggingAgent) return;
           const movedAgent = draggingAgent;
-          draggingAgent = null;
+          setDraggingState(null);
           const movedRow = currentHostRows.get(movedAgent)?.element;
           if (movedRow) movedRow.dataset.connectionDragging = "false";
           clearDropIndicators();
@@ -1119,6 +770,7 @@ export function createConnectionsSettingsPage(
           renderedInspector?.signature === signature &&
           renderedInspector.versionElement === versionElement
         ) {
+          updateInspectorVersionBadge(renderedInspector.versionBadge, item);
           if (item.enablement) inspectorSwitch?.update(item.name, item.enablement);
           return;
         }
@@ -1129,8 +781,9 @@ export function createConnectionsSettingsPage(
             : null;
         const savedStderrScrollTop = previousStderr ? previousStderr.scrollTop : null;
         const root = inspector.getRootNode?.() as Document | ShadowRoot | undefined;
+        const activeElement = root?.activeElement as HTMLElement | null | undefined;
         const restoreSwitchFocus =
-          inspectorSwitchKey === key && root?.activeElement === inspectorSwitch?.input;
+          inspectorSwitchKey === key && activeElement === inspectorSwitch?.input;
         const existing =
           launchControls?.hostId === hostId && launchControls.itemKey === item.key
             ? launchControls.controls
@@ -1161,6 +814,7 @@ export function createConnectionsSettingsPage(
                   harnessName: item.name,
                   ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
                   compact: true,
+                  settingsMessages: messages,
                   onAuthChanged: () => {
                     void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
                   },
@@ -1181,13 +835,28 @@ export function createConnectionsSettingsPage(
         } else {
           disposeAuthPanel();
         }
+        const restoreAuthFocus =
+          activeElement &&
+          authPanelElement &&
+          typeof authPanelElement.contains === "function" &&
+          authPanelElement.contains(activeElement)
+            ? activeElement
+            : null;
+        const authSelectionStart =
+          restoreAuthFocus && "selectionStart" in restoreAuthFocus
+            ? (restoreAuthFocus as HTMLInputElement).selectionStart
+            : null;
+        const authSelectionEnd =
+          restoreAuthFocus && "selectionEnd" in restoreAuthFocus
+            ? (restoreAuthFocus as HTMLInputElement).selectionEnd
+            : null;
         inspectorSwitch = item.enablement
           ? ((inspectorSwitchKey === key ? inspectorSwitch : null) ??
             createConnectionEnablementSwitch(document, messages, context.signal))
           : null;
         inspectorSwitchKey = key;
         if (inspectorSwitch && item.enablement) inspectorSwitch.update(item.name, item.enablement);
-        const controls = renderConnectionInspector(
+        const { launchControls: controls, versionBadge } = renderConnectionInspector(
           document,
           inspector,
           item,
@@ -1197,6 +866,7 @@ export function createConnectionsSettingsPage(
           existing,
           authPanelElement,
           runRefresh,
+          mobileBackButton,
           codexVersionPanel,
           () => {
             if (currentDiagnostics?.refreshCodex) {
@@ -1216,9 +886,23 @@ export function createConnectionsSettingsPage(
           const nextStderr = inspector.querySelector<HTMLElement>(".settings-connection-stderr");
           if (nextStderr) nextStderr.scrollTop = savedStderrScrollTop;
         }
-        if (restoreSwitchFocus) inspectorSwitch?.input.focus();
+        if (restoreSwitchFocus) {
+          inspectorSwitch?.input.focus();
+        } else if (restoreAuthFocus) {
+          restoreAuthFocus.focus();
+          if (
+            authSelectionStart !== null &&
+            authSelectionEnd !== null &&
+            typeof (restoreAuthFocus as HTMLInputElement).setSelectionRange === "function"
+          ) {
+            (restoreAuthFocus as HTMLInputElement).setSelectionRange(
+              authSelectionStart,
+              authSelectionEnd,
+            );
+          }
+        }
         if (versionElement) inspector.append(versionElement);
-        renderedInspector = { signature, versionElement };
+        renderedInspector = { signature, versionElement, versionBadge };
       };
 
       const render = (snapshot: RendererConnectionSnapshot | null): void => {
@@ -1243,13 +927,13 @@ export function createConnectionsSettingsPage(
           groupHostId = selectedHostId;
           unsubscribeGroup();
           unsubscribeGroup = groupPreference().subscribe(scheduleRender);
-          draggingAgent = null;
+          setDraggingState(null);
         }
         const syncStatus = groupPreference().syncStatus();
         const groupUnsupported = selectedHost.directoryUnsupported === true;
         groupDisabled = groupUnsupported || syncStatus === "loading" || syncStatus === "saving";
         if (groupDisabled && draggingAgent) {
-          draggingAgent = null;
+          setDraggingState(null);
           clearDropIndicators();
         }
         syncMessage.hidden = !groupUnsupported && syncStatus === "ready";
@@ -1279,6 +963,11 @@ export function createConnectionsSettingsPage(
             tab.addEventListener("click", () => {
               deferredFocusAgent = null;
               selectedHostId = host.hostId;
+              mobileDetailOpen = false;
+              savedListScroll = null;
+              layout.dataset.connectionMobileView = "list";
+              disabledOpen = false;
+              lastAutoExpandedDisabledKey = null;
               render(latestSnapshot);
             });
             tab.addEventListener("keydown", (event) => {
@@ -1292,6 +981,11 @@ export function createConnectionsSettingsPage(
               if (!next) return;
               deferredFocusAgent = null;
               selectedHostId = next.hostId;
+              mobileDetailOpen = false;
+              savedListScroll = null;
+              layout.dataset.connectionMobileView = "list";
+              disabledOpen = false;
+              lastAutoExpandedDisabledKey = null;
               render(latestSnapshot);
               hostTabElements.get(next.hostId)?.focus();
             });
@@ -1438,6 +1132,12 @@ export function createConnectionsSettingsPage(
         const moreItems = currentMoreEntries
           .map((entry) => agentByKey.get(entry.agent))
           .filter((item): item is ConnectionListItem => item !== undefined);
+        const disabledItems = items.filter(({ availability }) => availability === "disabled");
+        const disabledKeys = new Set<string>(disabledItems.map((item) => item.key));
+        if (disabledItems.length === 0) {
+          disabledOpen = false;
+          lastAutoExpandedDisabledKey = null;
+        }
 
         let requestedFocus: string | null = null;
         if (pendingFocusAgent !== null) {
@@ -1454,6 +1154,11 @@ export function createConnectionsSettingsPage(
             if (moreKeys.has(requestedFocus)) {
               moreOpen = true;
             }
+            if (disabledKeys.has(requestedFocus)) {
+              disabledOpen = true;
+              lastAutoExpandedDisabledKey = requestedFocus;
+            }
+            openMobileDetail();
           } else if (
             !hasExternalAgents &&
             !selectedHost.directoryError &&
@@ -1501,6 +1206,15 @@ export function createConnectionsSettingsPage(
             null;
         }
 
+        if (selectedItemKey !== null && disabledKeys.has(selectedItemKey)) {
+          if (lastAutoExpandedDisabledKey !== selectedItemKey) {
+            disabledOpen = true;
+            lastAutoExpandedDisabledKey = selectedItemKey;
+          }
+        } else {
+          lastAutoExpandedDisabledKey = null;
+        }
+
         let hostRows = hostRowViews.get(selectedHost.hostId);
         if (!hostRows) {
           hostRows = new Map();
@@ -1513,9 +1227,17 @@ export function createConnectionsSettingsPage(
           userInitiated = false,
           draft?: LaunchPathDraft,
         ): void => {
-          if (userInitiated) deferredFocusAgent = null;
+          if (userInitiated) {
+            deferredFocusAgent = null;
+            openMobileDetail();
+          }
           if (draft && moreKeys.has(item.key) && !moreOpen) {
             moreOpen = true;
+            scheduleRender();
+          }
+          if (draft && disabledKeys.has(item.key) && !disabledOpen) {
+            disabledOpen = true;
+            lastAutoExpandedDisabledKey = item.key;
             scheduleRender();
           }
           selectedItemKey = item.key;
@@ -1602,7 +1324,7 @@ export function createConnectionsSettingsPage(
               event.preventDefault();
               return;
             }
-            draggingAgent = agent;
+            setDraggingState(agent);
             event.dataTransfer?.setData("text/plain", agent);
             if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
             const row = currentHostRows.get(agent)?.element;
@@ -1632,14 +1354,14 @@ export function createConnectionsSettingsPage(
             if (groupDisabled || !draggingAgent) return;
             const { beforeAgent } = dropTargetSection(agent, event);
             const movedAgent = draggingAgent;
-            draggingAgent = null;
+            setDraggingState(null);
             const movedRow = currentHostRows.get(movedAgent)?.element;
             if (movedRow) movedRow.dataset.connectionDragging = "false";
             clearDropIndicators();
             groupPreference().moveAgent(movedAgent, section, beforeAgent, currentCatalog);
           },
           onDragEnd() {
-            draggingAgent = null;
+            setDraggingState(null);
             const row = currentHostRows.get(agent)?.element;
             if (row) row.dataset.connectionDragging = "false";
             clearDropIndicators();
@@ -1690,18 +1412,32 @@ export function createConnectionsSettingsPage(
           if (!draggingAgent || renderedHostId !== selectedHost.hostId) {
             reconcileElementChildren(moreZone, nextMoreChildren);
           }
-          moreZone.hidden = currentMoreEntries.length > 0 && !moreOpen;
+          moreZone.dataset.connectionEmpty = String(currentMoreEntries.length === 0);
+          moreZone.hidden = currentMoreEntries.length > 0 ? !moreOpen : draggingAgent === null;
           nextRowChildren.push(moreZone);
 
           resetButton.disabled = groupDisabled;
           nextRowChildren.push(resetButton);
         }
 
-        for (const item of items.filter(({ availability }) => availability === "disabled")) {
-          activeKeys.add(item.key);
-          const view = ensureRowView(item.key, false);
-          view.update(item, item.key === selectedItemKey, () => selectItem(item, true), null);
-          nextRowChildren.push(view.element);
+        if (disabledItems.length > 0) {
+          disabledDisclosure.update(
+            disabledOpen,
+            `${messages.connectionStatusDisabled} (${disabledItems.length})`,
+          );
+          nextRowChildren.push(disabledDisclosure.element);
+          const nextDisabledChildren: HTMLElement[] = [];
+          for (const item of disabledItems) {
+            activeKeys.add(item.key);
+            const view = ensureRowView(item.key, false);
+            view.update(item, item.key === selectedItemKey, () => selectItem(item, true), null);
+            nextDisabledChildren.push(view.element);
+          }
+          if (!draggingAgent || renderedHostId !== selectedHost.hostId) {
+            reconcileElementChildren(disabledZone, nextDisabledChildren);
+          }
+          disabledZone.hidden = !disabledOpen;
+          nextRowChildren.push(disabledZone);
         }
         for (const key of hostRows.keys()) {
           if (!activeKeys.has(key)) hostRows.delete(key);

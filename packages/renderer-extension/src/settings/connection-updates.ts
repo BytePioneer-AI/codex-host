@@ -113,6 +113,9 @@ export function createConnectionUpdates(
         const batch = store.batches.get(nextHostId);
         const count = eligible(nextPanels).length;
         button.disabled = signal.aborted || Boolean(batch?.running) || !count;
+        button.className = !button.disabled
+          ? "settings-command-button settings-command-button--tinted settings-connection-update-all"
+          : "settings-command-button settings-command-button--secondary settings-connection-update-all";
         const label = batch?.running
           ? `${messages.harnessUpdateAllProgress} ${batch.succeeded + batch.failed + batch.skipped}/${batch.total}`
           : count

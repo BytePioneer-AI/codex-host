@@ -3540,4 +3540,127 @@ describe("Harness Auth client bridge and unified UI", () => {
     controller.abort();
     root.remove();
   });
+
+  it("compact mode shows primary account real quota grid and collapses other saved accounts, falling back to no-data when credits are absent", async () => {
+    const doc = makeDoc("compact-multi-account");
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const controller = new AbortController();
+    const settingsMessages = rendererSettingsMessages("zh-CN");
+    let includeCredits = true;
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") {
+        return {
+          harnessId: "antigravity" as HarnessId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: "ag-1",
+          accounts: [
+            {
+              id: "ag-1",
+              label: "primary@example.com",
+              email: "primary@example.com",
+              authKind: "oauth",
+              active: true,
+              switchable: false,
+              ...(includeCredits
+                ? {
+                    cachedCredits: {
+                      usedPercent: 25,
+                      periodType: "five_hour",
+                      productUsage: [
+                        {
+                          product: "Gemini 3.1 Pro",
+                          scope: { id: "gemini-3-1-pro", label: "Gemini 3.1 Pro" },
+                          usagePercent: 25,
+                          periodType: "five_hour",
+                          resetsAt: "2026-12-18T12:00:00.000Z",
+                        },
+                      ],
+                    },
+                    cachedQuotaUpdatedAt: "2026-12-17T21:00:00.000Z",
+                  }
+                : {}),
+            },
+            {
+              id: "ag-2",
+              label: "backup1@example.com",
+              authKind: "oauth",
+              active: false,
+              switchable: true,
+            },
+            {
+              id: "ag-3",
+              label: "backup2@example.com",
+              authKind: "oauth",
+              active: false,
+              switchable: true,
+            },
+          ],
+          methods: [],
+        };
+      }
+      throw new Error(`unexpected action ${params.action}`);
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      settingsMessages.harnessAuth,
+      {
+        harnessId: "antigravity" as HarnessId,
+        harnessName: "Antigravity CLI",
+        compact: true,
+        settingsMessages,
+      },
+    );
+    root.append(panel.element);
+    await panel.refresh(true);
+    await flushMicrotasks();
+
+    const primaryBox = panel.element.querySelector<HTMLElement>(
+      '[data-harness-auth-primary-account="ag-1"]',
+    );
+    expect(primaryBox?.textContent).toContain("primary@example.com");
+    expect(primaryBox?.textContent).toContain("Gemini 3.1 Pro");
+    expect(primaryBox?.textContent).toContain("75%");
+    expect(primaryBox?.querySelector(".settings-connection-auth-quota__freshness")).toBeTruthy();
+
+    const toggle = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-accounts-toggle="true"]',
+    );
+    const standby = panel.element.querySelector<HTMLElement>(
+      '[data-harness-auth-standby-list="true"]',
+    );
+    expect(toggle?.textContent).toContain("其他已保存账号（2）");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(standby?.hidden).toBe(true);
+
+    toggle!.click();
+    expect(
+      panel.element
+        .querySelector('[data-harness-auth-accounts-toggle="true"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    const expandedStandby = panel.element.querySelector<HTMLElement>(
+      '[data-harness-auth-standby-list="true"]',
+    );
+    expect(expandedStandby?.hidden).toBe(false);
+    expect(expandedStandby?.textContent).toContain("backup1@example.com");
+    expect(expandedStandby?.textContent).toContain("backup2@example.com");
+
+    includeCredits = false;
+    await panel.refresh(true);
+    await flushMicrotasks();
+    const emptyQuota = panel.element.querySelector<HTMLElement>(
+      ".settings-connection-auth-quota__empty",
+    );
+    expect(emptyQuota?.textContent).toBe("暂无数据");
+
+    panel.dispose();
+    controller.abort();
+    root.remove();
+  });
 });

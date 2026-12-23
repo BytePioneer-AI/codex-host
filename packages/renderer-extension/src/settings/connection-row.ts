@@ -197,8 +197,8 @@ export function createConnectionRowView(
   let currentGroup: ConnectionRowGroupController | null = null;
 
   let installButton: HTMLButtonElement | null = null;
-  let viewErrorButton: HTMLButtonElement | null = null;
   let versionAvailableBadge: HTMLElement | null = null;
+  let versionUpdateIcon: HTMLElement | null = null;
   let updateButton: HTMLButtonElement | null = null;
   let groupToggleButton: HTMLButtonElement | null = null;
   let groupToggleSection: AgentGroupSection | null = null;
@@ -276,6 +276,22 @@ export function createConnectionRowView(
             : item.error?.code === "configurationRequired"
               ? messages.connectionConfigurationRequired
               : connectionStatusLabel(item.availability, messages, item.error !== null);
+      const needsStatusText =
+        tone === "failed" ||
+        tone === "checking" ||
+        item.codexSnapshot?.status?.status === "outdated" ||
+        item.error?.code === "authenticationRequired" ||
+        item.error?.code === "configurationRequired";
+      const compactStatus = String(!needsStatusText);
+      if (status.dataset.connectionStatusCompact !== compactStatus) {
+        status.dataset.connectionStatusCompact = compactStatus;
+      }
+      if (status.title !== statusText) {
+        status.title = statusText;
+      }
+      if (status.getAttribute("aria-label") !== statusText) {
+        status.setAttribute("aria-label", statusText);
+      }
       if (status.textContent !== statusText) {
         status.textContent = statusText;
       }
@@ -290,7 +306,7 @@ export function createConnectionRowView(
           const button = document.createElement("button");
           button.type = "button";
           button.className = "settings-connection-install-link";
-          button.append(createRendererSettingsIcon("download", 17));
+          button.append(createRendererSettingsIcon("download", 15));
           button.addEventListener("click", (event) => {
             event.stopPropagation();
             currentSelect();
@@ -309,37 +325,20 @@ export function createConnectionRowView(
           installButton.title = installLabel;
         }
         nextActions.push(installButton);
-      } else if (item.error) {
-        if (!viewErrorButton) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "settings-connection-view-error";
-          button.addEventListener("click", (event) => {
-            event.stopPropagation();
-            currentSelect();
-          });
-          viewErrorButton = button;
-        }
-        const actionLabel =
-          item.error.code === "authenticationRequired" ||
-          item.error.code === "configurationRequired"
-            ? messages.connectionViewDetails
-            : messages.connectionViewError;
-        if (viewErrorButton.textContent !== actionLabel) {
-          viewErrorButton.textContent = actionLabel;
-        }
-        nextActions.push(viewErrorButton);
       }
 
       const version = item.version;
-      if (version?.state?.updateAvailable && !version.updating) {
+      const badgeTitle =
+        version?.state?.updateAvailable && !version.updating
+          ? `${messages.harnessVersionCurrent}: ${version.state.currentVersion ?? "—"}\n${messages.harnessVersionLatest}: ${harnessVersionLabel(version.state, messages.harnessVersion)}`
+          : null;
+      if (version?.state?.updateAvailable && !version.updating && badgeTitle !== null) {
         if (!versionAvailableBadge) {
           const badge = document.createElement("span");
           badge.className = "settings-connection-version-available";
           badge.textContent = messages.harnessVersionAvailable;
           versionAvailableBadge = badge;
         }
-        const badgeTitle = `${messages.harnessVersionCurrent}: ${version.state.currentVersion ?? "—"}\n${messages.harnessVersionLatest}: ${harnessVersionLabel(version.state, messages.harnessVersion)}`;
         if (versionAvailableBadge.title !== badgeTitle) {
           versionAvailableBadge.title = badgeTitle;
         }
@@ -351,7 +350,7 @@ export function createConnectionRowView(
           button.type = "button";
           button.className = "settings-connection-install-link";
           button.dataset.connectionAction = "update";
-          button.append(createRendererSettingsIcon("download", 17));
+          button.append(createRendererSettingsIcon("arrow-up", 15));
           button.addEventListener("click", (event) => {
             event.stopPropagation();
             if (button.disabled) return;
@@ -361,14 +360,30 @@ export function createConnectionRowView(
           updateButton = button;
         }
         updateButton.disabled = version.updating;
-        if (updateButton.title !== messages.harnessVersionUpdate) {
-          updateButton.title = messages.harnessVersionUpdate;
+        const updateTitle =
+          badgeTitle !== null
+            ? `${messages.harnessVersionUpdate}\n${badgeTitle}`
+            : messages.harnessVersionUpdate;
+        if (updateButton.title !== updateTitle) {
+          updateButton.title = updateTitle;
         }
         const updateAriaLabel = `${messages.harnessVersionUpdate}: ${item.name}`;
         if (updateButton.getAttribute("aria-label") !== updateAriaLabel) {
           updateButton.setAttribute("aria-label", updateAriaLabel);
         }
         nextActions.push(updateButton);
+      } else if (version?.state?.updateAvailable && !version.updating && badgeTitle !== null) {
+        if (!versionUpdateIcon) {
+          const indicator = document.createElement("span");
+          indicator.className = "settings-connection-version-icon";
+          indicator.setAttribute("aria-hidden", "true");
+          indicator.append(createRendererSettingsIcon("arrow-up", 14));
+          versionUpdateIcon = indicator;
+        }
+        if (versionUpdateIcon.title !== badgeTitle) {
+          versionUpdateIcon.title = badgeTitle;
+        }
+        nextActions.push(versionUpdateIcon);
       }
       if (group) {
         if (!groupToggleButton) {
@@ -395,7 +410,7 @@ export function createConnectionRowView(
         if (groupToggleSection !== group.section) {
           groupToggleSection = group.section;
           groupToggleButton.replaceChildren(
-            createRendererSettingsIcon(group.section === "main" ? "pin-filled" : "pin", 15),
+            createRendererSettingsIcon(group.section === "main" ? "pin-filled" : "pin", 14),
           );
         }
         nextActions.push(groupToggleButton);

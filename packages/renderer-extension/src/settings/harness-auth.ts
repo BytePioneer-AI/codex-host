@@ -1,7 +1,6 @@
 import {
   CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
-  type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
   type HarnessAuthField,
   type HarnessAuthMethod,
@@ -13,9 +12,10 @@ import {
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
 import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
-import { accountDisplayText } from "./account-privacy.js";
+import { renderHarnessAuthAccountsList } from "./harness-auth-accounts.js";
 import type { HarnessAuthMessages } from "./harness-auth-messages.js";
 import { createRendererSettingsIcon } from "./icons.js";
+import type { RendererSettingsMessages } from "./localization.js";
 
 export interface RendererHarnessAuthClient {
   harnessAuth?(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
@@ -28,6 +28,7 @@ export interface HarnessAuthPanelOptions {
   readonly plugin?: HarnessPluginDescriptor;
   readonly compact?: boolean;
   readonly embedded?: boolean;
+  readonly settingsMessages?: RendererSettingsMessages;
   readonly initialAddingAccount?: boolean;
   readonly initialAddAsNewSlot?: boolean;
   readonly hideAccountsList?: boolean;
@@ -63,6 +64,9 @@ const SECONDARY_BUTTON_CLASS =
 
 const COMPACT_BUTTON_CLASS =
   "inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md border border-settings-border bg-settings-surface px-2.5 text-[11px] leading-4 font-medium text-settings-text transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
+
+const COMPACT_TINTED_BUTTON_CLASS =
+  "inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md border border-transparent bg-settings-tinted-fill px-2.5 text-[11px] leading-4 font-medium text-settings-tinted-label transition-colors hover:bg-settings-tinted-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
 
 const DANGER_BUTTON_CLASS =
   "inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md border border-settings-danger bg-settings-surface px-2.5 text-[11px] leading-4 font-medium text-settings-danger transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
@@ -122,6 +126,7 @@ interface HarnessAuthCacheEntry {
   selectedMethodId: string | null;
   addingAccount: boolean;
   addAsNewSlot: boolean;
+  otherAccountsExpanded: boolean;
 }
 
 // Document-owned cache preserves recent status and in-flight loginId when switching settings pages.
@@ -150,6 +155,7 @@ function getAuthCacheEntry(
       selectedMethodId: null,
       addingAccount: false,
       addAsNewSlot: false,
+      otherAccountsExpanded: false,
     };
     byKey.set(key, entry);
   }
@@ -413,7 +419,7 @@ export function mountHarnessAuthPanel(
   section.className = embedded
     ? "min-w-0 text-xs text-settings-text"
     : options.compact
-      ? "min-w-0 rounded-[10px] border border-settings-border bg-settings-panel px-3.5 py-3 text-xs text-settings-text"
+      ? "settings-connection-auth-section min-w-0 text-xs text-settings-text"
       : "min-w-0 rounded-[11px] border border-settings-border bg-settings-panel px-4 py-3.5 text-xs text-settings-text";
   section.setAttribute("aria-live", "polite");
   section.hidden = cache.unavailable || !getClient()?.harnessAuth;
@@ -913,7 +919,7 @@ export function mountHarnessAuthPanel(
         const addBtn = document.createElement("button");
         addBtn.type = "button";
         addBtn.dataset.harnessAuthAction = "add-account";
-        addBtn.className = COMPACT_BUTTON_CLASS;
+        addBtn.className = options.compact ? COMPACT_TINTED_BUTTON_CLASS : COMPACT_BUTTON_CLASS;
         addBtn.disabled = busyAction !== null || loading;
         addBtn.append(createRendererSettingsIcon("add", 12), messages.addAccount);
         addBtn.addEventListener("click", () => {
@@ -953,149 +959,39 @@ export function mountHarnessAuthPanel(
     headerActions.append(refreshBtn);
   };
 
-  const renderAccountRow = (
-    account: HarnessAuthAccount,
-    mode: HarnessAuthStatus["mode"],
-  ): HTMLElement => {
-    const row = document.createElement("div");
-    row.dataset.harnessAuthAccount = account.id;
-    row.className =
-      "flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-settings-divider py-2 first:border-t-0 first:pt-0 last:pb-0";
-
-    const info = document.createElement("div");
-    info.className = "min-w-0 flex-1";
-
-    const primaryLine = document.createElement("div");
-    primaryLine.className = "flex min-w-0 flex-wrap items-center gap-1.5";
-
-    const displayLabel = accountDisplayText(account.label, hideEmails);
-    const displayEmail = account.email ? accountDisplayText(account.email, hideEmails) : null;
-
-    const nameEl = document.createElement("span");
-    nameEl.className = "truncate text-xs font-medium text-settings-text";
-    nameEl.textContent = displayLabel;
-    nameEl.title = displayLabel;
-    primaryLine.append(nameEl);
-
-    if (mode === "single-slot" && (account.active || account.id === status?.activeAccountId)) {
-      const currentBadge = document.createElement("span");
-      currentBadge.dataset.harnessAuthCurrent = "true";
-      currentBadge.className =
-        "inline-flex shrink-0 items-center gap-1 rounded-full border border-settings-border bg-settings-surface px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-settings-success";
-      const dot = document.createElement("span");
-      dot.className = "size-1.5 rounded-full bg-settings-success";
-      currentBadge.append(dot, messages.currentBadge);
-      primaryLine.append(currentBadge);
-    }
-
-    if (account.plan) {
-      const planBadge = document.createElement("span");
-      planBadge.className =
-        "inline-flex shrink-0 items-center rounded-md border border-settings-border bg-settings-inset px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-settings-muted";
-      planBadge.textContent = account.plan;
-      primaryLine.append(planBadge);
-    }
-
-    info.append(primaryLine);
-
-    const metaParts: string[] = [];
-    if (displayEmail && displayEmail !== displayLabel) metaParts.push(displayEmail);
-    if (account.provider) metaParts.push(account.provider);
-    const resolvedQuotaSummary = resolveCachedQuotaSummary(account.cachedQuotaSummary, messages);
-    if (resolvedQuotaSummary) metaParts.push(resolvedQuotaSummary.text);
-    if (metaParts.length > 0) {
-      const metaEl = document.createElement("div");
-      metaEl.className = "mt-0.5 truncate text-[11px] leading-4 text-settings-muted tabular-nums";
-      metaEl.textContent = metaParts.join(" · ");
-      info.append(metaEl);
-    }
-
-    row.append(info);
-
-    const isActive = account.active || account.id === status?.activeAccountId;
-    const actions = document.createElement("div");
-    actions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
-
-    if (mode === "single-slot" && !isActive && account.switchable !== false) {
-      const switchBtn = document.createElement("button");
-      switchBtn.type = "button";
-      switchBtn.dataset.harnessAuthAction = "switch";
-      switchBtn.className = COMPACT_BUTTON_CLASS;
-      switchBtn.disabled = busyAction !== null;
-      switchBtn.textContent =
-        busyAction === `switch:${account.id}` ? messages.switching : messages.switchAction;
-      switchBtn.addEventListener("click", () => {
-        void runMutation(
-          { harnessId, action: "switchAccount", accountId: account.id },
-          `switch:${account.id}`,
-          { notifyOnComplete: true },
-        );
-      });
-      actions.append(switchBtn);
-    }
-
-    const canRemove =
-      (mode === "coexistence" || (mode === "single-slot" && !isActive)) &&
-      account.removable !== false;
-
-    if (canRemove) {
-      if (confirmRemoveAccountId === account.id) {
-        const confirmBtn = document.createElement("button");
-        confirmBtn.type = "button";
-        confirmBtn.dataset.harnessAuthAction = "confirm-remove";
-        confirmBtn.className = DANGER_BUTTON_CLASS;
-        confirmBtn.disabled = busyAction !== null;
-        confirmBtn.textContent =
-          busyAction === `remove:${account.id}` ? messages.removing : messages.confirmRemove;
-        confirmBtn.addEventListener("click", () => {
-          void runMutation(
-            { harnessId, action: "logout", accountId: account.id },
-            `remove:${account.id}`,
-            { notifyOnComplete: true },
-          );
-        });
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.dataset.harnessAuthAction = "cancel-remove";
-        cancelBtn.className = COMPACT_BUTTON_CLASS;
-        cancelBtn.disabled = busyAction !== null;
-        cancelBtn.textContent = messages.cancel;
-        cancelBtn.addEventListener("click", () => {
-          confirmRemoveAccountId = null;
+  const renderAccountsList = (current: HarnessAuthStatus): HTMLElement | null =>
+    renderHarnessAuthAccountsList(
+      {
+        document,
+        harnessId,
+        messages,
+        ...(options.settingsMessages ? { settingsMessages: options.settingsMessages } : {}),
+        compact: Boolean(options.compact),
+        hideEmails,
+        activeAccountId: status?.activeAccountId ?? null,
+        busyAction,
+        confirmRemoveAccountId,
+        otherAccountsExpanded: cache.otherAccountsExpanded,
+        compactButtonClass: COMPACT_BUTTON_CLASS,
+        dangerButtonClass: DANGER_BUTTON_CLASS,
+        resolveQuotaSummary: resolveCachedQuotaSummary,
+        onToggleOtherAccounts: (expanded) => {
+          cache.otherAccountsExpanded = expanded;
           render();
-        });
-        actions.append(confirmBtn, cancelBtn);
-      } else {
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.dataset.harnessAuthAction = "remove";
-        removeBtn.className = COMPACT_BUTTON_CLASS;
-        removeBtn.disabled = busyAction !== null;
-        removeBtn.textContent =
-          busyAction === `remove:${account.id}` ? messages.removing : messages.removeAccount;
-        removeBtn.addEventListener("click", () => {
-          confirmRemoveAccountId = account.id;
+        },
+        onConfirmRemoveAccount: (accountId) => {
+          confirmRemoveAccountId = accountId;
           render();
-        });
-        actions.append(removeBtn);
-      }
-    }
-
-    if (actions.childElementCount > 0) row.append(actions);
-    return row;
-  };
-
-  const renderAccountsList = (current: HarnessAuthStatus): HTMLElement | null => {
-    if (current.accounts.length === 0) return null;
-    const list = document.createElement("div");
-    list.dataset.harnessAuthAccounts = current.mode;
-    list.className =
-      "min-w-0 rounded-lg border border-settings-border bg-settings-surface px-3 py-2";
-    for (const account of current.accounts) {
-      list.append(renderAccountRow(account, current.mode));
-    }
-    return list;
-  };
+        },
+        onRefreshQuota: () => {
+          void refresh(true);
+        },
+        onMutation: (params, actionKey, opts) => {
+          void runMutation(params, actionKey, opts);
+        },
+      },
+      current,
+    );
 
   const renderActiveLogin = (active: HarnessAuthActiveLogin): HTMLElement => {
     const isSubmitting = busyAction === "submit";
@@ -1755,13 +1651,18 @@ export function mountHarnessAuthPanel(
     const rootNode = section.getRootNode() as Document | ShadowRoot;
     const activeEl = rootNode.activeElement;
     const restoreCallbackFocus =
+      typeof HTMLInputElement !== "undefined" &&
       activeEl instanceof HTMLInputElement &&
+      typeof section.contains === "function" &&
       section.contains(activeEl) &&
       activeEl.dataset.harnessAuthField === "callback-input"
         ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
         : null;
     const activeActionValue =
-      activeEl instanceof HTMLElement && section.contains(activeEl)
+      typeof HTMLElement !== "undefined" &&
+      activeEl instanceof HTMLElement &&
+      typeof section.contains === "function" &&
+      section.contains(activeEl)
         ? activeEl.dataset.harnessAuthAction
         : undefined;
     const activeAction = isCopyAction(activeActionValue) ? activeActionValue : null;

@@ -512,6 +512,9 @@ export function createCodexEngineVersions(
         const nextActions: HTMLElement[] = [];
         if (isNpmCli && state?.canUpdate) {
           updateButton.disabled = busy || signal.aborted || !state.updateAvailable;
+          updateButton.className = !updateButton.disabled
+            ? "settings-command-button settings-command-button--tinted"
+            : "settings-command-button settings-command-button--secondary";
           updateButton.textContent =
             kind === "updating"
               ? messages.codexEngine.updating

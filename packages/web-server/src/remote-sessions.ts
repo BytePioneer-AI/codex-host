@@ -114,7 +114,6 @@ import type { Workspaces } from "./workspaces.ts";
 import { applyUsageProjections } from "./usage-projection.ts";
 import {
   remoteWorkspaceGroups,
-  remoteWorkspaceId,
   remoteHostDisplayName,
   type RemoteWorkspaceHost,
 } from "./remote-workspaces.ts";

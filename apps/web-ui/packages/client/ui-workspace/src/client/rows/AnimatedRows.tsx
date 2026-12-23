@@ -9,7 +9,11 @@ import {
   type UIEventHandler,
 } from "react";
 import css from "./AnimatedRows.module.css";
-import { isPointerInRowGap, resolveHoveredRowAtPoint, type HoverPoint } from "./sidebar-hover.ts";
+import {
+  isPointerInHoverGraceZone,
+  resolveHoveredRowAtPoint,
+  type HoverPoint,
+} from "./sidebar-hover.ts";
 import {
   focusSidebarTabStop,
   navigateSidebar,
@@ -19,6 +23,8 @@ import {
 const ROW_ENTER_MS = 190;
 const ROW_EXIT_MS = 135;
 const ROW_GLIDE_MS = 225;
+const HOVER_GRACE_HIDE_MS = 90;
+const NON_ROW_INTERACTIVE_SELECTOR = "button, a, input, [role='button'], [role='heading']";
 const ROW_ENTER_STAGGER_MS = 16;
 const MAX_ENTER_STAGGER_ITEMS = 5;
 const SPRING_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -51,6 +57,22 @@ interface RowPosition {
   element: HTMLElement;
   rect: DOMRect;
   opacity: number;
+}
+
+interface GlideGeometry {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly radius: string;
+}
+
+type GlideSource = "pointer" | "focus" | null;
+
+function sameGlideGeometry(a: GlideGeometry | null, b: GlideGeometry): boolean {
+  return (
+    a !== null && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h && a.radius === b.radius
+  );
 }
 
 interface RowSnapshot {
@@ -108,9 +130,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private readonly exits = new Map<string, { element: HTMLElement; animation: Animation }>();
   private hoveredRow: HTMLElement | null = null;
   private glideTarget: HTMLElement | null = null;
+  private glideSource: GlideSource = null;
   private glideVisible = false;
+  private glideGeometry: GlideGeometry | null = null;
   private lastPointer: HoverPoint | null = null;
   private hoverSyncFrame: number | null = null;
+  private graceHideTimer: ReturnType<typeof setTimeout> | null = null;
   private compensatedScrollTop: number | null = null;
 
   private get list(): RefObject<HTMLDivElement | null> {
@@ -200,17 +225,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     snapshot: RowSnapshot | null,
   ): void {
     scheduleSidebarTabStop(this.list.current);
-    const listChanged =
-      !sameRows(previous, this.props) || previous.resetKey !== this.props.resetKey;
-    if (listChanged) this.hideGlide();
+    const resetChanged = previous.resetKey !== this.props.resetKey;
+    const rowsChanged = !sameRows(previous, this.props);
+    const listChanged = rowsChanged || resetChanged;
     if (snapshot === null) {
-      if (
-        !sameRows(previous, this.props) ||
-        previous.resetKey !== this.props.resetKey ||
-        previous.ready !== this.props.ready
-      )
-        this.clear();
-      if (listChanged) this.syncHoverAtLastPointer();
+      if (rowsChanged || resetChanged || previous.ready !== this.props.ready) this.clear();
+      if (listChanged) this.reconcileGlideAfterCommit(this.movements, resetChanged);
       return;
     }
 
@@ -219,19 +239,24 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const overlay = this.overlay.current;
     if (list === null) return;
     this.restoreScroll(snapshot, list);
-    // Re-hit-test the stationary pointer synchronously at the settled post-commit
-    // layout geometry BEFORE FLIP transforms are applied: the replacement row gets
-    // data-hovered="true" (and visible action buttons) with 0ms delay while the
-    // glide pill locks cleanly onto its final destination rect.
-    if (listChanged) this.syncHoverAtLastPointer();
     // Without motion (first interaction pending or reduced motion) the scroll
-    // compensation above is the whole job: the rows settle where the commit
-    // and the restored offset put them.
-    if (!snapshot.animate || overlay === null) return;
+    // compensation above is the whole job: reconcile hover in place at the
+    // settled layout geometry and return.
+    if (!snapshot.animate || overlay === null) {
+      if (listChanged) this.reconcileGlideAfterCommit(this.movements, resetChanged);
+      return;
+    }
     const viewport = list.getBoundingClientRect();
     const origin = overlay.getBoundingClientRect();
     const positions = this.readPositions();
 
+    const pendingMoves: Array<{
+      element: HTMLElement;
+      keyframes: Keyframe[];
+      duration: number;
+      delay: number;
+    }> = [];
+    const movingElements = new Set<HTMLElement>();
     let enterIndex = 0;
     for (const [key, row] of positions) {
       this.removeExit(key);
@@ -244,31 +269,44 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       if (previousRow === undefined) {
         const delay = Math.min(enterIndex, MAX_ENTER_STAGGER_ITEMS) * ROW_ENTER_STAGGER_MS;
         enterIndex += 1;
-        this.move(
-          row.element,
-          [
+        movingElements.add(row.element);
+        pendingMoves.push({
+          element: row.element,
+          keyframes: [
             { opacity: 0, transform: "translate3d(0, -6px, 0)" },
             { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
-          ROW_ENTER_MS,
+          duration: ROW_ENTER_MS,
           delay,
-        );
+        });
         continue;
       }
       const dx = Math.round(previousRow.rect.left - row.rect.left);
       const dy = Math.round(previousRow.rect.top - row.rect.top);
       if (dx === 0 && dy === 0 && previousRow.opacity === 1) continue;
-      this.move(
-        row.element,
-        [
+      movingElements.add(row.element);
+      pendingMoves.push({
+        element: row.element,
+        keyframes: [
           {
             transform: `translate3d(${String(dx)}px, ${String(dy)}px, 0)`,
             opacity: previousRow.opacity,
           },
           { transform: "translate3d(0, 0, 0)", opacity: 1 },
         ],
-        ROW_GLIDE_MS,
-      );
+        duration: ROW_GLIDE_MS,
+        delay: 0,
+      });
+    }
+
+    // Re-hit-test the stationary pointer synchronously at the settled post-commit
+    // layout geometry BEFORE FLIP transforms are applied: stationary rows keep
+    // data-hovered="true" and the active glide pill untouched in place, while
+    // rows entering FLIP motion cleanly yield until their animation settles.
+    if (listChanged) this.reconcileGlideAfterCommit(movingElements, resetChanged);
+
+    for (const pending of pendingMoves) {
+      this.move(pending.element, pending.keyframes, pending.duration, pending.delay);
     }
 
     for (const [key, row] of snapshot.removed) {
@@ -419,24 +457,100 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     }
   }
 
-  private scheduleHoverSync(): void {
+  private cancelGraceHide(): void {
+    if (this.graceHideTimer !== null) {
+      clearTimeout(this.graceHideTimer);
+      this.graceHideTimer = null;
+    }
+  }
+
+  private scheduleGraceHide(): void {
+    if (this.graceHideTimer !== null) return;
+    this.graceHideTimer = setTimeout(() => {
+      this.graceHideTimer = null;
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+    }, HOVER_GRACE_HIDE_MS);
+  }
+
+  private scheduleHoverSync(allowGrace = false): void {
     if (this.lastPointer === null || document.hidden) return;
     this.cancelHoverSync();
     this.hoverSyncFrame = requestAnimationFrame(() => {
       this.hoverSyncFrame = null;
-      this.syncHoverAtLastPointer();
+      this.syncHoverAtLastPointer(this.movements, allowGrace);
     });
   }
 
-  private syncHoverAtLastPointer(): void {
+  private reconcileGlideAfterCommit(
+    blockedRows: Pick<ReadonlySet<HTMLElement>, "has"> = this.movements,
+    resetChanged = false,
+  ): void {
+    if (this.lastPointer !== null) {
+      this.syncHoverAtLastPointer(blockedRows, !resetChanged, resetChanged);
+      return;
+    }
+    if (this.glideSource === "focus") {
+      const target = this.glideTarget;
+      const list = this.list.current;
+      if (
+        resetChanged ||
+        target === null ||
+        list === null ||
+        !target.isConnected ||
+        !list.contains(target) ||
+        blockedRows.has(target)
+      ) {
+        this.hideGlide();
+      } else {
+        this.positionGlide(target, "focus", blockedRows);
+      }
+      return;
+    }
+    if (this.hoveredRow !== null || this.glideVisible) {
+      this.hideGlide();
+    }
+  }
+
+  private syncHoverAtLastPointer(
+    blockedRows: Pick<ReadonlySet<HTMLElement>, "has"> = this.movements,
+    allowGrace = false,
+    resetChanged = false,
+  ): void {
     if (this.lastPointer === null || document.hidden) return;
-    const row = resolveHoveredRowAtPoint(this.list.current, this.lastPointer, this.movements);
+    const list = this.list.current;
+    const row = resolveHoveredRowAtPoint(list, this.lastPointer, blockedRows);
     if (row === null) {
+      if (
+        allowGrace &&
+        list !== null &&
+        this.hoveredRow !== null &&
+        !blockedRows.has(this.hoveredRow) &&
+        typeof document.elementFromPoint === "function"
+      ) {
+        const hit = document.elementFromPoint(this.lastPointer.x, this.lastPointer.y);
+        if (
+          hit !== null &&
+          list.contains(hit) &&
+          hit.closest(NON_ROW_INTERACTIVE_SELECTOR) === null &&
+          isPointerInHoverGraceZone(list, this.hoveredRow, this.lastPointer)
+        ) {
+          this.scheduleGraceHide();
+          return;
+        }
+      }
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }
+    this.cancelGraceHide();
+    if (
+      resetChanged &&
+      row !== this.hoveredRow &&
+      (this.hoveredRow !== null || this.glideVisible)
+    ) {
+      this.hideGlide();
+    }
     this.setHoveredRow(row);
-    this.positionGlide(row);
+    this.positionGlide(row, "pointer", blockedRows);
   }
 
   private handleVisibilityChange = (): void => {
@@ -451,9 +565,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   private hideGlide = (): void => {
     this.cancelHoverSync();
+    this.cancelGraceHide();
     this.setHoveredRow(null);
     this.glideTarget = null;
+    this.glideSource = null;
     this.glideVisible = false;
+    this.glideGeometry = null;
     const list = this.list.current;
     const pill = this.glidePill.current;
     if (list !== null) delete list.dataset.glideActive;
@@ -463,7 +580,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     }
   };
 
-  private positionGlide(row: HTMLElement | null): void {
+  private positionGlide(
+    row: HTMLElement | null,
+    source: Exclude<GlideSource, null>,
+    blockedRows: Pick<ReadonlySet<HTMLElement>, "has"> = this.movements,
+  ): void {
     const list = this.list.current;
     const content = this.content.current;
     const pill = this.glidePill.current;
@@ -476,8 +597,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       this.hideGlide();
       return;
     }
-    if (this.movements.has(row)) return;
-    if (this.glideTarget === row && this.glideVisible) return;
+    if (blockedRows.has(row)) return;
 
     const contentRect = content.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
@@ -485,36 +605,49 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       this.hideGlide();
       return;
     }
-    const x = Math.round(rowRect.left - contentRect.left);
-    const y = Math.round(rowRect.top - contentRect.top);
-    const w = Math.round(rowRect.width);
-    const h = Math.round(rowRect.height);
-    const radius = getComputedStyle(row).borderRadius;
+    const geometry: GlideGeometry = {
+      x: Math.round(rowRect.left - contentRect.left),
+      y: Math.round(rowRect.top - contentRect.top),
+      w: Math.round(rowRect.width),
+      h: Math.round(rowRect.height),
+      radius: getComputedStyle(row).borderRadius,
+    };
+
+    if (
+      this.glideTarget === row &&
+      this.glideVisible &&
+      sameGlideGeometry(this.glideGeometry, geometry)
+    ) {
+      this.glideSource = source;
+      return;
+    }
 
     const applyGeometry = (): void => {
-      pill.style.setProperty("--row-glide-x", `${x}px`);
-      pill.style.setProperty("--row-glide-y", `${y}px`);
-      pill.style.setProperty("--row-glide-w", `${w}px`);
-      pill.style.setProperty("--row-glide-h", `${h}px`);
-      if (radius !== "" && radius !== "0px") {
-        pill.style.setProperty("--row-glide-radius", radius);
+      pill.style.setProperty("--row-glide-x", `${geometry.x}px`);
+      pill.style.setProperty("--row-glide-y", `${geometry.y}px`);
+      pill.style.setProperty("--row-glide-w", `${geometry.w}px`);
+      pill.style.setProperty("--row-glide-h", `${geometry.h}px`);
+      if (geometry.radius !== "" && geometry.radius !== "0px") {
+        pill.style.setProperty("--row-glide-radius", geometry.radius);
       } else {
         pill.style.removeProperty("--row-glide-radius");
       }
+      this.glideGeometry = geometry;
     };
 
     this.glideTarget = row;
+    this.glideSource = source;
     if (!this.glideVisible) {
       pill.dataset.instant = "true";
       applyGeometry();
       void pill.offsetWidth;
       delete pill.dataset.instant;
       this.glideVisible = true;
-    } else {
+    } else if (!sameGlideGeometry(this.glideGeometry, geometry)) {
       applyGeometry();
     }
-    list.dataset.glideActive = "true";
-    pill.dataset.visible = "true";
+    if (list.dataset.glideActive !== "true") list.dataset.glideActive = "true";
+    if (pill.dataset.visible !== "true") pill.dataset.visible = "true";
   }
 
   private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
@@ -530,11 +663,13 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     if (row === null || list === null || !list.contains(row)) {
       if (
         list !== null &&
+        this.hoveredRow !== null &&
         target !== null &&
         list.contains(target) &&
-        target.closest("button, a, input, [role='button'], [role='heading']") === null &&
-        isPointerInRowGap(this.hoveredRow, this.lastPointer)
+        target.closest(NON_ROW_INTERACTIVE_SELECTOR) === null &&
+        isPointerInHoverGraceZone(list, this.hoveredRow, this.lastPointer)
       ) {
+        this.scheduleGraceHide();
         return;
       }
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
@@ -549,9 +684,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }
+    this.cancelGraceHide();
     this.setHoveredRow(row);
-    if (row === this.glideTarget && this.glideVisible) return;
-    this.positionGlide(row);
+    if (row === this.glideTarget && this.glideVisible && this.glideSource === "pointer") return;
+    this.positionGlide(row, "pointer");
   };
 
   private handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
@@ -566,8 +702,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       this.props.onScroll?.(event);
       return;
     }
-    this.lastPointer = null;
-    if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+    if (this.lastPointer !== null) {
+      this.scheduleHoverSync(true);
+    }
     this.props.onScroll?.(event);
   };
 
@@ -581,6 +718,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     this.lastPointer = { x: event.clientX, y: event.clientY };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
+    if (row !== null && this.list.current?.contains(row)) this.cancelGraceHide();
     if (this.hoveredRow !== null && this.hoveredRow !== row) this.setHoveredRow(null);
   };
 
@@ -597,16 +735,19 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       focusVisible = false;
     }
     if (focusVisible) {
+      this.cancelGraceHide();
       this.lastPointer = null;
       this.setHoveredRow(null);
-      this.positionGlide(row);
+      this.positionGlide(row, "focus");
     }
   };
 
   private handleBlurCapture = (event: FocusEvent<HTMLDivElement>): void => {
     const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
     if (next !== null && this.list.current?.contains(next)) return;
-    this.hideGlide();
+    if (this.glideSource === "focus" || this.lastPointer === null) {
+      this.hideGlide();
+    }
   };
 
   private cancelMovements(): void {

@@ -179,12 +179,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       data-group-room-id={room.roomId}
       aria-selected={selected}
       aria-expanded={canExpand ? expanded : undefined}
-      className={clsx(
-        css.row,
-        selected && css.selected,
-        menuOpen && css.menuOpen,
-        expanded && css.expanded,
-      )}
+      className={clsx(css.row, selected && css.selected, menuOpen && css.menuOpen)}
       onClick={openRoom}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -273,42 +268,42 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           event.stopPropagation();
         }}
       >
-        {canExpand && (
-          <button
-            type="button"
-            className={css.expandTrigger}
-            data-group-expand={room.roomId}
-            data-thread-icon-toggle=""
-            tabIndex={memberExpand.roving ? -1 : 0}
-            aria-label={t(expanded ? "row.hideMembers" : "row.showMembers", {
-              title: room.title,
-            })}
-            aria-expanded={expanded}
-            onClick={toggleExpand}
+        {statusIndicator !== null ? (
+          <span
+            className={clsx(css.metaCluster, css.statusCluster)}
+            data-group-status={statusIndicator.state}
+            title={statusIndicator.label}
+            aria-label={statusIndicator.label}
           >
-            <IconChevronDownOutlineRegular
-              size={12}
-              className={clsx(css.expandChevron, !expanded && css.expandChevronCollapsed)}
+            <StateDot
+              state={statusIndicator.state}
+              size={statusIndicator.state === "ongoing" ? 16 : undefined}
             />
-          </button>
+          </span>
+        ) : (
+          <span className={css.metaCluster}>
+            <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
+          </span>
         )}
-        <span className={css.trailingSlot}>
-          {statusIndicator !== null ? (
-            <span
-              className={clsx(css.metaCluster, css.statusCluster)}
-              data-group-status={statusIndicator.state}
-              title={statusIndicator.label}
-              aria-label={statusIndicator.label}
+        <span className={css.rowActions} data-row-actions="">
+          {canExpand && (
+            <button
+              type="button"
+              className={css.expandTrigger}
+              data-group-expand={room.roomId}
+              data-thread-icon-toggle=""
+              tabIndex={memberExpand.roving ? -1 : 0}
+              aria-label={t(expanded ? "row.hideMembers" : "row.showMembers", {
+                title: room.title,
+              })}
+              aria-expanded={expanded}
+              onClick={toggleExpand}
             >
-              <StateDot
-                state={statusIndicator.state}
-                size={statusIndicator.state === "ongoing" ? 16 : undefined}
+              <IconChevronDownOutlineRegular
+                size={12}
+                className={clsx(css.expandChevron, !expanded && css.expandChevronCollapsed)}
               />
-            </span>
-          ) : (
-            <span className={css.metaCluster}>
-              <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
-            </span>
+            </button>
           )}
           <Menu
             open={menuOpen}

@@ -2,6 +2,7 @@ import CodexHostCore
 import Combine
 import Foundation
 import Network
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -84,6 +85,9 @@ final class SessionWebViewController: UIViewController {
     // MARK: - Native Chrome & Cover Subviews
 
     private let webContainer = UIView()
+    private let headerChromeModel = NativeHeaderChromeModel()
+    private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
+    private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private let fallbackPillButton = UIButton(type: .system)
     private let pillDotView = UIView()
     private let pillTitleLabel = UILabel()
@@ -231,8 +235,45 @@ final class SessionWebViewController: UIViewController {
             webContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
 
+        setupHeaderChromeOverlay()
         setupFallbackPill()
         setupCoverView()
+    }
+
+    private func setupHeaderChromeOverlay() {
+        headerChromeOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerChromeOverlayContainer)
+
+        NSLayoutConstraint.activate([
+            headerChromeOverlayContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            headerChromeOverlayContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerChromeOverlayContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerChromeOverlayContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        let hostingController = UIHostingController(
+            rootView: NativeHeaderChromeOverlayView(
+                model: headerChromeModel,
+                onAction: { [weak self] action in
+                    self?.handleHeaderChromeAction(action)
+                }
+            )
+        )
+        hostingController.safeAreaRegions = []
+        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
+        hostingController.view.backgroundColor = .clear
+        hostingController.view.isOpaque = false
+
+        addChild(hostingController)
+        headerChromeOverlayContainer.addSubview(hostingController.view)
+        NSLayoutConstraint.activate([
+            hostingController.view.topAnchor.constraint(equalTo: headerChromeOverlayContainer.topAnchor),
+            hostingController.view.leadingAnchor.constraint(equalTo: headerChromeOverlayContainer.leadingAnchor),
+            hostingController.view.trailingAnchor.constraint(equalTo: headerChromeOverlayContainer.trailingAnchor),
+            hostingController.view.bottomAnchor.constraint(equalTo: headerChromeOverlayContainer.bottomAnchor),
+        ])
+        hostingController.didMove(toParent: self)
+        headerChromeHostingController = hostingController
     }
 
     private func setupFallbackPill() {
@@ -454,6 +495,7 @@ final class SessionWebViewController: UIViewController {
         retryWhenOnline = false
         reconnectOnResume = false
         lastDispatchedRegistrationJSON = nil
+        hideHeaderChromeImmediately()
         teardownWebView()
     }
 
@@ -678,6 +720,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        hideHeaderChromeImmediately()
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
@@ -700,6 +743,7 @@ final class SessionWebViewController: UIViewController {
     private func showConnectingCover(title: String, message: String) {
         sessionStatus = .connecting
         coverActive = true
+        hideHeaderChromeImmediately()
         coverView.isHidden = false
         coverSpinner.startAnimating()
         coverTitleLabel.text = title
@@ -713,6 +757,7 @@ final class SessionWebViewController: UIViewController {
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
         coverActive = true
+        hideHeaderChromeImmediately()
         fallbackPillTask?.cancel()
         fallbackPillButton.isHidden = true
         coverView.isHidden = false
@@ -732,6 +777,7 @@ final class SessionWebViewController: UIViewController {
         retryWhenOnline = false
         sessionStatus = .error
         coverActive = true
+        hideHeaderChromeImmediately()
         teardownWebView()
         fallbackPillTask?.cancel()
         fallbackPillButton.isHidden = true
@@ -784,12 +830,38 @@ final class SessionWebViewController: UIViewController {
             blue: CGFloat(theme.backgroundColor.blue) / 255.0,
             alpha: 1.0
         )
+        switch theme.themeSource {
+        case .light:
+            overrideUserInterfaceStyle = .light
+        case .dark:
+            overrideUserInterfaceStyle = .dark
+        case .system:
+            overrideUserInterfaceStyle = .unspecified
+        }
         view.backgroundColor = color
         webView?.backgroundColor = color
         webView?.underPageBackgroundColor = color
         useLightSystemBars = theme.lightSystemBars
         setNeedsStatusBarAppearanceUpdate()
         onThemeChange?(theme)
+    }
+
+    private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
+        headerChromeOverlayContainer.hitRects = state.hitRects()
+        headerChromeModel.update(state)
+    }
+
+    private func hideHeaderChromeImmediately() {
+        headerChromeOverlayContainer.hitRects = []
+        headerChromeModel.hideImmediately()
+    }
+
+    private func handleHeaderChromeAction(_ action: NativeHeaderChromeAction) {
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.prepare()
+        generator.impactOccurred()
+        let script = NativeBridgeScript.makeHeaderChromeActionDispatchScript(actionId: action.rawValue)
+        webView?.evaluateJavaScript(script, completionHandler: nil)
     }
 
     private func handleUnauthorizedResponse() {
@@ -876,6 +948,14 @@ extension SessionWebViewController: WKScriptMessageHandler {
             handleUnauthorizedResponse()
         case "haptics":
             handleHapticsMessage(body)
+        case "updateHeaderChrome":
+            guard !failed, !revoked else {
+                hideHeaderChromeImmediately()
+                return
+            }
+            if let state = NativeHeaderChromeParser.parse(body) {
+                applyHeaderChromeState(state)
+            }
         case "relayFetchJson":
             guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String

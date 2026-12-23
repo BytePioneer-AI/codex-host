@@ -48,6 +48,7 @@ export interface NativeSteeringThread {
   pendingSteerProjections: Set<Promise<void>>;
   steeredTurnIds: Set<HostTurnId>;
   session: {
+    executeQueuedSteer?: HarnessSession["executeQueuedSteer"];
     execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
   };
 }
@@ -83,7 +84,7 @@ export async function canConfirmGroupSteer(
   hasImages: boolean,
 ): Promise<boolean> {
   const capabilities = thread.session.readCapabilities
-    ? await thread.session.readCapabilities()
+    ? await thread.session.readCapabilities({ requireConfirmation: true })
     : thread.session.capabilities;
   return (
     capabilities.steer === true &&
@@ -166,7 +167,7 @@ export interface NativeSteerInput {
   text: string;
   clientUserMessageId?: string;
   /** Room context is already packed. Do not rewrite it as a direct delegation request. */
-  group?: { imagePaths?: readonly string[] };
+  group?: { imagePaths?: readonly string[]; beforeSend?: () => void };
 }
 
 /**
@@ -199,19 +200,36 @@ export async function insertNativeSteer(
     },
   ];
   host.beforeExecute?.();
+  const { session } = thread;
+  let handedOff = false;
+  const beforeSend = () => {
+    input.group?.beforeSend?.();
+    handedOff = true;
+  };
   const displayed: HostTextInput[] = [{ type: "text", text: restored }];
   const projectionDone = Promise.withResolvers<undefined>();
   thread.pendingSteerProjections.add(projectionDone.promise);
   try {
     let result: HarnessResult<TurnSteerAccepted>;
     try {
-      result = await thread.session.execute({
+      const command: TurnSteerCommand = {
         type: "turn.steer",
         turnId: input.turnId,
         input: steered,
+        ...(input.group ? { requireConfirmation: true } : {}),
         ...(input.group?.imagePaths?.length ? { imagePaths: input.group.imagePaths } : {}),
-      });
+      };
+      if (input.group?.beforeSend && session.executeQueuedSteer) {
+        result = await session.executeQueuedSteer(command, beforeSend);
+      } else {
+        beforeSend();
+        result = await session.execute(command);
+      }
     } catch (error) {
+      if (!handedOff)
+        throw new ExternalSteerNotTakenError(
+          error instanceof Error ? error.message : String(error),
+        );
       throw new ExternalSteerOutcomeUnknownError(error);
     }
     if (!result.ok) throw new ExternalSteerNotTakenError(result.error.message);

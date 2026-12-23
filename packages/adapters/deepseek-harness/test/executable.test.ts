@@ -518,6 +518,48 @@ describe("DeepSeek executable helpers", () => {
     }
   });
 
+  it("accepts a partial Windows tree stop only for confirmed missing descendants of the terminated root", () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
+    const root = `SUCCESS: The process with PID 1234 (child process of PID ${process.pid}) has been terminated.`;
+    const stderr = [
+      "错误: 无法终止 PID 3456 (属于 PID 2345 子进程)的进程。",
+      "原因: 操作不被支持。",
+      "",
+      "错误: 无法终止 PID 2345 (属于 PID 1234 子进程)的进程。",
+      "原因: 操作不被支持。",
+    ].join("\r\n");
+    const stop = (out = root, err = stderr) => {
+      vi.mocked(spawnSync).mockReturnValueOnce({
+        status: 128,
+        signal: null,
+        stdout: Buffer.from(out),
+        stderr: Buffer.from(err),
+      } as ReturnType<typeof spawnSync>);
+      killDeepSeekProcessTree(child, "win32", 50);
+    };
+    const gone = () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    };
+    const probe = vi.spyOn(process, "kill").mockImplementation(gone);
+    expect(() => stop()).not.toThrow();
+    expect(probe).toHaveBeenCalledWith(3456, 0);
+    expect(probe).toHaveBeenCalledWith(2345, 0);
+    expect(() => stop("")).toThrow("status 128");
+    expect(() => stop(root, "")).toThrow("status 128");
+    Object.assign(child, { exitCode: 1 });
+    expect(() => stop()).toThrow("status 128");
+    Object.assign(child, { exitCode: null });
+    expect(() => stop(root, stderr.replace("PID 1234", "PID 9876"))).toThrow("status 128");
+    expect(() => stop(root, stderr + "\r\nunknown failure")).toThrow("status 128");
+    probe.mockImplementation((pid) => (pid === 3456 ? true : gone()));
+    expect(() => stop()).toThrow("status 128");
+    probe.mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    expect(() => stop()).toThrow("status 128");
+  });
+
   it("uses bounded hidden taskkill for the owned Windows tree and reports failures", () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
     vi.mocked(spawnSync).mockReturnValue({ status: 0, signal: null } as ReturnType<
@@ -528,7 +570,7 @@ describe("DeepSeek executable helpers", () => {
     expect(spawnSync).toHaveBeenCalledWith(
       String.raw`C:\Windows\System32\taskkill.exe`,
       ["/pid", "1234", "/t", "/f"],
-      { stdio: "ignore", windowsHide: true, timeout: 50 },
+      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 50 },
     );
     vi.mocked(spawnSync).mockReturnValue({ status: 128, signal: null } as ReturnType<
       typeof spawnSync

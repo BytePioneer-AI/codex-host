@@ -1260,6 +1260,10 @@ extension SessionWebViewController: WKNavigationDelegate {
             opened = true
             try? store.markOpened(id: hostID)
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
+        } else {
+            // A subsequent main-frame commit replaces the JS context, so release any active
+            // recording from the previous document to avoid leaving the recorder stuck busy.
+            voiceRecorder.cancelImmediately()
         }
         dispatchNotificationRegistration(
             pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),

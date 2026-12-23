@@ -10,26 +10,19 @@ import {
   formerThreadIdsAfterRebind,
   groupMemberThreadKey,
   groupUtf8ByteLength,
-  harnessIdSchema,
   hasGroupNoReplyDirective,
   isGroupMessageVisibleToMember,
   isGroupNoReply,
   maskGroupMentionCode,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
-  roleSlugSchema,
   splitGroupMentionSegments,
   type ClientInteraction,
   type GroupCliAddMemberParams,
   type GroupCliCreateParams,
-  type GroupCliDeleteFailedThread,
   type GroupCliDeleteParams,
   type GroupCliDeleteResult,
-  type GroupCliDeleteSkippedThread,
-  type GroupCliListEntry,
-  type GroupCliListMember,
   type GroupCliListResult,
-  type GroupCliMemberInput,
   type GroupCliRebindMemberParams,
   type GroupCliRemoveMemberParams,
   type GroupCliRemoveMemberResult,
@@ -110,6 +103,20 @@ import {
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
+import {
+  ThreadBindingLock,
+  addGroupMemberFromCli,
+  assertGroupCliMemoryReadAccess,
+  assertGroupCliMemoryWriteAccess,
+  authorizeGroupCliLeaderReset,
+  createGroupRoomFromCli,
+  deleteGroupRoomFromCli,
+  listGroupRoomsForThread,
+  nonBlankGroupErrorMessage as nonBlankErrorMessage,
+  prepareGroupCliPost,
+  readGroupMessagesForCaller,
+  removeGroupMemberFromCli,
+} from "./group-room-cli-lifecycle.js";
 import {
   GroupSteerReceipts,
   reserveGroupSteer,
@@ -360,11 +367,6 @@ const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
-const nonBlankErrorMessage = (error: unknown, fallback: string): string => {
-  const raw = error instanceof Error ? error.message : String(error);
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : fallback;
-};
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const rawErrorMessage = (error: unknown): string | undefined => {
@@ -535,7 +537,7 @@ export class GroupRoomHost {
     { readonly roomId: string; readonly silent: boolean }
   >();
   readonly #pendingNotifyRooms = new Set<string>();
-  readonly #threadBindingLocks = new Map<string, Promise<void>>();
+  readonly #threadBindingLock = new ThreadBindingLock();
   #pendingNotifyScheduled = false;
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
@@ -1159,50 +1161,11 @@ export class GroupRoomHost {
   }
 
   async listForThread(threadId?: string, callerThreadId?: string): Promise<GroupCliListResult> {
-    const rooms = await this.options.store.listGroupRooms();
-    const entries: GroupCliListEntry[] = [];
-    for (const room of rooms) {
-      const boundMembers = room.members.filter((m) => m.status !== "removed");
-      const isCallerCreator =
-        callerThreadId !== undefined && room.createdByThreadId === callerThreadId;
-      if (
-        callerThreadId &&
-        !isCallerCreator &&
-        !boundMembers.some((m) => m.hostId === undefined && m.threadId === callerThreadId)
-      )
-        continue;
-      const targetThreadId = threadId ?? callerThreadId;
-      let memberEntry: GroupCliListMember | undefined;
-      if (targetThreadId !== undefined) {
-        const match = boundMembers.find(
-          (m) => m.hostId === undefined && m.threadId === targetThreadId,
-        );
-        if (!match) {
-          if (threadId !== undefined || !isCallerCreator) continue;
-        } else {
-          const roleSlug = match.roleSlug ?? match.roleSnapshot?.slug;
-          const roleName = match.roleSnapshot?.name;
-          memberEntry = {
-            memberId: match.memberId,
-            threadId: match.threadId,
-            handle: match.handle,
-            displayName: match.displayName,
-            status: match.status,
-            harnessId: match.harnessId,
-            ...(roleSlug !== undefined ? { roleSlug } : {}),
-            ...(roleName !== undefined ? { roleName } : {}),
-          };
-        }
-      }
-      entries.push({
-        roomId: room.roomId,
-        title: room.title,
-        memberCount: boundMembers.length,
-        updatedAt: room.updatedAt,
-        ...(memberEntry !== undefined ? { member: memberEntry } : {}),
-      });
-    }
-    return { rooms: entries };
+    return listGroupRoomsForThread(
+      await this.options.store.listGroupRooms(),
+      threadId,
+      callerThreadId,
+    );
   }
 
   get({ roomId, beforeSeq, limit = 50 }: GroupsGetParams) {
@@ -1219,50 +1182,16 @@ export class GroupRoomHost {
     });
   }
 
-  read({ roomId, fromSeq, toSeq, limit }: GroupsReadMessagesParams, callerThreadId?: string) {
-    return this.#lock(roomId, async () => {
-      const room = await this.#room(roomId);
-      if (fromSeq !== undefined && toSeq !== undefined && fromSeq > toSeq)
-        throw invalid("fromSeq must not exceed toSeq");
-      if (callerThreadId === undefined) {
-        const { messages } = await this.options.store.readGroupMessages(roomId, {
-          ...(fromSeq === undefined ? {} : { fromSeq }),
-          ...(toSeq === undefined ? {} : { toSeq }),
-          ...(limit === undefined ? {} : { limit }),
-        });
-        return { roomId, messages, totalSeq: room.lastSeq };
-      }
-      const callerMember = room.members.find(
-        (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
-      );
-      const callerMemberId = callerMember?.memberId;
-      const callerFlight = callerMember
-        ? this.#flights.get(memberThreadKey(callerMember))
-        : undefined;
-      const hideUndeliveredPrivate = Boolean(
-        callerMember !== undefined && callerFlight !== undefined && !callerFlight.isPrivate,
-      );
-      const { messages } = await this.options.store.readGroupMessages(roomId, {
-        ...(fromSeq === undefined ? {} : { fromSeq }),
-        ...(toSeq === undefined ? {} : { toSeq }),
-      });
-      const visible = messages.filter((msg) => {
-        if (!isGroupMessageVisibleToMember(msg, callerMemberId)) return false;
-        if (
-          hideUndeliveredPrivate &&
-          msg.visibleToMemberIds !== undefined &&
-          msg.seq > callerMember!.lastDeliveredSeq
-        ) {
-          return false;
-        }
-        return true;
-      });
-      return {
-        roomId,
-        messages: limit !== undefined && visible.length > limit ? visible.slice(-limit) : visible,
-        totalSeq: room.lastSeq,
-      };
-    });
+  read(input: GroupsReadMessagesParams, callerThreadId?: string) {
+    return this.#lock(input.roomId, async () =>
+      readGroupMessagesForCaller(
+        await this.#room(input.roomId),
+        input,
+        callerThreadId,
+        this.options.store,
+        (key) => this.#flights.get(key),
+      ),
+    );
   }
 
   async #reconcileMemoryLocked(room: GroupRoom): Promise<{ room: GroupRoom; content: string }> {
@@ -1592,17 +1521,7 @@ export class GroupRoomHost {
   ): Promise<GroupsReadMemoryResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      const isMember = room.members.some(
-        (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
-      );
-      const isCreator =
-        room.createdByThreadId !== undefined && room.createdByThreadId === callerThreadId;
-      if (callerThreadId && !isMember && !isCreator) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "The calling Thread is not a member of this room",
-        );
-      }
+      assertGroupCliMemoryReadAccess(room, callerThreadId);
       return this.#readMemoryLocked(room);
     });
   }
@@ -1613,24 +1532,7 @@ export class GroupRoomHost {
   ): Promise<GroupsUpdateMemoryResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      if (callerThreadId) {
-        const member = room.members.find(
-          (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
-        );
-        if (member) {
-          if (member.status !== "active") {
-            throw new DelegationControlError(
-              "FORBIDDEN",
-              "Muted group members cannot update shared room memory",
-            );
-          }
-        } else if (room.createdByThreadId !== callerThreadId) {
-          throw new DelegationControlError(
-            "FORBIDDEN",
-            "The calling Thread is not a member of this room",
-          );
-        }
-      }
+      assertGroupCliMemoryWriteAccess(room, callerThreadId);
       return this.#updateMemoryLocked(room, input);
     });
   }
@@ -1829,75 +1731,14 @@ export class GroupRoomHost {
     });
   }
 
-  async #resolveCliMemberInput(input: GroupCliMemberInput): Promise<GroupCreateMemberInput> {
-    if (input.kind !== "auto") return input;
-    const { kind: _kind, target, ...rest } = input;
-    const trimmed = target.trim();
-    if (roleSlugSchema.safeParse(trimmed).success) {
-      const role =
-        rest.hostId !== undefined
-          ? this.options.getRemoteRole
-            ? await this.options.getRemoteRole(rest.hostId, trimmed)
-            : null
-          : await this.options.getRole(trimmed);
-      if (role) {
-        return { kind: "role", roleSlug: role.slug, ...rest };
-      }
-    }
-    const parsedHarness = harnessIdSchema.safeParse(trimmed);
-    if (
-      parsedHarness.success &&
-      (rest.hostId !== undefined ||
-        !this.options.knownHarnesses ||
-        this.options.knownHarnesses().includes(parsedHarness.data))
-    ) {
-      return { kind: "harness", harnessId: parsedHarness.data, ...rest };
-    }
-    throw new DelegationControlError(
-      "ROLE_NOT_FOUND",
-      `Unknown role or harness '${trimmed}'; use role:<slug>, harness:<id>, or existing:<threadId>`,
-    );
-  }
-
-  async createFromCli(input: GroupCliCreateParams, callerThreadId?: HostThreadId) {
-    const { initialMemory, leaderHandle, members: rawMembers, ...rest } = input;
-    if (initialMemory !== undefined) {
-      const limit = resolveGroupMemoryMaxBytes(
-        input.memoryMaxBytes !== undefined ? { memoryMaxBytes: input.memoryMaxBytes } : undefined,
-      );
-      const actual = groupUtf8ByteLength(initialMemory);
-      if (actual > limit) {
-        throw invalid(`Shared room memory (${actual} bytes) exceeds the ${limit}-byte room limit`);
-      }
-    }
-    const members: GroupCreateMemberInput[] = [];
-    for (const member of rawMembers) {
-      members.push(await this.#resolveCliMemberInput(member));
-    }
-    const created = await this.create(
-      { ...rest, members },
-      {
-        ...(callerThreadId !== undefined ? { createdByThreadId: callerThreadId } : {}),
-        ...(leaderHandle !== undefined ? { leaderHandle } : {}),
-      },
-    );
-    if (initialMemory !== undefined && initialMemory.trim().length > 0) {
-      try {
-        const updated = await this.updateMemory({
-          roomId: created.room.roomId,
-          content: initialMemory,
-        });
-        return { room: updated.room };
-      } catch (error) {
-        const code = error instanceof DelegationControlError ? error.code : "INTERNAL_ERROR";
-        const message = nonBlankErrorMessage(error, "Failed to save initial shared room memory");
-        throw new DelegationControlError(code, message, {
-          ...(error instanceof DelegationControlError ? error.details : undefined),
-          roomId: created.room.roomId,
-        });
-      }
-    }
-    return created;
+  createFromCli(input: GroupCliCreateParams, callerThreadId?: HostThreadId) {
+    return createGroupRoomFromCli(input, callerThreadId, {
+      getRole: (slug) => this.options.getRole(slug),
+      getRemoteRole: this.options.getRemoteRole,
+      knownHarnesses: this.options.knownHarnesses,
+      create: (params, options) => this.create(params, options),
+      updateMemory: (params) => this.updateMemory(params),
+    });
   }
 
   async create(
@@ -2386,195 +2227,20 @@ export class GroupRoomHost {
     return this.#lock(roomId, () => this.#deleteRoomLocked(roomId));
   }
 
-  async deleteFromCli(
+  deleteFromCli(
     input: GroupCliDeleteParams,
     callerThreadId?: string,
   ): Promise<GroupCliDeleteResult> {
-    const { roomId, archiveThreads } = input;
-    const outcome = await this.#lock(roomId, async () => {
-      const room = await this.options.store.getGroupRoom(roomId);
-      if (callerThreadId !== undefined) {
-        if (!room || room.createdByThreadId !== callerThreadId) {
-          throw new DelegationControlError(
-            "FORBIDDEN",
-            "Only the room creator or a dispatch client can delete this group room",
-          );
-        }
-      }
-      if (!room) {
-        return { deleted: false, snapshot: null as GroupRoom | null };
-      }
-      const { deleted } = await this.#deleteRoomLocked(roomId);
-      return { deleted, snapshot: room };
+    return deleteGroupRoomFromCli(input, callerThreadId, {
+      store: this.options.store,
+      lockRoom: (roomId, work) => this.#lock(roomId, work),
+      deleteRoomLocked: (roomId) => this.#deleteRoomLocked(roomId),
+      diagnose: (error) => this.options.diagnose(error),
+      isSeatBusy: (member) => this.#seatBusy(member),
+      withThreadBindingLock: (threadIds, work) => this.#threadBindingLock.run(threadIds, work),
+      threadStillBoundElsewhere: (key, strict) => this.#threadStillBoundElsewhere(key, strict),
+      archiveThread: this.options.archiveThread,
     });
-    const archivedThreadIds: HostThreadId[] = [];
-    const discardedThreadIds: HostThreadId[] = [];
-    const skippedThreads: GroupCliDeleteSkippedThread[] = [];
-    const failedThreads: GroupCliDeleteFailedThread[] = [];
-    if (!outcome.deleted || !outcome.snapshot || archiveThreads !== true) {
-      return {
-        roomId,
-        deleted: outcome.deleted,
-        archivedThreadIds,
-        discardedThreadIds,
-        skippedThreads,
-        failedThreads,
-      };
-    }
-
-    // Deduplicate local and remote members by composite identity. If a local Thread appeared
-    // as both room-created and pre-existing in the room history, fail closed as preexisting.
-    const candidates = new Map<
-      string,
-      {
-        member: GroupMember;
-        createdByRoom: boolean;
-      }
-    >();
-    for (const member of outcome.snapshot.members) {
-      const key = memberThreadKey(member);
-      const prev = candidates.get(key);
-      if (!prev) {
-        candidates.set(key, {
-          member,
-          createdByRoom: member.threadCreatedByRoom === true,
-        });
-      } else {
-        if (member.threadCreatedByRoom !== true) prev.createdByRoom = false;
-        if (prev.member.status === "removed" && member.status !== "removed") {
-          prev.member = member;
-        }
-      }
-    }
-
-    let sharedThreadIds: Set<string> | null = null;
-    try {
-      const remainingRooms = this.options.store.listGroupRoomsStrict
-        ? await this.options.store.listGroupRoomsStrict()
-        : await this.options.store.listGroupRooms();
-      sharedThreadIds = new Set<string>();
-      for (const other of remainingRooms) {
-        for (const m of other.members) {
-          if (m.status !== "removed" && m.hostId === undefined) {
-            sharedThreadIds.add(m.threadId);
-          }
-        }
-      }
-    } catch (error) {
-      this.options.diagnose(error);
-    }
-
-    const toArchive: GroupMember[] = [];
-    for (const { member, createdByRoom } of candidates.values()) {
-      if (member.hostId !== undefined) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "remote",
-        });
-        continue;
-      }
-      if (!createdByRoom) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "preexisting",
-        });
-        continue;
-      }
-      if (sharedThreadIds === null) {
-        failedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          message: "Could not verify whether the member Thread is shared with other rooms",
-        });
-        continue;
-      }
-      if (sharedThreadIds.has(member.threadId)) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "shared",
-        });
-        continue;
-      }
-      if (this.#seatBusy(member)) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "busy",
-        });
-        continue;
-      }
-      if (!this.options.archiveThread) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "unsupported",
-        });
-        continue;
-      }
-      toArchive.push(member);
-    }
-
-    const settled = await Promise.allSettled(
-      toArchive.map(async (member) => ({
-        member,
-        result: await this.#withThreadBindingLock([member.threadId], async () => {
-          if (await this.#threadStillBoundElsewhere(memberThreadKey(member), true)) {
-            return { archived: false, shared: true };
-          }
-          if (this.#seatBusy(member)) {
-            return { archived: false, busy: true };
-          }
-          return this.options.archiveThread!(member.threadId, member.harnessId);
-        }),
-      })),
-    );
-    for (const [index, entry] of settled.entries()) {
-      const member = toArchive[index]!;
-      if (entry.status === "rejected") {
-        failedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          message: nonBlankErrorMessage(entry.reason, "Failed to archive member Thread"),
-        });
-        continue;
-      }
-      const { result } = entry.value;
-      if (result.discarded) {
-        discardedThreadIds.push(member.threadId);
-      } else if (result.archived) {
-        archivedThreadIds.push(member.threadId);
-      } else if (result.shared) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "shared",
-        });
-      } else if (result.busy) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "busy",
-        });
-      } else if (result.alreadyArchived) {
-        skippedThreads.push({
-          threadId: member.threadId,
-          displayName: member.displayName,
-          reason: "already_archived",
-        });
-      }
-    }
-
-    return {
-      roomId,
-      deleted: true,
-      archivedThreadIds,
-      discardedThreadIds,
-      skippedThreads,
-      failedThreads,
-    };
   }
 
   async #addMemberLocked(room: GroupRoom, input: GroupCreateMemberInput) {
@@ -2643,16 +2309,13 @@ export class GroupRoomHost {
   }
 
   addMemberFromCli(input: GroupCliAddMemberParams, callerThreadId?: string) {
-    return this.#lock(input.roomId, async () => {
-      const room = await this.#room(input.roomId);
-      if (callerThreadId !== undefined && room.createdByThreadId !== callerThreadId) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "Only the room creator or a dispatch client can add group members",
-        );
-      }
-      const resolved = await this.#resolveCliMemberInput(input.member);
-      return this.#addMemberLocked(room, resolved);
+    return addGroupMemberFromCli(input, callerThreadId, {
+      getRole: (slug) => this.options.getRole(slug),
+      getRemoteRole: this.options.getRemoteRole,
+      knownHarnesses: this.options.knownHarnesses,
+      lockRoom: (roomId, work) => this.#lock(roomId, work),
+      getRoom: (roomId) => this.#room(roomId),
+      addMemberLocked: (room, member) => this.#addMemberLocked(room, member),
     });
   }
 
@@ -2751,19 +2414,12 @@ export class GroupRoomHost {
     input: GroupCliRemoveMemberParams,
     callerThreadId?: string,
   ): Promise<GroupCliRemoveMemberResult> {
-    return this.#lock(input.roomId, async () => {
-      const room = await this.#room(input.roomId);
-      if (callerThreadId !== undefined && room.createdByThreadId !== callerThreadId) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "Only the room creator or a dispatch client can remove group members",
-        );
-      }
-      const member = this.#seatMember(room, input, {
-        allowDisplayName: true,
-        removedMessage: "Group member is already removed",
-      });
-      return this.#updateMemberLocked(room, member.memberId, { status: "removed" });
+    return removeGroupMemberFromCli(input, callerThreadId, {
+      lockRoom: (roomId, work) => this.#lock(roomId, work),
+      getRoom: (roomId) => this.#room(roomId),
+      selectSeatMember: (room, target, options) => this.#seatMember(room, target, options),
+      removeMemberLocked: (room, memberId) =>
+        this.#updateMemberLocked(room, memberId, { status: "removed" }),
     });
   }
 
@@ -3846,52 +3502,13 @@ export class GroupRoomHost {
   ): Promise<GroupsResetMemberResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      if (callerThreadId !== undefined) this.#authorizeLeaderReset(room, input, callerThreadId);
+      if (callerThreadId !== undefined) {
+        authorizeGroupCliLeaderReset(room, input, callerThreadId, (r, target, options) =>
+          this.#seatMember(r, target, options),
+        );
+      }
       return this.#resetMemberLocked(room, input);
     });
-  }
-
-  /**
-   * Authorizes a managed member session acting as the current group leader to reset one idle
-   * non-leader seat of the same room. Runs under the room lock, before any seat state is read or
-   * changed, and rejects cross-room callers, non-leaders, muted leaders and self-resets.
-   */
-  #authorizeLeaderReset(
-    room: GroupRoom,
-    input: GroupCliResetMemberParams,
-    callerThreadId: string,
-  ): void {
-    const caller = room.members.find(
-      (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
-    );
-    if (!caller) {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "The calling Thread is not a member of this room",
-      );
-    }
-    if (room.leaderMemberId === undefined || room.leaderMemberId !== caller.memberId) {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "Only the active group leader can reset teammate sessions",
-      );
-    }
-    if (caller.status !== "active") {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "Muted group leaders cannot reset teammate sessions",
-      );
-    }
-    const member = this.#seatMember(room, input, { allowDisplayName: true });
-    if (
-      member.memberId === caller.memberId ||
-      (member.hostId === undefined && member.threadId === callerThreadId)
-    ) {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "The group leader cannot reset its own session",
-      );
-    }
   }
 
   /** Live Turn state the Host already treats as busy, independent of this room's bookkeeping. */
@@ -4071,69 +3688,17 @@ export class GroupRoomHost {
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      if (input.notice) {
-        if (threadId)
-          throw new DelegationControlError("FORBIDDEN", "Group members cannot post system notices");
-        if (handles.length > 0) throw invalid("--notice cannot be combined with --to");
-        return this.#publishNotice(room, input);
-      }
-      const member = threadId
-        ? room.members.find(
-            (m) => m.hostId === undefined && m.threadId === threadId && m.status !== "removed",
-          )
-        : undefined;
-      const isCreator =
-        threadId !== undefined &&
-        room.createdByThreadId !== undefined &&
-        room.createdByThreadId === threadId;
-      if (threadId && !member && !isCreator)
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "The calling Thread is not a member of this room",
-        );
-      const threadKey = member ? memberThreadKey(member) : undefined;
-      const flight = threadKey !== undefined ? this.#flights.get(threadKey) : undefined;
-      const hasActiveRoomFlight =
-        flight !== undefined &&
-        flight.turnId !== undefined &&
-        !flight.completing &&
-        !flight.steered &&
-        flight.wake.roomId === room.roomId;
-      if (
-        member &&
-        threadKey !== undefined &&
-        !hasActiveRoomFlight &&
-        this.#directInputDetachedThreads.has(threadKey)
-      ) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
-        );
-      }
-      const targets = handles
-        .filter((handle) => handle !== "all")
-        .map((handle) => {
-          const target = room.members.find((m) => m.handle === handle && m.status !== "removed");
-          if (!target) throw invalid(`Unknown group handle @${handle}`);
-          return target.memberId;
-        });
-      return this.#publish(
-        room,
-        {
-          ...input,
-          ...(handles.length ? { targetMemberIds: targets } : {}),
-          ...(!threadId && handles.includes("all") ? { mentionAll: true } : {}),
-        },
-        member,
-        flight,
-        undefined,
-        {
-          viaCli: true,
-          ...(!member && isCreator && room.createdByThreadId !== undefined
-            ? { creatorThreadId: room.createdByThreadId }
-            : {}),
-        },
-      );
+      const prepared = prepareGroupCliPost(room, input, handles, threadId, {
+        getFlight: (key) => this.#flights.get(key),
+        isDirectInputDetached: (key) => this.#directInputDetachedThreads.has(key),
+      });
+      if (prepared.kind === "notice") return this.#publishNotice(room, input);
+      return this.#publish(room, prepared.params, prepared.member, prepared.flight, undefined, {
+        viaCli: true,
+        ...(prepared.creatorThreadId !== undefined
+          ? { creatorThreadId: prepared.creatorThreadId }
+          : {}),
+      });
     });
   }
 
@@ -5217,33 +4782,8 @@ export class GroupRoomHost {
     }
   }
 
-  /**
-   * Serializes local Thread binding writes (create/addMember) against cross-room shared checks
-   * and archive/discard cleanup. Always acquired after any single room lock, in sorted Thread ID
-   * order, so lock acquisition is acyclic.
-   */
   #withThreadBindingLock<T>(threadIds: readonly string[], work: () => Promise<T>): Promise<T> {
-    const sorted = [...new Set(threadIds)].sort();
-    const acquire = (index: number): Promise<T> => {
-      const threadId = sorted[index];
-      if (threadId === undefined) return work();
-      const previous = this.#threadBindingLocks.get(threadId) ?? Promise.resolve();
-      let release!: () => void;
-      const current = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const tail = previous.then(() => current);
-      this.#threadBindingLocks.set(threadId, tail);
-      return previous
-        .then(() => acquire(index + 1))
-        .finally(() => {
-          release();
-          if (this.#threadBindingLocks.get(threadId) === tail) {
-            this.#threadBindingLocks.delete(threadId);
-          }
-        });
-    };
-    return acquire(0);
+    return this.#threadBindingLock.run(threadIds, work);
   }
 
   /**

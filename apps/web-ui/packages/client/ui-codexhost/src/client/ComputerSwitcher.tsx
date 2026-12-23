@@ -25,7 +25,7 @@ import type {
 } from "./ssh-peer-contracts.ts";
 import css from "./ComputerSwitcher.module.css";
 
-interface AndroidHostSwitcherBridge {
+interface MobileHostSwitcherBridge {
   openHostSwitcher?: () => void;
   getCurrentHostName?: () => string;
   registerMounted?: () => void;
@@ -49,7 +49,8 @@ interface DesktopHostSwitcherBridge {
 
 declare global {
   interface Window {
-    __codexhostAndroidHostSwitcher?: AndroidHostSwitcherBridge;
+    __codexhostMobileHostSwitcher?: MobileHostSwitcherBridge;
+    __codexhostAndroidHostSwitcher?: MobileHostSwitcherBridge;
     __codexhostDesktopHostSwitcher?: DesktopHostSwitcherBridge;
     __CODEXHOST_RELAY_V2__?: CodexhostRelayV2Global;
   }
@@ -210,7 +211,8 @@ export function ComputerSwitcher({
   navigateToUrl,
   t,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & ComputerSwitcherFace) {
-  const androidBridge = window.__codexhostAndroidHostSwitcher;
+  const mobileBridge =
+    window.__codexhostMobileHostSwitcher ?? window.__codexhostAndroidHostSwitcher;
   const desktopBridge = window.__codexhostDesktopHostSwitcher;
   const relayBridge = window.__CODEXHOST_RELAY_V2__;
 
@@ -387,8 +389,8 @@ export function ComputerSwitcher({
   }, [clearTimers]);
 
   useEffect(() => {
-    androidBridge?.registerMounted?.();
-  }, [androidBridge]);
+    mobileBridge?.registerMounted?.();
+  }, [mobileBridge]);
 
   useEffect(() => {
     if (desktopBridge?.getState === undefined) return;
@@ -438,7 +440,7 @@ export function ComputerSwitcher({
 
   const currentName =
     peerList?.localHostname?.trim() ||
-    androidBridge?.getCurrentHostName?.()?.trim() ||
+    mobileBridge?.getCurrentHostName?.()?.trim() ||
     relayBridge?.getCurrentHostName?.()?.trim() ||
     t("computerSwitcher.thisComputer");
 
@@ -821,14 +823,14 @@ export function ComputerSwitcher({
   );
 
   const handleTriggerClick = useCallback(() => {
-    if (androidBridge !== undefined) {
-      androidBridge.openHostSwitcher?.();
+    if (mobileBridge !== undefined) {
+      mobileBridge.openHostSwitcher?.();
       return;
     }
     const next = !menuOpen;
     setMenuOpen(next);
     if (next && connected) refreshPeers();
-  }, [androidBridge, connected, menuOpen, refreshPeers]);
+  }, [connected, menuOpen, mobileBridge, refreshPeers]);
 
   const isSwitching = pendingTarget !== null;
   const displayName = pendingTarget?.name ?? currentName;
@@ -850,8 +852,8 @@ export function ComputerSwitcher({
         data-computer-switcher-trigger=""
         aria-label={triggerAriaLabel}
         aria-busy={isSwitching || undefined}
-        aria-haspopup={androidBridge !== undefined ? "dialog" : "menu"}
-        aria-expanded={androidBridge !== undefined ? undefined : menuOpen}
+        aria-haspopup={mobileBridge !== undefined ? "dialog" : "menu"}
+        aria-expanded={mobileBridge !== undefined ? undefined : menuOpen}
         onClick={handleTriggerClick}
       >
         <span className={css.triggerBadge} aria-hidden="true">
@@ -891,7 +893,7 @@ export function ComputerSwitcher({
 
   return (
     <div className={css.root} data-wide={wide}>
-      {androidBridge !== undefined ? (
+      {mobileBridge !== undefined ? (
         triggerButton
       ) : (
         <Menu

@@ -16,6 +16,7 @@ export type ProcessActivity =
 
 /** Distinct-call category ranking and the current live task detail. */
 export interface ProcessActivitySummary {
+  readonly browserOnly?: boolean;
   readonly counts: readonly { readonly kind: ProcessActivity; readonly count: number }[];
   readonly running: ProcessActivity | undefined;
   readonly runningDetail: string;

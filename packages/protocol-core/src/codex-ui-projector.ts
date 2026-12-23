@@ -51,6 +51,7 @@ import {
 } from "./codex-question.js";
 import { inferredFinalAnswer } from "./final-answer-phase.js";
 import { createAgentMedia, projectAgentMessageMedia } from "./codex-agent-media.js";
+import { applyCompactionSnapshotState } from "./context-compaction-projection.js";
 
 export type ProjectableHostEvent =
   | TurnStartedEvent
@@ -1146,18 +1147,13 @@ export class CodexTurnProjector {
             itemId === this.#fileItemId ? this.#fileSummary() : projected.item,
             projected.outcome,
           );
-          // Desktop's compaction wire Item has no status; snapshot clients need
-          // its own outcome even while the containing Turn continues.
-          if (projected.item.type === "contextCompaction") {
-            item.status =
-              projected.outcome?.status === "cancelled"
-                ? "interrupted"
-                : itemStatus(projected.outcome);
-            if (projected.outcome?.status === "failed")
-              item.error = { message: projected.outcome.error.message };
-            if (projected.outcome?.status === "cancelled" && projected.outcome.reason)
-              item.error = { message: projected.outcome.reason };
-          }
+          if (projected.item.type === "contextCompaction")
+            applyCompactionSnapshotState(
+              item,
+              projected.item,
+              projected.outcome,
+              itemStatus(projected.outcome),
+            );
           return [item];
         }),
       ],

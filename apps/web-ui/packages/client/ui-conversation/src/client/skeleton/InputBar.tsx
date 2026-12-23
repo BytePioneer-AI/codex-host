@@ -24,6 +24,7 @@ import {
   StateDot,
   Toast,
   Tooltip,
+  triggerMobileHapticImpact,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ResponseAnnotationLabels,
@@ -128,7 +129,24 @@ export const InputBar = memo(function InputBar({
     failedReplacementAttachments === undefined
       ? undefined
       : Object.values(failedReplacementAttachments)[0];
-  const attachmentReplaceBlocked = replacingAttachments || attachmentReplaceError !== undefined;
+  const [heroDockSubmitHolds, setHeroDockSubmitHolds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  useEffect(() => {
+    setHeroDockSubmitHolds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [sessionId]);
+  const setHeroDockSubmitHold = useCallback((token: string, held: boolean) => {
+    setHeroDockSubmitHolds((prev) => {
+      const has = prev.has(token);
+      if (held === has) return prev;
+      const next = new Set(prev);
+      if (held) next.add(token);
+      else next.delete(token);
+      return next;
+    });
+  }, []);
+  const attachmentReplaceBlocked =
+    replacingAttachments || attachmentReplaceError !== undefined || heroDockSubmitHolds.size > 0;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
@@ -971,7 +989,10 @@ export const InputBar = memo(function InputBar({
   };
   const onStop = (): void => {
     dismissTouchDraftFocus();
-    stop?.();
+    if (stop !== undefined) {
+      triggerMobileHapticImpact("medium");
+      stop();
+    }
   };
   const onPrimary = (): void => {
     if (primaryStops) {
@@ -981,6 +1002,7 @@ export const InputBar = memo(function InputBar({
     if (primaryResumes) {
       if (!primaryDisabled) {
         dismissTouchDraftFocus();
+        triggerMobileHapticImpact("light");
         void resumeInterruptedTurn(resumableTurnId).catch((error: unknown) => {
           console.warn("Could not resume interrupted task", error);
           if (shownSessionRef.current !== sessionId) return;
@@ -1014,6 +1036,7 @@ export const InputBar = memo(function InputBar({
     if (keyboard === undefined) return; // absent machine: the button is disabled
     if (!empty && !disabled && !machineBusy && !attachmentReplaceBlocked) {
       dismissTouchDraftFocus();
+      triggerMobileHapticImpact("light");
       keyboard.submit(primarySubmitMode, "click");
     }
   };
@@ -1390,6 +1413,9 @@ export const InputBar = memo(function InputBar({
         </div>
       </div>
       <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
+        {variant === "hero" && hasInput && sessionId !== undefined
+          ? renderSlot("conversation.hero.dock", { setSubmitHold: setHeroDockSubmitHold })
+          : null}
         {variant === "composer" && hasInput && sessionId !== undefined
           ? renderSlot("conversation.composer.dock", {})
           : null}

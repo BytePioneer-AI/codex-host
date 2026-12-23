@@ -99,6 +99,23 @@ it("replaces rather than adds histories and reprices on read", async () => {
   }
 });
 
+it("refreshes history after compaction even when a pre-compaction read is pending", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    observe({ sessionId: "s", usage: { inputTokens: 2000000 } }, 1000);
+    expect((await bridge.read("s"))?.inputTokens).toBe(2000000);
+
+    const pending = bridge.read("s");
+    bridge.invalidateLive("s");
+    read.mockResolvedValue({ ...history(), usage: { inputTokens: 5000 } });
+    const refreshed = bridge.read("s");
+    await pending;
+    expect((await refreshed)?.inputTokens).toBe(5000);
+  } finally {
+    await bridge.close();
+  }
+});
+
 it("suppresses stale cost after read failure, while retaining live tokens and TTFT", async () => {
   const { bridge, read, observe, diagnose } = setup();
   try {

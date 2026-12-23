@@ -766,10 +766,6 @@
     "apps/web-ui/packages/client/ui-primitives/src/FileTypeIcon.module.css": {
       "color": 1
     },
-    "apps/web-ui/packages/client/ui-primitives/src/HoverCard.module.css": {
-      "color": 2,
-      "font-size": 1
-    },
     "apps/web-ui/packages/client/ui-primitives/src/ImageAnnotator.module.css": {
       "radius": 12,
       "font-size": 4
@@ -812,8 +808,8 @@
       "font-size": 2
     },
     "apps/web-ui/packages/client/ui-primitives/src/SelectionCommentCard.module.css": {
-      "radius": 3,
-      "font-size": 7
+      "font-size": 7,
+      "radius": 2
     },
     "apps/web-ui/packages/client/ui-primitives/src/ShortcutKeys.module.css": {
       "font-size": 2,
@@ -1081,10 +1077,10 @@
       "duration": 1
     },
     "apps/web-ui/packages/client/ui-workspace/src/client/rows/Rows.module.css": {
-      "color": 24,
-      "font-size": 13,
+      "color": 16,
+      "font-size": 7,
       "radius": 2,
-      "duration": 8
+      "duration": 7
     },
     "apps/web-ui/packages/client/ui-workspace/src/client/rows/Rows.tsx": {
       "inline-svg": 1

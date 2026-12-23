@@ -16,9 +16,13 @@ GUI、Web 和其他 App 的共享外部 Threads 由一个独立后台中的 `App
 
 最后一个 Web 关注关闭后，Host 重新计算闲置时长。例如设为 30 分钟，达到阈值后的下一次扫描会检查是否可退订，扫描间隔为 60 秒。官方 app-server 收到最后一个订阅的退订后，按自己的空闲宽限期卸载线程并回收 MCP，持久化历史和归档状态保持原值。
 
+Codex 临时会话（`ephemeral`）不支持历史分页与排队。达到闲置阈值时，Host 通过 `thread/read {includeTurns: false}` 只读核对会话 ID、临时标记与运行状态，仅在确认为 `idle` 或 `systemError` 且其他保护条件仍满足时退订；核对失败或仍处于其他状态时保留订阅，并在下一次扫描重新检查。
+
 首条消息前的原生草稿可能只有预分配的文件路径。官方历史接口报告尚未持久化时，Host 保留订阅。退订在途时，加载清单显示 `closing`。30 秒仍未收到回执，Host 释放请求队列，向等待该 Thread 的前台请求返回“尚未发送，可重试”。后续请求在同一退订结算前也会得到这个错误。已接受的群聊唤醒等到官方回复或连接结束，在发送 Turn 前重新核实订阅和唤醒是否仍有效。其他 Thread 可以继续执行。
 
 `codexhost/thread/archive/confirm {threadId}` 只读确认原生 Codex Thread 的归档成员关系，客户端通道与 Desktop/CDP 使用同一入口。Host 先确认归属，再直接查询官方 `thread/list {archived:true}`，不聚合外部目录或读取正文，不执行归档或恢复。每页最多 100 条，最多 10 页，整个确认查询限时 10 秒；命中立即停止，游标循环、读取失败、预算耗尽或原生后端换代均不能确认。返回 `{confirmed:true}` 仅表示查询确认归档；`false` 表示无法确认，不代表线程存在或未归档。此接口不改变原生 `thread/archive` 的透传语义。
+
+原生 Browser Use 对 HTTP(S) 站点的访问请求声明可长期授权时，审批菜单区分当前站点和所有网站。Host 读取 `configRequirements/read` 确认允许跨站授权后才提供所有网站选项。仅当用户选中此项时，客户端才在 `_meta.persist: "always"` 之外发送 `browser_use_persistent_approval_scope: "all-sites"`。Codex 负责保存及应用授权。上传、下载、开发者工具和桌面应用操作各自审批。
 
 原生命令／文件审批和提问可由 Web 回答。MCP 的空字段表单以确认审批呈现，保留 `message`、风险提示与工具参数，不投影为空问题列表；带 `codex_approval_kind: "mcp_tool_call"` 的请求只提供原生 `_meta.persist` 声明的会话／永久授权范围，普通空表单只提供单次允许与拒绝。审批响应在认领请求前校验 action、空 content 与授权范围，不自动批准，也不接受未声明的持久化权限。审批严格保留原生可选 decision；Web 使用代次限定的不透明请求 ID，服务端再映射到官方 ID，旧页面不能回答重启后复用编号的新请求。首次有效回应后删除待处理项，不自动重放结果未知的响应。未支持的原生权限授予请求不转换成通用允许／拒绝；Web 提问卡片没有密码输入契约，因此含 `isSecret` 的提问也不降级成明文字段。对 Web 不能回答的官方请求，有 Desktop 连接时交由 Desktop；没有 Desktop 连接时立即返回错误并投影原因，不让 Turn 悬挂。
 

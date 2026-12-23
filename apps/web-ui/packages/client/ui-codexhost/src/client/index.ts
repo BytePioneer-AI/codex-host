@@ -43,6 +43,7 @@ import { registerOpenInNewWindowSidebarAction } from "./open-in-new-window-actio
 import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
+import { registerWorktreeSlots } from "./git/register-worktree.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
@@ -150,15 +151,14 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
-import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
-import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
-import { SessionOpeningNotice, SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
@@ -890,6 +890,7 @@ export function apply(ctx: ClientContext): void {
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
+    registerWorktreeSlots(scope, ctx.sessions.list, openGitChanges);
     scope.slots.inject("conversation.session.header.utilities", () =>
       scope.slots.register(
         {
@@ -2238,6 +2239,7 @@ export function apply(ctx: ClientContext): void {
   for (const [name, roleSize] of [
     ["sidebar.session.row.identity", 22],
     ["workspace.recent.shortcut.identity", 22],
+    ["workspace.hero.recent.identity", 20],
   ] as const) {
     ctx.slots.inject(name, () =>
       ctx.slots.register(
@@ -2263,42 +2265,7 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.relay-migration-banner",
-        locale: NS,
-      },
-      RelayMigrationBanner,
-    ),
-  );
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.connection",
-        locale: NS,
-        inject: () => ({
-          list: ctx.sessions.list,
-          connection: ctx.get("connection") as ConnectionHandle,
-          retryHistory: (id: SessionId) => ctx.sessions.retryHistory(id),
-        }),
-      },
-      HostConnectionStatus,
-    ),
-  );
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.session-opening",
-        locale: NS,
-        inject: () => ({ navigation: ctx.uiWorkspace }),
-      },
-      SessionOpeningNotice,
-    ),
-  );
+  registerConversationHeaderNotices(ctx, NS);
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
       {

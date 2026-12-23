@@ -399,6 +399,16 @@ export {
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export {
+  triggerMobileHapticImpact,
+  triggerMobileHapticNotification,
+  triggerMobileHapticSelection,
+} from "./mobile-haptics.ts";
+export type {
+  MobileHapticImpactStyle,
+  MobileHapticNotificationType,
+  MobileHapticsBridge,
+} from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
 export { writeClipboard } from "./clipboard.ts";

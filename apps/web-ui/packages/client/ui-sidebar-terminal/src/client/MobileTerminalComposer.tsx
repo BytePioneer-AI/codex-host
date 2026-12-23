@@ -7,7 +7,11 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { IconSendOutlineMedium } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconSendOutlineMedium,
+  triggerMobileHapticImpact,
+  triggerMobileHapticSelection,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { MobileTerminalDraft } from "./mobile-terminal-draft.ts";
 import { bindMobileTerminalSubmit } from "./mobile-terminal-submit.ts";
@@ -138,6 +142,7 @@ export function MobileTerminalComposer({
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (state.enterMode === mode) return;
+                triggerMobileHapticSelection();
                 draft.setEnterMode(mode);
                 setConfirmation(undefined);
               }}
@@ -151,7 +156,10 @@ export function MobileTerminalComposer({
             type="button"
             disabled={!writable || composing}
             onPointerDown={(event) => event.preventDefault()}
-            onClick={() => control("\x03")}
+            onClick={() => {
+              triggerMobileHapticImpact("medium");
+              control("\x03");
+            }}
           >
             Ctrl+C
           </button>
@@ -162,7 +170,11 @@ export function MobileTerminalComposer({
               aria-label={name}
               disabled={blocked}
               onPointerDown={(event) => event.preventDefault()}
-              onClick={() => (flush ? submit(key) : control(key))}
+              onClick={() => {
+                triggerMobileHapticSelection();
+                if (flush) submit(key);
+                else control(key);
+              }}
             >
               {label}
             </button>

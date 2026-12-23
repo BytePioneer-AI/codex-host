@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import clsx from "clsx";
+import { SideChatActions, SideChatDeleteDialog } from "./SideChatActions.tsx";
 import type {
   RelatedSideChatQuote,
   RelatedThreadSummary,
@@ -248,6 +248,7 @@ function SideChatListView({
   locale,
   onSelect,
   onNewSideChat,
+  onDeleted,
   t,
 }: {
   readonly sessionId: string;
@@ -259,8 +260,13 @@ function SideChatListView({
   readonly locale: string;
   readonly onSelect: (target: RelatedThreadTarget) => void;
   readonly onNewSideChat: () => void;
+  readonly onDeleted: (childId: string) => void;
   readonly t: SideChatViewerProps["t"];
 }): ReactNode {
+  // Refreshing page one can unmount the selected row while deletion is pending.
+  const [selected, setSelected] = useState<RelatedThreadSummary | null>(null);
+  const current = selected && items.find((item) => item.childId === selected.childId);
+  if (current && current !== selected) setSelected(current);
   const hasActive = items.some((item) => isActiveRelatedStatus(item.status));
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -319,42 +325,53 @@ function SideChatListView({
                   : t("list.status.working")
                 : formatRelatedRelativeTime(item.updatedAt, nowMs, locale);
               return (
-                <button
-                  key={`sidechat:${item.childId}`}
-                  type="button"
-                  className={clsx(css.listRow)}
-                  data-related-list-item={item.childId}
-                  data-related-kind="sidechat"
-                  onClick={() =>
-                    onSelect({
-                      hostId: item.hostId,
-                      parentId: item.parentId,
-                      childId: item.childId,
-                      kind: "sidechat",
-                    })
-                  }
-                >
-                  <span className={css.rowAvatar} aria-hidden="true">
-                    <span className={css.sidechatIconBox}>
-                      <SideChatBranchIcon size={15} />
+                <div className={css.sideChatRow} key={item.childId}>
+                  <button
+                    type="button"
+                    className={css.listRow}
+                    data-related-list-item={item.childId}
+                    data-related-kind="sidechat"
+                    onClick={() =>
+                      onSelect({
+                        hostId: item.hostId,
+                        parentId: item.parentId,
+                        childId: item.childId,
+                        kind: "sidechat",
+                      })
+                    }
+                  >
+                    <span className={css.rowAvatar} aria-hidden="true">
+                      <span className={css.sidechatIconBox}>
+                        <SideChatBranchIcon size={15} />
+                      </span>
                     </span>
-                  </span>
-                  <span className={css.rowText}>
-                    <span className={css.rowTitle} title={item.title}>
-                      {item.title}
+                    <span className={css.rowText}>
+                      <span className={css.rowTitle} title={item.title}>
+                        {item.title}
+                      </span>
                     </span>
-                  </span>
-                  <span className={css.rowTrailing}>
-                    {item.status === "failed" ? (
-                      <span className={css.rowFailedTag}>{t("list.status.failed")}</span>
-                    ) : null}
-                    <span>{trailingTime}</span>
-                  </span>
-                </button>
+                    <span className={css.rowTrailing}>
+                      {item.status === "failed" ? (
+                        <span className={css.rowFailedTag}>{t("list.status.failed")}</span>
+                      ) : null}
+                      <span>{trailingTime}</span>
+                    </span>
+                  </button>
+                  <SideChatActions item={item} onDelete={setSelected} t={t} />
+                </div>
               );
             })}
           </div>
 
+          {selected && (
+            <SideChatDeleteDialog
+              item={selected}
+              store={store}
+              t={t}
+              onClose={() => setSelected(null)}
+              onDeleted={onDeleted}
+            />
+          )}
           {nextCursor ? (
             <button
               type="button"
@@ -1078,6 +1095,7 @@ export function SideChatViewer({
         </div>
       ) : showList ? (
         <SideChatListView
+          key={sessionId}
           sessionId={sessionId}
           items={sidechats.items}
           status={sidechats.status}
@@ -1087,6 +1105,9 @@ export function SideChatViewer({
           locale={getLocale()}
           onSelect={(target) => navigate({ mode: "detail", target })}
           onNewSideChat={() => navigate({ mode: "new" })}
+          onDeleted={(childId) =>
+            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev))
+          }
           t={t}
         />
       ) : (

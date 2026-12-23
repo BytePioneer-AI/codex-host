@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
 import { globalAgent as httpGlobalAgent, request as httpRequest } from "node:http";
 import { globalAgent as httpsGlobalAgent, request as httpsRequest } from "node:https";
 import { connect as netConnect, isIP } from "node:net";
-import { connect as tlsConnect } from "node:tls";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import type { ClientOptions } from "ws";
 import { webRelayPinSchema, webRelayUrlSchema } from "@codexhost/shared-contracts";
 
@@ -497,6 +497,58 @@ function verifyPeerSpkiPin(actualPin: string, expectedPin: string): boolean {
 }
 
 /**
+ * Attaches a one-shot `secureConnect` SPKI SHA-256 verifier to a `TLSSocket`.
+ * Destroys the socket immediately before application bytes are exchanged on mismatch or missing cert.
+ */
+export function attachSpkiPinVerifier(socket: TLSSocket, expectedPin: string): void {
+  const validatedPin = webRelayPinSchema.parse(expectedPin);
+  socket.once("secureConnect", () => {
+    try {
+      const peerCert = socket.getPeerCertificate(true);
+      if (!peerCert?.raw || peerCert.raw.length === 0) {
+        socket.destroy(
+          createRelayV2CodedError(
+            RELAY_V2_NO_CERT_CODE,
+            "Relay v2 peer presented no TLS certificate",
+          ),
+        );
+        return;
+      }
+      const actualPin = computeSpkiPin(peerCert.raw);
+      if (!verifyPeerSpkiPin(actualPin, validatedPin)) {
+        socket.destroy(
+          createRelayV2CodedError(
+            RELAY_V2_PIN_MISMATCH_CODE,
+            "Relay v2 TLS certificate SPKI pin mismatch",
+          ),
+        );
+      }
+    } catch (error) {
+      socket.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/**
+ * Opens a direct TLS socket that disables CA validation and SNI for bare IP literals
+ * (`servername: ""`), enforcing leaf-certificate SPKI SHA-256 pinning on `secureConnect`.
+ */
+export function createPinnedTlsConnection(parsed: URL, pin: string): TLSSocket {
+  const expectedPin = webRelayPinSchema.parse(pin);
+  const bareHost = stripIpv6Brackets(parsed.hostname);
+  const port = Number(parsed.port || "443");
+  const socket = tlsConnect({
+    host: bareHost,
+    port,
+    servername: isIP(bareHost) === 0 ? bareHost : "",
+    rejectUnauthorized: false,
+    ALPNProtocols: ["http/1.1"],
+  });
+  attachSpkiPinVerifier(socket, expectedPin);
+  return socket;
+}
+
+/**
  * Build `ws` client options for Relay v2 WebSocket connections, enforcing SPKI SHA-256 certificate
  * pinning before any HTTP upgrade bytes are transmitted when `pin` is specified for `wss://`.
  */
@@ -530,50 +582,11 @@ export function createRelayV2WsOptions(
   }
 
   const expectedPin = webRelayPinSchema.parse(options.pin);
-  const bareHost =
-    parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-      ? parsed.hostname.slice(1, -1)
-      : parsed.hostname;
-  const port = Number(parsed.port || "443");
 
   return {
     ...baseOptions,
     rejectUnauthorized: false,
-    createConnection: () => {
-      const socket = tlsConnect({
-        host: bareHost,
-        port,
-        servername: isIP(bareHost) === 0 ? bareHost : undefined,
-        rejectUnauthorized: false,
-        ALPNProtocols: ["http/1.1"],
-      });
-      socket.once("secureConnect", () => {
-        try {
-          const peerCert = socket.getPeerCertificate(true);
-          if (!peerCert?.raw || peerCert.raw.length === 0) {
-            socket.destroy(
-              createRelayV2CodedError(
-                RELAY_V2_NO_CERT_CODE,
-                "Relay v2 peer presented no TLS certificate",
-              ),
-            );
-            return;
-          }
-          const actualPin = computeSpkiPin(peerCert.raw);
-          if (!verifyPeerSpkiPin(actualPin, expectedPin)) {
-            socket.destroy(
-              createRelayV2CodedError(
-                RELAY_V2_PIN_MISMATCH_CODE,
-                "Relay v2 TLS certificate SPKI pin mismatch",
-              ),
-            );
-          }
-        } catch (error) {
-          socket.destroy(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-      return socket;
-    },
+    createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
   };
 }
 
@@ -649,42 +662,7 @@ export function fetchRelayV2Info(
             ...(expectedPin
               ? {
                   rejectUnauthorized: false,
-                  createConnection: () => {
-                    const bareHost = stripIpv6Brackets(parsed.hostname);
-                    const port = Number(parsed.port || "443");
-                    const socket = tlsConnect({
-                      host: bareHost,
-                      port,
-                      servername: isIP(bareHost) === 0 ? bareHost : undefined,
-                      rejectUnauthorized: false,
-                      ALPNProtocols: ["http/1.1"],
-                    });
-                    socket.once("secureConnect", () => {
-                      try {
-                        const peerCert = socket.getPeerCertificate(true);
-                        if (!peerCert?.raw || peerCert.raw.length === 0) {
-                          socket.destroy(
-                            createRelayV2CodedError(
-                              RELAY_V2_NO_CERT_CODE,
-                              "Relay v2 peer presented no TLS certificate",
-                            ),
-                          );
-                          return;
-                        }
-                        if (!verifyPeerSpkiPin(computeSpkiPin(peerCert.raw), expectedPin)) {
-                          socket.destroy(
-                            createRelayV2CodedError(
-                              RELAY_V2_PIN_MISMATCH_CODE,
-                              "Relay v2 TLS certificate SPKI pin mismatch",
-                            ),
-                          );
-                        }
-                      } catch (error) {
-                        socket.destroy(error instanceof Error ? error : new Error(String(error)));
-                      }
-                    });
-                    return socket;
-                  },
+                  createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
                 }
               : {}),
           })

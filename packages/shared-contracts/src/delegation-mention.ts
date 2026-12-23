@@ -8,7 +8,7 @@
  * roles. The Host must rewrite every carrier before the prompt reaches a
  * Harness, so the raw link never leaks into a model turn.
  */
-import { isValidHarnessThinkingOptionId } from "./ids.js";
+import { isValidHarnessThinkingOptionId } from "./thinking-id-pure.js";
 import { ROLE_SLUG_PATTERN } from "./roles-pure.js";
 
 export const ROLE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-role/";

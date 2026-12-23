@@ -84,6 +84,7 @@ function isMobileTouch(event: PointerEvent, origin: Element | null): boolean {
   if (event.pointerType !== "touch" || !origin?.closest("[data-selection-answer]")) return false;
   const { userAgentData } = navigator as Navigator & { userAgentData?: { platform?: string } };
   return (
+    "__codexhostMobileHostSwitcher" in window ||
     "__codexhostAndroidHostSwitcher" in window ||
     userAgentData?.platform === "Android" ||
     isMobileDevice()

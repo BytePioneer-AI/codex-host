@@ -156,6 +156,7 @@ function parseSshConfigFile(
   visited: Set<string>,
   depth: number,
   entriesByAlias: Map<string, SshConfigHostEntry>,
+  portSeenByAlias: Set<string>,
 ): void {
   const canonical = resolve(filePath);
   if (depth > MAX_INCLUDE_DEPTH || visited.has(canonical)) return;
@@ -176,7 +177,15 @@ function parseSshConfigFile(
     if (directive.key === "include") {
       for (const pattern of directive.args) {
         for (const included of expandIncludePattern(pattern, sshDir, homeDir)) {
-          parseSshConfigFile(included, sshDir, homeDir, visited, depth + 1, entriesByAlias);
+          parseSshConfigFile(
+            included,
+            sshDir,
+            homeDir,
+            visited,
+            depth + 1,
+            entriesByAlias,
+            portSeenByAlias,
+          );
         }
       }
       continue;
@@ -222,10 +231,14 @@ function parseSshConfigFile(
           break;
         }
         case "port": {
-          if (entry.port === undefined) {
-            const parsed = Number.parseInt(directive.args[0]!, 10);
-            if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-              entry.port = parsed;
+          if (!portSeenByAlias.has(alias)) {
+            portSeenByAlias.add(alias);
+            const rawPort = directive.args[0]!;
+            if (/^\d+$/u.test(rawPort)) {
+              const parsed = Number.parseInt(rawPort, 10);
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+                entry.port = parsed;
+              }
             }
           }
           break;
@@ -253,6 +266,6 @@ export function readSshConfigHosts(options: ReadSshConfigOptions = {}): SshConfi
   const configPath = options.configPath ?? join(homeDir, ".ssh", "config");
   const sshDir = dirname(resolve(configPath));
   const entriesByAlias = new Map<string, SshConfigHostEntry>();
-  parseSshConfigFile(configPath, sshDir, homeDir, new Set(), 0, entriesByAlias);
+  parseSshConfigFile(configPath, sshDir, homeDir, new Set(), 0, entriesByAlias, new Set());
   return [...entriesByAlias.values()];
 }

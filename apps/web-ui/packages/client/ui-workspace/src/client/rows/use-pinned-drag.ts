@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type HTMLAttributes } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceReorderPinnedSessionRequest as Move } from "@deepseek-ai/dsh-api-workspace-controller/types";
@@ -144,17 +144,55 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
         },
       };
 
-  function rowDrag(node: SessionNode): RowDragProps | undefined {
-    if (pending || (groups.get(node.id)?.length ?? 0) < 2) return;
-    return {
-      start: () => start(node.id),
-      active: validTarget(node.id),
-      marker: over?.targetSessionId === node.id ? over.position : null,
-      touchDragging: touch.dragging && source?.sessionId === node.id,
-      hover: (position) => hover({ targetSessionId: node.id, position }),
-      drop: (position) => drop({ targetSessionId: node.id, position }),
-      end,
-    };
-  }
+  const actionsRef = useRef({ start, hover, drop, end });
+  actionsRef.current = { start, hover, drop, end };
+  const prevDragMapRef = useRef<Map<SessionId, RowDragProps>>(new Map());
+  const dragById = useMemo(() => {
+    const next = new Map<SessionId, RowDragProps>();
+    if (pending) return next;
+    const prev = prevDragMapRef.current;
+    for (const [id, ids] of groups) {
+      if (ids.length < 2) continue;
+      const active =
+        source !== null &&
+        source.sessionId !== id &&
+        groups.get(id) === groups.get(source.sessionId);
+      const marker = over?.targetSessionId === id ? over.position : null;
+      const touchDragging = touch.dragging && source?.sessionId === id;
+      const cached = prev.get(id);
+      if (
+        cached !== undefined &&
+        cached.active === active &&
+        cached.marker === marker &&
+        cached.touchDragging === touchDragging
+      ) {
+        next.set(id, cached);
+      } else {
+        next.set(id, {
+          start: cached?.start ?? (() => actionsRef.current.start(id)),
+          active,
+          marker,
+          touchDragging,
+          hover:
+            cached?.hover ??
+            ((position) => actionsRef.current.hover({ targetSessionId: id, position })),
+          drop:
+            cached?.drop ??
+            ((position) => actionsRef.current.drop({ targetSessionId: id, position })),
+          end: cached?.end ?? (() => actionsRef.current.end()),
+        });
+      }
+    }
+    return next;
+  }, [groups, pending, source, over, touch.dragging]);
+
+  useEffect(() => {
+    prevDragMapRef.current = dragById;
+  }, [dragById]);
+
+  const rowDrag = useCallback(
+    (node: SessionNode): RowDragProps | undefined => dragById.get(node.id),
+    [dragById],
+  );
   return { handlers, rowDrag };
 }

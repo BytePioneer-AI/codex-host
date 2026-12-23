@@ -169,6 +169,79 @@ describe("thread-handoff packer", () => {
     });
   });
 
+  it("displays ..-prefixed workspace files relatively and keeps outside paths absolute", () => {
+    const cwd = path.resolve(tmpdir(), "handoff-dotdot-cwd");
+    const dotDotFile = path.join(cwd, "..notes.md");
+    const dotDotNested = path.join(cwd, "..dir", "file.ts");
+    const outsideFile = path.resolve(cwd, "..", "outside.md");
+    const built = buildThreadHandoffPackage({
+      sourceThreadId: "src-thread-dotdot",
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      sourceHarnessLabel: "Codex",
+      sourceModel: "gpt-5.4",
+      targetHarnessId: harnessIdSchema.parse("claude-code"),
+      targetHarnessLabel: "Claude Code",
+      targetModel: "claude-sonnet-4-5",
+      cwd,
+      turns: [
+        makeTurn(1, "Edit dotdot files", "Done", {
+          extraItems: [
+            {
+              id: "fc-1",
+              type: "fileChange",
+              changes: [
+                { path: dotDotFile, kind: "update" },
+                { path: dotDotNested, kind: "update" },
+                { path: outsideFile, kind: "update" },
+              ],
+            },
+          ],
+        }),
+      ],
+      createdAtMs: 1_700_000_000_000,
+    });
+
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const { contextText } = built.value;
+    expect(contextText).toContain("[edited ..notes.md]");
+    expect(contextText).toContain("[edited ..dir/file.ts]");
+    expect(contextText).toContain(`[edited ${outsideFile}]`);
+
+    if (path.sep === "/") {
+      const literalBackslash = path.join(cwd, "..dir\\file.ts");
+      const posixBuilt = buildThreadHandoffPackage({
+        sourceThreadId: "src-thread-posix-backslash",
+        sourceHarnessId: harnessIdSchema.parse("codex"),
+        sourceHarnessLabel: "Codex",
+        sourceModel: "gpt-5.4",
+        targetHarnessId: harnessIdSchema.parse("claude-code"),
+        targetHarnessLabel: "Claude Code",
+        targetModel: "claude-sonnet-4-5",
+        cwd,
+        turns: [
+          makeTurn(1, "Edit slash and backslash files", "Done", {
+            extraItems: [
+              {
+                id: "fc-posix",
+                type: "fileChange",
+                changes: [
+                  { path: dotDotNested, kind: "update" },
+                  { path: literalBackslash, kind: "update" },
+                ],
+              },
+            ],
+          }),
+        ],
+        createdAtMs: 1_700_000_000_000,
+      });
+      expect(posixBuilt.ok).toBe(true);
+      if (!posixBuilt.ok) return;
+      expect(posixBuilt.value.contextText).toContain("[edited ..dir/file.ts]");
+      expect(posixBuilt.value.contextText).toContain("[edited ..dir\\file.ts]");
+    }
+  });
+
   it("enforces 16 KB UTF-8 budget, keeps Turn 1 user prompt only, truncates asymmetrically, and caps TOC", () => {
     const turns: JsonObject[] = [];
     turns.push(

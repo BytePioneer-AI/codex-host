@@ -57,12 +57,14 @@ import {
   type SessionArchiveConfirmRequest,
   type RenameSessionInjected,
   type RowToast,
+  type HeroRecentSessionsInjected,
   type RowToastInjected,
   type RowToastState,
   type SessionRenameDialogInjected,
   type WorkspaceBrowserInjected,
   type WorkspacePickerInjected,
 } from "./contract/slots.ts";
+import { HeroRecentSessions } from "./HeroRecentSessions.tsx";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
 import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
@@ -1122,6 +1124,23 @@ export function apply(ctx: Context): void {
         locale: NS,
       },
       WorkspacePicker,
+    ),
+  );
+  ctx.slots.inject("conversation.hero.recent", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.hero.recent",
+        children: {
+          "workspace.hero.recent.identity": { kind: "list", scope: "root" },
+        },
+        inject: (): HeroRecentSessionsInjected => ({
+          openSession: (id) => {
+            uiWorkspace.openSession(id);
+          },
+        }),
+        locale: NS,
+      },
+      HeroRecentSessions,
     ),
   );
 }

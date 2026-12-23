@@ -44,7 +44,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   border-top-left-radius: var(--dsw-radius-panel);
   border-top-right-radius: var(--dsw-radius-panel);
   background: var(--dsw-alias-bg-layer-1);

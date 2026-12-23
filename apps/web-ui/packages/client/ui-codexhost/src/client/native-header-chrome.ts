@@ -393,10 +393,10 @@ export function startNativeHeaderChromeBridge(
   const computeState = (): NativeHeaderChromeState => {
     const phone = doc.querySelector<HTMLElement>("[data-phone]");
     const inGroupChat = isGroupChatVisible(doc, win);
-    syncHtmlActiveAttribute(phone !== null && !inGroupChat);
+    const covered = isCovered(options.panelInfo.getSnapshot().activePanelId);
+    syncHtmlActiveAttribute(phone !== null && !inGroupChat && !covered);
 
-    if (phone === null || inGroupChat) return HIDDEN_STATE;
-    if (isCovered(options.panelInfo.getSnapshot().activePanelId)) return HIDDEN_STATE;
+    if (phone === null || inGroupChat || covered) return HIDDEN_STATE;
 
     if (phone.hasAttribute("data-dragging")) return HIDDEN_STATE;
     if (doc.querySelector("[data-phone-drawer][data-open]") !== null) return HIDDEN_STATE;
@@ -511,13 +511,18 @@ export function startNativeHeaderChromeBridge(
 
   const unsubscribeAction = bridge.onAction(({ id }) => {
     if (disposed) return;
+    const current = computeState();
+    if (!current.visible) return;
     if (id === "toggleLeftSidebar") {
+      if (current.leading === null) return;
       const btn =
         findLeadingButton(doc, win) ??
         doc.querySelector<HTMLButtonElement>("[data-shell-leading] button");
       if (btn !== null && !btn.disabled) btn.click();
       return;
     }
+    const trailingButton = current.trailing?.buttons.find((button) => button.id === id);
+    if (trailingButton === undefined || trailingButton.disabled) return;
     const corner = findHeaderCorner(doc, win);
     if (corner === null) return;
     if (id === "newSession") {

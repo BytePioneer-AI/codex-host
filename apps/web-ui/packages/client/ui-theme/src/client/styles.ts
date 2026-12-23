@@ -26,14 +26,14 @@ function isWindowsBrowser(): boolean {
  * @param _ctx - Owning plugin context.
  */
 export function installThemeStyles(_ctx: Context): void {
-  // Stamp `data-platform="win32"` on plain Windows Web sessions when no native
-  // host shell already set a platform marker so Windows typography and scrollbar
-  // rules apply identically across Web and Desktop WebView2.
+  // Stamp `data-dsh-os="win32"` on Windows browsers so Windows typography and
+  // scrollbar rules apply across Web and Desktop WebView2 without touching
+  // `data-platform` (which is reserved for native desktop shells).
   if (
     typeof document !== "undefined" &&
-    !document.documentElement.hasAttribute("data-platform") &&
+    !document.documentElement.hasAttribute("data-dsh-os") &&
     isWindowsBrowser()
   ) {
-    document.documentElement.setAttribute("data-platform", "win32");
+    document.documentElement.setAttribute("data-dsh-os", "win32");
   }
 }

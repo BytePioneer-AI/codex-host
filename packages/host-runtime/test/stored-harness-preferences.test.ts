@@ -44,10 +44,7 @@ it("retries each selection category independently across legacy markers, outages
   });
   const migrated = new Set([id]);
   const original = structuredClone(values);
-  const migrate = storedPreferenceModelMigration({
-    ...input,
-    migrationVersions: { model: { [id]: 2 }, thinking: { [id]: 1 } },
-  });
+  const migrate = storedPreferenceModelMigration(input);
   const retry = async () => {
     Object.assign(adapter, {
       catalog: harnessModelCatalogSchema.parse({
@@ -77,7 +74,10 @@ it("retries each selection category independently across legacy markers, outages
   expect(values).toEqual(original);
   expect([...migrated]).toEqual([id]);
   ready = true;
-  await storedPreferenceModelMigration(input)(values, migrated);
+  await storedPreferenceModelMigration({
+    ...input,
+    migrationVersions: { model: { [id]: 1 }, thinking: { [id]: 0 } },
+  })(values, migrated);
   expect(values).toEqual(original);
   expect([...migrated]).toEqual([id]);
   await retry();
@@ -141,3 +141,116 @@ it.each(["activeModel", "import"])(
     expect(migrated.has("pi:model:1")).toBe(true);
   },
 );
+
+it("recovers and persists embedded Thinking during model:2 migration idempotently while preferring explicit Thinking", async () => {
+  const id = "cursor-cli";
+  const recoveredId = harnessThinkingOptionIdSchema.parse("effort=low,thinking=true");
+  const explicitId = harnessThinkingOptionIdSchema.parse("effort=high,thinking=true");
+  const catalog = harnessModelCatalogSchema.parse({
+    defaultModel: { id: "alpha" },
+    models: [
+      {
+        ref: { id: "alpha" },
+        label: "Alpha",
+        supportedThinkingOptionIds: [recoveredId, explicitId],
+      },
+    ],
+    thinkingOptions: [
+      { id: recoveredId, label: "Low" },
+      { id: explicitId, label: "High" },
+    ],
+  });
+  const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse(id)), {
+    catalog,
+    normalizeStoredModelRef: (ref: { id: string }) =>
+      ref.id.startsWith("legacy-alpha") ? { id: "alpha" } : undefined,
+    recoverStoredThinkingOption: (stored: { id: string }) =>
+      stored.id === "legacy-alpha-thinking" ? recoveredId : undefined,
+  });
+  const migrate = storedPreferenceModelMigration({
+    adapters: new Map([[id, adapter]]),
+    catalogs: new WeakMap(),
+    loadAdapters: async () => undefined,
+    inspectCodex: async () => undefined,
+  });
+
+  const values = harnessPreferenceValuesSchema.parse({
+    favorites: {},
+    newThread: { byHarness: { [id]: { model: { id: "legacy-alpha-thinking" } } } },
+    delegation: {
+      byHarness: { [id]: { model: { id: "legacy-alpha-thinking" }, thinkingOptionId: explicitId } },
+    },
+  });
+  const migrated = new Set<string>([`${id}:thinking:1`]);
+
+  // First migration recovers embedded Thinking for newThread and preserves explicit delegation Thinking.
+  await migrate(values, migrated);
+  expect(values.newThread?.byHarness[id]).toEqual({
+    model: { id: "alpha" },
+    thinkingOptionId: recoveredId,
+  });
+  expect(values.delegation?.byHarness[id]).toEqual({
+    model: { id: "alpha" },
+    thinkingOptionId: explicitId,
+  });
+  expect(migrated.has(`${id}:model:2`)).toBe(true);
+
+  // Second migration is strictly idempotent.
+  const snapshot = structuredClone(values);
+  const migratedSnapshot = new Set(migrated);
+  await migrate(values, migrated);
+  expect(values).toEqual(snapshot);
+  expect(migrated).toEqual(migratedSnapshot);
+});
+
+it("keeps original Model Ref when recovered Thinking cannot be verified against catalog metadata", async () => {
+  const id = "cursor-cli";
+  const recoveredId = harnessThinkingOptionIdSchema.parse("effort=low,thinking=true");
+  let verified = false;
+  const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse(id)), {
+    normalizeStoredModelRef: (ref: { id: string }) =>
+      ref.id === "legacy-alpha-thinking" ? { id: "alpha" } : undefined,
+    recoverStoredThinkingOption: (stored: { id: string }) =>
+      stored.id === "legacy-alpha-thinking" ? recoveredId : undefined,
+  });
+  const migrate = storedPreferenceModelMigration({
+    adapters: new Map([[id, adapter]]),
+    catalogs: new WeakMap(),
+    loadAdapters: async () => undefined,
+    inspectCodex: async () => undefined,
+  });
+  const values = harnessPreferenceValuesSchema.parse({
+    favorites: {},
+    newThread: { byHarness: { [id]: { model: { id: "legacy-alpha-thinking" } } } },
+  });
+  const migrated = new Set<string>();
+  const run = async () => {
+    Object.assign(adapter, {
+      catalog: harnessModelCatalogSchema.parse({
+        defaultModel: { id: "alpha" },
+        thinkingOptionsScope: "activeModel",
+        models: [
+          {
+            ref: { id: "alpha" },
+            label: "Alpha",
+            ...(verified ? { supportedThinkingOptionIds: [recoveredId] } : {}),
+          },
+        ],
+        thinkingOptions: [{ id: recoveredId, label: "Low" }],
+      }),
+    });
+    await migrate(values, migrated);
+  };
+
+  await run();
+  expect(values.newThread?.byHarness[id]).toEqual({ model: { id: "legacy-alpha-thinking" } });
+  expect(migrated.has(`${id}:model:2`)).toBe(false);
+
+  verified = true;
+  await run();
+  expect(values.newThread?.byHarness[id]).toEqual({
+    model: { id: "alpha" },
+    thinkingOptionId: recoveredId,
+  });
+  expect(migrated.has(`${id}:model:2`)).toBe(true);
+});

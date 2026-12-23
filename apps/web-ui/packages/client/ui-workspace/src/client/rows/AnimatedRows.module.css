@@ -35,12 +35,12 @@
   visibility: hidden;
   transform: translate3d(var(--row-glide-x, 0px), var(--row-glide-y, 0px), 0);
   transition:
-    transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 165ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 165ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 165ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 125ms ease,
-    visibility 0s linear 125ms;
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 90ms ease,
+    visibility 0s linear 90ms;
 }
 
 :global(body[data-codexhost-wallpaper]) .glidePill {

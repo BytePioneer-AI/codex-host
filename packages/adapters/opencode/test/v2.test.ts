@@ -17,8 +17,16 @@ import {
   type HostEvent,
 } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
-import { hostTurnIdSchema, nativeCheckpointRefSchema } from "@codexhost/shared-contracts";
-import { encodeOpenCodeModelRef, encodeOpenCodeVariant } from "../src/model-catalog.js";
+import {
+  harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
+  nativeCheckpointRefSchema,
+} from "@codexhost/shared-contracts";
+import {
+  OPENCODE_DEFAULT_VARIANT_ID,
+  encodeOpenCodeModelRef,
+  encodeOpenCodeVariant,
+} from "../src/model-catalog.js";
 import { openCodeMajor, openCodeVersion } from "../src/version.js";
 import { assistantItems, projectHistory, readHistory, readMessages } from "../src/v2/history.js";
 import { v2Catalog, v2Locator, v2Permissions, v2Ref, v2State } from "../src/v2/state.js";
@@ -199,7 +207,7 @@ describe("OpenCode v2 Thinking state", () => {
 
   it("reads the native default variant as the catalog's Default option", () => {
     const state = stateFor(["high", "low"], "default");
-    expect(state.effectiveThinkingOptionId).toBe(encodeOpenCodeVariant(undefined));
+    expect(state.effectiveThinkingOptionId).toBe(OPENCODE_DEFAULT_VARIANT_ID);
     expect(state.availableThinkingOptions?.map((option) => option.id)).toContain(
       state.effectiveThinkingOptionId,
     );
@@ -207,13 +215,56 @@ describe("OpenCode v2 Thinking state", () => {
 
   it("keeps a variant the model itself names default", () => {
     const state = stateFor(["default", "high"], "default");
-    expect(state.effectiveThinkingOptionId).toBe(encodeOpenCodeVariant("default"));
+    expect(state.effectiveThinkingOptionId).toBe("default");
+    expect(state.availableThinkingOptions?.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "default",
+      "high",
+    ]);
   });
 
-  it("keeps an explicit variant's own option", () => {
-    expect(stateFor(["high", "low"], "high").effectiveThinkingOptionId).toBe(
-      encodeOpenCodeVariant("high"),
+  it("keeps an explicit variant's own option and escapes native ocv.* variants", () => {
+    expect(stateFor(["high", "low"], "high").effectiveThinkingOptionId).toBe("high");
+    expect(stateFor(["default", "ocv.default", "ocv.aGlnaA"], "ocv.default")).toMatchObject({
+      effectiveThinkingOptionId: "ocv.esc:ocv.default",
+    });
+    expect(stateFor(["default", "ocv.default", "ocv.aGlnaA"], "ocv.aGlnaA")).toMatchObject({
+      effectiveThinkingOptionId: "ocv.esc:ocv.aGlnaA",
+    });
+    expect(stateFor(["default", "ocv.default"], undefined).effectiveThinkingOptionId).toBe(
+      "ocv.default",
     );
+  });
+
+  it("omits effectiveThinkingOptionId when readback carries a variant unsupported by the model", () => {
+    const state = stateFor(["high"], "low");
+    expect(state.effectiveThinkingOptionId).toBeUndefined();
+    expect(state.availableThinkingOptions?.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "high",
+    ]);
+  });
+
+  it("skips v2 variants whose escaped ocv.esc: ID exceeds 128 characters without failing v2Catalog", () => {
+    const overlong = `ocv.${"高".repeat(14)}`;
+    const snapshot = v2Catalog([model("model", ["high", overlong, "ocv.default"])], null);
+    expect(snapshot.catalog.thinkingOptions.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(snapshot.catalog.models[0]?.supportedThinkingOptionIds).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(
+      v2State(
+        { ...info, model: { providerID: "test", id: "model", variant: overlong } },
+        snapshot,
+        "default",
+      ).effectiveThinkingOptionId,
+    ).toBeUndefined();
   });
 });
 
@@ -1384,9 +1435,221 @@ describe("OpenCode v2 Adapter open", () => {
       });
       await expect(
         resumed.value.execute({ type: "model.select", model: missingRef }),
-      ).resolves.toMatchObject({ ok: false });
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
       expect(client.model.list).toHaveBeenCalledTimes(3);
       await resumed.value.close();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("handles v2 create, live switch, readback, and per-Model Thinking validation", async () => {
+    const cwd = fs.realpathSync(os.tmpdir());
+    const modelWithDefault = {
+      id: "model-with-default",
+      providerID: "provider-1",
+      name: "Model With Default",
+      enabled: true,
+      variants: [{ id: "default" }, { id: "high" }, { id: "ocv.default" }],
+    };
+    const modelWithoutDefault = {
+      id: "model-without-default",
+      providerID: "provider-1",
+      name: "Model Without Default",
+      enabled: true,
+      variants: [{ id: "low" }],
+    };
+    const refWithDefault = encodeOpenCodeModelRef({
+      providerID: "provider-1",
+      modelID: "model-with-default",
+    });
+    const refWithoutDefault = encodeOpenCodeModelRef({
+      providerID: "provider-1",
+      modelID: "model-without-default",
+    });
+    let currentInfo: SessionInfo = {
+      ...info,
+      location: { directory: cwd },
+      model: { providerID: "provider-1", id: "model-with-default" },
+    };
+    const client = adapterClient(currentInfo, []);
+    client.model.list = vi.fn(async () => ({
+      data: structuredClone([modelWithDefault, modelWithoutDefault]),
+    }));
+    client.model.default = vi.fn(async () => ({ data: structuredClone(modelWithDefault) }));
+    const createCalls: Array<{ model?: { providerID: string; id: string; variant?: string } }> = [];
+    const switchCalls: Array<{
+      sessionID: string;
+      model: { providerID: string; id: string; variant?: string };
+    }> = [];
+    let defaultCreatedVariant: string | undefined;
+    (client.session as Record<string, unknown>).create = vi.fn(
+      async (input: { model?: { providerID: string; id: string; variant?: string } }) => {
+        createCalls.push(structuredClone(input));
+        currentInfo = {
+          ...info,
+          location: { directory: cwd },
+          model: input.model
+            ? {
+                providerID: input.model.providerID,
+                id: input.model.id,
+                ...(input.model.variant
+                  ? { variant: input.model.variant }
+                  : defaultCreatedVariant
+                    ? { variant: defaultCreatedVariant }
+                    : {}),
+              }
+            : undefined,
+        };
+        return structuredClone(currentInfo);
+      },
+    );
+    client.session.get = vi.fn(async () => structuredClone(currentInfo));
+    client.session.switchModel = vi.fn(
+      async (input: {
+        sessionID: string;
+        model: { providerID: string; id: string; variant?: string };
+      }) => {
+        switchCalls.push(structuredClone(input));
+        currentInfo = {
+          ...currentInfo,
+          model: {
+            providerID: input.model.providerID,
+            id: input.model.id,
+            ...(input.model.variant ? { variant: input.model.variant } : {}),
+          },
+        };
+        return structuredClone(currentInfo);
+      },
+    );
+
+    const adapter = new V2Adapter({});
+    try {
+      // 1. Unspecified thinking preserves server's native default variant ("high").
+      defaultCreatedVariant = "high";
+      const unspec = await adapter.open({ kind: "create", cwd, model: refWithDefault });
+      if (!unspec.ok) throw new Error(unspec.error.message);
+      expect(createCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+      });
+      expect(switchCalls).toHaveLength(0);
+      expect(unspec.value.initialState.effectiveThinkingOptionId).toBe("high");
+      await unspec.value.close();
+
+      // 2. Explicit ocv.default clears a server-provided default variant via switchModel.
+      const cleared = await adapter.open({
+        kind: "create",
+        cwd,
+        model: refWithDefault,
+        thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+      });
+      if (!cleared.ok) throw new Error(cleared.error.message);
+      expect(createCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+      });
+      expect(switchCalls.at(-1)).toEqual({
+        sessionID: info.id,
+        model: { providerID: "provider-1", id: "model-with-default" },
+      });
+      expect(cleared.value.initialState.effectiveThinkingOptionId).toBe("ocv.default");
+      await cleared.value.close();
+
+      // 3. Explicit literal "default" sends variant: "default" and reads back as literal "default".
+      defaultCreatedVariant = undefined;
+      const literal = await adapter.open({
+        kind: "create",
+        cwd,
+        model: refWithDefault,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+      });
+      if (!literal.ok) throw new Error(literal.error.message);
+      expect(createCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+        variant: "default",
+      });
+      expect(literal.value.initialState.effectiveThinkingOptionId).toBe("default");
+
+      // 4. Live switch between escaped native "ocv.default", clear ("ocv.default"), and literal "default".
+      await expect(
+        literal.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: encodeOpenCodeVariant("ocv.default"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(switchCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+        variant: "ocv.default",
+      });
+      await expect(
+        literal.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(switchCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+      });
+      await expect(
+        literal.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(switchCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+        variant: "default",
+      });
+
+      // 5. Reject variants supported only by another model, arbitrary strings, and legacy IDs on live select.
+      const switchCountBefore = switchCalls.length;
+      for (const rejectedId of ["low", "bogus-variant", "ocv.aGlnaA"]) {
+        await expect(
+          literal.value.execute({
+            type: "thinking.select",
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse(rejectedId),
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      }
+      expect(switchCalls).toHaveLength(switchCountBefore);
+      await literal.value.close();
+
+      // 6. Reject cross-model, arbitrary, and legacy variants on create without calling session.create.
+      const createCountBefore = createCalls.length;
+      for (const [modelRef, rejectedId] of [
+        [refWithDefault, "low"],
+        [refWithDefault, "bogus-variant"],
+        [refWithDefault, "ocv.aGlnaA"],
+        [refWithoutDefault, "default"],
+        [refWithoutDefault, "high"],
+      ] as const) {
+        await expect(
+          adapter.open({
+            kind: "create",
+            cwd,
+            model: modelRef,
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse(rejectedId),
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      }
+      expect(createCalls).toHaveLength(createCountBefore);
+
+      // 7. Readback for a model without literal "default" interprets native "default" as ocv.default.
+      defaultCreatedVariant = "default";
+      const withoutDefault = await adapter.open({
+        kind: "create",
+        cwd,
+        model: refWithoutDefault,
+        thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+      });
+      if (!withoutDefault.ok) throw new Error(withoutDefault.error.message);
+      expect(withoutDefault.value.initialState.effectiveThinkingOptionId).toBe("ocv.default");
+      await withoutDefault.value.close();
     } finally {
       await adapter.close();
     }

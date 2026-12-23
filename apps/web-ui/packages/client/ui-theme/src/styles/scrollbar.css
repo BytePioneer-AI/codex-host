@@ -27,6 +27,7 @@ body {
 
 /* Windows (Chromium / WebView2): use a clean 6px slim bar so thumbs remain easy
    to grab at 100%–150% DPI without falling back to the coarse native UA bar. */
+html[data-dsh-os="win32"] body,
 html[data-platform="win32"] body,
 html[data-windows-titlebar] body {
   --dsh-scrollbar-width: 6px;

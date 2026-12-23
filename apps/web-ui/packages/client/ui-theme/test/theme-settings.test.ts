@@ -248,25 +248,38 @@ describe("ui-theme font settings", () => {
     expect(unsafeScript.toLowerCase()).not.toContain("</script");
   });
 
-  it("does not stamp darwin as win32 when installing theme styles", () => {
-    const attrs = new Map<string, string>();
-    vi.stubGlobal("document", {
-      documentElement: {
-        hasAttribute: (name: string) => attrs.has(name),
-        setAttribute: (name: string, value: string) => {
-          attrs.set(name, value);
+  it("stamps data-dsh-os for Windows without setting data-platform when installing theme styles", () => {
+    const runForNavigator = (navigatorStub: Record<string, unknown>): Map<string, string> => {
+      const attrs = new Map<string, string>();
+      vi.stubGlobal("document", {
+        documentElement: {
+          hasAttribute: (name: string) => attrs.has(name),
+          setAttribute: (name: string, value: string) => {
+            attrs.set(name, value);
+          },
         },
-      },
-    });
-    vi.stubGlobal("navigator", {
+      });
+      vi.stubGlobal("navigator", navigatorStub);
+      try {
+        installThemeStyles({} as never);
+        return attrs;
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+
+    const darwinAttrs = runForNavigator({
       platform: "darwin",
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
     });
-    try {
-      installThemeStyles({} as never);
-      expect(attrs.has("data-platform")).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(darwinAttrs.has("data-dsh-os")).toBe(false);
+    expect(darwinAttrs.has("data-platform")).toBe(false);
+
+    const windowsAttrs = runForNavigator({
+      platform: "Win32",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+    expect(windowsAttrs.get("data-dsh-os")).toBe("win32");
+    expect(windowsAttrs.has("data-platform")).toBe(false);
   });
 });

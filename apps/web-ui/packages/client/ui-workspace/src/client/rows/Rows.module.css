@@ -280,6 +280,17 @@
   pointer-events: none;
 }
 
+/* Promote the mounted row fill onto its own CoreAnimation layer on Apple WebKit
+   so its rounded-rect pixels never rasterize into the shared `.content` tile
+   surface; unmounting detaches the layer atomically without partial dirty-rect
+   remnants. At most 1-2 rows mount `.rowSurface` at a time (selected / open menu). */
+@supports (font: -apple-system-body) {
+  .rowSurface {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+}
+
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
 .sessionRow:is(:focus-visible, :has(:focus-visible), .menuOpen) {
   --dsh-row-surface: color-mix(
@@ -970,10 +981,7 @@
     transform: translateY(-50%) translateX(4px);
     background: var(--dsh-row-surface);
     border-radius: var(--dsw-radius-sm);
-    transition:
-      opacity 130ms ease,
-      transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
-      visibility 0s linear 165ms;
+    transition: none;
   }
 
   .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
@@ -983,8 +991,8 @@
     opacity: 1;
     transform: translateY(-50%) translateX(0);
     transition:
-      opacity 135ms ease,
-      transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 110ms ease,
+      transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
       visibility 0s linear 0s;
   }
 

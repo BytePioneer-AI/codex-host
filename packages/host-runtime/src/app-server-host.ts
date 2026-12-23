@@ -1780,7 +1780,7 @@ export class AppServerHost {
         ? undefined
         : new SkillLibrary({
             home,
-            codexHome: environment.CODEX_HOME ?? path.join(home, ".codex"),
+            environment,
           });
     this.#skills?.subscribe((cwd) => {
       this.clientEvents.skillsChanged(cwd);
@@ -2038,7 +2038,8 @@ export class AppServerHost {
             !this.#officialRuntimeScope.owner.hasPendingServerRequest(threadId) &&
             this.#client.nativeChannel().interactions(threadId).length === 0 &&
             this.#pendingDelegationQuestions(threadId).length === 0,
-          mustStaySubscribed: (threadId) => this.#nativeThreadNeedsSubscription(threadId),
+          mustStaySubscribed: (threadId, ephemeral) =>
+            this.#nativeThreadNeedsSubscription(threadId, ephemeral),
           unsubscribe: async (threadId) => {
             const response = await this.#officialRuntime.unsubscribeIdleThread(threadId);
             if (isRecord(response.error)) {
@@ -5245,7 +5246,25 @@ export class AppServerHost {
     return run();
   }
 
-  async #nativeThreadNeedsSubscription(threadId: string): Promise<boolean> {
+  async #nativeThreadNeedsSubscription(threadId: string, ephemeral: boolean): Promise<boolean> {
+    if (ephemeral) {
+      // Ephemeral Threads support neither persisted Turn history nor queued submissions.
+      const read = await this.#officialRuntime.request("thread/read", {
+        threadId,
+        includeTurns: false,
+      });
+      const thread = isRecord(read.result) ? read.result.thread : undefined;
+      if (
+        !isRecord(thread) ||
+        thread.id !== threadId ||
+        thread.ephemeral !== true ||
+        !isRecord(thread.status) ||
+        typeof thread.status.type !== "string"
+      ) {
+        throw new Error("Codex did not return the ephemeral Thread status");
+      }
+      return thread.status.type !== "idle" && thread.status.type !== "systemError";
+    }
     // A new Thread has an anticipated rollout path before it has recoverable history.
     const turns = await this.#officialRuntime.request("thread/turns/list", {
       threadId,
@@ -5714,6 +5733,7 @@ export class AppServerHost {
           isRecord(params.item) &&
           params.item.type === "contextCompaction"))
     ) {
+      this.#observedSessionUsage.invalidateLive(params.threadId);
       this.#groups.threadCompacted(params.threadId);
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
@@ -9618,26 +9638,6 @@ export class AppServerHost {
       }
       if (request.method === "codexhost/update/status") {
         const result = updateStatusResultSchema.parse(await coordinator.status());
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-        return;
-      }
-      if (
-        request.method === "codexhost/update/macos-signing/status" ||
-        request.method === "codexhost/update/macos-signing/setup" ||
-        request.method === "codexhost/update/macos-signing/remove"
-      ) {
-        if (!coordinator.macosSigning) {
-          await this.#writer.json(
-            rpcError(request, -32090, "macOS local signing is unavailable on this Host"),
-          );
-          return;
-        }
-        const action = request.method.endsWith("/setup")
-          ? "setup"
-          : request.method.endsWith("/remove")
-            ? "remove"
-            : "status";
-        const result = await coordinator.macosSigning(action);
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
         return;
       }

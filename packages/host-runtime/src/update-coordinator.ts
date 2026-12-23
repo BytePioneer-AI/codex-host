@@ -807,8 +807,11 @@ export function createHostUpdateCoordinator(
     limit: number,
     signal?: AbortSignal,
   ): Promise<UpdateReleaseHistoryResult> {
-    const canReuseEtag = cachedReleaseHistory !== null && cachedReleaseHistory.capacity >= limit;
-    let nextEtag = canReuseEtag ? cachedReleaseHistory.etag : null;
+    const reusableCache =
+      cachedReleaseHistory !== null && cachedReleaseHistory.capacity >= limit
+        ? cachedReleaseHistory
+        : null;
+    let nextEtag = reusableCache ? reusableCache.etag : null;
     try {
       const fetcher =
         options.fetchRecentReleases ?? ((fetchOptions) => fetchRecentGitHubReleases(fetchOptions));
@@ -816,9 +819,9 @@ export function createHostUpdateCoordinator(
         limit,
         ...(signal ? { signal } : {}),
         ...(nextEtag ? { etag: nextEtag } : {}),
-        ...(canReuseEtag && cachedReleaseHistory
+        ...(reusableCache
           ? {
-              cachedReleases: cachedReleaseHistory.entries.map((entry) => ({
+              cachedReleases: reusableCache.entries.map((entry) => ({
                 version: entry.version,
                 tagName: `v${entry.version}`,
                 publishedAt: entry.publishedAt,

@@ -239,10 +239,10 @@ export class RelayV2MuxSession {
     this._readyWaiters = [];
   }
 
-  start() {
+  start({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
     this._closedByUser = false;
     this._clearTimers();
-    this._openSocket();
+    this._openSocket({ prePairedWs, pairedCdnBaseUrl });
   }
 
   retryNow() {
@@ -266,7 +266,10 @@ export class RelayV2MuxSession {
    * When `prePairedWs` is supplied, reuses the already-paired socket directly for the E2EE
    * handshake without closing and re-dialing.
    */
-  switchRelayUrl(nextRelayUrl, { prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+  switchRelayUrl(
+    nextRelayUrl,
+    { prePairedWs = null, pairedCdnBaseUrl = "", WebSocketImpl = null, pin = undefined } = {},
+  ) {
     if (this._closedByUser || !nextRelayUrl) {
       if (prePairedWs) {
         try {
@@ -277,8 +280,17 @@ export class RelayV2MuxSession {
       }
       return;
     }
-    if (nextRelayUrl === this.relayUrl && !prePairedWs) return;
+    if (
+      nextRelayUrl === this.relayUrl &&
+      !prePairedWs &&
+      (!WebSocketImpl || WebSocketImpl === this._WebSocket) &&
+      (pin === undefined || pin === this.pin)
+    ) {
+      return;
+    }
     this.relayUrl = nextRelayUrl;
+    if (WebSocketImpl) this._WebSocket = WebSocketImpl;
+    if (pin !== undefined) this.pin = pin;
     this._reconnectAttempt = 0;
     this._clearTimers();
     this._clearResumeState();

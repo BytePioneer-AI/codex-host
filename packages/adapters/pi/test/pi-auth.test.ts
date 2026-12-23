@@ -154,11 +154,65 @@ describe("Pi installer account discovery", () => {
     writeFileSync(
       path.join(core, "model-runtime.js"),
       `export const ModelRuntime = {
-         create: () => ({ getProviders: () => [{ id: "${provider}", auth: { oauth: {} } }] })
+         create: () => ({
+           getProviders: () => [{ id: "${provider}", auth: { oauth: {} } }],
+           async login(id, type, interaction, options) {
+             const deviceId = options?.getDeviceId?.();
+             if (!deviceId) throw new Error("Sign in with ChatGPT requires a device ID");
+             const url = "https://example.test/authorize?ext_agent_host_id=urn:uuid:" + deviceId;
+             interaction.notify({ type: "auth_url", url });
+             await interaction.prompt({ type: "manual_code", message: "Paste callback URL" });
+           }
+         })
        };`,
       "utf8",
     );
+    return core;
   }
+
+  it("persists Pi's global device ID before returning the ChatGPT authorization URL and reuses it", async () => {
+    const { bin, install, current, environment } = managedPi();
+    writeFileSync(current, "1.11.0", "utf8");
+    const core = writeRuntime(path.join(install, "releases/1.11.0"), "openai");
+    const agentDir = environment.PI_CODING_AGENT_DIR;
+    const settingsPath = path.join(agentDir, "settings.json");
+    writeFileSync(settingsPath, "{}", "utf8");
+    writeFileSync(
+      path.join(core, "settings-manager.js"),
+      `import { randomUUID } from "node:crypto";
+       import { readFileSync, writeFileSync } from "node:fs";
+       export const SettingsManager = {
+         create(cwd, dir, options) {
+           if (dir !== ${JSON.stringify(agentDir)} || options?.projectTrusted !== false) {
+             throw new Error("Expected global Pi settings only");
+           }
+           const file = ${JSON.stringify(settingsPath)};
+           const settings = JSON.parse(readFileSync(file, "utf8"));
+           return {
+             getOrCreateDeviceId() { return settings.deviceId ??= randomUUID(); },
+             async flush() {
+               await new Promise(setImmediate);
+               writeFileSync(file, JSON.stringify(settings), "utf8");
+             }
+           };
+         }
+       };`,
+      "utf8",
+    );
+    const auth = createPiAuthCapability({ command: path.join(bin, "pi.cmd"), environment });
+    await auth.handle({ harnessId, action: "status" });
+    expect(readFileSync(settingsPath, "utf8")).toBe("{}");
+    const start = () => auth.handle({ harnessId, action: "loginStart", methodId: "oauth:openai" });
+    const first = await start();
+    expect(first.error).toBeUndefined();
+    const { deviceId } = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(deviceId).toBeTruthy();
+    const verificationUri = `https://example.test/authorize?ext_agent_host_id=urn:uuid:${deviceId}`;
+    expect(first.activeLogin).toMatchObject({ state: "waiting", verificationUri });
+    await auth.handle({ harnessId, action: "loginCancel", loginId: first.activeLogin!.loginId });
+    expect((await start()).activeLogin).toMatchObject({ state: "waiting", verificationUri });
+    auth.dispose?.();
+  });
 
   it.each(["pi.cmd", "pi.ps1"])("reads the active Pi account via %s", async (name) => {
     const { bin, install, environment } = managedPi();

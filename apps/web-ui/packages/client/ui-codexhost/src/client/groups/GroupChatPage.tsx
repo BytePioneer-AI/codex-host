@@ -1104,8 +1104,6 @@ export function GroupChatPage({
       const { steerResults } = await groupStore.postMessage(params);
       if (steerResults?.some((r) => r.status === "unconfirmed")) {
         groupStore.showNotice(translateRef.current("queue.steerUnconfirmed"));
-      } else if (params.steer && steerResults?.some((r) => r.status === "queued")) {
-        groupStore.showNotice(translateRef.current("queue.steerWaiting"));
       }
     },
     [groupStore],
@@ -1435,14 +1433,12 @@ export function GroupChatPage({
           ...target,
           triggerSeq: source.triggerSeq,
         });
-        if (!steered) {
-          const key =
-            status === "unconfirmed"
-              ? "queue.steerUnconfirmed"
-              : status === "queued"
-                ? "queue.steerWaiting"
-                : "queue.steerChanged";
-          groupStore.showNotice(translateRef.current(key));
+        if (!steered && status !== "queued") {
+          groupStore.showNotice(
+            translateRef.current(
+              status === "unconfirmed" ? "queue.steerUnconfirmed" : "queue.steerChanged",
+            ),
+          );
         }
       } catch {
         groupStore.showNotice(translateRef.current("queue.steerChanged"));

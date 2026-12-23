@@ -871,14 +871,22 @@ export function createUsageReceiptDialog(
     if (event.target === dialog) close();
   });
 
-  const onDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && (dialog.open || dialog.hasAttribute("open"))) {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
+  const onEscapeKeyDown = (event: KeyboardEvent): void => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      (!dialog.open && !dialog.hasAttribute("open"))
+    ) {
+      return;
     }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    close();
   };
-  document.addEventListener("keydown", onDocumentKeyDown, { signal });
+  dialog.addEventListener("keydown", onEscapeKeyDown, { signal });
+  document.addEventListener("keydown", onEscapeKeyDown, { capture: true, signal });
   signal.addEventListener("abort", close, { once: true });
 
   function renderDialog(

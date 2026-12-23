@@ -4,6 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionCard } from "../src/client/ConnectionCard.tsx";
 import { RelayControl, parseRelayHealthHistory } from "../src/client/RelayControl.tsx";
+import {
+  resolveRemotePeerUpgradeDisplay,
+  upgradePhaseLabel,
+} from "../src/client/RemotePeersPanel.tsx";
 import { en, zh } from "../src/client/locales.ts";
 import {
   buildRelayV2AccessLink,
@@ -644,5 +648,95 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
     ).toBe("v1");
     expect(container.querySelector("[data-relay-v2-upgrade-card]")).not.toBeNull();
+  });
+});
+
+describe("RemotePeersPanel upgrade display state", () => {
+  const t = ((key: string, vars?: Record<string, unknown>) => {
+    const template = zh[key as keyof typeof zh] ?? key;
+    if (!vars) return template;
+    return Object.entries(vars).reduce(
+      (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+      template,
+    );
+  }) as Parameters<typeof upgradePhaseLabel>[1];
+
+  const longError =
+    "Launcher exited before the background Updater started; updater log: /Users/example/.codexhost/logs/updater.log";
+
+  it("shows starting phase and hides stale failure row while a retry request is pending", () => {
+    const failedUpgrade = {
+      phase: "failed" as const,
+      path: "peer-api" as const,
+      error: longError,
+      updatedAt: 1_700_000_000_000,
+    };
+
+    expect(
+      resolveRemotePeerUpgradeDisplay(failedUpgrade, {
+        requestPending: false,
+        dismissed: false,
+        t,
+      }),
+    ).toEqual({
+      upgrading: false,
+      activeUpgradePhase: undefined,
+      activeUpgradeLabel: undefined,
+      upgradeSucceeded: false,
+      upgradeFailed: true,
+    });
+
+    expect(
+      resolveRemotePeerUpgradeDisplay(failedUpgrade, {
+        requestPending: true,
+        dismissed: false,
+        t,
+      }),
+    ).toEqual({
+      upgrading: true,
+      activeUpgradePhase: "starting",
+      activeUpgradeLabel: zh["remotePeers.upgrade.phase.starting"],
+      upgradeSucceeded: false,
+      upgradeFailed: false,
+    });
+  });
+
+  it("never puts raw upgrade.error into compact upgradePhaseLabel", () => {
+    const label = upgradePhaseLabel(
+      {
+        phase: "failed",
+        path: "peer-api",
+        error: longError,
+        updatedAt: 1_700_000_000_000,
+      },
+      t,
+    );
+    expect(label).toBe(zh["remotePeers.upgrade.retry"]);
+    expect(label).not.toContain(longError);
+  });
+
+  it("preserves active upgrade phase labels during active updates", () => {
+    expect(
+      resolveRemotePeerUpgradeDisplay(
+        {
+          phase: "downloading",
+          path: "peer-api",
+          downloadedBytes: 42,
+          totalBytes: 100,
+          updatedAt: 1_700_000_000_000,
+        },
+        {
+          requestPending: true,
+          dismissed: false,
+          t,
+        },
+      ),
+    ).toEqual({
+      upgrading: true,
+      activeUpgradePhase: "downloading",
+      activeUpgradeLabel: "下载中 42%",
+      upgradeSucceeded: false,
+      upgradeFailed: false,
+    });
   });
 });

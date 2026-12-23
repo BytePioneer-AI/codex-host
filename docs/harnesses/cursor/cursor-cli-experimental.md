@@ -54,15 +54,23 @@ integration. [CLI ACP](https://cursor.com/docs/cli/acp) is the selected interfac
   history does not prove tools or delegation had no side effects.
 - Structured Edit Diff for successful tools carrying native ACP diff content,
   including new files and updates, in live output and native history replay.
-- Dynamic native parameterized model catalog and Thinking selection. Native
-  `thought_level` parameters become complete selectable combinations (for example,
-  thinking on/off plus effort); Model refs encode the model identity and, when
-  supported, the `fast` toggle (`fast=false` / `fast=true`), keeping session-scoped
-  `model_config` parameters such as `context` out of the Ref so inspection and live
-  Session catalogs stay consistent. For models that support Fast, selecting the normal
-  entry explicitly writes `fast=false` so the native Session stays in sync with the Fast
-  toggle. Selecting a Model, Thinking option, or execution mode that is already active
-  still publishes session state, so Desktop can confirm it.
+- Dynamic native parameterized model catalog and Thinking selection. Model Refs
+  expose Cursor's opaque native `model.value` verbatim (using a reversible
+  `cursor-native:` UTF-8 percent-escape with `~` encoded when a native value
+  collides with `~fast`/`~ultrafast`, `cursor.`, `cursor-native:`, or control
+  characters). When a model advertises a `fast` toggle (`true`/`false`), the
+  normal entry uses `{ id }` and the Fast entry uses `{ id, serviceTier: "priority" }`
+  via `fastModel`, while session-scoped `model_config` parameters such as `context`
+  stay out of the Ref so inspection and live Session catalogs stay consistent.
+  Selecting a Model re-verifies live `configOptions` after the native model switch,
+  explicitly writes `fast=false` for the normal tier when the target model exposes
+  Fast, and rejects unsupported `priority` or unknown `ultrafast` tiers. Native
+  `thought_level` parameters and `optimize_for` (`model_config`) become complete
+  selectable Thinking combinations with canonical sorted IDs
+  (`encodedKey=encodedValue,...`, RFC 3986 unreserved UTF-8 percent-encoding) while
+  executing native `configOptions` in Cursor's original order. Selecting a Model,
+  Thinking option, or execution mode that is already active still publishes session
+  state, so Desktop can confirm it.
 - Native advertised slash commands and skills through ACP `available_commands_update`.
   Custom commands keep normal Turn identity; `/copy-request-id` can complete without
   creating a native user Turn.
@@ -254,23 +262,38 @@ native extensions, not fabricated RPC methods.
 | Context compaction | The interactive CLI command is not part of the ACP slash-command handler; no native ACP compaction operation is implemented. Sending `/compact` as plain model text is not compaction. |
 
 The model catalog comes from native configuration, including each model's own
-Thinking parameter choices. Multiple `thought_level` parameters remain a complete
-combination instead of silently dropping the thinking toggle when effort also
-exists. Selecting a combination writes only those native parameters, confirms each
+Thinking parameter choices. Multiple `thought_level` parameters (and
+`optimize_for` under `model_config`) remain a complete combination instead of
+silently dropping the thinking toggle when effort also exists. Canonical
+Thinking IDs sort raw keys in deterministic code-unit order and UTF-8
+percent-encode non-unreserved bytes (`encodedKey=encodedValue,...`), while
+preserving Cursor's native `configOptions` order when applying updates.
+Combinations are capped at 64 entries and 128 UTF-16 code units; unrepresentable
+entries are skipped without truncation or hashing, and an active unrepresentable
+configuration is omitted rather than projected onto another option. Selecting a
+Thinking option matches only the active model's advertised combinations (blocking
+non-Thinking parameters such as `fast`, `context`, or `mode`), confirms each
 response, and publishes the actual state after each write. A later rejected write
 leaves the already confirmed state visible. Model changes clear stale Thinking
 when the new model lacks it; selecting Thinking remains permitted during an active
 Turn, with native acceptance determining the result.
 
-Opaque Model refs encode the model identity and, when offered, its `fast` selection
-(`fast=false` or `fast=true`), leaving other `model_config` parameters such as `context`
-to Cursor's own per-model settings. Stored legacy bracketed refs carrying additional
-parameters are normalized to the matching catalog entry on read, and explicit bracketed
-selections are validated against native parameter metadata before modifying session
-configuration. Unavailable/fixed parameters that the current native catalog no longer
-exposes fail explicitly instead of being discarded. Older CLI releases that ignore
-parameterized-picker negotiation keep native variant selection and advertise no
-unsupported Thinking options.
+Model Refs carry Cursor's native `model.value` as an unsplit identifier (escaping
+only reserved collisions via `cursor-native:` with `~` encoded as `%7E`) and
+represent the optional `fast` toggle with `serviceTier: "priority"`, leaving other
+`model_config` parameters such as `context` to Cursor's own per-model settings.
+After switching models, the session re-checks live `configOptions` to confirm Fast
+support and state before writing `fast=true` or `fast=false`, keeping already
+confirmed native state published if a subsequent step fails. Stored legacy
+`cursor.<base64url>` Model Refs and Thinking IDs normalize to the matching current
+catalog entry on read (preferring exact native `model.value` matches before
+parsing legacy bracketed parameters, and requiring complete Thinking-combination
+matches), and legacy parameterized Model Refs recover canonical Thinking IDs when
+applicable. Explicit legacy bracketed selections remain validated against native
+parameter metadata before modifying session configuration; unavailable or fixed
+parameters fail explicitly instead of being discarded. Older CLI releases that
+ignore parameterized-picker negotiation keep native variant selection and
+advertise no unsupported Thinking options.
 
 Commands are accepted only from the native Session's latest advertised catalog.
 The adapter forwards the original slash text and arguments to Cursor. It does not

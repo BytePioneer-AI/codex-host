@@ -552,12 +552,8 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
-  MACOS_SIGNING_REMOVE_METHOD,
-  MACOS_SIGNING_SETUP_METHOD,
-  MACOS_SIGNING_STATUS_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
   UPDATE_SEMVER_PATTERN,
-  macosLocalSigningStatusSchema,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
   updateCheckResultSchema,
@@ -573,7 +569,6 @@ export {
   updateServiceRecoverySchema,
 } from "./updates.js";
 export type {
-  MacOsLocalSigningStatus,
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
   UpdateCheckResult,

@@ -13,7 +13,7 @@
   flex-direction: column;
   gap: 0;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
   box-shadow: var(--dsw-elevation-prominent);
   /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens. The
      declaration sits on the card rather than on `.scrollable .viewport`
@@ -133,7 +133,14 @@
   flex-direction: column;
   margin-top: 3px;
   padding-top: 3px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-border-l2) 65%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  .footer {
+    border-top-color: var(--dsw-alias-border-l2);
+  }
 }
 
 .searchRows {
@@ -364,9 +371,15 @@
 /* Separator cell (figma 122:9481): py 4 / px 2 around the hairline. l2, not
  * l1, for the same reason as .footer: l1 is near-invisible on this surface. */
 .separator {
-  height: 0.5px;
+  height: var(--dsw-hairline-width);
   margin: 3px 2px;
-  background: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-border-l2) 65%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  .separator {
+    background: var(--dsw-alias-border-l2);
+  }
 }
 
 /* A data separator directly followed by a row that starts a group draws one

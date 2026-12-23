@@ -239,10 +239,11 @@ export class ChRealtime {
     } else if (event.type === "changed") {
       if (
         event.method === "codexhost/thread/usage/updated" ||
-        event.method === "thread/tokenUsage/updated"
+        event.method === "thread/tokenUsage/updated" ||
+        event.method === "thread/compacted"
       ) {
         if (this.online && this.watched.has(event.threadId)) this.callbacks.usage(event.threadId);
-        return;
+        if (event.method !== "thread/compacted") return;
       }
       if (event.method === "thread/closed") return;
       if (event.method === "turn/started" || event.method === "turn/completed")

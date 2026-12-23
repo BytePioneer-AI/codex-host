@@ -27,6 +27,7 @@ import {
   catalogModelForRef,
 } from "@codexhost/shared-contracts";
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
+import { brokerRequestOrder, BrokerRequestQueue } from "./request-queue.js";
 import {
   HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
   HARNESS_BROKER_MAX_FRAME_BYTES,
@@ -56,6 +57,7 @@ import {
   sessionCommandExecuteParamsSchema,
   sessionExecuteParamsSchema,
   sessionParamsSchema,
+  sessionReadCapabilitiesParamsSchema,
   subagentReadSnapshotSchema,
 } from "./validation.js";
 
@@ -92,7 +94,7 @@ interface ConnectionState {
   outputSequence: number;
   sessions: Set<string>;
   sessionImportCandidates?: readonly HarnessSessionImportCandidate[];
-  queue: Promise<void>;
+  queue: BrokerRequestQueue;
   queuedFrames: number;
   closed: boolean;
 }
@@ -329,6 +331,7 @@ function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object
     sessionGeneration: record.generation,
     capabilities: record.session.capabilities,
     readCapabilities: true,
+    acceptsSteerConfirmation: true,
     readBackgroundWork: record.session.hasBackgroundWork !== undefined,
     readAccountCredits: record.session.readAccountCredits !== undefined,
     supportsIndependentSnapshotRead:
@@ -466,7 +469,7 @@ export async function startHarnessBrokerServer(input: {
       inputSequence: 0,
       outputSequence: 0,
       sessions: new Set(),
-      queue: Promise.resolve(),
+      queue: new BrokerRequestQueue(),
       queuedFrames: 0,
       closed: false,
     };
@@ -1176,8 +1179,13 @@ export async function startHarnessBrokerServer(input: {
         return result;
       }
       if (request.method === "session.readCapabilities") {
-        const session = requireSession(request.params).session;
-        return session.readCapabilities ? session.readCapabilities() : session.capabilities;
+        const params = sessionReadCapabilitiesParamsSchema.parse(request.params);
+        const { session } = requireSession(params);
+        return session.readCapabilities
+          ? session.readCapabilities(
+              params.requireConfirmation ? { requireConfirmation: true } : undefined,
+            )
+          : session.capabilities;
       }
       if (request.method === "session.readBackgroundWork") {
         return requireSession(request.params).session.hasBackgroundWork?.() ?? false;
@@ -1304,18 +1312,6 @@ export async function startHarnessBrokerServer(input: {
         });
       }
     };
-    // Stop and interaction answers must reach the adapter while a steer still waits for native
-    // consumption; serializing those behind the steer would stall a user-visible Stop.
-    const isUrgent = (request: HarnessBrokerRequest): boolean => {
-      if (request.method !== "session.execute") return false;
-      const params = sessionExecuteParamsSchema.safeParse(request.params);
-      if (!params.success) return false;
-      const command = brokerHostCommandSchema.safeParse(params.data.command);
-      return (
-        command.success &&
-        (command.data.type === "turn.cancel" || command.data.type === "interaction.respond")
-      );
-    };
     consumeBrokerFrames(
       socket,
       (raw) => {
@@ -1331,8 +1327,8 @@ export async function startHarnessBrokerServer(input: {
           scheduleIdle();
         };
         if (!state.authenticated) {
-          state.queue = state.queue
-            .then(async () => {
+          void state.queue
+            .run("serial", async () => {
               const hello = harnessBrokerHelloSchema.safeParse(raw);
               if (
                 !hello.success ||
@@ -1389,16 +1385,10 @@ export async function startHarnessBrokerServer(input: {
           });
           return;
         }
-        if (isUrgent(parsed.data)) {
-          void dispatch(parsed.data)
-            .finally(release)
-            .catch(() => {
-              socket.destroy();
-            });
-          return;
-        }
-        state.queue = state.queue
-          .then(() => dispatch(parsed.data))
+        void state.queue
+          .run(brokerRequestOrder(parsed.data.method, parsed.data.params), () =>
+            dispatch(parsed.data),
+          )
           .finally(release)
           .catch(() => {
             socket.destroy();

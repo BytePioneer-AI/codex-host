@@ -837,3 +837,131 @@ func TestAdminNodesGetPutValidationAndInstantReload(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAdminNodesPreservesAndUpdatesPinnedNodes(t *testing.T) {
+	dir := t.TempDir()
+	nodesPath := filepath.Join(dir, "nodes.json")
+	pin1 := "AbCdEf0123456789_-abcdefghijklmnopqrstuvwxyz"[:43]
+	pin2 := "ZyXwVu9876543210-_ABCDEFGHIJKLMNOPQRSTUVWXYZ"[:43]
+
+	initial := `{
+  "version": 1,
+  "updated": "2026-12-23T00:00:00Z",
+  "nodes": [
+    { "id": "us-1", "url": "https://us-1.example.com", "region": "us-west", "healthy": true }
+  ],
+  "pinnedNodes": [
+    { "id": "cn-1", "url": "https://8.8.8.10:28443", "pin": "` + pin1 + `", "region": "cn-east", "label": "Shanghai", "healthy": true }
+  ]
+}
+`
+	if err := os.WriteFile(nodesPath, []byte(initial), 0o640); err != nil {
+		t.Fatalf("write initial nodes.json: %v", err)
+	}
+
+	env := startTestRelay(t, Config{
+		Open:       true,
+		NodesFile:  nodesPath,
+		AdminToken: "ops-pinned-secret",
+	})
+	adminTS := httptest.NewServer(env.srv.AdminHandler())
+	defer adminTS.Close()
+
+	adminDo := func(method, path, body string) (*http.Response, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, adminTS.URL+path, r)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer ops-pinned-secret")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		return res, raw
+	}
+
+	// 1. GET /api/nodes includes pinnedNodes.
+	getRes, getRaw := adminDo(http.MethodGet, "/api/nodes", "")
+	if getRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/nodes status=%d body=%s", getRes.StatusCode, string(getRaw))
+	}
+	var got AdminNodesResponse
+	if err := json.Unmarshal(getRaw, &got); err != nil {
+		t.Fatalf("decode GET /api/nodes: %v", err)
+	}
+	if len(got.PinnedNodes) != 1 || got.PinnedNodes[0].ID != "cn-1" || got.PinnedNodes[0].Pin != pin1 {
+		t.Fatalf("unexpected initial pinnedNodes: %+v", got.PinnedNodes)
+	}
+
+	// Rotate on disk during the reload cooldown, before a public-only PUT.
+	if err := os.WriteFile(nodesPath, []byte(strings.Replace(initial, pin1, pin2, 1)), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. PUT /api/nodes omitting pinnedNodes preserves existing pinnedNodes!
+	putRes, putRaw := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}]}`)
+	if putRes.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/nodes without pinnedNodes status=%d body=%s", putRes.StatusCode, string(putRaw))
+	}
+	var kept AdminNodesResponse
+	_ = json.Unmarshal(putRaw, &kept)
+	if len(kept.Nodes) != 1 || kept.Nodes[0].ID != "hk-1" {
+		t.Fatalf("expected updated nodes=[hk-1], got %+v", kept.Nodes)
+	}
+	if len(kept.PinnedNodes) != 1 || kept.PinnedNodes[0].ID != "cn-1" || kept.PinnedNodes[0].Pin != pin2 {
+		t.Fatalf("expected pinnedNodes to be preserved when omitted, got %+v", kept.PinnedNodes)
+	}
+
+	// 3. PUT /api/nodes with invalid pinnedNodes returns 400 and leaves catalog untouched.
+	badRes, _ := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}],"pinnedNodes":[{"id":"bad","url":"https://10.0.0.1:8443","pin":"`+pin2+`"}]}`)
+	if badRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for private pinned IP, got %d", badRes.StatusCode)
+	}
+
+	// 4. PUT /api/nodes with valid pinnedNodes replaces them and refreshes /v2/nodes.json immediately.
+	updRes, updRaw := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}],"pinnedNodes":[{"id":"cn-2","url":"https://1.1.1.25:38443/","pin":"`+pin2+`","region":"cn-south","healthy":true}]}`)
+	if updRes.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/nodes with pinnedNodes status=%d body=%s", updRes.StatusCode, string(updRaw))
+	}
+	var updated AdminNodesResponse
+	_ = json.Unmarshal(updRaw, &updated)
+	if len(updated.PinnedNodes) != 1 || updated.PinnedNodes[0].ID != "cn-2" || updated.PinnedNodes[0].URL != "https://1.1.1.25:38443" || updated.PinnedNodes[0].Pin != pin2 {
+		t.Fatalf("unexpected replaced pinnedNodes: %+v", updated.PinnedNodes)
+	}
+
+	pubRes, err := http.Get(env.baseHTTP + "/v2/nodes.json")
+	if err != nil {
+		t.Fatalf("GET /v2/nodes.json: %v", err)
+	}
+	var pubDoc NodesDocument
+	_ = json.NewDecoder(pubRes.Body).Decode(&pubDoc)
+	_ = pubRes.Body.Close()
+	if len(pubDoc.PinnedNodes) != 1 || pubDoc.PinnedNodes[0].ID != "cn-2" || pubDoc.PinnedNodes[0].Pin != pin2 {
+		t.Fatalf("GET /v2/nodes.json pinnedNodes mismatch: %+v", pubDoc.PinnedNodes)
+	}
+
+	// 5. PUT /api/nodes with explicit empty pinnedNodes: [] clears pinnedNodes and omits it on /v2/nodes.json.
+	clrRes, clrRaw := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}],"pinnedNodes":[]}`)
+	if clrRes.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/nodes clear pinnedNodes status=%d body=%s", clrRes.StatusCode, string(clrRaw))
+	}
+	pubRes2, err := http.Get(env.baseHTTP + "/v2/nodes.json")
+	if err != nil {
+		t.Fatalf("GET /v2/nodes.json after clear: %v", err)
+	}
+	pubRaw2, _ := io.ReadAll(pubRes2.Body)
+	_ = pubRes2.Body.Close()
+	if strings.Contains(string(pubRaw2), `"pinnedNodes"`) {
+		t.Fatalf("expected cleared pinnedNodes to be omitted in /v2/nodes.json, got %s", string(pubRaw2))
+	}
+}

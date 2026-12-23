@@ -25,9 +25,12 @@ body {
     --dsw-font-family,
     -apple-system,
     BlinkMacSystemFont,
+    "Segoe UI Variable Text",
+    "Segoe UI Variable",
     "Segoe UI",
     "PingFang SC",
     "Hiragino Sans GB",
+    "Microsoft YaHei UI",
     "Microsoft YaHei",
     "Helvetica Neue",
     Helvetica,
@@ -43,14 +46,6 @@ body {
   background: var(--dsw-alias-bg-base, #ffffff);
   /* Supporting browsers insert CJK/Latin spacing in inherited prose. */
   text-autospace: normal;
-}
-
-/* Tauri macOS WKWebView light mode: `antialiased` disables CoreGraphics stem
-   darkening, thinning PingFang SC strokes on light surfaces. Restore native
-   smoothing on light surfaces while keeping `antialiased` in dark mode so
-   light-on-dark glyphs stay crisp rather than heavy. */
-html[data-tauri-shell][data-platform="darwin"] body:not([data-ds-dark-theme]) {
-  -webkit-font-smoothing: auto;
 }
 
 [data-codexhost-wallpaper-layer] {

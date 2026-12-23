@@ -45,15 +45,19 @@ import {
   harnessIdSchema,
   harnessPermissionModeIdSchema,
   nativeTurnRefSchema,
+  sameHarnessModelRef,
 } from "@codexhost/shared-contracts";
 import {
   cursorCapabilities,
   CURSOR_MODES,
   cursorCatalog,
   cursorConfiguredModelRef,
-  cursorModelSelection,
+  cursorModelRef,
   cursorModels,
+  isCursorFastOption,
   normalizeStoredCursorModelRef,
+  recoverStoredCursorThinkingOption,
+  resolveCursorModelSelection,
 } from "./models.js";
 import {
   CursorTransport,
@@ -68,7 +72,11 @@ import {
 } from "./native-history.js";
 import { CursorTurnOutput, cursorSnapshot } from "./projection.js";
 import { isCursorWritableIterableClosed } from "./stream-error.js";
-import { cursorThinking, cursorThinkingState } from "./thinking.js";
+import {
+  cursorThinking,
+  cursorThinkingState,
+  normalizeStoredCursorThinkingOptionId,
+} from "./thinking.js";
 import { CURSOR_COMMAND_CATALOG, cursorCommands, cursorCommandPrompt } from "./slash-commands.js";
 import { CursorInteractions } from "./interactions.js";
 import { cursorExecutionPolicy, cursorNativeSessionRef } from "./session-ref.js";
@@ -110,6 +118,8 @@ function rejected(code: HarnessError["code"], message: string): { ok: false; err
 const openingSessions = new WeakSet<CursorSession>();
 export class CursorAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCursorModelRef;
+  readonly normalizeStoredThinkingOptionId = normalizeStoredCursorThinkingOptionId;
+  readonly recoverStoredThinkingOption = recoverStoredCursorThinkingOption;
   readonly commandCatalog = CURSOR_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly subagents: HarnessSubagentCapability = {
@@ -726,21 +736,6 @@ export class CursorSession implements HarnessSession {
     }
     this.#configuring = true;
     try {
-      let selections: Array<[string, string]>;
-      if (command.type === "thinking.select") {
-        const option = cursorThinking(this.info.configOptions).find(
-          ({ id }) => id === command.thinkingOptionId,
-        );
-        if (!option)
-          return rejected("unsupported", "Thinking option is not available for this Cursor model");
-        selections = option.values;
-      } else if (command.type === "model.select") {
-        selections = cursorModelSelection(this.info, command.model.id);
-      } else {
-        if (!CURSOR_MODES.modes.some((mode) => mode.id === command.permissionModeId))
-          return rejected("invalidRequest", "Unknown Cursor execution mode");
-        selections = [["mode", command.permissionModeId]];
-      }
       let published = false;
       const publish = (): void => {
         published = true;
@@ -750,14 +745,14 @@ export class CursorSession implements HarnessSession {
           event: { type: "session.state.changed", state: structuredClone(this.initialState) },
         });
       };
-      for (const [configId, value] of selections) {
+      const applySelection = async (configId: string, value: string): Promise<void> => {
         // Recheck after each response: selecting a model may change other configuration values.
         if (
           this.info.configOptions?.some(
             (option) => option.id === configId && option.currentValue === value,
           )
         )
-          continue;
+          return;
         const result = await this.transport.configure(configId, value);
         if (
           !result.configOptions.some(
@@ -781,6 +776,44 @@ export class CursorSession implements HarnessSession {
         delete this.initialState.effectiveThinkingOptionId;
         Object.assign(this.initialState, cursorThinkingState(this.info));
         publish();
+      };
+
+      if (command.type === "thinking.select") {
+        const option = cursorThinking(this.info.configOptions).find(
+          ({ id }) => id === command.thinkingOptionId,
+        );
+        if (!option)
+          return rejected("unsupported", "Thinking option is not available for this Cursor model");
+        for (const [configId, value] of option.values) await applySelection(configId, value);
+      } else if (command.type === "model.select") {
+        const plan = resolveCursorModelSelection(this.info, command.model);
+        await applySelection("model", plan.nativeModel);
+        if (plan.expectedServiceTier !== undefined) {
+          // Re-verify Fast capability and state against the target model's live configOptions.
+          const liveFast = this.info.configOptions?.find(isCursorFastOption);
+          if (plan.expectedServiceTier === "priority") {
+            if (!liveFast) throw new Error("Cursor model does not support Fast mode");
+            await applySelection("fast", "true");
+          } else if (liveFast) {
+            await applySelection("fast", "false");
+          }
+          const expectedModel = cursorModelRef(
+            plan.nativeModel,
+            plan.expectedServiceTier === "priority" ? "priority" : undefined,
+          );
+          if (!sameHarnessModelRef(this.initialState.effectiveModel, expectedModel))
+            throw new Error("Cursor did not confirm model selection");
+        } else {
+          for (const [configId, value] of plan.selections.slice(1)) {
+            if (configId === "fast" && !this.info.configOptions?.find(isCursorFastOption))
+              throw new Error("Cursor model does not support Fast mode");
+            await applySelection(configId, value);
+          }
+        }
+      } else {
+        if (!CURSOR_MODES.modes.some((mode) => mode.id === command.permissionModeId))
+          return rejected("invalidRequest", "Unknown Cursor execution mode");
+        await applySelection("mode", command.permissionModeId);
       }
       // An already-applied selection is still a confirmation. Desktop waits for this event.
       if (!published) publish();

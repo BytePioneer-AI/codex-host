@@ -215,6 +215,7 @@ import {
   GroupWakeSuperseded,
   readOfficialGroupFinalResult,
   startOfficialGroupTurn,
+  steerOfficialGroupTurn,
 } from "./group-native-turns.js";
 import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
@@ -1780,7 +1781,7 @@ export class AppServerHost {
         ? undefined
         : new SkillLibrary({
             home,
-            codexHome: environment.CODEX_HOME ?? path.join(home, ".codex"),
+            environment,
           });
     this.#skills?.subscribe((cwd) => {
       this.clientEvents.skillsChanged(cwd);
@@ -2038,7 +2039,8 @@ export class AppServerHost {
             !this.#officialRuntimeScope.owner.hasPendingServerRequest(threadId) &&
             this.#client.nativeChannel().interactions(threadId).length === 0 &&
             this.#pendingDelegationQuestions(threadId).length === 0,
-          mustStaySubscribed: (threadId) => this.#nativeThreadNeedsSubscription(threadId),
+          mustStaySubscribed: (threadId, ephemeral) =>
+            this.#nativeThreadNeedsSubscription(threadId, ephemeral),
           unsubscribe: async (threadId) => {
             const response = await this.#officialRuntime.unsubscribeIdleThread(threadId);
             if (isRecord(response.error)) {
@@ -2213,23 +2215,26 @@ export class AppServerHost {
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
-      steerTurn: (member, turnId, context, imagePaths) =>
-        maintenanceOperation(() => this.#steerGroupTurn(member, turnId, context, imagePaths)),
+      steerTurn: (...args) => maintenanceOperation(() => this.#steerGroupTurn(...args)),
+      interruptTurn: async (member, turnId) => {
+        if (member.hostId) return this.#remoteGroupMembers.interruptTurn(member, turnId);
+        const { threadId } = member;
+        const params = { threadId, turnId };
+        const reply =
+          !options.externalOnly && (await this.#locateExternalThread(threadId)).kind === "official"
+            ? await this.#requestClientNative("turn/interrupt", params)
+            : await this.handleClientRequest("turn/interrupt", params);
+        if ("error" in reply) throw new Error(reply.error.message);
+      },
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
       trackRemoteMember: (hostId, id) => {
         this.#remoteGroupMembers.trackMember(hostId, id);
       },
-      untrackRemoteMember: (threadKey) => {
-        this.#remoteGroupMembers.untrackMember(threadKey);
-      },
-      cancelRemoteMonitor: (threadKey) => {
-        this.#remoteGroupMembers.cancelMonitor(threadKey);
-      },
-      cancelRemoteRoomMonitors: (roomId) => {
-        this.#remoteGroupMembers.cancelRoomMonitors(roomId);
-      },
+      untrackRemoteMember: (threadKey) => this.#remoteGroupMembers.untrackMember(threadKey),
+      cancelRemoteMonitor: (threadKey) => this.#remoteGroupMembers.cancelMonitor(threadKey),
+      cancelRemoteRoomMonitors: (roomId) => this.#remoteGroupMembers.cancelRoomMonitors(roomId),
       activeTurn: (id) =>
         id.includes("\0")
           ? this.#remoteGroupMembers.activeTurn(id)
@@ -3885,10 +3890,9 @@ export class AppServerHost {
       // Usage reads may wait on quota or history I/O. Track them for shutdown,
       // but do not let that optional inspection hold the Thread's routing queue.
       const sharedGroupNotification = isSharedGroupNotificationMethod(request.method);
-      const queueThreadId =
-        request.method === "codexhost/thread/usage/inspect" || sharedGroupNotification
-          ? undefined
-          : threadId;
+      const queueThreadId = sharedGroupNotification
+        ? undefined
+        : this.#desktopRequests.routingKey(request, threadId);
       this.#dispatchDesktopRequest(() =>
         this.#desktopRequests.run(queueThreadId, () =>
           this.#externalRuntime.idleRelease.runOperation(
@@ -5245,7 +5249,25 @@ export class AppServerHost {
     return run();
   }
 
-  async #nativeThreadNeedsSubscription(threadId: string): Promise<boolean> {
+  async #nativeThreadNeedsSubscription(threadId: string, ephemeral: boolean): Promise<boolean> {
+    if (ephemeral) {
+      // Ephemeral Threads support neither persisted Turn history nor queued submissions.
+      const read = await this.#officialRuntime.request("thread/read", {
+        threadId,
+        includeTurns: false,
+      });
+      const thread = isRecord(read.result) ? read.result.thread : undefined;
+      if (
+        !isRecord(thread) ||
+        thread.id !== threadId ||
+        thread.ephemeral !== true ||
+        !isRecord(thread.status) ||
+        typeof thread.status.type !== "string"
+      ) {
+        throw new Error("Codex did not return the ephemeral Thread status");
+      }
+      return thread.status.type !== "idle" && thread.status.type !== "systemError";
+    }
     // A new Thread has an anticipated rollout path before it has recoverable history.
     const turns = await this.#officialRuntime.request("thread/turns/list", {
       threadId,
@@ -5714,6 +5736,7 @@ export class AppServerHost {
           isRecord(params.item) &&
           params.item.type === "contextCompaction"))
     ) {
+      this.#observedSessionUsage.invalidateLive(params.threadId);
       this.#groups.threadCompacted(params.threadId);
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
@@ -6561,42 +6584,25 @@ export class AppServerHost {
     turnId: string,
     context: string,
     imagePaths: readonly string[],
+    beforeSend: () => void,
   ): Promise<boolean | "unconfirmed"> {
     const { threadId, hostId } = member;
     if (hostId !== undefined)
-      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths);
+      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths, beforeSend);
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
       if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
-      let sent = false;
-      try {
-        const response = await this.#requestOfficial(
-          "turn/steer",
-          {
-            threadId,
-            expectedTurnId: turnId,
-            input: [
-              { type: "text", text: context },
-              ...imagePaths.map((path) => ({ type: "localImage", path })),
-            ],
-          },
-          true,
-          () => {
-            sent = true;
-          },
-        );
-        if (response.error) return false;
-        return isRecord(response.result) && response.result.turnId === turnId
-          ? true
-          : "unconfirmed";
-      } catch (error) {
-        if (!sent) throw error;
-        this.#diagnose(error);
-        return "unconfirmed";
-      }
+      return steerOfficialGroupTurn(
+        (method, params, send) => this.#requestOfficial(method, params, true, send),
+        threadId,
+        turnId,
+        context,
+        imagePaths,
+        beforeSend,
+        (error) => this.#diagnose(error),
+      );
     }
-    return this.#desktopRequests.run(threadId, async () => {
-      // A group correction must never take the cancel-and-restart fallback.
+    return this.#desktopRequests.groupSteer(threadId, turnId, async () => {
       if (
         !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||
         !thread.running ||
@@ -6607,7 +6613,7 @@ export class AppServerHost {
       try {
         await this.#insertExternalInput(
           thread,
-          { turnId: thread.activeTurnId, text: context, group: { imagePaths } },
+          { turnId: thread.activeTurnId, text: context, group: { imagePaths, beforeSend } },
           true,
         );
         return true;
@@ -9618,26 +9624,6 @@ export class AppServerHost {
       }
       if (request.method === "codexhost/update/status") {
         const result = updateStatusResultSchema.parse(await coordinator.status());
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-        return;
-      }
-      if (
-        request.method === "codexhost/update/macos-signing/status" ||
-        request.method === "codexhost/update/macos-signing/setup" ||
-        request.method === "codexhost/update/macos-signing/remove"
-      ) {
-        if (!coordinator.macosSigning) {
-          await this.#writer.json(
-            rpcError(request, -32090, "macOS local signing is unavailable on this Host"),
-          );
-          return;
-        }
-        const action = request.method.endsWith("/setup")
-          ? "setup"
-          : request.method.endsWith("/remove")
-            ? "remove"
-            : "status";
-        const result = await coordinator.macosSigning(action);
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
         return;
       }

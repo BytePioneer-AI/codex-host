@@ -26,7 +26,11 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 ### 群聊插话
 
-群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。只拿到请求已提交的回执时，Adapter 应省略该能力。无法完整送入的消息继续排队。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
+Antigravity 的群聊文字插话复用并发 ACP `session/prompt`。提交前核对本轮已提交的所有输入均已写入原生历史，并记录最后一条输入的步骤编号。缺少有效边界时拒绝原生插入，由群聊中断旧轮并优先发起新轮。提交后最多等待 15 秒，只在下一条原生用户输入已提交且与本次文本完全一致时确认。旧 prompt 结束、原生工具输出、旧记录中的相同文字都不算回执。结果不明时保留群消息序号并提示核对，不自动重发。单聊仍沿用原有的提交时机。
+
+Aqua Broker 的客户端和服务端按 Session 等待群聊插话回执。同一 Session 的后续普通请求仍按序处理，其他 Session 无需等待这份回执。等待期间，客户端在现有请求上限内为停止和交互答复各保留一个位置，避免一种请求占用另一种请求的名额。达到上限时，尚未发出的群聊插话按明确拒绝处理。客户端在即将写出请求帧时再次检查群聊是否允许投递，等待期间发生的暂停或停止可以阻止这次写入。群聊插话进入线程队列后，Desktop 发来的中断请求只要线程和轮次 ID 都匹配，就能直接处理，无需等插话开始或回执返回。
+
+群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。群聊在读取能力和发送 `turn.steer` 时都传入 `requireConfirmation: true`。Antigravity 只对明确要求确认的能力查询返回 `confirmedSteer`，旧 Host 读取普通能力时仍会保留排队。若只拿到请求已提交的回执，Adapter 不能报告成功。不支持原生插入、无法完整送入图片或明确拒收时，群聊先保留这条消息的优先位置，再中断活跃轮，等结算后单独投递。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
 
 ### 后续 Adapter 接入
 

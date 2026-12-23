@@ -901,3 +901,50 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     assert.equal(desktop.winListenerCount, 0);
   }
 });
+
+it("stamps data-dsh-os for Windows without setting data-platform in the inline boot theme script", (t) => {
+  const { options } = fixture(t);
+  const html = new WebAssets(options).index().body.toString("utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(
+    (match) => match[1] ?? "",
+  );
+  const themeScript = scripts.find((scriptText) => scriptText.includes("data-dsh-os"));
+  assert.ok(themeScript, "rendered index.html must include the inline theme script");
+
+  const runForNavigator = (navigator: Record<string, unknown>): Map<string, string> => {
+    const attrs = new Map<string, string>();
+    runInNewContext(themeScript, {
+      localStorage: { getItem: () => null },
+      navigator,
+      document: {
+        documentElement: {
+          dataset: {},
+          style: { setProperty() {} },
+          hasAttribute: (name: string) => attrs.has(name),
+          setAttribute: (name: string, value: string) => {
+            attrs.set(name, value);
+          },
+        },
+        body: {
+          toggleAttribute() {},
+          style: { setProperty() {} },
+        },
+      },
+    });
+    return attrs;
+  };
+
+  const darwinAttrs = runForNavigator({
+    platform: "darwin",
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  });
+  assert.equal(darwinAttrs.get("data-dsh-os"), undefined);
+  assert.equal(darwinAttrs.get("data-platform"), undefined);
+
+  const windowsAttrs = runForNavigator({
+    platform: "Win32",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  });
+  assert.equal(windowsAttrs.get("data-dsh-os"), "win32");
+  assert.equal(windowsAttrs.get("data-platform"), undefined);
+});

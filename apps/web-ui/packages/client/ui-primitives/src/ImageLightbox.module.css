@@ -63,7 +63,7 @@
 .mask {
   position: absolute;
   inset: 0;
-  background: var(--dsw-alias-bg-mask-1);
+  background: var(--dsw-alias-bg-mask-photo);
   backdrop-filter: var(--dsw-mask-blur);
   animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }

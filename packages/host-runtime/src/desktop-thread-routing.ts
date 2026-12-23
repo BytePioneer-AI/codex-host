@@ -908,15 +908,12 @@ export class DesktopThreadRouting {
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (request.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD) {
         // Never forward this request to native Codex or interpret an unknown mode as consent.
-        if (
-          location.kind === "external" &&
-          !location.record.ephemeral &&
-          location.record.state === "ready"
-        ) {
+        if (location.kind === "external" && !location.record.ephemeral) {
           const parentId = location.record.attachedToThreadId;
           if (
             parentId &&
             parentId === params.parentId &&
+            location.record.archived === params.archived &&
             (params.mode === "check" || params.mode === "delete")
           ) {
             await this.#host.deleteExternalThread(request, location, params.mode);
@@ -926,6 +923,7 @@ export class DesktopThreadRouting {
           // independently of the aggregate list. This path can never delete the source.
           if (
             params.mode === "checkParent" &&
+            location.record.state === "ready" &&
             params.parentId === undefined &&
             !parentId &&
             !location.record.subagent
@@ -954,6 +952,12 @@ export class DesktopThreadRouting {
         if (await this.#host.writeResolutionError(request, location)) return true;
         if (location.kind === "external") {
           await this.#host.injectExternalThreadItems(request, location);
+          return true;
+        }
+        // Client Channel already dispatched native requests. A queued external target
+        // may have been deleted since that ownership check.
+        if (origin === "client") {
+          await this.#host.writeJson(rpcError(request, -32078, "External Thread is unavailable"));
           return true;
         }
       }

@@ -6,13 +6,14 @@ interface Target {
   parentId: string;
   childId: string;
   external: boolean;
+  archived: boolean;
 }
 
 /** Older Hosts accept thread/delete even when an external Side Chat just became busy.
  * Keep the guard inseparable from the write, including after a reconnect. */
 export async function deleteSideChat(
   host: ChHostClient,
-  { parentId, childId, external }: Target,
+  { parentId, childId, external, archived }: Target,
   mode: "check" | "delete",
 ): Promise<void> {
   if (!external) {
@@ -27,7 +28,7 @@ export async function deleteSideChat(
   try {
     const result = await host.request<{ ready?: boolean; deleted?: boolean }>(
       EXTERNAL_SIDE_CHAT_DELETE_METHOD,
-      { threadId: childId, parentId, mode },
+      { threadId: childId, parentId, archived, mode },
     );
     if (mode === "check" && result?.ready !== true) throw unavailable();
     if (mode === "delete" && result?.deleted !== true)

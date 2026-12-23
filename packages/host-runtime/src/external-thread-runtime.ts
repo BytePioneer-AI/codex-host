@@ -59,7 +59,7 @@ import {
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
-import { ownTurns } from "./external-thread-side-chat.js";
+import { isDeferredPendingRecord, ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
   ExternalSessionReleaseError,
@@ -484,14 +484,6 @@ function restoreUsageMeasurements(meter: UsageMeter, record: StoredThreadRecordV
   }
 }
 
-function isDeferredPendingRecord(record: StoredThreadRecordV1): boolean {
-  return (
-    record.state === "creating" &&
-    !record.nativeSessionRef &&
-    (record.pendingInjectedText?.length ?? 0) > 0
-  );
-}
-
 /**
  * Whether a stored External Thread has never executed a Turn and owns no imported/forked history,
  * so a vanished Native Session (e.g. a Harness that only persists Sessions on first Turn) can be
@@ -739,6 +731,11 @@ export class ExternalThreadRuntime {
   async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true, checkOnly = false) {
     return this.#withLifecycle(hostThreadId, async () => {
       const t = this.#threads.get(hostThreadId);
+      if (t?.record.attachedToThreadId && t.session.readBackgroundWork) {
+        if (!ready() || !this.#idleForRestore(t)) return false;
+        // A Broker read can fail or yield while new work arrives. Require a definite idle reply.
+        if ((await t.session.readBackgroundWork().catch(() => true)) !== false) return false;
+      }
       if (!ready() || (t?.record.attachedToThreadId && !this.#idleForRestore(t))) return false;
       if (checkOnly) return true;
       if (t) {

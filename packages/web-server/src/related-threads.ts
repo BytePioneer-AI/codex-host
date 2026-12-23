@@ -1606,11 +1606,11 @@ export class RelatedThreadsService {
     const { hostId, parentId, childId, verified } = await this.verifySideChatTarget(parsed.data);
     if (action === "delete") {
       const status = mapThreadStatus(verified.thread.status);
-      if (status === "running" || status === "unknown") {
+      if (status === "running" || status === "unknown")
         throw new RpcError("related-thread/not-idle", "Stop the Side Chat before deleting it.");
-      }
       const external = verified.owner.owner === "external";
-      await deleteSideChat(this.host, { parentId, childId, external }, "delete");
+      const archived = verified.thread.archived ?? false;
+      await deleteSideChat(this.host, { parentId, childId, external, archived }, "delete");
       this.scheduleCatalogChanged(parentId, "sidechat", childId);
     } else {
       await interruptAttachedSideChat({ host: this.host, parentId, ...verified });

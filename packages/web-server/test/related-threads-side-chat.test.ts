@@ -708,7 +708,7 @@ it("deletes only an idle persistent Side Chat owned by this parent", async () =>
       [
         {
           method: "codexhost/thread/sideChat/delete",
-          params: { threadId: "external", parentId: "parent", mode: "delete" },
+          params: { threadId: "external", parentId: "parent", archived: false, mode: "delete" },
         },
         { method: "thread/delete", params: { threadId: "codex" } },
       ],

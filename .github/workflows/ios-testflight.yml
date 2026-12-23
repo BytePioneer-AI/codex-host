@@ -6,6 +6,8 @@ on:
       - "apps/ios-shell/**"
       - ".github/workflows/ios-testflight.yml"
   push:
+    branches:
+      - main
     paths:
       - "apps/ios-shell/**"
       - ".github/workflows/ios-testflight.yml"

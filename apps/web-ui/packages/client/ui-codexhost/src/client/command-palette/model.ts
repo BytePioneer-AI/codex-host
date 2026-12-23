@@ -186,9 +186,14 @@ export function sanitizePaletteQuery(raw: string): string {
   return withoutNul.slice(0, end);
 }
 
+/** Lowercase without changing the length: `İ` alone would become two characters and shift highlights. */
+function foldCase(text: string): string {
+  return text.replaceAll("İ", "i").toLowerCase();
+}
+
 /** Split a raw search string into lowercase non-empty search tokens. */
 export function tokenizeQuery(query: string): readonly string[] {
-  const trimmed = query.trim().toLowerCase();
+  const trimmed = foldCase(query.trim());
   if (trimmed === "") return [];
   return trimmed.split(/\s+/u).filter((part) => part.length > 0);
 }
@@ -251,9 +256,9 @@ export function scoreSearchMatch(
 ): number {
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return 1;
-  const normalizedPrimary = primary.trim().toLowerCase();
+  const normalizedPrimary = foldCase(primary.trim());
   const normalizedSecondary = secondary
-    .map((entry) => entry?.trim().toLowerCase() ?? "")
+    .map((entry) => foldCase(entry?.trim() ?? ""))
     .filter((entry) => entry.length > 0);
   const fullQuery = tokens.join(" ");
 
@@ -287,7 +292,7 @@ export function splitHighlightSegments(text: string, query: string): readonly Hi
   const tokens = [...new Set(tokenizeQuery(query))].sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return [{ text, highlighted: false }];
 
-  const lower = text.toLowerCase();
+  const lower = foldCase(text);
   const ranges: [number, number][] = [];
   for (const token of tokens) {
     let offset = 0;

@@ -577,58 +577,92 @@ pub(crate) fn sync_badge(app: &AppHandle) {
     });
 }
 
+/// Updates the tracked unread count and schedules a main-thread badge sync.
+/// Returns whether badge display is currently enabled.
+pub(crate) fn update_badge_count(app: &AppHandle, shell: &crate::Shell, count: u64) -> bool {
+    let active = {
+        let mut controller = shell.notifications.lock().unwrap();
+        let active = controller.badge_enabled();
+        controller.set_badge_count(count);
+        active
+    };
+    sync_badge(app);
+    active
+}
+
+/// Returns the current visibility on Windows so showing from the tray can re-sync
+/// the taskbar overlay icon after Explorer recreates the taskbar button.
+pub(crate) fn is_window_visible_for_badge(window: &tauri::Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Re-applies the Windows taskbar overlay icon after showing the main window from
 /// the system tray. Explorer recreates the taskbar button asynchronously after
 /// `window.show()`, so re-syncing the overlay icon once more after a short delay
 /// ensures the badge survives taskbar button recreation.
-#[cfg(target_os = "windows")]
-pub(crate) fn sync_badge_after_window_show(app: &AppHandle, was_visible: bool) {
-    sync_badge(app);
-    if was_visible {
-        return;
-    }
-    let should_reapply = app.try_state::<crate::Shell>().is_some_and(|shell| {
-        !shell.launcher.is_stopping()
-            && shell.notifications.lock().unwrap().effective_badge_count() > 0
-    });
-    if !should_reapply {
-        return;
-    }
-    let delayed_app = app.clone();
-    drop(tauri::async_runtime::spawn_blocking(move || {
-        for delay in [Duration::from_millis(150), Duration::from_millis(350)] {
-            std::thread::sleep(delay);
-            let keep_going = delayed_app
-                .try_state::<crate::Shell>()
-                .is_some_and(|shell| !shell.launcher.is_stopping());
-            if !keep_going {
-                return;
-            }
-            let handle = delayed_app.clone();
-            if delayed_app
-                .run_on_main_thread(move || {
-                    let Some(shell) = handle.try_state::<crate::Shell>() else {
-                        return;
-                    };
-                    if shell.launcher.is_stopping() {
-                        return;
-                    }
-                    let Some(window) = handle.get_window(crate::MAIN) else {
-                        return;
-                    };
-                    if !window.is_visible().unwrap_or(false) {
-                        return;
-                    }
-                    let count = shell.notifications.lock().unwrap().effective_badge_count();
-                    let icon = crate::windows_badge::render_overlay_icon(count);
-                    let _ = window.set_overlay_icon(icon);
-                })
-                .is_err()
-            {
-                return;
-            }
+pub(crate) fn sync_badge_after_window_show(app: &AppHandle, was_visible: bool, shown: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if !shown {
+            return;
         }
-    }));
+        sync_badge(app);
+        if was_visible {
+            return;
+        }
+        let should_reapply = app.try_state::<crate::Shell>().is_some_and(|shell| {
+            !shell.launcher.is_stopping()
+                && shell.notifications.lock().unwrap().effective_badge_count() > 0
+        });
+        if !should_reapply {
+            return;
+        }
+        let delayed_app = app.clone();
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            for delay in [Duration::from_millis(150), Duration::from_millis(350)] {
+                std::thread::sleep(delay);
+                let keep_going = delayed_app
+                    .try_state::<crate::Shell>()
+                    .is_some_and(|shell| !shell.launcher.is_stopping());
+                if !keep_going {
+                    return;
+                }
+                let handle = delayed_app.clone();
+                if delayed_app
+                    .run_on_main_thread(move || {
+                        let Some(shell) = handle.try_state::<crate::Shell>() else {
+                            return;
+                        };
+                        if shell.launcher.is_stopping() {
+                            return;
+                        }
+                        let Some(window) = handle.get_window(crate::MAIN) else {
+                            return;
+                        };
+                        if !window.is_visible().unwrap_or(false) {
+                            return;
+                        }
+                        let count = shell.notifications.lock().unwrap().effective_badge_count();
+                        let icon = crate::windows_badge::render_overlay_icon(count);
+                        let _ = window.set_overlay_icon(icon);
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, was_visible, shown);
 }
 
 fn apply_badge_count_on_main_thread(app: &AppHandle, count: u64) {

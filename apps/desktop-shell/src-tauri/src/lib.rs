@@ -1225,8 +1225,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     };
     hibernate::visibility_changed(app, visible);
     if visible {
-        #[cfg(target_os = "windows")]
-        let was_visible = window.is_visible().unwrap_or(false);
+        let was_visible = notifications::is_window_visible_for_badge(&window);
         #[cfg(target_os = "macos")]
         {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -1235,10 +1234,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        #[cfg(target_os = "windows")]
-        if shown {
-            notifications::sync_badge_after_window_show(app, was_visible);
-        }
+        notifications::sync_badge_after_window_show(app, was_visible, shown);
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
@@ -2474,14 +2470,7 @@ async fn notification_set_badge_count(
     count: u64,
 ) -> Result<bool, String> {
     require_live_web_window(&webview, &shell)?;
-    let active = {
-        let mut controller = shell.notifications.lock().unwrap();
-        let active = controller.badge_enabled();
-        controller.set_badge_count(count);
-        active
-    };
-    notifications::sync_badge(&app);
-    Ok(active)
+    Ok(notifications::update_badge_count(&app, &shell, count))
 }
 
 #[tauri::command]
@@ -2523,11 +2512,7 @@ async fn notification_send(
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
     }
-    let mut badge_applied = false;
-    if preview_badge {
-        badge_applied = notifications::set_badge_count(&app, 1);
-    }
-    Ok(allowed || badge_applied)
+    Ok(allowed || (preview_badge && notifications::set_badge_count(&app, 1)))
 }
 
 #[tauri::command]

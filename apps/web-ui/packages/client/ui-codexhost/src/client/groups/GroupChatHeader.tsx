@@ -50,7 +50,7 @@ import {
   type RemotePeerSummaryLike,
 } from "./derive.ts";
 import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
-import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { GroupRoomAvatar, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
@@ -925,12 +925,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-mobile-identity=""
                 onClick={() => openMobileSheet("home")}
               >
-                <GroupAvatarStack
-                  members={members}
-                  avatar={room.avatar}
-                  hostId={room.remote?.hostId}
-                  size="sm"
-                />
+                <GroupRoomAvatar room={room} members={members} size="sm" />
                 <span className={css.mobileTitleStack}>
                   <span className={css.mobileTitleLine}>
                     <h1 className={css.mobileRoomTitle} title={room.title}>
@@ -1315,12 +1310,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   t={t}
                 />
               ) : (
-                <GroupAvatarStack
-                  members={room.members}
-                  avatar={room.avatar}
-                  hostId={room.remote?.hostId}
-                  size="md"
-                />
+                <GroupRoomAvatar room={room} size="md" />
               )}
               <div className={css.headerTitleBlock}>
                 <h1 className={css.roomTitle} title={room.title}>

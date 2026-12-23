@@ -5,6 +5,9 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { GROUP_AVATAR_FILENAME_PATTERN } from "@codexhost/shared-contracts";
+import { IMMUTABLE_CACHE, sendAsset } from "./static-response.ts";
+import { RpcError } from "./transport.ts";
+import type { AssetResponse } from "./web-assets.ts";
 
 export const CUSTOM_GROUP_AVATAR_FILE = GROUP_AVATAR_FILENAME_PATTERN;
 export const GROUP_AVATAR_UPLOAD_PATH = "/api/codexhost/groups/avatar";
@@ -43,6 +46,55 @@ function extensionMatchesDetected(filename: string, detected: "png" | "jpg" | "w
   if (detected === "png") return lower.endsWith(".png");
   if (detected === "webp") return lower.endsWith(".webp");
   return lower.endsWith(".jpg") || lower.endsWith(".jpeg");
+}
+
+export function assertRemoteGroupAvatarSupported(
+  peer: { readonly roomAvatar?: boolean | undefined } | undefined,
+  avatar: unknown,
+): void {
+  if (peer === undefined || avatar === undefined) return;
+  if (peer.roomAvatar !== true) {
+    throw new RpcError(
+      "groups/unsupported",
+      "Remote peer does not support custom group avatars; update the remote host.",
+    );
+  }
+  if (typeof avatar === "string" && avatar.startsWith("custom:")) {
+    throw new RpcError(
+      "groups/unsupported",
+      "Uploaded custom group avatars are currently only supported for local groups.",
+    );
+  }
+}
+
+export async function serveGroupAvatar(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  codexhostHome: string,
+  assets: { dist(pathname: string): AssetResponse | undefined },
+): Promise<void> {
+  if (pathname.startsWith(GROUP_AVATAR_CUSTOM_PREFIX)) {
+    let filename: string | undefined;
+    try {
+      filename = decodeURIComponent(pathname.slice(GROUP_AVATAR_CUSTOM_PREFIX.length));
+    } catch {
+      filename = undefined;
+    }
+    if (filename !== undefined) {
+      await serveCustomGroupAvatar(request, response, codexhostHome, filename);
+      return;
+    }
+  } else if (pathname.startsWith("/group-avatars/builtin/")) {
+    await sendAsset(
+      request,
+      response,
+      assets.dist(pathname),
+      (request.url ?? "/").includes("v=") ? IMMUTABLE_CACHE : undefined,
+    );
+    return;
+  }
+  response.writeHead(404, { "cache-control": "no-store" }).end();
 }
 
 export async function serveCustomGroupAvatar(

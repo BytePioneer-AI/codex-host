@@ -1214,6 +1214,7 @@ function isShellNavigation(request, url) {
     !url.pathname.startsWith("/plugins/") &&
     !url.pathname.startsWith("/preview/") &&
     !url.pathname.startsWith("/role-avatars/") &&
+    !url.pathname.startsWith("/group-avatars/") &&
     !url.pathname.startsWith("/harness-icons/") &&
     !url.pathname.startsWith("/__codexhost_") &&
     url.pathname !== "/codexhost-settings.js"

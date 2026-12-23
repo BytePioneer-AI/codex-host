@@ -10,7 +10,8 @@ import clsx from "clsx";
 import { resolveGroupRoomAvatar } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupMember,
-  GroupRoomAvatar,
+  GroupRoom,
+  GroupRoomAvatar as GroupRoomAvatarRef,
   RoleAccentColor,
   RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
@@ -208,7 +209,7 @@ export function MemberAvatar({
 
 export interface GroupAvatarStackProps {
   readonly members: readonly GroupMember[];
-  readonly avatar?: GroupRoomAvatar | string | null | undefined;
+  readonly avatar?: GroupRoomAvatarRef | string | null | undefined;
   readonly hostId?: string | undefined;
   readonly size?: "xs" | "sm" | "md" | "lg";
   readonly className?: string | undefined;
@@ -369,5 +370,29 @@ export function GroupAvatarStack({
         </span>
       ))}
     </span>
+  );
+}
+
+export interface GroupRoomAvatarProps {
+  readonly room: Pick<GroupRoom, "members" | "avatar" | "remote">;
+  readonly members?: readonly GroupMember[] | undefined;
+  readonly size?: GroupAvatarStackProps["size"];
+  readonly className?: string | undefined;
+}
+
+export function GroupRoomAvatar({
+  room,
+  members = room.members,
+  size,
+  className,
+}: GroupRoomAvatarProps): ReactNode {
+  return (
+    <GroupAvatarStack
+      members={members}
+      avatar={room.avatar}
+      hostId={room.remote?.hostId}
+      size={size}
+      className={className}
+    />
   );
 }

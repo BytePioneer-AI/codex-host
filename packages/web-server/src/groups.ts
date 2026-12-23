@@ -99,6 +99,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { assertRemoteGroupAvatarSupported } from "./group-avatars-http.ts";
 import { REMOTE_GROUPS_LIST_TIMEOUT_MS } from "./peer-host-client.ts";
 import { remoteSessionId, remoteSessionIdentity } from "./remote-sessions.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
@@ -844,22 +845,7 @@ export class WebGroups {
           "Remote peer does not support configurable shared room memory limits; update the remote host.",
         );
       }
-      if (peer !== undefined && parsed.avatar !== undefined && peer.roomAvatar !== true) {
-        throw new RpcError(
-          "groups/unsupported",
-          "Remote peer does not support custom group avatars; update the remote host.",
-        );
-      }
-      if (
-        peer !== undefined &&
-        typeof parsed.avatar === "string" &&
-        parsed.avatar.startsWith("custom:")
-      ) {
-        throw new RpcError(
-          "groups/unsupported",
-          "Uploaded custom group avatars are currently only supported for local groups.",
-        );
-      }
+      assertRemoteGroupAvatarSupported(peer, parsed.avatar);
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, {
         ...parsed,

@@ -8,7 +8,7 @@ import {
   SKILL_LIBRARY_LIMITS as limits,
   type SkillRoot,
 } from "./directories.js";
-import { dedupeSkillRoots, ompGlobalRoots, ompProjectRoots } from "./omp-plugins.js";
+import { dedupeSkillRoots, expandHome, ompRoots } from "./omp-plugins.js";
 import { exists, scanRoot, type LibrarySkill, type RootSnapshot } from "./scan.js";
 
 export { SKILL_DIRECTORIES, SKILL_LIBRARY_LIMITS } from "./directories.js";
@@ -24,6 +24,7 @@ export interface SkillLibrarySnapshot {
 interface Index {
   cwd?: string;
   roots: Map<string, RootSnapshot>;
+  ompSources: Map<string, SkillRoot[]>;
   complete: boolean;
   checkedAt: number;
   pending?: Promise<void>;
@@ -44,18 +45,21 @@ export class SkillLibrary {
   constructor(
     options: {
       home?: string;
+      environment?: NodeJS.ProcessEnv;
       codexHome?: string;
       ompAgentDir?: string;
       ompPluginsDir?: string;
     } = {},
   ) {
     this.#home = options.home ?? homedir();
-    this.#codexHome = options.codexHome ?? process.env.CODEX_HOME ?? join(this.#home, ".codex");
-    this.#ompAgentDir =
+    const environment = options.environment ?? process.env;
+    this.#codexHome = options.codexHome ?? environment.CODEX_HOME ?? join(this.#home, ".codex");
+    const agent =
       options.ompAgentDir ??
-      (options.home
-        ? join(this.#home, ".omp", "agent")
-        : process.env.PI_CODING_AGENT_DIR || join(this.#home, ".omp", "agent"));
+      (options.environment || !options.home ? environment.PI_CODING_AGENT_DIR : undefined);
+    this.#ompAgentDir = agent
+      ? resolve(expandHome(agent, this.#home))
+      : join(this.#home, ".omp", "agent");
     this.#ompPluginsDir = options.ompPluginsDir ?? join(this.#home, ".omp", "plugins");
   }
 
@@ -63,6 +67,7 @@ export class SkillLibrary {
     return {
       ...(cwd ? { cwd } : {}),
       roots: new Map(),
+      ompSources: new Map(),
       complete: false,
       checkedAt: 0,
       warnings: [],
@@ -141,20 +146,20 @@ export class SkillLibrary {
       let roots: SkillRoot[];
       let rootWarnings: string[] = [];
       try {
-        if (index.cwd) {
-          const ancestors = await projectAncestors(index.cwd, exists);
-          const [standard, omp] = await Promise.all([
-            projectRoots(index.cwd, exists, ancestors),
-            ompProjectRoots(ancestors, this.#home),
-          ]);
-          roots = dedupeSkillRoots([...standard, ...omp.roots]);
-          rootWarnings = omp.warnings;
-        } else {
-          const standard = globalRoots(this.#home, this.#codexHome, this.#ompAgentDir);
-          const omp = await ompGlobalRoots(this.#home, this.#ompAgentDir, this.#ompPluginsDir);
-          roots = dedupeSkillRoots([...standard, ...omp.roots]);
-          rootWarnings = omp.warnings;
-        }
+        const ancestors = index.cwd ? await projectAncestors(index.cwd, exists) : undefined;
+        const standard = ancestors
+          ? projectRoots(ancestors)
+          : globalRoots(this.#home, this.#codexHome, this.#ompAgentDir);
+        const omp = await ompRoots(
+          this.#home,
+          this.#ompAgentDir,
+          this.#ompPluginsDir,
+          index.ompSources,
+          ancestors,
+        );
+        roots = dedupeSkillRoots([...standard, ...omp.roots]);
+        rootWarnings = omp.warnings;
+        index.ompSources = omp.sources;
       } catch (error) {
         if (this.#current(index)) {
           const before = this.#signature(index);

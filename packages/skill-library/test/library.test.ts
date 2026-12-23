@@ -1,13 +1,25 @@
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SkillLibrary, SKILL_LIBRARY_LIMITS as limits } from "../src/index.js";
-import { scanRoot } from "../src/scan.js";
+import { scanRoot, within } from "../src/scan.js";
 
-vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof fs>()) }));
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof fs>();
+  return {
+    ...actual,
+    // A TMPDIR inside a checkout must not make that checkout part of the fixture.
+    async stat(path: string) {
+      if (path.endsWith(`${sep}.git`) && !path.startsWith(home + sep)) {
+        throw Object.assign(new Error("No Git marker"), { code: "ENOENT" });
+      }
+      return actual.stat(path);
+    },
+  };
+});
 
 let home: string;
 const libraries: SkillLibrary[] = [];
@@ -254,12 +266,71 @@ describe("Skill Library", () => {
     const custom = new SkillLibrary({
       home,
       codexHome: join(home, ".codex"),
-      ompAgentDir: customAgentDir,
+      environment: { PI_CODING_AGENT_DIR: "~/custom-omp-agent" },
     });
     libraries.push(custom);
     expect((await custom.list()).skills).toMatchObject([
       { name: "from-custom", scope: "global", source: "OMP" },
     ]);
+  });
+
+  it.runIf(process.platform === "win32")("rejects plugin paths on another drive", () => {
+    expect(within("D:/skills", "C:/pack")).toBe(false);
+    expect(within("C:/pack/skills", "C:/pack")).toBe(true);
+  });
+
+  it("checks declared default roots and confines linked directories and files to the plugin", async () => {
+    const plugin = join(home, "pack");
+    await skill(join(plugin, "skills"), "declared");
+    const outside = join(home, "outside");
+    const file = await skill(outside, "escaped");
+    await fs.mkdir(join(plugin, ".omp-plugin"));
+    await fs.writeFile(
+      join(plugin, ".omp-plugin/plugin.json"),
+      JSON.stringify({ skills: ["./skills", "alias", "nested"] }),
+    );
+    await fs.symlink(outside, join(plugin, "alias"), "junction");
+    await fs.mkdir(join(plugin, "nested"));
+    await fs.symlink(outside, join(plugin, "nested/link"), "junction");
+    if (process.platform !== "win32") {
+      await fs.symlink(file, join(plugin, "nested/SKILL.md"));
+    }
+    await fs.mkdir(join(home, ".omp/plugins"), { recursive: true });
+    await fs.writeFile(
+      join(home, ".omp/plugins/installed_plugins.json"),
+      JSON.stringify({ plugins: { pack: [{ installPath: plugin }] } }),
+    );
+    expect((await library().list()).skills.map((s) => s.name)).toEqual(["declared"]);
+  });
+
+  it("retains only unreadable OMP sources until their removal is confirmed", async () => {
+    const plugin = join(home, "pack");
+    await skill(join(plugin, "skills/tool"), "tool");
+    await skill(join(home, "custom/other"), "other");
+    await fs.mkdir(join(home, ".omp/plugins"), { recursive: true });
+    await fs.mkdir(join(home, ".omp/agent"));
+    const registry = join(home, ".omp/plugins/installed_plugins.json");
+    await fs.writeFile(registry, JSON.stringify({ plugins: { pack: [{ installPath: plugin }] } }));
+    const value = library();
+    expect((await value.list()).skills.map((s) => s.name)).toEqual(["tool"]);
+    const original = fs.open;
+    const denied = vi
+      .spyOn(fs, "open")
+      .mockImplementation((...args: Parameters<typeof fs.open>) => {
+        if (args[0] === registry)
+          return Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" }));
+        return original(...args);
+      });
+    await fs.writeFile(
+      join(home, ".omp/agent/config.yml"),
+      "skills: { customDirectories: [~/custom] }",
+    );
+    const result = await refresh(value);
+    expect(result.warnings?.join()).toContain("denied");
+    expect(result.skills.map((s) => s.name)).toEqual(["other", "tool"]);
+    denied.mockRestore();
+    await fs.rm(registry);
+    expect((await refresh(value)).skills.map((s) => s.name)).toEqual(["other"]);
   });
 
   it("discovers skills from OMP marketplace plugins and respects enabled state and manifest containment", async () => {
@@ -310,6 +381,15 @@ describe("Skill Library", () => {
       ["team-deploy", "global", "OMP Plugin"],
     ]);
     expect(result.warnings?.join("\n")).toContain("Ignoring skills path outside plugin root");
+
+    await fs.writeFile(join(monorepo, ".omp-plugin/marketplace.json"), "{");
+    const degraded = await library().list();
+    expect(degraded.skills.map((s) => s.name)).toEqual([
+      "one-skill",
+      "shared-lint",
+      "single-skill",
+    ]);
+    expect(degraded.warnings?.join()).toContain("Invalid JSON");
   });
 
   it("discovers skills from OMP node_modules plugins, linked plugins, and project overrides", async () => {
@@ -396,12 +476,19 @@ describe("Skill Library", () => {
       JSON.stringify({ disabled: ["proj-disabled"] }),
     );
 
+    await fs.writeFile(
+      join(projectPlugins, "installed_plugins.json"),
+      JSON.stringify({ plugins: { "proj-disabled@corp": [{ installPath: projectDisabled }] } }),
+    );
     const result = await library().list({ cwd: repo });
     expect(result.skills.map((s) => [s.name, s.scope, s.source])).toEqual([
       ["proj-skill", "project", "OMP Plugin"],
       ["corp-release", "global", "OMP Plugin"],
       ["linked-skill", "global", "OMP Plugin"],
     ]);
+    await fs.writeFile(join(projectPlugins, "../plugin-overrides.json"), "{");
+    await fs.writeFile(join(globalPlugins, "omp-plugins.lock.json"), "{");
+    expect((await library().list({ cwd: repo })).skills).toEqual([]);
   });
 
   it("discovers OMP config.yml customDirectories and extensions without failing on malformed registries", async () => {

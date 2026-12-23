@@ -9,7 +9,8 @@ const OMP_CONFIG_MAX_BYTES = 256 * 1024;
 const OMP_PLUGIN_SOURCE = "OMP Plugin";
 const OMP_SOURCE = "OMP";
 
-export interface DiscoveredRoots {
+interface DiscoveredRoots {
+  sources: Map<string, SkillRoot[]>;
   roots: SkillRoot[];
   warnings: string[];
 }
@@ -33,34 +34,30 @@ function stringList(value: unknown): string[] {
   return items;
 }
 
-function expandHome(input: string, home: string): string {
+export function expandHome(input: string, home: string): string {
   if (input === "~") return home;
   if (input.startsWith("~/") || input.startsWith("~\\")) return join(home, input.slice(2));
   return input;
 }
 
-async function readBoundedText(filePath: string, warnings: string[]): Promise<string | null> {
+async function readBoundedText(filePath: string): Promise<string | null> {
   try {
     const preStat = await io(() => stat(filePath));
     if (!preStat.isFile()) {
-      warnings.push(`${filePath}: Expected a regular file`);
-      return null;
+      throw new Error(`${filePath}: Expected a regular file`);
     }
     if (preStat.size > OMP_CONFIG_MAX_BYTES) {
-      warnings.push(`${filePath}: File exceeds ${OMP_CONFIG_MAX_BYTES} byte limit`);
-      return null;
+      throw new Error(`${filePath}: File exceeds ${OMP_CONFIG_MAX_BYTES} byte limit`);
     }
     return await io(async () => {
       const file = await open(filePath, "r");
       try {
         const info = await file.stat();
         if (!info.isFile()) {
-          warnings.push(`${filePath}: Expected a regular file`);
-          return null;
+          throw new Error(`${filePath}: Expected a regular file`);
         }
         if (info.size > OMP_CONFIG_MAX_BYTES) {
-          warnings.push(`${filePath}: File exceeds ${OMP_CONFIG_MAX_BYTES} byte limit`);
-          return null;
+          throw new Error(`${filePath}: File exceeds ${OMP_CONFIG_MAX_BYTES} byte limit`);
         }
         const buffer = Buffer.alloc(info.size);
         let offset = 0;
@@ -76,78 +73,68 @@ async function readBoundedText(filePath: string, warnings: string[]): Promise<st
     });
   } catch (error) {
     if (missing(error)) return null;
-    warnings.push(`${filePath}: ${error instanceof Error ? error.message : String(error)}`);
-    return null;
+    throw error;
   }
 }
 
-async function readJsonFile(
-  filePath: string,
-  warnings: string[],
-): Promise<Record<string, unknown> | null> {
-  const raw = await readBoundedText(filePath, warnings);
+async function readJsonFile(filePath: string): Promise<Record<string, unknown> | null> {
+  const raw = await readBoundedText(filePath);
   if (raw === null) return null;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) {
-      warnings.push(`${filePath}: Expected a JSON object`);
-      return null;
-    }
-    return parsed;
+    parsed = JSON.parse(raw);
   } catch {
-    warnings.push(`${filePath}: Invalid JSON`);
-    return null;
+    throw new Error(`${filePath}: Invalid JSON`);
   }
+  if (!isRecord(parsed)) throw new Error(`${filePath}: Expected a JSON object`);
+  return parsed;
 }
 
-async function readYamlFile(
-  filePath: string,
-  warnings: string[],
-): Promise<Record<string, unknown> | null> {
-  const raw = await readBoundedText(filePath, warnings);
+async function readYamlFile(filePath: string): Promise<Record<string, unknown> | null> {
+  const raw = await readBoundedText(filePath);
   if (raw === null) return null;
   const document = parseDocument(raw);
   if (document.errors.length > 0) {
-    warnings.push(`${filePath}: Invalid YAML`);
-    return null;
+    throw new Error(`${filePath}: Invalid YAML`);
   }
   try {
     const parsed: unknown = document.toJS({ maxAliasCount: 100 });
     return isRecord(parsed) ? parsed : null;
   } catch {
-    warnings.push(`${filePath}: Invalid YAML`);
-    return null;
+    throw new Error(`${filePath}: Invalid YAML`);
   }
 }
 
 async function isDirectory(targetPath: string): Promise<boolean> {
   try {
     return (await io(() => stat(targetPath))).isDirectory();
-  } catch {
-    return false;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
   }
 }
 
 async function isSymlink(targetPath: string): Promise<boolean> {
   try {
     return (await io(() => lstat(targetPath))).isSymbolicLink();
-  } catch {
-    return false;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
   }
 }
 
 async function isRegularFile(targetPath: string): Promise<boolean> {
   try {
     return (await io(() => stat(targetPath))).isFile();
-  } catch {
-    return false;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
   }
 }
 
 async function readMarketplaceRootSkills(
   pluginRoot: string,
   pluginName: string,
-  warnings: string[],
 ): Promise<{ matched: true; skills: string[] } | null> {
   const candidates = [
     join(pluginRoot, "marketplace.json"),
@@ -155,8 +142,9 @@ async function readMarketplaceRootSkills(
     join(pluginRoot, ".claude-plugin", "marketplace.json"),
   ];
   for (const catalogPath of candidates) {
-    const catalog = await readJsonFile(catalogPath, warnings);
-    if (!catalog || !Array.isArray(catalog.plugins)) continue;
+    const catalog = await readJsonFile(catalogPath);
+    if (!catalog) continue;
+    if (!Array.isArray(catalog.plugins)) throw new Error(`${catalogPath}: Missing plugins list`);
     const entry = catalog.plugins.find(
       (candidate) =>
         isRecord(candidate) && candidate.name === pluginName && candidate.source === "./",
@@ -175,9 +163,9 @@ async function resolvePluginSkillRoots(
 ): Promise<SkillRoot[]> {
   const rootPath = resolve(pluginDir);
   const [ompManifest, claudeManifest, marketplaceRoot] = await Promise.all([
-    readJsonFile(join(rootPath, ".omp-plugin", "plugin.json"), warnings),
-    readJsonFile(join(rootPath, ".claude-plugin", "plugin.json"), warnings),
-    pluginName ? readMarketplaceRootSkills(rootPath, pluginName, warnings) : Promise.resolve(null),
+    readJsonFile(join(rootPath, ".omp-plugin", "plugin.json")),
+    readJsonFile(join(rootPath, ".claude-plugin", "plugin.json")),
+    pluginName ? readMarketplaceRootSkills(rootPath, pluginName) : Promise.resolve(null),
   ]);
 
   const declared = [
@@ -186,19 +174,18 @@ async function resolvePluginSkillRoots(
     ...(marketplaceRoot?.skills ?? []),
   ];
 
+  const plugin = { source: OMP_PLUGIN_SOURCE, scope, pluginRoot: rootPath };
   const fallback = join(rootPath, "skills");
   if (declared.length === 0) {
     if (!(await isDirectory(fallback)) && (await isRegularFile(join(rootPath, "SKILL.md")))) {
-      return [{ path: rootPath, source: OMP_PLUGIN_SOURCE, scope, includeRootSkill: true }];
+      return [{ path: rootPath, ...plugin, includeRootSkill: true }];
     }
-    return [{ path: fallback, source: OMP_PLUGIN_SOURCE, scope }];
+    return [{ path: fallback, ...plugin }];
   }
 
   const roots: SkillRoot[] = [];
-  const seen = new Set<string>();
   if (!marketplaceRoot) {
-    seen.add(fallback);
-    roots.push({ path: fallback, source: OMP_PLUGIN_SOURCE, scope });
+    roots.push({ path: fallback, ...plugin });
   }
   for (const entryPath of declared) {
     const resolved = resolve(rootPath, entryPath);
@@ -206,24 +193,25 @@ async function resolvePluginSkillRoots(
       warnings.push(`${rootPath}: Ignoring skills path outside plugin root: ${entryPath}`);
       continue;
     }
-    if (seen.has(resolved)) continue;
-    seen.add(resolved);
-    roots.push({ path: resolved, source: OMP_PLUGIN_SOURCE, scope, includeRootSkill: true });
+    roots.push({ path: resolved, ...plugin, includeRootSkill: true });
   }
   return roots;
 }
 
+type ReadPlugin = (id: string, read: () => Promise<SkillRoot[]>) => Promise<SkillRoot[]>;
+
 async function readMarketplaceRegistryRoots(
   registryPath: string,
+  readPlugin: ReadPlugin,
+  disabled: ReadonlySet<string>,
   home: string,
   scope: "global" | "project",
   warnings: string[],
 ): Promise<SkillRoot[]> {
-  const registry = await readJsonFile(registryPath, warnings);
+  const registry = await readJsonFile(registryPath);
   if (!registry) return [];
   if (!isRecord(registry.plugins)) {
-    warnings.push(`${registryPath}: Missing plugins map`);
-    return [];
+    throw new Error(`${registryPath}: Missing plugins map`);
   }
 
   const tasks: Promise<SkillRoot[]>[] = [];
@@ -231,12 +219,17 @@ async function readMarketplaceRegistryRoots(
     if (!Array.isArray(entries) || entries.length === 0) continue;
     const atIndex = pluginId.lastIndexOf("@");
     const pluginName = atIndex > 0 ? pluginId.slice(0, atIndex) : pluginId;
+    if (disabled.has(pluginId) || disabled.has(pluginName)) continue;
     for (const entry of entries) {
       if (!isRecord(entry) || entry.enabled === false) continue;
       const rawPath = typeof entry.installPath === "string" ? entry.installPath.trim() : "";
       const installPath = rawPath ? expandHome(rawPath, home) : "";
       if (!installPath || !isAbsolute(installPath)) continue;
-      tasks.push(resolvePluginSkillRoots(installPath, scope, warnings, pluginName));
+      tasks.push(
+        readPlugin(JSON.stringify([pluginId, installPath]), () =>
+          resolvePluginSkillRoots(installPath, scope, warnings, pluginName),
+        ),
+      );
     }
   }
   return (await Promise.all(tasks)).flat();
@@ -244,6 +237,7 @@ async function readMarketplaceRegistryRoots(
 
 async function readNodeModulesPluginRoots(
   pluginsRoot: string,
+  readPlugin: ReadPlugin,
   scope: "global" | "project",
   disabledNames: ReadonlySet<string>,
   warnings: string[],
@@ -252,13 +246,15 @@ async function readNodeModulesPluginRoots(
   if (!(await isDirectory(nodeModulesDir))) return [];
 
   const [pkgJson, lockJson] = await Promise.all([
-    readJsonFile(join(pluginsRoot, "package.json"), warnings),
-    readJsonFile(join(pluginsRoot, "omp-plugins.lock.json"), warnings),
+    readJsonFile(join(pluginsRoot, "package.json")),
+    readJsonFile(join(pluginsRoot, "omp-plugins.lock.json")),
   ]);
 
   const depNames = new Set(
     isRecord(pkgJson?.dependencies) ? Object.keys(pkgJson.dependencies) : [],
   );
+  if (lockJson && !isRecord(lockJson.plugins))
+    throw new Error(`${pluginsRoot}/omp-plugins.lock.json: Missing plugins map`);
   const lockPlugins = isRecord(lockJson?.plugins) ? lockJson.plugins : {};
   const candidateNames = new Set<string>([...depNames, ...Object.keys(lockPlugins)]);
   const hasPackageManifest = pkgJson !== null;
@@ -273,11 +269,11 @@ async function readNodeModulesPluginRoots(
     if (!within(pluginDir, nodeModulesDir) || pluginDir === nodeModulesDir) continue;
 
     tasks.push(
-      (async () => {
+      readPlugin(name, async () => {
         if (hasPackageManifest && !depNames.has(name) && !(await isSymlink(pluginDir))) {
           return [];
         }
-        const pluginPkg = await readJsonFile(join(pluginDir, "package.json"), warnings);
+        const pluginPkg = await readJsonFile(join(pluginDir, "package.json"));
         const hasOmpManifest = isRecord(pluginPkg?.omp) || isRecord(pluginPkg?.pi);
         if (!hasOmpManifest) {
           const hasPluginManifest =
@@ -287,7 +283,7 @@ async function readNodeModulesPluginRoots(
           if (!hasPluginManifest) return [];
         }
         return resolvePluginSkillRoots(pluginDir, scope, warnings);
-      })(),
+      }),
     );
   }
   return (await Promise.all(tasks)).flat();
@@ -298,11 +294,10 @@ async function readOmpConfigRoots(
   baseDir: string,
   home: string,
   scope: "global" | "project",
-  warnings: string[],
 ): Promise<SkillRoot[]> {
   const config =
-    (await readYamlFile(join(configDir, "config.yml"), warnings)) ??
-    (await readJsonFile(join(configDir, "settings.json"), warnings));
+    (await readYamlFile(join(configDir, "config.yml"))) ??
+    (await readJsonFile(join(configDir, "settings.json")));
   if (!config) return [];
 
   const roots: SkillRoot[] = [];
@@ -318,16 +313,25 @@ async function readOmpConfigRoots(
   const directoryFlags = await Promise.all(extensionDirs.map((dir) => isDirectory(dir)));
   for (let i = 0; i < extensionDirs.length; i++) {
     if (!directoryFlags[i]) continue;
-    roots.push({ path: join(extensionDirs[i]!, "skills"), source: OMP_PLUGIN_SOURCE, scope });
+    roots.push({
+      path: join(extensionDirs[i]!, "skills"),
+      pluginRoot: extensionDirs[i]!,
+      source: OMP_PLUGIN_SOURCE,
+      scope,
+    });
   }
   return roots;
 }
 
-async function readProjectDisabledPlugins(
-  ompDir: string,
-  warnings: string[],
-): Promise<Set<string>> {
-  const overrides = await readJsonFile(join(ompDir, "plugin-overrides.json"), warnings);
+async function readProjectDisabledPlugins(ompDir: string): Promise<Set<string>> {
+  const overrides = await readJsonFile(join(ompDir, "plugin-overrides.json"));
+  if (
+    overrides?.disabled !== undefined &&
+    !Array.isArray(overrides.disabled) &&
+    typeof overrides.disabled !== "string"
+  ) {
+    throw new Error(`${ompDir}/plugin-overrides.json: Invalid disabled list`);
+  }
   return new Set(stringList(overrides?.disabled));
 }
 
@@ -344,53 +348,58 @@ export function dedupeSkillRoots(roots: readonly SkillRoot[]): SkillRoot[] {
   return [...byPath.values()];
 }
 
-export async function ompGlobalRoots(
+export async function ompRoots(
   home: string,
-  ompAgentDir: string,
-  ompPluginsDir: string,
+  agentDir: string,
+  pluginsDir: string,
+  previous: ReadonlyMap<string, SkillRoot[]>,
+  ancestors?: readonly string[],
 ): Promise<DiscoveredRoots> {
-  const warnings: string[] = [];
-  const [marketplace, nodeModules, configured] = await Promise.all([
-    readMarketplaceRegistryRoots(
-      join(ompPluginsDir, "installed_plugins.json"),
-      home,
-      "global",
-      warnings,
-    ),
-    readNodeModulesPluginRoots(ompPluginsDir, "global", new Set(), warnings),
-    readOmpConfigRoots(ompAgentDir, home, home, "global", warnings),
-  ]);
-  return {
-    roots: dedupeSkillRoots([...marketplace, ...nodeModules, ...configured]),
-    warnings,
-  };
-}
+  const sources = new Map<string, SkillRoot[]>();
+  const warnings = new Set<string>();
+  // A failed input cannot confirm removal or enable a previously disabled plugin.
+  async function discover(key: string, read: (readPlugin: ReadPlugin) => Promise<SkillRoot[]>) {
+    const readPlugin: ReadPlugin = async (id, load) => {
+      try {
+        return (await load()).map((root) => ({ ...root, pluginId: id }));
+      } catch (error) {
+        warnings.add(String(error));
+        return previous.get(key)?.filter((root) => root.pluginId === id) ?? [];
+      }
+    };
+    let roots: SkillRoot[];
+    try {
+      roots = await read(readPlugin);
+    } catch (error) {
+      warnings.add(String(error));
+      roots = previous.get(key) ?? [];
+    }
+    sources.set(key, roots);
+    return roots;
+  }
 
-export async function ompProjectRoots(
-  ancestors: readonly string[],
-  home: string,
-): Promise<DiscoveredRoots> {
-  const warnings: string[] = [];
-  const perAncestor = await Promise.all(
-    ancestors.map(async (ancestor) => {
-      const ompDir = join(ancestor, ".omp");
-      const pluginsRoot = join(ompDir, "plugins");
-      const disabled = await readProjectDisabledPlugins(ompDir, warnings);
-      const [marketplace, nodeModules, configured] = await Promise.all([
-        readMarketplaceRegistryRoots(
-          join(pluginsRoot, "installed_plugins.json"),
-          home,
-          "project",
-          warnings,
+  const scope = ancestors ? "project" : "global";
+  const groups = await Promise.all(
+    (ancestors ?? [undefined]).map(async (ancestor) => {
+      const config = ancestor ? join(ancestor, ".omp") : agentDir;
+      const plugins = ancestor ? join(config, "plugins") : pluginsDir;
+      const disabled = ancestor ? readProjectDisabledPlugins(config) : new Set<string>();
+      const registry = join(plugins, "installed_plugins.json");
+      const messages: string[] = [];
+      const roots = await Promise.all([
+        discover(registry, async (readPlugin) =>
+          readMarketplaceRegistryRoots(registry, readPlugin, await disabled, home, scope, messages),
         ),
-        readNodeModulesPluginRoots(pluginsRoot, "project", disabled, warnings),
-        readOmpConfigRoots(ompDir, ancestor, home, "project", warnings),
+        discover(plugins, async (readPlugin) =>
+          readNodeModulesPluginRoots(plugins, readPlugin, scope, await disabled, messages),
+        ),
+        discover(join(config, "config.yml"), () =>
+          readOmpConfigRoots(config, ancestor ?? home, home, scope),
+        ),
       ]);
-      return [...marketplace, ...nodeModules, ...configured];
+      for (const message of messages) warnings.add(message);
+      return roots.flat();
     }),
   );
-  return {
-    roots: dedupeSkillRoots(perAncestor.flat()),
-    warnings,
-  };
+  return { roots: groups.flat(), warnings: [...warnings], sources };
 }

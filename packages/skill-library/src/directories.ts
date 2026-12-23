@@ -32,6 +32,10 @@ export interface SkillRoot {
   scope: "project" | "global";
   /** Check `SKILL.md` directly inside `path` (depth 0), used for manifest-declared skill dirs. */
   includeRootSkill?: boolean;
+  /** Resolve at scan time so linked installations keep their own boundary. */
+  pluginRoot?: string;
+  /** Identifies the installation within a discovery source across refreshes. */
+  pluginId?: string;
 }
 
 export function globalRoots(
@@ -69,13 +73,8 @@ export async function projectAncestors(
   return ancestors;
 }
 
-export async function projectRoots(
-  cwd: string,
-  exists: (path: string) => Promise<boolean>,
-  ancestors?: readonly string[],
-): Promise<SkillRoot[]> {
-  const resolved = ancestors ?? (await projectAncestors(cwd, exists));
-  return resolved.flatMap((ancestor) =>
+export function projectRoots(ancestors: readonly string[]): SkillRoot[] {
+  return ancestors.flatMap((ancestor) =>
     SKILL_DIRECTORIES.flatMap((entry) =>
       entry.project.map((path) => ({
         path: join(ancestor, path),

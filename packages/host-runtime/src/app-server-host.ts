@@ -1780,10 +1780,7 @@ export class AppServerHost {
         ? undefined
         : new SkillLibrary({
             home,
-            codexHome: environment.CODEX_HOME ?? path.join(home, ".codex"),
-            ...(environment.PI_CODING_AGENT_DIR
-              ? { ompAgentDir: environment.PI_CODING_AGENT_DIR }
-              : {}),
+            environment,
           });
     this.#skills?.subscribe((cwd) => {
       this.clientEvents.skillsChanged(cwd);

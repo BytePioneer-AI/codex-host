@@ -460,3 +460,38 @@ export function renderAccountResetCredits(
   }
   return { summary, details };
 }
+
+/** Creates the segmented Used / Remaining display toggle for the Accounts toolbar. */
+export function createAccountUsageDisplayControls(
+  document: Document,
+  messages: RendererSettingsMessages,
+  onSelect: (display: AccountUsageDisplay) => void,
+): {
+  readonly element: HTMLElement;
+  setDisplay(display: AccountUsageDisplay): void;
+} {
+  const element = document.createElement("div");
+  element.className = "settings-account-display-controls";
+  element.setAttribute("role", "group");
+  element.setAttribute("aria-label", messages.accountCreditsRemainingQuota);
+  const buttons = new Map<AccountUsageDisplay, HTMLButtonElement>();
+  for (const display of ["used", "remaining"] as const) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent =
+      display === "used" ? messages.accountCreditsUsed : messages.accountCreditsRemaining;
+    button.addEventListener("click", () => {
+      onSelect(display);
+    });
+    buttons.set(display, button);
+    element.append(button);
+  }
+  return {
+    element,
+    setDisplay(activeDisplay: AccountUsageDisplay) {
+      for (const [display, button] of buttons) {
+        button.setAttribute("aria-pressed", String(display === activeDisplay));
+      }
+    },
+  };
+}

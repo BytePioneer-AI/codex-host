@@ -1,0 +1,30 @@
+.thresholdControl {
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.thresholdControl > button {
+  padding-inline: 10px;
+}
+
+@media (max-width: 640px) {
+  .thresholdSlot {
+    flex: 1 0 100%;
+    justify-content: stretch;
+  }
+
+  .thresholdControl {
+    width: 100%;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+
+  .thresholdControl > button {
+    padding-inline: 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .thresholdControl > button {
+    min-height: 44px;
+  }
+}

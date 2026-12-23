@@ -1,3 +1,5 @@
+import { createRendererSettingsIcon } from "./icons.js";
+
 const EMAIL_PATTERN = /([^\s@]+)@([^\s@]+\.[^\s@]+)/gu;
 const MASK = "****";
 
@@ -22,4 +24,30 @@ export function maskEmails(text: string): string {
 
 export function accountDisplayText(text: string, hideEmails: boolean): string {
   return hideEmails ? maskEmails(text) : text;
+}
+
+/** Creates the email privacy toggle button for the Accounts toolbar. */
+export function createAccountEmailPrivacyToggle(
+  document: Document,
+  labels: { readonly show: string; readonly hide: string },
+  onToggle: (hideEmails: boolean) => void,
+): HTMLButtonElement {
+  let hidden = false;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "settings-icon-button settings-account-privacy-toggle";
+  const sync = (): void => {
+    const label = hidden ? labels.show : labels.hide;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(hidden));
+    button.replaceChildren(createRendererSettingsIcon(hidden ? "eye-off" : "eye", 15));
+  };
+  sync();
+  button.addEventListener("click", () => {
+    hidden = !hidden;
+    sync();
+    onToggle(hidden);
+  });
+  return button;
 }

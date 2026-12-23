@@ -1667,6 +1667,16 @@ export const en = {
   "opsStrip.pref.cliTitle": "CLI update reminders",
   "opsStrip.pref.cliDescription":
     "Show a subtle indicator next to Settings when Harness CLI updates are available.",
+  "opsStrip.pref.lowQuotaTitle": "Low-quota reminder",
+  "opsStrip.pref.lowQuotaDescription":
+    "Alert from existing quota snapshots when any model group drops to or below the threshold. Never auto-switches accounts.",
+  "opsStrip.pref.lowQuotaOff": "Off",
+  "opsStrip.lowQuotaBanner": "{harness} · {window} {percent}% left (≤ {threshold}%)",
+  "opsStrip.lowQuotaMore": "+{count} more",
+  "opsStrip.lowQuotaManualNote":
+    "Reminder only — confirm no active turn before switching accounts.",
+  "opsStrip.lowQuotaSwitchAction": "Switch account",
+  "opsStrip.lowQuotaDismissAction": "Dismiss",
 
   "summaryIsland.regionLabel": "Session overview",
   "summaryIsland.toggleOpen": "Show summary panel",
@@ -3260,6 +3270,15 @@ export const zh: Record<ImportLocaleKey, string> = {
   "opsStrip.pref.orbDescription": "在窗口中显示账号额度悬浮球，可自由拖动或贴靠四边半隐藏收起。",
   "opsStrip.pref.cliTitle": "CLI 更新提醒",
   "opsStrip.pref.cliDescription": "有可用的 Harness CLI 更新时，在侧边栏「设置」右侧显示轻量提示。",
+  "opsStrip.pref.lowQuotaTitle": "低额度提醒阈值",
+  "opsStrip.pref.lowQuotaDescription":
+    "基于已有额度快照，在任一模型组剩余比例达到阈值时提醒，不自动切号。",
+  "opsStrip.pref.lowQuotaOff": "关闭",
+  "opsStrip.lowQuotaBanner": "{harness} · {window} 剩余 {percent}%（≤ {threshold}%）",
+  "opsStrip.lowQuotaMore": "等 +{count} 项",
+  "opsStrip.lowQuotaManualNote": "仅提醒不自动切号，请确认无运行中会话后手动切换。",
+  "opsStrip.lowQuotaSwitchAction": "切换账号",
+  "opsStrip.lowQuotaDismissAction": "忽略本次",
 
   "summaryIsland.regionLabel": "会话速览",
   "summaryIsland.toggleOpen": "显示速览浮岛",

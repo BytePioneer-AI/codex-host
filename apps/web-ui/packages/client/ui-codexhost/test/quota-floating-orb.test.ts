@@ -19,6 +19,7 @@ import { QuotaFloatingOrb } from "../src/client/QuotaFloatingOrb.tsx";
 import {
   reloadOpsPreferences,
   setQuotaOrbAccountHidden,
+  setQuotaReminderThreshold,
 } from "../src/client/ops-preferences-store.ts";
 import { setSettingsOpen } from "../src/client/settings-open-store.ts";
 
@@ -329,5 +330,137 @@ describe("QuotaFloatingOrb hidden-account probing", () => {
     });
     await mount();
     expect(codexCalls).toEqual([]);
+  });
+});
+
+describe("QuotaFloatingOrb low-quota threshold reminder", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let openSection: ReturnType<typeof vi.fn>;
+  let notify: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    reloadOpsPreferences();
+    setSettingsOpen(false);
+    openSection = vi.fn();
+    api.inspectHarnessAccount.mockReset();
+    api.listHarnessAccountSources.mockResolvedValue({
+      sources: [{ harnessId: "antigravity", harnessName: "Antigravity" }],
+    });
+    api.listCodexAccounts.mockResolvedValue({ accounts: [] });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    window.localStorage.clear();
+    reloadOpsPreferences();
+    setSettingsOpen(false);
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  async function mountWithResult(result: {
+    harnessId: string;
+    harnessName: string;
+    account: {
+      label: string;
+      credits: {
+        productUsage: Array<{
+          product: string;
+          scope: { id: string; label: string };
+          periodType: "five_hour" | "weekly";
+          usagePercent: number;
+          resetsAt: string;
+        }>;
+      };
+    };
+  }) {
+    api.inspectHarnessAccount.mockResolvedValue(result);
+    act(() => {
+      root.render(
+        createElement(QuotaFloatingOrb, {
+          connection: {
+            state: { getSnapshot: () => "connected", subscribe: () => () => undefined },
+          },
+          openSection,
+          subscribeHarnessAccountsChanged: (listener: () => void) => {
+            notify = listener;
+            return () => undefined;
+          },
+          t: (key: string, params?: Record<string, string | number>) =>
+            params ? `${key}:${JSON.stringify(params)}` : key,
+        } as unknown as ComponentProps<typeof QuotaFloatingOrb>),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INITIAL_FETCH_DELAY_MS);
+      await settleFetch();
+    });
+  }
+
+  it("alerts from existing orb snapshot, navigates to accounts without auto-switching, and scopes dismissal to reset cycle", async () => {
+    const lowSnapshot = (resetsAt: string) => ({
+      harnessId: "antigravity",
+      harnessName: "Antigravity",
+      account: {
+        label: "primary@example.com",
+        credits: {
+          productUsage: [
+            {
+              product: "gemini",
+              scope: { id: "gemini", label: "Gemini Pro" },
+              periodType: "five_hour" as const,
+              usagePercent: 30,
+              resetsAt,
+            },
+            {
+              product: "claude",
+              scope: { id: "claude", label: "Claude" },
+              periodType: "five_hour" as const,
+              usagePercent: 86,
+              resetsAt,
+            },
+          ],
+        },
+      },
+    });
+
+    await mountWithResult(lowSnapshot("2026-12-18T12:00:00Z"));
+    expect(api.inspectHarnessAccount).toHaveBeenCalledTimes(1);
+
+    const toast = document.body.querySelector<HTMLElement>("[data-low-quota-reminder]");
+    expect(toast).toBeTruthy();
+    expect(toast?.textContent).toContain("Claude");
+    expect(toast?.textContent).toContain('"percent":"14"');
+
+    // Clicking "Switch account" navigates to Accounts settings without extra RPCs.
+    const switchBtn = toast!.querySelector<HTMLButtonElement>('[data-low-quota-action="switch"]')!;
+    act(() => switchBtn.click());
+    expect(openSection).toHaveBeenCalledWith("codexhost-accounts");
+    expect(api.inspectHarnessAccount).toHaveBeenCalledTimes(1);
+
+    // Clicking "Dismiss" hides the toast for the current reset cycle (T1).
+    const dismissBtn = toast!.querySelector<HTMLButtonElement>(
+      '[data-low-quota-action="dismiss"]',
+    )!;
+    act(() => dismissBtn.click());
+    expect(document.body.querySelector("[data-low-quota-reminder]")).toBeNull();
+
+    // Once the reset window advances to T2 with low quota again, the reminder resurfaces.
+    api.inspectHarnessAccount.mockResolvedValue(lowSnapshot("2026-12-18T17:00:00Z"));
+    await act(async () => {
+      notify?.();
+      await settleFetch();
+    });
+    expect(document.body.querySelector("[data-low-quota-reminder]")).toBeTruthy();
+
+    // Turning threshold off (0) immediately hides the reminder.
+    act(() => setQuotaReminderThreshold(0));
+    expect(document.body.querySelector("[data-low-quota-reminder]")).toBeNull();
   });
 });

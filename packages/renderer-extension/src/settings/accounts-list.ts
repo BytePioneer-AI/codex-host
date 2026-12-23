@@ -6,11 +6,16 @@ import {
   type HarnessAuthStatus,
   type HarnessId,
   type HarnessPluginDescriptor,
+  type QuotaReminderThreshold,
 } from "@codexhost/shared-contracts";
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
 import { codexAccountDisplayName } from "../renderer-codex-account-options.js";
 import { accountDisplayText } from "./account-privacy.js";
+import {
+  renderLowQuotaAlertBanner,
+  type LowQuotaStandbyExpandAction,
+} from "./accounts-quota-reminder.js";
 import { resolveCachedQuotaSummary } from "./harness-auth.js";
 import {
   accountUsageColumnLabel,
@@ -369,6 +374,8 @@ export function renderCodexAccountRow(
     activeSlotId?: string;
     busy?: boolean;
     notice?: string | null;
+    quotaReminderThreshold?: QuotaReminderThreshold;
+    standbyExpand?: LowQuotaStandbyExpandAction;
     onOpenOverflow?: (anchor: HTMLButtonElement) => void;
   },
 ): HTMLElement {
@@ -503,6 +510,17 @@ export function renderCodexAccountRow(
 
   if (input.notice && !input.grouped) {
     row.append(createCodexNoticeBanner(document, input.notice));
+  }
+
+  if (input.current && input.usage?.status === "ready") {
+    const lowQuotaBanner = renderLowQuotaAlertBanner(
+      document,
+      input.usage.credits,
+      input.quotaReminderThreshold,
+      messages,
+      input.standbyExpand,
+    );
+    if (lowQuotaBanner) row.append(lowQuotaBanner);
   }
 
   if (reset) {
@@ -779,6 +797,7 @@ export function renderExternalAccountRow(
     grouped?: boolean;
     quotaProbePaused?: boolean;
     probeKey?: string;
+    quotaReminderThreshold?: QuotaReminderThreshold;
     importAction?: HTMLElement | null;
     onRefreshAccount?: (accountId: string) => void;
     onSwitchAccount?: (accountId: string) => void;
@@ -899,6 +918,15 @@ export function renderExternalAccountRow(
 
   grid.append(person, quota, actions);
   row.append(grid);
+  if (item.isCurrent || !item.isSecondarySlot) {
+    const lowQuotaBanner = renderLowQuotaAlertBanner(
+      document,
+      activeCredits,
+      input.quotaReminderThreshold,
+      messages,
+    );
+    if (lowQuotaBanner) row.append(lowQuotaBanner);
+  }
   if (standbyReset) {
     const details = document.createElement("div");
     details.className = "settings-account-details";
@@ -925,6 +953,7 @@ export function renderExternalAccountGroup(
     display: AccountUsageDisplay;
     hideEmails: boolean;
     busy: boolean;
+    quotaReminderThreshold?: QuotaReminderThreshold;
     importActionFor?: (item: UnifiedExternalAccountRow, index: number) => HTMLElement | null;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
@@ -1014,6 +1043,9 @@ export function renderExternalAccountGroup(
         isSibling: index > 0,
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        ...(input.quotaReminderThreshold !== undefined
+          ? { quotaReminderThreshold: input.quotaReminderThreshold }
+          : {}),
         ...(probeKey ? { probeKey } : {}),
         ...(input.onToggleQuotaProbe
           ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }

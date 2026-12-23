@@ -913,6 +913,8 @@ describe("ops-preferences-store", () => {
       hasCustomOrbPosition: false,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
+      quotaReminderThreshold: 20,
+      dismissedQuotaReminderKeys: [],
     });
 
     setCliUpdatesMuted(true);
@@ -934,6 +936,8 @@ describe("ops-preferences-store", () => {
       hasCustomOrbPosition: true,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
+      quotaReminderThreshold: 20,
+      dismissedQuotaReminderKeys: [],
     });
 
     setCliUpdatesMuted(false);

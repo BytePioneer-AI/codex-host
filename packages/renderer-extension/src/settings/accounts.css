@@ -16,13 +16,35 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
   margin-bottom: 24px;
 }
 
 .settings-account-header > :first-child {
   min-width: 0;
   flex: 1 1 auto;
+}
+
+.settings-account-quota-reminder {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+  max-width: 100%;
+}
+
+.settings-account-quota-reminder__label {
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.settings-account-quota-reminder__group button {
+  padding: 0 9px;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-account-header .settings-section-label {
@@ -513,6 +535,66 @@
   flex: none;
   margin-top: 1px;
   color: var(--settings-warning);
+}
+
+.settings-account-low-quota {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 4px 14px 8px 46px;
+  padding: 7px 10px;
+  border: 1px solid var(--settings-warning-border);
+  border-radius: 8px;
+  background: var(--settings-warning-bg);
+  color: var(--settings-warning);
+  font-size: 12px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.settings-account-low-quota__copy {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.settings-account-low-quota__copy > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--settings-warning);
+}
+
+.settings-account-low-quota__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
+  color: var(--settings-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.settings-account-low-quota__action:hover {
+  box-shadow: var(--settings-control-shadow-hover);
+}
+
+.settings-account-low-quota__action:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 1px;
 }
 
 .settings-account-group__slots {
@@ -2341,8 +2423,17 @@
     padding: 10px 12px;
   }
 
-  .settings-account-codex-notice {
+  .settings-account-codex-notice,
+  .settings-account-low-quota {
     margin: 4px 12px 8px;
+  }
+
+  .settings-account-slot .settings-account-low-quota {
+    margin: 4px 12px 8px 40px;
+  }
+
+  .settings-account-header > :first-child {
+    flex: 0 1 auto;
   }
 
   .settings-pi-accounts__row {
@@ -2424,6 +2515,11 @@
 
   .settings-account-display-controls button {
     height: 38px;
+  }
+
+  .settings-account-low-quota__action {
+    min-height: 44px;
+    padding: 0 12px;
   }
 
   .settings-account-more {

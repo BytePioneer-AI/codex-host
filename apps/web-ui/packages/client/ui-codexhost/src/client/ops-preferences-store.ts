@@ -1,4 +1,11 @@
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
+import {
+  QUOTA_REMINDER_CHANGE_EVENT,
+  QUOTA_REMINDER_DISMISSED_STORAGE_KEY,
+  QUOTA_REMINDER_THRESHOLD_STORAGE_KEY,
+  normalizeQuotaReminderThreshold,
+  type QuotaReminderThreshold,
+} from "@codexhost/shared-contracts/constants";
 
 export const CLI_UPDATES_MUTED_KEY = "codexhost.ops.cliUpdatesMuted";
 export const CLI_UPDATES_DISMISSED_VERSIONS_KEY = "codexhost.ops.cliUpdatesDismissedVersions";
@@ -47,6 +54,8 @@ export interface OpsPreferencesSnapshot {
   readonly hasCustomOrbPosition: boolean;
   readonly quotaOrbHiddenAccounts: readonly HiddenQuotaOrbAccount[];
   readonly knownHarnessAccountKeys: KnownHarnessAccountKeys;
+  readonly quotaReminderThreshold: QuotaReminderThreshold;
+  readonly dismissedQuotaReminderKeys: readonly string[];
 }
 
 function clampUnitRatio(value: number, fallback: number): number {
@@ -249,6 +258,20 @@ function writeStoredHiddenAccounts(
   );
 }
 
+function parseStoredDismissedQuotaReminders(): readonly string[] {
+  const raw = readStorage(QUOTA_REMINDER_DISMISSED_STORAGE_KEY)?.trim() ?? "";
+  if (raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+      .slice(-64);
+  } catch {
+    return [];
+  }
+}
+
 function loadInitialSnapshot(): OpsPreferencesSnapshot {
   const { position, hasCustom } = parseStoredPosition();
   const { accounts, knownHarnessAccountKeys } = parseStoredHiddenAccounts();
@@ -260,6 +283,10 @@ function loadInitialSnapshot(): OpsPreferencesSnapshot {
     hasCustomOrbPosition: hasCustom,
     quotaOrbHiddenAccounts: accounts,
     knownHarnessAccountKeys,
+    quotaReminderThreshold: normalizeQuotaReminderThreshold(
+      readStorage(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY),
+    ),
+    dismissedQuotaReminderKeys: parseStoredDismissedQuotaReminders(),
   };
 }
 
@@ -304,6 +331,10 @@ function dismissedCliVersionsEqual(
   return aIds.length === bIds.length && aIds.every((id) => a[id] === b[id]);
 }
 
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
 function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
   const next: OpsPreferencesSnapshot = {
     cliUpdatesMuted: patch.cliUpdatesMuted ?? snapshot.cliUpdatesMuted,
@@ -317,6 +348,9 @@ function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
     hasCustomOrbPosition: patch.hasCustomOrbPosition ?? snapshot.hasCustomOrbPosition,
     quotaOrbHiddenAccounts: patch.quotaOrbHiddenAccounts ?? snapshot.quotaOrbHiddenAccounts,
     knownHarnessAccountKeys: patch.knownHarnessAccountKeys ?? snapshot.knownHarnessAccountKeys,
+    quotaReminderThreshold: patch.quotaReminderThreshold ?? snapshot.quotaReminderThreshold,
+    dismissedQuotaReminderKeys:
+      patch.dismissedQuotaReminderKeys ?? snapshot.dismissedQuotaReminderKeys,
   };
   if (
     next.cliUpdatesMuted === snapshot.cliUpdatesMuted &&
@@ -328,7 +362,9 @@ function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
     positionsEqual(next.quotaOrbPosition, snapshot.quotaOrbPosition) &&
     next.hasCustomOrbPosition === snapshot.hasCustomOrbPosition &&
     hiddenAccountsEqual(next.quotaOrbHiddenAccounts, snapshot.quotaOrbHiddenAccounts) &&
-    knownHarnessKeysEqual(next.knownHarnessAccountKeys, snapshot.knownHarnessAccountKeys)
+    knownHarnessKeysEqual(next.knownHarnessAccountKeys, snapshot.knownHarnessAccountKeys) &&
+    next.quotaReminderThreshold === snapshot.quotaReminderThreshold &&
+    stringArraysEqual(next.dismissedQuotaReminderKeys, snapshot.dismissedQuotaReminderKeys)
   ) {
     return;
   }
@@ -473,8 +509,59 @@ export function syncKnownHarnessAccountKeys(
   updateSnapshot({ knownHarnessAccountKeys });
 }
 
+export function setQuotaReminderThreshold(threshold: QuotaReminderThreshold): void {
+  const normalized = normalizeQuotaReminderThreshold(threshold);
+  writeStorage(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY, String(normalized));
+  updateSnapshot({ quotaReminderThreshold: normalized });
+  try {
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      window.dispatchEvent(
+        new CustomEvent(QUOTA_REMINDER_CHANGE_EVENT, { detail: { threshold: normalized } }),
+      );
+    }
+  } catch {
+    // Ignore dispatch failures in restricted environments.
+  }
+}
+
+export function dismissQuotaReminderKeys(keys: readonly string[]): void {
+  const existing = new Set(snapshot.dismissedQuotaReminderKeys);
+  const appended: string[] = [];
+  for (const key of keys) {
+    const trimmed = key.trim();
+    if (!trimmed || existing.has(trimmed)) continue;
+    existing.add(trimmed);
+    appended.push(trimmed);
+  }
+  if (appended.length === 0) return;
+  const next = [...snapshot.dismissedQuotaReminderKeys, ...appended].slice(-64);
+  writeStorage(QUOTA_REMINDER_DISMISSED_STORAGE_KEY, JSON.stringify(next));
+  updateSnapshot({ dismissedQuotaReminderKeys: next });
+}
+
+export function dismissQuotaReminderKey(key: string): void {
+  dismissQuotaReminderKeys([key]);
+}
+
 /** Re-sync from localStorage (useful when storage is updated externally or in tests). */
 export function reloadOpsPreferences(): void {
   snapshot = loadInitialSnapshot();
   for (const listener of listeners) listener();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(QUOTA_REMINDER_CHANGE_EVENT, () => {
+    const nextThreshold = normalizeQuotaReminderThreshold(
+      readStorage(QUOTA_REMINDER_THRESHOLD_STORAGE_KEY),
+    );
+    updateSnapshot({ quotaReminderThreshold: nextThreshold });
+  });
+  window.addEventListener("storage", (event) => {
+    if (
+      event.key === QUOTA_REMINDER_THRESHOLD_STORAGE_KEY ||
+      event.key === QUOTA_REMINDER_DISMISSED_STORAGE_KEY
+    ) {
+      reloadOpsPreferences();
+    }
+  });
 }

@@ -21,6 +21,7 @@ import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
 import {
+  dismissQuotaReminderKeys,
   opsPreferencesStore,
   setQuotaOrbAccountHidden,
   setQuotaOrbAccountVisible,
@@ -53,6 +54,7 @@ import {
   type OpsQuotaPeriodLabels,
 } from "./ops-strip-model.ts";
 import { QuotaOrbPopover } from "./QuotaOrbPopover.tsx";
+import { QuotaReminderToast, selectActiveLowQuotaReminder } from "./QuotaReminderToast.tsx";
 import { settingsOpenStore } from "./settings-open-store.ts";
 import { QuotaOrbButton } from "./QuotaOrbButton.tsx";
 import css from "./QuotaFloatingOrb.module.css";
@@ -615,6 +617,21 @@ export function QuotaFloatingOrb({
     return duplicates;
   }, [accounts, hiddenEntries]);
 
+  const activeLowQuotaReminder = useMemo(() => {
+    if (!orbShown || settingsOpen) return null;
+    return selectActiveLowQuotaReminder(
+      enabledAccounts,
+      prefs.quotaReminderThreshold,
+      prefs.dismissedQuotaReminderKeys,
+    );
+  }, [
+    enabledAccounts,
+    orbShown,
+    prefs.dismissedQuotaReminderKeys,
+    prefs.quotaReminderThreshold,
+    settingsOpen,
+  ]);
+
   if (!orbShown) return null;
 
   const isMobile = viewport.width <= 640;
@@ -635,6 +652,7 @@ export function QuotaFloatingOrb({
   const allHidden = primary === undefined && hiddenEntries.length > 0;
 
   const worstTone = worstQuotaTone(enabledAccounts);
+  const dockTone = activeLowQuotaReminder && worstTone === "normal" ? "warn" : worstTone;
   const isRevealed = !dragging && (revealed || popoverOpen);
   const dockMode = dragging
     ? "dragging"
@@ -958,7 +976,8 @@ export function QuotaFloatingOrb({
           data-align-x={anchor.alignX}
           data-orientation={isHorizontal ? "horizontal" : "vertical"}
           data-count={allHidden ? 1 : displayedOrbs.length}
-          data-tone={worstTone}
+          data-tone={dockTone}
+          data-low-quota-alert={activeLowQuotaReminder ? "true" : undefined}
           data-dragging={dragging || undefined}
           onPointerEnter={(event) => {
             if (settingsOpen || dragging || event.pointerType !== "mouse") return;
@@ -1048,6 +1067,14 @@ export function QuotaFloatingOrb({
               document.body,
             )
           : null}
+        {activeLowQuotaReminder && !popoverOpen ? (
+          <QuotaReminderToast
+            t={t}
+            reminder={activeLowQuotaReminder}
+            onSwitchAccount={openAccounts}
+            onDismiss={dismissQuotaReminderKeys}
+          />
+        ) : null}
       </div>
     </>
   );

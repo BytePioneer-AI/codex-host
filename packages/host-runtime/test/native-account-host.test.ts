@@ -1444,5 +1444,18 @@ describe("local Codex read-only identity startup", () => {
     const log = diagnostics.read()?.toString() ?? "";
     expect(log).toContain("refreshed official Codex executable after missing binary");
     expect(log).not.toContain(newFiles.executable);
+
+    // Clearing a missing path during an upgrade gap must still allow lazy rediscovery on start().
+    await local.officialRuntimeScope.stop();
+    await expect(local.codexRuntimeControl.applyDiscoveredExecutable("")).resolves.toEqual({
+      applied: true,
+    });
+    expect(local.codexRuntimeControl.currentStartup().stockCodexPath).toBe("");
+    nativeFixture();
+    await expect(local.officialRuntimeScope.start()).resolves.toBeUndefined();
+    expect(local.codexRuntimeControl.currentStartup()).toMatchObject({
+      stockCodexPath: newFiles.executable,
+      fromDesktop: true,
+    });
   });
 });

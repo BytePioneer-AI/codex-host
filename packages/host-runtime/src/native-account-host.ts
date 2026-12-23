@@ -3,7 +3,11 @@ import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Writable } from "node:stream";
-import { isExecutableFile } from "@codexhost/harness-discovery";
+import {
+  environmentValue,
+  isExecutableFile,
+  LAUNCHER_EXECUTABLE_ENV,
+} from "@codexhost/harness-discovery";
 import {
   projectCodexRateLimitSnapshotToCredits,
   projectCodexRateLimitsToCredits,
@@ -205,11 +209,25 @@ export async function prepareLocalCodex(input: {
       ? withDesktopContext(startup, next.environment)
       : next;
   };
+  const hostLauncherExecutable = environmentValue(input.environment, LAUNCHER_EXECUTABLE_ENV);
+  const withHostLauncher = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const result: NodeJS.ProcessEnv = {};
+    const launcherKey = LAUNCHER_EXECUTABLE_ENV.toLowerCase();
+    for (const [key, value] of Object.entries(environment)) {
+      if (key.toLowerCase() !== launcherKey) result[key] = value;
+    }
+    if (hostLauncherExecutable !== undefined) {
+      result[LAUNCHER_EXECUTABLE_ENV] = hostLauncherExecutable;
+    }
+    return result;
+  };
   let startupQueue = Promise.resolve();
   let running: NativeStartup | undefined;
+  let lastAttemptedStartup: NativeStartup | undefined;
   let startupConfigured = false;
   let backendFiles: CodexRuntimeFile[] = [];
   let missingExecutablePath: string | undefined;
+  let clearedMissingExecutable = false;
   const scope = new OfficialRuntimeScope({
     permanentHome: home,
     diagnosticOutput: input.diagnosticOutput,
@@ -224,20 +242,20 @@ export async function prepareLocalCodex(input: {
     },
     recoverMissingExecutable: async () => {
       if (scope.closed) return false;
-      const failed = running ?? effectiveStartup();
+      const failed = lastAttemptedStartup ?? effectiveStartup();
       const failedPath = failed.stockCodexPath;
-      if (!failedPath) return false;
-      missingExecutablePath = failedPath;
+      if (!failedPath && !clearedMissingExecutable) return false;
+      if (failedPath) missingExecutablePath = failedPath;
       const latestBeforeProbe = effectiveStartup().stockCodexPath;
       if (latestBeforeProbe && latestBeforeProbe !== failedPath) {
         return true;
       }
       // Never override an attached Desktop's own invocation on non-Remote-Control hosts.
       if (desktopStartups.size > 0 && !input.remoteControl) return false;
-      const probeEnvironment = {
+      const probeEnvironment = withHostLauncher({
         ...withoutDesktopContext(input.environment),
         ...failed.environment,
-      };
+      });
       const discovery = await discoverCodex("", probeEnvironment, {
         verifyExplicitExecutable: true,
       });
@@ -246,11 +264,13 @@ export async function prepareLocalCodex(input: {
       if (latestAfterProbe && latestAfterProbe !== failedPath) {
         return true;
       }
+      if (desktopStartups.size > 0 && !input.remoteControl) return false;
       if (!discovery.executablePath || discovery.executablePath === failedPath) {
         return false;
       }
       startup = { ...startup, stockCodexPath: discovery.executablePath };
       startupFromDesktop = discovery.source === "desktop";
+      clearedMissingExecutable = false;
       if (missingExecutablePath === failedPath) missingExecutablePath = undefined;
       if (startupFile) {
         try {
@@ -267,6 +287,7 @@ export async function prepareLocalCodex(input: {
           // Best-effort refresh; next Desktop attachment will also record startup arguments.
         }
       }
+      if (scope.closed || (desktopStartups.size > 0 && !input.remoteControl)) return false;
       input.diagnosticOutput.write(
         "codexhost: refreshed official Codex executable after missing binary\n",
       );
@@ -275,6 +296,7 @@ export async function prepareLocalCodex(input: {
     createBackend: () => {
       try {
         const configuration = effectiveStartup();
+        lastAttemptedStartup = configuration;
         if (!configuration.stockCodexPath)
           throw new OfficialStartupError("no compatible Codex executable found");
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
@@ -402,6 +424,7 @@ export async function prepareLocalCodex(input: {
     const hadMissingExecutable = missingExecutablePath !== undefined;
     startup = { ...next, environment: withoutDesktopContext(next.environment) };
     startupFromDesktop = isCodexDesktopPath(next.stockCodexPath) || !input.remoteControl;
+    if (next.stockCodexPath) clearedMissingExecutable = false;
     if (missingExecutablePath && missingExecutablePath !== next.stockCodexPath) {
       missingExecutablePath = undefined;
     }
@@ -446,6 +469,8 @@ export async function prepareLocalCodex(input: {
       return { applied: false, reason: "activeWork" };
     }
     const hadMissingExecutable = missingExecutablePath !== undefined;
+    if (!nextPath && current.stockCodexPath) clearedMissingExecutable = true;
+    else if (nextPath) clearedMissingExecutable = false;
     startup = { ...startup, stockCodexPath: nextPath };
     startupFromDesktop = options?.fromDesktop ?? isCodexDesktopPath(nextPath);
     if (missingExecutablePath && missingExecutablePath !== nextPath) {
@@ -519,7 +544,7 @@ export async function prepareLocalCodex(input: {
           desktopStartups.size > 0
             ? isCodexDesktopPath(current.stockCodexPath) || !input.remoteControl
             : startupFromDesktop,
-        environment: current.environment,
+        environment: withHostLauncher(current.environment),
       };
     },
     applyDiscoveredExecutable: (nextPath, options) =>

@@ -138,13 +138,15 @@ export class OfficialRuntimeScope {
         await this.owner.start();
       } catch (error) {
         const cause = error instanceof OfficialAdmissionError ? error.cause : error;
+        const reason = officialStartupReason(cause);
         if (
           !this.#closed &&
+          !this.#stopping &&
           this.#recoverMissingExecutable &&
-          officialStartupReason(cause) === "ENOENT"
+          (reason === "ENOENT" || reason === "no compatible Codex executable found")
         ) {
           const recovered = await this.#recoverMissingExecutable().catch(() => false);
-          if (!recovered || this.#closed) throw error;
+          if (!recovered || this.#closed || this.#stopping) throw error;
           await this.#stopGeneration();
           await this.owner.start();
         } else {
@@ -163,11 +165,11 @@ export class OfficialRuntimeScope {
       () => {
         if (this.#starting === starting) this.#starting = undefined;
         // The generation may already have failed while this start was settling.
-        if (this.gate.phase === "unavailable") this.#scheduleRecovery();
+        if (this.gate.phase === "unavailable" && !this.#stopping) this.#scheduleRecovery();
       },
       (error: unknown) => {
         if (this.#starting === starting) this.#starting = undefined;
-        this.#scheduleRecovery(error);
+        if (!this.#stopping) this.#scheduleRecovery(error);
       },
     );
     return starting;

@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { environmentValue, LAUNCHER_EXECUTABLE_ENV } from "@codexhost/harness-discovery";
 import { AppServerHost, type AppServerHostOptions } from "./app-server-host.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { SharedThreadBridge } from "./shared-thread-bridge.js";
@@ -50,11 +51,14 @@ function desktopContext(
   )
     throw new Error("Invalid Desktop runtime context");
   const context: NodeJS.ProcessEnv = {};
+  const launcherKey = LAUNCHER_EXECUTABLE_ENV.toLowerCase();
   for (const [key, entry] of Object.entries(envelope.environment)) {
     if (!isDesktopContextVariable(key) || typeof entry !== "string")
       throw new Error("Invalid Desktop runtime context field");
+    if (key.toLowerCase() === launcherKey) continue;
     context[key] = entry;
   }
+  const baseLauncher = environmentValue(base, LAUNCHER_EXECUTABLE_ENV);
   return {
     arguments: envelope.arguments as string[],
     environment: {
@@ -62,6 +66,7 @@ function desktopContext(
       ...context,
       CODEXHOST_DATA_DIR: base.CODEXHOST_DATA_DIR,
       CODEX_HOME: base.CODEX_HOME,
+      ...(baseLauncher !== undefined ? { [LAUNCHER_EXECUTABLE_ENV]: baseLauncher } : {}),
       [DELEGATION_RUNTIME_ENDPOINT_ENV]: base[DELEGATION_RUNTIME_ENDPOINT_ENV],
       [DELEGATION_RUNTIME_TOKEN_ENV]: base[DELEGATION_RUNTIME_TOKEN_ENV],
     },

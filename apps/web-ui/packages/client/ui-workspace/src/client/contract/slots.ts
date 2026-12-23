@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
@@ -630,7 +631,11 @@ export interface DeleteSessionRequest {
 export interface DeleteSessionDialogInjected {
   hooks: { deleteRequest: HostObservable<DeleteSessionRequest | null> };
   dismiss: () => void;
-  deleteSession: (request: DeleteSessionRequest, includeChildren: boolean) => Promise<void>;
+  deleteSession: (
+    request: DeleteSessionRequest,
+    includeChildren: boolean,
+    confirmed?: readonly WebSessionSideChat[],
+  ) => Promise<WebSessionSideChat[]>;
 }
 
 /**

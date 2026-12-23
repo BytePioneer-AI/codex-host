@@ -1,3 +1,4 @@
+export const WEB_DELETE_SESSION_SIDE_CHATS_METHOD = "codexhost/deleteSessionSideChats";
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
 export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
 

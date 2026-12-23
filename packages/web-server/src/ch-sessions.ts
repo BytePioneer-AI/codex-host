@@ -102,6 +102,7 @@ import {
   guardHiddenDirectSessionLookup,
 } from "./related-threads-relation.ts";
 import { SessionMessageSearchIndex, extractIndexableMessages } from "./session-message-search.ts";
+import { registerSessionDeletion, threadNotLoaded } from "./session-deletion.ts";
 import { findInLocalSession, searchLocalSessions } from "./session-find-in.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
@@ -2911,7 +2912,6 @@ export class ChSessions {
     this.messageSearch.deleteSession(id);
     this.publishedCatalog?.delete(id);
     this.headCatalog?.headIds.delete(id);
-    this.publishedRunning.delete(id);
     this.events.emit("api-session/removed", id);
   }
 
@@ -3030,23 +3030,11 @@ export class ChSessions {
   }
 
   /**
-   * Read-only absence check for a `thread not loaded` archive rejection: the Host must reject
-   * the read with that same shape and both official catalog branches must be scanned to their
-   * end without listing the Thread before a stale row may be forgotten. A successful read, a
-   * partial scan, or any other failure keeps the row.
+   * For a rejected archive or a lost deletion reply, require a matching "thread not loaded"
+   * read and a complete scan of both catalog branches. A concurrent archive takes precedence.
    */
-  private async confirmedVanishedRow(id: string, operation: symbol): Promise<boolean> {
-    const absent = await this.host
-      .request("thread/read", { threadId: id, includeTurns: false })
-      .then(
-        () => false,
-        (error: unknown) =>
-          error instanceof RpcError &&
-          error.code === "host/rejected" &&
-          "hostCode" in error.details &&
-          error.details.hostCode === -32600 &&
-          error.message === `thread not loaded: ${id}`,
-      );
+  private async confirmedVanishedRow(id: string, operation?: symbol): Promise<boolean> {
+    const absent = await threadNotLoaded(this.host, id);
     if (!absent || this.archiveOperations.get(id) !== operation) return false;
     // Drain older catalog merges, then re-check the operation identity before concluding.
     await this.refreshing?.catch(() => undefined);
@@ -4600,12 +4588,14 @@ export class ChSessions {
           ? { archivedSessionIds: this.workspaces.archivedSessionIds() }
           : {};
       });
-    for (const method of ["workspace/deleteSession", "session/delete"] as const)
-      rpc.register(method, async (args) => {
-        const { sessionId } = requestOf<{ sessionId: string }>(args);
-        await this.deleteSession(sessionId);
-        return {};
-      });
+    registerSessionDeletion(
+      rpc,
+      this.host,
+      this.drafts,
+      (id) => this.deleteSession(id),
+      (id) => this.forgetDeleted(id),
+      (id) => this.confirmedVanishedRow(id),
+    );
     streams.register("session/control", async (_args, sink) => {
       const projections: Record<string, unknown> = {};
       for (const draft of this.drafts.values())

@@ -15,6 +15,7 @@ export const SKILL_DIRECTORIES = [
   { source: "Codex", global: [], project: [".codex/skills"], codexHome: true },
   { source: "Claude Code", global: [".claude/skills"], project: [".claude/skills"] },
   { source: "Pi", global: [".pi/agent/skills"], project: [".pi/skills"] },
+  { source: "OMP", global: [], project: [".omp/skills"], ompAgentDir: true },
   {
     source: "OpenCode",
     global: [".config/opencode/skills", ".config/opencode/skill"],
@@ -29,22 +30,30 @@ export interface SkillRoot {
   path: string;
   source: string;
   scope: "project" | "global";
+  /** Check `SKILL.md` directly inside `path` (depth 0), used for manifest-declared skill dirs. */
+  includeRootSkill?: boolean;
 }
 
-export function globalRoots(home: string, codexHome: string): SkillRoot[] {
+export function globalRoots(
+  home: string,
+  codexHome: string,
+  ompAgentDir = join(home, ".omp", "agent"),
+): SkillRoot[] {
   return SKILL_DIRECTORIES.flatMap((entry) =>
     ("codexHome" in entry
       ? [join(codexHome, "skills")]
-      : entry.global.map((p) => join(home, p))
+      : "ompAgentDir" in entry
+        ? [join(ompAgentDir, "skills")]
+        : entry.global.map((p) => join(home, p))
     ).map((path) => ({ path, source: entry.source, scope: "global" as const })),
   );
 }
 
 /** Nearest Git boundary, or just cwd when no ancestor has a Git marker. */
-export async function projectRoots(
+export async function projectAncestors(
   cwd: string,
   exists: (path: string) => Promise<boolean>,
-): Promise<SkillRoot[]> {
+): Promise<string[]> {
   const ancestors: string[] = [];
   let current = cwd;
   while (true) {
@@ -57,7 +66,16 @@ export async function projectRoots(
     }
     current = parent;
   }
-  return ancestors.flatMap((ancestor) =>
+  return ancestors;
+}
+
+export async function projectRoots(
+  cwd: string,
+  exists: (path: string) => Promise<boolean>,
+  ancestors?: readonly string[],
+): Promise<SkillRoot[]> {
+  const resolved = ancestors ?? (await projectAncestors(cwd, exists));
+  return resolved.flatMap((ancestor) =>
     SKILL_DIRECTORIES.flatMap((entry) =>
       entry.project.map((path) => ({
         path: join(ancestor, path),

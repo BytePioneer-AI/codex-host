@@ -236,6 +236,199 @@ describe("Skill Library", () => {
     expect((await value.list({ cwd })).skills.map((s) => s.name)).toEqual(["new"]);
   });
 
+  it("discovers OMP global, project, and custom ompAgentDir skills", async () => {
+    await skill(join(home, ".omp/agent/skills/omp-global"), "omp-global");
+    const repo = join(home, "repo");
+    const cwd = join(repo, "sub");
+    await fs.mkdir(cwd, { recursive: true });
+    await fs.writeFile(join(repo, ".git"), "gitdir: test");
+    await skill(join(repo, ".omp/skills/omp-project"), "omp-project");
+    const result = await library().list({ cwd });
+    expect(result.skills.map((s) => [s.name, s.scope, s.source])).toEqual([
+      ["omp-project", "project", "OMP"],
+      ["omp-global", "global", "OMP"],
+    ]);
+
+    const customAgentDir = join(home, "custom-omp-agent");
+    await skill(join(customAgentDir, "skills/from-custom"), "from-custom");
+    const custom = new SkillLibrary({
+      home,
+      codexHome: join(home, ".codex"),
+      ompAgentDir: customAgentDir,
+    });
+    libraries.push(custom);
+    expect((await custom.list()).skills).toMatchObject([
+      { name: "from-custom", scope: "global", source: "OMP" },
+    ]);
+  });
+
+  it("discovers skills from OMP marketplace plugins and respects enabled state and manifest containment", async () => {
+    const enabledPlugin = join(home, "plugins-cache/company-pack");
+    await skill(join(enabledPlugin, "skills/shared-lint"), "shared-lint");
+    await skill(join(enabledPlugin, "extra/single-skill"), "single-skill");
+    await fs.mkdir(join(enabledPlugin, ".omp-plugin"), { recursive: true });
+    await fs.writeFile(
+      join(enabledPlugin, ".omp-plugin/plugin.json"),
+      JSON.stringify({ skills: ["./extra/single-skill", "../../escape"] }),
+    );
+
+    const singleRootPlugin = join(home, "plugins-cache/one-skill");
+    await skill(singleRootPlugin, "one-skill");
+
+    const disabledPlugin = join(home, "plugins-cache/disabled-pack");
+    await skill(join(disabledPlugin, "skills/should-skip"), "should-skip");
+
+    const monorepo = join(home, "plugins-cache/marketplace-monorepo");
+    await skill(join(monorepo, "skills/unselected"), "unselected");
+    await skill(join(monorepo, "packs/team-a/deploy"), "team-deploy");
+    await fs.mkdir(join(monorepo, ".omp-plugin"), { recursive: true });
+    await fs.writeFile(
+      join(monorepo, ".omp-plugin/marketplace.json"),
+      JSON.stringify({
+        plugins: [{ name: "team-a", source: "./", skills: ["./packs/team-a"] }],
+      }),
+    );
+
+    await fs.mkdir(join(home, ".omp/plugins"), { recursive: true });
+    await fs.writeFile(
+      join(home, ".omp/plugins/installed_plugins.json"),
+      JSON.stringify({
+        plugins: {
+          "company-pack@corp": [{ installPath: enabledPlugin, enabled: true }],
+          "one-skill@corp": [{ installPath: singleRootPlugin, enabled: true }],
+          "disabled-pack@corp": [{ installPath: disabledPlugin, enabled: false }],
+          "team-a@corp": [{ installPath: monorepo, enabled: true }],
+        },
+      }),
+    );
+
+    const result = await library().list();
+    expect(result.skills.map((s) => [s.name, s.scope, s.source])).toEqual([
+      ["one-skill", "global", "OMP Plugin"],
+      ["shared-lint", "global", "OMP Plugin"],
+      ["single-skill", "global", "OMP Plugin"],
+      ["team-deploy", "global", "OMP Plugin"],
+    ]);
+    expect(result.warnings?.join("\n")).toContain("Ignoring skills path outside plugin root");
+  });
+
+  it("discovers skills from OMP node_modules plugins, linked plugins, and project overrides", async () => {
+    const globalPlugins = join(home, ".omp/plugins");
+    const npmPkg = join(globalPlugins, "node_modules/@corp/omp-tools");
+    await fs.mkdir(npmPkg, { recursive: true });
+    await fs.writeFile(
+      join(npmPkg, "package.json"),
+      JSON.stringify({ name: "@corp/omp-tools", version: "1.0.0", omp: {} }),
+    );
+    await skill(join(npmPkg, "skills/corp-release"), "corp-release");
+
+    const nonPlugin = join(globalPlugins, "node_modules/plain-dep");
+    await fs.mkdir(nonPlugin, { recursive: true });
+    await fs.writeFile(
+      join(nonPlugin, "package.json"),
+      JSON.stringify({ name: "plain-dep", version: "1.0.0" }),
+    );
+    await skill(join(nonPlugin, "skills/ignore-plain"), "ignore-plain");
+
+    const disabledPkg = join(globalPlugins, "node_modules/disabled-plugin");
+    await fs.mkdir(disabledPkg, { recursive: true });
+    await fs.writeFile(
+      join(disabledPkg, "package.json"),
+      JSON.stringify({ name: "disabled-plugin", version: "1.0.0", pi: {} }),
+    );
+    await skill(join(disabledPkg, "skills/ignore-disabled"), "ignore-disabled");
+
+    const linkedTarget = join(home, "local-linked-plugin");
+    await fs.mkdir(linkedTarget, { recursive: true });
+    await fs.writeFile(
+      join(linkedTarget, "package.json"),
+      JSON.stringify({ name: "linked-plugin", version: "1.0.0", omp: {} }),
+    );
+    await skill(join(linkedTarget, "skills/linked-skill"), "linked-skill");
+    await fs.symlink(linkedTarget, join(globalPlugins, "node_modules/linked-plugin"), "junction");
+
+    await fs.writeFile(
+      join(globalPlugins, "package.json"),
+      JSON.stringify({
+        dependencies: {
+          "@corp/omp-tools": "^1.0.0",
+          "plain-dep": "^1.0.0",
+          "disabled-plugin": "^1.0.0",
+        },
+      }),
+    );
+    await fs.writeFile(
+      join(globalPlugins, "omp-plugins.lock.json"),
+      JSON.stringify({
+        plugins: {
+          "disabled-plugin": { version: "1.0.0", enabled: false, enabledFeatures: null },
+          "linked-plugin": { version: "1.0.0", enabled: true, enabledFeatures: null },
+        },
+      }),
+    );
+
+    const repo = join(home, "repo");
+    const projectPlugins = join(repo, ".omp/plugins");
+    const projectEnabled = join(projectPlugins, "node_modules/proj-plugin");
+    await fs.mkdir(projectEnabled, { recursive: true });
+    await fs.writeFile(
+      join(projectEnabled, "package.json"),
+      JSON.stringify({ name: "proj-plugin", version: "1.0.0", omp: {} }),
+    );
+    await skill(join(projectEnabled, "skills/proj-skill"), "proj-skill");
+
+    const projectDisabled = join(projectPlugins, "node_modules/proj-disabled");
+    await fs.mkdir(projectDisabled, { recursive: true });
+    await fs.writeFile(
+      join(projectDisabled, "package.json"),
+      JSON.stringify({ name: "proj-disabled", version: "1.0.0", omp: {} }),
+    );
+    await skill(join(projectDisabled, "skills/proj-disabled-skill"), "proj-disabled-skill");
+
+    await fs.writeFile(
+      join(projectPlugins, "package.json"),
+      JSON.stringify({
+        dependencies: { "proj-plugin": "^1.0.0", "proj-disabled": "^1.0.0" },
+      }),
+    );
+    await fs.writeFile(
+      join(repo, ".omp/plugin-overrides.json"),
+      JSON.stringify({ disabled: ["proj-disabled"] }),
+    );
+
+    const result = await library().list({ cwd: repo });
+    expect(result.skills.map((s) => [s.name, s.scope, s.source])).toEqual([
+      ["proj-skill", "project", "OMP Plugin"],
+      ["corp-release", "global", "OMP Plugin"],
+      ["linked-skill", "global", "OMP Plugin"],
+    ]);
+  });
+
+  it("discovers OMP config.yml customDirectories and extensions without failing on malformed registries", async () => {
+    await fs.mkdir(join(home, ".omp/agent"), { recursive: true });
+    await fs.mkdir(join(home, ".omp/plugins"), { recursive: true });
+    await fs.writeFile(join(home, ".omp/plugins/installed_plugins.json"), "{broken json");
+    await skill(join(home, "custom-skills/from-custom-dir"), "from-custom-dir");
+    await skill(join(home, "my-ext/skills/from-ext"), "from-ext");
+    await fs.writeFile(
+      join(home, ".omp/agent/config.yml"),
+      [
+        "skills:",
+        "  customDirectories:",
+        "    - ~/custom-skills",
+        "extensions:",
+        "  - ~/my-ext",
+      ].join("\n"),
+    );
+
+    const result = await library().list();
+    expect(result.skills.map((s) => [s.name, s.scope, s.source])).toEqual([
+      ["from-custom-dir", "global", "OMP"],
+      ["from-ext", "global", "OMP Plugin"],
+    ]);
+    expect(result.warnings?.join("\n")).toContain("Invalid JSON");
+  });
+
   it("measures full discovery and unchanged-file validation on 116 temporary skills", async () => {
     await Promise.all(
       Array.from({ length: 116 }, (_, i) =>

@@ -14,11 +14,14 @@
 | Codex | `$CODEX_HOME/skills`（默认 `~/.codex/skills`） | `.codex/skills` |
 | Claude Code | `~/.claude/skills` | `.claude/skills` |
 | Pi | `~/.pi/agent/skills` | `.pi/skills` |
+| OMP | `$PI_CODING_AGENT_DIR/skills`（默认 `~/.omp/agent/skills`）及 `config.yml` `skills.customDirectories` | `.omp/skills` 及 `.omp/config.yml` `skills.customDirectories` |
+| OMP Plugin | `~/.omp/plugins/installed_plugins.json`、`~/.omp/plugins/node_modules` 中已启用插件、`config.yml` `extensions` 扩展包 | `.omp/plugins/installed_plugins.json`、`.omp/plugins/node_modules` 中已启用插件、`.omp/config.yml` `extensions` 扩展包 |
 | OpenCode | `~/.config/opencode/skills`、`~/.config/opencode/skill` | `.opencode/skills`、`.opencode/skill` |
 | DeepSeek Harness | — | `.dsh/skills` |
 
 - 全局目录总是显示，与当前 Harness 无关。
 - 项目目录从会话工作目录向上，逐级扫描到最近一个含 `.git`（目录或文件）的祖先为止；找不到 `.git` 时只扫描工作目录本身。
+- OMP Plugin 会按插件清单（`.omp-plugin/plugin.json`、`.claude-plugin/plugin.json`、`marketplace.json`）解析限制在插件根内的 `skills` 路径（未声明时默认 `skills/`），并跳过 `installed_plugins.json`、`omp-plugins.lock.json` 或项目 `.omp/plugin-overrides.json` 中已禁用的插件。
 - 其他 Harness 的目录尚未核实，不在清单内。新增来源只改清单。
 
 ## 扫描

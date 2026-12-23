@@ -33,7 +33,7 @@ let active = 0;
 const waiting: (() => void)[] = [];
 
 /** All library instances share the same file-operation budget. */
-async function io<T>(operation: () => Promise<T>): Promise<T> {
+export async function io<T>(operation: () => Promise<T>): Promise<T> {
   if (active >= limits.concurrency) await new Promise<void>((resolve) => waiting.push(resolve));
   else active++;
   try {
@@ -59,7 +59,7 @@ export async function exists(path: string): Promise<boolean> {
   }
 }
 
-function within(path: string, directory: string): boolean {
+export function within(path: string, directory: string): boolean {
   const suffix = relative(directory, path);
   return suffix === "" || (suffix !== ".." && !suffix.startsWith(`..${sep}`));
 }
@@ -128,7 +128,7 @@ export async function scanRoot(root: SkillRoot, previous?: RootSnapshot): Promis
       directories.set(directory, resolved);
       if (visited.has(resolved)) return;
       visited.add(resolved);
-      if (depth > 0) {
+      if (depth > 0 || root.includeRootSkill) {
         const path = join(resolved, "SKILL.md");
         try {
           const info = await io(() => stat(path));

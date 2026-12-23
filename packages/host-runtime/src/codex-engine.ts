@@ -227,16 +227,18 @@ export class CodexEngineController {
         (!startup.fromDesktop || discovery.executablePath !== startup.stockCodexPath) &&
         this.#options.runtimeControl
       ) {
-        await this.#options.runtimeControl.applyDiscoveredExecutable(
-          discovery.executablePath,
-          discovery.source === "desktop" ? { fromDesktop: true } : undefined,
-        );
+        await this.#options.runtimeControl.applyDiscoveredExecutable(discovery.executablePath, {
+          ...(discovery.source === "desktop" ? { fromDesktop: true } : {}),
+          expectedPath: startup.stockCodexPath,
+        });
       } else if (
         !discovery.executablePath &&
         startup.stockCodexPath &&
         this.#options.runtimeControl
       ) {
-        await this.#options.runtimeControl.applyDiscoveredExecutable("");
+        await this.#options.runtimeControl.applyDiscoveredExecutable("", {
+          expectedPath: startup.stockCodexPath,
+        });
       }
 
       if (!discovery.executablePath) {

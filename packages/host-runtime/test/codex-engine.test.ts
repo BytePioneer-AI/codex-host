@@ -638,17 +638,20 @@ describe("CodexEngineController", () => {
       }),
     });
 
+    const initialPath = currentPath;
+    const upgradedPath = nextDiscovery.executablePath;
     const upgraded = await controller.status();
     expect(upgraded).toMatchObject({
       status: "ready",
       source: "desktop",
-      executablePath: nextDiscovery.executablePath,
+      executablePath: upgradedPath,
       version: "0.180.0-alpha.5",
     });
-    expect(applyDiscoveredExecutable).toHaveBeenCalledWith(nextDiscovery.executablePath, {
+    expect(applyDiscoveredExecutable).toHaveBeenCalledWith(upgradedPath, {
       fromDesktop: true,
+      expectedPath: initialPath,
     });
-    expect(currentPath).toBe(nextDiscovery.executablePath);
+    expect(currentPath).toBe(upgradedPath);
 
     nextDiscovery = {
       executablePath: null,
@@ -662,7 +665,9 @@ describe("CodexEngineController", () => {
       source: "none",
       executablePath: null,
     });
-    expect(applyDiscoveredExecutable).toHaveBeenLastCalledWith("");
+    expect(applyDiscoveredExecutable).toHaveBeenLastCalledWith("", {
+      expectedPath: upgradedPath,
+    });
     expect(currentPath).toBe("");
   });
 });

@@ -3,7 +3,7 @@
  * conversation from a message-body search result. Operates purely on the rendered
  * conversation DOM without coupling to internal chat view state.
  */
-import { tokenizeQuery } from "./model.ts";
+import { foldCase, tokenizeQuery } from "./model.ts";
 
 const LOCATE_TIMEOUT_MS = 4500;
 const HIGHLIGHT_DURATION_MS = 2200;
@@ -11,12 +11,7 @@ const HIGHLIGHT_DURATION_MS = 2200;
 let activeCancel: (() => void) | undefined;
 
 function cleanSnippetAnchor(snippet: string): string {
-  return snippet
-    .replaceAll("…", " ")
-    .replaceAll("...", " ")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .toLowerCase();
+  return foldCase(snippet.replaceAll("…", " ").replaceAll("...", " ").replace(/\s+/gu, " ").trim());
 }
 
 const MESSAGE_BLOCK_SELECTOR =
@@ -36,7 +31,7 @@ function scoreCandidates(
     ) {
       continue;
     }
-    const text = (candidate.textContent ?? "").replace(/\s+/gu, " ").trim().toLowerCase();
+    const text = foldCase((candidate.textContent ?? "").replace(/\s+/gu, " ").trim());
     if (text === "" || text.length > 8000) continue;
 
     let score = 0;

@@ -57,6 +57,12 @@ describe("document-find pure matching & DOM ranges", () => {
     expect(find("ankara")).toEqual(["Ankara"]);
     expect(find("istanbul")).toEqual(["İstanbul"]);
     expect(find("İSTANBUL")).toEqual(["İstanbul"]);
+
+    // The same letter written as "i" plus a combining dot, as "İ".toLowerCase() returns it.
+    expect(find("i\u0307stanbul")).toEqual(["İstanbul"]);
+    root.innerHTML = "<p>i\u0307zmir ve i\u0307stanbul, sonra Ankara</p>";
+    expect(find("İSTANBUL")).toEqual(["i\u0307stanbul"]);
+    expect(find("sonra")).toEqual(["sonra"]);
   });
 
   it("matches across inline spans, breaks across blocks, and skips aria-hidden nodes", () => {

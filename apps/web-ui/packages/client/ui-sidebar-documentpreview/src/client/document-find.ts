@@ -21,9 +21,20 @@ export interface TextSearchResult<T> {
   readonly truncated: boolean;
 }
 
-/** Lowercase without changing length: `İ` alone would become two code units and shift every later offset. */
+/** Lowercase, with `İ` and `i` plus a combining dot, its lowercase form, both read as a plain `i`. */
 function foldCase(text: string): string {
-  return text.replaceAll("İ", "i").toLocaleLowerCase();
+  return text.replace(/İ\u0307?|[iI]\u0307/gu, "i").toLocaleLowerCase();
+}
+
+/** Where each code unit of the folded text starts in `text`, followed by the length of `text`. */
+function foldedOffsets(text: string): readonly number[] | null {
+  if (!text.includes("\u0307")) return null;
+  const offsets: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (index > 0 && text[index] === "\u0307" && /[iIİ]/u.test(text.charAt(index - 1))) continue;
+    offsets.push(index);
+  }
+  return [...offsets, text.length];
 }
 
 /** Find non-overlapping occurrences of `query` in `text`, bounded by `limit`. */
@@ -40,6 +51,7 @@ export function findTextOffsets(
   const needle = matchCase ? query : foldCase(query);
   if (needle.length === 0) return { matches: [], truncated: false };
 
+  const offsets = matchCase ? null : foldedOffsets(text);
   const matches: TextMatchOffset[] = [];
   let from = 0;
   while (from <= haystack.length - needle.length) {
@@ -49,7 +61,7 @@ export function findTextOffsets(
       return { matches, truncated: true };
     }
     const end = found + needle.length;
-    matches.push({ start: found, end });
+    matches.push({ start: offsets?.[found] ?? found, end: offsets?.[end] ?? end });
     from = end;
   }
   return { matches, truncated: false };

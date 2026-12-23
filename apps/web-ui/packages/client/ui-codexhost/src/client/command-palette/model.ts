@@ -186,9 +186,20 @@ export function sanitizePaletteQuery(raw: string): string {
   return withoutNul.slice(0, end);
 }
 
-/** Lowercase without changing the length: `İ` alone would become two characters and shift highlights. */
-function foldCase(text: string): string {
-  return text.replaceAll("İ", "i").toLowerCase();
+/** Lowercase, with `İ` and `i` plus a combining dot, its lowercase form, both read as a plain `i`. */
+export function foldCase(text: string): string {
+  return text.replace(/İ\u0307?|[iI]\u0307/gu, "i").toLowerCase();
+}
+
+/** Where each code unit of the folded text starts in `text`, followed by the length of `text`. */
+function foldedOffsets(text: string): readonly number[] | null {
+  if (!text.includes("\u0307")) return null;
+  const offsets: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (index > 0 && text[index] === "\u0307" && /[iIİ]/u.test(text.charAt(index - 1))) continue;
+    offsets.push(index);
+  }
+  return [...offsets, text.length];
 }
 
 /** Split a raw search string into lowercase non-empty search tokens. */
@@ -293,14 +304,15 @@ export function splitHighlightSegments(text: string, query: string): readonly Hi
   if (tokens.length === 0) return [{ text, highlighted: false }];
 
   const lower = foldCase(text);
+  const offsets = foldedOffsets(text);
   const ranges: [number, number][] = [];
   for (const token of tokens) {
     let offset = 0;
     while (offset < lower.length) {
       const idx = lower.indexOf(token, offset);
       if (idx < 0) break;
-      ranges.push([idx, idx + token.length]);
       offset = idx + token.length;
+      ranges.push([offsets?.[idx] ?? idx, offsets?.[offset] ?? offset]);
     }
   }
   if (ranges.length === 0) return [{ text, highlighted: false }];

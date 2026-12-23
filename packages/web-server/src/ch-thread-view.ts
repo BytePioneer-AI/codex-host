@@ -167,6 +167,18 @@ function hasFileChangePath(item: Extract<HostItem, { type: "fileChange" }>): boo
   return item.changes.some((change) => change.path.trim() !== "");
 }
 
+function hasBrowserSurface(item: ChItem): boolean {
+  if (item.server !== "cua_repl" || item.tool !== "js" || !isRecord(item.result)) return false;
+  const meta = item.result._meta ?? item.result.meta;
+  if (!isRecord(meta)) return false;
+  const surface = meta["codex/toolSurface"];
+  return (
+    (isRecord(surface) && surface.kind === "browserUse") ||
+    meta["codex/browserUse"] === true ||
+    isRecord(meta.browser_use)
+  );
+}
+
 /** The text an MCP result or error carries; non-text blocks keep their JSON form. */
 function mcpResultText(item: ChItem): string {
   if (isRecord(item.error) && typeof item.error.message === "string") return item.error.message;
@@ -344,6 +356,7 @@ function itemOf(
         itemId,
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
+        ...(hasBrowserSurface(item) ? { browserUse: true } : {}),
         arguments: item.arguments ?? {},
         output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
@@ -626,7 +639,10 @@ function compactItemToolOutput(item: ChItem): ChItem {
         if (resultText.length > TOOL_OUTPUT_PREVIEW || rawLength > TOOL_OUTPUT_PREVIEW) {
           next = {
             ...(next ?? item),
-            result: { content: [{ type: "text", text: previewToolText(resultText) }] },
+            result: {
+              ...(hasBrowserSurface(item) ? { _meta: { "codex/browserUse": true } } : {}),
+              content: [{ type: "text", text: previewToolText(resultText) }],
+            },
           };
         }
       }

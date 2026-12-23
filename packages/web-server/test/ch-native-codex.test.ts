@@ -12,7 +12,7 @@ import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
-it("buffers a native browser completion until the commentary settles and replays only its title", () => {
+it("hides standalone browser completions during streaming and replay", () => {
   const row = new FakeChHost().add("native-browser", "/demo");
   const turn = row.turns[0]!;
   const marker = '::browser-complete{title="Checked browser host availability"}';
@@ -49,7 +49,8 @@ it("buffers a native browser completion until the commentary settles and replays
     const messages = JSON.stringify(
       result.log.events.filter((e) => e.type === "assistant/message"),
     );
-    assert.match(messages, /Checked browser host availability/);
+    assert.doesNotMatch(messages, /Checked browser host availability/);
+    assert.match(messages, /Done\./);
     assert.doesNotMatch(messages, /browser-complete/);
     assert.equal(result.thread.turns[0]?.items[0]?.text, marker);
   }

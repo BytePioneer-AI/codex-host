@@ -977,7 +977,6 @@ export function mountHarnessAuthPanel(
         resolveQuotaSummary: resolveCachedQuotaSummary,
         onToggleOtherAccounts: (expanded) => {
           cache.otherAccountsExpanded = expanded;
-          render();
         },
         onConfirmRemoveAccount: (accountId) => {
           confirmRemoveAccountId = accountId;

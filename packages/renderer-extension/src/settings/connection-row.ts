@@ -227,7 +227,8 @@ export function createConnectionRowView(
     if (row.dataset.connectionSelected !== nextSelected) {
       row.dataset.connectionSelected = nextSelected;
     }
-    const nextTabIndex = selected || currentItem?.availability === "disabled" ? 0 : -1;
+    const nextTabIndex =
+      selected || currentItem?.error || currentItem?.availability === "disabled" ? 0 : -1;
     if (row.tabIndex !== nextTabIndex) {
       row.tabIndex = nextTabIndex;
     }

@@ -3541,6 +3541,66 @@ describe("Harness Auth client bridge and unified UI", () => {
     root.remove();
   });
 
+  it("keeps the unsaved API key when toggling standby accounts in compact mode", async () => {
+    const doc = makeDoc("compact-secret-draft");
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const controller = new AbortController();
+    const status: HarnessAuthStatus = {
+      harnessId: "kiro-cli" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "one",
+      accounts: [
+        { id: "one", label: "Primary", authKind: "device-code", active: true },
+        { id: "two", label: "Backup", authKind: "device-code", active: false },
+      ],
+      methods: [
+        {
+          id: "key",
+          label: "API Key",
+          primitive: "secret-form",
+          supportsAddSlot: true,
+          fields: [{ id: "apiKey", label: "Key", type: "secret", required: true }],
+        },
+      ],
+    };
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth: async () => status }),
+      harnessAuthEnglish,
+      { harnessId: status.harnessId, compact: true },
+    );
+    root.append(panel.element);
+    try {
+      await panel.refresh(true);
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+        .click();
+      const field = () =>
+        panel.element.querySelector<HTMLInputElement>('[data-harness-auth-field="apiKey"]')!;
+      const toggle = panel.element.querySelector<HTMLButtonElement>(
+        '[data-harness-auth-accounts-toggle="true"]',
+      )!;
+      field().value = "unsaved-test-value";
+      for (const expanded of [true, false]) {
+        toggle.click();
+        expect(field().value).toBe("unsaved-test-value");
+        expect(toggle.isConnected).toBe(true);
+        expect(toggle.getAttribute("aria-expanded")).toBe(String(expanded));
+        expect(
+          panel.element.querySelector<HTMLElement>('[data-harness-auth-standby-list="true"]')!
+            .hidden,
+        ).toBe(!expanded);
+      }
+    } finally {
+      controller.abort();
+      panel.dispose();
+      root.remove();
+    }
+  });
+
   it("compact mode shows primary account real quota grid and collapses other saved accounts, falling back to no-data when credits are absent", async () => {
     const doc = makeDoc("compact-multi-account");
     const root = doc.createElement("div");

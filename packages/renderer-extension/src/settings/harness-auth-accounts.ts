@@ -254,28 +254,32 @@ export function renderHarnessAuthAccountsList(
       const confirmInOthers =
         ctx.confirmRemoveAccountId !== null &&
         others.some((account) => account.id === ctx.confirmRemoveAccountId);
-      const expanded = ctx.otherAccountsExpanded || confirmInOthers;
       const standbyListId = `codexhost-auth-standby-${ctx.harnessId}`;
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.className = "settings-connection-auth-disclosure";
       toggle.dataset.harnessAuthAccountsToggle = "true";
-      toggle.setAttribute("aria-expanded", String(expanded));
       toggle.setAttribute("aria-controls", standbyListId);
       const label = document.createElement("span");
       label.textContent = messages.otherAccountsSummary.replace("{count}", String(others.length));
-      toggle.append(
-        createRendererSettingsIcon(expanded ? "chevron-down" : "chevron-right", 14),
-        label,
-      );
-      toggle.addEventListener("click", () => {
-        ctx.onToggleOtherAccounts(!expanded);
-      });
       const standbyList = document.createElement("div");
       standbyList.id = standbyListId;
       standbyList.className = "settings-connection-auth-standby";
       standbyList.dataset.harnessAuthStandbyList = "true";
-      standbyList.hidden = !expanded;
+      const showStandby = (expanded: boolean): void => {
+        standbyList.hidden = !expanded;
+        toggle.setAttribute("aria-expanded", String(expanded));
+        toggle.replaceChildren(
+          createRendererSettingsIcon(expanded ? "chevron-down" : "chevron-right", 14),
+          label,
+        );
+      };
+      showStandby(ctx.otherAccountsExpanded || confirmInOthers);
+      toggle.addEventListener("click", () => {
+        const expanded = standbyList.hidden;
+        ctx.onToggleOtherAccounts(expanded);
+        showStandby(expanded || confirmInOthers);
+      });
       for (const account of others) {
         standbyList.append(renderAccountRow(ctx, account, current.mode));
       }

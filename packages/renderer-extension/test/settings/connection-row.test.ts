@@ -17,6 +17,30 @@ function makeItem(code: string, message: string): ConnectionListItem {
 }
 
 describe("createConnectionRowView compact status expression", () => {
+  it("lets keyboard users open an unselected error row until the error clears", () => {
+    const view = createConnectionRowView(document, rendererSettingsMessages("en"), false);
+    const ready: ConnectionListItem = {
+      key: "agent:kimi-code",
+      name: "Kimi Code",
+      availability: "ready",
+      error: null,
+    };
+    let selections = 0;
+    const select = () => {
+      selections += 1;
+    };
+    view.update(ready, false, select, null);
+    expect(view.element.tabIndex).toBe(-1);
+    view.update(makeItem("authenticationRequired", "Sign in required"), false, select, null);
+    expect(view.element.tabIndex).toBe(0);
+    for (const key of ["Enter", " "]) {
+      view.element.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    }
+    expect(selections).toBe(2);
+    view.update(ready, false, select, null);
+    expect(view.element.tabIndex).toBe(-1);
+  });
+
   it("shows compact status dot for ready rows and short readable text for login/config/failure states without redundant view-error buttons", () => {
     const messages = rendererSettingsMessages("zh-CN");
     const view = createConnectionRowView(document, messages, false);

@@ -67,17 +67,15 @@ import {
 
 import { deepSeekHarnessCommandCatalog, parseDeepSeekHarnessCommand } from "../harness-commands.js";
 import { isRecord, parseArguments, projectToolResult, structuredDiffs } from "../projection.js";
-import { ModernModelCatalogError, type ModernModelCatalogSnapshot } from "./catalog.js";
+import { type ModernModelCatalogSnapshot } from "./catalog.js";
 import {
   MODERN_CONTEXT_PRESSURE_KEY,
   modernCompactionOutcome,
   withModernContextPressure,
 } from "./compaction.js";
-import { executeModernCommand, ModernCommandError } from "./commands.js";
+import { executeModernCommand } from "./commands.js";
 import {
-  modernConfigurationHarnessError,
   modernSelectionForModel,
-  ModernConfigurationError,
   readModernConfigurationSnapshot,
   selectModernModel,
   selectModernPermissionMode,
@@ -133,12 +131,31 @@ import {
   ptcDispatchOutcome,
   ptcDispatchOutput,
 } from "./ptc-dispatch.js";
-import { ModernRemoteConnectionError } from "./remote-connection.js";
 import {
-  redactModernCredential,
-  sanitizeModernRemoteFailure,
-  type ModernRemoteFailure,
-} from "./wire.js";
+  ModernCatalogRefreshError,
+  busyError,
+  catalogRefreshError,
+  closedError,
+  commandFailureRequiresSessionFault,
+  commandHarnessError,
+  configurationFailureRequiresSessionFault,
+  configurationOrProtocolError,
+  eventGatewayFailureRequiresSessionFault,
+  eventGatewayHarnessError,
+  invalidState,
+  isRecoverableJournalFailure,
+  journalFailure,
+  protocolError,
+  remoteFailure,
+  sanitizedHarnessError,
+  sessionCloseFailure,
+  unavailableError,
+  unsupportedError,
+} from "./session-errors.js";
+import { MODERN_STEER_CONFIRMATION_TIMEOUT_MS, ModernSteerCoordinator } from "./steer.js";
+import { redactModernCredential } from "./wire.js";
+
+export { MODERN_STEER_CONFIRMATION_TIMEOUT_MS };
 
 const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 const NATIVE_CLOSE_TIMEOUT_MS = 5_000;
@@ -146,7 +163,6 @@ const CANCELLED_ASSISTANT_ATTEMPT_SUFFIX = "\n\n[生成尝试已取消 / Generat
 
 export const MODERN_PROMPT_CORRELATION_GRACE_MS = 5_000;
 export const MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS = 300_000;
-export const MODERN_STEER_CONFIRMATION_TIMEOUT_MS = 15_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const DSH_COMPACT_BUSY =
   "Compaction is unavailable because this process has an active compaction, or the agent is not idle.";
@@ -198,23 +214,6 @@ type PromptGraceResolution =
   | { readonly kind: "closed" }
   | { readonly kind: "fault"; readonly error: HarnessError }
   | { readonly kind: "timeout"; readonly error: HarnessError };
-
-type SteerWaitOutcome =
-  { readonly kind: "confirmed" } | { readonly kind: "unknown"; readonly message: string };
-
-interface PendingSteer {
-  readonly requestId: string;
-  readonly turnId: HostTurnId;
-  readonly nativeTurn: number;
-  readonly expectedTexts: readonly string[];
-  readonly abort: AbortController;
-  admissionObserved: boolean;
-  confirmed: boolean;
-  settled: boolean;
-  timer: ReturnType<typeof setTimeout> | undefined;
-  readonly resolve: (outcome: SteerWaitOutcome) => void;
-  readonly promise: Promise<SteerWaitOutcome>;
-}
 
 interface PromptCorrelationGrace {
   readonly promise: Promise<PromptGraceResolution>;
@@ -401,7 +400,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #recoveryOpenTimeoutMs: number;
   readonly #promptCorrelationGraceMs: number;
   readonly #acceptedCorrelationTimeoutMs: number;
-  readonly #steerConfirmationTimeoutMs: number;
+  readonly #steerCoordinator: ModernSteerCoordinator;
   readonly #onClosed: () => void | Promise<void>;
   readonly #flushSession: (() => Promise<void>) | undefined;
   readonly #managedProcessStop: (() => Promise<void> | undefined) | undefined;
@@ -415,7 +414,6 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #publishedTitle: string | undefined;
   readonly #journalLifetime = new AbortController();
   readonly #pendingByRequestId = new Map<string, PendingPrompt>();
-  readonly #pendingSteersByRequestId = new Map<string, PendingSteer>();
   readonly #boundRequestIds = new Set<string>();
   readonly #operationControllers = new Set<AbortController>();
   readonly #removeControlSubscriptions: (() => void)[];
@@ -499,10 +497,29 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       options.acceptedCorrelationTimeoutMs ?? MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS,
       "acceptedCorrelationTimeoutMs",
     );
-    this.#steerConfirmationTimeoutMs = safeTimerDelay(
+    const steerConfirmationTimeoutMs = safeTimerDelay(
       options.steerConfirmationTimeoutMs ?? MODERN_STEER_CONFIRMATION_TIMEOUT_MS,
       "steerConfirmationTimeoutMs",
     );
+    this.#steerCoordinator = new ModernSteerCoordinator(steerConfirmationTimeoutMs, {
+      sessionId: this.#sessionId,
+      randomUUID: () => this.#randomUUID(),
+      callPrompt: (request, signal) =>
+        this.#remote.call<unknown>("session/prompt", { request }, signal),
+      callAbortable,
+      acceptedValue,
+      operationControllers: this.#operationControllers,
+      isClosedOrClosing: () => this.#closed || this.#closing,
+      isFaulted: () => Boolean(this.#faulted),
+      getActiveTurn: () => this.#active,
+      isBufferCompacting: () => Boolean(this.#buffer?.compacting),
+      hasActiveCommand: () => Boolean(this.#activeCommand || this.#commandAdmission),
+      isRequestIdUsed: (requestId) =>
+        this.#pendingByRequestId.has(requestId) || this.#boundRequestIds.has(requestId),
+      markRequestIdBound: (requestId) => {
+        this.#boundRequestIds.add(requestId);
+      },
+    });
     this.#onClosed = options.onClosed ?? (() => undefined);
     this.#flushSession = options.flushSession;
     this.#managedProcessStop = options.managedProcessStop;
@@ -545,7 +562,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       ...modernSessionCapabilities(session.#permissionModes),
       nativeAutoTitle: true,
       get steer(): boolean {
-        return session.#canSteerActiveTurn();
+        return session.#steerCoordinator.canSteer();
       },
     }))(this);
     this.outputs = this.#channel.outputs;
@@ -650,7 +667,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     return Promise.resolve({
       ...modernSessionCapabilities(this.#permissionModes),
       nativeAutoTitle: true,
-      steer: this.#canSteerActiveTurn(),
+      steer: this.#steerCoordinator.canSteer(),
     });
   }
 
@@ -681,7 +698,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       case "turn.start":
         return this.#start(command);
       case "turn.steer":
-        return this.#steer(command);
+        return this.#steerCoordinator.execute(command);
       case "turn.cancel":
         return this.#cancel(command);
       case "interaction.respond":
@@ -1424,7 +1441,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     if (
       !requestId ||
       this.#pendingByRequestId.has(requestId) ||
-      this.#pendingSteersByRequestId.has(requestId) ||
+      this.#steerCoordinator.has(requestId) ||
       this.#boundRequestIds.has(requestId)
     ) {
       return {
@@ -1529,239 +1546,6 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#scheduleBoundTurn(pending);
     this.#armAcceptedPromptCorrelation(pending);
     return { ok: true, value: { turnId: pending.command.turnId } };
-  }
-
-  #canSteerActiveTurn(turnId?: HostTurnId): boolean {
-    if (this.#closed || this.#closing || this.#faulted) return false;
-    const active = this.#active;
-    if (!active || active.terminal) return false;
-    if (turnId !== undefined && active.turnId !== turnId) return false;
-    if (active.cancelAcknowledged || active.cancelPromise) return false;
-    if (active.interactions.size > 0) return false;
-    if (active.compaction || this.#buffer?.compacting) return false;
-    if (this.#activeCommand || this.#commandAdmission) return false;
-    return true;
-  }
-
-  async #steer(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
-    if (this.#closed || this.#closing) return { ok: false, error: closedError() };
-    if (command.imagePaths?.length) {
-      return {
-        ok: false,
-        error: invalidState("DeepSeek Harness native steer does not support image attachments"),
-      };
-    }
-    if (
-      !Array.isArray(command.input) ||
-      command.input.length === 0 ||
-      command.input.some((part) => part.type !== "text" || typeof part.text !== "string") ||
-      !command.input.some(({ text }) => text.trim().length > 0)
-    ) {
-      return {
-        ok: false,
-        error: {
-          code: "invalidRequest",
-          message: "DeepSeek Harness steer input must contain text",
-          retryable: false,
-        },
-      };
-    }
-    const active = this.#active;
-    if (!active || active.terminal || active.turnId !== command.turnId) {
-      return {
-        ok: false,
-        error: invalidState("DeepSeek Harness steer target is not the active Turn"),
-      };
-    }
-    if (active.cancelAcknowledged || active.cancelPromise) {
-      return {
-        ok: false,
-        error: invalidState("DeepSeek Harness steer target is being cancelled"),
-      };
-    }
-    if (active.interactions.size > 0) {
-      return {
-        ok: false,
-        error: invalidState("DeepSeek Harness steer target has pending interactions"),
-      };
-    }
-    if (active.compaction || this.#buffer?.compacting) {
-      return {
-        ok: false,
-        error: invalidState("DeepSeek Harness steer target is compacting"),
-      };
-    }
-    if (this.#activeCommand || this.#commandAdmission) {
-      return {
-        ok: false,
-        error: invalidState("DeepSeek Harness has an active command"),
-      };
-    }
-
-    const requestId = this.#randomUUID();
-    if (
-      !requestId ||
-      this.#pendingByRequestId.has(requestId) ||
-      this.#pendingSteersByRequestId.has(requestId) ||
-      this.#boundRequestIds.has(requestId)
-    ) {
-      return {
-        ok: false,
-        error: {
-          code: "internalError",
-          message: "DeepSeek Harness request identity generation failed",
-          retryable: false,
-        },
-      };
-    }
-
-    let resolve!: (outcome: SteerWaitOutcome) => void;
-    const promise = new Promise<SteerWaitOutcome>((settle) => {
-      resolve = settle;
-    });
-    const abort = new AbortController();
-    const pendingSteer: PendingSteer = {
-      requestId,
-      turnId: active.turnId,
-      nativeTurn: active.nativeTurn,
-      expectedTexts: command.input.map(({ text }) => text),
-      abort,
-      admissionObserved: false,
-      confirmed: false,
-      settled: false,
-      timer: undefined,
-      resolve,
-      promise,
-    };
-    this.#pendingSteersByRequestId.set(requestId, pendingSteer);
-    this.#operationControllers.add(abort);
-    try {
-      const rpcPromise = this.#remote.call<unknown>(
-        "session/prompt",
-        {
-          request: {
-            requestId,
-            sessionId: this.#sessionId,
-            mode: "steer",
-            content: command.input.map(({ text }) => ({ type: "text", text })),
-          },
-        },
-        abort.signal,
-      );
-      void rpcPromise.catch(() => undefined);
-      const response = await callAbortable(rpcPromise, abort.signal);
-      if (!response.ok) {
-        if (pendingSteer.confirmed) {
-          return { ok: true, value: { accepted: true } };
-        }
-        if (pendingSteer.admissionObserved) {
-          this.#settlePendingSteer(pendingSteer, {
-            kind: "unknown",
-            message: "DeepSeek Harness session/prompt steer rejected after admission was observed",
-          });
-          throw new Error(
-            "DeepSeek Harness session/prompt steer rejected after admission was observed",
-          );
-        }
-        this.#settlePendingSteer(pendingSteer, {
-          kind: "unknown",
-          message: "DeepSeek Harness session/prompt steer was rejected",
-        });
-        return { ok: false, error: remoteFailure("session/prompt", response.error) };
-      }
-      if (!acceptedValue(response.value)) {
-        if (pendingSteer.confirmed) {
-          return { ok: true, value: { accepted: true } };
-        }
-        const message = "DeepSeek Harness session/prompt steer returned an invalid receipt";
-        this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
-        throw new Error(message);
-      }
-    } catch (error) {
-      if (pendingSteer.confirmed) {
-        return { ok: true, value: { accepted: true } };
-      }
-      if (pendingSteer.settled) {
-        const outcome = await pendingSteer.promise;
-        if (outcome.kind === "confirmed") {
-          return { ok: true, value: { accepted: true } };
-        }
-        throw new Error(outcome.message);
-      }
-      if (this.#closed || this.#closing || this.#faulted || this.#active !== active) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "DeepSeek Harness steer outcome remained unknown";
-        this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
-        throw new Error(message);
-      }
-      // The request may already have reached the gateway; wait for same-Turn durable echo
-      // within the confirmation window before declaring the outcome unknown.
-      const outcome = await this.#awaitSteerConfirmation(pendingSteer);
-      if (outcome.kind === "confirmed") {
-        return { ok: true, value: { accepted: true } };
-      }
-      throw new Error(outcome.message);
-    } finally {
-      this.#operationControllers.delete(abort);
-    }
-
-    // RPC ack only confirms gateway admission; require a matching durable user/message
-    // event in the same nativeTurn before confirming insertion.
-    if (pendingSteer.confirmed) {
-      return { ok: true, value: { accepted: true } };
-    }
-    const outcome = await this.#awaitSteerConfirmation(pendingSteer);
-    if (outcome.kind === "confirmed") {
-      return { ok: true, value: { accepted: true } };
-    }
-    throw new Error(outcome.message);
-  }
-
-  #awaitSteerConfirmation(pendingSteer: PendingSteer): Promise<SteerWaitOutcome> {
-    if (!pendingSteer.settled && pendingSteer.timer === undefined) {
-      const timer = setTimeout(() => {
-        if (pendingSteer.timer !== timer) return;
-        this.#settlePendingSteer(pendingSteer, {
-          kind: "unknown",
-          message:
-            "DeepSeek Harness steer was admitted but not confirmed in the active Turn before timeout",
-        });
-      }, this.#steerConfirmationTimeoutMs);
-      pendingSteer.timer = timer;
-    }
-    return pendingSteer.promise;
-  }
-
-  #settlePendingSteer(pendingSteer: PendingSteer, outcome: SteerWaitOutcome): void {
-    if (pendingSteer.settled) return;
-    pendingSteer.settled = true;
-    if (pendingSteer.timer !== undefined) {
-      clearTimeout(pendingSteer.timer);
-      pendingSteer.timer = undefined;
-    }
-    if (this.#pendingSteersByRequestId.get(pendingSteer.requestId) === pendingSteer) {
-      this.#pendingSteersByRequestId.delete(pendingSteer.requestId);
-    }
-    pendingSteer.resolve(outcome);
-    if (!pendingSteer.abort.signal.aborted) {
-      pendingSteer.abort.abort();
-    }
-  }
-
-  #settlePendingSteersForTurn(nativeTurn: number, message: string): void {
-    for (const pendingSteer of [...this.#pendingSteersByRequestId.values()]) {
-      if (pendingSteer.nativeTurn === nativeTurn) {
-        this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
-      }
-    }
-  }
-
-  #settleAllPendingSteers(message: string): void {
-    for (const pendingSteer of [...this.#pendingSteersByRequestId.values()]) {
-      this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
-    }
   }
 
   #armAcceptedPromptCorrelation(pending: PendingPrompt): void {
@@ -2510,32 +2294,15 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       if (source?.kind === "user") {
         buffer.input.push(...textInputs(event.data.content));
         if (allowBinding && typeof source.rpcId === "string") {
-          const pendingSteer = this.#pendingSteersByRequestId.get(source.rpcId);
-          if (pendingSteer) {
-            const observedTexts = textInputs(event.data.content).map(({ text }) => text);
-            const active = buffer.active;
-            if (
-              buffer.nativeTurn === pendingSteer.nativeTurn &&
-              active !== undefined &&
-              active.turnId === pendingSteer.turnId &&
-              !active.terminal &&
-              !active.cancelAcknowledged &&
-              !active.cancelPromise &&
-              !buffer.compacting &&
-              !active.compaction &&
-              isDeepStrictEqual(observedTexts, pendingSteer.expectedTexts)
-            ) {
-              pendingSteer.admissionObserved = true;
-              pendingSteer.confirmed = true;
-              this.#boundRequestIds.add(source.rpcId);
-              this.#settlePendingSteer(pendingSteer, { kind: "confirmed" });
-            } else {
-              this.#settlePendingSteer(pendingSteer, {
-                kind: "unknown",
-                message:
-                  "DeepSeek Harness steer echo did not satisfy active-Turn confirmation invariants",
-              });
-            }
+          if (
+            this.#steerCoordinator.observeUserMessage(
+              source.rpcId,
+              buffer.nativeTurn,
+              Boolean(buffer.compacting),
+              buffer.active,
+              textInputs(event.data.content).map(({ text }) => text),
+            )
+          ) {
             return;
           }
           if (this.#boundRequestIds.has(source.rpcId)) {
@@ -2595,11 +2362,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       }
       const rpcId = message.source.rpcId;
       if (typeof rpcId !== "string") continue;
-      const pendingSteer = this.#pendingSteersByRequestId.get(rpcId);
-      if (pendingSteer) {
-        pendingSteer.admissionObserved = true;
-        continue;
-      }
+      if (this.#steerCoordinator.observeInboxAdmission(rpcId)) continue;
       const pending = this.#pendingByRequestId.get(rpcId);
       if (!pending) continue;
       pending.admissionObserved = true;
@@ -3136,7 +2899,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#completeOpenItems(active, itemOutcome);
     active.terminal = true;
     if (buffer.pending) buffer.pending.terminal = true;
-    this.#settlePendingSteersForTurn(
+    this.#steerCoordinator.settleForTurn(
       active.nativeTurn,
       "DeepSeek Harness Turn ended before steer confirmation arrived",
     );
@@ -3248,14 +3011,14 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#faultMayHaveNativeWork = Boolean(
       (this.#active && !this.#active.terminal) ||
       this.#pendingByRequestId.size > 0 ||
-      this.#pendingSteersByRequestId.size > 0 ||
+      this.#steerCoordinator.size > 0 ||
       this.#buffer ||
       this.#commandAdmission ||
       this.#activeCommand,
     );
     this.#faulted = failure;
     this.#closed = true;
-    this.#settleAllPendingSteers(failure.message);
+    this.#steerCoordinator.settleAll(failure.message);
     this.#journalLifetime.abort(new Error("DeepSeek Harness Session faulted"));
     this.#unsubscribeControl();
     const admission = this.#commandAdmission;
@@ -3339,7 +3102,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
 
   async #performClose(): Promise<void> {
     this.#closing = true;
-    this.#settleAllPendingSteers(
+    this.#steerCoordinator.settleAll(
       "DeepSeek Harness Session closed before steer confirmation arrived",
     );
     let stopFailure: unknown;
@@ -3566,69 +3329,6 @@ function acceptedValue(value: unknown): boolean {
   return isRecord(value) && Reflect.ownKeys(value).length === 1 && value.accepted === true;
 }
 
-function remoteFailure(endpoint: string, failure: ModernRemoteFailure): HarnessError {
-  const safe = sanitizeModernRemoteFailure(failure);
-  return nativeFailure(safe.code, `DeepSeek Harness ${endpoint} failed: ${safe.message}`);
-}
-
-function nativeFailure(nativeCode: string, message: string): HarnessError {
-  const code =
-    nativeCode === "session/not-found"
-      ? "sessionNotFound"
-      : nativeCode === "session/agent-busy"
-        ? "sessionBusy"
-        : nativeCode.includes("auth")
-          ? "authenticationRequired"
-          : "nativeFailure";
-  return {
-    code,
-    message: redactModernCredential(message),
-    retryable: code === "sessionBusy",
-    diagnostic: redactModernCredential(nativeCode),
-  };
-}
-
-function journalFailure(error: unknown): HarnessError {
-  if (error instanceof ModernRemoteConnectionError) {
-    const code = error.code === "cancelled" ? "unavailable" : error.code;
-    return sanitizedHarnessError({
-      code,
-      message: error.message,
-      retryable: code === "unavailable" || code === "processExited",
-      diagnostic: error.nativeCode ?? error.code,
-    });
-  }
-  if (error instanceof ModernJournalError) {
-    if (error.code === "remoteError" && error.nativeCode) {
-      return nativeFailure(error.nativeCode, error.message);
-    }
-    const code =
-      error.code === "authenticationRequired" ||
-      error.code === "notInstalled" ||
-      error.code === "processExited"
-        ? error.code
-        : error.code === "protocolError" || error.code === "limitExceeded"
-          ? "protocolError"
-          : error.code === "remoteError"
-            ? "nativeFailure"
-            : "unavailable";
-    return sanitizedHarnessError({
-      code,
-      message: error.message,
-      retryable: code === "unavailable" || code === "processExited",
-      diagnostic: error.code,
-    });
-  }
-  return protocolError(error, "DeepSeek Harness journal failed");
-}
-
-function isRecoverableJournalFailure(error: unknown): boolean {
-  return (
-    error instanceof ModernJournalDesyncError ||
-    (error instanceof ModernJournalError && error.code === "unavailable")
-  );
-}
-
 function journalHistoryBytes(events: readonly ModernJournalEvent[], maximum: number): number {
   let bytes = 0;
   for (const event of events) {
@@ -3646,226 +3346,6 @@ function journalHistoryBytes(events: readonly ModernJournalEvent[], maximum: num
 
 function journalEventBytes(event: ModernJournalEvent): number {
   return Buffer.byteLength(JSON.stringify(event), "utf8");
-}
-
-function sessionCloseFailure(stopFailure: unknown, cleanupFailure: unknown): unknown {
-  if (stopFailure === undefined) {
-    return cleanupFailure;
-  }
-  const stopMessage =
-    stopFailure instanceof Error ? stopFailure.message : "Native stop or persistence failed";
-  const cleanupMessage =
-    cleanupFailure instanceof Error ? cleanupFailure.message : "Session cleanup failed";
-  return new AggregateError(
-    [stopFailure, cleanupFailure],
-    redactModernCredential(
-      `DeepSeek Harness Session close failed: ${stopMessage}; ${cleanupMessage}`,
-    ),
-  );
-}
-
-function unavailableError(error: unknown, message: string, retryable = true): HarnessError {
-  const detail = error instanceof Error ? error.message : String(error);
-  return {
-    code: "unavailable",
-    message: redactModernCredential(`${message}: ${detail}`),
-    retryable,
-  };
-}
-
-function protocolError(error: unknown, message: string): HarnessError {
-  if (error instanceof ModernHistoryError) {
-    return {
-      code: "protocolError",
-      message: redactModernCredential(error.message),
-      retryable: false,
-    };
-  }
-  return {
-    code: "protocolError",
-    message: redactModernCredential(
-      `${message}: ${error instanceof Error ? error.message : String(error)}`,
-    ),
-    retryable: false,
-  };
-}
-
-function sanitizedHarnessError(error: HarnessError): HarnessError {
-  return {
-    ...error,
-    message: redactModernCredential(error.message),
-    ...(error.diagnostic ? { diagnostic: redactModernCredential(error.diagnostic) } : {}),
-    ...(error.stderrTail ? { stderrTail: redactModernCredential(error.stderrTail) } : {}),
-  };
-}
-
-function closedError(): HarnessError {
-  return {
-    code: "invalidState",
-    message: "DeepSeek Harness Session is closed",
-    retryable: false,
-  };
-}
-
-function invalidState(message: string): HarnessError {
-  return { code: "invalidState", message, retryable: false };
-}
-
-function busyError(operation: string): HarnessError {
-  return {
-    code: "sessionBusy",
-    message: `DeepSeek Harness Session cannot ${operation} while another operation is active`,
-    retryable: true,
-  };
-}
-
-class ModernCatalogRefreshError extends Error {
-  constructor(readonly harnessError: HarnessError) {
-    super(harnessError.message);
-    this.name = "ModernCatalogRefreshError";
-  }
-}
-
-function catalogRefreshError(error: unknown): HarnessError {
-  if (error instanceof ModernModelCatalogError) {
-    const code: HarnessError["code"] =
-      error.code === "authenticationRequired" ||
-      error.code === "notInstalled" ||
-      error.code === "processExited" ||
-      error.code === "protocolError" ||
-      error.code === "unavailable"
-        ? error.code
-        : error.code === "remoteError"
-          ? "nativeFailure"
-          : error.code === "limitExceeded"
-            ? "protocolError"
-            : "unavailable";
-    return sanitizedHarnessError({
-      code,
-      message: error.message,
-      retryable: code === "unavailable" || code === "nativeFailure",
-      ...(error.nativeCode ? { diagnostic: error.nativeCode } : {}),
-    });
-  }
-  return sanitizedHarnessError({
-    code: "unavailable",
-    message:
-      error instanceof Error && error.message.length > 0
-        ? error.message
-        : "DeepSeek Harness model catalog refresh failed",
-    retryable: true,
-  });
-}
-
-function configurationOrProtocolError(error: unknown, message: string): HarnessError {
-  if (error instanceof ModernCatalogRefreshError) {
-    return sanitizedHarnessError(error.harnessError);
-  }
-  if (error instanceof ModernConfigurationError) {
-    return sanitizedHarnessError(modernConfigurationHarnessError(error));
-  }
-  if (error instanceof ModernControlStoreError) {
-    const code =
-      error.code === "protocolError" || error.code === "resourceLimit"
-        ? "protocolError"
-        : error.code === "closed" || error.code === "detached"
-          ? "invalidState"
-          : "unavailable";
-    return sanitizedHarnessError({
-      code,
-      message: error.message,
-      retryable: code === "unavailable",
-      diagnostic: error.code,
-    });
-  }
-  return protocolError(error, message);
-}
-
-function configurationFailureRequiresSessionFault(error: unknown): boolean {
-  if (error instanceof ModernCatalogRefreshError) return false;
-  if (error instanceof ModernConfigurationError) {
-    return ![
-      "invalidRequest",
-      "remoteError",
-      "unsupported",
-      "authenticationRequired",
-      "notInstalled",
-      "cancelled",
-    ].includes(error.code);
-  }
-  return !(error instanceof ModernControlStoreError && error.code === "cancelled");
-}
-
-function commandHarnessError(error: unknown): HarnessError {
-  if (!(error instanceof ModernCommandError)) {
-    return {
-      code: "unavailable",
-      message: "DeepSeek Harness command request failed",
-      retryable: true,
-    };
-  }
-  if (error.code === "remoteError" && error.nativeCode) {
-    return nativeFailure(error.nativeCode, error.message);
-  }
-  const code =
-    error.code === "authenticationRequired" ||
-    error.code === "notInstalled" ||
-    error.code === "processExited" ||
-    error.code === "protocolError" ||
-    error.code === "unavailable"
-      ? error.code
-      : error.code === "limitExceeded"
-        ? "protocolError"
-        : error.code === "cancelled"
-          ? "unavailable"
-          : "nativeFailure";
-  return sanitizedHarnessError({
-    code,
-    message: error.message,
-    retryable: code === "unavailable" || code === "processExited",
-    ...(error.nativeCode ? { diagnostic: error.nativeCode } : {}),
-  });
-}
-
-function commandFailureRequiresSessionFault(error: unknown): boolean {
-  return (
-    error instanceof ModernCommandError &&
-    ["limitExceeded", "processExited", "protocolError", "unavailable"].includes(error.code)
-  );
-}
-
-function eventGatewayHarnessError(error: unknown): HarnessError {
-  if (error instanceof TypeError) {
-    return {
-      code: "invalidRequest",
-      message: redactModernCredential(error.message),
-      retryable: false,
-    };
-  }
-  if (!(error instanceof ModernEventGatewayError)) {
-    return unavailableError(error, "DeepSeek Harness Interaction failed");
-  }
-  const code =
-    error.code === "closed"
-      ? "invalidState"
-      : error.code === "protocolError" || error.code === "resourceLimit"
-        ? "protocolError"
-        : error.code === "remoteError"
-          ? "nativeFailure"
-          : "unavailable";
-  return sanitizedHarnessError({
-    code,
-    message: error.message,
-    retryable: code === "unavailable",
-    ...(error.nativeCode ? { diagnostic: error.nativeCode } : {}),
-  });
-}
-
-function eventGatewayFailureRequiresSessionFault(error: unknown): boolean {
-  return (
-    error instanceof ModernEventGatewayError &&
-    ["protocolError", "resourceLimit"].includes(error.code)
-  );
 }
 
 function questionAnswer(
@@ -3949,14 +3429,6 @@ function validateModernQuestionAnswer(
     }
   }
   return undefined;
-}
-
-function unsupportedError(command: HostCommand["type"]): HarnessError {
-  return {
-    code: "unsupported",
-    message: `DeepSeek Harness Modern protocol does not yet support '${command}'`,
-    retryable: false,
-  };
 }
 
 function turnOutcome(reason: unknown): TurnOutcome {

@@ -47,6 +47,35 @@ public struct MobileNotificationPreferences: Codable, Equatable, Hashable, Senda
     }
 }
 
+public enum NotificationOnboardingAction: Equatable, Sendable {
+    case requestSystemPermission
+    case autoEnableWithoutPrompt
+    case doNothing
+}
+
+public enum NotificationOnboardingPolicy {
+    /// Determines whether opening a paired computer session should guide the user into enabling
+    /// notifications automatically. Prompts at most once per install and never overrides an
+    /// explicit manual opt-out or prior system denial.
+    public static func actionOnFirstSessionOpen(
+        hasPromptedBefore: Bool,
+        preferencesEnabled: Bool,
+        systemAuthorized: Bool?
+    ) -> NotificationOnboardingAction {
+        guard !hasPromptedBefore, !preferencesEnabled else {
+            return .doNothing
+        }
+        switch systemAuthorized {
+        case nil:
+            return .requestSystemPermission
+        case true?:
+            return .autoEnableWithoutPrompt
+        case false?:
+            return .doNothing
+        }
+    }
+}
+
 // MARK: - APNs Environment & Registration Payload
 
 public enum ApnsEnvironment: String, Codable, Equatable, Hashable, Sendable {

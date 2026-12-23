@@ -2,6 +2,14 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
+private var liveActivityIsChinese: Bool {
+    Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+}
+
+private func LA(_ en: String, _ zh: String) -> String {
+    liveActivityIsChinese ? zh : en
+}
+
 struct CodexHostLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CodexHostLiveActivityAttributes.self) { context in
@@ -10,7 +18,7 @@ struct CodexHostLiveActivityWidget: Widget {
                 state: context.state
             )
             .widgetURL(context.attributes.deepLinkURL(for: context.state))
-            .activityBackgroundTint(Color(red: 0.09, green: 0.10, blue: 0.12).opacity(0.92))
+            .activityBackgroundTint(Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.94))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             let style = LiveActivityPhaseStyle(phase: context.state.phase)
@@ -36,16 +44,28 @@ struct CodexHostLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(displayTitle(state: context.state, hostName: context.attributes.hostName))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
 
-                        Text(displaySubtitle(state: context.state, style: style))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(displaySubtitle(state: context.state, style: style))
+                                .font(.caption)
+                                .foregroundStyle(style.phase == "needs_you" ? style.tintColor : .secondary)
+                                .lineLimit(1)
+
+                            if let startDate = runningStartDate(for: context.state) {
+                                Text("·")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                Text(startDate, style: .timer)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
@@ -66,6 +86,11 @@ struct CodexHostLiveActivityWidget: Widget {
             .keylineTint(style.tintColor)
         }
     }
+}
+
+private func runningStartDate(for state: CodexHostLiveActivityAttributes.ContentState) -> Date? {
+    guard state.phase == "running", state.updatedAt > 0 else { return nil }
+    return Date(timeIntervalSince1970: TimeInterval(state.updatedAt))
 }
 
 private struct LiveActivityPhaseStyle {
@@ -104,15 +129,30 @@ private struct LiveActivityPhaseStyle {
     var fallbackSubtitle: String {
         switch phase {
         case "needs_you":
-            return "Waiting for your reply"
+            return LA("Waiting for your reply", "等待你的处理")
         case "running":
-            return "Working in progress"
+            return LA("Working in progress", "正在执行任务")
         case "completed":
-            return "Finished"
+            return LA("Finished", "任务已完成")
         case "error":
-            return "Needs review"
+            return LA("Needs review", "运行失败，需查看")
         default:
-            return "Active"
+            return LA("Active", "活跃中")
+        }
+    }
+
+    var shortStatusLabel: String {
+        switch phase {
+        case "needs_you":
+            return LA("Action", "待处理")
+        case "running":
+            return LA("Running", "运行中")
+        case "completed":
+            return LA("Done", "已完成")
+        case "error":
+            return LA("Error", "出错")
+        default:
+            return LA("Active", "活跃")
         }
     }
 }
@@ -142,7 +182,7 @@ private struct LockScreenLiveActivityView: View {
     var body: some View {
         let style = LiveActivityPhaseStyle(phase: state.phase)
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(style.tintColor)
@@ -162,20 +202,44 @@ private struct LockScreenLiveActivityView: View {
                 CountPillsRow(state: state, style: style)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(displayTitle(state: state, hostName: attributes.hostName))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
-                Text(displaySubtitle(state: state, style: style))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.75))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(displaySubtitle(state: state, style: style))
+                        .font(.caption.weight(state.phase == "needs_you" ? .medium : .regular))
+                        .foregroundStyle(
+                            state.phase == "needs_you"
+                                ? style.tintColor
+                                : Color.white.opacity(0.76)
+                        )
+                        .lineLimit(1)
+
+                    if let startDate = runningStartDate(for: state) {
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.42))
+                        Text(startDate, style: .timer)
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(Color.white.opacity(0.82))
+                            .lineLimit(1)
+                    }
+                }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(
+                    state.phase == "needs_you" ? style.tintColor.opacity(0.32) : Color.clear,
+                    lineWidth: 1
+                )
+                .padding(1)
+        )
     }
 }
 
@@ -188,7 +252,9 @@ private struct CountPillsRow: View {
             if state.pendingCount > 0 {
                 StatusCapsule(
                     icon: "exclamationmark.circle.fill",
-                    text: "\(state.pendingCount)",
+                    text: state.phase == "needs_you"
+                        ? "\(LA("Action", "待处理")) \(state.pendingCount)"
+                        : "\(state.pendingCount)",
                     tint: Color(red: 0.96, green: 0.65, blue: 0.14)
                 )
             }
@@ -202,7 +268,7 @@ private struct CountPillsRow: View {
             if state.pendingCount == 0 && state.runningCount == 0 {
                 StatusCapsule(
                     icon: style.symbolName,
-                    text: state.phase == "completed" ? "Done" : (state.phase == "error" ? "Error" : "Active"),
+                    text: style.shortStatusLabel,
                     tint: style.tintColor
                 )
             }
@@ -225,7 +291,7 @@ private struct StatusCapsule: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(tint.opacity(0.18), in: Capsule())
+        .background(tint.opacity(0.20), in: Capsule())
     }
 }
 
@@ -237,7 +303,7 @@ private struct ExpandedCountBadge: View {
         if state.pendingCount > 0 {
             StatusCapsule(
                 icon: "exclamationmark.circle.fill",
-                text: "\(state.pendingCount)",
+                text: "\(LA("Action", "待处理")) \(state.pendingCount)",
                 tint: Color(red: 0.96, green: 0.65, blue: 0.14)
             )
         } else if state.runningCount > 0 {
@@ -247,9 +313,11 @@ private struct ExpandedCountBadge: View {
                 tint: Color(red: 0.18, green: 0.78, blue: 0.72)
             )
         } else {
-            Image(systemName: style.symbolName)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(style.tintColor)
+            StatusCapsule(
+                icon: style.symbolName,
+                text: style.shortStatusLabel,
+                tint: style.tintColor
+            )
         }
     }
 }
@@ -263,7 +331,10 @@ private struct CompactTrailingBadge: View {
         case "needs_you":
             Text(state.pendingCount > 0 ? "\(state.pendingCount)" : "!")
                 .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(style.tintColor)
+                .foregroundStyle(.black)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(style.tintColor, in: Capsule())
         case "running":
             Text(state.runningCount > 0 ? "\(state.runningCount)" : "…")
                 .font(.caption2.weight(.bold).monospacedDigit())

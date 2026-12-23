@@ -71,6 +71,7 @@ final class PushNotificationManager: ObservableObject {
     static let shared = PushNotificationManager()
 
     private static let preferencesDefaultsKey = "ai.bytepioneer.codexhost.ios.notification-preferences-v1"
+    private static let promptedInitialPermissionKey = "ai.bytepioneer.codexhost.ios.notification-initial-prompt-v1"
     private static let deviceIdDefaultsKey = "ai.bytepioneer.codexhost.ios.apns-device-id"
     private static let deviceIdKeychainService = "ai.bytepioneer.codexhost.ios.device-id"
     private static let deviceIdKeychainAccount = "apns-device-id"
@@ -104,6 +105,7 @@ final class PushNotificationManager: ObservableObject {
     private var deepLinkHandler: ((NotificationDeepLink) -> Void)?
     private var bufferedDeepLink: NotificationDeepLink?
     private var started = false
+    private var hasPromptedInitialPermission: Bool
     private var cancellables: Set<AnyCancellable> = []
     private var testTimeoutTask: Task<Void, Never>?
 
@@ -116,6 +118,7 @@ final class PushNotificationManager: ObservableObject {
     private init() {
         self.deviceId = Self.loadOrCreateStableDeviceId()
         self.preferences = Self.loadPreferences()
+        self.hasPromptedInitialPermission = UserDefaults.standard.bool(forKey: Self.promptedInitialPermissionKey)
         self.areLiveActivitiesEnabled = liveActivityManager.areActivitiesEnabled
         self.registrationPayloadJSON = Self.encodePayload(
             deviceId: self.deviceId,
@@ -186,7 +189,58 @@ final class PushNotificationManager: ObservableObject {
         }
     }
 
+    func promptForNotificationsOnFirstSessionOpenIfNeeded() {
+        guard !hasPromptedInitialPermission, !preferences.enabled else { return }
+        markInitialPermissionPrompted()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            self.authorizationStatus = settings.authorizationStatus
+
+            let systemAuthorized: Bool?
+            switch settings.authorizationStatus {
+            case .notDetermined:
+                systemAuthorized = nil
+            case .authorized, .provisional, .ephemeral:
+                systemAuthorized = true
+            case .denied:
+                systemAuthorized = false
+            @unknown default:
+                systemAuthorized = false
+            }
+
+            let action = NotificationOnboardingPolicy.actionOnFirstSessionOpen(
+                hasPromptedBefore: false,
+                preferencesEnabled: self.preferences.enabled,
+                systemAuthorized: systemAuthorized
+            )
+            switch action {
+            case .requestSystemPermission:
+                do {
+                    let granted = try await UNUserNotificationCenter.current().requestAuthorization(
+                        options: [.alert, .sound, .badge]
+                    )
+                    let updated = await UNUserNotificationCenter.current().notificationSettings()
+                    self.authorizationStatus = updated.authorizationStatus
+                    if granted || Self.isAuthorized(updated.authorizationStatus) {
+                        self.preferences.enabled = true
+                        UIApplication.shared.registerForRemoteNotifications()
+                    }
+                } catch {
+                    // Keep disabled without reprompting.
+                }
+            case .autoEnableWithoutPrompt:
+                self.preferences.enabled = true
+                UIApplication.shared.registerForRemoteNotifications()
+            case .doNothing:
+                break
+            }
+        }
+    }
+
     func setNotificationsEnabled(_ enabled: Bool) {
+        markInitialPermissionPrompted()
         if !enabled {
             preferences.enabled = false
             return
@@ -345,6 +399,12 @@ final class PushNotificationManager: ObservableObject {
     }
 
     // MARK: - Private
+
+    private func markInitialPermissionPrompted() {
+        guard !hasPromptedInitialPermission else { return }
+        hasPromptedInitialPermission = true
+        UserDefaults.standard.set(true, forKey: Self.promptedInitialPermissionKey)
+    }
 
     private func rebuildRegistrationPayload() {
         let next = Self.encodePayload(

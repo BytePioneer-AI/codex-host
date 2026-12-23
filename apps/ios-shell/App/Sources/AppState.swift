@@ -35,12 +35,12 @@ final class AppState: ObservableObject {
 
     init(
         store: KeychainHostStore = KeychainHostStore(),
-        pushManager: PushNotificationManager = .shared
+        pushManager: PushNotificationManager? = nil
     ) {
         self.store = store
-        self.pushManager = pushManager
+        self.pushManager = pushManager ?? .shared
         reloadHosts()
-        pushManager.attachDeepLinkHandler { [weak self] deepLink in
+        self.pushManager.attachDeepLinkHandler { [weak self] deepLink in
             self?.handleNotificationDeepLink(deepLink)
         }
     }

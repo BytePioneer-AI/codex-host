@@ -94,11 +94,11 @@ final class SessionWebViewController: UIViewController {
     init(
         hostID: UUID,
         store: KeychainHostStore,
-        pushManager: PushNotificationManager = .shared
+        pushManager: PushNotificationManager? = nil
     ) {
         self.hostID = hostID
         self.store = store
-        self.pushManager = pushManager
+        self.pushManager = pushManager ?? .shared
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -1021,9 +1021,11 @@ extension SessionWebViewController: WKNavigationDelegate {
         sessionStatus = .connected
         revealWebView()
 
-        if !opened {
+        let firstOpen = !opened
+        if firstOpen {
             opened = true
             try? store.markOpened(id: hostID)
+            pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         }
         dispatchNotificationRegistration(pushManager.registrationPayloadJSON)
         deliverPendingNotificationClickIfReady()

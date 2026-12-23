@@ -293,6 +293,44 @@ struct NotificationAndLiveActivityTests {
         #expect(HostProfile.findMatch(hostId: "unknown", in: [directHost, relayHost]) == nil)
     }
 
+    @Test func notificationOnboardingPolicyPromptsAtMostOnce() {
+        #expect(
+            NotificationOnboardingPolicy.actionOnFirstSessionOpen(
+                hasPromptedBefore: false,
+                preferencesEnabled: false,
+                systemAuthorized: nil
+            ) == .requestSystemPermission
+        )
+        #expect(
+            NotificationOnboardingPolicy.actionOnFirstSessionOpen(
+                hasPromptedBefore: false,
+                preferencesEnabled: false,
+                systemAuthorized: true
+            ) == .autoEnableWithoutPrompt
+        )
+        #expect(
+            NotificationOnboardingPolicy.actionOnFirstSessionOpen(
+                hasPromptedBefore: false,
+                preferencesEnabled: false,
+                systemAuthorized: false
+            ) == .doNothing
+        )
+        #expect(
+            NotificationOnboardingPolicy.actionOnFirstSessionOpen(
+                hasPromptedBefore: true,
+                preferencesEnabled: false,
+                systemAuthorized: nil
+            ) == .doNothing
+        )
+        #expect(
+            NotificationOnboardingPolicy.actionOnFirstSessionOpen(
+                hasPromptedBefore: false,
+                preferencesEnabled: true,
+                systemAuthorized: nil
+            ) == .doNothing
+        )
+    }
+
     @Test func nativeBridgeScriptIncludesMobileNotificationsContract() {
         let origin = Origin.parse("https://app.chost.dev")!
         let script = NativeBridgeScript.makeDocumentStartScript(

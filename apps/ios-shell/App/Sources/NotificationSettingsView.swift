@@ -161,8 +161,8 @@ struct NotificationSettingsView: View {
                     }
                     .disabled(!canSendTest)
 
-                    if let feedback = testFeedbackView {
-                        feedback
+                    if pushManager.testState != .idle && pushManager.testState != .sending {
+                        testFeedbackView
                     } else if appState.activeHostID == nil {
                         Text(
                             L(

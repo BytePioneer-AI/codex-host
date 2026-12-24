@@ -101,8 +101,8 @@ import {
   type DesktopScreenshotFace,
 } from "./DesktopScreenshotButton.tsx";
 import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
-import { registerRealtimeVoice } from "./register-realtime-voice.ts";
-import { RealtimeVoice } from "./realtime-voice.ts";
+import { registerRealtimeVoice } from "./codex-realtime-voice/register-realtime-voice.ts";
+import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,

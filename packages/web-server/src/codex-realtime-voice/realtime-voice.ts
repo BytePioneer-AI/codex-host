@@ -1,7 +1,7 @@
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
-import type { ChHostClient } from "./ch-host-client.ts";
-import { requestOf } from "./store.ts";
-import { RpcError, type RpcRegistry } from "./transport.ts";
+import type { ChHostClient } from "../ch-host-client.ts";
+import { requestOf } from "../store.ts";
+import { RpcError, type RpcRegistry } from "../transport.ts";
 
 export function registerRealtimeVoice<
   Draft extends { canonicalId?: string | undefined; selection: { provider: string } },

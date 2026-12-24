@@ -1,4 +1,4 @@
-import type { ChItem } from "./ch-thread-types.ts";
+import type { ChItem } from "../ch-thread-types.ts";
 
 // Codex versions that flatten a handoff into UserMessage use this exact
 // envelope. Ordinary Web submissions have a clientId even when they quote it.
@@ -13,32 +13,37 @@ function decodeText(text: string): string {
   });
 }
 
-/** Undefined is an ordinary item. Null is an internal handoff without a displayable utterance. */
-export function nativeRealtimeInput(item: ChItem): string | null | undefined {
+type RealtimeInput =
+  { kind: "ordinary" } | { kind: "internal" } | { kind: "transcript"; text: string };
+const ordinary = { kind: "ordinary" } as const;
+const internal = { kind: "internal" } as const;
+
+export function nativeRealtimeInput(item: ChItem): RealtimeInput {
   if (
     item.type !== "userMessage" ||
     item.clientId != null ||
     !Array.isArray(item.content) ||
     item.content.length !== 1
   )
-    return undefined;
+    return ordinary;
   const part = item.content[0];
   if (
     part?.type !== "text" ||
     typeof part.text !== "string" ||
     (Array.isArray(part.text_elements) && part.text_elements.length > 0)
   )
-    return undefined;
+    return ordinary;
   const envelope = ENVELOPE.exec(part.text);
-  if (!envelope) return undefined;
+  if (!envelope) return ordinary;
   const [, source, input, transcript] = envelope;
-  if (source || !input?.trim()) return null;
+  if (source || !input?.trim()) return internal;
   const text = decodeText(input).trim();
   if (transcript !== undefined) {
     // When the speaker input is missing, Codex can put the entire context in
     // <input>. Only a complete user row can corroborate the delegated speech.
     const rows = decodeText(transcript).split(/(?:^|\n)(?=(?:user|assistant): )/u);
-    if (!rows.some((row) => row.startsWith("user: ") && row.slice(6).trim() === text)) return null;
+    if (!rows.some((row) => row.startsWith("user: ") && row.slice(6).trim() === text))
+      return internal;
   }
-  return text;
+  return { kind: "transcript", text };
 }

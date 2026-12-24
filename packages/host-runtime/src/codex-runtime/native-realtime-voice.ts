@@ -1,5 +1,5 @@
 import type { JsonObject } from "@codexhost/protocol-core";
-import type { NativeClientReply } from "./native-client-channel.js";
+import type { NativeClientReply } from "../native-client-channel.js";
 
 type Request = (method: string, params: JsonObject) => Promise<NativeClientReply>;
 const failure = (message: string): NativeClientReply => ({ error: { code: -32078, message } });
@@ -9,8 +9,8 @@ export class NativeRealtimeVoice {
     string,
     {
       voiceSessionId: string;
-      answer: (reply: NativeClientReply) => void;
-      starting: Promise<NativeClientReply>;
+      resolveSdp: (reply: NativeClientReply) => void;
+      startReply: Promise<NativeClientReply>;
       stopping?: Promise<NativeClientReply>;
       closed?: boolean;
     }
@@ -20,19 +20,21 @@ export class NativeRealtimeVoice {
     const call = this.#calls.get(threadId);
     if (!call) return;
     if (method === "thread/realtime/sdp" && typeof params.sdp === "string") {
-      call.answer({ result: { sdp: params.sdp } });
+      call.resolveSdp({ result: { sdp: params.sdp } });
     } else if (method === "thread/realtime/error") {
-      call.answer(failure(typeof params.message === "string" ? params.message : "Voice failed."));
+      call.resolveSdp(
+        failure(typeof params.message === "string" ? params.message : "Voice failed."),
+      );
     } else if (method === "thread/realtime/closed" || method === "thread/closed") {
       // Keep a stopping call fenced until its stop request returns.
       call.closed = true;
       if (!call.stopping) this.#calls.delete(threadId);
-      call.answer(failure("Codex closed the voice session."));
+      call.resolveSdp(failure("Codex closed the voice session."));
     }
   }
 
   reset(): void {
-    for (const call of this.#calls.values()) call.answer(failure("Codex disconnected."));
+    for (const call of this.#calls.values()) call.resolveSdp(failure("Codex disconnected."));
     this.#calls.clear();
   }
 
@@ -43,8 +45,8 @@ export class NativeRealtimeVoice {
     request: Request,
   ): Promise<NativeClientReply> {
     if (this.#calls.has(threadId)) return failure("This Thread already has a Web voice session.");
-    const answer = Promise.withResolvers<NativeClientReply>();
-    const starting = Promise.resolve().then(() =>
+    const sdpAnswer = Promise.withResolvers<NativeClientReply>();
+    const startReply = Promise.resolve().then(() =>
       request("thread/realtime/start", {
         threadId,
         voiceSessionId,
@@ -53,20 +55,20 @@ export class NativeRealtimeVoice {
         transport: { type: "webrtc", sdp },
       }),
     );
-    const call = { voiceSessionId, answer: answer.resolve, starting };
+    const call = { voiceSessionId, resolveSdp: sdpAnswer.resolve, startReply };
     this.#calls.set(threadId, call);
     const timeout = setTimeout(
-      () => answer.resolve(failure("Codex did not answer the voice call.")),
+      () => call.resolveSdp(failure("Codex did not answer the voice call.")),
       30_000,
     );
     try {
-      const started = await starting;
+      const started = await startReply;
       if ("error" in started) {
         if (started.error.code !== -32093 && this.#calls.get(threadId) === call)
           this.#calls.delete(threadId);
         return started;
       }
-      const reply = await answer.promise;
+      const reply = await sdpAnswer.promise;
       if ("error" in reply) await this.stop(threadId, voiceSessionId, request);
       if ("result" in reply && this.#calls.get(threadId) !== call)
         return failure("Codex closed the voice session.");
@@ -87,7 +89,7 @@ export class NativeRealtimeVoice {
       let ended = false;
       try {
         // Wait for admission, but not for the SDP answer the caller no longer needs.
-        await call.starting.catch(() => undefined);
+        await call.startReply.catch(() => undefined);
         if (call.closed || this.#calls.get(threadId) !== call) return { result: {} };
         const stopped = await request("thread/realtime/stop", { threadId });
         ended = "result" in stopped;
@@ -101,7 +103,7 @@ export class NativeRealtimeVoice {
         delete call.stopping;
       }
     });
-    call.answer(failure("Voice session ended."));
+    call.resolveSdp(failure("Voice session ended."));
     return call.stopping;
   }
 }

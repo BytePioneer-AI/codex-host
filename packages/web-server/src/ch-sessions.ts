@@ -1,3 +1,4 @@
+import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   projectHarnessId as resolveProjectHarnessId,

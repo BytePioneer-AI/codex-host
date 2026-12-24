@@ -42,7 +42,7 @@ import {
 } from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
 import { CHANGED_METHODS, RESUME_BEFORE } from "./native-client-request-policy.js";
-import { NativeRealtimeVoice } from "./native-realtime-voice.js";
+import { NativeRealtimeVoice } from "./codex-runtime/native-realtime-voice.js";
 import { NativeThreadProgress } from "./native-thread-progress.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import { browserOriginApproval, isPersistentBrowserOrigin } from "./native-elicitation.js";

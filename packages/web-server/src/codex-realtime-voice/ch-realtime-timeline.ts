@@ -1,8 +1,8 @@
 import type { WebRealtimeTranscriptProjection } from "@codexhost/shared-contracts";
-import type { ChHostClient } from "./ch-host-client.ts";
+import type { ChHostClient } from "../ch-host-client.ts";
 import { nativeRealtimeInput } from "./native-realtime-input.ts";
-import type { ChItem, ChTurn } from "./ch-thread-types.ts";
-import { RpcError } from "./transport.ts";
+import type { ChItem, ChTurn } from "../ch-thread-types.ts";
+import { RpcError } from "../transport.ts";
 
 type Boundary = { type: "turnStarted" | "turnCompleted"; turnId: string };
 type ItemEntry = { type: "item"; turnId: string; item: ChItem };
@@ -22,20 +22,20 @@ type Page = {
   nextCursor: string | null;
   activeRealtimeSessionAtPageStart?: string | null;
 };
+type TimelineWindow = { oldestTurnId: string | undefined; pages: Page[] };
 
 /** The native mixed timeline retains true speech events, including legacy calls
  * without an observation timestamp. It is separate from the Turn snapshot. */
 export class ChRealtimeTimeline {
-  private pages: Page[] = [];
+  private window?: TimelineWindow;
   private unavailable = false;
   private stale = false;
-  private head: string | undefined;
   private pending = Promise.resolve();
 
   constructor(
     private readonly host: ChHostClient,
     private readonly threadId: string,
-    private readonly invalidate?: () => void,
+    private readonly scheduleRetry?: () => void,
   ) {}
 
   refresh(oldestTurnId: string | undefined, force = false): Promise<void> {
@@ -45,49 +45,27 @@ export class ChRealtimeTimeline {
   }
 
   private async read(oldestTurnId: string | undefined, force: boolean): Promise<void> {
-    const heldHead = this.head;
+    const window = this.window;
     if (
-      heldHead &&
-      this.pages.some((page) =>
+      window?.oldestTurnId &&
+      window.pages.some((page) =>
         page.data.some((entry) => entry.type === "turnStarted" && entry.turnId === oldestTurnId),
       )
     )
-      oldestTurnId = heldHead;
+      oldestTurnId = window.oldestTurnId;
     if (
       this.unavailable ||
-      (!force && !this.stale && this.pages.length && this.head === oldestTurnId)
+      (!force && !this.stale && window && window.oldestTurnId === oldestTurnId)
     )
       return;
-    const pages: Page[] = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | null = null;
-    let foundWindow = oldestTurnId === undefined;
     try {
-      do {
-        const page: Page = await this.host.request<Page>("thread/timeline/list", {
-          threadId: this.threadId,
-          cursor,
-          limit: 100,
-        });
-        pages.unshift(page);
-        // Include speech immediately before the oldest loaded ordinary Turn.
-        for (let index = page.data.length - 1; index >= 0; index--) {
-          const entry = page.data[index];
-          if (entry?.type === "turnStarted" && entry.turnId === oldestTurnId) foundWindow = true;
-          else if (foundWindow && entry?.type === "turnCompleted") {
-            this.pages = pages;
-            this.head = oldestTurnId;
-            this.stale = false;
-            return;
-          }
-        }
-        cursor = page.nextCursor;
-        if (cursor && seenCursors.has(cursor)) {
-          this.markStale();
-          return;
-        }
-        if (cursor) seenCursors.add(cursor);
-      } while (cursor);
+      const pages = await this.readWindow(oldestTurnId);
+      if (pages) {
+        this.window = { oldestTurnId, pages };
+        this.stale = false;
+      } else {
+        this.markStale();
+      }
     } catch (error) {
       // A new Thread can report "not supported yet" before its rollout
       // materializes. Retry on the next refresh, including voice-only Threads.
@@ -101,22 +79,39 @@ export class ChRealtimeTimeline {
       } else {
         this.markStale();
       }
-      return;
     }
-    if (!foundWindow) {
-      this.markStale();
-      return;
-    }
-    this.pages = pages;
-    this.head = oldestTurnId;
-    this.stale = false;
+  }
+
+  private async readWindow(oldestTurnId: string | undefined): Promise<Page[] | undefined> {
+    const pages: Page[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    let foundWindow = oldestTurnId === undefined;
+    do {
+      const page: Page = await this.host.request<Page>("thread/timeline/list", {
+        threadId: this.threadId,
+        cursor,
+        limit: 100,
+      });
+      pages.unshift(page);
+      // Include speech immediately before the oldest loaded ordinary Turn.
+      for (let index = page.data.length - 1; index >= 0; index--) {
+        const entry = page.data[index];
+        if (entry?.type === "turnStarted" && entry.turnId === oldestTurnId) foundWindow = true;
+        else if (foundWindow && entry?.type === "turnCompleted") return pages;
+      }
+      cursor = page.nextCursor;
+      if (cursor && seenCursors.has(cursor)) return;
+      if (cursor) seenCursors.add(cursor);
+    } while (cursor);
+    return foundWindow ? pages : undefined;
   }
 
   private markStale(): void {
     if (this.stale) return;
     this.stale = true;
     // One follow-up read per failure streak, through the followed Thread scheduler.
-    this.invalidate?.();
+    this.scheduleRetry?.();
   }
 
   project(
@@ -128,10 +123,10 @@ export class ChRealtimeTimeline {
     type Message = WebRealtimeTranscriptProjection["messages"][number];
     const messages: Message[] = [];
     const fallback = (turnId: string, item: ChItem, afterSeq: number): Message | undefined => {
-      const text = nativeRealtimeInput(item);
-      return text
-        ? { id: `handoff:${turnId}:${item.id}`, role: "user", text, afterSeq }
-        : undefined;
+      const input = nativeRealtimeInput(item);
+      if (input.kind === "transcript")
+        return { id: `handoff:${turnId}:${item.id}`, role: "user", text: input.text, afterSeq };
+      return undefined;
     };
     if (this.unavailable) {
       for (const turn of turns) {
@@ -144,8 +139,9 @@ export class ChRealtimeTimeline {
       return { messages };
     }
 
-    if (this.stale || !this.pages.length) return undefined;
-    const entries = this.pages.flatMap((page) => page.data);
+    if (this.stale || !this.window) return undefined;
+    const { pages } = this.window;
+    const entries = pages.flatMap((page) => page.data);
     const oldestTurnId = turns[0]?.id;
     const start = entries.findIndex(
       (entry) => entry.type === "turnStarted" && entry.turnId === oldestTurnId,
@@ -160,7 +156,7 @@ export class ChRealtimeTimeline {
     const handoffs = new Map<string, string | null>();
     const seen = new Set<string>();
     let afterSeq = firstSeq - 1;
-    let callId = this.pages[0]?.activeRealtimeSessionAtPageStart ?? null;
+    let callId = pages[0]?.activeRealtimeSessionAtPageStart ?? null;
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       if (!entry) continue;

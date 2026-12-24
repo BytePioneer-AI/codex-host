@@ -1,6 +1,6 @@
 import type { JsonObject } from "@codexhost/protocol-core";
 import { describe, expect, test } from "vitest";
-import { NativeRealtimeVoice } from "../src/native-realtime-voice.js";
+import { NativeRealtimeVoice } from "../src/codex-runtime/native-realtime-voice.js";
 
 describe("Web realtime voice", () => {
   test("returns the native SDP answer and lets only the starting client stop its call", async () => {

@@ -36,12 +36,12 @@
 "onboarding.summary" = "Stay connected to Codex, Claude Code, and your local agents anywhere.";
 "onboarding.agents" = "Codex, Claude Code, Antigravity, Cursor, OpenCode, Pi";
 "onboarding.no_account" = "No sign-up";
-"onboarding.relay" = "E2EE relay";
+"onboarding.relay" = "Encrypted";
 "onboarding.local" = "Code stays local";
 "onboarding.start" = "Connect Your Computer";
 "onboarding.connect" = "Connect Your Computer";
 "onboarding.qr_title" = "Open QR on Your Computer";
-"onboarding.qr_detail" = "Open Settings → Connect Mobile on your computer. LAN and encrypted relay work automatically.";
+"onboarding.qr_detail" = "Open Remote Access in CodexHost on your computer. LAN and encrypted relay work automatically.";
 "onboarding.alerts_title" = "Alerts & Dynamic Island";
 "onboarding.alerts_detail" = "Instant alerts when tasks finish or need approval — no account needed.";
 "onboarding.enable" = "Enable";

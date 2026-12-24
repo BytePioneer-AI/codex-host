@@ -13,6 +13,17 @@ struct EmptyHostListView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: min(230, max(202, proxy.size.height * 0.34)))
                         .clipped()
+                        .mask {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.78),
+                                    .init(color: .clear, location: 1),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        }
                     VStack(spacing: 12) {
                         Text(L10n.HostList.emptyTitle)
                             .font(.title2.bold())

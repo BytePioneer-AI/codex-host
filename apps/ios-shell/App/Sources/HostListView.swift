@@ -62,6 +62,7 @@ struct HostListView: View {
                     } label: {
                         Image(systemName: "bell")
                     }
+                    .tint(OnboardingStyle.accent)
                     .accessibilityLabel(L10n.HostList.notifications)
 
                     Button {
@@ -69,6 +70,7 @@ struct HostListView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .tint(OnboardingStyle.accent)
                     .accessibilityLabel(L10n.HostList.addComputer)
                 }
             }

@@ -41,7 +41,7 @@
 "onboarding.start" = "开始连接电脑";
 "onboarding.connect" = "连接你的电脑";
 "onboarding.qr_title" = "电脑端打开二维码";
-"onboarding.qr_detail" = "在电脑版 CodexHost 打开「设置 → 连接手机」，局域网与加密中继自动识别。";
+"onboarding.qr_detail" = "在电脑版 CodexHost 打开「远程访问」显示二维码，局域网与加密中继自动识别。";
 "onboarding.alerts_title" = "锁屏通知与灵动岛";
 "onboarding.alerts_detail" = "任务完成或待审批时第一时间提醒，无需账号。";
 "onboarding.enable" = "开启";

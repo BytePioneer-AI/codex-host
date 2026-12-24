@@ -6937,7 +6937,8 @@ export class ShellApp {
     if (!this.activeProfile.ephemeral && !this.activeProfile._stagedCredential) {
       upsertHost({ ...this.activeProfile, clearFallbackKeys: true });
     }
-    if (this.session) {
+    if (this.session && this.session.key !== trimmed) {
+      this._nodeDiscovery?.abort();
       this.session.key = trimmed;
     }
     return true;
@@ -7071,7 +7072,7 @@ export class ShellApp {
     this.assetSource = "";
     this.assetIntegrity = {};
     this._infoFallbackStarted = false;
-    this._nodeDiscoveryInFlight = false;
+    this._nodeDiscovery = null;
     this._lastNodeDiscoveryAt = 0;
     this._pendingRelayMigration = null;
     this.editingHostKey = null;
@@ -7310,6 +7311,18 @@ export class ShellApp {
 
   async _onSessionState(session, ev) {
     if (this.session !== session) return;
+
+    // The original relay keeps retrying during discovery and candidate authentication.
+    if (
+      ev.state === "ready" ||
+      ev.state === "auth-error" ||
+      ev.state === "closed" ||
+      (ev.state === "error" && ev.nodeFailoverEligible !== true)
+    ) {
+      if (ev.state !== "closed") this._connectSeq += 1;
+      this._nodeDiscovery?.abort();
+      this._nodeDiscovery = null;
+    }
 
     if (ev.state === "connecting") {
       this._stopCountdown();
@@ -7566,7 +7579,7 @@ export class ShellApp {
         if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
       }
       if (ev.nodeFailoverEligible === true) {
-        void this._maybeDiscoverHostNode(session);
+        void this._maybeDiscoverHostNode(session, ev.failoverSignal);
       }
       if (this.appMounted) {
         this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
@@ -7628,9 +7641,12 @@ export class ShellApp {
     }
   }
 
-  async _maybeDiscoverHostNode(session) {
+  async _maybeDiscoverHostNode(session, failoverSignal) {
     if (this.session !== session || !this.activeProfile) return;
-    if (this._nodeDiscoveryInFlight) return;
+    // Bind a delayed refusal to this round only, including an already running probe.
+    const discovery = this._nodeDiscovery ?? new AbortController();
+    failoverSignal?.addEventListener("abort", () => discovery.abort(), { once: true });
+    if (this._nodeDiscovery) return;
     const now = Date.now();
     if (
       this._lastNodeDiscoveryAt > 0 &&
@@ -7644,17 +7660,37 @@ export class ShellApp {
       return;
     }
 
-    this._nodeDiscoveryInFlight = true;
+    this._nodeDiscovery = discovery;
+    const isCurrent = () => this.session === session && !discovery.signal.aborted;
     this._lastNodeDiscoveryAt = now;
     try {
       const bridge = getNativeRelayTransport();
       const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
       const catalog = catalogResult.nodes;
-      if (this.session !== session || session.state === "ready") return;
+      if (!isCurrent()) return;
 
       const currentSessionUrl = session.relayUrl || profile.relayUrl;
       const currentSessionPin = session.pin || "";
       const currentSessionWsImpl = session._WebSocket;
+      const switchTo = (winner, WebSocketImpl) =>
+        session.switchRelayUrl(winner.url, {
+          prePairedWs: winner.ws,
+          pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+          WebSocketImpl,
+          pin: winner.pin || "",
+          signal: discovery.signal,
+          onSwitch: () => {
+            this._pendingRelayMigration = {
+              session,
+              fromRelayUrl: currentSessionUrl,
+              fromPin: currentSessionPin,
+              fromWebSocketImpl: currentSessionWsImpl,
+              toRelayUrl: winner.url,
+              toPin: winner.pin || "",
+              isPinned: Boolean(winner.pin),
+            };
+          },
+        });
 
       // In native shells, try remaining healthy pinnedNodes[] first before falling back to public nodes[].
       if (bridge) {
@@ -7677,7 +7713,7 @@ export class ShellApp {
             keepWinnerSocket: true,
           });
           if (pinnedWinner) {
-            if (this.session !== session || session.state === "ready") {
+            if (!isCurrent()) {
               try {
                 pinnedWinner.ws.close(1000, "cancelled");
               } catch {
@@ -7685,28 +7721,16 @@ export class ShellApp {
               }
               return;
             }
-            const nextWsImpl = createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin });
-            this._pendingRelayMigration = {
-              session,
-              fromRelayUrl: currentSessionUrl,
-              fromPin: currentSessionPin,
-              fromWebSocketImpl: currentSessionWsImpl,
-              toRelayUrl: pinnedWinner.url,
-              toPin: pinnedWinner.pin,
-              isPinned: true,
-            };
-            session.switchRelayUrl(pinnedWinner.url, {
-              prePairedWs: pinnedWinner.ws,
-              pairedCdnBaseUrl: pinnedWinner.pairedCdnBaseUrl,
-              WebSocketImpl: nextWsImpl,
-              pin: pinnedWinner.pin,
-            });
+            await switchTo(
+              pinnedWinner,
+              createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin }),
+            );
             return;
           }
         }
       }
 
-      if (this.session !== session || session.state === "ready") return;
+      if (!isCurrent()) return;
       const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
         pin: profile.pin || "",
         trustDomain: profile.trustDomain || "",
@@ -7745,7 +7769,7 @@ export class ShellApp {
             })
           : null;
 
-      if (!winner && this.session === session && session.state !== "ready") {
+      if (!winner && isCurrent()) {
         // Final-round legacy fallback: try unhealthy official compatibility nodes (e.g. ws.chost.dev)
         // only after all healthy official nodes fail to answer, so newer clients still reach older hosts.
         const legacyCandidates = resolveLegacyFallbackCandidateUrls(profile.relayUrl, catalog, {
@@ -7762,7 +7786,7 @@ export class ShellApp {
           });
         }
       }
-      if (!winner || this.session !== session || session.state === "ready") {
+      if (!winner || !isCurrent()) {
         if (winner?.ws) {
           try {
             winner.ws.close(1000, "cancelled");
@@ -7782,24 +7806,9 @@ export class ShellApp {
         return;
       }
 
-      // Defer card/profile update until the reused socket completes E2EE handshake and reaches `ready`.
-      this._pendingRelayMigration = {
-        session,
-        fromRelayUrl: currentSessionUrl,
-        fromPin: currentSessionPin,
-        fromWebSocketImpl: currentSessionWsImpl,
-        toRelayUrl: winner.url,
-        toPin: "",
-        isPinned: false,
-      };
-      session.switchRelayUrl(winner.url, {
-        prePairedWs: winner.ws,
-        pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
-        WebSocketImpl: publicWsImpl,
-        pin: "",
-      });
+      await switchTo(winner, publicWsImpl);
     } finally {
-      if (this.session === session) this._nodeDiscoveryInFlight = false;
+      if (this._nodeDiscovery === discovery) this._nodeDiscovery = null;
     }
   }
 

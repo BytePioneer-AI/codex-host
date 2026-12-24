@@ -38,10 +38,12 @@ export function registerRealtimeVoice<
       const params = { threadId, voiceSessionId };
       if (action === "stop") return host.request("thread/realtime/stop", params);
       if (context.signal?.aborted) return {};
-      const result = await host.request("thread/realtime/start", { ...params, sdp }, 45_000);
-      if (context.signal?.aborted)
-        await host.request("thread/realtime/stop", params).catch(() => undefined);
-      return result;
+      try {
+        return await host.request("thread/realtime/start", { ...params, sdp }, 45_000);
+      } finally {
+        if (context.signal?.aborted)
+          await host.request("thread/realtime/stop", params).catch(() => undefined);
+      }
     });
   }
 }

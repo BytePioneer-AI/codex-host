@@ -5,10 +5,9 @@ import {
   RealtimeVoiceEndAction,
   type RealtimeVoiceFace,
 } from "./RealtimeVoiceButton.tsx";
-import { RealtimeVoice } from "./realtime-voice.ts";
+import type { RealtimeVoice } from "./realtime-voice.ts";
 
-export function registerRealtimeVoice(ctx: Context): void {
-  const realtimeVoice = new RealtimeVoice();
+export function registerRealtimeVoice(ctx: Context, realtimeVoice: RealtimeVoice): void {
   const canUseRealtimeVoice = (id: SessionId) => {
     const row = ctx.sessions.list.getSnapshot().byId[id];
     const projection = row?.projectionValues;
@@ -29,7 +28,7 @@ export function registerRealtimeVoice(ctx: Context): void {
     return scope?.get("conversation")?.input.for(scope);
   };
   const toggleRealtimeVoice = (id: SessionId) => {
-    if (realtimeVoice.snapshot().phase === "idle" && !canUseRealtimeVoice(id)) return;
+    if (realtimeVoice.snapshot(id).phase === "idle" && !canUseRealtimeVoice(id)) return;
     realtimeVoice.toggle(id, (error) => {
       const text =
         error instanceof Error && error.name === "NotAllowedError"
@@ -40,8 +39,20 @@ export function registerRealtimeVoice(ctx: Context): void {
     });
   };
   ctx.effect(() => {
+    const list = ctx.sessions.list;
+    let previous = list.getSnapshot().byId;
+    const unsubscribe = list.subscribe(() => {
+      const current = list.getSnapshot().byId;
+      // The new main view can be retained before the previous view is released.
+      const selected = Object.values(current).find(
+        (row) => (row.retainedBy.mainView ?? 0) > 0 && !previous[row.id]?.retainedBy.mainView,
+      );
+      previous = current;
+      if (selected) realtimeVoice.selectSession(selected.id);
+    });
     window.addEventListener("pagehide", realtimeVoice.stop);
     return () => {
+      unsubscribe();
       window.removeEventListener("pagehide", realtimeVoice.stop);
       realtimeVoice.stop();
     };

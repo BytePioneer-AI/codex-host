@@ -22,7 +22,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .button[data-phase="connecting"] svg {
+  .button:is([data-phase="connecting"], [data-phase="ending"]) svg {
     animation: spin calc(4 * var(--dsw-duration-normal)) linear infinite;
   }
 

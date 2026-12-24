@@ -102,6 +102,7 @@ import {
 } from "./DesktopScreenshotButton.tsx";
 import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
 import { registerRealtimeVoice } from "./register-realtime-voice.ts";
+import { RealtimeVoice } from "./realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
@@ -988,6 +989,7 @@ export function apply(ctx: ClientContext): void {
       ),
     );
   });
+  const realtimeVoice = new RealtimeVoice();
   ctx.inject(["conversation"], (scope) => {
     const screenshot = new DesktopScreenshot(
       desktopScreenshotApi.capture,
@@ -1018,7 +1020,7 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotButton,
       ),
     );
-    registerRealtimeVoice(scope);
+    registerRealtimeVoice(scope, realtimeVoice);
     scope.slots.inject("conversation.input.notice", () =>
       scope.slots.register(
         {
@@ -2396,6 +2398,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
+        realtimeVoice.bindSession(draftId as SessionId, threadId as SessionId);
         ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
         if (
           (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0

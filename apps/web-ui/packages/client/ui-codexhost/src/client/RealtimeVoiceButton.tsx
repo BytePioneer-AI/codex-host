@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { AudioLines, LoaderCircle, Mic, MicOff, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, LoaderCircle, Mic, MicOff, RotateCw, Volume2, VolumeX, X } from "lucide-react";
 import { Button, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { RealtimeVoice } from "./realtime-voice.ts";
@@ -24,13 +24,26 @@ export function RealtimeVoiceButton({
   const available = useSessions(() => canUseRealtimeVoice(sessionId));
   const { phase, microphoneMuted, speakerMuted } = useSyncExternalStore(
     realtimeVoice.subscribe,
-    realtimeVoice.snapshot,
+    () => realtimeVoice.snapshot(sessionId),
   );
   if (!available && phase === "idle") return null;
   const connecting = phase === "connecting";
   const connected = phase === "connected";
-  const label = t(connecting ? "realtimeVoice.connecting" : "realtimeVoice.start");
-  const Icon = connecting ? LoaderCircle : AudioLines;
+  const label = t(
+    phase === "stopFailed"
+      ? "realtimeVoice.retryStop"
+      : phase === "ending"
+        ? "realtimeVoice.ending"
+        : connecting
+          ? "realtimeVoice.connecting"
+          : "realtimeVoice.start",
+  );
+  const Icon =
+    phase === "stopFailed"
+      ? RotateCw
+      : connecting || phase === "ending"
+        ? LoaderCircle
+        : AudioLines;
   const microphoneLabel = t(
     microphoneMuted ? "realtimeVoice.unmuteMicrophone" : "realtimeVoice.muteMicrophone",
   );
@@ -57,6 +70,7 @@ export function RealtimeVoiceButton({
             className={css.button}
             data-phase={phase}
             aria-label={label}
+            aria-disabled={phase === "ending"}
             onClick={() => toggleRealtimeVoice(sessionId)}
           >
             <Icon size={16} strokeWidth={1.7} aria-hidden="true" />
@@ -71,7 +85,7 @@ export function RealtimeVoiceButton({
               variant={speakerMuted ? "tinted" : "ghost"}
               className={css.button}
               aria-label={speakerLabel}
-              onClick={realtimeVoice.toggleSpeaker}
+              onClick={() => realtimeVoice.toggleSpeaker(sessionId)}
             >
               <SpeakerIcon size={16} strokeWidth={1.7} aria-hidden="true" />
             </Button>
@@ -82,7 +96,7 @@ export function RealtimeVoiceButton({
               variant={microphoneMuted ? "tinted" : "ghost"}
               className={css.button}
               aria-label={microphoneLabel}
-              onClick={realtimeVoice.toggleMicrophone}
+              onClick={() => realtimeVoice.toggleMicrophone(sessionId)}
             >
               <MicIcon size={16} strokeWidth={1.7} aria-hidden="true" />
             </Button>
@@ -95,6 +109,7 @@ export function RealtimeVoiceButton({
 
 export function RealtimeVoiceEndAction({
   realtimeVoice,
+  sessionId,
   defaultAction,
   keepDefaultAction,
   className,
@@ -102,7 +117,9 @@ export function RealtimeVoiceEndAction({
 }: PropsRuntime<"conversation.input.emptyAction"> &
   PropsLocale<"codexhostImport"> &
   Pick<RealtimeVoiceFace, "realtimeVoice">) {
-  const { phase } = useSyncExternalStore(realtimeVoice.subscribe, realtimeVoice.snapshot);
+  const { phase } = useSyncExternalStore(realtimeVoice.subscribe, () =>
+    realtimeVoice.snapshot(sessionId),
+  );
   if (phase !== "connected") return defaultAction;
   const label = t("realtimeVoice.stop");
   return (
@@ -114,7 +131,7 @@ export function RealtimeVoiceEndAction({
           className={className}
           data-primary-mode="end-voice"
           aria-label={label}
-          onClick={realtimeVoice.stop}
+          onClick={() => realtimeVoice.stopSession(sessionId)}
         >
           <X size={16} strokeWidth={1.7} aria-hidden="true" />
         </button>

@@ -10,7 +10,9 @@ export class NativeRealtimeVoice {
     {
       voiceSessionId: string;
       answer: (reply: NativeClientReply) => void;
+      starting: Promise<NativeClientReply>;
       stopping?: Promise<NativeClientReply>;
+      closed?: boolean;
     }
   >();
 
@@ -23,6 +25,7 @@ export class NativeRealtimeVoice {
       call.answer(failure(typeof params.message === "string" ? params.message : "Voice failed."));
     } else if (method === "thread/realtime/closed" || method === "thread/closed") {
       // Keep a stopping call fenced until its stop request returns.
+      call.closed = true;
       if (!call.stopping) this.#calls.delete(threadId);
       call.answer(failure("Codex closed the voice session."));
     }
@@ -41,22 +44,26 @@ export class NativeRealtimeVoice {
   ): Promise<NativeClientReply> {
     if (this.#calls.has(threadId)) return failure("This Thread already has a Web voice session.");
     const answer = Promise.withResolvers<NativeClientReply>();
-    const call = { voiceSessionId, answer: answer.resolve };
+    const starting = Promise.resolve().then(() =>
+      request("thread/realtime/start", {
+        threadId,
+        voiceSessionId,
+        outputModality: "audio",
+        version: "v3",
+        transport: { type: "webrtc", sdp },
+      }),
+    );
+    const call = { voiceSessionId, answer: answer.resolve, starting };
     this.#calls.set(threadId, call);
     const timeout = setTimeout(
       () => answer.resolve(failure("Codex did not answer the voice call.")),
       30_000,
     );
     try {
-      const started = await request("thread/realtime/start", {
-        threadId,
-        voiceSessionId,
-        outputModality: "audio",
-        version: "v3",
-        transport: { type: "webrtc", sdp },
-      });
+      const started = await starting;
       if ("error" in started) {
-        if (this.#calls.get(threadId) === call) this.#calls.delete(threadId);
+        if (started.error.code !== -32093 && this.#calls.get(threadId) === call)
+          this.#calls.delete(threadId);
         return started;
       }
       const reply = await answer.promise;
@@ -77,13 +84,24 @@ export class NativeRealtimeVoice {
     const call = this.#calls.get(threadId);
     if (call?.voiceSessionId !== voiceSessionId) return { result: {} };
     call.stopping ??= Promise.resolve().then(async () => {
+      let ended = false;
       try {
-        return await request("thread/realtime/stop", { threadId });
+        // Wait for admission, but not for the SDP answer the caller no longer needs.
+        await call.starting.catch(() => undefined);
+        if (call.closed || this.#calls.get(threadId) !== call) return { result: {} };
+        const stopped = await request("thread/realtime/stop", { threadId });
+        ended = "result" in stopped;
+        return call.closed ? { result: {} } : stopped;
+      } catch (error) {
+        if (!call.closed) throw error;
+        return { result: {} };
       } finally {
-        if (this.#calls.get(threadId) === call) this.#calls.delete(threadId);
-        call.answer(failure("Voice session ended."));
+        if ((ended || call.closed) && this.#calls.get(threadId) === call)
+          this.#calls.delete(threadId);
+        delete call.stopping;
       }
     });
+    call.answer(failure("Voice session ended."));
     return call.stopping;
   }
 }

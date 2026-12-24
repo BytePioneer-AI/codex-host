@@ -1,61 +1,98 @@
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { realtimeVoiceApi } from "./api.ts";
 
-type Phase = "idle" | "connecting" | "connected";
+type Phase = "idle" | "connecting" | "connected" | "ending" | "stopFailed";
 type VoiceState = Readonly<{ phase: Phase; microphoneMuted: boolean; speakerMuted: boolean }>;
 const idleState: VoiceState = { phase: "idle", microphoneMuted: false, speakerMuted: false };
+const endingState: VoiceState = { ...idleState, phase: "ending" };
+const stopFailedState: VoiceState = { ...idleState, phase: "stopFailed" };
+type StopTarget = { sessionId: SessionId; voiceSessionId: string };
 type Call = {
-  sessionId: string;
-  voiceSessionId: string;
   peer?: RTCPeerConnection;
   mic?: MediaStream;
   player?: HTMLAudioElement;
   requested?: boolean;
+  starting?: Promise<unknown>;
   timer?: ReturnType<typeof setTimeout>;
-};
+} & StopTarget;
+type EndingCall = StopTarget & { state: VoiceState };
 
 export class RealtimeVoice {
   #call: Call | undefined;
   #state = idleState;
+  readonly #ending = new Map<SessionId, EndingCall>();
   readonly #listeners = new Set<() => void>();
 
-  snapshot = (): VoiceState => this.#state;
+  snapshot = (sessionId: SessionId): VoiceState =>
+    this.#call?.sessionId === sessionId
+      ? this.#state
+      : (this.#ending.get(sessionId)?.state ?? idleState);
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
 
-  #publish(change: Partial<VoiceState>): void {
-    this.#state = { ...this.#state, ...change };
+  #notify(): void {
     for (const listener of this.#listeners) listener();
   }
 
-  toggle(sessionId: string, onError: (error: unknown) => void): void {
-    if (this.#call) {
+  #publish(change: Partial<VoiceState>): void {
+    this.#state = { ...this.#state, ...change };
+    this.#notify();
+  }
+
+  bindSession(draftId: SessionId, threadId: SessionId): void {
+    if (this.#call?.sessionId === draftId) {
+      this.#call.sessionId = threadId;
+      this.#notify();
+    }
+    const ending = this.#ending.get(draftId);
+    if (ending) {
+      this.#ending.delete(draftId);
+      ending.sessionId = threadId;
+      this.#ending.set(threadId, ending);
+      this.#notify();
+    }
+  }
+
+  selectSession(sessionId: SessionId): void {
+    if (this.#call && this.#call.sessionId !== sessionId) this.stop();
+  }
+
+  toggle(sessionId: SessionId, onError: (error: unknown) => void): void {
+    const ending = this.#ending.get(sessionId);
+    if (ending) {
+      if (ending.state === stopFailedState) void this.#end(ending);
+    } else if (this.#call?.sessionId === sessionId) {
       this.stop();
     } else {
+      this.stop();
       void this.#start(sessionId, onError);
     }
   }
 
-  toggleMicrophone = (): void => {
-    if (this.#state.phase !== "connected") return;
-    const tracks = this.#call?.mic?.getAudioTracks();
+  toggleMicrophone(sessionId: SessionId): void {
+    const call = this.#call;
+    if (call?.sessionId !== sessionId || this.#state.phase !== "connected") return;
+    const tracks = call.mic?.getAudioTracks();
     if (!tracks?.length) return;
     const microphoneMuted = !this.#state.microphoneMuted;
     for (const track of tracks) track.enabled = !microphoneMuted;
     this.#publish({ microphoneMuted });
-  };
+  }
 
-  toggleSpeaker = (): void => {
-    const player = this.#call?.player;
+  toggleSpeaker(sessionId: SessionId): void {
+    const call = this.#call;
+    if (call?.sessionId !== sessionId) return;
+    const player = call.player;
     if (this.#state.phase !== "connected" || !player) return;
     player.muted = !this.#state.speakerMuted;
     this.#publish({ speakerMuted: player.muted });
-  };
+  }
 
-  async #start(sessionId: string, onError: (error: unknown) => void): Promise<void> {
+  async #start(sessionId: SessionId, onError: (error: unknown) => void): Promise<void> {
     const call: Call = { sessionId, voiceSessionId: randomUUID() };
     this.#call = call;
     this.#publish({ phase: "connecting" });
@@ -76,6 +113,7 @@ export class RealtimeVoice {
       const player = new Audio();
       call.player = player;
       peer.ontrack = ({ track, streams }) => {
+        if (this.#call !== call) return;
         player.srcObject = streams[0] ?? new MediaStream([track]);
         void player.play().catch(fail);
       };
@@ -116,17 +154,37 @@ export class RealtimeVoice {
       const sdp = peer.localDescription?.sdp;
       if (!sdp) throw new Error("Missing WebRTC offer");
       call.requested = true;
-      const answer = await realtimeVoiceApi.start(call.sessionId, call.voiceSessionId, sdp);
-      if (this.#call !== call) {
-        // The early stop can arrive before the Host has admitted the start.
-        void realtimeVoiceApi.stop(call.sessionId, call.voiceSessionId).catch(() => undefined);
-        return;
-      }
+      const starting = realtimeVoiceApi.start(call.sessionId, call.voiceSessionId, sdp);
+      call.starting = starting;
+      const answer = await starting.finally(() => delete call.starting);
+      if (this.#call !== call) return;
       call.timer = setTimeout(fail, 25_000);
       await peer.setRemoteDescription({ type: "answer", sdp: answer.sdp });
     } catch (error) {
       fail(error);
     }
+  }
+
+  async #end(ending: EndingCall, starting?: Promise<unknown>): Promise<void> {
+    ending.state = endingState;
+    this.#notify();
+    const stop = () => realtimeVoiceApi.stop(ending.sessionId, ending.voiceSessionId);
+    try {
+      if (starting) {
+        // Stop early, then compensate once start has settled if it wasn't admitted yet.
+        await Promise.allSettled([stop(), starting]);
+      }
+      await stop();
+      this.#ending.delete(ending.sessionId);
+    } catch (error) {
+      ending.state = stopFailedState;
+      console.warn("[codexhost] Voice stop:", error);
+    }
+    this.#notify();
+  }
+
+  stopSession(sessionId: SessionId): void {
+    if (this.#call?.sessionId === sessionId) this.stop();
   }
 
   stop = (): void => {
@@ -140,9 +198,17 @@ export class RealtimeVoice {
       call.player.pause();
       call.player.srcObject = null;
     }
-    if (call.requested) {
-      void realtimeVoiceApi.stop(call.sessionId, call.voiceSessionId).catch(() => undefined);
+    this.#state = idleState;
+    if (!call.requested) {
+      this.#notify();
+      return;
     }
-    this.#publish(idleState);
+    const ending = {
+      sessionId: call.sessionId,
+      voiceSessionId: call.voiceSessionId,
+      state: endingState,
+    };
+    this.#ending.set(ending.sessionId, ending);
+    void this.#end(ending, call.starting);
   };
 }

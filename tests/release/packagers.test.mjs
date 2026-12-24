@@ -439,11 +439,26 @@ describe("platform packagers", () => {
       'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "autostart off"; Flags: runhidden; RunOnceId: "DisableCodexhostAutostart"',
       'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "shortcut remove --windows-taskbar"; Flags: runhidden; RunOnceId: "RemoveCodexhostTaskbarShortcut"',
     ]);
-    expect(installer.split("[Code]")[1]).not.toMatch(/autostart|unins|Serve/u);
-    expect(installer).not.toMatch(/\[Registry\]|RegDelete|taskkill|powershell/iu);
+    const codeSection = installer.split("[Code]")[1];
+    expect(codeSection).not.toMatch(/autostart|Serve/u);
+    expect(installer).not.toMatch(/\[Registry\]|taskkill|powershell/iu);
     expect(installer).toContain("UninstalledAll=%1 was successfully removed");
     expect(installer).toContain("Tailscale Serve configuration is still retained");
     expect(installer).toContain("tailscale serve --https=443 --set-path=/ off");
+    // Conditionally removes HKCU AppUserModelId\com.codexhost.shell on uninstall only if IconUri belongs to {app} or is empty.
+    expect(codeSection).toContain(
+      "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
+    );
+    expect(codeSection).toContain("if CurUninstallStep <> usPostUninstall then");
+    expect(codeSection).toContain("Software\\Classes\\AppUserModelId\\com.codexhost.shell");
+    expect(codeSection).toContain(
+      "RegQueryStringValue(HKEY_CURRENT_USER, AumidSubKey, 'IconUri', IconUri)",
+    );
+    expect(codeSection).toContain("AppPrefix := AddBackslash(ExpandConstant('{app}'));");
+    expect(codeSection).toContain(
+      "CompareText(Copy(NormalizedIconUri, 1, Length(AppPrefix)), AppPrefix) = 0",
+    );
+    expect(codeSection).toContain("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, AumidSubKey)");
   });
 
   it("statically links the MSVC runtime so Windows executables need no VC++ Redistributable", async () => {

@@ -80,6 +80,7 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
     ...preinstalledHarnessPluginPaths(),
     "app/plugins/_shared/chunk-12345678.mjs",
     "desktop-shell/main.cjs",
+    "desktop-shell/shell-version.json",
     "desktop-shell/preload/main-preload.cjs",
     "desktop-shell/preload/extension-window-preload.cjs",
     "desktop-shell/runtime-installer.mjs",
@@ -103,6 +104,12 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
         sharedJsRoot,
         relative,
         'export { shared } from "../_shared/chunk-12345678.mjs";\n',
+      );
+    } else if (relative === "desktop-shell/shell-version.json") {
+      await writeRelativeFile(
+        sharedJsRoot,
+        relative,
+        `${JSON.stringify({ appVersion: version }, null, 2)}\n`,
       );
     } else {
       await writeRelativeFile(sharedJsRoot, relative);
@@ -415,6 +422,15 @@ import "bare-package";
         const npmDist = JSON.parse(
           await readFile(path.join(npmResult.packageRoot, "app", "codexhost-distribution.json"), "utf8"),
         );
+        let npmShellAppVersion = null;
+        if (target.hostPlatform !== "linux") {
+          npmShellAppVersion = JSON.parse(
+            await readFile(
+              path.join(npmResult.packageRoot, "app", "desktop-shell", "shell-version.json"),
+              "utf8",
+            ),
+          ).appVersion;
+        }
 
         let darwinSpawnHelperExecutable = null;
         if (target.hostPlatform === "darwin") {
@@ -434,6 +450,7 @@ import "bare-package";
           installerCount: installerFiles.length,
           installerDistribution: installerDist.distribution,
           npmDistribution: npmDist.distribution,
+          npmShellAppVersion,
           darwinSpawnHelperExecutable,
           metaVersion: metaResult.version,
         }));
@@ -452,6 +469,9 @@ import "bare-package";
       expect(summary.installerCount).toBeGreaterThan(0);
       expect(summary.installerDistribution).toBe("installer");
       expect(summary.npmDistribution).toBe("npm");
+      if (target.hostPlatform !== "linux") {
+        expect(summary.npmShellAppVersion).toBe(version);
+      }
       expect(summary.metaVersion).toBe(version);
       if (target.hostPlatform === "darwin") {
         expect(summary.darwinSpawnHelperExecutable).toBe(true);
@@ -549,6 +569,16 @@ import "bare-package";
       expect(validated).toContain("app/plugins/_shared/chunk-12345678.mjs");
       expect(validated).toContain("app/host-chunk-ABCD1234.mjs");
       expect(validated).not.toContain("licenses/Node.js-LICENSE.txt");
+      if (target.hostPlatform !== "linux") {
+        expect(validated).toContain("app/desktop-shell/shell-version.json");
+        const shellVersion = JSON.parse(
+          await readFile(
+            path.join(npmResult.packageRoot, "app/desktop-shell/shell-version.json"),
+            "utf8",
+          ),
+        );
+        expect(shellVersion).toEqual({ appVersion: version });
+      }
       if (target.hostPlatform === "darwin") {
         const helperStat = await stat(
           path.join(

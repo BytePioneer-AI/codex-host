@@ -20,12 +20,15 @@ import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
   buildDesktopShellRuntimeManifest,
   DESKTOP_SHELL_REQUIRED_APP_PATHS,
+  DESKTOP_SHELL_VERSION_FILE,
+  ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV,
   ELECTRON_RUNTIME_APP_DIR_RELATIVE,
   ELECTRON_RUNTIME_MANIFEST_RELATIVE,
   electronRuntimeTargetKey,
   isDesktopShellAppResource,
   isForbiddenNpmDesktopBinary,
   validateDesktopShellRuntimeManifest,
+  verifyElectronRuntimeAgainstPinnedConfig,
   WINDOWS_SHELL_DIR_RELATIVE,
 } from "./electron-runtime.mjs";
 import {
@@ -1199,6 +1202,24 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   if (manifest.private === true) {
     throw new Error("npm package must not be private");
   }
+  if (target.hostPlatform !== "linux") {
+    const shellVersionPath = path.join(
+      packageRoot,
+      ...ELECTRON_RUNTIME_APP_DIR_RELATIVE.split("/"),
+      DESKTOP_SHELL_VERSION_FILE,
+    );
+    const shellVersion = JSON.parse(await readFile(shellVersionPath, "utf8"));
+    if (
+      !shellVersion ||
+      typeof shellVersion !== "object" ||
+      typeof shellVersion.appVersion !== "string" ||
+      shellVersion.appVersion !== manifest.version
+    ) {
+      throw new Error(
+        `npm package ${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/${DESKTOP_SHELL_VERSION_FILE} appVersion must match package version '${manifest.version}'`,
+      );
+    }
+  }
   return actual;
 }
 
@@ -1425,14 +1446,23 @@ async function writeNpmDesktopShellRuntimeManifest({
   target,
   electronRuntimeManifest,
   requireIntegrity,
+  allowUnpinnedRuntime,
+  electronRuntimeConfig,
 }) {
   const targetKey = electronRuntimeTargetKey(target);
   let manifest;
   if (electronRuntimeManifest) {
     const raw = JSON.parse(await readFile(path.resolve(electronRuntimeManifest), "utf8"));
-    manifest = validateDesktopShellRuntimeManifest(raw, targetKey);
+    ({ manifest } = verifyElectronRuntimeAgainstPinnedConfig(raw, targetKey, {
+      config: electronRuntimeConfig,
+      requirePinned: requireIntegrity,
+      allowUnpinned: allowUnpinnedRuntime,
+    }));
   } else {
-    manifest = buildDesktopShellRuntimeManifest(target, { requireIntegrity });
+    manifest = buildDesktopShellRuntimeManifest(target, {
+      config: electronRuntimeConfig,
+      requireIntegrity: requireIntegrity && !allowUnpinnedRuntime,
+    });
   }
   const destination = path.join(packageRoot, ...ELECTRON_RUNTIME_MANIFEST_RELATIVE.split("/"));
   await mkdir(path.dirname(destination), { recursive: true });
@@ -1449,6 +1479,8 @@ export async function prepareNpmPackage({
   reusePayload,
   electronRuntimeManifest = process.env.CODEXHOST_ELECTRON_RUNTIME_MANIFEST,
   requireRuntimeIntegrity = process.env.CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY === "1",
+  allowUnpinnedRuntime = process.env[ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV] === "1",
+  electronRuntimeConfig,
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -1622,6 +1654,7 @@ export async function prepareNpmPackage({
             sourceDir: payloadShellDir,
             destinationDir: npmDesktopShellDir,
             includeRuntimeInstaller: false,
+            appVersion: packageVersion,
           });
           await copyReleaseFile(
             path.join(root, "apps", "desktop-shell", "runtime-installer.mjs"),
@@ -1636,6 +1669,7 @@ export async function prepareNpmPackage({
           repositoryRoot: root,
           destinationDir: npmDesktopShellDir,
           includeRuntimeInstaller: true,
+          appVersion: packageVersion,
         });
       }
     }
@@ -1644,6 +1678,8 @@ export async function prepareNpmPackage({
       target,
       electronRuntimeManifest,
       requireIntegrity: requireRuntimeIntegrity,
+      allowUnpinnedRuntime,
+      electronRuntimeConfig,
     });
   }
 

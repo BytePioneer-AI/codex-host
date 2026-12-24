@@ -32,6 +32,7 @@ import { pathToFileURL } from "node:url";
 import {
   buildDesktopShellRuntimeManifest,
   ELECTRON_FUSES_CONFIG,
+  formatElectronRuntimeConfigPinSnippet,
   loadElectronRuntimeConfig,
   parseElectronShasums256,
   requireElectronRuntimeTarget,
@@ -534,6 +535,7 @@ export async function buildElectronRuntime({
   skipNativeBridge = false,
   sign = process.platform === "darwin",
   signIdentity,
+  requireDeveloperId = process.env.CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID === "1",
   skipFuses = false,
   skipRcedit = false,
   fusesModule,
@@ -547,6 +549,22 @@ export async function buildElectronRuntime({
   const resolvedElectronVersion = electronVersion || config.electronVersion;
   const isDarwin = target.key.startsWith("darwin-");
   const arch = target.key.endsWith("-arm64") ? "arm64" : "x64";
+
+  if (isDarwin && requireDeveloperId) {
+    if (!sign) {
+      throw new Error(
+        "formal macOS Electron runtime builds cannot skip code signing (--skip-sign is forbidden when --require-developer-id is set)",
+      );
+    }
+    const effectiveIdentity = String(
+      signIdentity ?? process.env.CODEXHOST_MACOS_SIGN_IDENTITY ?? "",
+    ).trim();
+    if (!effectiveIdentity || effectiveIdentity === "-") {
+      throw new Error(
+        "formal macOS Electron runtime builds require a Developer ID signing identity; ad-hoc signing ('-') is not allowed",
+      );
+    }
+  }
 
   const resolvedOutputDir = path.resolve(
     outputDir || path.join(root, "build", "electron-runtime", resolvedRuntimeVersion, target.key),
@@ -655,6 +673,7 @@ export async function buildElectronRuntime({
 
     const manifestPath = path.join(resolvedOutputDir, `desktop-shell-runtime-${target.key}.json`);
     const shasumsPath = path.join(resolvedOutputDir, "SHA256SUMS");
+    const configPinSnippet = formatElectronRuntimeConfigPinSnippet(manifest, { config });
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     await writeFile(shasumsPath, `${archiveSha256}  ${assetName}\n`, "utf8");
 
@@ -664,6 +683,7 @@ export async function buildElectronRuntime({
       manifestPath,
       shasumsPath,
       manifest,
+      configPinSnippet,
     };
   } finally {
     await rm(workDir, { recursive: true, force: true });
@@ -685,6 +705,7 @@ export function parseBuildElectronRuntimeArguments(argv) {
     skipNativeBridge: false,
     sign: process.platform === "darwin",
     signIdentity: undefined,
+    requireDeveloperId: process.env.CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID === "1",
     skipFuses: false,
     skipRcedit: false,
   };
@@ -723,6 +744,7 @@ export function parseBuildElectronRuntimeArguments(argv) {
       options.nativeBridgePath = arg.slice("--native-bridge=".length);
     else if (arg === "--skip-native-bridge") options.skipNativeBridge = true;
     else if (arg === "--skip-sign") options.sign = false;
+    else if (arg === "--require-developer-id") options.requireDeveloperId = true;
     else if (arg === "--sign-identity") options.signIdentity = readValue(arg);
     else if (arg.startsWith("--sign-identity="))
       options.signIdentity = arg.slice("--sign-identity=".length);
@@ -746,7 +768,7 @@ export async function runBuildElectronRuntimeCli(argv) {
         "         [--output-dir <dir>] [--runtime-version <ver>] [--electron-version <ver>]",
         "         [--electron-zip <path>] [--electron-shasums <path>] [--skip-shasums]",
         "         [--bootstrap <path>] [--native-bridge <path>] [--skip-native-bridge]",
-        "         [--sign-identity <id>] [--skip-sign] [--skip-fuses] [--skip-rcedit]",
+        "         [--sign-identity <id>] [--require-developer-id] [--skip-sign] [--skip-fuses] [--skip-rcedit]",
       ].join("\n"),
     );
     return null;
@@ -757,6 +779,9 @@ export async function runBuildElectronRuntimeCli(argv) {
   console.log(`shasums=${result.shasumsPath}`);
   console.log(`sha256=${result.manifest.sha256}`);
   console.log(`size=${result.manifest.size}`);
+  console.log("electron_runtime_config_pin_snippet_begin");
+  process.stdout.write(result.configPinSnippet);
+  console.log("electron_runtime_config_pin_snippet_end");
   return result;
 }
 

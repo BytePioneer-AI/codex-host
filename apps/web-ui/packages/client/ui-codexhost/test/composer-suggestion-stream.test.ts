@@ -140,6 +140,35 @@ it("aborts the feed and retries after a failed subscribe RPC", async () => {
   });
 });
 
+it("backs off progressively while subscribe RPC keeps failing", async () => {
+  vi.useFakeTimers();
+  const mock = streamFetch({ subscribeOk: () => false });
+  vi.stubGlobal("fetch", mock.fetch);
+
+  await updateComposerSuggestionSubscription("thread-backoff", "subscribe");
+  await flush();
+  expect(mock.streams).toHaveLength(1);
+  expect(mock.calls[0]?.init?.signal?.aborted).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(1_001);
+  await flush();
+  expect(mock.streams).toHaveLength(2);
+  expect(mock.calls.filter((call) => call.body?.params?.action === "subscribe")).toHaveLength(2);
+  const secondFeedAborted = mock.calls
+    .filter((call) => call.url.startsWith("api/ch/v1/events"))
+    .at(-1)?.init?.signal?.aborted;
+  expect(secondFeedAborted).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(1_001);
+  await flush();
+  expect(mock.streams).toHaveLength(2);
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  await flush();
+  expect(mock.streams).toHaveLength(3);
+  expect(mock.calls.filter((call) => call.body?.params?.action === "subscribe")).toHaveLength(3);
+});
+
 it("reopens an interrupted feed and resubscribes active Threads", async () => {
   vi.useFakeTimers();
   const mock = streamFetch();

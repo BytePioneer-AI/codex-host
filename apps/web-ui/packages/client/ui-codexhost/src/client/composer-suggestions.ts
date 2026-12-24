@@ -100,10 +100,14 @@ async function postSubscription(
 async function subscribeThread(threadId: string, signal?: AbortSignal): Promise<void> {
   const feedId = feedConsumerId;
   const ok = await postSubscription(threadId, "subscribe", signal);
-  if (!ok && activeThreads.has(threadId) && feedConsumerId === feedId) {
-    closeFeed();
-    scheduleFeedReconnect();
+  if (feedConsumerId !== feedId) return;
+  if (ok) {
+    feedBackoffMs = 1_000;
+    return;
   }
+  if (!activeThreads.has(threadId)) return;
+  closeFeed(false);
+  scheduleFeedReconnect();
 }
 
 function subscribeAllActive(): void {
@@ -136,7 +140,6 @@ async function connectFeed(): Promise<void> {
     });
     if (!response.ok || response.body === null)
       throw new Error("Composer suggestion feed unavailable");
-    feedBackoffMs = 1_000;
     feedReady = true;
     subscribeAllActive();
     const reader = response.body.getReader();
@@ -153,12 +156,12 @@ async function connectFeed(): Promise<void> {
   scheduleFeedReconnect();
 }
 
-function closeFeed(): void {
+function closeFeed(resetBackoff = true): void {
   if (feedTimer !== undefined) {
     clearTimeout(feedTimer);
     feedTimer = undefined;
   }
-  feedBackoffMs = 1_000;
+  if (resetBackoff) feedBackoffMs = 1_000;
   feedReady = false;
   const controller = feedAbort;
   feedAbort = undefined;

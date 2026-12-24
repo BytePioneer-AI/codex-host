@@ -2180,43 +2180,49 @@ describe("bounded invalidation recovery", () => {
     const optInController = new AbortController();
     try {
       const base = `http://127.0.0.1:${server.descriptor.port}/v1/events`;
-      const readFirstLines = async (
+      const readFirstLines = (
         url: string,
         count: number,
         signal: AbortSignal,
-      ): Promise<ClientChannelEvent[]> => {
-        const res = await fetch(url, {
-          headers: { authorization: `Bearer ${server.descriptor.token}` },
-          signal,
-        });
-        const reader = res.body!.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        const events: ClientChannelEvent[] = [];
-        while (events.length < count) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          buffer += decoder.decode(chunk.value, { stream: true });
-          let nl: number;
-          while ((nl = buffer.indexOf("\n")) !== -1) {
-            const line = buffer.slice(0, nl).trim();
-            buffer = buffer.slice(nl + 1);
-            if (line) events.push(clientChannelEventSchema.parse(JSON.parse(line)));
+      ): { events: Promise<ClientChannelEvent[]>; ready: Promise<void> } => {
+        const ready = Promise.withResolvers<void>();
+        const events = (async () => {
+          const res = await fetch(url, {
+            headers: { authorization: `Bearer ${server.descriptor.token}` },
+            signal,
+          });
+          const reader = res.body!.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          const received: ClientChannelEvent[] = [];
+          while (received.length < count) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            let nl: number;
+            while ((nl = buffer.indexOf("\n")) !== -1) {
+              const line = buffer.slice(0, nl).trim();
+              buffer = buffer.slice(nl + 1);
+              if (line) received.push(clientChannelEventSchema.parse(JSON.parse(line)));
+            }
+            if (received.length > 0) ready.resolve();
           }
-        }
-        return events;
+          return received;
+        })();
+        void events.catch((error: unknown) => ready.reject(error));
+        return { events, ready: ready.promise };
       };
-      const legacyPromise = readFirstLines(base, 2, legacyController.signal);
-      const optInPromise = readFirstLines(
+      const legacy = readFirstLines(base, 2, legacyController.signal);
+      const optIn = readFirstLines(
         `${base}?${COMPOSER_SUGGESTION_CAPABILITY}=1`,
         3,
         optInController.signal,
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await Promise.all([legacy.ready, optIn.ready]);
       hub.composerSuggestion({ threadId: "t1", sourceTurnId: "turn-1", text: "Next step" });
       hub.changed("t1", "turn/completed");
 
-      const [legacyEvents, optInEvents] = await Promise.all([legacyPromise, optInPromise]);
+      const [legacyEvents, optInEvents] = await Promise.all([legacy.events, optIn.events]);
       expect(legacyEvents.map((e) => e.type)).toEqual(["hello", "changed"]);
       expect(optInEvents.map((e) => e.type)).toEqual(["hello", "composer-suggestion", "changed"]);
       expect(optInEvents[1]).toMatchObject({

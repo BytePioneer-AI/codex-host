@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
 import { ChAttachments } from "../src/ch-attachments.ts";
+import { ChSessions } from "../src/ch-sessions.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { ChThreadView } from "../src/ch-thread-view.ts";
 import {
@@ -23,7 +24,10 @@ import {
   SESSION_ATTACHMENT_META_HEADER,
 } from "../src/session-attachment-http.ts";
 import { DataDir } from "../src/store.ts";
-import { WebImages } from "../src/web-images.ts";
+import { EventHub } from "../src/transport.ts";
+import { inspectImage, WebImages } from "../src/web-images.ts";
+import { VIEW_OPEN_GRACE_MS } from "../src/web-thread-state.ts";
+import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { nativeImageInput, PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
@@ -206,7 +210,7 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
       status: { type: "idle" },
       turns: [],
     },
-    "claude-code",
+    "test-harness",
     () => {},
     0,
     0,
@@ -513,4 +517,89 @@ it("/api/session-attachment enforces auth, same-origin, param whitelist, 304 ord
     tampered.headers.get(SESSION_ATTACHMENT_ENDPOINT_HEADER),
     SESSION_ATTACHMENT_ENDPOINT_VALUE,
   );
+});
+
+it("protects local ChSessions views from pressure eviction while readAttachmentBytes is in flight", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-attachment-evict-guard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dataDir = new DataDir(join(root, "web"));
+  const workspaces = new Workspaces(dataDir);
+  const events = new EventHub("ch-attachment-evict-guard");
+  const images = new WebImages(dataDir);
+  const storedPath = images.store(inspectImage(PNG_BYTES));
+
+  const host = new FakeChHost();
+  const thread = host.add("local-attachment-guard", root);
+  thread.turns[0]!.items = [
+    {
+      id: "u-1",
+      type: "userMessage",
+      content: nativeImageInput(storedPath, "protected image", "guard.png"),
+    },
+  ];
+
+  const probeAttachments = new ChAttachments(images);
+  const probeView = createLocalView(
+    probeAttachments,
+    thread.id,
+    thread.turns[0]!.items[0]!.content!,
+  );
+  const attachmentId = (
+    probeView.log.events.find((e) => e.type === "user/message")!.data as {
+      content: Array<{ type: string; attachment?: { attachmentId: string } }>;
+    }
+  ).content.find((part) => part.type === "image")!.attachment!.attachmentId;
+
+  const sessions = new ChSessions(
+    host,
+    workspaces,
+    events,
+    images,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { maxBytes: 1, maxViews: 0, openGraceMs: 0 },
+  );
+  t.after(() => sessions.close());
+
+  const readEntered = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  t.after(() => releaseRead.resolve());
+  const originalReadBytes = images.readBytes.bind(images);
+  let pauseNextRead = false;
+  (images as unknown as { readBytes: (id: string) => unknown }).readBytes = async (id: string) => {
+    if (pauseNextRead) {
+      pauseNextRead = false;
+      readEntered.resolve();
+      await releaseRead.promise;
+    }
+    return originalReadBytes(id);
+  };
+
+  // Warm the view first, then start a paused attachment read.
+  const firstRead = await sessions.readAttachmentBytes(thread.id, attachmentId);
+  assert.deepEqual(firstRead.bytes, PNG_BYTES);
+
+  pauseNextRead = true;
+  const inflightRead = sessions.readAttachmentBytes(thread.id, attachmentId);
+  await readEntered.promise;
+
+  // Pressure eviction must NOT evict the view while readAttachmentBytes holds it.
+  const duringRead = sessions.evictUnderPressure(Date.now() + VIEW_OPEN_GRACE_MS + 1);
+  assert.deepEqual(duringRead.evictedIds, []);
+  assert.equal(duringRead.softOverflow, true);
+
+  // After attachment reading completes, the idle view becomes evictable under pressure.
+  releaseRead.resolve();
+  const secondRead = await inflightRead;
+  assert.deepEqual(secondRead.bytes, PNG_BYTES);
+
+  const afterRead = sessions.evictUnderPressure(Date.now() + VIEW_OPEN_GRACE_MS + 1);
+  assert.deepEqual(afterRead.evictedIds, [thread.id]);
 });

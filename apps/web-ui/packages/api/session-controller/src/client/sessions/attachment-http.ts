@@ -85,6 +85,7 @@ export function decodeAttachmentMetaHeader(
     typeof record.bytes !== "number" ||
     !Number.isSafeInteger(record.bytes) ||
     record.bytes < 0 ||
+    record.bytes !== byteLength ||
     typeof record.width !== "number" ||
     !Number.isSafeInteger(record.width) ||
     record.width <= 0 ||
@@ -118,7 +119,7 @@ export function decodeAttachmentMetaHeader(
   const attachment: ImageAttachmentRef & { fingerprint?: string } = {
     attachmentId: expectedAttachmentId,
     mediaType: record.mediaType as ImageAttachmentRef["mediaType"],
-    bytes: byteLength,
+    bytes: record.bytes,
     width: record.width,
     height: record.height,
     ...(record.name !== undefined ? { name: record.name } : {}),
@@ -318,6 +319,12 @@ async function readAttachmentViaRpc(
   return { ok: true, value: { attachment: result.value.attachment, data } };
 }
 
+function isLegacyHtmlFallbackResponse(response: Response): boolean {
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  const mime = contentType.split(";", 1)[0]?.trim() ?? "";
+  return mime === "text/html" || mime === "application/xhtml+xml";
+}
+
 /**
  * Read one session attachment via same-origin binary HTTP when supported by the
  * connected gateway, falling back to JSON-RPC `session/attachment` only when
@@ -341,6 +348,7 @@ export async function readSessionAttachment(
     response = await globalThis.fetch(request.url, {
       method: "GET",
       credentials: "same-origin",
+      redirect: "error",
     });
   } catch (error) {
     const message =
@@ -350,6 +358,17 @@ export async function readSessionAttachment(
     return {
       ok: false,
       error: makeRemoteError("gateway/internal", message, { carrierFailure: true }, error),
+    };
+  }
+
+  if (response.type === "opaqueredirect") {
+    return {
+      ok: false,
+      error: makeRemoteError(
+        "auth/cross-origin",
+        "Attachment response redirected across origins.",
+        {},
+      ),
     };
   }
 
@@ -371,6 +390,15 @@ export async function readSessionAttachment(
         error: makeRemoteError("gateway/internal", "Invalid attachment response URL.", {}),
       };
     }
+  } else if (response.redirected) {
+    return {
+      ok: false,
+      error: makeRemoteError(
+        "auth/cross-origin",
+        "Attachment response redirected across origins.",
+        {},
+      ),
+    };
   }
 
   const isEndpoint =
@@ -378,21 +406,60 @@ export async function readSessionAttachment(
 
   if (response.status === 200) {
     if (!isEndpoint) {
-      // Legacy gateway served a fallback shell/static response instead of the binary endpoint.
-      binaryUnsupportedRemotes.add(remote);
-      return readAttachmentViaRpc(remote, sessionId, attachmentId);
-    }
-    const buffer = await response.arrayBuffer();
-    const data = new Uint8Array(buffer);
-    const attachment = decodeAttachmentMetaHeader(
-      response.headers.get(SESSION_ATTACHMENT_META_HEADER),
-      attachmentId,
-      data.byteLength,
-    );
-    if (attachment === undefined) {
+      if (isLegacyHtmlFallbackResponse(response)) {
+        // Legacy gateway served an SPA HTML fallback instead of the binary endpoint.
+        binaryUnsupportedRemotes.add(remote);
+        return readAttachmentViaRpc(remote, sessionId, attachmentId);
+      }
       return {
         ok: false,
-        error: makeRemoteError("gateway/internal", "Invalid attachment metadata header.", {}),
+        error: makeRemoteError(
+          "gateway/internal",
+          "Unexpected attachment response without endpoint marker.",
+          { status: response.status },
+        ),
+      };
+    }
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await response.arrayBuffer();
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "Failed to read session attachment body.";
+      return {
+        ok: false,
+        error: makeRemoteError("gateway/internal", message, { carrierFailure: true }, error),
+      };
+    }
+    const data = new Uint8Array(buffer);
+    let attachment: ImageAttachmentRef | undefined;
+    try {
+      attachment = decodeAttachmentMetaHeader(
+        response.headers.get(SESSION_ATTACHMENT_META_HEADER),
+        attachmentId,
+        data.byteLength,
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        error: makeRemoteError(
+          "gateway/internal",
+          "Failed to decode attachment metadata header.",
+          {},
+          error,
+        ),
+      };
+    }
+    if (attachment === undefined || attachment.bytes !== data.byteLength) {
+      return {
+        ok: false,
+        error: makeRemoteError(
+          "gateway/internal",
+          "Invalid attachment metadata header or byte length mismatch.",
+          {},
+        ),
       };
     }
     return { ok: true, value: { attachment, data } };

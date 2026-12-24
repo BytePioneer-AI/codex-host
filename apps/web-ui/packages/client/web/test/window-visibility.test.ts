@@ -533,6 +533,74 @@ describe("installWindowVisibilityGate", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps sustained-hidden timers unified across multiple gate instances without cross-dispose cancellation or duplicate events", () => {
+    vi.useFakeTimers();
+    try {
+      const shared = createHarness({ documentHidden: false });
+      const other = createHarness({ documentHidden: false });
+      const onHidden = vi.fn();
+      const unsub = onSustainedWindowHidden(onHidden);
+
+      // Gate A hides first.
+      const disposeA = installWindowVisibilityGate({
+        document: shared.doc,
+        window: shared.win,
+      });
+      shared.setDocumentHidden(true);
+      vi.advanceTimersByTime(20_000);
+
+      // Installing and disposing a second visible gate (different doc/window) must NOT cancel Gate A's timer.
+      const disposeOther = installWindowVisibilityGate({
+        document: other.doc,
+        window: other.win,
+      });
+      vi.advanceTimersByTime(10_000);
+      disposeOther();
+      expect(other.dispatchedEvents).toEqual([]);
+
+      // Installing a second hidden gate sharing the same window must NOT dispatch duplicate sustained events.
+      const sharedDoc2 = createHarness({ documentHidden: true });
+      const disposeShared2 = installWindowVisibilityGate({
+        document: sharedDoc2.doc,
+        window: shared.win,
+      });
+      vi.advanceTimersByTime(30_000);
+
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(shared.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+      expect(other.dispatchedEvents).toEqual([]);
+
+      // Disposing one gate while the sibling on the same window stays hidden preserves the hidden cycle;
+      // only after all hidden gates turn visible/dispose does the cycle reset.
+      disposeShared2();
+      vi.advanceTimersByTime(120_000);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(shared.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+
+      // Reset via visibility, hide again with both gates, dispose one mid-flight -> still fires once at 60s.
+      shared.setDocumentHidden(false);
+      const disposeShared3 = installWindowVisibilityGate({
+        document: sharedDoc2.doc,
+        window: shared.win,
+      });
+      shared.setDocumentHidden(true);
+      vi.advanceTimersByTime(25_000);
+      disposeShared3();
+      vi.advanceTimersByTime(35_000);
+
+      expect(onHidden).toHaveBeenCalledTimes(2);
+      expect(shared.dispatchedEvents).toEqual([
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+      ]);
+
+      unsub();
+      disposeA();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("installWindowDragRecall", () => {

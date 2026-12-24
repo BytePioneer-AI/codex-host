@@ -262,7 +262,7 @@ export class WebThreadStates {
       if (!view) continue;
       if (
         view.log.hasFollowers ||
-        (state.reading && !state.swrReading) ||
+        Boolean(state.reading) ||
         (this.paging.get(view) ?? 0) > 0 ||
         running(id)
       ) {

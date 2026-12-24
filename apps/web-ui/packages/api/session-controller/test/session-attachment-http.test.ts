@@ -85,6 +85,7 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
       expect(url.searchParams.get("attachmentId")).toBe(ATTACHMENT_ID);
       expect(init?.method).toBe("GET");
       expect(init?.credentials).toBe("same-origin");
+      expect(init?.redirect).toBe("error");
       return new Response(PNG_BYTES, {
         status: 200,
         headers: {
@@ -315,5 +316,214 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
     expect(res2.ok).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(rpc2).toHaveBeenCalledTimes(1);
+  });
+
+  it("normalizes mid-body arrayBuffer() failure into carrierFailure without rejecting or falling back to RPC", async () => {
+    setBrowserLocation({
+      protocol: "https:",
+      origin: "https://codexhost.local",
+      href: "https://codexhost.local/",
+    });
+    const fakeResponse = {
+      status: 200,
+      type: "basic",
+      url: "https://codexhost.local/api/session-attachment",
+      redirected: false,
+      headers: new Headers({
+        "content-type": "image/png",
+        [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+        [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+          attachmentId: ATTACHMENT_ID,
+          mediaType: "image/png",
+          bytes: PNG_BYTES.byteLength,
+          width: 320,
+          height: 240,
+        }),
+      }),
+      arrayBuffer: vi.fn(async () => {
+        throw new TypeError("network stream aborted");
+      }),
+    } as unknown as Response;
+
+    const fetchMock = vi.fn(async () => fakeResponse);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { remotes, attachment: rpcMock } = createRemotes();
+    const session = new Session(SESSION_ID, remotes);
+    const result = await session.readAttachment(ATTACHMENT_ID);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe("gateway/internal");
+      expect(result.error.details).toMatchObject({ carrierFailure: true });
+      expect(result.error.message).toContain("network stream aborted");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects truncated or mismatched body length when metadata.bytes !== buffer.byteLength without RPC fallback", async () => {
+    setBrowserLocation({
+      protocol: "https:",
+      origin: "https://codexhost.local",
+      href: "https://codexhost.local/",
+    });
+    const truncated = PNG_BYTES.subarray(0, PNG_BYTES.byteLength - 4);
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(truncated, {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+            [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+              attachmentId: ATTACHMENT_ID,
+              mediaType: "image/png",
+              bytes: PNG_BYTES.byteLength,
+              width: 320,
+              height: 240,
+            }),
+          },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { remotes, attachment: rpcMock } = createRemotes();
+    const session = new Session(SESSION_ID, remotes);
+    const result = await session.readAttachment(ATTACHMENT_ID);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe("gateway/internal");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to RPC for unmarked 200 text/html SPA fallback, but never permanently degrades remote on unmarked non-HTML 200", async () => {
+    setBrowserLocation({
+      protocol: "https:",
+      origin: "https://codexhost.local",
+      href: "https://codexhost.local/",
+    });
+
+    // 1. Legacy SPA HTML fallback (200 text/html without endpoint header) falls back to RPC and caches capability.
+    const htmlFetch = vi.fn(
+      async () =>
+        new Response("<!doctype html><html><body>SPA</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    );
+    globalThis.fetch = htmlFetch as unknown as typeof fetch;
+    const { remotes: legacyRemotes, attachment: legacyRpc } = createRemotes();
+    const legacySession = new Session(SESSION_ID, legacyRemotes);
+    const htmlFirst = await legacySession.readAttachment(ATTACHMENT_ID);
+    expect(htmlFirst.ok).toBe(true);
+    expect(htmlFetch).toHaveBeenCalledTimes(1);
+    expect(legacyRpc).toHaveBeenCalledTimes(1);
+
+    const htmlSecond = await legacySession.readAttachment(ATTACHMENT_ID);
+    expect(htmlSecond.ok).toBe(true);
+    expect(htmlFetch).toHaveBeenCalledTimes(1);
+    expect(legacyRpc).toHaveBeenCalledTimes(2);
+
+    // 2. Unmarked non-HTML 200 (e.g. proxy stripped endpoint header) returns normalized error
+    //    and does NOT poison binaryUnsupportedRemotes for subsequent calls.
+    let callCount = 0;
+    const proxyFetch = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(PNG_BYTES, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      return new Response(PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+          [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+            attachmentId: ATTACHMENT_ID,
+            mediaType: "image/png",
+            bytes: PNG_BYTES.byteLength,
+            width: 320,
+            height: 240,
+          }),
+        },
+      });
+    });
+    globalThis.fetch = proxyFetch as unknown as typeof fetch;
+    const { remotes: modernRemotes, attachment: modernRpc } = createRemotes();
+    const modernSession = new Session(SESSION_ID, modernRemotes);
+
+    const stripped = await modernSession.readAttachment(ATTACHMENT_ID);
+    expect(stripped.ok).toBe(false);
+    if (!stripped.ok) {
+      expect(stripped.error.code).toBe("gateway/internal");
+    }
+    expect(modernRpc).not.toHaveBeenCalled();
+
+    // Next read on the SAME remote still uses binary HTTP and succeeds.
+    const recovered = await modernSession.readAttachment(ATTACHMENT_ID);
+    expect(recovered.ok).toBe(true);
+    expect(proxyFetch).toHaveBeenCalledTimes(2);
+    expect(modernRpc).not.toHaveBeenCalled();
+  });
+
+  it("rejects cross-origin redirected responses without falling back to RPC or poisoning remote capability", async () => {
+    setBrowserLocation({
+      protocol: "https:",
+      origin: "https://codexhost.local",
+      href: "https://codexhost.local/",
+    });
+    let calls = 0;
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      expect(init?.redirect).toBe("error");
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 200,
+          type: "basic",
+          url: "https://evil.example/steal",
+          redirected: true,
+          headers: new Headers({
+            "content-type": "text/html",
+          }),
+        } as unknown as Response;
+      }
+      return new Response(PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+          [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+            attachmentId: ATTACHMENT_ID,
+            mediaType: "image/png",
+            bytes: PNG_BYTES.byteLength,
+            width: 320,
+            height: 240,
+          }),
+        },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { remotes, attachment: rpcMock } = createRemotes();
+    const session = new Session(SESSION_ID, remotes);
+
+    const redirected = await session.readAttachment(ATTACHMENT_ID);
+    expect(redirected.ok).toBe(false);
+    if (!redirected.ok) {
+      expect(redirected.error.code).toBe("auth/cross-origin");
+    }
+    expect(rpcMock).not.toHaveBeenCalled();
+
+    // Subsequent call on the same remote is still allowed to use binary HTTP.
+    const retry = await session.readAttachment(ATTACHMENT_ID);
+    expect(retry.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(rpcMock).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,13 @@
 import { defined } from "./support/defined.ts";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { it } from "node:test";
+import { nativeImageInput, PNG } from "./support/image.ts";
+import {
+  RemotePeerAttachments,
+  type PeerAttachmentEndpoint,
+} from "../src/remote-peer-attachments.ts";
 import {
   RemoteSessions,
   remoteSessionId,
@@ -5504,6 +5511,8 @@ function createPeerIdleFixture(options: {
   interactionsByThread?: Map<string, unknown[]>;
   inspectRoleSnapshot?: ChThread["roleSnapshot"];
   viewBudget?: ViewMemoryBudgetOptions;
+  attachments?: RemotePeerAttachments;
+  peerClient?: PeerAttachmentEndpoint;
   onCatalogRead?: () => Promise<void>;
   onSnapshot?: (threadId: string, defaultReply: () => unknown) => unknown | Promise<unknown>;
   onTurnsList?: (
@@ -5614,8 +5623,14 @@ function createPeerIdleFixture(options: {
     onThreadChanged: (tid) => peerProvider.onThreadChanged?.(options.hostId, tid),
     onConnection: (online) => peerProvider.onConnection?.(options.hostId, online),
     onReset: (e, full) => peerProvider.onReset?.(options.hostId, e, full),
+    ...(options.attachments
+      ? { projector: (threadId) => options.attachments!.projector(threadId) }
+      : {}),
   });
   peerProvider.source = (h) => (h === options.hostId ? source : undefined);
+  if (options.peerClient) {
+    peerProvider.client = (h) => (h === options.hostId ? options.peerClient : undefined);
+  }
 
   const discarded: string[] = [];
   const originalDiscard = source.discard.bind(source);
@@ -5646,7 +5661,7 @@ function createPeerIdleFixture(options: {
     },
     undefined,
     peerProvider,
-    undefined,
+    options.attachments,
     undefined,
     options.viewBudget,
   );
@@ -6333,6 +6348,13 @@ it("protects followed, active, pending-interaction, paging, in-flight SWR, and p
   assert.deepEqual(f.discarded, []);
   assert.ok(f.remote.viewPressureDiagnostics().softOverflows >= 1);
 
+  // TTL discardIdleViews also protects the in-flight SWR view (matching evictUnderPressure).
+  f.remote.discardIdleViews();
+  t.mock.timers.tick(IDLE_VIEW_MS + 1);
+  f.remote.discardIdleViews();
+  assert.equal(f.discarded.includes(swrRow.id), false);
+  assert.equal(f.discarded.includes(pagingRow.id), false);
+
   // Once SWR and paging settle and openGraceMs elapses, those three evict while followed/running/approval stay protected.
   releaseSwr.resolve(undefined);
   releasePaging.resolve(undefined);
@@ -6345,6 +6367,120 @@ it("protects followed, active, pending-interaction, paging, in-flight SWR, and p
   assert.equal(afterRelease.softOverflow, true);
 
   followedSink.close();
+});
+
+it("protects remote Peer views from pressure eviction while readAttachmentBytes is in flight", async (t) => {
+  const hostId = "remote-peer:peer-attachment-guard";
+  const remoteFilePath = "/remote/repo/guard.png";
+  const pngBytes = Buffer.from(PNG, "base64");
+  const requestEntered = Promise.withResolvers<void>();
+  const releaseResponse = Promise.withResolvers<void>();
+  t.after(() => releaseResponse.resolve());
+
+  const peerServer = createServer((req, res) => {
+    const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (parsed.pathname === "/api/peer/v1/file") {
+      requestEntered.resolve();
+      void releaseResponse.promise.then(() => {
+        res.writeHead(200, {
+          "content-type": "image/png",
+          "content-length": String(pngBytes.byteLength),
+        });
+        res.end(pngBytes);
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  peerServer.listen(0, "127.0.0.1");
+  await once(peerServer, "listening");
+  t.after(() => new Promise<void>((resolveClose) => peerServer.close(() => resolveClose())));
+  const peerPort = (peerServer.address() as { port: number }).port;
+
+  const peerClient: PeerAttachmentEndpoint = {
+    record: {
+      peerId: "peer-attachment-guard",
+      name: "Peer Attachment Guard",
+      origin: `http://127.0.0.1:${peerPort}`,
+      token: "peer-token",
+      enabled: true,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    state: "connected",
+    manifest: {
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-host",
+      epoch: "epoch-attach-guard",
+      projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+      capabilities: { attachments: 1 },
+    },
+  };
+
+  const row: ChThread = {
+    id: "t-attach",
+    cwd: "/remote/repo",
+    name: "Attachment Thread",
+    modelProvider: "codexhost",
+    historyMode: "paginated",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" },
+    turns: [
+      {
+        id: "turn-1",
+        status: "completed",
+        items: [
+          {
+            id: "u-1",
+            type: "userMessage",
+            content: nativeImageInput(remoteFilePath, "peer image", "guard.png"),
+          },
+        ],
+      },
+    ],
+  };
+
+  const attachments = new RemotePeerAttachments();
+  const f = createPeerIdleFixture({
+    hostId,
+    threads: [row],
+    attachments,
+    peerClient,
+    viewBudget: { maxBytes: 1, maxViews: 0, openGraceMs: 0 },
+  });
+  t.after(() => f.close());
+  await f.remote.refresh();
+
+  const sessionId = remoteSessionId(hostId, row.id);
+  const sink = await f.openFollow(sessionId);
+  const view = defined(f.source.history(row.id, sessionId));
+  const attachmentId = (
+    defined(view.log.events.find((e) => e.type === "user/message")).data as {
+      content: Array<{ type: string; attachment?: { attachmentId: string } }>;
+    }
+  ).content.find((part) => part.type === "image")!.attachment!.attachmentId;
+  sink.close();
+
+  // Start an in-flight remote attachment read; pressure eviction must NOT discard the view mid-read.
+  const inflightRead = f.remote.readAttachmentBytes(sessionId, attachmentId);
+  await requestEntered.promise;
+
+  f.discarded.length = 0;
+  const duringRead = f.remote.evictUnderPressure();
+  assert.deepEqual(duringRead.evictedIds, []);
+  assert.equal(duringRead.softOverflow, true);
+  assert.deepEqual(f.discarded, []);
+
+  // Once the remote attachment read finishes, the idle view becomes evictable under pressure.
+  releaseResponse.resolve();
+  const result = await inflightRead;
+  assert.deepEqual(result.bytes, pngBytes);
+
+  const afterRead = f.remote.evictUnderPressure();
+  assert.deepEqual(afterRead.evictedIds, [sessionId]);
+  assert.deepEqual(f.discarded, [row.id]);
 });
 
 it("re-inspects remote peer external Threads when configuration confirms via snapshot or configuration update", async (t) => {

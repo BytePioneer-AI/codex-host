@@ -255,6 +255,22 @@ export class ControlledImageThumbnailCache {
     };
   }
 
+  /**
+   * Evict and revoke only unleased (off-screen / unmounted) cached thumbnails.
+   * Actively leased entries (`activeLeases > 0`) and in-flight loads remain untouched.
+   * @returns number of unleased entries evicted.
+   */
+  evictUnleased(): number {
+    let evicted = 0;
+    for (const record of [...this.entries.values()]) {
+      if (record.activeLeases > 0) continue;
+      this.removeFromLru(record);
+      this.finalizeRevoke(record);
+      evicted += 1;
+    }
+    return evicted;
+  }
+
   /** Clear cached entries and cancel in-flight loads; actively leased URLs wait for final release. */
   clear(): void {
     this.generation += 1;
@@ -588,6 +604,11 @@ export const sharedControlledImageThumbnailCache = new ControlledImageThumbnailC
 /** Clear the shared controlled thumbnail cache (e.g. on host switch, logout, or test teardown). */
 export function clearControlledImageThumbnailCache(): void {
   sharedControlledImageThumbnailCache.clear();
+}
+
+/** Evict only unleased (off-screen) entries from the shared controlled thumbnail cache. */
+export function evictUnleasedControlledImageThumbnails(): number {
+  return sharedControlledImageThumbnailCache.evictUnleased();
 }
 
 /* ==================== Shared Viewport IntersectionObserver ==================== */

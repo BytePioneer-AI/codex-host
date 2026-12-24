@@ -166,6 +166,14 @@ export function apply(ctx: Context, config: Config["office"]): void {
       );
     let cache = createCache();
     const retired = new Set<Promise<void>>();
+    const onSustainedWindowHidden = (): void => {
+      cache.evictIdleEntries();
+    };
+    const hasWindowEvents =
+      typeof window !== "undefined" && typeof window.addEventListener === "function";
+    if (hasWindowEvents) {
+      window.addEventListener("codexhost:window-hidden-sustained", onSustainedWindowHidden);
+    }
     const unbind = reader.bind(async (file, signal) => {
       const result = await cache.read(file, signal);
       if (
@@ -186,6 +194,9 @@ export function apply(ctx: Context, config: Config["office"]): void {
       retired.add(closing);
     });
     scope.effect(() => async () => {
+      if (hasWindowEvents) {
+        window.removeEventListener("codexhost:window-hidden-sustained", onSustainedWindowHidden);
+      }
       unbind();
       await Promise.all([...retired, cache.dispose()]);
     });

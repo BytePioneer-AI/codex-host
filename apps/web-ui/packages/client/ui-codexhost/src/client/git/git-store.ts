@@ -64,6 +64,7 @@ export interface GitStoreOptions {
   readonly commitPageSize?: number;
   readonly storage?: Pick<Storage, "getItem" | "setItem"> | null;
   readonly maxCachedSessions?: number;
+  readonly maxCachedDiffBytes?: number;
 }
 
 const DIFF_MODE_STORAGE_KEY = "codexhost.git.diffMode";
@@ -73,9 +74,12 @@ const DEFAULT_COMMIT_PAGE_SIZE = 60;
 const AUTO_EXPAND_ALL_LIMIT = 4;
 const AUTO_EXPAND_CHANGED_LIMIT = 3;
 export const DEFAULT_MAX_CACHED_GIT_SESSIONS = 8;
+export const DEFAULT_MAX_CACHED_GIT_DIFF_BYTES = 8 * 1024 * 1024;
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
 interface SessionInternalRecord {
   state: GitSessionState;
+  diffBytes: number;
   lastStatusFetchAt: number;
   inFlightStatus: Promise<WebGitStatusResult | undefined> | undefined;
   diffAbort: AbortController | undefined;
@@ -237,6 +241,16 @@ function computeDefaultExpandedRepos(
   return expanded;
 }
 
+function estimateGitDiffBytes(diff: WebGitDiffResult | undefined): number {
+  return diff
+    ? (diff.patch.length +
+        (diff.oldContent?.length ?? 0) +
+        (diff.indexContent?.length ?? 0) +
+        (diff.newContent?.length ?? 0)) *
+        2
+    : 0;
+}
+
 export class GitWorkbenchStore {
   private readonly api: GitApi;
   private readonly now: () => number;
@@ -244,11 +258,14 @@ export class GitWorkbenchStore {
   private readonly commitPageSize: number;
   private readonly storage: Pick<Storage, "getItem" | "setItem"> | null;
   private readonly maxCachedSessions: number;
+  private readonly maxCachedDiffBytes: number;
+  private readonly onSustainedHidden: (() => void) | undefined;
 
   private readonly records = new Map<string, SessionInternalRecord>();
   private readonly sessionListeners = new Map<string, Set<() => void>>();
   private readonly preferenceListeners = new Set<() => void>();
   private preferences: GitWorkbenchPreferences;
+  private totalDiffBytes = 0;
   private noticeCounter = 0;
 
   constructor(options: GitStoreOptions = {}) {
@@ -261,10 +278,20 @@ export class GitWorkbenchStore {
       1,
       options.maxCachedSessions ?? DEFAULT_MAX_CACHED_GIT_SESSIONS,
     );
+    this.maxCachedDiffBytes = Math.max(
+      0,
+      Math.floor(options.maxCachedDiffBytes ?? DEFAULT_MAX_CACHED_GIT_DIFF_BYTES),
+    );
     this.preferences = Object.freeze({
       diffMode: readStoredDiffMode(this.storage),
       fileViewMode: readStoredFileViewMode(this.storage),
     });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      this.onSustainedHidden = () => {
+        this.evictInactiveDiffs();
+      };
+      window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, this.onSustainedHidden);
+    }
   }
 
   getPreferences = (): GitWorkbenchPreferences => this.preferences;
@@ -329,6 +356,9 @@ export class GitWorkbenchStore {
       if (set.size === 0) {
         this.sessionListeners.delete(sessionId);
         this.evictOverflowSessions();
+        if (this.totalDiffBytes > this.maxCachedDiffBytes) {
+          this.evictSessionDiffs(this.maxCachedDiffBytes);
+        }
       }
     };
   }
@@ -336,6 +366,16 @@ export class GitWorkbenchStore {
   /** Number of cached per-session Git records currently retained in memory. */
   get cachedSessionCount(): number {
     return this.records.size;
+  }
+
+  /** Estimated UTF-16 bytes of cached diff strings across all retained sessions. */
+  get cachedDiffBytes(): number {
+    return this.totalDiffBytes;
+  }
+
+  /** Clear cached diff strings from inactive sessions while preserving repo status summaries. */
+  evictInactiveDiffs(): number {
+    return this.evictSessionDiffs(null);
   }
 
   setActiveSection(sessionId: string, section: GitWorkbenchSection | "stash" | "stashes"): void {
@@ -1549,6 +1589,26 @@ export class GitWorkbenchStore {
     );
   }
 
+  private async refreshAfterMutation(
+    sessionId: string,
+    targetRepo: string | undefined,
+  ): Promise<void> {
+    if (targetRepo) {
+      await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+      void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
+    } else {
+      await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+    }
+    const repoKey = targetRepo ?? "";
+    if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
+      await this.loadCommits(sessionId, {
+        reset: true,
+        silent: true,
+        ...(targetRepo ? { repoRoot: targetRepo } : {}),
+      });
+    }
+  }
+
   async commit(
     sessionId: string,
     message: string,
@@ -1576,20 +1636,7 @@ export class GitWorkbenchStore {
           ...(repoStatus && !repoStatus.upstream ? { setUpstream: true } : {}),
         });
       }
-      if (targetRepo) {
-        await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
-        void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
-      } else {
-        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-      }
-      const repoKey = targetRepo ?? "";
-      if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
-        await this.loadCommits(sessionId, {
-          reset: true,
-          silent: true,
-          ...(targetRepo ? { repoRoot: targetRepo } : {}),
-        });
-      }
+      await this.refreshAfterMutation(sessionId, targetRepo);
       return result;
     });
   }
@@ -1633,20 +1680,7 @@ export class GitWorkbenchStore {
           await this.refreshStatusAfterFailure(sessionId, targetRepo);
           throw error;
         }
-        if (targetRepo) {
-          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
-          void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
-        } else {
-          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-        }
-        const repoKey = targetRepo ?? "";
-        if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
-          await this.loadCommits(sessionId, {
-            reset: true,
-            silent: true,
-            ...(targetRepo ? { repoRoot: targetRepo } : {}),
-          });
-        }
+        await this.refreshAfterMutation(sessionId, targetRepo);
         return true;
       })) === true
     );
@@ -1660,20 +1694,7 @@ export class GitWorkbenchStore {
           sessionId,
           ...(targetRepo ? { repoPath: targetRepo } : {}),
         });
-        if (targetRepo) {
-          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
-          void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
-        } else {
-          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-        }
-        const repoKey = targetRepo ?? "";
-        if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
-          await this.loadCommits(sessionId, {
-            reset: true,
-            silent: true,
-            ...(targetRepo ? { repoRoot: targetRepo } : {}),
-          });
-        }
+        await this.refreshAfterMutation(sessionId, targetRepo);
         return true;
       })) === true
     );
@@ -1707,58 +1728,39 @@ export class GitWorkbenchStore {
           ? { branches: undefined }
           : {}),
       });
-      if (targetRepo) {
-        await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
-        void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
-      } else {
-        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-      }
-      const repoKey = targetRepo ?? "";
-      if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
-        await this.loadCommits(sessionId, {
-          reset: true,
-          silent: true,
-          ...(targetRepo ? { repoRoot: targetRepo } : {}),
-        });
-      }
+      await this.refreshAfterMutation(sessionId, targetRepo);
       return result.branch;
     });
   }
 
-  pruneSession(sessionId: string): void {
-    const record = this.records.get(sessionId);
-    if (!record) return;
+  private resetRecordSequences(record: SessionInternalRecord): void {
     record.diffAbort?.abort();
     record.diffAbort = undefined;
     record.diffSeq += 1;
     record.branchesSeq += 1;
     record.commitsSeq += 1;
     record.commitFilesSeq += 1;
-    for (const key of record.stashesSeqByRepo.keys()) {
+    for (const key of record.stashesSeqByRepo.keys())
       record.stashesSeqByRepo.set(key, (record.stashesSeqByRepo.get(key) ?? 0) + 1);
-    }
-    for (const key of record.stashFilesSeqByRepo.keys()) {
+    for (const key of record.stashFilesSeqByRepo.keys())
       record.stashFilesSeqByRepo.set(key, (record.stashFilesSeqByRepo.get(key) ?? 0) + 1);
-    }
+  }
+
+  pruneSession(sessionId: string): void {
+    const record = this.records.get(sessionId);
+    if (!record) return;
+    this.resetRecordSequences(record);
+    this.totalDiffBytes = Math.max(0, this.totalDiffBytes - record.diffBytes);
     this.records.delete(sessionId);
   }
 
   dispose(): void {
-    for (const record of this.records.values()) {
-      record.diffAbort?.abort();
-      record.diffAbort = undefined;
-      record.diffSeq += 1;
-      record.branchesSeq += 1;
-      record.commitsSeq += 1;
-      record.commitFilesSeq += 1;
-      for (const key of record.stashesSeqByRepo.keys()) {
-        record.stashesSeqByRepo.set(key, (record.stashesSeqByRepo.get(key) ?? 0) + 1);
-      }
-      for (const key of record.stashFilesSeqByRepo.keys()) {
-        record.stashFilesSeqByRepo.set(key, (record.stashFilesSeqByRepo.get(key) ?? 0) + 1);
-      }
+    if (this.onSustainedHidden && typeof window !== "undefined") {
+      window.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, this.onSustainedHidden);
     }
+    for (const record of this.records.values()) this.resetRecordSequences(record);
     this.records.clear();
+    this.totalDiffBytes = 0;
     this.sessionListeners.clear();
     this.preferenceListeners.clear();
   }
@@ -1770,7 +1772,13 @@ export class GitWorkbenchStore {
     refreshDiff: boolean,
   ): Promise<void> {
     const target = this.getSnapshot(sessionId).selectedTarget;
-    if (!target || target.scope === "commit") return;
+    if (!target) return;
+    if (target.scope === "commit") {
+      if (refreshDiff && this.getSnapshot(sessionId).diff === undefined) {
+        await this.selectTarget(sessionId, target, { silent: true });
+      }
+      return;
+    }
     const ownerStatus = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
     if (!ownerStatus || !workingTargetExistsInStatus(target, ownerStatus)) {
       this.clearSelectedTarget(sessionId);
@@ -1828,6 +1836,21 @@ export class GitWorkbenchStore {
     }
   }
 
+  private evictSessionDiffs(limitBytes: number | null, protectedSessionId?: string): number {
+    let evicted = 0;
+    for (const [id, rec] of this.records.entries()) {
+      if (limitBytes !== null && this.totalDiffBytes <= limitBytes) break;
+      if (rec.diffBytes === 0 || id === protectedSessionId) continue;
+      if ((this.sessionListeners.get(id)?.size ?? 0) > 0) continue;
+      if (rec.state.busyAction !== undefined || rec.diffAbort !== undefined) continue;
+      rec.state = Object.freeze({ ...rec.state, diff: undefined });
+      this.totalDiffBytes = Math.max(0, this.totalDiffBytes - rec.diffBytes);
+      rec.diffBytes = 0;
+      evicted += 1;
+    }
+    return evicted;
+  }
+
   private ensureRecord(sessionId: string): SessionInternalRecord {
     let record = this.records.get(sessionId);
     if (record) {
@@ -1837,6 +1860,7 @@ export class GitWorkbenchStore {
     }
     record = {
       state: INITIAL_GIT_SESSION_STATE,
+      diffBytes: 0,
       lastStatusFetchAt: 0,
       inFlightStatus: undefined,
       diffAbort: undefined,
@@ -1857,6 +1881,14 @@ export class GitWorkbenchStore {
   private patch(sessionId: string, partial: Partial<GitSessionState>): void {
     const record = this.ensureRecord(sessionId);
     record.state = Object.freeze({ ...record.state, ...partial });
+    if ("diff" in partial) {
+      const nextBytes = estimateGitDiffBytes(record.state.diff);
+      this.totalDiffBytes = Math.max(0, this.totalDiffBytes + nextBytes - record.diffBytes);
+      record.diffBytes = nextBytes;
+      if (this.totalDiffBytes > this.maxCachedDiffBytes) {
+        this.evictSessionDiffs(this.maxCachedDiffBytes, sessionId);
+      }
+    }
     this.emitSession(sessionId);
   }
 

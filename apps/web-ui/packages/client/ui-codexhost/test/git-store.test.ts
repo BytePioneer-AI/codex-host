@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
-import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
+import {
+  DEFAULT_MAX_CACHED_GIT_DIFF_BYTES,
+  DEFAULT_MAX_CACHED_GIT_SESSIONS,
+  GitWorkbenchStore,
+} from "../src/client/git/git-store.ts";
 import {
   WEB_GIT_ERROR_CODES,
   type GitRepoDescriptor,
@@ -908,5 +912,60 @@ describe("GitWorkbenchStore", () => {
     expect(
       store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.stashFilesBySha[stashEntryB.sha],
     ).toBeDefined();
+  });
+
+  it("bounds cross-session diff bytes by evicting inactive sessions first while keeping repo status and active diffs", async () => {
+    expect(DEFAULT_MAX_CACHED_GIT_SESSIONS).toBe(8);
+    expect(DEFAULT_MAX_CACHED_GIT_DIFF_BYTES).toBe(8 * 1024 * 1024);
+
+    const makeLargeDiff = (path: string, chars: number): WebGitDiffResult => ({
+      ...makeDiff(path, "head"),
+      patch: "p".repeat(chars),
+      oldContent: "o".repeat(chars),
+      newContent: "n".repeat(chars),
+    });
+
+    const api = createFakeApi({
+      diff: vi.fn(async (params) => makeLargeDiff(params.path, 200)), // 600 chars * 2 = 1200 bytes each
+    });
+    const store = new GitWorkbenchStore({
+      api,
+      storage: null,
+      maxCachedDiffBytes: 2500, // fits 2 diffs (2400B), 3rd diff (3600B) forces eviction
+    });
+
+    // s1 is actively subscribed; s2 is inactive; s3 becomes current.
+    const unsubS1 = store.subscribe("s1", () => {});
+    await store.refreshStatus("s1");
+    await store.selectTarget("s1", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+
+    await store.refreshStatus("s2");
+    await store.selectTarget("s2", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+    expect(store.cachedDiffBytes).toBe(2400);
+
+    await store.refreshStatus("s3");
+    await store.selectTarget("s3", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+
+    // Inactive s2 diff must be evicted first; active s1 and just-loaded s3 keep their diffs.
+    expect(store.getSnapshot("s1").diff).toBeDefined();
+    expect(store.getSnapshot("s2").diff).toBeUndefined();
+    expect(store.getSnapshot("s2").status?.isGitRepo).toBe(true);
+    expect(store.getSnapshot("s3").diff).toBeDefined();
+    expect(store.cachedDiffBytes).toBe(2400);
+
+    // Cold cleanup clears inactive s3 diff while preserving subscribed s1 diff and s3 status summary.
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("s1").diff).toBeDefined();
+    expect(store.getSnapshot("s3").diff).toBeUndefined();
+    expect(store.getSnapshot("s3").status?.isGitRepo).toBe(true);
+    expect(store.cachedDiffBytes).toBe(1200);
+
+    // Once s1 unsubscribes, cold cleanup clears s1 diff too.
+    unsubS1();
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("s1").diff).toBeUndefined();
+    expect(store.getSnapshot("s1").status?.isGitRepo).toBe(true);
+    expect(store.cachedDiffBytes).toBe(0);
+    store.dispose();
   });
 });

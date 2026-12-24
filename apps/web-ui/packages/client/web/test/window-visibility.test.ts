@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SHELL_WINDOW_HIDDEN_EVENT,
+  SUSTAINED_WINDOW_HIDDEN_DELAY_MS,
+  SUSTAINED_WINDOW_HIDDEN_EVENT,
   WINDOW_HIDDEN_ATTRIBUTE,
   WINDOW_HIDDEN_GATE_STYLE_ID,
   collectDynamicEffectGateCss,
   installWindowVisibilityGate,
+  onSustainedWindowHidden,
   type WindowVisibilityDocument,
   type WindowVisibilityStyleElement,
   type WindowVisibilityTarget,
@@ -37,6 +40,7 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
     },
   };
 
+  const dispatchedEvents: string[] = [];
   const win: WindowVisibilityTarget = {
     ...(initial.shellHidden === undefined ? {} : { __codexhostWindowHidden: initial.shellHidden }),
     addEventListener: (type, listener) => {
@@ -50,11 +54,19 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
     removeEventListener: (type, listener) => {
       winListeners.get(type)?.delete(listener);
     },
+    dispatchEvent: (event) => {
+      dispatchedEvents.push(event.type);
+      for (const listener of [...(winListeners.get(event.type) ?? [])]) {
+        listener(event);
+      }
+      return true;
+    },
   };
 
   return {
     doc,
     win,
+    dispatchedEvents,
     isMarkedHidden: () => attributes.has(WINDOW_HIDDEN_ATTRIBUTE),
     setDocumentHidden: (next: boolean) => {
       documentHidden = next;
@@ -452,6 +464,73 @@ describe("installWindowVisibilityGate", () => {
       globalThis.MutationObserver = originalMO;
       globalThis.Node = originalNode;
       globalThis.Element = originalElement;
+    }
+  });
+
+  it("triggers sustained hidden callbacks and event once after 60s, cancels on early visibility, and re-arms on next cycle", () => {
+    vi.useFakeTimers();
+    try {
+      expect(SUSTAINED_WINDOW_HIDDEN_DELAY_MS).toBe(60_000);
+      const harness = createHarness({ documentHidden: false });
+      const disposeGate = installWindowVisibilityGate({
+        document: harness.doc,
+        window: harness.win,
+      });
+
+      const onHidden = vi.fn();
+      const unsub = onSustainedWindowHidden(onHidden);
+
+      // Hide for 59.9s then restore -> timer must cancel without firing.
+      harness.setDocumentHidden(true);
+      vi.advanceTimersByTime(59_900);
+      expect(onHidden).not.toHaveBeenCalled();
+      expect(harness.dispatchedEvents).toEqual([]);
+
+      harness.setDocumentHidden(false);
+      vi.advanceTimersByTime(10_000);
+      expect(onHidden).not.toHaveBeenCalled();
+      expect(harness.dispatchedEvents).toEqual([]);
+
+      // Hide again and remain hidden for 60s -> fires exactly once even when shell hidden also toggles on.
+      harness.setDocumentHidden(true);
+      vi.advanceTimersByTime(30_000);
+      harness.emitShellHidden(true);
+      vi.advanceTimersByTime(29_999);
+      expect(onHidden).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(harness.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+
+      // Staying hidden much longer never fires a second time in the same hidden cycle.
+      vi.advanceTimersByTime(180_000);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(harness.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+
+      // Partial visibility (doc visible while shell still hidden) keeps the hidden cycle intact.
+      harness.setDocumentHidden(false);
+      vi.advanceTimersByTime(60_000);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+
+      // Full visibility resets the cycle; next hide -> 60s fires a second time.
+      harness.emitShellHidden(false);
+      harness.setDocumentHidden(true);
+      vi.advanceTimersByTime(60_000);
+      expect(onHidden).toHaveBeenCalledTimes(2);
+      expect(harness.dispatchedEvents).toEqual([
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+      ]);
+
+      // Dispose cancels pending timers cleanly.
+      harness.setDocumentHidden(false);
+      harness.setDocumentHidden(true);
+      unsub();
+      disposeGate();
+      vi.advanceTimersByTime(120_000);
+      expect(onHidden).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

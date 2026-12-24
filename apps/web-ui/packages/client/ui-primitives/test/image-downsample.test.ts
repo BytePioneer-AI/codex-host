@@ -452,6 +452,70 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     }
   });
 
+  it("evictUnleased() revokes only off-screen unleased entries and never touches active leases", async () => {
+    let seq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:unleased-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    try {
+      stubCanvasAndBitmap({ width: 1600, height: 1000 });
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "image/png" }),
+        blob: async () => new Blob([buildMinimalPngHeader(false)], { type: "image/png" }),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const cache = new ControlledImageThumbnailCache({ maxEntries: 8 });
+      const baseUri = "http://localhost:4400/";
+      const activeUrl = "http://localhost:4400/api/file?path=%2Ftmp%2Fvisible.png";
+      const coldUrl = "http://localhost:4400/api/file?path=%2Ftmp%2Foffscreen.png";
+
+      const activeLease = await cache.acquire(activeUrl, {
+        baseUri,
+        scopeKey: "sess-1",
+        targetMaxEdgePx: 480,
+      });
+      const coldLease = await cache.acquire(coldUrl, {
+        baseUri,
+        scopeKey: "sess-1",
+        targetMaxEdgePx: 480,
+      });
+      // Cold entry becomes unleased while activeLease stays mounted on screen.
+      coldLease.release();
+      expect(cache.stats().entries).toBe(2);
+
+      const evicted = cache.evictUnleased();
+      expect(evicted).toBe(1);
+      expect(revoked).toEqual([coldLease.url]);
+      expect(cache.stats().entries).toBe(1);
+      expect(cache.stats().pendingRevokeCount).toBe(0);
+      // Active lease remains cached and valid.
+      const rePeek = cache.peekLease(activeUrl, {
+        baseUri,
+        scopeKey: "sess-1",
+        targetMaxEdgePx: 480,
+      });
+      expect(rePeek?.url).toBe(activeLease.url);
+      rePeek?.release();
+
+      // Releasing activeLease later still leaves it cached until next evictUnleased().
+      activeLease.release();
+      expect(revoked).toEqual([coldLease.url]);
+      expect(cache.evictUnleased()).toBe(1);
+      expect(revoked).toEqual([coldLease.url, activeLease.url]);
+      expect(cache.stats().entries).toBe(0);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
   it("strictly allowlists controlled same-origin preview routes and rejects external URLs", () => {
     const base = "http://localhost:4400/app/";
     expect(

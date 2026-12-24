@@ -116,6 +116,7 @@ export {
   supportsBrowserImageDownsample,
   useControlledImagePreview,
 } from "./image-downsample/index.ts";
+export { evictUnleasedControlledImageThumbnails } from "./image-downsample/thumbnail-cache.ts";
 export type {
   AcquireControlledImageOptions,
   BoundedImageDecodeQueueOptions,
@@ -320,6 +321,8 @@ export type {
 } from "./WebBlock.tsx";
 export { CodeBlock } from "./markdown/CodeBlock.tsx";
 export type { CodeBlockProps } from "./markdown/CodeBlock.tsx";
+export { clearHighlightResultCaches } from "./markdown/highlight.ts";
+export { clearSettledMarkdownAstCache } from "./markdown/parse.ts";
 export { JsonBlock } from "./markdown/JsonBlock.tsx";
 export { MarkdownDelegateProvider, useMarkdownDelegate } from "./markdown/MarkdownDelegate.tsx";
 export type {

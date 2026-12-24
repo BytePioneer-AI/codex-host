@@ -1,6 +1,7 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
 import type {
+  SidebarBrowserCookieOffer,
   SidebarBrowserImportSitesResult,
   SidebarBrowserImportSourcesResult,
   SidebarCookieBrowserId,
@@ -14,6 +15,7 @@ import { readFirefoxCookiesForSites, scanFirefoxSites } from "./firefox.js";
 import { KeychainError, readMacosSafeStoragePassword } from "./keychain.js";
 import {
   discoverBrowserSources,
+  discoverBrowserSourcesDetailed,
   resolveBrowserProfile,
   type SourceDiscoveryEnv,
 } from "./sources.js";
@@ -32,6 +34,11 @@ export type CookieImportWorkerTask =
       readonly env?: Partial<SourceDiscoveryEnv>;
     }
   | {
+      readonly kind: "buildSiteIndex";
+      readonly nowMs?: number;
+      readonly env?: Partial<SourceDiscoveryEnv>;
+    }
+  | {
       readonly kind: "extractCookies";
       readonly browserId: SidebarCookieBrowserId;
       readonly profileId: string;
@@ -39,6 +46,14 @@ export type CookieImportWorkerTask =
       readonly nowMs?: number;
       readonly env?: Partial<SourceDiscoveryEnv>;
     };
+
+export interface SiteIndexEntry extends SidebarBrowserCookieOffer {
+  readonly lastUsedAt: number;
+}
+
+export interface BuildSiteIndexTaskData {
+  readonly entries: readonly SiteIndexEntry[];
+}
 
 export interface ExtractCookiesTaskData {
   readonly browserLabel: string;
@@ -53,7 +68,9 @@ export type CookieImportWorkerTaskData<T extends CookieImportWorkerTask> = T ext
   ? SidebarBrowserImportSourcesResult
   : T extends { kind: "listSites" }
     ? SidebarBrowserImportSitesResult
-    : ExtractCookiesTaskData;
+    : T extends { kind: "buildSiteIndex" }
+      ? BuildSiteIndexTaskData
+      : ExtractCookiesTaskData;
 
 export type CookieImportWorkerErrorCode =
   "cancelled" | "keychain_denied" | "keychain_not_found" | "failed";
@@ -82,6 +99,51 @@ export async function executeCookieImportTask(
   try {
     if (task.kind === "listSources") {
       return { ok: true, data: discoverBrowserSources(task.env) };
+    }
+
+    if (task.kind === "buildSiteIndex") {
+      const nowMs = task.nowMs ?? Date.now();
+      const detailed = discoverBrowserSourcesDetailed(task.env);
+      const bestBySite = new Map<string, SiteIndexEntry>();
+
+      for (const source of detailed.sources) {
+        if (!source.available) {
+          continue;
+        }
+        for (const profile of source.profiles) {
+          if (signal.aborted) {
+            return { ok: false, code: "cancelled", message: "Operation cancelled" };
+          }
+          try {
+            const scan =
+              profile.engine === "chromium"
+                ? scanChromiumSites(profile.cookieDbPath, nowMs)
+                : scanFirefoxSites(profile.cookieDbPath, nowMs);
+            for (const summary of scan.sites) {
+              const existing = bestBySite.get(summary.site);
+              if (!existing || summary.lastUsedAt > existing.lastUsedAt) {
+                bestBySite.set(summary.site, {
+                  site: summary.site,
+                  browserId: source.browserId,
+                  browserLabel: source.label,
+                  profileId: profile.id,
+                  profileName: profile.name,
+                  requiresKeychain: source.requiresKeychain,
+                  cookieCount: summary.cookieCount,
+                  lastUsedAt: summary.lastUsedAt,
+                });
+              }
+            }
+          } catch {
+            // Skip unreadable profiles without failing the cross-browser scan.
+          }
+        }
+      }
+
+      const data: BuildSiteIndexTaskData = {
+        entries: [...bestBySite.values()],
+      };
+      return { ok: true, data };
     }
 
     const resolved = resolveBrowserProfile(task.browserId, task.profileId, task.env);

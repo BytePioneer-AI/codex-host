@@ -484,6 +484,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       params.action === "list"
         ? ctx.cookieImport.listImported()
         : ctx.cookieImport.removeImportedSite(params.site),
+    sidebarBrowserImportFindOffer: (url) => ctx.cookieImport.findOffer(url),
 
     listSystemFonts: () => ctx.listSystemFonts(),
   };

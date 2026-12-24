@@ -67,6 +67,9 @@ export function createFallbackSidebarCookieImportController(): NativeSidebarCook
     async removeImportedSite() {
       return [];
     },
+    async findOffer() {
+      return null;
+    },
   };
 }
 

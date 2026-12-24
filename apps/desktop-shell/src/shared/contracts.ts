@@ -32,7 +32,7 @@ export const RECOVERY_WINDOW_MS = 60 * 1000;
 export const RECOVERY_MAX_RELOADS = 3;
 export const MACOS_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 18 });
 
-/** Exact 50 invoke command names expected by onboarding/loading UI and Web UI bridges. */
+/** Exact 51 invoke command names expected by onboarding/loading UI and Web UI bridges. */
 export const SHELL_IPC_COMMANDS = [
   "choose_surface",
   "codex_desktop_installed",
@@ -63,6 +63,7 @@ export const SHELL_IPC_COMMANDS = [
   "sidebar_browser_close",
   "sidebar_browser_ensure",
   "sidebar_browser_import_cancel",
+  "sidebar_browser_import_find_offer",
   "sidebar_browser_import_list_sites",
   "sidebar_browser_import_list_sources",
   "sidebar_browser_import_manage",
@@ -294,6 +295,16 @@ export interface SidebarBrowserImportedSiteRecord {
   readonly cookieCount: number;
 }
 
+export interface SidebarBrowserCookieOffer {
+  readonly site: string;
+  readonly browserId: SidebarCookieBrowserId;
+  readonly browserLabel: string;
+  readonly profileId: string;
+  readonly profileName: string;
+  readonly requiresKeychain: boolean;
+  readonly cookieCount: number;
+}
+
 export type SidebarBrowserImportManageParams =
   { readonly action: "list" } | { readonly action: "remove"; readonly site: string };
 
@@ -350,6 +361,7 @@ export interface NativeSidebarCookieImportController {
   cancel(): Promise<void>;
   listImported(): Promise<SidebarBrowserImportedSiteRecord[]>;
   removeImportedSite(site: string): Promise<SidebarBrowserImportedSiteRecord[]>;
+  findOffer(url: string): Promise<SidebarBrowserCookieOffer | null>;
 }
 
 export interface NativeDownloadController {

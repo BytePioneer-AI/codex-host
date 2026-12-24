@@ -6,18 +6,20 @@ import type { Cookie, CookiesGetFilter, CookiesSetDetails } from "electron";
 import type {
   NativeSidebarCookieImportController,
   ShellCoreHostContext,
+  SidebarBrowserCookieOffer,
   SidebarBrowserImportRunResult,
   SidebarBrowserImportSitesResult,
   SidebarBrowserImportSourcesResult,
   SidebarBrowserImportedSiteRecord,
   SidebarCookieBrowserId,
 } from "../../../shared/contracts.js";
-import { registrableSite } from "./domain.js";
+import { isBlockedGoogleSite, registrableSite } from "./domain.js";
 import type { SourceDiscoveryEnv } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
 import { createCookieImportTaskRunner, type CookieImportTaskRunner } from "./worker-runner.js";
 
 export const IMPORTED_SITES_METADATA_FILE = "sidebar-browser-imported-sites.json";
+export const SITE_INDEX_TTL_MS = 5 * 60 * 1000;
 
 export interface SidebarCookieSessionLike {
   readonly cookies: {
@@ -161,6 +163,46 @@ function buildCookieRemovalUrl(cookie: Cookie): string | null {
   return `${scheme}://${cleanHost}${cookiePath}`;
 }
 
+function isCookieUnexpired(cookie: Cookie, nowSec: number): boolean {
+  if (cookie.expirationDate === undefined || cookie.expirationDate === null) {
+    return true;
+  }
+  if (!Number.isFinite(cookie.expirationDate)) {
+    return true;
+  }
+  if (cookie.session === true && cookie.expirationDate <= 0) {
+    return true;
+  }
+  return cookie.expirationDate > nowSec;
+}
+
+function parseOfferSite(rawUrl: string): string | null {
+  if (typeof rawUrl !== "string") {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return null;
+  }
+  const site = registrableSite(parsed.hostname);
+  if (!site || isBlockedGoogleSite(site)) {
+    return null;
+  }
+  return site;
+}
+
 export function createSidebarCookieImportController(
   ctx: Pick<ShellCoreHostContext, "dataDir">,
   deps: SidebarCookieImportControllerDeps,
@@ -171,6 +213,64 @@ export function createSidebarCookieImportController(
 
   let activeImportController: AbortController | null = null;
   let activeImportDone: Promise<void> | null = null;
+  let siteIndex: Map<string, SidebarBrowserCookieOffer> | null = null;
+  let siteIndexUpdatedAt = 0;
+  let inflightSiteIndex: Promise<Map<string, SidebarBrowserCookieOffer>> | null = null;
+
+  const refreshSiteIndex = (): Promise<Map<string, SidebarBrowserCookieOffer>> => {
+    if (inflightSiteIndex) {
+      return inflightSiteIndex;
+    }
+    const controller = new AbortController();
+    const pending = (async () => {
+      try {
+        const response = await runWorkerTask(
+          {
+            kind: "buildSiteIndex",
+            nowMs: now(),
+            ...(deps.discoveryEnv ? { env: deps.discoveryEnv } : {}),
+          },
+          controller.signal,
+        );
+        if (response.ok) {
+          const next = new Map<string, SidebarBrowserCookieOffer>();
+          for (const entry of response.data.entries) {
+            next.set(entry.site, {
+              site: entry.site,
+              browserId: entry.browserId,
+              browserLabel: entry.browserLabel,
+              profileId: entry.profileId,
+              profileName: entry.profileName,
+              requiresKeychain: entry.requiresKeychain,
+              cookieCount: entry.cookieCount,
+            });
+          }
+          siteIndex = next;
+          siteIndexUpdatedAt = now();
+          return next;
+        }
+      } catch {
+        // Keep existing cached index on transient scan failures.
+      }
+      return siteIndex ?? new Map<string, SidebarBrowserCookieOffer>();
+    })().finally(() => {
+      if (inflightSiteIndex === pending) {
+        inflightSiteIndex = null;
+      }
+    });
+    inflightSiteIndex = pending;
+    return pending;
+  };
+
+  const getSiteIndex = async (): Promise<Map<string, SidebarBrowserCookieOffer>> => {
+    if (siteIndex === null) {
+      return refreshSiteIndex();
+    }
+    if (now() - siteIndexUpdatedAt >= SITE_INDEX_TTL_MS) {
+      void refreshSiteIndex();
+    }
+    return siteIndex;
+  };
 
   const cancelActiveImport = async (): Promise<void> => {
     const controller = activeImportController;
@@ -430,7 +530,39 @@ export function createSidebarCookieImportController(
     },
 
     async listImported(): Promise<SidebarBrowserImportedSiteRecord[]> {
-      return readImportedSitesStore(metadataPath);
+      const persisted = readImportedSitesStore(metadataPath);
+      if (persisted.length === 0) {
+        return persisted;
+      }
+
+      let allCookies: Cookie[];
+      try {
+        allCookies = await deps.getSidebarSession().cookies.get({});
+      } catch {
+        return persisted;
+      }
+
+      const nowSec = Math.floor(now() / 1000);
+      const activeSites = new Set<string>();
+      for (const cookie of allCookies) {
+        if (!isCookieUnexpired(cookie, nowSec)) {
+          continue;
+        }
+        const cookieSite = registrableSite(cookie.domain ?? "");
+        if (cookieSite) {
+          activeSites.add(cookieSite);
+        }
+      }
+
+      const liveRecords = persisted.filter((record) => activeSites.has(record.site));
+      if (liveRecords.length !== persisted.length) {
+        try {
+          writeImportedSitesStore(metadataPath, liveRecords);
+        } catch {
+          // Return reconciled records even if metadata write fails.
+        }
+      }
+      return liveRecords;
     },
 
     async removeImportedSite(rawSite: string): Promise<SidebarBrowserImportedSiteRecord[]> {
@@ -463,6 +595,33 @@ export function createSidebarCookieImportController(
       );
       writeImportedSitesStore(metadataPath, nextRecords);
       return nextRecords;
+    },
+
+    async findOffer(rawUrl: string): Promise<SidebarBrowserCookieOffer | null> {
+      const site = parseOfferSite(rawUrl);
+      if (!site) {
+        return null;
+      }
+
+      const nowSec = Math.floor(now() / 1000);
+      try {
+        const existingCookies = await deps.getSidebarSession().cookies.get({});
+        for (const cookie of existingCookies) {
+          if (
+            cookie.httpOnly === true &&
+            isCookieUnexpired(cookie, nowSec) &&
+            registrableSite(cookie.domain ?? "") === site
+          ) {
+            return null;
+          }
+        }
+      } catch {
+        return null;
+      }
+
+      const index = await getSiteIndex();
+      const match = index.get(site);
+      return match ? { ...match } : null;
     },
   };
 }

@@ -15,7 +15,14 @@ import {
   resetNodesCatalogCacheForTests,
 } from "./boot.js";
 import { RelayV2MuxSession } from "./mux.js";
-import { acceptClientHandshake } from "./crypto.js";
+import {
+  MUX_WS_OPEN_OK,
+  acceptClientHandshake,
+  createResumeOk,
+  encodeMuxFrame,
+  parseResumeHello,
+  verifyResumeHelloProof,
+} from "./crypto.js";
 
 const PIN_1 = "AbCdEf0123456789_-abcdefghijklmnopqrstuvwxyz".slice(0, 43);
 const PIN_2 = "ZyXwVu9876543210-_ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(0, 43);
@@ -566,52 +573,109 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
     return { app, bridge, control, jp, hk, socketFor, pair };
   }
 
-  it("recovers an official host when a stalled native reconnect never reports close", async (t) => {
-    const { app, bridge, control, jp, hk, socketFor, pair } = await openOfficialHost(t);
-    const completeHandshake = async () => {
-      await waitUntil(() => control.calls.sendBinary.length > 0);
-      const { id, base64Data } = control.calls.sendBinary.shift();
-      const { serverHello } = await acceptClientHandshake({
-        hostId: HOST_ID,
-        psk: PSK,
-        clientHello: decodeNativeBridgeBase64(base64Data),
-        meta: { protocol: 2, appVersion: "test", hostId: HOST_ID, tunnelSessionId: id },
-      });
-      control.emitBinary(id, serverHello);
+  for (const [description, acceptSibling] of [
+    ["recovers an official host when a stalled native reconnect never reports close", true],
+    ["resumes the original stream when a paired sibling fails authentication", false],
+  ]) {
+    it(description, async (t) => {
+      const { app, bridge, control, jp, hk, socketFor, pair } = await openOfficialHost(t);
+      const nextFrame = async (id) => {
+        await waitUntil(() => control.calls.sendBinary.length > 0);
+        const frame = control.calls.sendBinary.shift();
+        assert.equal(frame.id, id);
+        return decodeNativeBridgeBase64(frame.base64Data);
+      };
+      const acceptHello = async (id) =>
+        acceptClientHandshake({
+          hostId: HOST_ID,
+          psk: PSK,
+          clientHello: await nextFrame(id),
+          meta: { protocol: 2, appVersion: "test", hostId: HOST_ID, tunnelSessionId: id },
+        });
+      const originalId = socketFor(jp);
+      pair(originalId);
+      const { serverHello, channel, resumeKey } = await acceptHello(originalId);
+      control.emitBinary(originalId, serverHello);
       await app.session.waitUntilReady(1000);
-    };
-    const originalId = socketFor(jp);
-    pair(originalId);
-    await completeHandshake();
-    let hint;
-    bridge.notifyOfficialRelayHint = (hostId, url) => {
-      hint = { hostId, url };
-    };
-    // The old relay accepts a socket but never replies to pairing or close.
-    jp.healthy = false;
-    bridge.closeWebSocket = () => {};
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    control.emitClose(originalId, { code: 1006, reason: "disconnected" });
-    t.mock.timers.tick(1);
-    await new Promise(setImmediate);
-    const stalledId = socketFor(jp);
-    assert.notEqual(stalledId, originalId, "try resuming on the original relay first");
-    t.mock.timers.tick(15_000);
-    t.mock.timers.reset();
-    await new Promise(setImmediate);
-    assert.ok(socketFor(hk), "the handshake timeout must trigger sibling discovery");
-    pair(socketFor(hk));
-    await new Promise(setImmediate);
-    assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
-    assert.equal(hint, undefined, "paired alone must not change the native hint");
-    control.emitClose(stalledId, { code: 4408, reason: "late close" });
-    await completeHandshake();
-    assert.deepEqual(hint, { hostId: HOST_ID, url: hk.url });
-    assert.deepEqual(
-      app.listSavedHostsForBridge().map((host) => host.relayUrl),
-      [hk.url],
-    );
-  });
+      let hint;
+      bridge.notifyOfficialRelayHint = (hostId, url) => {
+        hint = { hostId, url };
+      };
+      // The host received the stream open, but its response has not arrived yet.
+      const events = [];
+      const stream = app.session.openWebSocket({
+        path: "/api/remote.mux",
+        onOpen: () => events.push("open"),
+        onClose: () => events.push("closed"),
+      });
+      await channel.decryptFrame(await nextFrame(originalId));
+
+      jp.healthy = false;
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      control.emitClose(originalId, { code: 1006, reason: "disconnected" });
+      t.mock.timers.tick(1);
+      await new Promise(setImmediate);
+      const stalledId = socketFor(jp);
+      assert.notEqual(stalledId, originalId, "try resuming on the original relay first");
+      const close = bridge.closeWebSocket;
+      bridge.closeWebSocket = (id, ...args) => {
+        if (id !== stalledId) close(id, ...args);
+      };
+      t.mock.timers.tick(15_000);
+      await new Promise(setImmediate);
+      const siblingId = socketFor(hk);
+      assert.ok(siblingId, "the handshake timeout must trigger sibling discovery");
+      pair(siblingId);
+      await new Promise(setImmediate);
+      t.mock.timers.tick(500);
+      t.mock.timers.reset();
+      const retryId = socketFor(jp);
+      const sibling = await acceptHello(siblingId);
+      control.emitClose(stalledId, { code: 4408, reason: "late close" });
+      assert.deepEqual(events, [], "pairing alone must not tear down the original stream");
+      assert.notEqual(retryId, stalledId, "keep retrying the original relay during authentication");
+      assert.equal(app.session.relayUrl, jp.url);
+      assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
+      assert.equal(hint, undefined, "paired alone must not change the native hint");
+
+      if (acceptSibling) {
+        control.emitBinary(siblingId, sibling.serverHello);
+        await app.session.waitUntilReady(1000);
+        assert.deepEqual(events, ["closed"], "a new tunnel cannot resume the old stream");
+        assert.deepEqual(hint, { hostId: HOST_ID, url: hk.url });
+        assert.deepEqual(
+          app.listSavedHostsForBridge().map((host) => host.relayUrl),
+          [hk.url],
+        );
+        return;
+      }
+
+      control.emitClose(siblingId, { code: 4401, reason: "unauthorized" });
+      pair(retryId);
+      const hello = parseResumeHello(await nextFrame(retryId));
+      assert.equal(hello.tunnelSessionId, originalId);
+      assert.ok(await verifyResumeHelloProof({ ...hello, resumeKey }));
+      control.emitBinary(
+        retryId,
+        await createResumeOk({
+          resumeKey,
+          tunnelSessionId: originalId,
+          clientLastRecvSeq: hello.lastRecvSeq,
+          hostLastRecvSeq: channel.lastRecvSeq,
+          clientNonce: hello.clientNonce,
+        }),
+      );
+      await app.session.waitUntilReady(1000);
+      control.emitBinary(
+        retryId,
+        await channel.encryptFrame(encodeMuxFrame(MUX_WS_OPEN_OK, stream.streamId, {})),
+      );
+      await waitUntil(() => events.length > 0);
+      assert.deepEqual(events, ["open"]);
+      assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
+      assert.equal(hint, undefined);
+    });
+  }
 
   it("discards a late sibling pairing when the original relay retry rejects access", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

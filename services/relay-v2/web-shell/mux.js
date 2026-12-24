@@ -144,6 +144,38 @@ function bytesToHex(bytes) {
   return out;
 }
 
+// A sibling relay can pair a socket without proving that the host is there.
+// Keep this one-shot handshake independent of the original socket and its timers.
+function authenticateRelayCandidate(ws, hostId, key, signal) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      ws.onmessage = ws.onerror = ws.onclose = null;
+      resolve(result);
+    };
+    const cancel = () => finish(null);
+    const timer = setTimeout(cancel, HANDSHAKE_TIMEOUT_MS);
+    ws.binaryType = "arraybuffer";
+    ws.onmessage = ws.onerror = ws.onclose = cancel;
+    signal?.addEventListener("abort", cancel, { once: true });
+    createClientHandshake({ hostId, psk: key })
+      .then((handshake) => {
+        if (settled) return;
+        ws.onmessage = ({ data }) => {
+          // Only ServerHello is expected before the new tunnel is active.
+          ws.onmessage = cancel;
+          handshake.finish(data).then(finish, cancel);
+        };
+        ws.send(handshake.clientHello);
+      })
+      .catch(cancel);
+  });
+}
+
 /**
  * Convert an HTTP(S) or WS(S) relay base URL into the client connect WebSocket URL.
  */
@@ -264,22 +296,28 @@ export class RelayV2MuxSession {
    * Switch an active session to another Relay v2 node URL (used by multi-node failover
    * when the host has migrated to a sibling node without requiring a new QR scan).
    * When `prePairedWs` is supplied, reuses the already-paired socket directly for the E2EE
-   * handshake without closing and re-dialing.
+   * handshake without closing and re-dialing. A resumable tunnel keeps retrying
+   * until the candidate authenticates. onSwitch runs only at the handoff.
    */
-  switchRelayUrl(
+  async switchRelayUrl(
     nextRelayUrl,
-    { prePairedWs = null, pairedCdnBaseUrl = "", WebSocketImpl = null, pin = undefined } = {},
+    {
+      prePairedWs = null,
+      pairedCdnBaseUrl = "",
+      WebSocketImpl = null,
+      pin = undefined,
+      signal,
+      onSwitch,
+    } = {},
   ) {
-    if (this._closedByUser || !nextRelayUrl) {
-      if (prePairedWs) {
-        try {
-          prePairedWs.close(1000, "cancelled");
-        } catch {
-          // ignore
-        }
+    const discard = () => {
+      try {
+        prePairedWs?.close(1000, "cancelled");
+      } catch {
+        // The candidate may have already closed.
       }
-      return;
-    }
+    };
+    if (this._closedByUser || signal?.aborted || !nextRelayUrl) return discard();
     if (
       nextRelayUrl === this.relayUrl &&
       !prePairedWs &&
@@ -288,15 +326,30 @@ export class RelayV2MuxSession {
     ) {
       return;
     }
+    let authenticated = null;
+    if (prePairedWs && this._hasResumableSession()) {
+      const key = this.key;
+      authenticated = await authenticateRelayCandidate(prePairedWs, this.hostId, key, signal);
+      if (
+        !authenticated ||
+        prePairedWs.readyState !== 1 ||
+        signal?.aborted ||
+        this._closedByUser ||
+        this.key !== key
+      ) {
+        return discard();
+      }
+    }
+
+    onSwitch?.();
     this.relayUrl = nextRelayUrl;
     if (WebSocketImpl) this._WebSocket = WebSocketImpl;
     if (pin !== undefined) this.pin = pin;
     this._reconnectAttempt = 0;
     this._clearTimers();
-    this._clearResumeState();
     this._teardownSocket({ preserveSession: false });
     this._failAllStreams(new Error("Switching relay node"));
-    this._openSocket({ prePairedWs, pairedCdnBaseUrl });
+    this._openSocket({ prePairedWs, pairedCdnBaseUrl, authenticated });
   }
 
   /**
@@ -556,7 +609,32 @@ export class RelayV2MuxSession {
     }
   }
 
-  _openSocket({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+  _activateHandshake({ meta, channel, resumeKey }) {
+    this._clearGraceTimer();
+    this._channel = channel;
+    this._resumeKey = resumeKey;
+    this._tunnelSessionId =
+      typeof meta?.tunnelSessionId === "string" && meta.tunnelSessionId.length > 0
+        ? meta.tunnelSessionId
+        : null;
+    this._outboundRing.clear();
+    this._disconnectedAt = 0;
+    this._lastSentAckSeq = 0n;
+    this._unackedRecvFrames = 0;
+    this._unackedRecvBytes = 0;
+    this._transportReady = true;
+    this.meta = meta;
+    this._reconnectAttempt = 0;
+    this._onMeta(meta);
+    this._setState("ready", {
+      meta,
+      pairedCdnBaseUrl: this.pairedCdnBaseUrl,
+      resumed: false,
+    });
+    this._resolveReadyWaiters(meta);
+  }
+
+  _openSocket({ prePairedWs = null, pairedCdnBaseUrl = "", authenticated = null } = {}) {
     const preserveSession = !prePairedWs && this._hasResumableSession();
     this._teardownSocket({ preserveSession });
     let ws;
@@ -646,7 +724,7 @@ export class RelayV2MuxSession {
     };
 
     // Start handshake timeout immediately so hung TCP/TLS dials also respect the budget.
-    armHandshakeTimeout();
+    if (!authenticated) armHandshakeTimeout();
 
     ws.onopen = () => {
       if (this._ws !== ws) return;
@@ -862,36 +940,15 @@ export class RelayV2MuxSession {
             if (!finishHandshake) {
               throw new Error("Received ServerHello before ClientHello finished");
             }
-            const { meta, channel, resumeKey } = await finishHandshake(bytes);
+            const result = await finishHandshake(bytes);
             releaseSequential();
             if (this._ws !== ws) return;
             if (this._handshakeTimer) {
               clearTimeout(this._handshakeTimer);
               this._handshakeTimer = null;
             }
-            this._clearGraceTimer();
             phase = "ready";
-            this._channel = channel;
-            this._resumeKey = resumeKey;
-            this._tunnelSessionId =
-              typeof meta?.tunnelSessionId === "string" && meta.tunnelSessionId.length > 0
-                ? meta.tunnelSessionId
-                : null;
-            this._outboundRing.clear();
-            this._disconnectedAt = 0;
-            this._lastSentAckSeq = 0n;
-            this._unackedRecvFrames = 0;
-            this._unackedRecvBytes = 0;
-            this._transportReady = true;
-            this.meta = meta;
-            this._reconnectAttempt = 0;
-            this._onMeta(meta);
-            this._setState("ready", {
-              meta,
-              pairedCdnBaseUrl: this.pairedCdnBaseUrl,
-              resumed: false,
-            });
-            this._resolveReadyWaiters(meta);
+            this._activateHandshake(result);
             return;
           }
           if (phase === "ready" && this._channel) {
@@ -1041,7 +1098,10 @@ export class RelayV2MuxSession {
     };
     ws.onclose = handleSocketClose;
 
-    if (prePairedWs) {
+    if (authenticated) {
+      phase = "ready";
+      this._activateHandshake(authenticated);
+    } else if (prePairedWs) {
       this._setState("handshaking", {
         pairedCdnBaseUrl: this.pairedCdnBaseUrl,
         resuming: false,

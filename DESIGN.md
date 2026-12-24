@@ -31,7 +31,7 @@ Each concern in `apps/web-ui` has exactly one owner. Build with it instead of ad
 | --- | --- |
 | Controls, overlays, forms | `@deepseek-ai/dsh-client-ui-primitives` ([catalog](#8-live-catalog--reference-files)) |
 | Styling | CSS Modules + `--dsw-*` tokens ([§4](#4-visual-scale)) |
-| Icons | `lucide-react` at `strokeWidth={1.7}` for new UI icons; the `ui-primitives` product icon set (`Icon*`) where a product glyph already exists or Lucide has none; `FileTypeIcon` for file types; `simple-icons` through `ui-primitives` for brand logos |
+| Icons | Hugeicons Free (`@hugeicons/react` + `@hugeicons/core-free-icons`, MIT) via `UiIcon` from `ui-primitives` at default `strokeWidth={1.65}` for UI icons; the `ui-primitives` product icon set (`Icon*`) where a product glyph already exists; `FileTypeIcon` for file types; `simple-icons` through `ui-primitives` for brand logos |
 | Animation | CSS transitions and keyframes timed with motion tokens; Web Animations API (`element.animate`) for gesture-driven, interruptible motion |
 | Virtualized lists | `@tanstack/react-virtual` |
 | Drag and drop | `@dnd-kit/core` + `@dnd-kit/sortable` |

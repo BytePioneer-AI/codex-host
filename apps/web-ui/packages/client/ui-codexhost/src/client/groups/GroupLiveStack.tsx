@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { PanelBottomOpen, PanelBottomClose } from "lucide-react";
+import { PanelBottomCloseIcon, PanelBottomOpenIcon } from "@hugeicons/core-free-icons";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -22,6 +22,7 @@ import {
   IconChevronUpOutlineRegular,
   IconWarningOutlineRegular,
   Tooltip,
+  UiIcon,
   type MarkdownLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -288,7 +289,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
         const previewLabel = expanded
           ? t("member.previewCollapse")
           : t("member.previewTitle", { name: member.displayName });
-        const PreviewIcon = expanded ? PanelBottomClose : PanelBottomOpen;
+        const previewIcon = expanded ? PanelBottomCloseIcon : PanelBottomOpenIcon;
         const previewButton =
           preview && (expanded || !memberIsRemote || memberHost.online) ? (
             <Tooltip portal label={previewLabel}>
@@ -300,7 +301,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                 aria-label={previewLabel}
                 onClick={() => preview.toggle(member)}
               >
-                <PreviewIcon size={15} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={previewIcon} size={15} />
               </button>
             </Tooltip>
           ) : null;

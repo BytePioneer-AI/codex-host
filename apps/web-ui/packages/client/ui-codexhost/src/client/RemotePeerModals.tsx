@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown } from "lucide-react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   Checkbox,
@@ -18,6 +18,7 @@ import {
   Switch,
   settingsControlStyles,
   type SlidingTabOption,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
@@ -89,14 +90,6 @@ function hasCompleteConnectionLink(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-function ChevronDownIcon({ className, expanded }: { className?: string; expanded: boolean }) {
-  return (
-    <span className={className} data-expanded={expanded} aria-hidden="true">
-      <ChevronDown size={13} strokeWidth={1.7} />
-    </span>
-  );
 }
 
 type AddMode = "link" | "manual";
@@ -1050,7 +1043,13 @@ export function AddPeerModal({
                         total: probedProjects.length,
                       })}
                 </span>
-                <ChevronDownIcon className={css.projectsChevron} expanded={projectsExpanded} />
+                <span
+                  className={css.projectsChevron}
+                  data-expanded={projectsExpanded}
+                  aria-hidden="true"
+                >
+                  <UiIcon icon={ArrowDown01Icon} size={13} />
+                </span>
               </button>
               <div
                 id={projectsListId}

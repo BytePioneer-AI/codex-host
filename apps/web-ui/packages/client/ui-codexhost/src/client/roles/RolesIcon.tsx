@@ -1,6 +1,7 @@
 /** Primary sidebar action that opens the Roles gallery at the end of the navigation group. */
 import type { ReactNode } from "react";
-import { Users } from "lucide-react";
+import { UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -28,6 +29,6 @@ export function RolesAction({
     label: t("panel"),
     active,
     onClick: active && closeRoles !== undefined ? closeRoles : openRoles,
-    icon: <Users size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />,
+    icon: <UiIcon icon={UserMultiple02Icon} size={size <= 16 ? 16 : 17} />,
   });
 }

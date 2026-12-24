@@ -4,8 +4,8 @@
  * and records that it was shown, so it never appears again whatever the user picks.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Star } from "lucide-react";
-import { Button, IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { StarIcon } from "@hugeicons/core-free-icons";
+import { Button, IconCloseOutlineRegular, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./ExtensionStarBackfillCard.module.css";
 
@@ -72,7 +72,7 @@ export function ExtensionStarBackfillCard({
     >
       <div className={css.header}>
         <span className={css.icon} aria-hidden="true">
-          <Star size={16} strokeWidth={1.7} />
+          <UiIcon icon={StarIcon} size={16} />
         </span>
         <h2 id="extension-star-backfill-title" className={css.title}>
           {t("extensions.starBackfill.title")}
@@ -104,7 +104,7 @@ export function ExtensionStarBackfillCard({
           size="sm"
           disabled={starring}
           aria-busy={starring}
-          icon={<Star size={14} strokeWidth={1.7} aria-hidden="true" />}
+          icon={<UiIcon icon={StarIcon} size={14} />}
           onClick={() => void handleStar()}
         >
           {t(starring ? "extensions.starBackfill.starring" : "extensions.starBackfill.star")}

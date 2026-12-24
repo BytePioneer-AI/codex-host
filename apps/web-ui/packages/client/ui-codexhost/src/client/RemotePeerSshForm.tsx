@@ -1,11 +1,17 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
 import { useId, useState, type ReactNode } from "react";
-import { AlertCircle, ChevronRight, Download, X } from "lucide-react";
+import {
+  AlertCircleIcon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  Download04Icon,
+} from "@hugeicons/core-free-icons";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
 import {
   Checkbox,
   SelectField,
   settingsControlStyles,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
@@ -29,9 +35,9 @@ function SetupHeroIcon({ phase }: { phase: SshSetupPhase }) {
     return <span className={css.sshSetupHeroSpinner} aria-hidden="true" />;
   }
   if (phase === "error") {
-    return <AlertCircle size={18} strokeWidth={1.7} aria-hidden="true" />;
+    return <UiIcon icon={AlertCircleIcon} size={18} />;
   }
-  return <Download size={18} strokeWidth={1.7} aria-hidden="true" />;
+  return <UiIcon icon={Download04Icon} size={18} />;
 }
 
 type StepVisualState = "pending" | "active" | "done" | "error";
@@ -44,7 +50,7 @@ function SetupStepBadge({ stepNumber, state }: { stepNumber: number; state: Step
       ) : state === "active" ? (
         <span className={css.sshSetupStepSpinner} />
       ) : state === "error" ? (
-        <X size={11} strokeWidth={2} />
+        <UiIcon icon={Cancel01Icon} size={11} />
       ) : (
         stepNumber
       )}
@@ -182,7 +188,7 @@ export function RemotePeerSshSetupView({
 function AdvancedChevron({ expanded }: { expanded: boolean }) {
   return (
     <span className={css.sshAdvancedChevron} data-expanded={expanded} aria-hidden="true">
-      <ChevronRight size={13} strokeWidth={1.7} />
+      <UiIcon icon={ArrowRight01Icon} size={13} />
     </span>
   );
 }

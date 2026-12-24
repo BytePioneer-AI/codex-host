@@ -28,11 +28,12 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ChevronDown, PanelLeft, SquarePen } from "lucide-react";
+import { ArrowDown01Icon, PanelLeftIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import {
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
+  UiIcon,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -396,11 +397,10 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <PanelLeft
+        <UiIcon
+          icon={PanelLeftIcon}
           className={css.panelIcon}
           size={wide || windowsTitlebar ? 15 : 17}
-          strokeWidth={1.7}
-          aria-hidden="true"
         />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
@@ -534,11 +534,7 @@ export function SidebarRoot({
           >
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
-                <SquarePen
-                  size={wide ? 16 : windowsTitlebar ? 15 : 17}
-                  strokeWidth={1.85}
-                  aria-hidden="true"
-                />
+                <UiIcon icon={PencilEdit02Icon} size={wide ? 16 : windowsTitlebar ? 15 : 17} />
                 {wide && (
                   <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
                 )}
@@ -560,14 +556,13 @@ export function SidebarRoot({
               aria-expanded={panelsExpanded}
               onClick={togglePanelsExpanded}
             >
-              <ChevronDown
+              <UiIcon
+                icon={ArrowDown01Icon}
                 className={clsx(
                   css.panelToggleChevron,
                   panelsExpanded && css.panelToggleChevronOpen,
                 )}
                 size={13}
-                strokeWidth={1.75}
-                aria-hidden="true"
               />
             </button>
           </Tooltip>

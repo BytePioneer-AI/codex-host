@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_BYTES,
@@ -38,6 +38,7 @@ import {
   MenuItemButton,
   Tooltip,
   type MarkdownLinkResolver,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { copyText } from "../api.ts";
 import {
@@ -137,9 +138,9 @@ function isMacLikePlatform(): boolean {
 
 function ExpandToggleIcon({ expanded }: { readonly expanded: boolean }): ReactNode {
   return expanded ? (
-    <Minimize2 size={14} strokeWidth={1.75} aria-hidden="true" />
+    <UiIcon icon={ArrowShrink01Icon} size={14} />
   ) : (
-    <Maximize2 size={14} strokeWidth={1.75} aria-hidden="true" />
+    <UiIcon icon={ArrowExpand01Icon} size={14} />
   );
 }
 

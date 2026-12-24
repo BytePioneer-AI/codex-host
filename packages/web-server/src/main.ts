@@ -93,6 +93,7 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
+import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import {
   createLocalTerminalWorkspaceResolver,
@@ -979,6 +980,12 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   if (relay.isOfficialV2DirectoryAllowed()) {
     void relay.refreshV2Nodes(options?.forceRefresh === true);
   }
+  if (relay.access.enabled && relay.access.kind === "self-hosted") {
+    await Promise.race([
+      relay.ensureLatestRelayV2Version(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1_500).unref()),
+    ]);
+  }
   return {
     host,
     access: {
@@ -1564,6 +1571,9 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   appVersion: SERVER_VERSION,
   peerId: localPeerNodeId,
   accessTokens,
+  onStateChanged: () => {
+    events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
+  },
 });
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);

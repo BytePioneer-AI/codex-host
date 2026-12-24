@@ -6,6 +6,7 @@ import { RelayTls } from "./tls.ts";
 import type {
   WebAccessState,
   WebRelayKind,
+  WebRelaySelfUpdateResult,
   WebRelayState,
   WebRelayV2Node,
 } from "@codexhost/shared-contracts";
@@ -19,6 +20,7 @@ import {
   OFFICIAL_RELAY_HOST,
   OFFICIAL_RELAY_V2_URL,
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  mergeRelaySetSettings,
   projectRelayAccess,
   relayHost,
   relayKind,
@@ -68,6 +70,7 @@ import {
   type OfficialV2AuxiliarySlotInfo,
   type OfficialV2OptimizeStreak,
 } from "./v2-official-pool.ts";
+import { SelfHostedRelayV2Updater } from "./v2-self-hosted-update.ts";
 import { RpcError } from "../transport.ts";
 
 export type {
@@ -101,6 +104,7 @@ export class RemoteRelay {
   private readonly v2CatalogCache: OfficialV2CatalogCache;
   private readonly drainingV2Handles = new Set<RelayV2ClientHandle>();
   private v2SupportsCompactLink = false;
+  private readonly selfHostedUpdater: SelfHostedRelayV2Updater;
   private v2Session = 0;
   private readonly v2FailedFallbackUrls = new Set<string>();
   private v2LastFailoverAt = 0;
@@ -176,6 +180,11 @@ export class RemoteRelay {
         this.v2Options?.auxiliaryExcludeTtlMs ?? DEFAULT_OFFICIAL_AUXILIARY_EXCLUDE_TTL_MS,
       onStatusChanged: () => this.reconcileOfficialV2StateFromAux(),
     });
+    this.selfHostedUpdater = new SelfHostedRelayV2Updater({
+      ...v2Options,
+      readSaved: () => readServiceOptions(this.data),
+      isAuthenticated: () => this.authenticated,
+    });
     this.v2Options?.accessTokens?.onRevoked(
       createV2TokenRevocationHandler(this.v2RevocationTimers, () => {
         this.v2Handle?.revokeInvalidSessions();
@@ -236,8 +245,16 @@ export class RemoteRelay {
       authenticated: this.authenticated,
       state: this.state,
       v2Nodes,
+      ...this.selfHostedUpdater.projection(saved, this.state),
       quotaUntil: this.quotaUntil,
     });
+  }
+
+  ensureLatestRelayV2Version(): Promise<string | undefined> {
+    return this.selfHostedUpdater.ensureLatestVersion();
+  }
+  updateSelfHostedV2(): Promise<WebRelaySelfUpdateResult> {
+    return this.selfHostedUpdater.triggerUpdate();
   }
 
   private resolveLocalPort = (): number | undefined => {
@@ -1210,6 +1227,7 @@ export class RemoteRelay {
   ): void {
     this.v2PrimaryConnected = false;
     this.clearV2OptimizeTimer();
+    this.selfHostedUpdater.clearLiveInfo();
     this.v2PinnedChannel.stop();
     this.v2AuxiliaryPool.stop();
     if (reason === "unauthorized" || reason === "banned") {
@@ -1255,6 +1273,7 @@ export class RemoteRelay {
     } = params;
     const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
     this.v2SupportsCompactLink = false;
+    this.selfHostedUpdater.clearLiveInfo();
     let detached = false;
     const isCurrent = (): boolean => !detached && session === this.v2Session;
     const handleRef: { current?: RelayV2ClientHandle } = {};
@@ -1291,6 +1310,7 @@ export class RemoteRelay {
           this.v2SupportsCompactLink = features.includes("compact-link");
         }
       },
+      ...this.selfHostedUpdater.infoCallbacks(() => isCurrent() && node === undefined),
       quotaWarning: (info) => {
         if (isCurrent()) {
           onQuotaWarning?.(info);
@@ -1308,6 +1328,7 @@ export class RemoteRelay {
         if (!isCurrent()) return;
         this.v2PrimaryConnected = false;
         this.clearV2OptimizeTimer();
+        this.selfHostedUpdater.onConnecting();
         this.v2FallbackConnectingReason = "unreachable";
         if (this.isOfficialV2DirectoryAllowed() && this.v2AuxiliaryPool.hasConnectedSlot()) {
           this.reconcileOfficialV2StateFromAux();
@@ -1361,7 +1382,10 @@ export class RemoteRelay {
     this.disconnect = () => {
       slot.detach();
       handle?.close();
-      if (this.v2Handle === handle) this.v2Handle = undefined;
+      if (this.v2Handle === handle) {
+        this.v2Handle = undefined;
+        this.selfHostedUpdater.clearLiveInfo();
+      }
       if (this.v2ActiveSlot === slot) this.v2ActiveSlot = undefined;
     };
   }
@@ -1565,6 +1589,12 @@ export class RemoteRelay {
           this.v2SupportsCompactLink = supports;
         }
       },
+      ...this.selfHostedUpdater.migrationInfoCallbacks(
+        kind,
+        pending,
+        () => this.pendingV2Migration === pending,
+        isPromotedActive,
+      ),
       quotaWarning: ({ retryAfterMs }) => {
         if (kind !== "official") return;
         if (this.pendingV2Migration === pending) {
@@ -1606,16 +1636,17 @@ export class RemoteRelay {
           ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
           ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
         };
-        if (this.pendingV2Migration === pending) {
+        const isPending = this.pendingV2Migration === pending;
+        const isPromoted = !isPending && isPromotedActive();
+        this.selfHostedUpdater.onMigrationConnecting(pending, isPending, isPromoted);
+        if (isPending) {
           pending.state = nextState;
-        } else if (isPromotedActive()) {
+        } else if (isPromoted) {
           this.v2PrimaryConnected = false;
           this.v2FallbackConnectingReason = "unreachable";
-          if (kind === "official" && this.v2AuxiliaryPool.hasConnectedSlot()) {
+          if (kind === "official" && this.v2AuxiliaryPool.hasConnectedSlot())
             this.reconcileOfficialV2StateFromAux();
-          } else {
-            this.state = nextState;
-          }
+          else this.state = nextState;
         }
       },
       registered: ({ hostId, quotaDraining, quotaExceeded }) => {
@@ -1823,12 +1854,14 @@ export class RemoteRelay {
     this.v2ActiveSlot = slot;
     this.v2PrimaryConnected = true;
     this.v2SupportsCompactLink = Boolean(pending.supportsCompactLink);
+    this.selfHostedUpdater.promoteFromPending(pending);
     this.disconnect = () => {
       slot.detach();
       handle.close();
       if (this.v2Handle === handle) {
         this.v2Handle = undefined;
         this.v2SupportsCompactLink = false;
+        this.selfHostedUpdater.clearLiveInfo();
       }
       if (this.v2ActiveSlot === slot) {
         this.v2ActiveSlot = undefined;
@@ -1928,6 +1961,7 @@ export class RemoteRelay {
     this.v2ActiveSlot = undefined;
     this.v2Handle?.close();
     this.v2Handle = undefined;
+    this.selfHostedUpdater.clearLiveInfo();
     this.v2PinnedChannel.stop();
     this.v2AuxiliaryPool.stop();
     this.closeAllDrainingV2Handles();
@@ -2062,41 +2096,11 @@ export class RemoteRelay {
       );
     }
     const saved = readServiceOptions(this.data);
-    const nextProtocol = configuration.protocol ?? relayProtocol(saved);
-    const nextKind = configuration.kind ?? relayKind(saved);
-    const next: ReturnType<typeof readServiceOptions> = {
-      ...saved,
-      relayEnabled: enabled,
-      relayKind: nextKind,
-      ...(configuration.host === undefined ? {} : { relayHost: configuration.host }),
-      ...(configuration.protocol === undefined && saved.relayProtocol === undefined
-        ? {}
-        : { relayProtocol: nextProtocol }),
-      ...(configuration.relayUrl === undefined ? {} : { relayV2Url: configuration.relayUrl }),
-      ...(configuration.webEntryUrl === undefined || nextKind === "official"
-        ? {}
-        : { relayV2WebEntryUrl: configuration.webEntryUrl }),
-    };
-    if (configuration.accessKey !== undefined) {
-      if (configuration.accessKey === "") delete next.relayV2AccessKey;
-      else next.relayV2AccessKey = configuration.accessKey;
-    }
-    if (configuration.pin !== undefined) {
-      if (configuration.pin === "") delete next.relayV2Pin;
-      else next.relayV2Pin = configuration.pin;
-    }
-    if (nextKind === "self-hosted" && saved.relayV2Url !== next.relayV2Url) {
-      delete next.relayV2DialUrl;
-    }
-
-    const configChanged =
-      relayKind(saved) !== relayKind(next) ||
-      saved.relayHost !== next.relayHost ||
-      relayProtocol(saved) !== relayProtocol(next) ||
-      saved.relayV2Url !== next.relayV2Url ||
-      saved.relayV2Pin !== next.relayV2Pin ||
-      saved.relayV2AccessKey !== next.relayV2AccessKey ||
-      (nextKind === "self-hosted" && saved.relayV2WebEntryUrl !== next.relayV2WebEntryUrl);
+    const { next, nextProtocol, configChanged } = mergeRelaySetSettings(
+      saved,
+      enabled,
+      configuration,
+    );
     if (saved.relayEnabled && configChanged)
       throw new RpcError(
         "relay/enabled",

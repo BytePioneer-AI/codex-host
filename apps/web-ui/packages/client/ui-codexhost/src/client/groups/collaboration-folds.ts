@@ -39,8 +39,11 @@ export function isCollaborationMessage(
   if (msg.senderMemberId === leaderMemberId) {
     return msg.mentionAll === true || msg.mentionedMemberIds.some((id) => id !== leaderMemberId);
   }
-  // A member answering the user directly belongs to the conversation.
-  return msg.triggerSeq === undefined || messageBySeq.get(msg.triggerSeq)?.senderType !== "user";
+  // A member answering the user directly belongs to the conversation. If the trigger message
+  // sits before the loaded history window, keep the reply visible instead of guessing.
+  if (msg.triggerSeq === undefined) return true;
+  const trigger = messageBySeq.get(msg.triggerSeq);
+  return trigger !== undefined && trigger.senderType !== "user";
 }
 
 /**
@@ -95,4 +98,60 @@ export function foldSenderNames(
     if (name) names.set(msg.senderMemberId ?? name, name);
   }
   return [...names.values()];
+}
+
+const MAX_KEPT_EXPANDED_ROOMS = 20;
+
+/**
+ * Scope virtualizer row keys by fold representation so collapsing or expanding a row never
+ * inherits a stale measured height cached for its previous representation.
+ */
+export function collaborationFoldRowKey(
+  msg: Pick<GroupMessage, "messageId">,
+  foldByRowId: ReadonlyMap<string, CollaborationFold>,
+  coarsePointer = false,
+): string {
+  const fold = foldByRowId.get(msg.messageId);
+  if (fold === undefined) return msg.messageId;
+  if (fold.expanded) return `${msg.messageId}#fold-open`;
+  return coarsePointer
+    ? `${msg.messageId}#fold-collapsed-coarse`
+    : `${msg.messageId}#fold-collapsed`;
+}
+
+/** Resolve the message ID that a saved non-tail scroll state will try to restore to. */
+export function resolveSavedFoldAnchorId(
+  saved:
+    | {
+        readonly followingTail?: boolean | undefined;
+        readonly anchorKey?: string | undefined;
+        readonly anchorSeq?: number | undefined;
+      }
+    | undefined,
+  messageBySeq: ReadonlyMap<number, Pick<GroupMessage, "messageId">>,
+): string | undefined {
+  if (saved === undefined || saved.followingTail === true) return undefined;
+  if (saved.anchorKey !== undefined) return saved.anchorKey;
+  if (saved.anchorSeq !== undefined && saved.anchorSeq > 0) {
+    return messageBySeq.get(saved.anchorSeq)?.messageId;
+  }
+  return undefined;
+}
+
+/** Store per-room expanded message IDs with bounded LRU eviction across room switches. */
+export function retainExpandedByRoom(
+  prev: ReadonlyMap<string, ReadonlySet<string>>,
+  roomId: string,
+  nextIds: ReadonlySet<string>,
+  maxRooms = MAX_KEPT_EXPANDED_ROOMS,
+): Map<string, ReadonlySet<string>> {
+  const next = new Map(prev);
+  next.delete(roomId);
+  next.set(roomId, nextIds);
+  while (next.size > maxRooms) {
+    const oldest = next.keys().next().value;
+    if (oldest === undefined) break;
+    next.delete(oldest);
+  }
+  return next;
 }

@@ -1,9 +1,13 @@
 import type { GroupMember, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import { Virtualizer } from "@tanstack/react-virtual";
 import { describe, expect, it } from "vitest";
 import {
+  collaborationFoldRowKey,
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
+  resolveSavedFoldAnchorId,
+  retainExpandedByRoom,
 } from "../src/client/groups/collaboration-folds.ts";
 
 const user = (seq: number, extra: Partial<GroupMessage> = {}) =>
@@ -72,8 +76,10 @@ describe("collaboration folds", () => {
         agent(5, "lead", { mentionedMemberIds: ["lead"] }),
       ]).foldByRowId.size,
     ).toBe(0);
-    // A trigger outside the loaded history gives no evidence that the user asked.
-    expect(fold([agent(9, "amy", { triggerSeq: 1 })]).foldByRowId.size).toBe(1);
+    // A trigger sitting outside the loaded 80-message window might be a user prompt; keep visible.
+    expect(fold([agent(9, "amy", { triggerSeq: 1 })]).foldByRowId.size).toBe(0);
+    // Without any triggerSeq, agent chatter still folds into collaboration.
+    expect(fold([agent(9, "amy")]).foldByRowId.size).toBe(1);
     expect(fold([agent(9, "lead", { mentionAll: true })]).foldByRowId.size).toBe(1);
   });
 
@@ -88,5 +94,91 @@ describe("collaboration folds", () => {
     ).toBeUndefined();
     const plain = foldCollaboration(TEAMWORK, undefined, new Map(), new Set());
     expect(plain.rows).toBe(TEAMWORK);
+  });
+
+  it("restores saved reading anchors inside a fold and retains per-room expansions", () => {
+    const bySeq = new Map(TEAMWORK.map((msg) => [msg.seq, msg]));
+    expect(resolveSavedFoldAnchorId(undefined, bySeq)).toBeUndefined();
+    expect(
+      resolveSavedFoldAnchorId({ followingTail: true, anchorKey: "m3", anchorSeq: 3 }, bySeq),
+    ).toBeUndefined();
+    expect(
+      resolveSavedFoldAnchorId({ followingTail: false, anchorKey: "m3", anchorSeq: 3 }, bySeq),
+    ).toBe("m3");
+    expect(resolveSavedFoldAnchorId({ followingTail: false, anchorSeq: 4 }, bySeq)).toBe("m4");
+
+    const restoredAnchor = resolveSavedFoldAnchorId(
+      { followingTail: false, anchorKey: "m3", anchorSeq: 3 },
+      bySeq,
+    );
+    const view = fold(TEAMWORK, restoredAnchor === undefined ? [] : [restoredAnchor]);
+    expect(view.seqs).toEqual([1, 2, 3, 4, 5]);
+
+    let byRoom = retainExpandedByRoom(new Map(), "room-a", new Set(["m2", "m3"]), 2);
+    byRoom = retainExpandedByRoom(byRoom, "room-b", new Set(["m9"]), 2);
+    // Touching room-a refreshes its LRU position before room-c evicts room-b.
+    byRoom = retainExpandedByRoom(byRoom, "room-a", new Set(["m2", "m3"]), 2);
+    byRoom = retainExpandedByRoom(byRoom, "room-c", new Set(["m12"]), 2);
+    expect([...byRoom.keys()]).toEqual(["room-a", "room-c"]);
+    expect(byRoom.get("room-a")?.has("m3")).toBe(true);
+  });
+
+  it("uses representation-scoped virtualizer keys so collapsed rows ignore stale message heights", () => {
+    const plain = foldCollaboration(TEAMWORK, undefined, new Map(), new Set());
+    const collapsed = fold(TEAMWORK);
+    const expanded = fold(TEAMWORK, ["m2"]);
+
+    expect(collaborationFoldRowKey(TEAMWORK[1]!, plain.foldByRowId)).toBe("m2");
+    expect(collaborationFoldRowKey(TEAMWORK[1]!, collapsed.foldByRowId)).toBe("m2#fold-collapsed");
+    expect(collaborationFoldRowKey(TEAMWORK[1]!, collapsed.foldByRowId, true)).toBe(
+      "m2#fold-collapsed-coarse",
+    );
+    expect(collaborationFoldRowKey(TEAMWORK[1]!, expanded.foldByRowId)).toBe("m2#fold-open");
+    expect(collaborationFoldRowKey(TEAMWORK[0]!, collapsed.foldByRowId)).toBe("m1");
+
+    const virtualizer = new Virtualizer({
+      count: plain.rows.length,
+      getScrollElement: () => null,
+      getItemKey: (index) =>
+        `room:${collaborationFoldRowKey(plain.rows[index]!, plain.foldByRowId)}`,
+      estimateSize: () => 120,
+      scrollToFn: () => {},
+      observeElementRect: () => {},
+      observeElementOffset: () => {},
+    });
+    // Simulate a previously measured off-screen message row height (400px).
+    virtualizer.itemSizeCache.set("room:m2", 400);
+    expect(virtualizer.getMeasurements()[1]?.size).toBe(400);
+
+    // Switching to lightweight mode changes the row representation to a collapsed fold header.
+    virtualizer.setOptions({
+      ...virtualizer.options,
+      count: collapsed.rows.length,
+      getItemKey: (index) =>
+        `room:${collaborationFoldRowKey(collapsed.rows[index]!, collapsed.foldByRowId)}`,
+      estimateSize: (index) =>
+        collapsed.foldByRowId.get(collapsed.rows[index]!.messageId)?.expanded === false ? 44 : 120,
+    });
+    expect(virtualizer.getMeasurements()[1]?.size).toBe(44);
+
+    // Coarse-pointer devices reserve 64px (44px tap target + 20px row gap) for collapsed headers.
+    virtualizer.setOptions({
+      ...virtualizer.options,
+      getItemKey: (index) =>
+        `room:${collaborationFoldRowKey(collapsed.rows[index]!, collapsed.foldByRowId, true)}`,
+      estimateSize: (index) =>
+        collapsed.foldByRowId.get(collapsed.rows[index]!.messageId)?.expanded === false ? 64 : 120,
+    });
+    expect(virtualizer.getMeasurements()[1]?.size).toBe(64);
+
+    // Turning lightweight mode off restores the plain key and its cached 400px measurement.
+    virtualizer.setOptions({
+      ...virtualizer.options,
+      count: plain.rows.length,
+      getItemKey: (index) =>
+        `room:${collaborationFoldRowKey(plain.rows[index]!, plain.foldByRowId)}`,
+      estimateSize: () => 120,
+    });
+    expect(virtualizer.getMeasurements()[1]?.size).toBe(400);
   });
 });

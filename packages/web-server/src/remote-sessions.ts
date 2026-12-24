@@ -1101,19 +1101,44 @@ export class RemoteSessions {
   ): RemoteDraftPermissionLoader | undefined {
     const peer = this.peers?.source(draft.target.hostId);
     if (!peer) return undefined;
-    return async (harnessId) => {
-      const [inspection, saved] = await Promise.all([
-        peer.catalog.inspect(harnessId, draft.target.cwd).catch(() => undefined),
-        peer.preferences.configuration(harnessId).catch(() => undefined),
-      ]);
+    const toDraftPermissions = (
+      harnessId: string,
+      inspection: Awaited<ReturnType<PeerThreadSource["catalog"]["inspect"]>> | undefined,
+      savedModeId: string | undefined,
+    ) => {
       if (!inspection) return null;
       const view = nativePermissionView(harnessId, inspection, false);
       if (!view.catalog?.modes.length) return null;
-      const modeId = saved?.permissionModeId;
       return {
         view,
-        ...(modeId && view.catalog.modes.some((mode) => mode.id === modeId) ? { modeId } : {}),
+        ...(savedModeId && view.catalog.modes.some((mode) => mode.id === savedModeId)
+          ? { modeId: savedModeId }
+          : {}),
       };
+    };
+    return async (harnessId) => {
+      const lookup = peer.catalog.inspectPreferWarmed(harnessId, draft.target.cwd);
+      const [inspection, saved] = await Promise.all([
+        lookup.inspection.catch(() => undefined),
+        peer.preferences.configuration(harnessId).catch(() => undefined),
+      ]);
+      const baseline = toDraftPermissions(harnessId, inspection, saved?.permissionModeId);
+      if (lookup.recalibrate) {
+        const expectedModeId = baseline?.modeId;
+        void lookup.recalibrate
+          .then(async (fresh) => {
+            if (this.closed || this.drafts.get(draft.id) !== draft) return;
+            const latestSaved = await peer.preferences
+              .configuration(harnessId)
+              .catch(() => undefined);
+            const next = toDraftPermissions(harnessId, fresh, latestSaved?.permissionModeId);
+            if (draft.recalibratePermissions(harnessId, expectedModeId, next)) {
+              this.publishDraft(draft, ["nativePermissions", "permissions"]);
+            }
+          })
+          .catch(() => undefined);
+      }
+      return baseline;
     };
   }
   /** Peer preferences replace the whole per-Harness entry. Keep the saved mode on Model
@@ -1126,7 +1151,7 @@ export class RemoteSessions {
     const { provider, model, reasoningEffort } = selection;
     const preferences = peerSource.preferences;
     for (let attempt = 0; ; attempt++) {
-      const { revision, configuration } = await preferences.readForWrite(provider);
+      const { revision, configuration } = await preferences.readForWrite(provider, attempt > 0);
       try {
         const mode = permissionModeId ?? configuration?.permissionModeId;
         await preferences.remember(

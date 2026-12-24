@@ -257,7 +257,8 @@ export function ModelSelect({
         : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
-  const busy = pending !== null;
+  const optimisticDraft = state.isBlank && state.optimistic === true;
+  const busy = pending !== null && state.pendingSource !== "harness" && !optimisticDraft;
 
   const reload = (): void => {
     lastActionRef.current = "load";
@@ -975,7 +976,8 @@ export function ModelSelect({
                               <span className={css.modelName}>{model.name}</span>
                             </span>
                             <span className={css.check}>
-                              {pending?.provider === group.id &&
+                              {busy &&
+                              pending?.provider === group.id &&
                               isModelRoute(model, pending.model) ? (
                                 <StateDot state="ongoing" />
                               ) : selected ? (
@@ -1056,7 +1058,8 @@ export function ModelSelect({
                         <span className={css.modelName}>{level.label}</span>
                       </span>
                       <span className={css.check}>
-                        {pending !== null &&
+                        {busy &&
+                        pending !== null &&
                         pending.provider === state.current?.provider &&
                         pending.model === state.current.model &&
                         pending.reasoningEffort === level.effort ? (

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { NativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
@@ -245,6 +246,23 @@ export class RemoteProjectDraft {
       throw new RpcError("session/permission-unavailable", "Mode not advertised by this Harness.");
     this.permissions.modeId = modeId;
     return mode;
+  }
+
+  recalibratePermissions(
+    harnessId: string,
+    expectedModeId: string | undefined,
+    next: DraftPermissions | null,
+  ): boolean {
+    if (
+      this.submission ||
+      this.canonicalId ||
+      this.selection?.provider !== harnessId ||
+      this.permissions?.modeId !== expectedModeId
+    )
+      return false;
+    if (isDeepStrictEqual(this.permissions, next)) return false;
+    this.permissions = next;
+    return true;
   }
 
   async startOperation(

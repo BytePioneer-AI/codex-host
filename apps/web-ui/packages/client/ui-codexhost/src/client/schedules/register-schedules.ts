@@ -135,7 +135,6 @@ export function registerSchedules(ctx: ClientContext): SchedulesRegistration {
           label: () => ctx.locale.bind(SCHEDULES_NS)("panel"),
           locale: SCHEDULES_NS,
           inject: (): SchedulesActionFace => ({
-            schedulesStore: store,
             openSchedules: openPanel,
             closeSchedules: () => scope.layout.selectPanel(null),
           }),

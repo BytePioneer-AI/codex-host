@@ -7,7 +7,13 @@ import {
   type NotificationSendPayload,
   type ShellIpcCommand,
   type SidebarBrowserBounds,
+  type SidebarBrowserImportManageParams,
+  type SidebarBrowserImportRunResult,
+  type SidebarBrowserImportSitesResult,
+  type SidebarBrowserImportSourcesResult,
+  type SidebarBrowserImportedSiteRecord,
   type SidebarBrowserNavAction,
+  type SidebarCookieBrowserId,
 } from "../../shared/contracts.js";
 import { authorizeIpcCommand, type OriginCheckContext } from "./security.js";
 import type { LaunchSurface, PreloadBootstrapConfig, WindowThemeSource } from "./types.js";
@@ -86,6 +92,20 @@ export interface ShellIpcHandlers {
   sidebarBrowserSetBounds(tabId: string, bounds: SidebarBrowserBounds): Promise<void>;
   sidebarBrowserNavAction(tabId: string, action: SidebarBrowserNavAction): Promise<void>;
   sidebarBrowserClose(tabId: string): Promise<void>;
+  sidebarBrowserImportListSources(): Promise<SidebarBrowserImportSourcesResult>;
+  sidebarBrowserImportListSites(
+    browserId: SidebarCookieBrowserId,
+    profileId: string,
+  ): Promise<SidebarBrowserImportSitesResult>;
+  sidebarBrowserImportRun(
+    browserId: SidebarCookieBrowserId,
+    profileId: string,
+    sites: readonly string[],
+  ): Promise<SidebarBrowserImportRunResult>;
+  sidebarBrowserImportCancel(): Promise<void>;
+  sidebarBrowserImportManage(
+    params: SidebarBrowserImportManageParams,
+  ): Promise<SidebarBrowserImportedSiteRecord[]>;
   listSystemFonts(): Promise<string[]>;
 }
 
@@ -114,11 +134,102 @@ function parseNotificationMode(raw: unknown): NotificationMode {
   throw new Error(`Unsupported notification mode: ${String(raw)}`);
 }
 
+const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
+  "chrome",
+  "arc",
+  "edge",
+  "brave",
+  "firefox",
+  "safari",
+]);
+const MAX_COOKIE_PROFILE_ID_LEN = 256;
+const MAX_COOKIE_IMPORT_SITES = 200;
+const MAX_COOKIE_SITE_LEN = 255;
+
 function parseSidebarAction(raw: unknown): SidebarBrowserNavAction {
   if (raw === "back" || raw === "forward" || raw === "reload") {
     return raw;
   }
   throw new Error(`Unsupported sidebar browser action: ${String(raw)}`);
+}
+
+function parseCookieBrowserId(raw: unknown): SidebarCookieBrowserId {
+  if (typeof raw === "string" && COOKIE_BROWSER_IDS.has(raw as SidebarCookieBrowserId)) {
+    return raw as SidebarCookieBrowserId;
+  }
+  throw new Error(`Unsupported browser id: ${String(raw)}`);
+}
+
+function parseCookieProfileId(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid browser profile id");
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_COOKIE_PROFILE_ID_LEN ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    throw new Error("Invalid browser profile id");
+  }
+  return trimmed;
+}
+
+function parseCookieSite(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid site name");
+  }
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+  if (
+    normalized.length === 0 ||
+    normalized.length > MAX_COOKIE_SITE_LEN ||
+    normalized.includes("/") ||
+    normalized.includes("\\") ||
+    normalized.includes("..") ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u0020\u007f]/.test(normalized)
+  ) {
+    throw new Error("Invalid site name");
+  }
+  return normalized;
+}
+
+function parseCookieSites(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("sites must be an array");
+  }
+  const unique = new Set<string>();
+  for (const item of raw) {
+    if (unique.size >= MAX_COOKIE_IMPORT_SITES) {
+      break;
+    }
+    if (typeof item !== "string") {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    unique.add(parseCookieSite(trimmed));
+  }
+  return [...unique];
+}
+
+function parseCookieImportManage(args: Record<string, unknown>): SidebarBrowserImportManageParams {
+  if (args.action === "list") {
+    return { action: "list" };
+  }
+  if (args.action === "remove") {
+    return { action: "remove", site: parseCookieSite(args.site) };
+  }
+  throw new Error(`Unsupported cookie import manage action: ${String(args.action)}`);
 }
 
 export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void {
@@ -260,6 +371,23 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         );
       case "sidebar_browser_close":
         return handlers.sidebarBrowserClose(String(args.tabId ?? ""));
+      case "sidebar_browser_import_list_sources":
+        return handlers.sidebarBrowserImportListSources();
+      case "sidebar_browser_import_list_sites":
+        return handlers.sidebarBrowserImportListSites(
+          parseCookieBrowserId(args.browserId),
+          parseCookieProfileId(args.profileId),
+        );
+      case "sidebar_browser_import_run":
+        return handlers.sidebarBrowserImportRun(
+          parseCookieBrowserId(args.browserId),
+          parseCookieProfileId(args.profileId),
+          parseCookieSites(args.sites),
+        );
+      case "sidebar_browser_import_cancel":
+        return handlers.sidebarBrowserImportCancel();
+      case "sidebar_browser_import_manage":
+        return handlers.sidebarBrowserImportManage(parseCookieImportManage(args));
       case "list_system_fonts":
         return handlers.listSystemFonts();
     }

@@ -6,6 +6,7 @@ import {
   type NativeNotificationController,
   type NativeOcclusionBridge,
   type NativeSidebarController,
+  type NativeSidebarCookieImportController,
   type NativeTrayAndMenuController,
   type NotificationMode,
   type NotificationSendPayload,
@@ -58,6 +59,7 @@ export interface ShellIpcBindingState {
   readonly mainWindow: MainWindowController;
   readonly sessionWindows: SessionWindowManager;
   readonly sidebar: NativeSidebarController;
+  readonly cookieImport: NativeSidebarCookieImportController;
   readonly downloads: NativeDownloadController;
   readonly notifications: NativeNotificationController;
   readonly trayAndMenu: NativeTrayAndMenuController;
@@ -472,6 +474,16 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       await ctx.sidebar.close(tabId);
       ctx.setActiveSidebarTab(ctx.sidebar.hasActiveTab?.() ?? false);
     },
+    sidebarBrowserImportListSources: () => ctx.cookieImport.listSources(),
+    sidebarBrowserImportListSites: (browserId, profileId) =>
+      ctx.cookieImport.listSites(browserId, profileId),
+    sidebarBrowserImportRun: (browserId, profileId, sites) =>
+      ctx.cookieImport.importSites(browserId, profileId, sites),
+    sidebarBrowserImportCancel: () => ctx.cookieImport.cancel(),
+    sidebarBrowserImportManage: (params) =>
+      params.action === "list"
+        ? ctx.cookieImport.listImported()
+        : ctx.cookieImport.removeImportedSite(params.site),
 
     listSystemFonts: () => ctx.listSystemFonts(),
   };

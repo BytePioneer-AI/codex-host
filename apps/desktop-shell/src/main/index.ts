@@ -41,6 +41,7 @@ function createDefaultNativeCapabilities(): NativeCapabilitiesFactory {
     });
     return {
       sidebar: bundle.sidebar,
+      cookieImport: bundle.cookieImport,
       downloads: bundle.downloads,
       notifications: bundle.notifications,
       trayAndMenu: bundle.trayMenu,

@@ -25,14 +25,43 @@ function loadEsbuild() {
 
 async function buildJs() {
   const esbuild = loadEsbuild();
+
+  const cookieWorkerEntry = path.join(
+    shellDir,
+    "src",
+    "main",
+    "native",
+    "cookie-import",
+    "worker.ts",
+  );
+  let cookieWorkerCode = "";
+  if (fs.existsSync(cookieWorkerEntry)) {
+    const workerResult = await esbuild.build({
+      entryPoints: [cookieWorkerEntry],
+      bundle: true,
+      write: false,
+      platform: "node",
+      format: "cjs",
+      target: "node22",
+      external: ["electron"],
+      sourcemap: false,
+      logLevel: "warning",
+    });
+    cookieWorkerCode = workerResult.outputFiles?.[0]?.text ?? "";
+  }
+
+  const mainEntry = path.join(shellDir, "src", "main", "index.ts");
   const entries = [
     {
       entry: path.join(shellDir, "src", "main", "bootstrap.ts"),
       outfile: path.join(shellDir, "dist", "main", "bootstrap.cjs"),
     },
     {
-      entry: path.join(shellDir, "src", "main", "index.ts"),
+      entry: mainEntry,
       outfile: path.join(shellDir, "dist", "main", "main.cjs"),
+      define: {
+        __CODEXHOST_COOKIE_IMPORT_WORKER_CODE__: JSON.stringify(cookieWorkerCode),
+      },
     },
     {
       entry: path.join(shellDir, "src", "preload", "main-preload.ts"),
@@ -60,6 +89,7 @@ async function buildJs() {
       external: ["electron"],
       sourcemap: false,
       logLevel: "info",
+      ...(item.define ? { define: item.define } : {}),
     });
   }
 }

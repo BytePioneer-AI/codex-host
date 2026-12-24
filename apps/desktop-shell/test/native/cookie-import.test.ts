@@ -1,0 +1,1056 @@
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import type { Cookie, CookiesSetDetails } from "electron";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  deriveChromiumMacosKey,
+  readChromiumCookiesForSites,
+  scanChromiumSites,
+} from "../../src/main/native/cookie-import/chromium.js";
+import {
+  isBlockedGoogleSite,
+  isSensitiveSite,
+  registrableSite,
+} from "../../src/main/native/cookie-import/domain.js";
+import {
+  readFirefoxCookiesForSites,
+  scanFirefoxSites,
+} from "../../src/main/native/cookie-import/firefox.js";
+import {
+  IMPORTED_SITES_METADATA_FILE,
+  createSidebarCookieImportController,
+  type SidebarCookieSessionLike,
+} from "../../src/main/native/cookie-import/index.js";
+import {
+  KeychainError,
+  readMacosSafeStoragePassword,
+  type SecuritySpawnFn,
+} from "../../src/main/native/cookie-import/keychain.js";
+import {
+  discoverBrowserSources,
+  discoverFirefoxProfiles,
+} from "../../src/main/native/cookie-import/sources.js";
+import { createCookieImportTaskRunner } from "../../src/main/native/cookie-import/worker-runner.js";
+
+const CHROMIUM_EPOCH_OFFSET_SEC = 11_644_473_600;
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "codexhost-cookie-test-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function unixMsToChromiumUtc(unixMs: number): bigint {
+  return (BigInt(Math.floor(unixMs / 1000)) + BigInt(CHROMIUM_EPOCH_OFFSET_SEC)) * 1_000_000n;
+}
+
+function encryptChromiumFixtureValue(
+  plaintextValue: string,
+  password: string,
+  opts: { dbVersion: number; hostKey: string; prefix?: "v10" | "v11"; wrongHash?: boolean },
+): Buffer {
+  const key = deriveChromiumMacosKey(password);
+  const iv = Buffer.alloc(16, 0x20);
+  const valueBuf = Buffer.from(plaintextValue, "utf8");
+  const payload =
+    opts.dbVersion >= 24
+      ? Buffer.concat([
+          crypto
+            .createHash("sha256")
+            .update(opts.wrongHash ? "wrong.host.invalid" : opts.hostKey, "utf8")
+            .digest(),
+          valueBuf,
+        ])
+      : valueBuf;
+  const cipher = crypto.createCipheriv("aes-128-cbc", key, iv);
+  const encrypted = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return Buffer.concat([Buffer.from(opts.prefix ?? "v10", "utf8"), encrypted]);
+}
+
+function createFakeCookieSession() {
+  const stored: Cookie[] = [];
+  const setCalls: CookiesSetDetails[] = [];
+  const removeCalls: Array<{ url: string; name: string }> = [];
+  const flushStore = vi.fn(async () => {});
+
+  const session: SidebarCookieSessionLike = {
+    cookies: {
+      async get() {
+        return [...stored];
+      },
+      async set(details: CookiesSetDetails) {
+        setCalls.push(details);
+        const parsed = new URL(details.url);
+        const domain = details.domain ?? parsed.hostname;
+        const idx = stored.findIndex(
+          (c) => c.name === details.name && c.domain === domain && c.path === (details.path ?? "/"),
+        );
+        const entry: Cookie = {
+          name: details.name ?? "",
+          value: details.value ?? "",
+          domain,
+          hostOnly: details.domain === undefined,
+          path: details.path ?? "/",
+          secure: Boolean(details.secure),
+          httpOnly: Boolean(details.httpOnly),
+          session: details.expirationDate === undefined,
+          expirationDate: details.expirationDate,
+          sameSite: details.sameSite ?? "unspecified",
+        };
+        if (idx >= 0) {
+          stored[idx] = entry;
+        } else {
+          stored.push(entry);
+        }
+      },
+      async remove(url: string, name: string) {
+        removeCalls.push({ url, name });
+        const parsed = new URL(url);
+        for (let i = stored.length - 1; i >= 0; i -= 1) {
+          const item = stored[i]!;
+          const cleanDomain = (item.domain ?? "").replace(/^\.+/, "");
+          if (item.name === name && cleanDomain === parsed.hostname) {
+            stored.splice(i, 1);
+          }
+        }
+      },
+      flushStore,
+    },
+  };
+
+  return { session, stored, setCalls, removeCalls, flushStore };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("cookie-import domain classification", () => {
+  it("normalizes registrable sites with multi-segment public suffixes and rejects local/IP hosts", () => {
+    expect(registrableSite(".www.github.com")).toBe("github.com");
+    expect(registrableSite("app.sub.example.co.uk")).toBe("example.co.uk");
+    expect(registrableSite("news.sina.com.cn")).toBe("sina.com.cn");
+    expect(registrableSite("docs.alice.github.io")).toBe("alice.github.io");
+    expect(registrableSite("preview.my-app.vercel.app")).toBe("my-app.vercel.app");
+
+    expect(registrableSite("")).toBeNull();
+    expect(registrableSite("localhost")).toBeNull();
+    expect(registrableSite("app.localhost")).toBeNull();
+    expect(registrableSite("printer.local")).toBeNull();
+    expect(registrableSite("127.0.0.1")).toBeNull();
+    expect(registrableSite("[::1]")).toBeNull();
+    expect(registrableSite("co.uk")).toBeNull();
+    expect(registrableSite("github.io")).toBeNull();
+  });
+
+  it("blocks Google ecosystem sites and flags sensitive email/SSO/banking sites", () => {
+    for (const host of [
+      "accounts.google.com",
+      ".google.co.jp",
+      "google.com.hk",
+      "mail.gmail.com",
+      "www.youtube.com",
+      "lh3.googleusercontent.com",
+      "ssl.gstatic.com",
+    ]) {
+      expect(isBlockedGoogleSite(host), host).toBe(true);
+    }
+    expect(isBlockedGoogleSite("github.com")).toBe(false);
+
+    for (const host of [
+      "outlook.com",
+      "my.1password.com",
+      "vault.bitwarden.com",
+      "login.okta.com",
+      "www.paypal.com",
+      "dashboard.stripe.com",
+      "my.alipay.com",
+      "netbank.cmbchina.com",
+      "mail.163.com",
+    ]) {
+      expect(isSensitiveSite(host), host).toBe(true);
+    }
+    expect(isSensitiveSite("github.com")).toBe(false);
+  });
+});
+
+describe("chromium SQLite scanning and AES-128-CBC decryption", () => {
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const futureUtc = unixMsToChromiumUtc(nowMs + 7 * 24 * 3600 * 1000);
+  const pastUtc = unixMsToChromiumUtc(nowMs - 3600 * 1000);
+  const recentAccessUtc = unixMsToChromiumUtc(nowMs - 2 * 24 * 3600 * 1000);
+  const oldAccessUtc = unixMsToChromiumUtc(nowMs - 45 * 24 * 3600 * 1000);
+
+  it("scans and decrypts v24 WAL database with SHA-256 host binding, CHIPS/expiry/SameSite rules, and wrong-key rejection", () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "Cookies");
+    const password = "test-chrome-safe-storage-secret";
+
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);");
+    db.exec("INSERT INTO meta (key, value) VALUES ('version', '24');");
+    db.exec(`
+      CREATE TABLE cookies (
+        creation_utc INTEGER NOT NULL,
+        host_key TEXT NOT NULL,
+        top_frame_site_key TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        value TEXT NOT NULL DEFAULT '',
+        encrypted_value BLOB NOT NULL DEFAULT X'',
+        path TEXT NOT NULL DEFAULT '/',
+        expires_utc INTEGER NOT NULL DEFAULT 0,
+        is_secure INTEGER NOT NULL DEFAULT 0,
+        is_httponly INTEGER NOT NULL DEFAULT 0,
+        last_access_utc INTEGER NOT NULL DEFAULT 0,
+        samesite INTEGER NOT NULL DEFAULT -1
+      );
+    `);
+
+    const insert = db.prepare(`
+      INSERT INTO cookies (
+        creation_utc, host_key, top_frame_site_key, name, value, encrypted_value,
+        path, expires_utc, is_secure, is_httponly, last_access_utc, samesite
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    // 1. Recent valid HttpOnly host-only __Host- cookie + domain cookie on github.com
+    insert.run(
+      recentAccessUtc,
+      "github.com",
+      "",
+      "__Host-user_session",
+      "",
+      encryptChromiumFixtureValue("gh-host-secret", password, {
+        dbVersion: 24,
+        hostKey: "github.com",
+        prefix: "v10",
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      1, // Lax
+    );
+    insert.run(
+      recentAccessUtc,
+      ".github.com",
+      "",
+      "logged_in",
+      "",
+      encryptChromiumFixtureValue("yes", password, {
+        dbVersion: 24,
+        hostKey: ".github.com",
+        prefix: "v11",
+      }),
+      "/",
+      futureUtc,
+      0, // insecure + SameSite=0 -> must downgrade to unspecified
+      0,
+      recentAccessUtc,
+      0,
+    );
+
+    // 2. Corrupted v24 hash binding on github.com -> must be skipped
+    insert.run(
+      recentAccessUtc,
+      "github.com",
+      "",
+      "bad_hash_cookie",
+      "",
+      encryptChromiumFixtureValue("tampered", password, {
+        dbVersion: 24,
+        hostKey: "github.com",
+        wrongHash: true,
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      1,
+    );
+
+    // 3. C0 control character in plaintext -> must be skipped
+    insert.run(
+      recentAccessUtc,
+      "github.com",
+      "",
+      "bad_ctrl_cookie",
+      "",
+      encryptChromiumFixtureValue("abc\u0007def", password, {
+        dbVersion: 24,
+        hostKey: "github.com",
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      1,
+    );
+
+    // 4. CHIPS partitioned cookie -> must be ignored in both scan and extract
+    insert.run(
+      recentAccessUtc,
+      "github.com",
+      "https://embedder.example",
+      "chips_cookie",
+      "",
+      encryptChromiumFixtureValue("partitioned", password, {
+        dbVersion: 24,
+        hostKey: "github.com",
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      0,
+    );
+
+    // 5. Expired cookie -> must be ignored
+    insert.run(
+      pastUtc,
+      "github.com",
+      "",
+      "expired_cookie",
+      "",
+      encryptChromiumFixtureValue("old", password, {
+        dbVersion: 24,
+        hostKey: "github.com",
+      }),
+      "/",
+      pastUtc,
+      1,
+      1,
+      pastUtc,
+      1,
+    );
+
+    // 6. Sensitive site (paypal.com)
+    insert.run(
+      recentAccessUtc,
+      ".paypal.com",
+      "",
+      "pp_sid",
+      "",
+      encryptChromiumFixtureValue("pp-val", password, {
+        dbVersion: 24,
+        hostKey: ".paypal.com",
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      2, // Strict
+    );
+
+    // 7. Older site (>30 days)
+    insert.run(
+      oldAccessUtc,
+      ".linear.app",
+      "",
+      "lin_sid",
+      "",
+      encryptChromiumFixtureValue("lin-val", password, {
+        dbVersion: 24,
+        hostKey: ".linear.app",
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      oldAccessUtc,
+      1,
+    );
+
+    // 8. Site with ONLY SameSite=0 HttpOnly cookie -> grouped as older even if recent
+    insert.run(
+      recentAccessUtc,
+      ".tracker.example",
+      "",
+      "trk",
+      "",
+      encryptChromiumFixtureValue("trk-val", password, {
+        dbVersion: 24,
+        hostKey: ".tracker.example",
+      }),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      0,
+    );
+
+    // 9. Site with NO HttpOnly cookies -> omitted from site scan
+    insert.run(
+      recentAccessUtc,
+      ".nohttponly.example",
+      "",
+      "theme",
+      "",
+      encryptChromiumFixtureValue("dark", password, {
+        dbVersion: 24,
+        hostKey: ".nohttponly.example",
+      }),
+      "/",
+      futureUtc,
+      1,
+      0,
+      recentAccessUtc,
+      1,
+    );
+
+    // 10. Blocked Google sites & localhost
+    insert.run(
+      recentAccessUtc,
+      ".google.com",
+      "",
+      "SID",
+      "x",
+      Buffer.alloc(0),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      1,
+    );
+    insert.run(
+      recentAccessUtc,
+      ".youtube.com",
+      "",
+      "YSC",
+      "x",
+      Buffer.alloc(0),
+      "/",
+      futureUtc,
+      1,
+      1,
+      recentAccessUtc,
+      1,
+    );
+    insert.run(
+      recentAccessUtc,
+      "localhost",
+      "",
+      "dev",
+      "x",
+      Buffer.alloc(0),
+      "/",
+      futureUtc,
+      0,
+      1,
+      recentAccessUtc,
+      1,
+    );
+
+    // Keep `db` open in WAL mode to prove temp copy handles live WAL sidecar cleanly!
+    try {
+      const scan = scanChromiumSites(dbPath, nowMs);
+      expect(scan.skippedGoogleCount).toBe(2);
+      expect(
+        scan.sites.map((s) => ({ site: s.site, group: s.group, cookieCount: s.cookieCount })),
+      ).toEqual([
+        { site: "github.com", group: "recent", cookieCount: 4 },
+        { site: "paypal.com", group: "sensitive", cookieCount: 1 },
+        { site: "tracker.example", group: "older", cookieCount: 1 },
+        { site: "linear.app", group: "older", cookieCount: 1 },
+      ]);
+
+      const extracted = readChromiumCookiesForSites(dbPath, ["github.com"], password, nowMs);
+      expect(extracted.skippedCookieCount).toBe(2); // bad_hash_cookie + bad_ctrl_cookie
+      expect(extracted.cookies).toEqual([
+        expect.objectContaining({
+          site: "github.com",
+          hostKey: "github.com",
+          name: "__Host-user_session",
+          value: "gh-host-secret",
+          secure: true,
+          httpOnly: true,
+          sameSite: "lax",
+        }),
+        expect.objectContaining({
+          site: "github.com",
+          hostKey: ".github.com",
+          name: "logged_in",
+          value: "yes",
+          secure: false,
+          httpOnly: false,
+          sameSite: "unspecified",
+        }),
+      ]);
+
+      // Wrong password must fail decryption and skip all encrypted cookies
+      const wrong = readChromiumCookiesForSites(dbPath, ["github.com"], "wrong-password", nowMs);
+      expect(wrong.cookies).toHaveLength(0);
+      expect(wrong.skippedCookieCount).toBe(4);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("supports legacy v23 Chromium schema without top_frame_site_key or SHA-256 prefix", () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "Cookies");
+    const password = "v23-password";
+
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);");
+    db.exec("INSERT INTO meta (key, value) VALUES ('version', '23');");
+    db.exec(`
+      CREATE TABLE cookies (
+        creation_utc INTEGER NOT NULL,
+        host_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL DEFAULT '',
+        encrypted_value BLOB NOT NULL DEFAULT X'',
+        path TEXT NOT NULL DEFAULT '/',
+        expires_utc INTEGER NOT NULL DEFAULT 0,
+        is_secure INTEGER NOT NULL DEFAULT 0,
+        is_httponly INTEGER NOT NULL DEFAULT 0,
+        last_access_utc INTEGER NOT NULL DEFAULT 0,
+        samesite INTEGER NOT NULL DEFAULT -1
+      );
+    `);
+    db.prepare(
+      `INSERT INTO cookies (
+        creation_utc, host_key, name, value, encrypted_value, path,
+        expires_utc, is_secure, is_httponly, last_access_utc, samesite
+      ) VALUES (?, ?, ?, '', ?, '/app', ?, 1, 1, ?, 0)`,
+    ).run(
+      recentAccessUtc,
+      ".notion.so",
+      "token_v2",
+      encryptChromiumFixtureValue("v23-plain-token", password, {
+        dbVersion: 23,
+        hostKey: ".notion.so",
+      }),
+      futureUtc,
+      recentAccessUtc,
+    );
+    db.close();
+
+    const scan = scanChromiumSites(dbPath, nowMs);
+    expect(scan.sites).toHaveLength(1);
+    expect(scan.sites[0]!.site).toBe("notion.so");
+
+    const extracted = readChromiumCookiesForSites(dbPath, ["notion.so"], password, nowMs);
+    expect(extracted.skippedCookieCount).toBe(0);
+    expect(extracted.cookies).toEqual([
+      expect.objectContaining({
+        site: "notion.so",
+        hostKey: ".notion.so",
+        name: "token_v2",
+        value: "v23-plain-token",
+        path: "/app",
+        secure: true,
+        httpOnly: true,
+        sameSite: "no_restriction",
+      }),
+    ]);
+  });
+});
+
+describe("firefox profiles.ini traversal defense and moz_cookies parsing", () => {
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+
+  it("blocks IsRelative=1 path traversal in profiles.ini and parses cookies.sqlite skipping container cookies", () => {
+    const base = makeTempDir();
+    const firefoxRoot = path.join(base, "Firefox");
+    const validProfile = path.join(firefoxRoot, "Profiles", "abc123.default-release");
+    const escapedProfile = path.join(base, "escaped-profile");
+    fs.mkdirSync(validProfile, { recursive: true });
+    fs.mkdirSync(escapedProfile, { recursive: true });
+
+    // Put a cookies.sqlite inside the escaped folder to ensure it is STILL rejected
+    fs.writeFileSync(path.join(escapedProfile, "cookies.sqlite"), "not-allowed");
+
+    const dbPath = path.join(validProfile, "cookies.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE moz_cookies (
+        id INTEGER PRIMARY KEY,
+        originAttributes TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        host TEXT NOT NULL,
+        path TEXT NOT NULL DEFAULT '/',
+        expiry INTEGER NOT NULL DEFAULT 0,
+        lastAccessed INTEGER NOT NULL DEFAULT 0,
+        creationTime INTEGER NOT NULL DEFAULT 0,
+        isSecure INTEGER NOT NULL DEFAULT 0,
+        isHttpOnly INTEGER NOT NULL DEFAULT 0,
+        sameSite INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+
+    const insert = db.prepare(`
+      INSERT INTO moz_cookies (
+        originAttributes, name, value, host, path, expiry,
+        lastAccessed, creationTime, isSecure, isHttpOnly, sameSite
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const futureSec = Math.floor(nowMs / 1000) + 86400;
+    const futureMs = nowMs + 86400 * 1000;
+    const recentMicros = (nowMs - 3600 * 1000) * 1000;
+
+    // Valid recent cookie (expiry in seconds)
+    insert.run(
+      "",
+      "sid",
+      "ff-secret",
+      ".example.org",
+      "/",
+      futureSec,
+      recentMicros,
+      recentMicros,
+      1,
+      1,
+      1,
+    );
+    // Valid cookie with expiry in milliseconds
+    insert.run(
+      "",
+      "__Host-csrf",
+      "csrf-123",
+      "example.org",
+      "/",
+      futureMs,
+      recentMicros,
+      recentMicros,
+      1,
+      1,
+      2,
+    );
+    // Container cookie (originAttributes non-empty) -> must be skipped
+    insert.run(
+      "^userContextId=1",
+      "container_sid",
+      "nope",
+      ".example.org",
+      "/",
+      futureSec,
+      recentMicros,
+      recentMicros,
+      1,
+      1,
+      1,
+    );
+    // Blocked Google cookie
+    insert.run("", "HSID", "g", ".google.com", "/", futureSec, recentMicros, recentMicros, 1, 1, 1);
+    db.close();
+
+    fs.writeFileSync(
+      path.join(firefoxRoot, "profiles.ini"),
+      [
+        "[Profile0]",
+        "Name=escaped",
+        "IsRelative=1",
+        "Path=../escaped-profile",
+        "",
+        "[Profile1]",
+        "Name=default-release",
+        "IsRelative=1",
+        "Path=Profiles/abc123.default-release",
+        "Default=1",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const profiles = discoverFirefoxProfiles(firefoxRoot);
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0]).toMatchObject({
+      id: "abc123.default-release",
+      name: "default-release",
+      isDefault: true,
+      engine: "firefox",
+    });
+
+    const scan = scanFirefoxSites(dbPath, nowMs);
+    expect(scan.skippedGoogleCount).toBe(1);
+    expect(scan.sites).toEqual([
+      {
+        site: "example.org",
+        group: "recent",
+        cookieCount: 2,
+        lastUsedAt: Math.floor(recentMicros / 1000),
+        alreadyImported: false,
+      },
+    ]);
+
+    const extracted = readFirefoxCookiesForSites(dbPath, ["example.org"], nowMs);
+    expect(extracted.cookies).toHaveLength(2);
+    expect(extracted.cookies.map((c) => c.name)).toEqual(["sid", "__Host-csrf"]);
+    expect(extracted.cookies[1]!.expirationDate).toBe(Math.floor(futureMs / 1000));
+  });
+});
+
+describe("cross-platform browser source discovery", () => {
+  it("discovers macOS Chromium/Firefox profiles with Local State ordering and marks Safari as safari_fda", () => {
+    const home = makeTempDir();
+    const appSupport = path.join(home, "Library", "Application Support");
+
+    const chromeRoot = path.join(appSupport, "Google", "Chrome");
+    fs.mkdirSync(path.join(chromeRoot, "Default"), { recursive: true });
+    fs.mkdirSync(path.join(chromeRoot, "Profile 1", "Network"), { recursive: true });
+    fs.writeFileSync(path.join(chromeRoot, "Default", "Cookies"), "");
+    fs.writeFileSync(path.join(chromeRoot, "Profile 1", "Network", "Cookies"), "");
+    fs.writeFileSync(
+      path.join(chromeRoot, "Local State"),
+      JSON.stringify({
+        profile: {
+          last_active_profiles: ["Profile 1", "Default"],
+          info_cache: {
+            Default: { name: "Personal" },
+            "Profile 1": { name: "Work" },
+          },
+        },
+      }),
+    );
+
+    const arcProfile = path.join(appSupport, "Arc", "User Data", "Default", "Network");
+    fs.mkdirSync(arcProfile, { recursive: true });
+    fs.writeFileSync(path.join(arcProfile, "Cookies"), "");
+
+    fs.mkdirSync(path.join(home, "Library", "Safari"), { recursive: true });
+
+    const result = discoverBrowserSources({ platform: "darwin", homeDir: home });
+    expect(result.platform).toBe("darwin");
+    expect(result.sources.map((s) => s.browserId)).toEqual(["chrome", "arc", "safari"]);
+
+    const chrome = result.sources.find((s) => s.browserId === "chrome")!;
+    expect(chrome.available).toBe(true);
+    expect(chrome.requiresKeychain).toBe(true);
+    expect(chrome.profiles).toEqual([
+      { id: "Profile 1", name: "Work", isDefault: true },
+      { id: "Default", name: "Personal" },
+    ]);
+
+    const safari = result.sources.find((s) => s.browserId === "safari")!;
+    expect(safari).toMatchObject({
+      available: false,
+      requiresKeychain: false,
+      unavailableReason: "safari_fda",
+      profiles: [],
+    });
+  });
+
+  it("marks Chromium browsers as windows_locked on Windows and linux_keyring on Linux while keeping Firefox available", () => {
+    const winHome = makeTempDir();
+    const localAppData = path.join(winHome, "AppData", "Local");
+    const appData = path.join(winHome, "AppData", "Roaming");
+    fs.mkdirSync(path.join(localAppData, "Google", "Chrome", "User Data"), { recursive: true });
+    fs.mkdirSync(path.join(localAppData, "Microsoft", "Edge", "User Data"), { recursive: true });
+    const winFfRoot = path.join(appData, "Mozilla", "Firefox");
+    const winFfProfile = path.join(winFfRoot, "Profiles", "win.default");
+    fs.mkdirSync(winFfProfile, { recursive: true });
+    fs.writeFileSync(path.join(winFfProfile, "cookies.sqlite"), "");
+    fs.writeFileSync(
+      path.join(winFfRoot, "profiles.ini"),
+      "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/win.default\nDefault=1\n",
+    );
+
+    const winSources = discoverBrowserSources({
+      platform: "win32",
+      homeDir: winHome,
+      appDataDir: appData,
+      localAppDataDir: localAppData,
+    });
+    expect(winSources.platform).toBe("win32");
+    expect(winSources.sources).toEqual([
+      expect.objectContaining({
+        browserId: "chrome",
+        available: false,
+        unavailableReason: "windows_locked",
+      }),
+      expect.objectContaining({
+        browserId: "edge",
+        available: false,
+        unavailableReason: "windows_locked",
+      }),
+      expect.objectContaining({ browserId: "firefox", available: true, requiresKeychain: false }),
+    ]);
+
+    const linuxHome = makeTempDir();
+    fs.mkdirSync(path.join(linuxHome, ".config", "google-chrome"), { recursive: true });
+    fs.mkdirSync(path.join(linuxHome, ".config", "BraveSoftware", "Brave-Browser"), {
+      recursive: true,
+    });
+    const linuxFfRoot = path.join(linuxHome, ".mozilla", "firefox");
+    const linuxFfProfile = path.join(linuxFfRoot, "xyz.default-release");
+    fs.mkdirSync(linuxFfProfile, { recursive: true });
+    fs.writeFileSync(path.join(linuxFfProfile, "cookies.sqlite"), "");
+    fs.writeFileSync(
+      path.join(linuxFfRoot, "profiles.ini"),
+      "[Profile0]\nName=default\nIsRelative=1\nPath=xyz.default-release\nDefault=1\n",
+    );
+
+    const linuxSources = discoverBrowserSources({ platform: "linux", homeDir: linuxHome });
+    expect(linuxSources.platform).toBe("linux");
+    expect(linuxSources.sources).toEqual([
+      expect.objectContaining({
+        browserId: "chrome",
+        available: false,
+        unavailableReason: "linux_keyring",
+      }),
+      expect.objectContaining({
+        browserId: "brave",
+        available: false,
+        unavailableReason: "linux_keyring",
+      }),
+      expect.objectContaining({ browserId: "firefox", available: true, requiresKeychain: false }),
+    ]);
+  });
+});
+
+describe("macOS Keychain helper classification and abort handling", () => {
+  function createFakeChildProcess() {
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      kill: ReturnType<typeof vi.fn>;
+    };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = vi.fn(() => true);
+    return child;
+  }
+
+  it("returns password on exit 0 and classifies denied, not_found, and AbortSignal cancellation", async () => {
+    const okSpawn: SecuritySpawnFn = () => {
+      const child = createFakeChildProcess();
+      queueMicrotask(() => {
+        child.stdout.emit("data", Buffer.from("secret-pass\n", "utf8"));
+        child.emit("close", 0);
+      });
+      return child as unknown as ReturnType<SecuritySpawnFn>;
+    };
+    expect(await readMacosSafeStoragePassword("Chrome Safe Storage", { spawnImpl: okSpawn })).toBe(
+      "secret-pass",
+    );
+
+    const deniedSpawn: SecuritySpawnFn = () => {
+      const child = createFakeChildProcess();
+      queueMicrotask(() => {
+        child.stderr.emit("data", Buffer.from("User interaction is not allowed.\n"));
+        child.emit("close", 128);
+      });
+      return child as unknown as ReturnType<SecuritySpawnFn>;
+    };
+    await expect(
+      readMacosSafeStoragePassword("Chrome Safe Storage", { spawnImpl: deniedSpawn }),
+    ).rejects.toMatchObject({ name: "KeychainError", code: "keychain_denied" });
+
+    const notFoundSpawn: SecuritySpawnFn = () => {
+      const child = createFakeChildProcess();
+      queueMicrotask(() => {
+        child.stderr.emit(
+          "data",
+          Buffer.from("The specified item could not be found in the keychain."),
+        );
+        child.emit("close", 44);
+      });
+      return child as unknown as ReturnType<SecuritySpawnFn>;
+    };
+    await expect(
+      readMacosSafeStoragePassword("Chrome Safe Storage", { spawnImpl: notFoundSpawn }),
+    ).rejects.toBeInstanceOf(KeychainError);
+    await expect(
+      readMacosSafeStoragePassword("Chrome Safe Storage", { spawnImpl: notFoundSpawn }),
+    ).rejects.toMatchObject({ code: "keychain_not_found" });
+
+    // AbortSignal must immediately SIGTERM child process
+    const abortController = new AbortController();
+    const hangingChild = createFakeChildProcess();
+    const hangingSpawn: SecuritySpawnFn = () =>
+      hangingChild as unknown as ReturnType<SecuritySpawnFn>;
+    const promise = readMacosSafeStoragePassword("Chrome Safe Storage", {
+      signal: abortController.signal,
+      spawnImpl: hangingSpawn,
+    });
+    abortController.abort();
+    await expect(promise).rejects.toMatchObject({ code: "cancelled" });
+    expect(hangingChild.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+});
+
+describe("createSidebarCookieImportController end-to-end", () => {
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+
+  it("writes __Host- host-only cookies without domain, writes domain cookies with domain, flushes store, persists metadata without plaintext, and removes site cleanly", async () => {
+    const dataDir = makeTempDir();
+    const fakeHome = makeTempDir();
+    const ffRoot = path.join(fakeHome, "Library", "Application Support", "Firefox");
+    const ffProfile = path.join(ffRoot, "Profiles", "test.default");
+    fs.mkdirSync(ffProfile, { recursive: true });
+    fs.writeFileSync(
+      path.join(ffRoot, "profiles.ini"),
+      "[Profile0]\nName=Default User\nIsRelative=1\nPath=Profiles/test.default\nDefault=1\n",
+    );
+
+    const dbPath = path.join(ffProfile, "cookies.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE moz_cookies (
+        originAttributes TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        host TEXT NOT NULL,
+        path TEXT NOT NULL DEFAULT '/',
+        expiry INTEGER NOT NULL DEFAULT 0,
+        lastAccessed INTEGER NOT NULL DEFAULT 0,
+        creationTime INTEGER NOT NULL DEFAULT 0,
+        isSecure INTEGER NOT NULL DEFAULT 0,
+        isHttpOnly INTEGER NOT NULL DEFAULT 0,
+        sameSite INTEGER NOT NULL DEFAULT 1
+      );
+    `);
+    const futureSec = Math.floor(nowMs / 1000) + 7200;
+    const recentMicros = (nowMs - 60_000) * 1000;
+    const insert = db.prepare(
+      "INSERT INTO moz_cookies VALUES ('', ?, ?, ?, '/', ?, ?, ?, ?, ?, ?)",
+    );
+    insert.run(
+      "__Host-session",
+      "SUPER_SECRET_HOST_COOKIE",
+      "example.com",
+      futureSec,
+      recentMicros,
+      recentMicros,
+      1,
+      1,
+      1,
+    );
+    insert.run(
+      "domain_tok",
+      "SUPER_SECRET_DOMAIN_COOKIE",
+      ".example.com",
+      futureSec,
+      recentMicros,
+      recentMicros,
+      1,
+      1,
+      1,
+    );
+    insert.run(
+      "other_sid",
+      "KEEP_OTHER_SITE",
+      ".keepme.org",
+      futureSec,
+      recentMicros,
+      recentMicros,
+      1,
+      1,
+      1,
+    );
+    db.close();
+
+    const fakeSession = createFakeCookieSession();
+    const controller = createSidebarCookieImportController(
+      { dataDir },
+      {
+        getSidebarSession: () => fakeSession.session,
+        now: () => nowMs,
+        discoveryEnv: { platform: "darwin", homeDir: fakeHome },
+        runWorkerTask: createCookieImportTaskRunner(),
+      },
+    );
+
+    const sources = await controller.listSources();
+    expect(sources.sources).toHaveLength(1);
+    expect(sources.sources[0]!.browserId).toBe("firefox");
+
+    const beforeScan = await controller.listSites("firefox", "test.default");
+    expect(beforeScan.sites.map((s) => s.site).sort()).toEqual(["example.com", "keepme.org"]);
+    expect(beforeScan.sites.every((s) => s.alreadyImported === false)).toBe(true);
+
+    const importResult = await controller.importSites("firefox", "test.default", [
+      "example.com",
+      "keepme.org",
+    ]);
+    expect(importResult).toEqual({
+      status: "imported",
+      importedSites: ["example.com", "keepme.org"],
+      importedCookieCount: 3,
+      skippedCookieCount: 0,
+      failedSites: [],
+    });
+    expect(fakeSession.flushStore).toHaveBeenCalledTimes(1);
+
+    const hostOnlyCall = fakeSession.setCalls.find((c) => c.name === "__Host-session")!;
+    expect(hostOnlyCall).toBeDefined();
+    expect("domain" in hostOnlyCall).toBe(false);
+    expect(hostOnlyCall.url).toBe("https://example.com/");
+    expect(hostOnlyCall.httpOnly).toBe(true);
+    expect(hostOnlyCall.secure).toBe(true);
+
+    const domainCall = fakeSession.setCalls.find((c) => c.name === "domain_tok")!;
+    expect(domainCall.domain).toBe(".example.com");
+    expect(domainCall.url).toBe("https://example.com/");
+
+    // Metadata file on disk must NEVER contain cookie plaintext values
+    const metadataRaw = fs.readFileSync(path.join(dataDir, IMPORTED_SITES_METADATA_FILE), "utf8");
+    expect(metadataRaw).not.toContain("SUPER_SECRET_HOST_COOKIE");
+    expect(metadataRaw).not.toContain("SUPER_SECRET_DOMAIN_COOKIE");
+    expect(metadataRaw).not.toContain("KEEP_OTHER_SITE");
+    expect(metadataRaw).not.toContain("__Host-session");
+
+    const afterScan = await controller.listSites("firefox", "test.default");
+    expect(afterScan.sites.every((s) => s.alreadyImported === true)).toBe(true);
+
+    const importedList = await controller.listImported();
+    expect(importedList).toHaveLength(2);
+
+    // Removing example.com removes both its host-only & domain cookies and leaves keepme.org intact
+    const remaining = await controller.removeImportedSite("example.com");
+    expect(remaining.map((r) => r.site)).toEqual(["keepme.org"]);
+    expect(fakeSession.stored.map((c) => c.name)).toEqual(["other_sid"]);
+    expect(fakeSession.flushStore).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels an in-flight import when cancel() is called", async () => {
+    const dataDir = makeTempDir();
+    const fakeSession = createFakeCookieSession();
+    let capturedSignal: AbortSignal | null = null;
+
+    const controller = createSidebarCookieImportController(
+      { dataDir },
+      {
+        getSidebarSession: () => fakeSession.session,
+        runWorkerTask: async (_task, signal) => {
+          capturedSignal = signal;
+          return new Promise((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => resolve({ ok: false, code: "cancelled", message: "Operation cancelled" }),
+              { once: true },
+            );
+          });
+        },
+      },
+    );
+
+    const runPromise = controller.importSites("chrome", "Default", ["github.com"]);
+    await vi.waitFor(() => expect(capturedSignal).not.toBeNull());
+    await controller.cancel();
+
+    const result = await runPromise;
+    expect(result.status).toBe("cancelled");
+    expect(capturedSignal!.aborted).toBe(true);
+  });
+});

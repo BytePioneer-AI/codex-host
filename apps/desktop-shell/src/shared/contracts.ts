@@ -32,7 +32,7 @@ export const RECOVERY_WINDOW_MS = 60 * 1000;
 export const RECOVERY_MAX_RELOADS = 3;
 export const MACOS_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 18 });
 
-/** Exact 45 invoke command names expected by onboarding/loading UI and Web UI bridges. */
+/** Exact 50 invoke command names expected by onboarding/loading UI and Web UI bridges. */
 export const SHELL_IPC_COMMANDS = [
   "choose_surface",
   "codex_desktop_installed",
@@ -62,6 +62,11 @@ export const SHELL_IPC_COMMANDS = [
   "show_page_menu",
   "sidebar_browser_close",
   "sidebar_browser_ensure",
+  "sidebar_browser_import_cancel",
+  "sidebar_browser_import_list_sites",
+  "sidebar_browser_import_list_sources",
+  "sidebar_browser_import_manage",
+  "sidebar_browser_import_run",
   "sidebar_browser_nav_action",
   "sidebar_browser_navigate",
   "sidebar_browser_set_bounds",
@@ -227,6 +232,71 @@ export type SidebarBrowserEvent =
       kind: "closed";
     };
 
+export type SidebarCookieBrowserId = "chrome" | "arc" | "edge" | "brave" | "firefox" | "safari";
+
+export type SidebarCookieSourceUnavailableReason =
+  "windows_locked" | "safari_fda" | "linux_keyring" | "not_installed";
+
+export interface SidebarCookieBrowserProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly isDefault?: boolean;
+}
+
+export interface SidebarCookieBrowserSource {
+  readonly browserId: SidebarCookieBrowserId;
+  readonly label: string;
+  readonly available: boolean;
+  readonly requiresKeychain: boolean;
+  readonly unavailableReason?: SidebarCookieSourceUnavailableReason;
+  readonly profiles: readonly SidebarCookieBrowserProfile[];
+}
+
+export interface SidebarBrowserImportSourcesResult {
+  readonly platform: "darwin" | "win32" | "linux" | "other";
+  readonly sources: readonly SidebarCookieBrowserSource[];
+}
+
+export type SidebarCookieSiteGroup = "recent" | "older" | "sensitive";
+
+export interface SidebarCookieSiteSummary {
+  readonly site: string;
+  readonly group: SidebarCookieSiteGroup;
+  readonly cookieCount: number;
+  readonly lastUsedAt: number;
+  readonly alreadyImported: boolean;
+}
+
+export interface SidebarBrowserImportSitesResult {
+  readonly browserId: SidebarCookieBrowserId;
+  readonly profileId: string;
+  readonly sites: readonly SidebarCookieSiteSummary[];
+  readonly skippedGoogleCount: number;
+}
+
+export interface SidebarBrowserImportRunResult {
+  readonly status:
+    "imported" | "cancelled" | "keychain_denied" | "keychain_not_found" | "empty" | "failed";
+  readonly importedSites: readonly string[];
+  readonly importedCookieCount: number;
+  readonly skippedCookieCount: number;
+  readonly failedSites: readonly string[];
+  readonly message?: string;
+}
+
+export interface SidebarBrowserImportedSiteRecord {
+  readonly site: string;
+  readonly browserId: SidebarCookieBrowserId;
+  readonly browserLabel: string;
+  readonly profileId: string;
+  readonly profileName: string;
+  readonly importedAt: number;
+  readonly cookieCount: number;
+}
+
+export type SidebarBrowserImportManageParams =
+  { readonly action: "list" } | { readonly action: "remove"; readonly site: string };
+
 export interface DownloadStartParams {
   id: string;
   sessionId: string;
@@ -264,6 +334,22 @@ export interface NativeSidebarController {
   closeAll(): void;
   setZoomFactor(factor: number): void;
   hasActiveTab?(): boolean;
+}
+
+export interface NativeSidebarCookieImportController {
+  listSources(): Promise<SidebarBrowserImportSourcesResult>;
+  listSites(
+    browserId: SidebarCookieBrowserId,
+    profileId: string,
+  ): Promise<SidebarBrowserImportSitesResult>;
+  importSites(
+    browserId: SidebarCookieBrowserId,
+    profileId: string,
+    sites: readonly string[],
+  ): Promise<SidebarBrowserImportRunResult>;
+  cancel(): Promise<void>;
+  listImported(): Promise<SidebarBrowserImportedSiteRecord[]>;
+  removeImportedSite(site: string): Promise<SidebarBrowserImportedSiteRecord[]>;
 }
 
 export interface NativeDownloadController {

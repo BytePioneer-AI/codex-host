@@ -9,6 +9,7 @@ import {
   type NativeNotificationController,
   type NativeOcclusionBridge,
   type NativeSidebarController,
+  type NativeSidebarCookieImportController,
   type NativeTrayAndMenuController,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
@@ -74,6 +75,7 @@ import {
   createFallbackNotificationController,
   createFallbackOcclusionBridge,
   createFallbackSidebarController,
+  createFallbackSidebarCookieImportController,
   createFallbackTrayAndMenuController,
 } from "./stubs.js";
 import {
@@ -110,6 +112,8 @@ export class ShellApplication {
   private readonly recovery = new WebContentRecovery();
 
   private sidebar: NativeSidebarController = createFallbackSidebarController();
+  private cookieImport: NativeSidebarCookieImportController =
+    createFallbackSidebarCookieImportController();
   private downloads: NonNullable<NativeCapabilities["downloads"]> =
     createFallbackDownloadController();
   private notifications: NativeNotificationController = createFallbackNotificationController();
@@ -316,6 +320,7 @@ export class ShellApplication {
         mainWindow: this.mainWindow,
         sessionWindows: this.sessionWindows,
         sidebar: this.sidebar,
+        cookieImport: this.cookieImport,
         downloads: this.downloads,
         notifications: this.notifications,
         trayAndMenu: this.trayAndMenu,
@@ -608,6 +613,7 @@ export class ShellApplication {
         this.sidebar = nativeCap.sidebar;
         this.supportsSidebarBrowser = nativeCap.supportsSidebarBrowser ?? true;
       }
+      if (nativeCap.cookieImport) this.cookieImport = nativeCap.cookieImport;
       if (nativeCap.downloads) this.downloads = nativeCap.downloads;
       if (nativeCap.notifications) this.notifications = nativeCap.notifications;
       if (nativeCap.trayAndMenu) this.trayAndMenu = nativeCap.trayAndMenu;
@@ -997,6 +1003,7 @@ export class ShellApplication {
     this.disposeDownloadFallback = null;
     this.attachedDownloadSession = null;
     this.sidebar.closeAll();
+    void this.cookieImport.cancel();
     this.downloads.cancelAll();
     this.extensionWindows.closeAll();
     this.previewWindows?.closeAll();

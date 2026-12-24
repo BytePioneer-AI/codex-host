@@ -250,6 +250,11 @@ describe("three-tier origin IPC permission matrix", () => {
     "sidebar_browser_set_bounds",
     "sidebar_browser_nav_action",
     "sidebar_browser_close",
+    "sidebar_browser_import_list_sources",
+    "sidebar_browser_import_list_sites",
+    "sidebar_browser_import_run",
+    "sidebar_browser_import_cancel",
+    "sidebar_browser_import_manage",
     "list_system_fonts",
   ];
 

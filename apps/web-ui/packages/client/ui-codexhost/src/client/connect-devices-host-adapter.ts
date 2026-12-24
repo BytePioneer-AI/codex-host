@@ -15,6 +15,7 @@ import {
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
+  webActiveRoutesSchema,
   webAutostartStateSchema,
   webRelaySelfUpdateResultSchema,
   webRelayStateSchema,
@@ -35,6 +36,7 @@ import {
   type RemotePeerUpdateParams,
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
+  type WebAccessRouteKind,
   type WebAccessState,
   type WebAutostartState,
   type WebConnectDevicesAllowedMethod,
@@ -84,6 +86,7 @@ export interface DesktopConnectDevicesBridge {
 
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
+  activeRoutes(signal: AbortSignal): Promise<WebAccessRouteKind[]>;
   regenerate(): Promise<WebAccessState>;
   lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
@@ -204,6 +207,8 @@ export function createDesktopConnectDevicesHostAdapter(
     host: "desktop",
     accessToken: {
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
+      activeRoutes: async () =>
+        webActiveRoutesSchema.parse(await call("codexhost/accessRoutesGet")),
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
       lan: (enabled: boolean) =>

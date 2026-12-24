@@ -1,82 +1,81 @@
-/**
- * In-memory tracker of live authenticated remote access routes.
- *
- * Only coarse route kinds (`relay`, `self-hosted-relay`, `lan`, `tailscale-https`,
- * `tailscale-funnel`, `tailscale`, `public`) are counted—never IP addresses, hostnames,
- * credentials, or unused configuration.
- */
+/** Only coarse route kinds are retained, never addresses, headers or credentials. */
 import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
-import type { WebAccessRouteKind, WebRelayKind } from "@codexhost/shared-contracts";
-import { isLocalNetworkAddress } from "./network-urls.ts";
-import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
+import type {
+  WebAccessRouteKind,
+  WebNetworkAccessUrl,
+  WebRelayKind,
+  WebTailscaleState,
+} from "@codexhost/shared-contracts";
+import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
+import {
+  isLocalConnection,
+  isLoopbackAddress,
+  normalizedAddress,
+  type RequestTrust,
+} from "./request-trust.ts";
 
-function normalizedAddress(address: string | undefined): string {
-  const value = (address ?? "").trim().toLowerCase();
-  return value.startsWith("::ffff:") ? value.slice("::ffff:".length) : value;
-}
-
-function isLoopbackAddress(address: string): boolean {
-  return address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
+interface AccessEndpoints {
+  publicUrl?: string | undefined;
+  tailscale?: WebTailscaleState | undefined;
+  directUrls?: () => readonly WebNetworkAccessUrl[];
 }
 
 function isTailscaleIp(address: string): boolean {
-  const clean = normalizedAddress(address).split("%")[0] ?? "";
-  const family = isIP(clean);
-  if (family === 4) {
-    const [first, second] = clean.split(".").map(Number);
-    return first === 100 && second !== undefined && second >= 64 && second <= 127;
-  }
-  if (family === 6) {
-    try {
-      return new URL(`http://[${clean}]`).hostname.startsWith("[fd7a:115c:a1e0:");
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return isSharedAddressSpace(address) || normalizedAddress(address).startsWith("fd7a:115c:a1e0:");
 }
 
-function lastHeaderValue(value: string | string[] | undefined): string | undefined {
-  const text = Array.isArray(value) ? value.join(",") : value;
-  const last = text?.split(",").at(-1)?.trim();
-  return last === undefined || last === "" ? undefined : last;
+function matchesHost(host: string | undefined, url: string | undefined): boolean {
+  if (!host || !url || !URL.canParse(url)) return false;
+  const target = new URL(url);
+  const defaultPort = target.protocol === "https:" ? "443" : "80";
+  return host === target.host || (!target.port && host === `${target.host}:${defaultPort}`);
 }
 
-/**
- * Classifies an authenticated incoming Web connection into its Connect Devices route kind.
- * Returns `null` for direct local loopback access from this computer.
- */
+/** Attribute only accepted connections. An ambiguous proxy is not evidence for either card. */
 export function classifyRemoteAccessRoute(
   request: IncomingMessage,
   trust: RequestTrust,
   activeRelayKind: WebRelayKind,
+  endpoints: AccessEndpoints = {},
 ): WebAccessRouteKind | null {
   if (isLocalConnection(request)) return null;
   if (trust.isRelay(request)) {
     return activeRelayKind === "self-hosted" ? "self-hosted-relay" : "relay";
   }
-  if (trust.isExplicitTrustedProxy(request)) {
-    return "public";
-  }
   const peer = normalizedAddress(request.socket.remoteAddress);
-  if (trust.trustLoopback && isLoopbackAddress(peer)) {
-    const forwardedClient = lastHeaderValue(request.headers["x-forwarded-for"]);
-    if (forwardedClient && isTailscaleIp(forwardedClient)) {
-      return "tailscale-https";
-    }
-    return "tailscale-funnel";
+  if (!peer) return null;
+  const loopback = isLoopbackAddress(peer);
+  const proxy = trust.isExplicitTrustedProxy(request);
+  if (loopback || proxy) {
+    const host = trust.requestHost(request)?.toLowerCase();
+    const viaPublic = proxy && matchesHost(host, endpoints.publicUrl);
+    const { tailscale } = endpoints;
+    const viaTailscale =
+      loopback &&
+      trust.trustLoopback &&
+      tailscale?.status === "serving" &&
+      matchesHost(host, tailscale.url);
+    if (!viaTailscale) return viaPublic ? "public" : null;
+    if (viaPublic) return null;
+    if (!tailscale.funnel) return "tailscale-https";
+    // Serve and Funnel share a hostname. Without a forwarded address we only see the proxy.
+    const client = normalizedAddress(trust.clientAddress(request));
+    if (isIP(client) === 0 || isLoopbackAddress(client)) return null;
+    return isTailscaleIp(client) ? "tailscale-https" : "tailscale-funnel";
   }
-  if (isTailscaleIp(peer)) {
-    const local = normalizedAddress(request.socket.localAddress);
-    if (peer.includes(":") || local === "" || trust.tailscaleAddresses.has(local)) {
-      return "tailscale";
-    }
+
+  const local = normalizedAddress(request.socket.localAddress);
+  if (isTailscaleIp(peer) && trust.tailscaleAddresses.has(local)) return "tailscale";
+  if (!isLocalNetworkAddress(peer)) return "public";
+  // Use the listener's own advertised interface kind, including its explicit-bind rules.
+  const url = `http://${local}:${String(request.socket.localPort)}/`;
+  try {
+    return endpoints.directUrls?.().find((entry) => entry.url === url)?.kind ?? "lan";
+  } catch {
+    // An OS interface lookup failure must not interrupt an authenticated WebSocket.
+    return null;
   }
-  if (peer !== "" && !isLocalNetworkAddress(peer)) {
-    return "public";
-  }
-  return "lan";
 }
 
 export interface CloseableConnection {
@@ -86,18 +85,13 @@ export interface CloseableConnection {
 export class ActiveAccessRoutes {
   private readonly counts = new Map<WebAccessRouteKind, number>();
 
-  track(route: WebAccessRouteKind, connection: CloseableConnection): () => void {
+  track(route: WebAccessRouteKind, connection: CloseableConnection): void {
     this.counts.set(route, (this.counts.get(route) ?? 0) + 1);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
+    connection.once("close", () => {
       const next = (this.counts.get(route) ?? 1) - 1;
       if (next <= 0) this.counts.delete(route);
       else this.counts.set(route, next);
-    };
-    connection.once("close", release);
-    return release;
+    });
   }
 
   activeRoutes(): WebAccessRouteKind[] {

@@ -20,8 +20,8 @@ export interface RouteBadge {
 export function resolveRouteBadge(
   kind: WebAccessRouteKind,
   data: WebAccessState,
+  activeRoutes: readonly WebAccessRouteKind[] = [],
 ): RouteBadge | null {
-  const activeRoutes = data.activeRoutes ?? [];
   const liveInUse =
     kind === "tailscale-https"
       ? activeRoutes.includes("tailscale-https") || activeRoutes.includes("tailscale")

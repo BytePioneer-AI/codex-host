@@ -33,27 +33,27 @@ describe("resolveRouteBadge", () => {
         enabled: true,
         state: { status: "connected", protocol: "v2", url: "https://app.chost.dev/" },
       },
-      activeRoutes: ["relay"],
     };
 
-    expect(resolveRouteBadge("relay", state)).toEqual({
+    const routes = ["relay"] as const;
+    expect(resolveRouteBadge("relay", state, routes)).toEqual({
       label: "connectDevices.relay.inUse",
       tone: "success",
       inUse: true,
     });
-    expect(resolveRouteBadge("lan", state)).toEqual({
+    expect(resolveRouteBadge("lan", state, routes)).toEqual({
       label: "connectDevices.routeStatus.enabled",
       tone: "neutral",
       inUse: false,
     });
-    expect(resolveRouteBadge("public", state)).toEqual({
+    expect(resolveRouteBadge("public", state, routes)).toEqual({
       label: "connectDevices.routeStatus.configured",
       tone: "neutral",
       inUse: false,
     });
     // Passive Tailscale IP from 0.0.0.0 without Serve and virtual bridges are not marked active.
-    expect(resolveRouteBadge("tailscale-https", state)).toBeNull();
-    expect(resolveRouteBadge("virtual", state)).toBeNull();
+    expect(resolveRouteBadge("tailscale-https", state, routes)).toBeNull();
+    expect(resolveRouteBadge("virtual", state, routes)).toBeNull();
   });
 
   it("distinguishes relay ready, connecting, unavailable, and stopped states instead of marking failed relays In use", () => {
@@ -139,11 +139,7 @@ describe("resolveRouteBadge", () => {
       inUse: false,
     });
 
-    const liveTailscaleIpState: WebAccessState = {
-      ...baseState(),
-      activeRoutes: ["tailscale"],
-    };
-    expect(resolveRouteBadge("tailscale-https", liveTailscaleIpState)).toEqual({
+    expect(resolveRouteBadge("tailscale-https", baseState(), ["tailscale"])).toEqual({
       label: "connectDevices.relay.inUse",
       tone: "success",
       inUse: true,

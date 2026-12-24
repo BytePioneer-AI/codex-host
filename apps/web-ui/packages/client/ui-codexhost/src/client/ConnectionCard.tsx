@@ -23,8 +23,8 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
+  WebAccessRouteKind,
   WebAccessState,
-  WebNetworkAccessUrl,
   WebRelayProtocol,
   WebRelayV2Node,
 } from "@codexhost/shared-contracts";
@@ -37,11 +37,12 @@ import {
   type WebRelaySetSettings,
 } from "./relay-v2-link.ts";
 import { SelfHostedRelayHelp } from "./SelfHostedRelayHelp.tsx";
-import { resolveRouteBadge, type RouteBadge } from "./route-badge.ts";
+import { resolveRouteBadge } from "./route-badge.ts";
+import { useActiveAccessRoutes } from "./use-active-access-routes.ts";
 import css from "./ConnectDevicesSection.module.css";
 
 type Translate = PropsLocale<"codexhostImport">["t"];
-type Kind = WebNetworkAccessUrl["kind"] | "self-hosted-relay";
+type Kind = WebAccessRouteKind;
 const LABEL = {
   public: "connectDevices.kindPublic",
   relay: "connectDevices.relay.title",
@@ -108,6 +109,7 @@ export function ConnectionCard({
   t: Translate;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
+  const activeRoutes = useActiveAccessRoutes(adapter.accessToken);
   const { networkUrls, tailscale, background, secret, relay } = data;
   const relayMethod = relay?.kind === "self-hosted" ? "self-hosted-relay" : "relay";
   const addresses = [
@@ -235,8 +237,6 @@ export function ConnectionCard({
     if (methodInExtras) setExtrasOpen(true);
   }, [methodInExtras]);
 
-  const routeBadge = (kind: Kind): RouteBadge | null => resolveRouteBadge(kind, data);
-
   const routeHost = (kind: Kind): string | undefined => {
     if (isRelay(kind)) {
       if (kind === "relay") return undefined;
@@ -259,7 +259,8 @@ export function ConnectionCard({
 
   const primaryOption = (kind: Kind): ReactNode => {
     const checked = kind === "tailscale-https" ? tailscaleChosen : method === kind;
-    const badge = routeBadge(kind);
+    const badge = resolveRouteBadge(kind, data, activeRoutes);
+    const announce = kind === relayMethod && !checked;
     const methodIcon = METHOD_ICON[kind];
     return (
       <label
@@ -283,7 +284,11 @@ export function ConnectionCard({
           </span>
         )}
         <span className={css.routeText}>
-          <span className={css.routeTitle}>
+          <span
+            className={css.routeTitle}
+            aria-live={announce ? "polite" : undefined}
+            aria-atomic={announce || undefined}
+          >
             <span>{t(LABEL[kind])}</span>
             {badge !== null && <Tag tone={badge.tone}>{t(badge.label)}</Tag>}
           </span>
@@ -298,7 +303,7 @@ export function ConnectionCard({
 
   const advancedOption = (kind: Kind): ReactNode => {
     const checked = method === kind;
-    const badge = routeBadge(kind);
+    const badge = resolveRouteBadge(kind, data, activeRoutes);
     return (
       <label
         key={kind}

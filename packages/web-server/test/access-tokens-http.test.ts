@@ -344,6 +344,7 @@ it("allows remote token reads and rotates the caller cookie on remote regenerati
       cookie: remoteCookie,
     },
   );
+  assert.equal(Object.hasOwn(resultOf(viaCookie).value ?? {}, "activeRoutes"), false);
   const second = (resultOf(viaCookie).value as unknown as AccessState).secret;
   assert.notEqual(second, secret);
   const rotatedHeader = String(viaCookie.headers["set-cookie"] ?? "");
@@ -441,8 +442,22 @@ it("trusts forwarding headers only from a configured proxy", async (t) => {
     403,
   );
 
-  const proxied = await start(t, ["--trusted-proxy", "127.0.0.1"]);
+  const proxied = await start(t, ["--trusted-proxy", "127.0.0.1", "--public-url", forged.origin]);
   const named = await proxied.access();
+  // Old Desktop and Console clients strictly validate both token responses.
+  assert.equal(Object.hasOwn(named, "activeRoutes"), false);
+  const routes = async () =>
+    resultOf(await rpcCall(proxied.base, "codexhost/accessRoutesGet", {}, bearer(LOCAL_TOKEN)))
+      .value;
+  const socket = new WebSocket(new URL("/api/remote.mux", proxied.base), {
+    headers: { ...forged, ...bearer(named.secret) },
+  });
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  assert.deepEqual(await routes(), ["public"]);
+  socket.close();
+  await once(socket, "close");
+  assert.deepEqual(await routes(), []);
   const login = await send(proxied.base, "/api/auth/login", {
     method: "POST",
     headers: forged,
@@ -630,6 +645,10 @@ it("refuses management and keeps push subscriptions working with authentication 
   const base = new URL(url);
   assert.equal(
     resultOf(await rpcCall(base, "codexhost/accessTokenGet", {}, {})).error?.code,
+    "auth/disabled",
+  );
+  assert.equal(
+    resultOf(await rpcCall(base, "codexhost/accessRoutesGet", {}, {})).error?.code,
     "auth/disabled",
   );
   const subscribed = resultOf(

@@ -92,6 +92,7 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
+  type WebTailscaleState,
 } from "@codexhost/shared-contracts";
 import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
@@ -102,7 +103,11 @@ import {
 } from "./peer-terminals-http.ts";
 import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
-import { ActiveAccessRoutes, classifyRemoteAccessRoute } from "./active-access-routes.ts";
+import {
+  ActiveAccessRoutes,
+  classifyRemoteAccessRoute,
+  type CloseableConnection,
+} from "./active-access-routes.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
 import {
@@ -967,10 +972,18 @@ const webTelemetry = new WebProductTelemetry({
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
 const activeAccessRoutes = new ActiveAccessRoutes();
+let tailscaleEndpoint: WebTailscaleState | undefined;
+function onTailscaleState(state: WebTailscaleState): void {
+  trust.trustLoopback = state.status === "serving";
+  tailscaleEndpoint = state.status === "serving" ? state : undefined;
+}
+function directUrls(host = listenHost) {
+  return networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses);
+}
 async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
   const host = listenHost;
-  trust.trustLoopback = tailscale.status === "serving";
+  onTailscaleState(tailscale);
   trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
   if (tailscale.status === "serving") {
@@ -999,9 +1012,8 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
           ? [{ kind: "relay" as const, url: relay.state.url }]
           : []),
         ...serve,
-        ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
+        ...directUrls(host),
       ],
-      activeRoutes: activeAccessRoutes.activeRoutes(),
       ...(background
         ? {
             directCandidates: networkAccessUrls(
@@ -1020,9 +1032,8 @@ async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
 }
 registerAccessTokenRpc(rpc, accessTokens, {
   port: () => listeningPort,
-  onTailscaleState: (state) => {
-    trust.trustLoopback = state.status === "serving";
-  },
+  activeRoutes: () => activeAccessRoutes.activeRoutes(),
+  onTailscaleState,
   access: async () => {
     const [{ host, access }, autostart] = await Promise.all([
       readNetworkAccessSnapshot({ forceRefresh: true }),
@@ -1615,17 +1626,24 @@ server.on("upgrade", (request, socket, head) => {
     auth === undefined
       ? isLocalConnection(request)
       : upgradeCredential === LOCAL_CREDENTIAL && isLocalConnection(request);
+  const trackUpgrade = (ws: CloseableConnection) => {
+    if (upgradeCredential === undefined || upgradeLocal) return;
+    const route = classifyRemoteAccessRoute(request, trust, relay.access.kind, {
+      publicUrl: publicUrls[0]?.url,
+      tailscale: tailscaleEndpoint,
+      directUrls,
+    });
+    if (route !== null) activeAccessRoutes.track(route, ws);
+  };
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
-    const activeRoute = classifyRemoteAccessRoute(request, trust, relay.access.kind);
     wss.handleUpgrade(request, socket, head, (ws) => {
-      if (activeRoute !== null) activeAccessRoutes.track(activeRoute, ws);
+      trackUpgrade(ws);
       streams.attach(ws, trust.isRelay(request), upgradeLocal);
     });
   } else if (path === PEER_TERMINALS_MUX_PATH) {
-    const activeRoute = classifyRemoteAccessRoute(request, trust, relay.access.kind);
-    if (activeRoute !== null) activeAccessRoutes.track(activeRoute, socket);
     upgradePeerTerminalsMux(request, socket, head, upgradeCredential, wss, {
+      onUpgrade: trackUpgrade,
       ...(dsh ? { dsh } : {}),
       resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,
     });
@@ -1830,9 +1848,7 @@ if (accessTokens !== undefined && local) {
   stopTailscaleRefresh = startTailscaleTrustRefresh({
     port,
     ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
-    onTrustLoopback: (trusted) => {
-      trust.trustLoopback = trusted;
-    },
+    onTailscaleState,
   });
 }
 const printStartup = (qrCode?: string) =>

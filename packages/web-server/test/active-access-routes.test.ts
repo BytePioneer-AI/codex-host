@@ -4,6 +4,7 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { describe, it } from "node:test";
 import { ActiveAccessRoutes, classifyRemoteAccessRoute } from "../src/active-access-routes.ts";
+import { networkAccessUrls } from "../src/network-urls.ts";
 import {
   RELAY_V2_BRIDGE_HEADER,
   relayV2BridgeHeaderValue,
@@ -61,7 +62,8 @@ describe("classifyRemoteAccessRoute", () => {
         "x-forwarded-proto": "https",
       },
     });
-    assert.equal(classifyRemoteAccessRoute(proxied, proxyTrust, "official"), "public");
+    const routes = { publicUrl: "https://code.example.com/" };
+    assert.equal(classifyRemoteAccessRoute(proxied, proxyTrust, "official", routes), "public");
 
     const directPublic = fakeRequest({
       remoteAddress: "203.0.113.20",
@@ -71,10 +73,59 @@ describe("classifyRemoteAccessRoute", () => {
     assert.equal(classifyRemoteAccessRoute(directPublic, proxyTrust, "official"), "public");
   });
 
+  it("does not credit a shared loopback proxy to the wrong public endpoint", () => {
+    const trust = new RequestTrust("127.0.0.1", { internetPeers: true });
+    trust.trustLoopback = true;
+    const classify = (host: string, publicUrl = "https://code.example.com/") =>
+      classifyRemoteAccessRoute(
+        fakeRequest({
+          headers: {
+            host: "127.0.0.1:4400",
+            "x-forwarded-host": host,
+            "x-forwarded-for": "203.0.113.8",
+          },
+        }),
+        trust,
+        "official",
+        {
+          publicUrl,
+          tailscale: { status: "serving", url: "https://box.tailnet.ts.net/", funnel: true },
+        },
+      );
+    assert.equal(classify("box.tailnet.ts.net"), "tailscale-funnel");
+    assert.equal(classify("code.example.com"), "public");
+    assert.equal(classify("unknown.example.com"), null);
+    assert.equal(classify("box.tailnet.ts.net", "https://box.tailnet.ts.net/"), null);
+  });
+
+  it("matches the receiving interface to the advertised route before falling back to LAN", () => {
+    const trust = new RequestTrust(undefined);
+    const directUrls = () =>
+      networkAccessUrls("0.0.0.0", 4400, {
+        docker0: [
+          {
+            address: "172.17.0.1",
+            family: "IPv4",
+            internal: false,
+            netmask: "",
+            mac: "",
+            cidr: null,
+          },
+        ],
+      });
+    const request = fakeRequest({ remoteAddress: "172.17.0.2", localAddress: "::ffff:172.17.0.1" });
+    assert.equal(classifyRemoteAccessRoute(request, trust, "official", { directUrls }), "virtual");
+  });
+
   it("distinguishes Tailscale Serve, Funnel, Tailscale IP, and LAN", () => {
     const trust = new RequestTrust(undefined);
     trust.trustLoopback = true;
     trust.tailscaleAddresses = new Set(["100.64.0.2"]);
+    const tailscale = {
+      status: "serving",
+      url: "https://box.tailnet.ts.net/",
+      funnel: false,
+    } as const;
 
     const serveReq = fakeRequest({
       remoteAddress: "127.0.0.1",
@@ -83,7 +134,10 @@ describe("classifyRemoteAccessRoute", () => {
         "x-forwarded-for": "100.64.0.9",
       },
     });
-    assert.equal(classifyRemoteAccessRoute(serveReq, trust, "official"), "tailscale-https");
+    assert.equal(
+      classifyRemoteAccessRoute(serveReq, trust, "official", { tailscale }),
+      "tailscale-https",
+    );
 
     const funnelReq = fakeRequest({
       remoteAddress: "127.0.0.1",
@@ -92,7 +146,15 @@ describe("classifyRemoteAccessRoute", () => {
         "x-forwarded-for": "198.51.100.4",
       },
     });
-    assert.equal(classifyRemoteAccessRoute(funnelReq, trust, "official"), "tailscale-funnel");
+    // An enabled Funnel still accepts tailnet clients on the same host.
+    const shared = { tailscale: { ...tailscale, funnel: true } };
+    assert.equal(
+      classifyRemoteAccessRoute(funnelReq, trust, "official", shared),
+      "tailscale-funnel",
+    );
+    assert.equal(classifyRemoteAccessRoute(serveReq, trust, "official", shared), "tailscale-https");
+    const noClient = fakeRequest({ headers: { host: "box.tailnet.ts.net" } });
+    assert.equal(classifyRemoteAccessRoute(noClient, trust, "official", shared), null);
 
     const tsIpReq = fakeRequest({
       remoteAddress: "100.64.0.9",

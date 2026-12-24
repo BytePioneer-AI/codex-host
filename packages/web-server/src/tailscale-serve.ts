@@ -70,7 +70,7 @@ export function startTailscaleTrustRefresh(options: {
   candidates?: readonly string[];
   hasCli?: () => Promise<boolean>;
   readServeState?: () => Promise<WebTailscaleState>;
-  onTrustLoopback: (trusted: boolean) => void;
+  onTailscaleState: (state: WebTailscaleState) => void;
 }): () => void {
   const intervalMs = options.intervalMs ?? TAILSCALE_TRUST_REFRESH_MS;
   const candidates = options.candidates ?? CLI_CANDIDATES;
@@ -87,10 +87,10 @@ export function startTailscaleTrustRefresh(options: {
       if (stopped) return;
       try {
         if (!(await hasCli())) {
-          if (!stopped) options.onTrustLoopback(false);
+          if (!stopped) options.onTailscaleState({ status: "not-installed" });
         } else {
           const next = await readServeState();
-          if (!stopped) options.onTrustLoopback(next.status === "serving");
+          if (!stopped) options.onTailscaleState(next);
         }
       } catch {
         // Transient probe failures leave existing trust state untouched until the next tick.

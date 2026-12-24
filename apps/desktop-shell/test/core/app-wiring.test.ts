@@ -248,6 +248,7 @@ const mockEnv = vi.hoisted(() => {
   const cookieImportCancelSpy = vi.fn(async () => {});
   const cookieImportListImportedSpy = vi.fn(async () => []);
   const cookieImportRemoveImportedSiteSpy = vi.fn(async () => []);
+  const cookieImportFindOfferSpy = vi.fn(async (_url: string) => null);
   const downloadStartSpy = vi.fn(async () => {});
   const notificationGetStateSpy = vi.fn(async () => ({
     enabled: initialNotificationState.enabled,
@@ -278,6 +279,7 @@ const mockEnv = vi.hoisted(() => {
           cancel: cookieImportCancelSpy,
           listImported: cookieImportListImportedSpy,
           removeImportedSite: cookieImportRemoveImportedSiteSpy,
+          findOffer: cookieImportFindOfferSpy,
         },
         downloads: {
           start: downloadStartSpy,
@@ -354,6 +356,7 @@ const mockEnv = vi.hoisted(() => {
     cookieImportCancelSpy,
     cookieImportListImportedSpy,
     cookieImportRemoveImportedSiteSpy,
+    cookieImportFindOfferSpy,
     downloadStartSpy,
     notificationGetStateSpy,
     getCapturedNativeHost: () => capturedNativeHost,
@@ -398,6 +401,7 @@ const mockEnv = vi.hoisted(() => {
       cookieImportCancelSpy.mockClear();
       cookieImportListImportedSpy.mockClear();
       cookieImportRemoveImportedSiteSpy.mockClear();
+      cookieImportFindOfferSpy.mockClear();
       downloadStartSpy.mockClear();
       notificationGetStateSpy.mockClear();
       capturedNativeHost = null;
@@ -950,6 +954,30 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     });
     expect(mockEnv.cookieImportRemoveImportedSiteSpy).toHaveBeenCalledWith("github.com");
 
+    await invokeIpc("sidebar_browser_import_find_offer", mainWin.webContents, `${homeOrigin}/`, {
+      url: "https://github.com/login",
+    });
+    expect(mockEnv.cookieImportFindOfferSpy).toHaveBeenCalledWith("https://github.com/login");
+
+    // Empty, non-string, or oversized (> 16384) URL safely resolves to null without throwing
+    mockEnv.cookieImportFindOfferSpy.mockClear();
+    expect(
+      await invokeIpc("sidebar_browser_import_find_offer", mainWin.webContents, `${homeOrigin}/`, {
+        url: "",
+      }),
+    ).toBeNull();
+    expect(
+      await invokeIpc("sidebar_browser_import_find_offer", mainWin.webContents, `${homeOrigin}/`, {
+        url: 123,
+      }),
+    ).toBeNull();
+    expect(
+      await invokeIpc("sidebar_browser_import_find_offer", mainWin.webContents, `${homeOrigin}/`, {
+        url: `https://example.com/${"a".repeat(16_385)}`,
+      }),
+    ).toBeNull();
+    expect(mockEnv.cookieImportFindOfferSpy).not.toHaveBeenCalled();
+
     // Parameter validation rejects invalid browserId, path-traversal profileId, and invalid manage action
     await expect(
       invokeIpc("sidebar_browser_import_list_sites", mainWin.webContents, `${homeOrigin}/`, {
@@ -978,6 +1006,11 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     mainWin.webContents.emit("did-navigate", {}, remoteUrl, 200, "OK");
     await expect(
       invokeIpc("sidebar_browser_import_list_sources", mainWin.webContents, remoteUrl),
+    ).rejects.toThrow(/not authorized/);
+    await expect(
+      invokeIpc("sidebar_browser_import_find_offer", mainWin.webContents, remoteUrl, {
+        url: "https://github.com/",
+      }),
     ).rejects.toThrow(/not authorized/);
 
     // cleanupSync cancels any active import

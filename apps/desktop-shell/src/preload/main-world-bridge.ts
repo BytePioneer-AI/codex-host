@@ -821,6 +821,8 @@ export function installMainWorldBridge(
                   action: "remove",
                   site: String(site ?? ""),
                 }),
+              findOffer: (url: string) =>
+                invoke("sidebar_browser_import_find_offer", { url: String(url ?? "") }),
             }),
           }),
         });

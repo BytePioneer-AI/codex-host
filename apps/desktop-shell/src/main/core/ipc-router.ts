@@ -7,6 +7,7 @@ import {
   type NotificationSendPayload,
   type ShellIpcCommand,
   type SidebarBrowserBounds,
+  type SidebarBrowserCookieOffer,
   type SidebarBrowserImportManageParams,
   type SidebarBrowserImportRunResult,
   type SidebarBrowserImportSitesResult,
@@ -106,6 +107,7 @@ export interface ShellIpcHandlers {
   sidebarBrowserImportManage(
     params: SidebarBrowserImportManageParams,
   ): Promise<SidebarBrowserImportedSiteRecord[]>;
+  sidebarBrowserImportFindOffer(url: string): Promise<SidebarBrowserCookieOffer | null>;
   listSystemFonts(): Promise<string[]>;
 }
 
@@ -145,6 +147,7 @@ const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
 const MAX_COOKIE_PROFILE_ID_LEN = 256;
 const MAX_COOKIE_IMPORT_SITES = 200;
 const MAX_COOKIE_SITE_LEN = 255;
+const MAX_COOKIE_OFFER_URL_LEN = 16_384;
 
 function parseSidebarAction(raw: unknown): SidebarBrowserNavAction {
   if (raw === "back" || raw === "forward" || raw === "reload") {
@@ -230,6 +233,14 @@ function parseCookieImportManage(args: Record<string, unknown>): SidebarBrowserI
     return { action: "remove", site: parseCookieSite(args.site) };
   }
   throw new Error(`Unsupported cookie import manage action: ${String(args.action)}`);
+}
+
+function parseCookieOfferUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > MAX_COOKIE_OFFER_URL_LEN) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void {
@@ -388,6 +399,10 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.sidebarBrowserImportCancel();
       case "sidebar_browser_import_manage":
         return handlers.sidebarBrowserImportManage(parseCookieImportManage(args));
+      case "sidebar_browser_import_find_offer": {
+        const url = parseCookieOfferUrl(args.url);
+        return url === null ? null : handlers.sidebarBrowserImportFindOffer(url);
+      }
       case "list_system_fonts":
         return handlers.listSystemFonts();
     }

@@ -24,6 +24,7 @@ import {
 } from "../../src/main/native/cookie-import/firefox.js";
 import {
   IMPORTED_SITES_METADATA_FILE,
+  SITE_INDEX_TTL_MS,
   createSidebarCookieImportController,
   type SidebarCookieSessionLike,
 } from "../../src/main/native/cookie-import/index.js";
@@ -1139,5 +1140,390 @@ describe("createSidebarCookieImportController end-to-end", () => {
       expect(fs.existsSync(markerFile)).toBe(true);
       expect(fs.readFileSync(markerFile, "utf8")).toBe("received-cancel");
     });
+  });
+
+  it("findOffer picks the most recently used browser profile across browsers with zero Keychain, respects HttpOnly/URL filters, SWR cache, and import/remove transitions", async () => {
+    const dataDir = makeTempDir();
+    const fakeHome = makeTempDir();
+    const appSupport = path.join(fakeHome, "Library", "Application Support");
+    let currentNowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const futureUtc = unixMsToChromiumUtc(currentNowMs + 7 * 24 * 3600 * 1000);
+    const futureSec = Math.floor(currentNowMs / 1000) + 7 * 24 * 3600;
+    const tOlderMs = currentNowMs - 4 * 3600 * 1000;
+    const tNewerMs = currentNowMs - 60 * 1000;
+
+    // 1. Chrome (Default: github.com older, linear.app recent; Profile 1: corrupted DB must be skipped)
+    const chromeRoot = path.join(appSupport, "Google", "Chrome");
+    const chromeDefaultNet = path.join(chromeRoot, "Default", "Network");
+    const chromeBrokenNet = path.join(chromeRoot, "Profile 1", "Network");
+    fs.mkdirSync(chromeDefaultNet, { recursive: true });
+    fs.mkdirSync(chromeBrokenNet, { recursive: true });
+    fs.writeFileSync(path.join(chromeBrokenNet, "Cookies"), "not-a-valid-sqlite-database");
+    fs.writeFileSync(
+      path.join(chromeRoot, "Local State"),
+      JSON.stringify({
+        profile: {
+          last_active_profiles: ["Default", "Profile 1"],
+          info_cache: {
+            Default: { name: "Work" },
+            "Profile 1": { name: "Broken" },
+          },
+        },
+      }),
+    );
+
+    const chromeDb = new DatabaseSync(path.join(chromeDefaultNet, "Cookies"));
+    try {
+      chromeDb.exec(`
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO meta (key, value) VALUES ('version', '24');
+        CREATE TABLE cookies (
+          creation_utc INTEGER NOT NULL,
+          host_key TEXT NOT NULL,
+          top_frame_site_key TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL,
+          value TEXT NOT NULL DEFAULT '',
+          encrypted_value BLOB NOT NULL DEFAULT X'',
+          path TEXT NOT NULL DEFAULT '/',
+          expires_utc INTEGER NOT NULL DEFAULT 0,
+          is_secure INTEGER NOT NULL DEFAULT 0,
+          is_httponly INTEGER NOT NULL DEFAULT 0,
+          last_access_utc INTEGER NOT NULL DEFAULT 0,
+          samesite INTEGER NOT NULL DEFAULT -1
+        );
+      `);
+      const ins = chromeDb.prepare(
+        "INSERT INTO cookies (creation_utc, host_key, name, value, expires_utc, is_secure, is_httponly, last_access_utc, samesite) VALUES (?, ?, ?, ?, ?, 1, 1, ?, 1)",
+      );
+      ins.run(
+        unixMsToChromiumUtc(tOlderMs),
+        ".github.com",
+        "gh_sess",
+        "chrome-older",
+        futureUtc,
+        unixMsToChromiumUtc(tOlderMs),
+      );
+      ins.run(
+        unixMsToChromiumUtc(tNewerMs),
+        ".linear.app",
+        "lin_sess",
+        "chrome-linear",
+        futureUtc,
+        unixMsToChromiumUtc(tNewerMs),
+      );
+      // Equal-timestamp tie-break test: Chrome appears before Firefox in macOS discovery order
+      ins.run(
+        unixMsToChromiumUtc(tOlderMs),
+        ".tiebreak.dev",
+        "tb_sess",
+        "chrome-tie",
+        futureUtc,
+        unixMsToChromiumUtc(tOlderMs),
+      );
+    } finally {
+      chromeDb.close();
+    }
+
+    // 2. Firefox (github.com NEWER than Chrome -> Firefox must win for github.com; tiebreak.dev equal -> Chrome keeps win)
+    const ffRoot = path.join(appSupport, "Firefox");
+    const ffProfile = path.join(ffRoot, "Profiles", "ff.default");
+    fs.mkdirSync(ffProfile, { recursive: true });
+    fs.writeFileSync(
+      path.join(ffRoot, "profiles.ini"),
+      "[Profile0]\nName=Main Firefox\nIsRelative=1\nPath=Profiles/ff.default\nDefault=1\n",
+    );
+    const ffDbPath = path.join(ffProfile, "cookies.sqlite");
+    const ffDb = new DatabaseSync(ffDbPath);
+    try {
+      ffDb.exec(`
+        CREATE TABLE moz_cookies (
+          originAttributes TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL,
+          value TEXT NOT NULL,
+          host TEXT NOT NULL,
+          path TEXT NOT NULL DEFAULT '/',
+          expiry INTEGER NOT NULL DEFAULT 0,
+          lastAccessed INTEGER NOT NULL DEFAULT 0,
+          creationTime INTEGER NOT NULL DEFAULT 0,
+          isSecure INTEGER NOT NULL DEFAULT 0,
+          isHttpOnly INTEGER NOT NULL DEFAULT 0,
+          sameSite INTEGER NOT NULL DEFAULT 1
+        );
+      `);
+      const ins = ffDb.prepare(
+        "INSERT INTO moz_cookies VALUES ('', ?, ?, ?, '/', ?, ?, ?, 1, 1, 1)",
+      );
+      ins.run("gh_sess", "ff-gh-val", ".github.com", futureSec, tNewerMs * 1000, tNewerMs * 1000);
+      ins.run("gh_extra", "ff-extra", ".github.com", futureSec, tNewerMs * 1000, tNewerMs * 1000);
+      ins.run("tb_sess", "ff-tie", ".tiebreak.dev", futureSec, tOlderMs * 1000, tOlderMs * 1000);
+    } finally {
+      ffDb.close();
+    }
+
+    const fakeSession = createFakeCookieSession();
+    const readKeychainPassword = vi.fn(async () => {
+      throw new Error("Keychain must never be called during findOffer");
+    });
+    const baseRunner = createCookieImportTaskRunner({ readKeychainPassword });
+    const buildIndexCalls: number[] = [];
+    const runWorkerTask: typeof baseRunner = async (task, signal) => {
+      if (task.kind === "buildSiteIndex") {
+        buildIndexCalls.push(currentNowMs);
+      }
+      return baseRunner(task, signal);
+    };
+
+    const controller = createSidebarCookieImportController(
+      { dataDir },
+      {
+        getSidebarSession: () => fakeSession.session,
+        now: () => currentNowMs,
+        discoveryEnv: { platform: "darwin", homeDir: fakeHome },
+        runWorkerTask,
+      },
+    );
+
+    // Concurrent cold calls share a single buildSiteIndex worker invocation (single-flight)
+    const [ghOffer, linOffer, tieOffer] = await Promise.all([
+      controller.findOffer("https://gist.github.com/user/123"),
+      controller.findOffer("https://linear.app/team/issue"),
+      controller.findOffer("https://app.tiebreak.dev/home"),
+    ]);
+
+    expect(buildIndexCalls).toHaveLength(1);
+    expect(readKeychainPassword).not.toHaveBeenCalled();
+
+    // Firefox wins for github.com (newer lastUsedAt) and DTO omits lastUsedAt
+    expect(ghOffer).toEqual({
+      site: "github.com",
+      browserId: "firefox",
+      browserLabel: "Firefox",
+      profileId: "ff.default",
+      profileName: "Main Firefox",
+      requiresKeychain: false,
+      cookieCount: 2,
+    });
+    expect("lastUsedAt" in (ghOffer as unknown as Record<string, unknown>)).toBe(false);
+
+    // Chrome wins for linear.app (only in Chrome) and tiebreak.dev (equal timestamp, earlier order)
+    expect(linOffer).toEqual({
+      site: "linear.app",
+      browserId: "chrome",
+      browserLabel: "Google Chrome",
+      profileId: "Default",
+      profileName: "Work",
+      requiresKeychain: true,
+      cookieCount: 1,
+    });
+    expect(tieOffer?.browserId).toBe("chrome");
+
+    // Google sites, localhost, IPs, non-http(s), userinfo, and invalid URLs always return null
+    for (const ignoredUrl of [
+      "https://accounts.google.com/signin",
+      "https://www.youtube.com/watch?v=1",
+      "http://localhost:3000/",
+      "http://127.0.0.1:4400/",
+      "http://[::1]:4400/",
+      "file:///etc/passwd",
+      "about:blank",
+      "javascript:alert(1)",
+      "https://user:pass@github.com/",
+      "",
+      "not-a-url",
+    ]) {
+      expect(await controller.findOffer(ignoredUrl), ignoredUrl).toBeNull();
+    }
+
+    // Non-HttpOnly or expired HttpOnly cookies in sidebar session do NOT suppress the offer
+    fakeSession.stored.push(
+      {
+        name: "theme",
+        value: "dark",
+        domain: ".github.com",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: false,
+        session: false,
+        expirationDate: futureSec,
+        sameSite: "lax",
+      },
+      {
+        name: "expired_sid",
+        value: "old",
+        domain: ".github.com",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        session: false,
+        expirationDate: Math.floor(currentNowMs / 1000) - 60,
+        sameSite: "lax",
+      },
+    );
+    expect(await controller.findOffer("https://github.com/")).toMatchObject({
+      site: "github.com",
+      browserId: "firefox",
+    });
+    // Still within 5-minute TTL -> served from memory cache without rebuilding index
+    expect(buildIndexCalls).toHaveLength(1);
+
+    // Importing github.com writes HttpOnly cookies -> findOffer immediately returns null
+    const importRes = await controller.importSites("firefox", "ff.default", ["github.com"]);
+    expect(importRes.status).toBe("imported");
+    expect(await controller.findOffer("https://github.com/dashboard")).toBeNull();
+
+    // Removing github.com clears its cookies -> findOffer returns the offer again
+    await controller.removeImportedSite("github.com");
+    expect(await controller.findOffer("https://github.com/dashboard")).toMatchObject({
+      site: "github.com",
+      browserId: "firefox",
+    });
+
+    // Advance past 5-minute TTL: stale-while-revalidate returns cached result immediately
+    // and refreshes in the background so newly added Firefox sites appear on the next query.
+    const ffDbUpdate = new DatabaseSync(ffDbPath);
+    try {
+      ffDbUpdate
+        .prepare("INSERT INTO moz_cookies VALUES ('', ?, ?, ?, '/', ?, ?, ?, 1, 1, 1)")
+        .run(
+          "new_sid",
+          "fresh-val",
+          ".freshsite.io",
+          futureSec,
+          (currentNowMs + SITE_INDEX_TTL_MS) * 1000,
+          (currentNowMs + SITE_INDEX_TTL_MS) * 1000,
+        );
+    } finally {
+      ffDbUpdate.close();
+    }
+
+    currentNowMs += SITE_INDEX_TTL_MS;
+    const staleHit = await controller.findOffer("https://linear.app/");
+    expect(staleHit?.site).toBe("linear.app");
+    expect(buildIndexCalls).toHaveLength(2);
+
+    await vi.waitFor(async () => {
+      const freshOffer = await controller.findOffer("https://freshsite.io/app");
+      expect(freshOffer).toEqual({
+        site: "freshsite.io",
+        browserId: "firefox",
+        browserLabel: "Firefox",
+        profileId: "ff.default",
+        profileName: "Main Firefox",
+        requiresKeychain: false,
+        cookieCount: 1,
+      });
+    });
+    expect(readKeychainPassword).not.toHaveBeenCalled();
+  });
+
+  it("listImported prunes logged-out or expired sites from sidebar session and persists cleanup, while staying conservative on session error", async () => {
+    const dataDir = makeTempDir();
+    const currentNowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const nowSec = Math.floor(currentNowMs / 1000);
+    const fakeSession = createFakeCookieSession();
+
+    const metadataPath = path.join(dataDir, IMPORTED_SITES_METADATA_FILE);
+    fs.writeFileSync(
+      metadataPath,
+      JSON.stringify({
+        version: 1,
+        sites: [
+          {
+            site: "alive.example",
+            browserId: "chrome",
+            browserLabel: "Google Chrome",
+            profileId: "Default",
+            profileName: "Default",
+            importedAt: currentNowMs - 1000,
+            cookieCount: 2,
+          },
+          {
+            site: "loggedout.example",
+            browserId: "chrome",
+            browserLabel: "Google Chrome",
+            profileId: "Default",
+            profileName: "Default",
+            importedAt: currentNowMs - 2000,
+            cookieCount: 1,
+          },
+          {
+            site: "expired.example",
+            browserId: "firefox",
+            browserLabel: "Firefox",
+            profileId: "default",
+            profileName: "Default",
+            importedAt: currentNowMs - 3000,
+            cookieCount: 1,
+          },
+        ],
+      }),
+    );
+
+    // alive.example has an unexpired session cookie; expired.example only has an expired cookie;
+    // loggedout.example has no cookies at all in persist:sidebar-browser.
+    fakeSession.stored.push(
+      {
+        name: "sid",
+        value: "live",
+        domain: ".alive.example",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        session: true,
+        sameSite: "lax",
+      },
+      {
+        name: "old_sid",
+        value: "dead",
+        domain: ".expired.example",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        session: false,
+        expirationDate: nowSec - 10,
+        sameSite: "lax",
+      },
+    );
+
+    const controller = createSidebarCookieImportController(
+      { dataDir },
+      {
+        getSidebarSession: () => fakeSession.session,
+        now: () => currentNowMs,
+      },
+    );
+
+    const reconciled = await controller.listImported();
+    expect(reconciled.map((r) => r.site)).toEqual(["alive.example"]);
+
+    // Persisted JSON must also be pruned
+    const persistedAfter = JSON.parse(fs.readFileSync(metadataPath, "utf8")) as {
+      sites: Array<{ site: string }>;
+    };
+    expect(persistedAfter.sites.map((s) => s.site)).toEqual(["alive.example"]);
+
+    // Conservative fallback: if session.cookies.get throws, return persisted records intact
+    const failingController = createSidebarCookieImportController(
+      { dataDir },
+      {
+        getSidebarSession: () => ({
+          cookies: {
+            async get() {
+              throw new Error("session unavailable");
+            },
+            async set() {},
+            async remove() {},
+            async flushStore() {},
+          },
+        }),
+        now: () => currentNowMs,
+      },
+    );
+    const conservative = await failingController.listImported();
+    expect(conservative.map((r) => r.site)).toEqual(["alive.example"]);
   });
 });

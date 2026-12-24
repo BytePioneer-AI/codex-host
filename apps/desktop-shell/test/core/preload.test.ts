@@ -218,6 +218,7 @@ describe("preload main-world bridge contract", () => {
             cancel: () => Promise<unknown>;
             listImported: () => Promise<unknown>;
             removeImportedSite: (site: string) => Promise<unknown>;
+            findOffer: (url: string) => Promise<unknown>;
           };
         };
       }
@@ -230,6 +231,7 @@ describe("preload main-world bridge contract", () => {
     await cookieImport!.cancel();
     await cookieImport!.listImported();
     await cookieImport!.removeImportedSite("github.com");
+    await cookieImport!.findOffer("https://github.com/login");
     expect(
       fake.invokeCalls.filter((call) => call.command.startsWith("sidebar_browser_import_")),
     ).toEqual([
@@ -245,6 +247,10 @@ describe("preload main-world bridge contract", () => {
       { command: "sidebar_browser_import_cancel", args: undefined },
       { command: "sidebar_browser_import_manage", args: { action: "list" } },
       { command: "sidebar_browser_import_manage", args: { action: "remove", site: "github.com" } },
+      {
+        command: "sidebar_browser_import_find_offer",
+        args: { url: "https://github.com/login" },
+      },
     ]);
     expect(dom.window.document.documentElement.getAttribute("data-platform")).toBe("darwin");
 

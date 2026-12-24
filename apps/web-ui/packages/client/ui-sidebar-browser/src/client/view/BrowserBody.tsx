@@ -1,6 +1,7 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { KeyRound } from "lucide-react";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -22,6 +23,9 @@ import type { BrowserInjected } from "../browser/BrowserController.ts";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
+import { getSidebarCookieImportBridge } from "../tauri/bridge.ts";
+import { CookieImportModal } from "./CookieImportModal.tsx";
+import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
 
 const EMPTY_FRAME = emptyBrowserFrame();
@@ -89,6 +93,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const initialUrl = useRef(tab.navigation.params?.url);
   const viewportId = useId();
   const [mountEpoch, setMountEpoch] = useState(0);
+  const [cookieImportOpen, setCookieImportOpen] = useState(false);
+  const cookieImportBridge = getSidebarCookieImportBridge();
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
@@ -205,6 +211,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         >
           <IconRightUpOutlineRegular size={14} />
         </button>
+        {cookieImportBridge !== undefined && (
+          <Tooltip label={t("cookieImport.action")} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={t("cookieImport.action")}
+              onClick={() => {
+                setCookieImportOpen(true);
+              }}
+            >
+              <KeyRound size={14} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         {sandboxed !== undefined && (
           <button
             type="button"
@@ -301,6 +321,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           )}
       </div>
       {unknown && <p className={css.limit}>{t("address.unknown")}</p>}
+      {cookieImportBridge !== undefined && (
+        <CookieImportModal
+          open={cookieImportOpen}
+          onClose={() => {
+            setCookieImportOpen(false);
+          }}
+          bridge={cookieImportBridge}
+          currentUrl={externalUrl}
+          onImported={(importedSites) => {
+            if (extractSiteFromUrl(externalUrl, importedSites) !== undefined) {
+              reload(tab.id);
+            }
+          }}
+          t={t}
+        />
+      )}
     </div>
   );
 }

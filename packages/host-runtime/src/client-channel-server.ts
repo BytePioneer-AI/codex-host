@@ -20,6 +20,7 @@ import {
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
+  COMPOSER_SUGGESTION_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   WATCH_SETS_CHANGED_CAPABILITY,
@@ -131,6 +132,8 @@ export async function startClientChannelServer(options: {
         const supportsWatchSetsChanged =
           url.searchParams.get(WATCH_SETS_CHANGED_CAPABILITY) === "1";
         const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
+        const supportsComposerSuggestion =
+          url.searchParams.get(COMPOSER_SUGGESTION_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
@@ -171,7 +174,7 @@ export async function startClientChannelServer(options: {
             response.write(JSON.stringify(frame) + "\n");
           },
           after,
-          { liveDelta: supportsLiveDelta },
+          { liveDelta: supportsLiveDelta, composerSuggestion: supportsComposerSuggestion },
         );
         heartbeatUntilClose(remove);
         return;

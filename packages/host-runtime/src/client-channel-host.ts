@@ -9,6 +9,8 @@ import {
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
+  COMPOSER_SUGGESTION_METHOD,
+  composerSuggestionParamsSchema,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
@@ -335,6 +337,18 @@ export class ClientChannelHost {
       if (!confirm.success)
         return { error: { code: -32602, message: "Invalid archive confirmation params" } };
       return this.#host.submit(method, confirm.data, undefined);
+    }
+    if (method === COMPOSER_SUGGESTION_METHOD) {
+      const input = composerSuggestionParamsSchema.safeParse(params);
+      if (!input.success)
+        return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      if (!this.#native) return { result: {} };
+      if (
+        input.data.action !== "release" &&
+        (await this.#host.locateExternalThread(input.data.threadId)).kind !== "official"
+      )
+        return { result: {} };
+      return this.#native.composerSuggestion(input.data);
     }
     if (method === "codexhost/thread/title/generate") {
       const title = threadTitleInputSchema.safeParse(params);

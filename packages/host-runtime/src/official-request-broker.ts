@@ -37,11 +37,17 @@ export class OfficialRequestBroker {
     return this.#pending.size;
   }
 
-  request(method: string, params: JsonObject, waitForReply = false): Promise<JsonObject> {
+  request(
+    method: string,
+    params: JsonObject,
+    waitForReply = false,
+    onRequestId?: (id: string) => void,
+  ): Promise<JsonObject> {
     const id = this.#nextId();
     if (!id.startsWith(INTERNAL_REQUEST_PREFIX) || this.#pending.has(id) || this.#retired.has(id)) {
       return Promise.reject(new Error("Official internal request ID is invalid or duplicated"));
     }
+    onRequestId?.(id);
     return new Promise<JsonObject>((resolve, reject) => {
       const pending: PendingRequest = { resolve, reject };
       if (!waitForReply) {

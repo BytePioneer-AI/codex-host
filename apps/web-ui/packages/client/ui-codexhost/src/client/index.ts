@@ -159,6 +159,7 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
+import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayV2Ready,
@@ -422,6 +423,7 @@ export function apply(ctx: ClientContext): void {
     () => ctx.locale.register(GROUPS_NS, { zh: groupsZh, en: groupsEn }),
     "ui-codexhost: groups dictionaries",
   );
+  registerComposerSuggestion(ctx, NS);
   const t = ctx.locale.bind(NS);
   const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);

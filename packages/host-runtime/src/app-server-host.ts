@@ -1744,6 +1744,11 @@ export class AppServerHost {
               refreshBeforeRequest: () => this.#officialRuntimeScope.refreshBeforeRequest(),
               request: (method: string, params: JsonObject) =>
                 this.#requestClientNative(method, params),
+              requestWithId: (
+                method: string,
+                params: JsonObject,
+                onRequestId: (id: string | number) => void,
+              ) => this.#requestClientNative(method, params, onRequestId),
               respond: (
                 requestId: string | number,
                 result: JsonValue,
@@ -5197,6 +5202,7 @@ export class AppServerHost {
     params: JsonObject,
     refresh = true,
     beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
   ): Promise<JsonObject> {
     const run = async (): Promise<JsonObject> => {
       if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
@@ -5205,6 +5211,7 @@ export class AppServerHost {
         method,
         options ? { ...params, ...options } : params,
         beforeSend,
+        onRequestId,
       );
       if (this.#nativeIdleRelease) {
         observeOfficialResponseForIdleRelease(
@@ -5271,7 +5278,11 @@ export class AppServerHost {
     return queue.result.data.length > 0;
   }
 
-  async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
+  async #requestClientNative(
+    method: string,
+    params: JsonObject,
+    onRequestId?: (id: string | number) => void,
+  ): Promise<ConsoleHostReply> {
     try {
       if (method === "turn/interrupt" && typeof params.threadId === "string") {
         await this.#notifyGroupTurnInterrupted(
@@ -5296,7 +5307,13 @@ export class AppServerHost {
         }
       }
       const rewritten = await this.#rewriteOfficialDelegationParams(method, params);
-      const response = await this.#requestOfficial(method, rewritten ?? params, false);
+      const response = await this.#requestOfficial(
+        method,
+        rewritten ?? params,
+        false,
+        undefined,
+        onRequestId,
+      );
       if (isRecord(response.error)) {
         return {
           error: {

@@ -43,6 +43,8 @@ import { $composerLayout, $detectOffsetOfPoint } from "./projection.ts";
 export interface ComposerKeymapHandlers {
   /** Keyboard arbitration while the menu is open ('pass' when no pipeline). */
   arbitrate(key: ArbitrateKey, composing: boolean): ArbitrateOutcome;
+  /** Inline suggestion gesture; true = the keystroke was consumed. */
+  suggestionKey?(key: "Tab" | "Escape"): boolean;
   /** Space adjudication; true = a claim was applied — the keystroke is consumed. */
   space(): boolean;
   /** Dismiss the popupSelect shell (Escape layering: an open overlay closes first). */
@@ -158,6 +160,21 @@ export function registerComposerKeymap(
     queueMicrotask(syncComposition);
   };
   const recentlyComposing = (): boolean => composing || Date.now() < composingUntil;
+  const suggestionKey = (event: KeyboardEvent | null, key: "Tab" | "Escape"): boolean => {
+    if (
+      event === null ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      isComposingEvent(event, recentlyComposing) ||
+      !handlers.suggestionKey?.(key)
+    )
+      return false;
+    event.preventDefault();
+    return true;
+  };
 
   const arrow =
     (key: ArbitrateKey) =>
@@ -247,7 +264,7 @@ export function registerComposerKeymap(
     // consuming the draft.
     editor.registerCommand(
       KEY_TAB_COMMAND,
-      (event) => arrow(event.shiftKey ? "tabBack" : "tab")(event),
+      (event) => arrow(event.shiftKey ? "tabBack" : "tab")(event) || suggestionKey(event, "Tab"),
       COMMAND_PRIORITY_CRITICAL,
     ),
     editor.registerCommand(
@@ -262,7 +279,7 @@ export function registerComposerKeymap(
           event.preventDefault();
           return true;
         }
-        return false;
+        return suggestionKey(event, "Escape");
       },
       COMMAND_PRIORITY_CRITICAL,
     ),

@@ -19,6 +19,12 @@ declare module "@deepseek-ai/cordis" {
     /** Replace a browser-only draft with the canonical Thread returned by the existing CH Host. */
     "codexhost/session-bound"(draftId: string, threadId: string): void;
     "codexhost/preferences-changed"(): void;
+    /** An ephemeral next-message suggestion for one official Codex Thread Turn. */
+    "codexhost/composer-suggestion"(payload: {
+      threadId: string;
+      sourceTurnId: string;
+      text: string;
+    }): void;
     "codexhost/skills/changed"(cwd?: string): void;
     /** A Role was saved or deleted on the local Host or a paired remote Peer. */
     "codexhost/roles/changed"(payload?: { hostId?: string }): void;
@@ -60,6 +66,7 @@ declare module "@deepseek-ai/cordis" {
 export const API_REMOTE_FORWARDED_EVENTS = [
   { event: "codexhost/session-bound", mode: "emit" },
   { event: "codexhost/preferences-changed", mode: "emit" },
+  { event: "codexhost/composer-suggestion", mode: "emit" },
   { event: "codexhost/skills/changed", mode: "emit" },
   { event: "codexhost/roles/changed", mode: "emit" },
   { event: "codexhost/groups/changed", mode: "emit" },

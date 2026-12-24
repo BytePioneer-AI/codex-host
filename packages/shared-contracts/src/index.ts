@@ -1,6 +1,7 @@
 export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
+export * from "./composer-suggestion.js";
 export * from "./thread-catalog.js";
 export * from "./thread-link.js";
 export * from "./related-threads.js";
@@ -41,6 +42,7 @@ export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
+  COMPOSER_SUGGESTION_EVENT,
   THREAD_HANDOFF_METHOD,
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_CONNECT_DEVICES_ALLOWED_METHODS,

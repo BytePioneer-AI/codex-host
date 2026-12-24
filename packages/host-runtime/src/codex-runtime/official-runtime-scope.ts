@@ -392,13 +392,18 @@ export class OfficialRuntimeClient {
     return this.#session.unsubscribeIdleThread(threadId);
   }
 
-  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
+  request(
+    method: string,
+    params: JsonObject,
+    beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
+  ): Promise<JsonObject> {
     const dispatch = (): Promise<JsonObject> => {
       const probeState = officialStatusProbeContext.getStore();
       if (probeState !== undefined && method === "thread/read" && params.includeTurns === true) {
-        return this.#probeOfficialThreadRead(params, probeState, beforeSend);
+        return this.#probeOfficialThreadRead(params, probeState, beforeSend, onRequestId);
       }
-      return this.#session.request(method, params, beforeSend);
+      return this.#session.request(method, params, beforeSend, onRequestId);
     };
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
@@ -411,6 +416,7 @@ export class OfficialRuntimeClient {
     params: JsonObject,
     probeState: OfficialStatusProbeState,
     beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
   ): Promise<JsonObject> {
     const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
     if (
@@ -464,7 +470,7 @@ export class OfficialRuntimeClient {
     }
     probeState.skippedHistory = false;
     // Thread reached a terminal/interactive state or updated since last sync: fetch full turns.
-    return this.#session.request("thread/read", params, beforeSend);
+    return this.#session.request("thread/read", params, beforeSend, onRequestId);
   }
   send(value: JsonObject): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));

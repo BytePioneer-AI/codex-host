@@ -261,6 +261,24 @@ export const InputBar = memo(function InputBar({
   const draftBlank = pendingCreation ? pendingDraftBlank : inputDraftBlank;
   const startsWithSlash = pendingCreation ? pendingStartsWithSlash : inputStartsWithSlash;
   const editor = pendingCreation ? pendingDraft.editor : (keyboard?.editor ?? null);
+  const suggestionShortcut = useRef<((key: "Tab" | "Escape") => boolean) | null>(null);
+  const bindSuggestionKeys = useCallback((handle: (key: "Tab" | "Escape") => boolean) => {
+    suggestionShortcut.current = handle;
+    return () => {
+      if (suggestionShortcut.current === handle) suggestionShortcut.current = null;
+    };
+  }, []);
+  const suggestionKey = useCallback(
+    (key: "Tab" | "Escape") => suggestionShortcut.current?.(key) ?? false,
+    [],
+  );
+  const composing = useCallback(
+    () =>
+      editor === null ||
+      editor.isComposing() ||
+      editor.getRootElement()?.hasAttribute("data-composer-composing") !== false,
+    [editor],
+  );
   const attachments = useMemo(
     () =>
       inputAttachmentIds === undefined || resolveDraftAttachments === undefined
@@ -356,6 +374,17 @@ export const InputBar = memo(function InputBar({
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
   const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
+  const suggestionLocked =
+    locked ||
+    preparingDraft ||
+    activity ||
+    (codexPlanMode ?? planActive) ||
+    inputPhase !== "plain" ||
+    primaryAction !== undefined ||
+    hasQueuedMessages ||
+    hasDraftText ||
+    attachments.length > 0 ||
+    responseAnnotations.length > 0;
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -697,6 +726,7 @@ export const InputBar = memo(function InputBar({
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
     locked,
+    suggestionKey,
     canPasteText: editable,
     machineBusy,
     primaryAction,
@@ -714,6 +744,7 @@ export const InputBar = memo(function InputBar({
   });
   gate.current = {
     locked,
+    suggestionKey,
     canPasteText: editable,
     machineBusy,
     primaryAction,
@@ -1234,6 +1265,16 @@ export const InputBar = memo(function InputBar({
             onWorkspaceKeyDown={onWorkspaceKeyDown}
             hint={hint}
             showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
+            suggestion={
+              sessionId && live && variant === "composer" && subagent === null
+                ? renderSlot("conversation.input.suggestion", {
+                    locked: suggestionLocked,
+                    menuOpen: commandMenuOpen,
+                    bindKeys: bindSuggestionKeys,
+                    composing,
+                  })
+                : null
+            }
           />
           <div
             ref={rowRef}

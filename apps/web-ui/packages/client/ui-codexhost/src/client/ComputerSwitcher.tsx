@@ -36,13 +36,18 @@ interface DesktopHostSwitchState {
   readonly homeName?: string | null;
   readonly homePlatform?: string | null;
   readonly homeOrigin?: string | null;
+  readonly homeNodeId?: string | null;
 }
 
 interface DesktopHostSwitcherBridge {
   getState?: () => Promise<DesktopHostSwitchState>;
   navigate?: (
     url: string,
-    homeMeta?: { readonly homeName?: string; readonly homePlatform?: string },
+    homeMeta?: {
+      readonly homeName?: string;
+      readonly homePlatform?: string;
+      readonly homeNodeId?: string;
+    },
   ) => Promise<void>;
   returnHome?: () => Promise<void>;
 }
@@ -546,8 +551,15 @@ export function ComputerSwitcher({
     const seenRelayKeys = new Set<string>();
     const enabledPeers = (peerList?.peers ?? []).filter((peer) => peer.enabled);
 
+    const homeNodeId =
+      desktopState?.isRemote && desktopBridge?.returnHome ? desktopState.homeNodeId : undefined;
     for (const peer of enabledPeers) {
-      if (homeOrigin !== null && peerMatchesOrigin(peer, homeOrigin)) continue;
+      // A reverse SSH peer can reach home through a different loopback port.
+      const isHome =
+        homeNodeId && peer.nodeId
+          ? peer.nodeId === homeNodeId
+          : peerMatchesOrigin(peer, homeOrigin);
+      if (isHome) continue;
       if (peer.relayV2) {
         if (activeRelayHostId && peer.relayV2.hostId === activeRelayHostId) continue;
         seenRelayKeys.add(`${peer.relayV2.hostId}@${normalizeRelayUrl(peer.relayV2.relayUrl)}`);
@@ -783,6 +795,7 @@ export function ComputerSwitcher({
             if (desktopBridge?.navigate !== undefined) {
               await desktopBridge.navigate(result.url, {
                 homeName: currentName,
+                ...(peerList?.localNodeId ? { homeNodeId: peerList.localNodeId } : {}),
                 ...(currentPlatform ? { homePlatform: currentPlatform } : {}),
               });
               return;
@@ -815,6 +828,7 @@ export function ComputerSwitcher({
       desktopBridge,
       markNavigating,
       openConnectDevices,
+      peerList?.localNodeId,
       relayBridge,
       resetPendingSwitch,
       showError,

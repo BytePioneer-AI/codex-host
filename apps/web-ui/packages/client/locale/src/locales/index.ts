@@ -12,6 +12,9 @@ export type SettingsLocaleKey = keyof typeof settingsEn;
 export const commonLoaders = {
   en: () => import("./common/en.json").then((m) => m.default),
   zh: () => import("./common/zh.json").then((m) => m.default),
+  ja: () => import("./common/ja.json").then((m) => m.default),
+  ko: () => import("./common/ko.json").then((m) => m.default),
+  ru: () => import("./common/ru.json").then((m) => m.default),
   "zh-TW": () => import("./common/zh-TW.json").then((m) => m.default),
 } as const;
 // @i18n-loaders-end
@@ -20,6 +23,9 @@ export const commonLoaders = {
 export const settingsLoaders = {
   en: () => import("./settings/en.json").then((m) => m.default),
   zh: () => import("./settings/zh.json").then((m) => m.default),
+  ja: () => import("./settings/ja.json").then((m) => m.default),
+  ko: () => import("./settings/ko.json").then((m) => m.default),
+  ru: () => import("./settings/ru.json").then((m) => m.default),
   "zh-TW": () => import("./settings/zh-TW.json").then((m) => m.default),
 } as const;
 // @i18n-loaders-end

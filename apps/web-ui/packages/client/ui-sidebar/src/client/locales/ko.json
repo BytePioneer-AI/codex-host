@@ -1,0 +1,13 @@
+{
+  "history.back": "뒤로",
+  "history.forward": "앞으로",
+  "panels.customizeHeading": "사이드바에 표시",
+  "panels.label": "전역 패널",
+  "panels.settings.description": "사이드바에 계속 표시할 전역 항목을 선택하세요. 여기에서 또는 상단 사이드바 탐색 영역을 마우스 오른쪽 버튼으로 클릭해 숨겨진 항목을 복원할 수 있습니다.",
+  "panels.settings.reset": "기본값으로 재설정",
+  "panels.settings.title": "사이드바 탐색 항목",
+  "session.new": "새 Session",
+  "session.new.label": "새 Session",
+  "toggle.collapse": "사이드바 접기",
+  "toggle.open": "사이드바 열기"
+}

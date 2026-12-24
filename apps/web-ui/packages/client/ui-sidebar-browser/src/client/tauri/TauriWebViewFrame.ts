@@ -473,6 +473,7 @@ export class TauriWebViewFrame implements BrowserFrame {
     }
 
     const current = this.store.getSnapshot();
+    if (current.unavailable !== undefined || this.forwardAbort !== undefined) return;
     let target = current.target;
     let address = current.address;
     let externalUrl = current.externalUrl;

@@ -165,6 +165,7 @@ export class RemoteFrame implements BrowserFrame {
   private receivedStateOnSocket = false;
   private remoteClosed = false;
   private pendingUnavailable: SidebarBrowserUnavailableMessage | undefined;
+  private awaitingInitialState = false;
   private suspended = false;
   private disposed = false;
 
@@ -687,6 +688,7 @@ export class RemoteFrame implements BrowserFrame {
       awaitingInitialState: !this.receivedStateOnSocket,
       fromEmptyTab: false,
     };
+    this.awaitingInitialState = false;
     this.command({ type: "navigate", url: target.url });
   }
 
@@ -709,6 +711,7 @@ export class RemoteFrame implements BrowserFrame {
     this.pendingNavigation = undefined;
     this.receivedStateOnSocket = false;
     this.pendingUnavailable = undefined;
+    this.awaitingInitialState = false;
     this.detachDirect();
     const socket = this.socket;
     this.socket = undefined;
@@ -735,6 +738,7 @@ export class RemoteFrame implements BrowserFrame {
     this.receivedStateOnSocket = false;
     this.pendingDraw = undefined;
     this.pendingUnavailable = undefined;
+    this.awaitingInitialState = false;
     this.presented = 0;
     this.lastBinding = 0;
     socket.addEventListener("open", () => {
@@ -752,6 +756,9 @@ export class RemoteFrame implements BrowserFrame {
           this.activeForward === undefined
         ) {
           this.send({ type: "navigate", url: current.target.url });
+        } else {
+          this.awaitingInitialState =
+            current.target !== undefined && this.activeForward === undefined;
         }
       }
       this.flushPendingAnnotateIfReady();
@@ -1114,16 +1121,39 @@ export class RemoteFrame implements BrowserFrame {
   }
 
   private apply(state: SidebarBrowserState): void {
+    const wasAwaitingInitial = this.awaitingInitialState;
+    this.awaitingInitialState = false;
     if (this.activeForward !== undefined) return;
     this.retryMs = 500;
     const isInitialSocketState = !this.receivedStateOnSocket;
     this.receivedStateOnSocket = true;
+    const current = this.store.getSnapshot();
+    // If the server swept the detached tab while unmounted, re-navigate to the preserved target
+    // instead of leaving an empty page; live server tabs keep their observed state unchanged.
+    if (
+      wasAwaitingInitial &&
+      state.url === undefined &&
+      !state.loading &&
+      state.error === undefined &&
+      current.target !== undefined
+    ) {
+      this.store.set({
+        ...current,
+        address: "requested",
+        loading: true,
+        canGoBack: false,
+        canGoForward: false,
+        error: undefined,
+        unavailable: undefined,
+      });
+      this.send({ type: "navigate", url: current.target.url });
+      return;
+    }
     const parsed = state.url === undefined ? undefined : parseBrowserAddress(state.url);
     const observedUrl = parsed?.ok ? parsed.target.url : undefined;
     if (this.advancePendingNavigation(state, observedUrl, isInitialSocketState)) {
       return;
     }
-    const current = this.store.getSnapshot();
     const target = parsed?.ok
       ? { ...parsed.target, title: state.title || parsed.target.title }
       : current.target;

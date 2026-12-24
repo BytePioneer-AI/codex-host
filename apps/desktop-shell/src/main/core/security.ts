@@ -600,7 +600,9 @@ export function isAllowedShellPermission(input: ShellPermissionEvaluationInput):
     return false;
   }
 
-  if (details?.mediaTypes !== undefined && details.mediaTypes !== null) {
+  const hasMediaTypes = details?.mediaTypes !== undefined && details.mediaTypes !== null;
+  const hasMediaType = details?.mediaType !== undefined && details.mediaType !== null;
+  if (hasMediaTypes) {
     if (
       !Array.isArray(details.mediaTypes) ||
       details.mediaTypes.length === 0 ||
@@ -609,10 +611,11 @@ export function isAllowedShellPermission(input: ShellPermissionEvaluationInput):
       return false;
     }
   }
-  if (details?.mediaType !== undefined && details.mediaType !== null) {
-    if (details.mediaType !== "audio") {
-      return false;
-    }
+  if (hasMediaType && details.mediaType !== "audio") {
+    return false;
+  }
+  if (permission === "media" && !hasMediaTypes && !hasMediaType) {
+    return false;
   }
   return true;
 }

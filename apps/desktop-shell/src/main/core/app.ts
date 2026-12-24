@@ -35,9 +35,11 @@ import { registerShellIpcHandlers, type IpcCallerInfo } from "./ipc-router.js";
 import { LauncherBridge } from "./launcher-bridge.js";
 import {
   MainWindowController,
+  applyHostSwitchAbort,
   applyHostSwitchFailure,
   applyMainNavigationCommit,
   createGeometryAdapter,
+  isRemoteHostNavigationActive,
 } from "./main-window.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
@@ -129,6 +131,7 @@ export class ShellApplication {
   private homeLogin: string | null = null;
   private activeOrigin: string | null = null;
   private pendingSwitch: PendingHostSwitch | null = null;
+  private nextHostSwitchAttemptId = 0;
   private homeMeta: HomeComputerMeta = { name: null, platform: null };
   private pendingRoute: string | null;
   private hostRouteRevision = 0;
@@ -275,7 +278,10 @@ export class ShellApplication {
       getZoomFactor: () => this.zoom.getFactor(),
       isStopping: () => this.launcher.isStopping(),
       onNavigationCommitted: (url) => this.handleMainNavigationCommitted(url),
-      onPendingSwitchFailed: (url, reason) => this.handleHostSwitchFailed(url, reason),
+      onPendingSwitchFailed: (url, reason, attemptId) =>
+        this.handleHostSwitchFailed(url, reason, attemptId ?? null),
+      onPendingSwitchAborted: (attemptId, abortedUrl) =>
+        this.handleHostSwitchAborted(attemptId, abortedUrl),
       onRenderProcessGone: () => this.handleRenderProcessGone(),
       onCloseRequested: () => this.setMainVisible(false),
       onDestroyed: () => this.handleMainDestroyed(),
@@ -317,6 +323,7 @@ export class ShellApplication {
         setPendingSwitch: (next) => {
           this.pendingSwitch = next;
         },
+        beginHostSwitch: (origin, isHome, url) => this.beginHostSwitch(origin, isHome, url),
         setPendingRoute: (next) => {
           this.pendingRoute = next;
         },
@@ -540,8 +547,7 @@ export class ShellApplication {
         sessionWindow: this.sessionWindows.hasOpenWindows(),
         sidebar: this.activeSidebarTab,
         memoryDraft: this.memoryDraft,
-        remote:
-          this.activeOrigin !== null || (this.pendingSwitch !== null && !this.pendingSwitch.isHome),
+        remote: isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch),
       });
       const result = this.hibernate.evaluateExpire(generation, this.page, blockers);
       if (result.action === "cancel") return;
@@ -556,9 +562,17 @@ export class ShellApplication {
     });
   }
 
-  private navigateMain(url: string): void {
+  private beginHostSwitch(origin: string, isHome: boolean, url: string): PendingHostSwitch {
+    const attemptId = ++this.nextHostSwitchAttemptId;
+    const next: PendingHostSwitch = { origin, isHome, attemptId };
+    this.pendingSwitch = next;
+    this.navigateMain(url, attemptId);
+    return next;
+  }
+
+  private navigateMain(url: string, switchAttemptId: number | null = null): void {
     this.hostRouteFallback = null;
-    this.mainWindow.navigate(url);
+    this.mainWindow.navigate(url, switchAttemptId);
   }
 
   private navigateLoading(status: ShellStatus): void {
@@ -586,7 +600,7 @@ export class ShellApplication {
     if (this.launcher.isStopping() || !pageAcceptsWebEvents(this.page)) return;
     const viewingRemote =
       this.page.kind === "web" &&
-      (this.activeOrigin !== null || (this.pendingSwitch !== null && !this.pendingSwitch.isHome));
+      isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch);
 
     if (event.type === "connected") {
       this.homeLogin = event.ready.loginUrl;
@@ -706,7 +720,27 @@ export class ShellApplication {
     this.pendingSwitch = next.pendingSwitch;
   }
 
-  private handleHostSwitchFailed(failingUrl: string | null, reason: string): void {
+  private handleHostSwitchAborted(attemptId: number, abortedUrl: string | null): void {
+    if (this.launcher.isStopping()) return;
+    const outcome = applyHostSwitchAbort(
+      {
+        page: this.page,
+        homeLogin: this.homeLogin,
+        activeOrigin: this.activeOrigin,
+        pendingSwitch: this.pendingSwitch,
+      },
+      abortedUrl,
+      attemptId,
+    );
+    if (!outcome.handled) return;
+    this.pendingSwitch = outcome.pendingSwitch;
+  }
+
+  private handleHostSwitchFailed(
+    failingUrl: string | null,
+    reason: string,
+    attemptId: number | null = null,
+  ): void {
     if (this.launcher.isStopping()) return;
     const outcome = applyHostSwitchFailure(
       {
@@ -718,6 +752,7 @@ export class ShellApplication {
       failingUrl,
       this.mainWindow.getCurrentUrl(),
       reason,
+      attemptId,
     );
     if (!outcome.handled) return;
     this.pendingSwitch = outcome.pendingSwitch;

@@ -71,6 +71,7 @@ export interface ShellIpcBindingState {
   getActiveOrigin(): string | null;
   setActiveOrigin(next: string | null): void;
   setPendingSwitch(next: PendingHostSwitch | null): void;
+  beginHostSwitch(origin: string, isHome: boolean, url: string): PendingHostSwitch;
   setPendingRoute(next: string | null): void;
   getHomeMeta(): HomeComputerMeta;
   getHostRouteRevision(): number;
@@ -337,8 +338,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       const trimmedUrl = url.trim();
       const registeredOrigin = normalizeRegisteredOrigin(trimmedUrl);
       if (isSameWebOrigin(trimmedUrl, homeLogin)) {
-        ctx.setPendingSwitch({ origin: registeredOrigin, isHome: true });
-        ctx.navigateMain(homeLogin);
+        ctx.beginHostSwitch(registeredOrigin, true, homeLogin);
         return;
       }
       const homeMeta = ctx.getHomeMeta();
@@ -346,18 +346,16 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       const nextPlatform = sanitizeHomeMetaField(homePlatform, 64);
       if (nextName) homeMeta.name = nextName;
       if (nextPlatform) homeMeta.platform = nextPlatform;
-      ctx.setPendingSwitch({ origin: registeredOrigin, isHome: false });
-      ctx.navigateMain(trimmedUrl);
+      ctx.beginHostSwitch(registeredOrigin, false, trimmedUrl);
     },
 
     hostSwitchReturnHome: () => {
       const homeLogin = ctx.getHomeLogin();
       if (ctx.getPage().kind === "web" && homeLogin) {
         const homeOrigin = normalizeRegisteredOrigin(homeLogin);
-        ctx.setPendingSwitch({ origin: homeOrigin, isHome: true });
         ctx.setPendingRoute(null);
         ctx.recovery.clearTripped();
-        ctx.navigateMain(homeLogin);
+        ctx.beginHostSwitch(homeOrigin, true, homeLogin);
       } else {
         ctx.setActiveOrigin(null);
         ctx.setPendingSwitch(null);

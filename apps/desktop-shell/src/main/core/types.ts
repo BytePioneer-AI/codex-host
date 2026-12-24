@@ -68,6 +68,7 @@ export interface HostSwitchStatePayload {
 export interface PendingHostSwitch {
   origin: string;
   isHome: boolean;
+  attemptId: number;
 }
 
 export type WindowThemeSource = "light" | "dark" | "system";

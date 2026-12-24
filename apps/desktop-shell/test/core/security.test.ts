@@ -329,6 +329,58 @@ describe("three-tier origin IPC permission matrix", () => {
       }),
     ).toBe(true);
 
+    // Untyped media requests (missing/null/empty mediaTypes and mediaType) are denied by default
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: {
+          isMainFrame: true,
+          requestingUrl: homeUrl,
+        },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: {
+          isMainFrame: true,
+          requestingUrl: homeUrl,
+          mediaTypes: null,
+          mediaType: null,
+        },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: {
+          isMainFrame: true,
+          mediaTypes: [],
+        },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: {
+          isMainFrame: true,
+          mediaType: "",
+        },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+
     // Video, mixed audio+video, subframes, and non-media permissions are denied even on home_web
     expect(
       isAllowedShellPermission({

@@ -127,15 +127,17 @@ export function useCollaborationFolds({
       }
     };
     if (historyPrepended) {
-      append(
-        resolveNewlyFoldedVisibleIds(
-          prev.readVisiblePendingIds(),
-          conversationMessages,
-          foldLeaderId,
-          messageBySeq,
-          baseExpanded,
-        ),
+      const historyProtected = resolveNewlyFoldedVisibleIds(
+        prev.readVisiblePendingIds(),
+        conversationMessages,
+        foldLeaderId,
+        messageBySeq,
+        baseExpanded,
       );
+      if (historyProtected.length > 0 && pendingLeaderAnchorRef.current === null) {
+        pendingLeaderAnchorRef.current = prev.readTopAnchor();
+      }
+      append(historyProtected);
     }
     if (leaderChanged) {
       append(
@@ -282,8 +284,8 @@ export function useCollaborationFoldScrollEffects(
     pendingLeaderAnchorRef.current = null;
   }, [roomId, pendingFoldFocusIdRef, pendingLeaderAnchorRef]);
 
-  // Restore the reader's messageId anchor after a folding leader change (e.g. enabling/disabling
-  // lightweight mode), since `#fold-open` row key transitions bypass TanStack's key-based offset hold.
+  // Restore the reader's messageId anchor after a folding leader change or an earlier-history
+  // prepend that reclassifies an in-view row into `#fold-open` (which changes its virtualizer key).
   // Keep existing cached row measurements intact so untouched rows above the anchor retain exact heights.
   useLayoutEffect(() => {
     const anchor = pendingLeaderAnchorRef.current;
@@ -296,7 +298,7 @@ export function useCollaborationFoldScrollEffects(
     if (measurement !== undefined) {
       scroll.scrollToNavigationTop(measurement.start + anchor.offsetInRow);
     }
-  }, [foldLeaderId, displayMessages, scroll, pendingLeaderAnchorRef]);
+  }, [foldLeaderId, earliestSeq, displayMessages, scroll, pendingLeaderAnchorRef]);
 
   useLayoutEffect(() => {
     const pendingIds = collectVisiblePendingTriggerIds(

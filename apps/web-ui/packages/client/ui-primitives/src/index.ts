@@ -87,6 +87,47 @@ export type {
   ExtractMarkdownImagesOptions,
   ExtractedMarkdownImage,
 } from "./markdown/extract-images.ts";
+export {
+  BoundedImageDecodeQueue,
+  ControlledImageThumbnailCache,
+  clearControlledImageThumbnailCache,
+  computeThumbnailDimensions,
+  computeThumbnailTargetMaxEdge,
+  createAbortError,
+  currentDevicePixelRatio,
+  currentImageCacheHostIdentity,
+  defaultDecodeConcurrency,
+  downsampleImageBlob,
+  estimateDecodedImageBytes,
+  isAbortError,
+  isAnimatedImageHeader,
+  isControlledSameOriginImageUrl,
+  isMobileDecodeEnvironment,
+  normalizeImageMediaType,
+  normalizePositiveBytes,
+  normalizePositiveDimension,
+  observeControlledImageViewport,
+  quantizeTargetWidthSpec,
+  resetControlledImageViewportObservers,
+  resolveControlledImageUrl,
+  sharedControlledImageThumbnailCache,
+  sharedImageDecodeQueue,
+  shouldAttemptImageDownsample,
+  supportsBrowserImageDownsample,
+  useControlledImagePreview,
+} from "./image-downsample/index.ts";
+export type {
+  AcquireControlledImageOptions,
+  BoundedImageDecodeQueueOptions,
+  ControlledImageCacheOptions,
+  ControlledImageCacheStats,
+  ControlledImageLease,
+  ControlledImagePreviewState,
+  DecodeQueueStats,
+  ImageDownsampleOptions,
+  PreparedImageBlob,
+  UseControlledImagePreviewOptions,
+} from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
 export {

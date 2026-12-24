@@ -305,6 +305,7 @@ export function ChatView({
   const remoteFilePreview = remoteHost?.filePreview === true;
   const fileImages = useMemo(
     () => ({
+      scopeKey: sessionId,
       resolve: (path: string) => {
         if (remoteFilePreview) {
           return remotePeerFileMediaUrl(document.baseURI, sessionId, path);

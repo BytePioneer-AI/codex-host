@@ -1,0 +1,45 @@
+export {
+  BoundedImageDecodeQueue,
+  computeThumbnailDimensions,
+  computeThumbnailTargetMaxEdge,
+  createAbortError,
+  currentDevicePixelRatio,
+  defaultDecodeConcurrency,
+  downsampleImageBlob,
+  estimateDecodedImageBytes,
+  isAbortError,
+  isAnimatedImageHeader,
+  isMobileDecodeEnvironment,
+  normalizeImageMediaType,
+  normalizePositiveBytes,
+  normalizePositiveDimension,
+  sharedImageDecodeQueue,
+  shouldAttemptImageDownsample,
+  supportsBrowserImageDownsample,
+} from "./decode-queue.ts";
+export type {
+  BoundedImageDecodeQueueOptions,
+  DecodeQueueStats,
+  ImageDownsampleOptions,
+  PreparedImageBlob,
+} from "./decode-queue.ts";
+export {
+  ControlledImageThumbnailCache,
+  clearControlledImageThumbnailCache,
+  currentImageCacheHostIdentity,
+  isControlledSameOriginImageUrl,
+  observeControlledImageViewport,
+  quantizeTargetWidthSpec,
+  resetControlledImageViewportObservers,
+  resolveControlledImageUrl,
+  sharedControlledImageThumbnailCache,
+  useControlledImagePreview,
+} from "./thumbnail-cache.ts";
+export type {
+  AcquireControlledImageOptions,
+  ControlledImageCacheOptions,
+  ControlledImageCacheStats,
+  ControlledImageLease,
+  ControlledImagePreviewState,
+  UseControlledImagePreviewOptions,
+} from "./thumbnail-cache.ts";

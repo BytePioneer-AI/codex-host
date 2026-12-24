@@ -126,7 +126,7 @@
   "editor.leaderModeDesc": "仅领队可自动 @ 调度成员，其余成员仅可 @ 领队汇报；未 @ 成员时默认由领队回复。",
   "editor.leaderPickHint": "请先在下方选择成员",
   "editor.lightweightMode": "轻量协作",
-  "editor.lightweightModeDesc": "主时间线默认聚焦你与领队的对话，将领队派活与成员过程折成一行，可随时展开。",
+  "editor.lightweightModeDesc": "团队协作折叠成一行，成员只收到发给自己的消息，领队仍会收到全部消息。",
   "editor.manageTitle": "管理群成员",
   "editor.membersRequired": "请至少选择一位成员。",
   "editor.modelAria": "{harness} 模型",

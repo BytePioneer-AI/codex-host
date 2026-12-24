@@ -370,6 +370,8 @@ export const groupMessageSchema = z.object({
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
   visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
+  /** Members this message was routed to when posted; recorded only in lightweight rooms. */
+  recipientMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   source: z.literal("direct_turn").optional(),
   durationMs: nonnegativeInteger.optional(),

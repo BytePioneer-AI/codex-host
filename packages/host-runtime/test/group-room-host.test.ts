@@ -11535,3 +11535,63 @@ it("persists opt-in lightweightMode on room create and update", async () => {
   ).room;
   expect(enabled.lightweightMode).toBe(true);
 });
+
+it("wakes members of a lightweight room with only the messages routed to them", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, eng, qa],
+    rosterVersion,
+  } = await create(
+    ["Lead", "Eng", "QA"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  const mention = (member: typeof lead) =>
+    formatGroupMemberMentionLink(member!.displayName, member!.memberId);
+  const inputOf = async (session: number, turn: number) => {
+    const snapshot = await fixture.adapter.sessions[session]!.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    return snapshot.value.turns[turn]?.input[0]?.text;
+  };
+
+  await post(roomId, "user goal");
+  const leadTurn1 = await started(lead!.threadId);
+  await answer(leadTurn1, 0, `${mention(eng)} build it`);
+  const engTurn = await started(eng!.threadId);
+  await answer(engTurn, 1, `built, over to ${mention(lead)}`);
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, `${mention(qa)} verify it`);
+  const qaTurn1 = await started(qa!.threadId);
+  await answer(qaTurn1, 2, "verified");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("verified"));
+
+  expect((await read(roomId)).map((msg) => msg.recipientMemberIds)).toEqual([
+    [lead!.memberId],
+    [eng!.memberId],
+    [lead!.memberId],
+    [qa!.memberId],
+    [],
+  ]);
+  const qaInput = await inputOf(2, 0);
+  expect(qaInput).toContain("verify it");
+  expect(qaInput).not.toMatch(/user goal|build it|built, over/u);
+  expect(await inputOf(0, 1)).toContain("built, over");
+
+  // Turning the mode off refreshes the roster block and restores full-room delivery.
+  const { room } = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, lightweightMode: false }),
+  );
+  expect(room.rosterVersion).toBe(rosterVersion + 1);
+  await post(roomId, `${mention(eng)} open question`);
+  const engTurn2 = await started(eng!.threadId, engTurn);
+  await answer(engTurn2, 1, "open answer");
+  expect((await read(roomId)).at(-1)).not.toHaveProperty("recipientMemberIds");
+  await post(roomId, `${mention(qa)} follow up`);
+  await answer(await started(qa!.threadId, qaTurn1), 2, "done");
+  expect(await inputOf(2, 1)).toMatch(/open question[\s\S]*open answer[\s\S]*follow up/u);
+});

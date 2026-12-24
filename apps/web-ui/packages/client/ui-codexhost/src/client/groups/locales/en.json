@@ -126,7 +126,7 @@
   "editor.leaderModeDesc": "Only the leader can auto-dispatch teammates and defaults to replying when no one is @mentioned.",
   "editor.leaderPickHint": "Pick members below to assign a leader",
   "editor.lightweightMode": "Lightweight collaboration",
-  "editor.lightweightModeDesc": "Keep the main timeline focused on user and leader messages; fold leader dispatches and member reports into expandable rows.",
+  "editor.lightweightModeDesc": "Folds teamwork into one line and sends members only the messages addressed to them. The leader still receives everything.",
   "editor.manageTitle": "Manage Members",
   "editor.membersRequired": "Select at least one member.",
   "editor.modelAria": "Model for {harness}",

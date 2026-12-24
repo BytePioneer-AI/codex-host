@@ -3,7 +3,9 @@ import {
   isGroupMessageVisibleToMember,
   type GroupMember,
   type GroupMessage,
+  type GroupRoom,
 } from "@codexhost/shared-contracts";
+import { isRoutedToGroupMember } from "./group-context-packer.js";
 
 /** Each pending trigger keeps its own routing authority. Newest first for manual steering. */
 export interface Wake {
@@ -94,6 +96,7 @@ export function nextWake(wakes: ReadonlyMap<string, Wake>) {
 }
 
 export function wakeMessages(
+  room: GroupRoom,
   unread: GroupMessage[],
   member: GroupMember,
   threadId: string,
@@ -102,11 +105,17 @@ export function wakeMessages(
 ) {
   if (wake.priority) return { messages: unread.filter((m) => m.seq === wake.triggerSeq) };
   const delivered = new Set(member.steeredSeqs);
+  const triggerSeqs = new Set<number>();
   // A refusal whose reservation rollback could not be saved is still explicitly pending.
   for (const trigger of wakeTriggers(pending)) {
-    if (trigger.triggerSeq !== undefined) delivered.delete(trigger.triggerSeq);
+    if (trigger.triggerSeq === undefined) continue;
+    delivered.delete(trigger.triggerSeq);
+    triggerSeqs.add(trigger.triggerSeq);
   }
-  const messages = delivered.size ? unread.filter((m) => !delivered.has(m.seq)) : unread;
+  const messages = unread.filter(
+    (m) =>
+      !delivered.has(m.seq) && (triggerSeqs.has(m.seq) || isRoutedToGroupMember(room, member, m)),
+  );
   let latestSelfSeq = 0;
   let latestUnreadOtherSeq = 0;
   for (const msg of messages) {

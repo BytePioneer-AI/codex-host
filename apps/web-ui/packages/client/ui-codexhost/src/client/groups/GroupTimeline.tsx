@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { MessagesSquare } from "lucide-react";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupAttachment,
@@ -21,6 +22,7 @@ import type {
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  DisclosureRow,
   IconChevronDownOutlineRegular,
   ImageLightboxGalleryProvider,
   locateResponseAnnotation,
@@ -38,6 +40,12 @@ import {
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import {
+  foldCollaboration,
+  foldingLeaderId,
+  foldSenderNames,
+  type CollaborationFold,
+} from "./collaboration-folds.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -145,6 +153,9 @@ export interface GroupTimelineProps {
 }
 
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
+/** Header (24px) plus the row gap; a collapsed fold renders nothing else. */
+const COLLAPSED_FOLD_ROW_PX = 44;
+const MAX_FOLD_SENDER_NAMES = 3;
 
 /** Delay the loading label by 200ms so fast local pages finish silently without flicker. */
 function DelayedOlderLoadingLabel({ label }: { readonly label: string }): ReactNode {
@@ -228,7 +239,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     () => filterGroupMessages(messages, activeFilterIds),
     [messages, activeFilterIds],
   );
-  const displayMessages = useMemo(() => {
+  const conversationMessages = useMemo(() => {
     const foldableTargetSeqs = new Set(
       filteredMessages.filter((row) => row.senderType !== "system").map((row) => row.seq),
     );
@@ -237,6 +248,31 @@ export const GroupTimeline = memo(function GroupTimeline({
       return !(inlineReceipt !== null && foldableTargetSeqs.has(inlineReceipt.targetSeq));
     });
   }, [filteredMessages, t]);
+  const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const [expandedMessageIds, setExpandedMessageIds] = useState<ReadonlySet<string>>(new Set());
+  // A sender filter is an explicit request for those messages, so it shows them unfolded.
+  const foldLeaderId = isFilterActive ? undefined : foldingLeaderId(room);
+  const folds = useMemo(
+    () => foldCollaboration(conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds),
+    [conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds],
+  );
+  const displayMessages = folds.rows;
+  const toggleFold = useCallback((fold: CollaborationFold) => {
+    setExpandedMessageIds((prev) => {
+      const next = new Set(prev);
+      for (const msg of fold.messages) {
+        if (fold.expanded) next.delete(msg.messageId);
+        else next.add(msg.messageId);
+      }
+      return next;
+    });
+  }, []);
+  const resumeFollowRef = useRef(false);
+  const fixedRowSize = useCallback(
+    (msg: GroupMessage) =>
+      folds.foldByRowId.get(msg.messageId)?.expanded === false ? COLLAPSED_FOLD_ROW_PX : undefined,
+    [folds.foldByRowId],
+  );
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -247,6 +283,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     isFilterActive,
     messages: displayMessages,
     allMessages: messages,
+    fixedRowSize,
     activeFilterIds,
     matchesFilter: matchesSenderFilter,
     hasMore,
@@ -716,7 +753,6 @@ export const GroupTimeline = memo(function GroupTimeline({
     return nextCache;
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
-  const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
   const inlineSteerReceipts = useMemo(
     () =>
       collectInlineSteerReceipts({
@@ -802,6 +838,8 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   useEffect(() => {
     pendingRevealRef.current = null;
+    resumeFollowRef.current = false;
+    setExpandedMessageIds(new Set());
     return () => {
       if (revealHoverTimerRef.current !== null) {
         window.clearTimeout(revealHoverTimerRef.current);
@@ -820,6 +858,13 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     lastHandledRevealSeqRef.current = revealAnnotationRequest.seq;
     const target = revealAnnotationRequest.annotation;
+    const hiddenFold = target.seq !== undefined ? folds.foldBySeq.get(target.seq) : undefined;
+    if (hiddenFold !== undefined && !hiddenFold.expanded) {
+      toggleFold(hiddenFold);
+      pendingRevealRef.current = { annotation: target, attempts: 0 };
+      setRevealRetryTick((n) => n + 1);
+      return;
+    }
     if (alignMountedAnnotation(target)) return;
     if (target.seq !== undefined && scroll.revealMessageBySeq(target.seq, "center")) {
       pendingRevealRef.current = { annotation: target, attempts: 0 };
@@ -827,7 +872,16 @@ export const GroupTimeline = memo(function GroupTimeline({
       return;
     }
     showToast(t("annotation.revealUnavailable"));
-  }, [revealAnnotationRequest, room.roomId, alignMountedAnnotation, scroll, showToast, t]);
+  }, [
+    revealAnnotationRequest,
+    room.roomId,
+    folds.foldBySeq,
+    toggleFold,
+    alignMountedAnnotation,
+    scroll,
+    showToast,
+    t,
+  ]);
 
   useLayoutEffect(() => {
     const pending = pendingRevealRef.current;
@@ -846,7 +900,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     pendingRevealRef.current = null;
     showToast(t("annotation.revealUnavailable"));
-  }, [revealRetryTick, filteredMessages, alignMountedAnnotation, scroll, showToast, t]);
+  }, [revealRetryTick, displayMessages, alignMountedAnnotation, scroll, showToast, t]);
 
   const virtualItems = scroll.virtualizer.getVirtualItems();
   const totalSize = scroll.virtualizer.getTotalSize();
@@ -992,6 +1046,50 @@ export const GroupTimeline = memo(function GroupTimeline({
     );
   };
 
+  // Opening a fold while following the tail would push its header out of view, so hold the reading
+  // position until it closes again.
+  const handleFoldToggle = (fold: CollaborationFold): void => {
+    const scrollTop = scroll.scrollRef.current?.scrollTop;
+    if (!fold.expanded && scroll.followingTail && scrollTop !== undefined) {
+      scroll.scrollToNavigationTop(scrollTop);
+      resumeFollowRef.current = true;
+    } else if (fold.expanded && resumeFollowRef.current) {
+      resumeFollowRef.current = false;
+      scroll.returnToBottom();
+    }
+    toggleFold(fold);
+  };
+
+  const renderFoldHeader = (fold: CollaborationFold): ReactNode => {
+    const names = foldSenderNames(fold, (msg) =>
+      msg.senderMemberId === undefined
+        ? msg.senderName
+        : (memberVisualById.get(msg.senderMemberId)?.displayName ??
+          memberById.get(msg.senderMemberId)?.displayName ??
+          msg.senderName),
+    );
+    const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join("、");
+    return (
+      <DisclosureRow
+        icon={<MessagesSquare size={14} />}
+        title={t(
+          names.length > MAX_FOLD_SENDER_NAMES ? "timeline.fold.titleMore" : "timeline.fold.title",
+          {
+            count: fold.messages.length,
+            names: shown,
+            people: names.length,
+            more: names.length - MAX_FOLD_SENDER_NAMES,
+          },
+        )}
+        open={fold.expanded}
+        expandable
+        expandOnRowClick
+        onToggle={() => handleFoldToggle(fold)}
+        className={clsx(css.collaborationFold, fold.expanded && css.collaborationFoldOpen)}
+      />
+    );
+  };
+
   return (
     <ImageLightboxGalleryProvider
       scopeKey={room.roomId}
@@ -1082,6 +1180,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                 {virtualItems.map((virtualItem, i) => {
                   const msg = displayMessages[virtualItem.index];
                   if (msg === undefined) return null;
+                  const fold = folds.foldByRowId.get(msg.messageId);
                   return (
                     <div
                       key={virtualItem.key}
@@ -1094,7 +1193,8 @@ export const GroupTimeline = memo(function GroupTimeline({
                           : undefined
                       }
                     >
-                      {renderMessageRow(msg)}
+                      {fold !== undefined && renderFoldHeader(fold)}
+                      {fold?.expanded !== false && renderMessageRow(msg)}
                     </div>
                   );
                 })}

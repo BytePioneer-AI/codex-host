@@ -69,6 +69,7 @@ export function buildGroupPeer(
     memberSidebarVisibility: client.manifest?.capabilities?.groupMemberSidebarVisibility === 1,
     sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
     leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
+    lightweightMode: client.manifest?.capabilities?.groupLightweightMode === 1,
     sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
     roomAvatar: client.manifest?.capabilities?.groupRoomAvatar === 1,
     host,

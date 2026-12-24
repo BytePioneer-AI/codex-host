@@ -597,6 +597,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemory: z.literal(1).optional(),
   /** Peer supports optional leader mode (`leaderMemberId` in `codexhost/groups/update`). */
   groupLeaderMode: z.literal(1).optional(),
+  /** Peer supports opt-in lightweight mode (`lightweightMode` in `codexhost/groups/create` and `codexhost/groups/update`). */
+  groupLightweightMode: z.literal(1).optional(),
   /** Peer supports per-room `memoryMaxBytes` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** Peer supports per-room `avatar` in `codexhost/groups/create` and `codexhost/groups/update`. */

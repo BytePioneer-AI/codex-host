@@ -11516,3 +11516,22 @@ it("group room persists, updates, and clears room avatar via groups/create and g
   );
   expect(reloaded.room?.avatar).toBeUndefined();
 });
+
+it("persists opt-in lightweightMode on room create and update", async () => {
+  const { call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi" }], {
+    title: "Lightweight Room",
+    lightweightMode: true,
+  });
+  expect(created.lightweightMode).toBe(true);
+
+  const disabled = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, lightweightMode: false }),
+  ).room;
+  expect(disabled.lightweightMode).toBeUndefined();
+
+  const enabled = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, lightweightMode: true }),
+  ).room;
+  expect(enabled.lightweightMode).toBe(true);
+});

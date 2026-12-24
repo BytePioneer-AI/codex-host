@@ -108,6 +108,8 @@ export interface GroupTimelineScrollInput {
   readonly isFilterActive: boolean;
   readonly messages: readonly GroupMessage[];
   readonly allMessages: readonly GroupMessage[];
+  /** Known height of a row that does not render its message, such as a collapsed fold. */
+  readonly fixedRowSize?: ((msg: GroupMessage) => number | undefined) | undefined;
   readonly activeFilterIds: ReadonlySet<string>;
   readonly matchesFilter: (msg: GroupMessage, filter: ReadonlySet<string>) => boolean;
   readonly hasMore: boolean;
@@ -417,11 +419,13 @@ export function useGroupTimelineScroll(
     const msg = messagesRef.current[index];
     if (msg === undefined) return 88;
     return (
+      inputRef.current.fixedRowSize?.(msg) ??
       groupRowSizeCache.getSize(
         inputRef.current.viewKey,
         msg.messageId,
         lastColumnWidthRef.current,
-      ) ?? estimateGroupMessageSize(msg)
+      ) ??
+      estimateGroupMessageSize(msg)
     );
   }, []);
 

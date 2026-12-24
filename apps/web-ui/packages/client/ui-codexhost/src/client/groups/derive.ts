@@ -202,6 +202,11 @@ export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): bo
   return room.remote === undefined || room.remote.leaderMode === true;
 }
 
+/** Whether configuring opt-in lightweight mode (`lightweightMode`) is supported for this room. */
+export function canConfigureGroupLightweightMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.lightweightMode === true;
+}
+
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;

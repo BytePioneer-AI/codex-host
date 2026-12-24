@@ -153,6 +153,7 @@ export const BashRow = memo(function BashRow({
   const displayCommand = command && commandBody(command);
   const normalSummary =
     terminal?.description ??
+    (block.args.text?.("description") ? model.summary : undefined) ??
     summary ??
     (displayCommand && displayCommand !== command ? displayCommand : model.summary);
   const failedCommand = state === "error" ? command : undefined;

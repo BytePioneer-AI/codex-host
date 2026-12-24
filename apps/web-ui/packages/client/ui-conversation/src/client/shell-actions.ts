@@ -140,6 +140,10 @@ function* statements(body: string) {
       return;
     }
     if (ch === "\x60" && quote !== "'") {
+      if (i + 1 === body.length) {
+        yield [];
+        return;
+      }
       i++;
       continue;
     }
@@ -159,7 +163,10 @@ function* statements(body: string) {
       quote = ch;
     } else if (ch === "#" && !depth && !body.slice(start, i).trim()) {
       const end = body.indexOf("\n", i);
-      if (end < 0) return;
+      if (end < 0) {
+        if (stages.length) yield [];
+        return;
+      }
       i = end;
       start = i + 1;
     } else if (ch === "#" || body.startsWith("<#", i) || body.startsWith("--%", i)) {
@@ -243,6 +250,12 @@ function summarize(body: string, powershell: boolean) {
     let action = parseStep(range?.[1] ?? value, variables, powershell);
     let incomplete = !action;
     for (const stage of pipes) {
+      // Even a projection can reassign variables via -OutVariable or its aliases.
+      if (
+        variables.size &&
+        /\s-(?:ov|pv|ev|wv|iv|(?:out|pipeline|error|warning|information)v\w*)\b/i.test(stage)
+      )
+        variables.clear();
       if (/^(?:set-content|add-content)\s/i.test(stage)) {
         if (action && actions.length < 7) actions.push(action);
         else incomplete = true;

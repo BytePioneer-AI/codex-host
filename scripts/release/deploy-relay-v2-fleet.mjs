@@ -691,6 +691,15 @@ export async function deployRelayV2Fleet({
   const embeddedIndexPath = path.join(webShellDir, "embedded", "index.html");
   const swPath = path.join(webShellDir, "sw.js");
 
+  const syncWebShellToEntry = async (tarball, files) => {
+    log(
+      `[relay-v2-rollout] pushing whitelisted web-shell archive (${files.length} files: ${files.join(", ")}) to entry node ${fleet.entryNodeId}`,
+    );
+    await execSsh(fleet.entrySshHost, `sync-web-shell ${normalizedVersion}`, {
+      stdinBuffer: tarball,
+    });
+  };
+
   if (mode === "web-shell-only") {
     log(`[relay-v2-rollout] mode=web-shell-only version=${normalizedVersion}`);
     await verifyEmbedded(webShellDir);
@@ -700,12 +709,7 @@ export async function deployRelayV2Fleet({
     ]);
 
     const { tarball, files } = await createWebShellTarGz(webShellDir);
-    log(
-      `[relay-v2-rollout] pushing whitelisted web-shell archive (${files.length} files: ${files.join(", ")}) to entry node ${fleet.entryNodeId}`,
-    );
-    await execSsh(fleet.entrySshHost, `sync-web-shell ${normalizedVersion}`, {
-      stdinBuffer: tarball,
-    });
+    await syncWebShellToEntry(tarball, files);
 
     if (syncInstallSh) {
       const installShBytes = await readFile(installShPath);
@@ -750,11 +754,13 @@ export async function deployRelayV2Fleet({
   if (!binaryPath) {
     throw new Error("--binary is required for mode=binary");
   }
+  await verifyEmbedded(webShellDir);
   const { size: binarySize, sha256: binarySha256 } = await computeFileSha256(binaryPath);
   const [{ sha256: expectedIndexSha }, { sha256: expectedSwSha }] = await Promise.all([
     computeFileSha256(embeddedIndexPath),
     computeFileSha256(swPath),
   ]);
+  const { tarball: webShellTarball, files: webShellFiles } = await createWebShellTarGz(webShellDir);
   log(
     `[relay-v2-rollout] mode=binary version=${normalizedVersion} binarySize=${binarySize} sha256=${binarySha256}`,
   );
@@ -790,6 +796,10 @@ export async function deployRelayV2Fleet({
       sleep,
       now,
     });
+
+    if (node.id === fleet.entryNodeId) {
+      await syncWebShellToEntry(webShellTarball, webShellFiles);
+    }
 
     if (shouldDrain) {
       log(`[relay-v2-rollout] restoring node ${node.id} to healthy via entry ${fleet.entryNodeId}`);

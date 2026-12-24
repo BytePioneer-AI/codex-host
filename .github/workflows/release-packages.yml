@@ -997,9 +997,16 @@ jobs:
           install -m 0600 /dev/null "$KNOWN_HOSTS_FILE"
           printf '%s\n' "$RELAY_V2_DEPLOY_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
 
+          WEB_SHELL_DIR="services/relay-v2/web-shell"
+          if [[ ! -d "$WEB_SHELL_DIR" ]]; then
+            echo "expected Relay v2 web-shell directory at ${WEB_SHELL_DIR}" >&2
+            exit 1
+          fi
+
           DEPLOY_ARGS=(
             --mode "$ROLLOUT_MODE"
             --version "$VERSION"
+            --web-shell-dir "$WEB_SHELL_DIR"
             --sync-install-sh "$SYNC_INSTALL_SH"
             --ssh-key "$KEY_FILE"
             --known-hosts "$KNOWN_HOSTS_FILE"

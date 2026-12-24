@@ -343,25 +343,27 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
       ).rejects.toThrow(/Cache-Control containing no-cache/);
     });
 
-    it("rolls out binary entry-first then drains/upgrades/restores data nodes and runs final fleet verification", async () => {
+    it("rolls out binary entry-first, syncs web-shell to entry only, drains/upgrades/restores data nodes, and runs final fleet verification", async () => {
       const root = await makeTempDir();
       const fixture = await createWebShellFixture(root);
       const events = [];
       const deployedHosts = new Set();
+      let entryWebShellSynced = false;
+      let syncWebShellStdinBytes = 0;
 
       const fetchImpl = vi.fn(async (url) => {
         if (url === "https://app.chost.dev/") {
           return makeResponse({
             status: 200,
             headers: { "cache-control": "no-cache" },
-            body: fixture.indexContent,
+            body: entryWebShellSynced ? fixture.indexContent : "<html>stale-disk-shell</html>",
           });
         }
         if (url === "https://app.chost.dev/sw.js") {
           return makeResponse({
             status: 200,
             headers: { "cache-control": "no-cache" },
-            body: fixture.swContent,
+            body: entryWebShellSynced ? fixture.swContent : "// stale-disk-sw\n",
           });
         }
         if (url.endsWith("/v2/info")) {
@@ -401,10 +403,15 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
         installShPath: fixture.installShPath,
         syncInstallSh: true,
         drainWaitMs: 5000,
+        verifyEmbedded: async () => {},
         sshExecutor: async (call) => {
           events.push(`${call.sshHost}:${call.remoteCommand}`);
           if (call.remoteCommand.startsWith("deploy-binary ")) {
             deployedHosts.add(hostToUrl[call.sshHost]);
+          }
+          if (call.remoteCommand === "sync-web-shell 0.59.0") {
+            entryWebShellSynced = true;
+            syncWebShellStdinBytes = call.stdinBuffer?.byteLength ?? 0;
           }
           return { stdout: "ok", stderr: "" };
         },
@@ -415,8 +422,11 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
         log: () => {},
       });
 
+      expect(entryWebShellSynced).toBe(true);
+      expect(syncWebShellStdinBytes).toBeGreaterThan(0);
       expect(events).toEqual([
         `198.51.100.10:deploy-binary 0.59.0 ${fixture.binarySha}`,
+        "198.51.100.10:sync-web-shell 0.59.0",
         "198.51.100.10:set-node-healthy hk-1 false",
         "sleep:5000",
         `198.51.100.11:deploy-binary 0.59.0 ${fixture.binarySha}`,
@@ -435,12 +445,38 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
         "https://ws.chost.dev",
         "https://jp-1.n.chost.dev",
       ]);
+      expect(report.assetChecks[0].sha256).toBe(fixture.indexSha);
+      expect(report.assetChecks[1].sha256).toBe(fixture.swSha);
 
       const summary = renderStepSummary(report);
       expect(summary).toContain("| `us-west-1` | `entry` |");
       expect(summary).toContain("| `hk-1` | `data` |");
       expect(summary).toContain("| `jp-1` | `data` |");
       expect(summary).not.toContain("198.51.100.");
+    });
+
+    it("fails binary rollout before touching any node when embedded web-shell check fails", async () => {
+      const root = await makeTempDir();
+      const fixture = await createWebShellFixture(root);
+      const sshExecutor = vi.fn();
+
+      await expect(
+        deployRelayV2Fleet({
+          mode: "binary",
+          version: "0.59.0",
+          fleetConfig: makeSampleFleet(),
+          binaryPath: fixture.binaryPath,
+          webShellDir: fixture.webShellDir,
+          verifyEmbedded: async () => {
+            throw new Error("web-shell embedded/index.html check failed: out of date");
+          },
+          sshExecutor,
+          fetchImpl: vi.fn(),
+          log: () => {},
+        }),
+      ).rejects.toThrow(/embedded\/index\.html check failed/);
+
+      expect(sshExecutor).not.toHaveBeenCalled();
     });
 
     it("aborts immediately when a node fails readiness check without touching remaining nodes", async () => {
@@ -473,6 +509,7 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
           drainWaitMs: 5000,
           verifyTimeoutMs: 3000,
           pollIntervalMs: 1500,
+          verifyEmbedded: async () => {},
           sshExecutor: async (call) => {
             events.push(`${call.sshHost}:${call.remoteCommand}`);
             return { stdout: "ok", stderr: "" };
@@ -489,6 +526,7 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
       // jp-1 must never be drained or upgraded, and hk-1 must remain drained (not restored).
       expect(events).toEqual([
         `198.51.100.10:deploy-binary 0.59.0 ${fixture.binarySha}`,
+        "198.51.100.10:sync-web-shell 0.59.0",
         "198.51.100.10:set-node-healthy hk-1 false",
         `198.51.100.11:deploy-binary 0.59.0 ${fixture.binarySha}`,
       ]);

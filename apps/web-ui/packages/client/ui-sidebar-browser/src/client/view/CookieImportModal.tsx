@@ -10,6 +10,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieImportBridge,
+  SidebarBrowserCookieOffer,
   SidebarBrowserImportRunResult,
   SidebarBrowserImportSitesResult,
   SidebarBrowserImportSourcesResult,
@@ -21,6 +22,8 @@ import {
   buildInitialSelection,
   extractSiteFromUrl,
   orderSitesForDisplay,
+  pickPreferredBrowserSource,
+  shortBrowserLabel,
 } from "./cookie-import-helpers.ts";
 import {
   CookieImportPickerPanel,
@@ -28,8 +31,10 @@ import {
   unavailableTagKey,
   type CookieImportTranslator,
 } from "./CookieImportPanels.tsx";
+import { CookieSingleOfferPanel } from "./CookieImportQuickPanel.tsx";
 import css from "./CookieImportModal.module.css";
 
+type ModalMode = "single" | "batch";
 type ModalTab = "import" | "imported";
 
 export interface CookieImportModalProps {
@@ -37,23 +42,22 @@ export interface CookieImportModalProps {
   readonly onClose: () => void;
   readonly bridge: SidebarBrowserCookieImportBridge;
   readonly currentUrl?: string | undefined;
+  readonly initialOffer?: SidebarBrowserCookieOffer | null | undefined;
   readonly onImported?: ((importedSites: readonly string[]) => void) | undefined;
+  readonly onChanged?: (() => void) | undefined;
   readonly t: CookieImportTranslator;
 }
 
-function defaultProfileFor(source: SidebarCookieBrowserSource | undefined): string {
+function defaultProfileFor(
+  source: SidebarCookieBrowserSource | undefined,
+  preferredProfileId?: string,
+): string {
   if (source === undefined || source.profiles.length === 0) return "";
+  if (preferredProfileId !== undefined && preferredProfileId !== "") {
+    const matched = source.profiles.find((profile) => profile.id === preferredProfileId);
+    if (matched !== undefined) return matched.id;
+  }
   return (source.profiles.find((profile) => profile.isDefault) ?? source.profiles[0])?.id ?? "";
-}
-
-function defaultSourceFor(
-  sources: readonly SidebarCookieBrowserSource[],
-): SidebarCookieBrowserSource | undefined {
-  return (
-    sources.find((source) => source.available && source.profiles.length > 0) ??
-    sources.find((source) => source.available) ??
-    sources[0]
-  );
 }
 
 export function CookieImportModal({
@@ -61,10 +65,13 @@ export function CookieImportModal({
   onClose,
   bridge,
   currentUrl,
+  initialOffer = null,
   onImported,
+  onChanged,
   t,
 }: CookieImportModalProps): ReactNode {
   const baseId = useId();
+  const [mode, setMode] = useState<ModalMode>(() => (initialOffer !== null ? "single" : "batch"));
   const [activeTab, setActiveTab] = useState<ModalTab>("import");
   const [sourcesResult, setSourcesResult] = useState<SidebarBrowserImportSourcesResult | null>(
     null,
@@ -100,6 +107,10 @@ export function CookieImportModal({
   const sitesRequestRef = useRef(0);
   const importingRef = useRef(false);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  const onImportedRef = useRef(onImported);
+  const onChangedRef = useRef(onChanged);
+  onImportedRef.current = onImported;
+  onChangedRef.current = onChanged;
 
   useEffect(() => {
     importingRef.current = importing;
@@ -144,21 +155,68 @@ export function CookieImportModal({
   );
 
   const loadSources = useCallback(
-    async (token: number) => {
+    async (
+      token: number,
+      preferred?: { readonly browserId: SidebarCookieBrowserId; readonly profileId: string },
+    ) => {
       setSourcesLoading(true);
       setSourcesError(false);
       try {
         const result = await bridge.listSources();
         if (sessionTokenRef.current !== token) return;
         setSourcesResult(result);
-        const initial = defaultSourceFor(result.sources);
+        const preferredSource =
+          preferred === undefined
+            ? undefined
+            : result.sources.find((source) => source.browserId === preferred.browserId);
+        const initial = preferredSource ?? pickPreferredBrowserSource(result.sources);
         setSelectedBrowserId(initial?.browserId ?? "");
-        setSelectedProfileId(defaultProfileFor(initial));
+        setSelectedProfileId(
+          defaultProfileFor(
+            initial,
+            preferredSource !== undefined ? preferred?.profileId : undefined,
+          ),
+        );
       } catch {
         if (sessionTokenRef.current !== token) return;
         setSourcesError(true);
       } finally {
         if (sessionTokenRef.current === token) setSourcesLoading(false);
+      }
+    },
+    [bridge],
+  );
+
+  const runSingleOfferImport = useCallback(
+    async (offer: SidebarBrowserCookieOffer, token: number) => {
+      if (importingRef.current) return;
+      importingRef.current = true;
+      setImporting(true);
+      setImportResult(null);
+      try {
+        const result = await bridge.importSites(offer.browserId, offer.profileId, [offer.site]);
+        if (sessionTokenRef.current !== token) return;
+        setImportResult(result);
+        if (result.status === "imported" && result.importedSites.length > 0) {
+          onImportedRef.current?.(result.importedSites);
+          onChangedRef.current?.();
+        }
+      } catch (error) {
+        if (sessionTokenRef.current !== token) return;
+        const detail = error instanceof Error ? error.message.trim() : "";
+        setImportResult({
+          status: "failed",
+          importedSites: [],
+          importedCookieCount: 0,
+          skippedCookieCount: 0,
+          failedSites: [offer.site],
+          ...(detail === "" ? {} : { message: detail }),
+        });
+      } finally {
+        if (sessionTokenRef.current === token) {
+          importingRef.current = false;
+          setImporting(false);
+        }
       }
     },
     [bridge],
@@ -183,9 +241,17 @@ export function CookieImportModal({
     setRemoveError(false);
     setSensitiveOpen(false);
     setOlderOpen(false);
-    void loadSources(token);
-    void loadImported(token);
-  }, [open, bridge, loadSources, loadImported]);
+    if (initialOffer !== null) {
+      setMode("single");
+      if (!initialOffer.requiresKeychain) {
+        void runSingleOfferImport(initialOffer, token);
+      }
+    } else {
+      setMode("batch");
+      void loadSources(token);
+      void loadImported(token);
+    }
+  }, [open, initialOffer, bridge, loadSources, loadImported, runSingleOfferImport]);
 
   const selectedSource = useMemo(
     () => sourcesResult?.sources.find((source) => source.browserId === selectedBrowserId),
@@ -234,7 +300,7 @@ export function CookieImportModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || mode !== "batch") return;
     if (selectedSource === undefined || !selectedSource.available || selectedProfileId === "") {
       sitesRequestRef.current += 1;
       setSitesResult(null);
@@ -244,7 +310,7 @@ export function CookieImportModal({
       return;
     }
     void loadSites(selectedSource.browserId, selectedProfileId, false);
-  }, [open, selectedSource, selectedProfileId, loadSites]);
+  }, [open, mode, selectedSource, selectedProfileId, loadSites]);
 
   const currentSite = useMemo(
     () =>
@@ -314,6 +380,22 @@ export function CookieImportModal({
     setSelectedSites(new Set());
   }, []);
 
+  const handleSwitchToBatch = useCallback(() => {
+    if (importingRef.current) return;
+    const token = sessionTokenRef.current;
+    setMode("batch");
+    setActiveTab("import");
+    setImportResult(null);
+    setQuery("");
+    void loadSources(
+      token,
+      initialOffer === null
+        ? undefined
+        : { browserId: initialOffer.browserId, profileId: initialOffer.profileId },
+    );
+    void loadImported(token);
+  }, [initialOffer, loadImported, loadSources]);
+
   const handleRunImport = useCallback(async () => {
     if (
       selectedSource === undefined ||
@@ -335,7 +417,8 @@ export function CookieImportModal({
       if (sessionTokenRef.current !== token) return;
       setImportResult(result);
       if (result.status === "imported" && result.importedSites.length > 0) {
-        onImported?.(result.importedSites);
+        onImportedRef.current?.(result.importedSites);
+        onChangedRef.current?.();
         void loadImported(token);
         void loadSites(selectedSource.browserId, selectedProfileId, true);
       }
@@ -356,15 +439,7 @@ export function CookieImportModal({
         setImporting(false);
       }
     }
-  }, [
-    bridge,
-    loadImported,
-    loadSites,
-    onImported,
-    selectedProfileId,
-    selectedSites,
-    selectedSource,
-  ]);
+  }, [bridge, loadImported, loadSites, selectedProfileId, selectedSites, selectedSource]);
 
   const handleRemoveImported = useCallback(
     async (site: string) => {
@@ -375,6 +450,7 @@ export function CookieImportModal({
         const nextList = await bridge.removeImportedSite(site);
         if (sessionTokenRef.current !== token) return;
         setImportedRecords(nextList);
+        onChangedRef.current?.();
         setSitesResult((prev) =>
           prev === null
             ? null
@@ -438,8 +514,52 @@ export function CookieImportModal({
   const importedTabId = `${baseId}-tab-imported`;
   const importedPanelId = `${baseId}-panel-imported`;
 
+  const singleOffer = mode === "single" ? initialOffer : null;
+  const singleImported =
+    singleOffer !== null &&
+    importResult?.status === "imported" &&
+    importResult.importedSites.length > 0;
+  const modalTitle =
+    singleOffer !== null
+      ? t("cookieImport.single.title", { browser: shortBrowserLabel(singleOffer.browserLabel) })
+      : t("cookieImport.title");
+
   const footer =
-    activeTab === "import" ? (
+    singleOffer !== null ? (
+      <div className={css.footerSplit}>
+        <Button variant="ghost" size="sm" disabled={importing} onClick={handleSwitchToBatch}>
+          {t("cookieImport.single.chooseMore")}
+        </Button>
+        <div className={css.footerRight}>
+          {singleImported ? (
+            <Button variant="primary" size="sm" onClick={handleClose}>
+              {t("cookieImport.single.done")}
+            </Button>
+          ) : importing ? (
+            <Button variant="outline" size="sm" onClick={handleCancelImport}>
+              {t("cookieImport.footer.cancelImport")}
+            </Button>
+          ) : (
+            <>
+              <Button variant="outline" size="sm" onClick={handleClose}>
+                {t("cookieImport.close")}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  void runSingleOfferImport(singleOffer, sessionTokenRef.current);
+                }}
+              >
+                {importResult !== null
+                  ? t("cookieImport.single.retry")
+                  : t("cookieImport.single.start")}
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    ) : activeTab === "import" ? (
       <div className={css.footerActions}>
         <Button variant="outline" size="sm" onClick={handleCancelImport}>
           {importing ? t("cookieImport.footer.cancelImport") : t("cookieImport.close")}
@@ -467,104 +587,113 @@ export function CookieImportModal({
     <Modal
       open={open}
       onClose={handleClose}
-      title={t("cookieImport.title")}
+      title={modalTitle}
       closeLabel={t("cookieImport.close")}
       className={css.modal}
       footer={footer}
     >
-      <div className={css.stack}>
-        <SegmentedTabs
-          className={css.tabs}
-          label={t("cookieImport.tabs.label")}
-          value={activeTab}
-          onChange={setActiveTab}
-          items={[
-            {
-              value: "import",
-              label: t("cookieImport.tabs.import"),
-              id: importTabId,
-              panelId: importPanelId,
-            },
-            {
-              value: "imported",
-              label:
-                importedRecords.length > 0
-                  ? t("cookieImport.tabs.importedCount", {
-                      count: String(importedRecords.length),
-                    })
-                  : t("cookieImport.tabs.imported"),
-              id: importedTabId,
-              panelId: importedPanelId,
-            },
-          ]}
+      {singleOffer !== null ? (
+        <CookieSingleOfferPanel
+          offer={singleOffer}
+          importing={importing}
+          importResult={importResult}
+          t={t}
         />
+      ) : (
+        <div className={css.stack}>
+          <SegmentedTabs
+            className={css.tabs}
+            label={t("cookieImport.tabs.label")}
+            value={activeTab}
+            onChange={setActiveTab}
+            items={[
+              {
+                value: "import",
+                label: t("cookieImport.tabs.import"),
+                id: importTabId,
+                panelId: importPanelId,
+              },
+              {
+                value: "imported",
+                label:
+                  importedRecords.length > 0
+                    ? t("cookieImport.tabs.importedCount", {
+                        count: String(importedRecords.length),
+                      })
+                    : t("cookieImport.tabs.imported"),
+                id: importedTabId,
+                panelId: importedPanelId,
+              },
+            ]}
+          />
 
-        {activeTab === "import" ? (
-          <CookieImportPickerPanel
-            panelId={importPanelId}
-            tabId={importTabId}
-            sourcesResult={sourcesResult}
-            sourcesLoading={sourcesLoading}
-            sourcesError={sourcesError}
-            onRetrySources={() => {
-              void loadSources(sessionTokenRef.current);
-            }}
-            selectedBrowserId={selectedBrowserId}
-            selectedSource={selectedSource}
-            browserOptions={browserOptions}
-            onBrowserChange={handleBrowserChange}
-            selectedProfileId={selectedProfileId}
-            profileOptions={profileOptions}
-            onProfileChange={handleProfileChange}
-            sitesResult={sitesResult}
-            sitesLoading={sitesLoading}
-            sitesError={sitesError}
-            onRetrySites={() => {
-              if (selectedSource !== undefined && selectedProfileId !== "") {
-                void loadSites(selectedSource.browserId, selectedProfileId, false);
-              }
-            }}
-            query={query}
-            onQueryChange={setQuery}
-            onSearchKeyDown={handleSearchKeyDown}
-            selectedSites={selectedSites}
-            onToggleSite={handleToggleSite}
-            onSelectCommon={handleSelectCommon}
-            onClearSelection={handleClearSelection}
-            orderedGroups={orderedGroups}
-            showSensitiveBody={hasQuery || sensitiveOpen}
-            onToggleSensitive={() => {
-              setSensitiveOpen((value) => !value);
-            }}
-            showOlderBody={hasQuery || olderOpen}
-            onToggleOlder={() => {
-              setOlderOpen((value) => !value);
-            }}
-            importing={importing}
-            importResult={importResult}
-            now={now}
-            t={t}
-          />
-        ) : (
-          <CookieImportedListPanel
-            panelId={importedPanelId}
-            tabId={importedTabId}
-            records={importedRecords}
-            loading={importedLoading}
-            error={importedError}
-            removeError={removeError}
-            removingSite={removingSite}
-            onRetry={() => {
-              void loadImported(sessionTokenRef.current);
-            }}
-            onRemove={(site) => {
-              void handleRemoveImported(site);
-            }}
-            now={now}
-            t={t}
-          />
-        )}
-      </div>
+          {activeTab === "import" ? (
+            <CookieImportPickerPanel
+              panelId={importPanelId}
+              tabId={importTabId}
+              sourcesResult={sourcesResult}
+              sourcesLoading={sourcesLoading}
+              sourcesError={sourcesError}
+              onRetrySources={() => {
+                void loadSources(sessionTokenRef.current);
+              }}
+              selectedBrowserId={selectedBrowserId}
+              selectedSource={selectedSource}
+              browserOptions={browserOptions}
+              onBrowserChange={handleBrowserChange}
+              selectedProfileId={selectedProfileId}
+              profileOptions={profileOptions}
+              onProfileChange={handleProfileChange}
+              sitesResult={sitesResult}
+              sitesLoading={sitesLoading}
+              sitesError={sitesError}
+              onRetrySites={() => {
+                if (selectedSource !== undefined && selectedProfileId !== "") {
+                  void loadSites(selectedSource.browserId, selectedProfileId, false);
+                }
+              }}
+              query={query}
+              onQueryChange={setQuery}
+              onSearchKeyDown={handleSearchKeyDown}
+              selectedSites={selectedSites}
+              onToggleSite={handleToggleSite}
+              onSelectCommon={handleSelectCommon}
+              onClearSelection={handleClearSelection}
+              orderedGroups={orderedGroups}
+              showSensitiveBody={hasQuery || sensitiveOpen}
+              onToggleSensitive={() => {
+                setSensitiveOpen((value) => !value);
+              }}
+              showOlderBody={hasQuery || olderOpen}
+              onToggleOlder={() => {
+                setOlderOpen((value) => !value);
+              }}
+              importing={importing}
+              importResult={importResult}
+              now={now}
+              t={t}
+            />
+          ) : (
+            <CookieImportedListPanel
+              panelId={importedPanelId}
+              tabId={importedTabId}
+              records={importedRecords}
+              loading={importedLoading}
+              error={importedError}
+              removeError={removeError}
+              removingSite={removingSite}
+              onRetry={() => {
+                void loadImported(sessionTokenRef.current);
+              }}
+              onRemove={(site) => {
+                void handleRemoveImported(site);
+              }}
+              now={now}
+              t={t}
+            />
+          )}
+        </div>
+      )}
     </Modal>
   );
 }

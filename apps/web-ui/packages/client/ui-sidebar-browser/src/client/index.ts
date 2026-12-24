@@ -21,7 +21,6 @@ import { BrowserTitle } from "./view/BrowserTitle.tsx";
 import { createBrowserControllers } from "./browser/BrowserController.ts";
 import type { BrowserInjected, BrowserPreferences } from "./browser/BrowserController.ts";
 import { BrowserChoiceRow, type BrowserChoiceRowInjected } from "./settings/BrowserChoiceRow.tsx";
-import { BrowserSignInsRow } from "./settings/BrowserSignInsRow.tsx";
 import { DirectSession } from "./remote/DirectSession.ts";
 import { createRemotePage } from "./remote/pages.ts";
 import { createElectronPage } from "./electron/pages.ts";
@@ -187,25 +186,6 @@ export function apply(ctx: Context): void {
   ).dshDesktop;
   const desktop = carrier?.protocolVersion === 1 ? carrier.browser : undefined;
   const tauriBridge = desktop === undefined ? getTauriSidebarBrowserBridge() : undefined;
-  const cookieImportBridge = tauriBridge?.cookieImport;
-  if (cookieImportBridge !== undefined) {
-    ctx.effect(
-      () =>
-        ctx.slots.inject("settings.general.item", () =>
-          ctx.slots.register(
-            {
-              name: "settings.general.item",
-              id: "browser-sign-ins",
-              order: 17.75,
-              locale: namespace,
-              inject: () => ({ bridge: cookieImportBridge }),
-            },
-            BrowserSignInsRow,
-          ),
-        ),
-      "ui-sidebar-browser.browser-sign-ins",
-    );
-  }
   ctx.effect(() => ctx.locale.register(namespace, { zh, en }), "ui-sidebar-browser.copy");
   ctx.effect(
     () =>

@@ -1,5 +1,23 @@
 /** Pure site-matching, selection, and grouping helpers for sidebar browser cookie import. */
-import type { SidebarCookieSiteSummary } from "../tauri/bridge.ts";
+import type { SidebarCookieBrowserSource, SidebarCookieSiteSummary } from "../tauri/bridge.ts";
+
+/** Shorten verbose local browser names for compact cards and address-bar chips. */
+export function shortBrowserLabel(label: string): string {
+  const trimmed = label.trim();
+  if (trimmed === "Google Chrome") return "Chrome";
+  if (trimmed === "Microsoft Edge") return "Edge";
+  return trimmed;
+}
+
+/**
+ * Pick the preferred browser source to highlight: the first available source with at least one
+ * profile, falling back to the first present source (or `undefined` when none exist).
+ */
+export function pickPreferredBrowserSource(
+  sources: readonly SidebarCookieBrowserSource[],
+): SidebarCookieBrowserSource | undefined {
+  return sources.find((source) => source.available && source.profiles.length > 0) ?? sources[0];
+}
 
 export interface OrderedCookieSiteGroups {
   readonly pinnedCurrent: SidebarCookieSiteSummary | undefined;

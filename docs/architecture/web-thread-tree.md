@@ -28,7 +28,7 @@ Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展�
 
 - 每次刷新列表都读取完整的 `parents`。本机 CH 会话与支持 `codexhost/thread/catalog/read` 的远端 Peer 会话摘要均投影 `threadTreeParent`（同节点显示父会话 ID 或 `null`）；草稿、跨 Host 关系、旧版 Peer（仅回退 `thread/list`）与 Codex Desktop 远程会话不投影树关系。
 - 已加载行的祖先不在当前页时，Web Server（本机及远端 Peer 侧）按 ID 单独读取同节点祖先并一起返回，最多向上 64 层。遇到环或无法确认的祖先时停止，子 Thread 显示在顶层。远端 Peer 的 `tree/read` 瞬时失败时，在同一连接 epoch 下保留最近已确认的祖先并按退避重试；回退旧版 `thread/list` 时显式清除旧树投影并保持平铺。
-- Web 侧栏归档父 Thread 时，询问是否一并归档该父 Thread 下已加载且未归档的全部委派与本机 Codex Fork 后代（含已折叠或移入自定义分区的后代，仍排除已置顶隔离的子树、远程会话及原生 Subagent）。确认框固定并列出本次候选，之后新增的 Thread 不会加入。
+- Web 侧栏归档父 Thread 时，询问是否一并归档该父 Thread 下已加载且未归档的全部委派与本机 Codex Fork 后代（含已折叠或移入自定义分区的后代，仍排除已置顶隔离的子树、远程会话及原生 Subagent）。确认框列出并计数打开时侧栏已加载的候选；确认后服务端按执行时的完整委派树归档（含尚未加载的后代），确认框打开后新增的后代也会加入。
 - 确认「同时归档全部子会话」后，Web 只发送一次带 `scope: "tree"` 的 `workspace/archiveSession`，由服务端按完整委派树加上 Web 目录已发现的本机 Codex Fork 边查出全部未归档后代（包括尚未加载进分页的后代）逐个归档，并在响应中返回已归档集合与未归档的后代 ID（`failedSessionIds`）。客户端据此更新归档与置顶状态，并按 `failedSessionIds` 的数量提示失败；弹窗里列出并计数的候选仍只来自侧栏已加载的子会话。撤销只恢复本次直接归档的父 Thread。不支持整树的主机（DSH WorkspaceRegistry、旧 Host）返回 `session/archive-invalid`，客户端回退为逐条归档已加载的候选。
 - 运行中的后代无论是否已加载都不会被静默归档，而是跳过并计入 `failedSessionIds`。父 Thread 写入失败时整个请求报错，后代不动。Fork 边只包含 Web 目录（已加载行）中已发现且未置顶的本机 Codex Fork，尚未发现的历史 Fork 不在范围内；远端 Peer 会话沿用 Peer 侧级联，部分失败仍以 `session/archive-partial` 抛出。
 - 兼容调用可继续使用未指定 `scope` 的归档与恢复 RPC，沿用基于完整委派树的级联。该路径在父 Thread 写入失败时停止；子 Thread 失败时 `workspace/archiveSession` 在响应中返回 `failedSessionIds`，恢复与 `session/archive` 等方法仍返回 `session/archive-partial` 与 `details.failedSessionIds`。

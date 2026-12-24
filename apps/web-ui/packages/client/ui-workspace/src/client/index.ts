@@ -141,6 +141,7 @@ import {
   deleteCandidates,
   runningSubagentsInThreadSubtree,
 } from "./thread-tree-catalog.ts";
+import { runArchiveSession } from "./archive-run.ts";
 
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
@@ -538,46 +539,22 @@ export function apply(ctx: Context): void {
       });
     },
   });
-  // A Host without the tree cascade answers `session/archive-invalid` and takes the per-Session loop.
-  const runArchive = async (
+  const runArchive = (
     sessionId: SessionId,
     children: readonly SessionId[],
     stopActivity = false,
-  ): Promise<void> => {
-    let failedChildren = 0;
-    try {
-      const result = await uiWorkspace.archiveSession(sessionId, {
-        stopActivity,
-        ...(children.length ? { scope: "tree" as const } : {}),
-      });
-      failedChildren = result.failedSessionIds?.length ?? 0;
-    } catch (reason) {
-      if (
-        !(reason instanceof Error) ||
-        reason.name !== "WorkspaceArchiveError" ||
-        (reason as WorkspaceArchiveError).rpcError.code !== "session/archive-invalid"
-      )
-        throw reason;
-      await uiWorkspace.archiveSession(sessionId, { stopActivity });
-      for (const child of children) {
-        if (workspaces.list.getSnapshot().archivedSessionIds.includes(child)) continue;
-        try {
-          const list = sessions.list.getSnapshot();
-          if (list.byId[child]?.running || runningSubagentsInThreadSubtree(list, child, []).length)
-            throw new Error("Child Session is active");
-          await uiWorkspace.archiveSession(child);
-        } catch {
-          failedChildren++;
-        }
-      }
-    }
-    const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
-    notify(
-      archived
-        ? { kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren }
-        : { kind: "deleted", ...(failedChildren > 0 ? { failedChildren } : {}) },
+  ): Promise<void> =>
+    runArchiveSession(
+      {
+        archiveSession: (id, options) => uiWorkspace.archiveSession(id, options),
+        archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        sessions: () => sessions.list.getSnapshot(),
+        notify,
+      },
+      sessionId,
+      children,
+      stopActivity,
     );
-  };
   const requestArchive = (sessionId: SessionId, children: readonly SessionId[]): void => {
     const list = sessions.list.getSnapshot();
     const summary = list.byId[sessionId];

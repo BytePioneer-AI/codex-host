@@ -7,6 +7,7 @@ import {
   SessionImportScope,
   optionalLstat,
   readStableFiles,
+  sameFileFingerprint,
   sessionImportCandidate,
   sessionImportTitle,
 } from "@codexhost/harness-adapter/session-import";
@@ -16,9 +17,10 @@ import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { missingConversation, nativeActivity, running } from "./native-activity.js";
 import { legacyTurn } from "./legacy-turn.js";
+import { failure } from "./pipe.js";
 import { result } from "./receipt.js";
-import { restartError, restartPrompt } from "./native-recovery.js";
-import { ReplyTail } from "./full-reply.js";
+import { restartError, restartPrompt } from "./turn-slice.js";
+import { projectReplies, ReplyTail, type ReplyRestore } from "./full-reply.js";
 import { boundAnswer, pendingTurn, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
 import { TranscriptTurn } from "./transcript-turn.js";
@@ -28,6 +30,7 @@ import {
   finalPlanner,
   matchesInput,
   peerHeader,
+  promptBody,
   requestMarkerId,
   sdkReminder,
   taskNotification,
@@ -155,7 +158,7 @@ export async function recoverSource(home: string, id: string) {
   const recovery = await boundImport(home, id);
   if (!recovery) return null;
   const { receipt, step, inputStep } = recovery;
-  const completed = await importedReceipt(home, id, receipt.requestId, false);
+  const completed = await importedReceipt(home, id, receipt.requestId);
   const turn = await boundAnswer(home, receipt);
   if (
     !completed ||
@@ -167,7 +170,7 @@ export async function recoverSource(home: string, id: string) {
         !turn.reply?.trim() ||
         turn.reply !== completed.reply ||
         turn.plannerStep === undefined ||
-        turn.plannerStep + turn.reminders.length !== step)) ||
+        turn.last !== step)) ||
     (completed.status === "cancelled" &&
       (recovery.reason !== 2 ||
         (turn.terminal !== "CANCELED" &&
@@ -243,28 +246,25 @@ export class DesktopImport {
   }
 }
 
-async function importedReceipt(
-  home: string,
-  conversationId: string,
-  requestId: string,
-  expand = true,
-) {
+async function importedReceipt(home: string, conversationId: string, requestId: string) {
   const root = dataRoot(home);
   const receipt = { conversationId, requestId };
   try {
-    const saved = await result(root, receipt, "", expand);
+    const saved = await result(root, receipt, "", false);
     if (saved) return saved;
     // A reconnect can read imported history before the previous Bridge polls again.
     await recheckStop(home, receipt);
-    return await result(root, receipt, "", expand);
+    return await result(root, receipt, "", false);
   } catch {
     return undefined;
   }
 }
 
 // Live metering may need partial steps. Host snapshots can only represent settled turns.
-export async function visibleHistory(home: string, id: string) {
-  return (await readHistory(home, id, "live")).turns;
+export async function visibleHistory(home: string, id: string, current?: DesktopTurn) {
+  return (
+    await readHistory(home, id, "live", false, current && new Map([[current.requestId, current]]))
+  ).turns;
 }
 
 export async function snapshotHistory(
@@ -273,19 +273,18 @@ export async function snapshotHistory(
   mode: "settled" | "align" = "settled",
   history?: DesktopTurn[],
 ) {
-  const { turns, firstStep } = await readHistory(home, id, mode, !!history?.length);
+  const receipts = new Map(history?.map((turn) => [turn.requestId, turn]));
+  const { turns, firstStep } = await readHistory(home, id, mode, !!history?.length, receipts);
   if (!history?.length) return turns;
   if (!turns.length) return history;
 
-  const receipts = new Map(history.map((turn) => [turn.requestId, turn]));
-  const visible = turns.map((turn) => ({ ...turn, ...receipts.get(turn.requestId) }));
   // Reverting in Desktop rewrites the branch from step zero. Old receipts
   // absent from that branch must not reappear alongside its replacement.
   if (firstStep === 0) {
     // Numbering can restart. A Sidecar-created conversation begins with its
     // original Host input. Without that anchor we cannot safely align a rewrite.
     if (mode === "align" && turns[0]?.requestId !== history[0]?.requestId) throw busy();
-    return visible;
+    return turns;
   }
 
   // In a clipped log only a matching suffix of the receipt journal can
@@ -298,30 +297,70 @@ export async function snapshotHistory(
     anchors.some((turn, i) => turn.requestId !== history[offset + i]?.requestId)
   )
     throw busy();
-  return history.slice(0, offset).concat(visible);
+  return history.slice(0, offset).concat(turns);
 }
 
-// Check the current App activity again immediately before admission. A
-// Sidecar-created thread can be continued manually after a Host resume.
-export async function dispatchBoundary(
+// Take the log fingerprint from the same stable read that checked the
+// history. The short pre-send check need not parse a long transcript twice.
+export async function prepareDispatch(
   home: string,
   id: string,
   imported: boolean,
   recoverIdle?: (step: number) => Promise<boolean>,
 ) {
-  const { turns, afterStep, afterLines } = await readHistory(home, id, "align", !imported);
+  const { turns, afterStep, afterLines, stepSpan, fingerprint } = await readHistory(
+    home,
+    id,
+    "align",
+    !imported,
+  );
   if (!turns.length || afterStep < 0) throw busy();
   const activity = await nativeActivity(home, id).catch(() => "blocked" as const);
   if (recoverIdle) {
     if (activity !== "missing" || !(await recoverIdle(afterStep))) throw busy();
   } else if (typeof activity === "string") {
     if (activity !== "unindexed" || imported) throw busy();
-  } else if (!activity.hasOwnership) throw busy();
-  return { afterStep, afterLines };
+  } else {
+    if (
+      !activity.hasOwnership ||
+      (typeof activity.count === "number" && activity.count > stepSpan) ||
+      (typeof activity.input === "number" && activity.input >= stepSpan)
+    )
+      throw busy();
+    if (!(await missingConversation(home, id))) {
+      const advanced = await withConversation(
+        home,
+        id,
+        (db) => !!db.prepare("SELECT 1 FROM steps WHERE idx>=? LIMIT 1").get(stepSpan),
+      );
+      if (advanced !== false) throw busy();
+    }
+  }
+  return {
+    boundary: { afterStep, afterLines },
+    async check() {
+      const now = await nativeActivity(home, id).catch(() => "blocked" as const);
+      if (
+        typeof activity === "object"
+          ? typeof now !== "object" ||
+            !now.hasOwnership ||
+            activity.count !== now.count ||
+            activity.input !== now.input
+          : now !== activity
+      )
+        throw busy();
+      if (!sameFileFingerprint(fingerprint ?? null, await optionalLstat(transcriptPath(home, id))))
+        throw busy();
+    },
+  };
+}
+
+export async function dispatchBoundary(home: string, id: string, imported: boolean) {
+  return (await prepareDispatch(home, id, imported)).boundary;
 }
 
 function busy() {
-  return Object.assign(new Error("Cannot confirm an idle Desktop turn."), { code: "sessionBusy" });
+  return failure("sessionBusy");
 }
 
 // Step numbers can restart. A nonzero first step may also mean that only
@@ -375,11 +414,12 @@ async function readHistory(
   id: string,
   mode: "live" | "settled" | "align",
   canRestorePrefix = false,
+  receipts?: ReadonlyMap<string, DesktopTurn>,
 ) {
   const snapshot = mode !== "live";
   const path = transcriptPath(home, id);
   if (relative(path, await realpath(path))) throw new Error("Unexpected transcript path");
-  return readStableFiles([path], async () => {
+  return readStableFiles([path], async ([fingerprint]) => {
     const legacy = await legacyTurn(home, id);
     const stream = createReadStream(path, { encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
@@ -387,6 +427,7 @@ async function readHistory(
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     let tail: ReplyTail | undefined;
+    const restore: ReplyRestore[] = [];
     let inputStep = -1;
     let firstInput = -1;
     let hiddenPeer = false;
@@ -405,12 +446,24 @@ async function readHistory(
     let freshTools = toolNames();
     let events = new TranscriptTurn(id, -1);
     let usage = new TurnUsage();
+    function projectHead(item: DesktopTurn) {
+      const head = events.head;
+      pending = events.progress;
+      item.reply =
+        head && finalPlanner(head) && typeof head.content === "string" ? head.content : "";
+      item.status =
+        head?.status === "CANCELED" && head.type === "PLANNER_RESPONSE"
+          ? "cancelled"
+          : item.reply
+            ? "succeeded"
+            : "failed";
+    }
     async function finishTurn() {
       if (!turn) return;
-      const previous = await tail?.previous(home, turn.reply);
-      if (previous?.length) turn.previousReplies = previous;
+      const entry = await tail?.collect(home, turn);
+      if (entry) restore.push(entry);
       tail = undefined;
-      usage.apply(turn);
+      usage.apply(turn, events);
       usage = new TurnUsage();
     }
     try {
@@ -468,29 +521,42 @@ async function readHistory(
           continue;
         }
         if (system || user) {
-          const wrapper = system
-            ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
-            : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
-          const content = wrapper.exec(raw)?.[1] ?? raw;
+          const content = promptBody(raw, system);
           // Desktop can trim the blank line before the marker or leave it alone.
           const marker = /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
-          const key = marker && isId(marker[1]) ? marker[1] : undefined;
-          const marked = key && matchesInput(s, "[codexhost:" + key + "]");
-          const receipt = marked ? await importedReceipt(home, id, key) : undefined;
+          const key =
+            marker && isId(marker[1]) && matchesInput(s, "[codexhost:" + marker[1] + "]")
+              ? marker[1]
+              : undefined;
+          // Use the receipt already loaded by the caller throughout this read.
+          // A later file read must not let an unverified log overwrite it.
+          const saved = key ? receipts?.get(key) : undefined;
+          const receipt = key ? (saved ?? (await importedReceipt(home, id, key))) : undefined;
+          // A manual App input cannot clear an older unresolved Host binding.
+          if (
+            snapshot &&
+            key &&
+            !receipt &&
+            (await pendingTurn(home, { conversationId: id, requestId: key }))
+          ) {
+            if (mode === "align") throw busy();
+            break;
+          }
           if (system && !receipt) {
             const peer = peerHeader(s);
             const notice =
               peer &&
               (await continuationNotice(home, id, turn ? inputStep : -1, s.step_index, peer));
-            if (notice === "system") continue;
-            if (notice === "child" && turn) {
-              usage.wake();
-              events.wake(s.step_index);
-              tail = undefined;
-              if (!hasReceipt) {
-                pending = "active";
-                turn.reply = "";
-                turn.status = "failed";
+            if (notice) {
+              if (!turn) continue;
+              const woke = events.wake(s.step_index, notice);
+              if (snapshot) afterStep = events.last;
+              if (woke && !events.head) {
+                if (!hasReceipt) {
+                  pending = "active";
+                  turn.reply = "";
+                  turn.status = "failed";
+                }
               }
               continue;
             }
@@ -526,11 +592,12 @@ async function readHistory(
               const woke = events.wake(s.step_index, update);
               if (snapshot) afterStep = events.last;
               if (!woke) continue;
-              if (events.conflicted) tail = undefined;
-              else tail?.push(s);
-              if (events.head) continue;
+              tail?.push(s);
+              if (events.head) {
+                if (turn && !hasReceipt) projectHead(turn);
+                continue;
+              }
               if (hiddenPeer) pending = "active";
-              if (turn && update) usage.wake();
               if (turn && !hasReceipt) {
                 pending = "active";
                 turn.reply = "";
@@ -544,10 +611,8 @@ async function readHistory(
               turn = undefined;
               // No visible item exists for this input until its Stop arrives.
               // Keep alignment blocked without hiding the preceding settled turn.
-              if (marked) {
-                hiddenPeer = false;
-                pending = "active";
-              }
+              hiddenPeer = false;
+              pending = "active";
             }
             continue;
           }
@@ -581,11 +646,17 @@ async function readHistory(
             const prompt = restartPrompt(s, token);
             if (prompt) retry = { marker: token, text: prompt, errors: 0, span: stepSpan };
           }
-          if (hasReceipt && receipt?.status === "succeeded")
-            tail = new ReplyTail({ conversationId: id, requestId: base }, s, events);
+          if ((hasReceipt && receipt?.status === "succeeded") || (user && !key && count === 1))
+            tail = new ReplyTail(
+              { conversationId: id, requestId: base },
+              s,
+              events,
+              receipt?.reply,
+            );
           pending = hasReceipt ? undefined : "input";
           // Native skill items can expand to a different string in the App log.
-          if (hasReceipt) {
+          if (hasReceipt && saved) text = saved.text;
+          else if (hasReceipt) {
             prompts ??= await savedPrompts(dataRoot(home), id);
             text = (await prompts(base)) ?? text;
           }
@@ -609,21 +680,10 @@ async function readHistory(
               (turn.tools ??= []).push(name);
             usage.planner(s);
           }
-          if (events.conflicted) tail = undefined;
-          else if (accepted) tail?.push(s);
+          if (accepted) tail?.push(s);
           if (turn && hasReceipt) continue;
           pending = events.progress;
-          if (turn) {
-            const head = events.head;
-            turn.reply =
-              head && finalPlanner(head) && typeof head.content === "string" ? head.content : "";
-            turn.status =
-              head?.status === "CANCELED" && head.type === "PLANNER_RESPONSE"
-                ? "cancelled"
-                : turn.reply
-                  ? "succeeded"
-                  : "failed";
-          }
+          if (turn) projectHead(turn);
         }
       }
     } finally {
@@ -631,6 +691,11 @@ async function readHistory(
       stream.destroy();
     }
     await finishTurn();
+    await projectReplies(
+      home,
+      id,
+      restore.filter(({ item }) => occurrences.get(item.requestId) === 1),
+    );
     // Both detached and live reads replace all Host turn mappings. Only
     // Sidecar-created sessions can splice in the prefix from their receipts.
     const imported = mode === "align" && !canRestorePrefix;
@@ -674,13 +739,13 @@ async function readHistory(
       if (pending === "input") {
         const [row] = await summaries(home, id);
         if (row && running(row) === false && row.step_count === earlierSteps + turnSteps.size)
-          return { turns, firstStep, afterStep, afterLines };
+          return { turns, firstStep, afterStep, afterLines, stepSpan, fingerprint };
       }
       // Even an input alone can already have a Host ID from an earlier idle
       // snapshot. Aligning a shorter prefix would discard that mapping.
       if (mode === "align") throw busy();
       if (turn) turns.pop();
     }
-    return { turns, firstStep, afterStep, afterLines };
+    return { turns, firstStep, afterStep, afterLines, stepSpan, fingerprint };
   });
 }

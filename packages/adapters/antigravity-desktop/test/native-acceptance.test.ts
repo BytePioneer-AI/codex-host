@@ -78,6 +78,8 @@ it("requires a new explicit marker after the line boundary, even when step indic
           marker,
       },
       { ...user, content: marker + " more" },
+      { ...user, content: "example\n" + marker + "\nthis is a quote" },
+      { ...user, content: "<USER_REQUEST>\n" + marker + "\n</USER_REQUEST>\nmore" },
     ];
     await writeFile(file, "\n" + steps.map((s) => JSON.stringify(s)).join("\n"));
     expect(await nativeAcceptance(home, request)).toBeUndefined();

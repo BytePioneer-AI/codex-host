@@ -2,11 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { dataRoot, isId } from "./paths.js";
 import { nativeActivity, transcriptOnly } from "./native-activity.js";
 import { metadataFields } from "./desktop-fields.js";
-import { hasBlockingWork, legacyTaskFinish, spawnedHere } from "./native-tools.js";
+import { hasBlockingWork, legacyTaskFinish, spawnedHere, confirmedDaemon } from "./native-tools.js";
 import { call } from "./pipe.js";
 import { withConversation } from "./native-acceptance.js";
-import { turnInput, type TaskUpdate } from "./transcript-step.js";
-import { confirmedMessage, confirmedTask, systemMessage } from "./native-messages.js";
+import { turnInput, taskNotice, type TurnNotice } from "./transcript-step.js";
+import { confirmedMessage, confirmedTask, nativePrompt, systemMessage } from "./native-messages.js";
 
 // Older schemas can expose status without the metadata needed to
 // distinguish a detached daemon from an ordinary running command.
@@ -59,8 +59,44 @@ export function termination(data: Uint8Array) {
   if (lastStep !== undefined) return { reason, lastStep };
 }
 
-function confirmedPeer(db: DatabaseSync, step: number, header: string) {
-  return confirmedMessage(db, step, header)?.peer === true;
+function confirmedPeer(db: DatabaseSync, id: string, step: number, header: string) {
+  const event = confirmedMessage(db, step, header);
+  if (!event?.peer) return false;
+  // Legacy agent messages have a header but no address. Never accept
+  // a partial address or a message addressed to a different conversation.
+  if (!event.sender && !event.recipient) {
+    // A named child could be resuming this turn. A bare UUID is not
+    // sufficient evidence that it started a separate conversation.
+    const sender = / sender=(\S+) /u.exec(header)?.[1];
+    return !!sender && sender !== "system" && !isId(sender);
+  }
+  return (
+    event.recipient === id &&
+    !!event.sender &&
+    event.sender !== id &&
+    header.includes(" sender=" + event.sender + " ")
+  );
+}
+
+export function continuation(
+  db: DatabaseSync,
+  id: string,
+  input: number,
+  step: number,
+  header: string,
+) {
+  const event = confirmedMessage(db, step, header);
+  if (!event || (event.recipient !== undefined && event.recipient !== id)) return;
+  if (event.system && header.includes(" sender=system ")) return "system" as const;
+  if (
+    event.peer &&
+    event.recipient === id &&
+    isId(event.sender) &&
+    event.sender !== id &&
+    header.includes(" sender=" + event.sender + " ") &&
+    spawnedHere(db, input, step, event.sender)
+  )
+    return "child" as const;
 }
 
 export function continuationNotice(
@@ -72,17 +108,8 @@ export function continuationNotice(
 ) {
   return withConversation(home, id, (db) => {
     db.exec("BEGIN");
-    const event = confirmedMessage(db, step, header);
-    if (event?.system && header.includes(" sender=system ")) return "system";
-    if (
-      event?.peer &&
-      event.recipient === id &&
-      isId(event.sender) &&
-      event.sender !== id &&
-      header.includes(" sender=" + event.sender + " ") &&
-      spawnedHere(db, input, step, event.sender)
-    )
-      return "child";
+    const kind = continuation(db, id, input, step, header);
+    if (kind) return { kind, header };
   });
 }
 
@@ -157,28 +184,18 @@ function confirmedReminders(db: DatabaseSync, planner: number, reminders: number
 
 export type InputSlice = {
   inputStep: number;
-  children: ReadonlyMap<number, string>;
-  notices: ReadonlyMap<number, "reminder" | TaskUpdate | undefined>;
+  notices: ReadonlyMap<number, TurnNotice>;
   systemInput: boolean;
 };
-
-// A task result can repeat the original marker at the same index
-// after a rewind. The native envelope must still be a prompt.
-function nativePrompt(payload: unknown, id: string, marker: string) {
-  if (!(payload instanceof Uint8Array)) return false;
-  const event = systemMessage(payload);
-  if (event?.task || event?.peer || event?.system || !event?.message) return false;
-  const content = Buffer.from(event.message).toString("utf8");
-  return turnInput({ type: "SYSTEM_MESSAGE", source: "SYSTEM", content }, id, marker) === "request";
-}
 
 // Stop and interrupt must both see the native inputs ahead of the transcript.
 // An executor may end before a later input, so only check through its own tail.
 export function ownsSlice(
   db: DatabaseSync,
   { conversationId, marker }: { conversationId: string; marker: string },
-  { inputStep, children, notices, systemInput }: InputSlice,
+  { inputStep, notices, systemInput }: InputSlice,
   through: number,
+  strict = false,
 ) {
   const rows = db
     .prepare(
@@ -191,7 +208,7 @@ export function ownsSlice(
   for (const row of rows) {
     if (row.idx === inputStep) {
       if (found || row.step_type !== (systemInput ? 101 : 14)) return false;
-      if (systemInput && !nativePrompt(row.payload, conversationId, marker)) return false;
+      if (!nativePrompt(row.payload, marker, systemInput)) return false;
       found = true;
       continue;
     }
@@ -202,10 +219,22 @@ export function ownsSlice(
       matched++;
       continue;
     }
+    if (notice && !taskNotice(notice)) {
+      if (continuation(db, conversationId, inputStep, row.idx, notice.header) !== notice.kind)
+        return false;
+      matched++;
+      continue;
+    }
     if (notice) {
+      if (
+        notice.task <= inputStep &&
+        (!notice.cancelled || !confirmedDaemon(db, conversationId, notice.task))
+      )
+        return false;
       if (
         !confirmedTask(db, conversationId, row.idx, notice) &&
         !(
+          !strict &&
           notice.finished &&
           !notice.cancelled &&
           notice.task > inputStep &&
@@ -216,7 +245,7 @@ export function ownsSlice(
       matched++;
       continue;
     }
-    if (!(row.payload instanceof Uint8Array)) return false;
+    if (strict || !(row.payload instanceof Uint8Array)) return false;
     if (Buffer.from(row.payload).includes("[codexhost:")) {
       // A task result can quote source code before its log entry arrives.
       const event = confirmedMessage(db, row.idx, "[Message] ");
@@ -233,19 +262,7 @@ export function ownsSlice(
     }
     const event = systemMessage(row.payload);
     if (!event) return false;
-    if (event.peer) {
-      const header = children.get(row.idx);
-      if (
-        !header ||
-        !confirmedPeer(db, row.idx, header) ||
-        event.recipient !== conversationId ||
-        !isId(event.sender) ||
-        !header.includes(" sender=" + event.sender + " ") ||
-        !spawnedHere(db, inputStep, row.idx, event.sender)
-      )
-        return false;
-      matched++;
-    }
+    if (event.peer) return false;
   }
   return found && matched === notices.size;
 }
@@ -256,27 +273,39 @@ export async function latestInput(
   home: string,
   pending: { conversationId: string; marker: string; executorBoundary?: number },
   turn: InputSlice,
-) {
+): Promise<false | { trajectoryId: string | undefined }> {
   const { inputStep } = turn;
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   const { conversationId } = pending;
   if (pending.executorBoundary === undefined && (await transcriptOnly(home, conversationId)))
-    return true;
+    return { trajectoryId: undefined };
+  const activity = await nativeActivity(home, conversationId, "control").catch(
+    () => "blocked" as const,
+  );
+  if (
+    activity === "blocked" ||
+    (typeof activity === "object" && activity.input != null && activity.input !== inputStep)
+  )
+    return false;
   const matched = await withConversation(home, conversationId, (db) => {
     db.exec("BEGIN");
-    if (!ownsSlice(db, pending, turn, Number.MAX_SAFE_INTEGER)) return false;
+    if (!ownsSlice(db, pending, turn, Number.MAX_SAFE_INTEGER)) return;
     const row = db
       .prepare(
         "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data " +
           "FROM executor_metadata WHERE idx > ? ORDER BY idx DESC LIMIT 1",
       )
       .get(pending.executorBoundary ?? -1);
-    if (!row) return true;
-    if (!(row.data instanceof Uint8Array)) return false;
-    const end = termination(row.data);
-    return !!end && !end.reason && end.lastStep >= inputStep;
+    if (row) {
+      if (!(row.data instanceof Uint8Array)) return;
+      const end = termination(row.data);
+      if (!end || end.reason || end.lastStep < inputStep) return;
+    }
+    const owner = db.prepare("SELECT * FROM trajectory_meta LIMIT 1").get();
+    if (!owner || ("trajectory_id" in owner && !isId(owner.trajectory_id))) return;
+    return { trajectoryId: isId(owner.trajectory_id) ? owner.trajectory_id : undefined };
   });
-  return matched === true;
+  return matched || false;
 }
 
 async function idleAt(
@@ -333,7 +362,7 @@ export function peerAfterAnswer(
         end.lastStep === step - 1 &&
         (end.reason === 4 || end.reason === 8) &&
         confirmedReminders(db, planner, reminders) &&
-        confirmedPeer(db, step, header)
+        confirmedPeer(db, id, step, header)
       );
     }
     return false;
@@ -360,15 +389,10 @@ export async function executorConfirms(
   reason: "cancelled" | "normal" | "failed",
 ): Promise<boolean> {
   const { conversationId } = pending;
-  const { inputStep, nextInput, plannerStep, reminders, peer } = turn;
+  const { inputStep, nextInput, plannerStep, peer } = turn;
   const first = pending.afterStep === -1 && !pending.afterLines;
   const before = pending.executorBoundary ?? (first ? -1 : undefined);
-  const tail =
-    reason !== "normal"
-      ? turn.last
-      : plannerStep === undefined
-        ? undefined
-        : plannerStep + reminders.length;
+  const tail = turn.last;
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   if (nextInput !== undefined && (!Number.isSafeInteger(nextInput) || nextInput <= inputStep))
     return false;
@@ -440,9 +464,11 @@ export async function executorConfirms(
           (nextInput !== undefined &&
             (row.nextUser === null ||
               (typeof row.nextUser === "number" && row.nextUser > nextInput)) &&
-            confirmedPeer(db, nextInput, peer))) &&
+            confirmedPeer(db, conversationId, nextInput, peer))) &&
         plannerStep !== undefined &&
-        reminders.every((index, i) => index === plannerStep + i + 1)
+        // A reused planner can finish logically after a notification that
+        // occupies a higher step. Every trailing index must be accounted for.
+        tail - plannerStep === [...turn.notices.keys()].filter((i) => i > plannerStep).length
       );
     }
     return false;

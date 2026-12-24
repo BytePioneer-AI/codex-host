@@ -27,7 +27,7 @@ export function desktopTransport(root: string, cwd?: string, importedId?: string
         new Error(
           `CodexHost Desktop Sidecar is running protocol v${ping.version}, build ${build}. ` +
             `The Host expects v${pipeVersion}, build ${pipeBuild}. ` +
-            "Install matching files, restart CodexHost Desktop in Antigravity Desktop's Sidecars settings, then restart CodexHost.",
+            "Check the installed files. If the Host is current, restart CodexHost Desktop in Antigravity Desktop's Sidecars settings and retry without restarting CodexHost. If the Host is outdated, restart CodexHost after other threads finish.",
         ),
         { code: "configurationRequired" },
       );

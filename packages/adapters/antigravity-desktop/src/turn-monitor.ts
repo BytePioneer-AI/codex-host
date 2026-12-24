@@ -7,7 +7,7 @@ import type { DesktopTurn, PendingQuestion, Receipt } from "./bridge.js";
 import { continuationNotice } from "./cancel.js";
 import type { DesktopControl } from "./desktop-transport.js";
 import { visibleHistory } from "./native-import.js";
-import { isQuestionTool, type NativeQuestion } from "./native-questions.js";
+import { isQuestionTool, type NativeQuestion, type QuestionTarget } from "./native-questions.js";
 import { dataRoot, transcriptPath } from "./paths.js";
 import { failure } from "./pipe.js";
 import { result } from "./receipt.js";
@@ -145,6 +145,9 @@ function turnProgress(
   };
 }
 
+// Each acknowledged interrupt is a separate observation, even without a form.
+export type Interruption = { target: QuestionTarget | undefined };
+
 // A planner call is a hint. Only project the live, bound Hub question.
 // Keep polling while waiting so answers made in Desktop also dismiss the card.
 function watchQuestions(
@@ -152,11 +155,15 @@ function watchQuestions(
   target: Receipt & { cwd: string },
   signal: AbortSignal,
   notify: (question: PendingQuestion | undefined) => void,
+  interrupted: () => Interruption | undefined,
 ) {
+  let lastStop: Interruption | undefined;
   let shown: NativeQuestion | undefined;
   let submitting = false;
   let nextCheck = Infinity;
   const accepted = new Set<string>();
+  const identity = ({ trajectoryId, stepIndex, fingerprint }: QuestionTarget) =>
+    trajectoryId + ":" + stepIndex + ":" + fingerprint;
   const matches = (value: Receipt) =>
     value?.requestId === target.requestId && value.conversationId === target.conversationId;
 
@@ -168,12 +175,28 @@ function watchQuestions(
       // A waiting form can reach the Hub before the planner's tool call
       // appears in the transcript. Start checking at our own input marker.
       if (activity && nextCheck === Infinity) nextCheck = 0;
+      const stop = interrupted();
+      if (stop !== lastStop) {
+        lastStop = stop;
+        // A form observed while cancellation was in flight may belong to a
+        // later invocation. Retire only the one the user actually stopped.
+        if (stop?.target) accepted.add(identity(stop.target));
+        shown = undefined;
+        nextCheck = 0;
+      }
       if (submitting || Date.now() < nextCheck) return false;
       nextCheck = Date.now() + (shown ? 2000 : 15000);
       const previous = shown;
       const reply = (await control("/question", target, signal).catch(() => undefined)) as
         (Receipt & { question?: NativeQuestion }) | undefined;
-      if (!reply || !matches(reply) || signal.aborted || submitting || previous !== shown)
+      if (
+        stop !== interrupted() ||
+        !reply ||
+        !matches(reply) ||
+        signal.aborted ||
+        submitting ||
+        previous !== shown
+      )
         return false;
       const current = reply.question;
       if (!current) {
@@ -189,7 +212,7 @@ function watchQuestions(
       }
       nextCheck = Date.now() + 2000;
       const { trajectoryId, stepIndex, fingerprint, questions } = current;
-      const key = trajectoryId + ":" + stepIndex + ":" + fingerprint;
+      const key = identity(current);
       if (accepted.has(key)) return false;
       if (
         shown?.stepIndex === stepIndex &&
@@ -199,10 +222,13 @@ function watchQuestions(
         return true;
       shown = current;
       notify({
+        target: { trajectoryId, stepIndex, fingerprint },
+        afterStop: !!stop,
         stepIndex,
         questions,
         async respond(response) {
-          if (signal.aborted || submitting || shown !== current) throw failure("invalidState");
+          if (signal.aborted || submitting || shown !== current || stop !== interrupted())
+            throw failure("invalidState");
           submitting = true;
           try {
             const ack = (await control(
@@ -237,6 +263,7 @@ export async function monitorTurn(
   control: DesktopControl,
   active: Receipt & { cwd: string; text: string },
   signal: AbortSignal,
+  interrupted: () => Interruption | undefined,
   onTool?: (name: string) => void,
   onQuestion?: (question: PendingQuestion | undefined) => void,
 ): Promise<DesktopTurn> {
@@ -244,7 +271,8 @@ export async function monitorTurn(
   const { requestId } = active;
   const receipt = { requestId, conversationId: active.conversationId };
   const questions =
-    onQuestion && watchQuestions(control, { ...receipt, cwd: active.cwd }, signal, onQuestion);
+    onQuestion &&
+    watchQuestions(control, { ...receipt, cwd: active.cwd }, signal, onQuestion, interrupted);
   const progress = turnProgress(home, active.conversationId, requestId, (name) => {
     questions?.observe(name);
     onTool?.(name);
@@ -259,12 +287,11 @@ export async function monitorTurn(
     const checkNative = Date.now() >= nextNativeCheck;
     if (checkNative) nextNativeCheck = Date.now() + 2000;
     await recheckStop(home, receipt, checkNative);
-    const turn = await result(root, receipt, active.text);
+    const turn = await result(root, receipt, active.text, false);
     if (turn) {
       if (onTool) await progress().catch(() => false);
-      const visible = await visibleHistory(home, active.conversationId).catch(() => []);
-      const native = visible.find((item) => item.requestId === requestId);
-      return native ? { ...native, ...turn } : turn;
+      const visible = await visibleHistory(home, active.conversationId, turn).catch(() => []);
+      return visible.find((item) => item.requestId === requestId) ?? turn;
     }
     const activity = !!(await progress().catch(() => false));
     const waiting = await questions?.poll(activity);

@@ -2,10 +2,20 @@ import { createReadStream } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
-import type { Receipt } from "./bridge.js";
+import { readStableFiles } from "@codexhost/harness-adapter/session-import";
+import type { DesktopTurn, Receipt } from "./bridge.js";
 import { dataRoot, transcriptPath } from "./paths.js";
-import { finalPlanner, noTools, peerHeader, turnInput } from "./transcript-step.js";
-import { continuationNotice } from "./cancel.js";
+import {
+  clipped,
+  extendsAnswer,
+  finalPlanner,
+  visibleStep,
+  noTools,
+  peerHeader,
+  turnInput,
+  requestMarkerId,
+} from "./transcript-step.js";
+import { continuationNotice, executorConfirms } from "./cancel.js";
 import { TranscriptTurn } from "./transcript-turn.js";
 
 type Step = Record<string, unknown>;
@@ -30,14 +40,18 @@ export class ReplyTail {
   #discardThrough = -1;
   readonly #marker: string;
   #closed: boolean;
+  #original: Answer | undefined;
 
   constructor(
     private readonly receipt: Receipt,
     private readonly input: Step,
     private readonly events: TranscriptTurn,
+    private readonly committed?: string,
   ) {
     this.#marker = "[codexhost:" + receipt.requestId + "]";
-    this.#closed = turnInput(input, receipt.conversationId, this.#marker) !== "request";
+    this.#closed =
+      !manual(input, receipt.requestId) &&
+      turnInput(input, receipt.conversationId, this.#marker) !== "request";
   }
 
   push(step: Step) {
@@ -55,6 +69,7 @@ export class ReplyTail {
       return;
     }
     if (publicAnswer(step)) {
+      if (step.content === this.committed) this.#original = step;
       this.#candidates.set(index, step);
       return;
     }
@@ -76,6 +91,11 @@ export class ReplyTail {
   // Completion can arrive after its supplement. Only consecutive public
   // answers linked by a matching task finish belong to the same reply.
   get parts() {
+    // A reused index has one current public reply even if the preceding
+    // wake has a higher step number. Never concatenate its old revisions.
+    const latest = this.events.head;
+    if (publicAnswer(latest) && this.events.plannerTimes(Number(latest.step_index)))
+      return [latest];
     const parts: Answer[] = [];
     let finished = false;
     const included = new Set<number>();
@@ -99,90 +119,161 @@ export class ReplyTail {
     return finished ? [] : parts;
   }
 
-  async previous(home: string, reply: string) {
+  // A receipt stays immutable. Only display a longer revision of the same
+  // public answer when its original prefix and native executor both agree.
+  async #extended(home: string, last: Answer) {
+    const old = this.#original;
+    if (!old || !extendsAnswer(old, last)) return false;
+    const snapshot = await this.events.snapshot(home);
+    return (
+      snapshot.reply === last.content &&
+      executorConfirms(
+        home,
+        { conversationId: this.receipt.conversationId, marker: this.#marker, afterStep: -1 },
+        {
+          ...snapshot,
+          notices: this.events.notices,
+          systemInput: this.input.type === "SYSTEM_MESSAGE",
+        },
+        "normal",
+      )
+    );
+  }
+
+  async collect(home: string, item: DesktopTurn): Promise<ReplyRestore | undefined> {
+    if (this.#closed || item.status !== "succeeded" || this.events.conflicted) return;
     const parts = this.parts;
-    if (parts.length < 2) return;
-    const path = transcriptPath(home, this.receipt.conversationId);
-    const full = parts.some(clipped)
-      ? await answer(home, join(dirname(path), "transcript_full.jsonl"), this.receipt).catch(
-          () => undefined,
-        )
-      : undefined;
+    const last = parts.at(-1);
+    if (!last || last !== this.events.head) return;
+    if (last.content !== item.reply) {
+      if (!(await this.#extended(home, last))) return;
+    } else if (parts.length === 1 && !clipped(last)) return;
+    return { item, input: visibleStep(this.input), parts: parts.map(visibleStep) };
+  }
+}
+
+export type ReplyRestore = { item: DesktopTurn; input: Step; parts: Answer[] };
+
+export async function projectReplies(home: string, id: string, entries: ReplyRestore[]) {
+  const wanted = new Set(
+    entries.filter(({ parts }) => parts.some(clipped)).map(({ item }) => item.requestId),
+  );
+  const fullLog = wanted.size
+    ? await answers(
+        home,
+        join(dirname(transcriptPath(home, id)), "transcript_full.jsonl"),
+        id,
+        wanted,
+      ).catch(() => undefined)
+    : undefined;
+  for (const { item, input, parts } of entries) {
     const last = parts.at(-1)!;
+    const full = fullLog?.get(item.requestId);
     const aligned =
       full &&
       full.parts.length === parts.length &&
       sameStep(last, full.final) &&
       (last.content === full.final.content ||
-        expand(this.input, last, full.input, full.final) === full.final.content);
-    if (last.content !== reply && (!aligned || full.final.content !== reply)) return;
-    return parts.slice(0, -1).map((step, i) => {
-      const restored = aligned ? expand(this.input, step, full.input, full.parts[i]!) : undefined;
-      return restored ?? step.content;
-    });
+        expand(input, last, full.input, full.final) === full.final.content);
+    const replies = parts.map(
+      (step, i) =>
+        (aligned ? expand(input, step, full.input, full.parts[i]!) : undefined) ?? step.content,
+    );
+    item.reply = replies.pop()!;
+    if (replies.length) item.previousReplies = replies;
   }
 }
 
-// A step number can be reused after a revert. Locate the marked request
-// independently in each log before expanding any public model text.
-async function answer(home: string, path: string, { conversationId, requestId }: Receipt) {
+function manual(input: Step, key: string) {
+  return (
+    key === "step-" + input.step_index &&
+    input.type === "USER_INPUT" &&
+    input.source === "USER_EXPLICIT" &&
+    typeof input.content === "string" &&
+    !!input.content.trim() &&
+    !input.content.includes("[codexhost:")
+  );
+}
+
+type PublicReplies = Map<string, { input: Step; final: Answer; parts: Answer[] }>;
+
+// Index only public planner text, once per history read. A repeated input
+// key in either transcript makes full-text matching ambiguous.
+async function answers(home: string, path: string, id: string, wanted: ReadonlySet<string>) {
   if (relative(path, await realpath(path)) || !(await lstat(path)).isFile()) return;
-  const stream = createReadStream(path, { encoding: "utf8" });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
-  const marker = `[codexhost:${requestId}]`;
-  let input: Step | undefined;
-  let tail: ReplyTail | undefined;
-  let events: TranscriptTurn | undefined;
-  try {
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      const step: Step = JSON.parse(line);
-      if (!Number.isSafeInteger(step.step_index)) return;
-      const message = turnInput(step, conversationId, marker);
-      if (message === "request") {
-        if (input) return;
-        input = step;
-        events = new TranscriptTurn(conversationId, Number(step.step_index));
-        tail = new ReplyTail({ conversationId, requestId }, step, events);
-        continue;
-      }
-      if (!input || !events) continue;
-      if (message === "reminder") {
-        events.reminder(Number(step.step_index));
-        continue;
-      }
-      if (message === "boundary") {
-        const peer = peerHeader(step);
-        const notice =
-          peer &&
-          (await continuationNotice(
-            home,
-            conversationId,
-            Number(input.step_index),
-            Number(step.step_index),
-            peer,
-          ));
-        if (!notice) break;
-        if (notice === "system") continue;
-      }
-      if (message) {
-        if (
-          !events.wake(Number(step.step_index), typeof message === "object" ? message : undefined)
-        )
-          continue;
-      } else if (!events.observe(step)) continue;
-      tail?.push(step);
+  return readStableFiles([path], async () => {
+    const stream = createReadStream(path, { encoding: "utf8" });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    const seen = new Set<string>();
+    const result: PublicReplies = new Map();
+    let active: { key: string; input: Step; events: TranscriptTurn; tail: ReplyTail } | undefined;
+    function finish() {
+      if (!active) return;
+      const { key, input, events, tail } = active;
+      const final = events.head;
+      if (publicAnswer(final))
+        result.set(key, {
+          input: visibleStep(input),
+          final: visibleStep(final),
+          parts: tail.parts.map(visibleStep),
+        });
+      active = undefined;
     }
-  } finally {
-    lines.close();
-    stream.destroy();
-  }
-  const final = events?.head;
-  if (input && tail && publicAnswer(final)) return { input, final, parts: tail.parts };
-}
-
-function clipped(step: Step) {
-  return Array.isArray(step.truncated_fields) && step.truncated_fields.includes("content");
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        const step: Step = JSON.parse(line);
+        const i = step.step_index;
+        if (typeof i !== "number" || !Number.isSafeInteger(i) || i < 0) return;
+        const key =
+          (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") &&
+          typeof step.content === "string"
+            ? requestMarkerId(step.content)
+            : undefined;
+        const message = turnInput(step, id, "[codexhost:" + key + "]");
+        if (message === "request" || step.type === "USER_INPUT") {
+          finish();
+          const base = key ?? "step-" + i;
+          if (!wanted.has(base)) continue;
+          if (seen.has(base)) {
+            result.delete(base);
+            continue;
+          }
+          seen.add(base);
+          if (!key && !manual(step, base)) continue;
+          if (key && message !== "request") continue;
+          const events = new TranscriptTurn(id, i);
+          active = {
+            key: base,
+            input: step,
+            events,
+            tail: new ReplyTail({ conversationId: id, requestId: base }, step, events),
+          };
+          continue;
+        }
+        if (!active) continue;
+        const { events, tail } = active;
+        if (message === "reminder") {
+          events.reminder(i);
+          continue;
+        }
+        if (message === "boundary") {
+          const header = peerHeader(step);
+          const notice =
+            header && (await continuationNotice(home, id, events.inputStep, i, header));
+          if (!notice) finish();
+          else events.wake(i, notice);
+          continue;
+        }
+        if (message ? events.wake(i, message) : events.observe(step)) tail.push(step);
+      }
+      finish();
+      return result;
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+  });
 }
 
 function sameStep(visible: Step, full: Step) {
@@ -201,6 +292,18 @@ function expand(input: Step, visible: Answer, fullInput: Step, full: Answer) {
   const suffix = reply.slice(match.index + match[0].length);
   if (!prefix || !suffix) return;
   if (!sameStep(input, fullInput) || !sameStep(visible, full)) return;
+  if (
+    manual(input, "step-" + input.step_index) &&
+    (input.status !== "DONE" ||
+      input.error ||
+      fullInput.error ||
+      typeof input.created_at !== "string" ||
+      !Number.isFinite(Date.parse(input.created_at)) ||
+      input.content !== fullInput.content ||
+      clipped(input) ||
+      clipped(fullInput))
+  )
+    return;
   for (const key of ["model", "input_tokens", "cache_read_tokens", "output_tokens"]) {
     if (visible[key] !== full[key]) return;
   }
@@ -218,8 +321,12 @@ export async function fullReply(root: string, receipt: Receipt, reply: string) {
   const home = join(root, "../../../../..");
   if (relative(root, dataRoot(home))) return;
   const path = transcriptPath(home, receipt.conversationId);
-  const visible = await answer(home, path, receipt);
+  const lookup = async (file: string) =>
+    (await answers(home, file, receipt.conversationId, new Set([receipt.requestId])))?.get(
+      receipt.requestId,
+    );
+  const visible = await lookup(path);
   if (visible?.final.content !== reply || !clipped(visible.final)) return;
-  const full = await answer(home, join(dirname(path), "transcript_full.jsonl"), receipt);
+  const full = await lookup(join(dirname(path), "transcript_full.jsonl"));
   if (full) return expand(visible.input, visible.final, full.input, full.final);
 }

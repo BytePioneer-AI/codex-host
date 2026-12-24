@@ -22,6 +22,7 @@ type Card = {
 
 type Stop = {
   ack: Promise<void>;
+  accepted?: boolean;
   update?: { question: PendingQuestion | undefined };
 };
 
@@ -36,7 +37,7 @@ export class ActiveTurn {
     readonly turnId: HostTurnId,
     readonly requestId: string,
     private readonly output: HarnessOutputChannel<HarnessOutput>,
-    private readonly interrupt: () => Promise<void>,
+    private readonly interrupt: (expected?: PendingQuestion["target"]) => Promise<void>,
   ) {}
 
   get kind() {
@@ -46,6 +47,8 @@ export class ActiveTurn {
 
   observe(native: PendingQuestion | undefined) {
     if (this.#settled) return;
+    // Only a poll started after the acknowledgement can reopen the turn.
+    if (this.#stop?.accepted && native?.afterStop && native.target) this.#stop = undefined;
     if (this.#stop) {
       // Native reads can finish during an interrupt. Apply only the last
       // observation if cancellation is refused.
@@ -81,10 +84,14 @@ export class ActiveTurn {
   }
 
   async cancel(): Promise<HarnessResult<TurnCancelAccepted>> {
-    const stop: Stop = (this.#stop ??= { ack: Promise.resolve().then(this.interrupt) });
+    const target = this.#card?.native.target;
+    const stop: Stop = (this.#stop ??= {
+      ack: Promise.resolve().then(() => this.interrupt(target)),
+    });
     try {
       await stop.ack;
-      this.#closeCard("cancelled");
+      stop.accepted = true;
+      if (this.#stop === stop) this.#closeCard("cancelled");
       return { ok: true, value: { cancellationRequested: true } };
     } catch (cause) {
       if (this.#stop === stop) {

@@ -11,6 +11,7 @@ export type NativeQuestion = {
   questions: HostQuestion[];
 };
 
+export type QuestionTarget = Omit<NativeQuestion, "questions">;
 type Entry = {
   question: string;
   options?: { id: string; text: string }[];
@@ -81,7 +82,7 @@ function project(entry: Entry, index: number): HostQuestion {
 
 // Only the Hub's live interaction authorizes a response. Planner arguments
 // and the visible transcript can outlive the waiting step.
-async function current(hub: HubCall, cascadeId: string, inputStep: number) {
+export async function liveInvocation(hub: HubCall, cascadeId: string, inputStep: number) {
   const reply = (await hub("GetAllCascadeTrajectories", { excludeSubtrajectories: true })) as {
     trajectorySummaries?: Record<string, Summary>;
   };
@@ -94,10 +95,14 @@ async function current(hub: HubCall, cascadeId: string, inputStep: number) {
     row.trajectoryMetadata.parentConversationId ||
     (row.lastUserInputStepIndex ?? 0) !== inputStep ||
     !Number.isSafeInteger(row.stepCount) ||
-    !Array.isArray(row.waitingSteps)
+    row.stepCount <= inputStep
   )
     return;
+  return row;
+}
 
+function waitingForm(row: Summary, cascadeId: string, inputStep: number) {
+  if (!Array.isArray(row.waitingSteps)) return;
   const { trajectoryId } = row;
   for (const waiting of row.waitingSteps) {
     const step = waiting?.step;
@@ -123,6 +128,26 @@ async function current(hub: HubCall, cascadeId: string, inputStep: number) {
     const fingerprint = createHash("sha256").update(JSON.stringify(entries)).digest("hex");
     return { trajectoryId, stepIndex, fingerprint, entries };
   }
+}
+
+export function matchesQuestion(
+  row: Summary,
+  cascadeId: string,
+  inputStep: number,
+  expected: QuestionTarget,
+) {
+  const form = waitingForm(row, cascadeId, inputStep);
+  return (
+    !!form &&
+    form.trajectoryId === expected.trajectoryId &&
+    form.stepIndex === expected.stepIndex &&
+    form.fingerprint === expected.fingerprint
+  );
+}
+
+async function current(hub: HubCall, cascadeId: string, inputStep: number) {
+  const row = await liveInvocation(hub, cascadeId, inputStep);
+  if (row) return waitingForm(row, cascadeId, inputStep);
 }
 
 export async function readQuestion(
@@ -164,9 +189,10 @@ export async function answerQuestion(
   hub: HubCall,
   cascadeId: string,
   inputStep: number,
-  expected: Pick<NativeQuestion, "trajectoryId" | "stepIndex" | "fingerprint">,
+  expected: QuestionTarget,
   response: HostQuestionResponse,
   closed: () => boolean,
+  stillCurrent?: () => Promise<boolean>,
 ): Promise<void> {
   const form = await current(hub, cascadeId, inputStep);
   if (
@@ -194,7 +220,7 @@ export async function answerQuestion(
         const id = ids[index]!;
         return answer(entry, Object.hasOwn(answers, id) ? answers[id]! : []);
       });
-  if (closed()) throw failure("invalidState");
+  if ((stillCurrent && !(await stillCurrent())) || closed()) throw failure("invalidState");
   const reply = await hub("HandleCascadeUserInteraction", {
     cascadeId,
     interaction: { trajectoryId, stepIndex, askQuestion: { responses, cancelled } },

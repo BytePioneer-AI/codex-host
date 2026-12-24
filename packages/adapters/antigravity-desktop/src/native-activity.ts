@@ -17,7 +17,11 @@ export function running(row: Row) {
 
 // Dispatch, Stop and recovery consult the same root and direct children.
 // Only a missing row in a working index can use live Hub confirmation.
-export async function nativeActivity(home: string, id: string) {
+export async function nativeActivity(
+  home: string,
+  id: string,
+  purpose: "idle" | "control" = "idle",
+) {
   const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
   const info = await optionalLstat(path);
   if (!info) return "unindexed";
@@ -51,7 +55,7 @@ export async function nativeActivity(home: string, id: string) {
           (children ? " OR parent_conversation_id=?" : ""),
       )
       .all(...(children ? [id, id] : [id]));
-    if (rows.some((row) => running(row) !== false)) return "blocked";
+    if (purpose === "idle" && rows.some((row) => running(row) !== false)) return "blocked";
     const roots = rows.filter((row) => row.conversation_id === id);
     const root = roots[0];
     if (!root) return "missing";

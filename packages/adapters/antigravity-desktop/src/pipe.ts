@@ -13,7 +13,11 @@ export const pipeVersion = 8;
 export const pipeBuild = manifest.version;
 
 export function failure(code: string) {
-  return Object.assign(new Error("Antigravity Desktop: " + code), { code });
+  const message =
+    code === "sessionBusy"
+      ? "Cannot confirm that this turn is idle. Check Antigravity Desktop for pending questions or running tasks, then reopen the thread after the turn ends. Do not resend the previous request."
+      : "Antigravity Desktop: " + code;
+  return Object.assign(new Error(message), { code });
 }
 
 export function pipeName(key: string) {

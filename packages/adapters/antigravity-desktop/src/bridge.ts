@@ -6,7 +6,8 @@ import type {
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative } from "node:path";
 import { desktopTransport } from "./desktop-transport.js";
-import { monitorTurn } from "./turn-monitor.js";
+import type { QuestionTarget } from "./native-questions.js";
+import { monitorTurn, type Interruption } from "./turn-monitor.js";
 import { failure } from "./pipe.js";
 import { finishBinding, recheckStop } from "./stop.js";
 import { storedSession, recoverThread, submission } from "./submission.js";
@@ -40,6 +41,8 @@ export type Start = {
 export type Receipt = { conversationId: string; requestId: string };
 export type Conversation = { cwd: string; turns: Pick<DesktopTurn, "requestId" | "text">[] };
 export type PendingQuestion = {
+  target?: QuestionTarget;
+  afterStop?: boolean;
   stepIndex: number;
   questions: HostQuestion[];
   respond: (response: HostQuestionResponse) => Promise<void>;
@@ -49,7 +52,7 @@ export interface Bridge {
   ping(signal?: AbortSignal): Promise<Menu>;
   recoverThread?(): Promise<Receipt | undefined>;
   start(input: Start, signal: AbortSignal, turnId?: string): Promise<Receipt>;
-  cancel(requestId: string, signal: AbortSignal): Promise<void>;
+  cancel(requestId: string, signal: AbortSignal, expected?: QuestionTarget): Promise<void>;
   wait(
     requestId: string,
     signal: AbortSignal,
@@ -97,7 +100,10 @@ export async function connect(
   threadId?: string,
 ): Promise<Bridge> {
   const root = dataRoot(home);
-  const live = new Map<string, { conversationId: string; text: string; cwd: string }>();
+  const live = new Map<
+    string,
+    { conversationId: string; text: string; cwd: string; interruption?: Interruption }
+  >();
   const { control, ping } = desktopTransport(root, cwd, importedId);
   return {
     async recoverThread() {
@@ -145,17 +151,18 @@ export async function connect(
       });
       return receipt;
     },
-    async cancel(requestId, signal) {
+    async cancel(requestId, signal, expected) {
       const active = live.get(requestId);
       if (!active) throw failure("invalidState");
       const { conversationId, cwd } = active;
       const ack = (await control(
         "/cancel",
-        { conversationId, requestId, cwd },
+        { conversationId, requestId, cwd, expected },
         signal,
       )) as Partial<Receipt>;
       if (ack?.requestId !== requestId || ack.conversationId !== conversationId)
         throw failure("protocolError");
+      active.interruption = { target: expected };
     },
     async wait(requestId, signal, onTool, onQuestion) {
       const active = live.get(requestId);
@@ -166,6 +173,7 @@ export async function connect(
           control,
           { requestId, ...active },
           signal,
+          () => active.interruption,
           onTool,
           onQuestion,
         );
@@ -178,8 +186,12 @@ export async function connect(
       const data = await conversation(home, conversationId, workspace);
       const history: DesktopTurn[] = [];
       for (const turn of data.turns) {
-        await recheckStop(home, { conversationId, requestId: turn.requestId });
-        const done = await result(root, { conversationId, requestId: turn.requestId }, turn.text);
+        const receipt = { conversationId, requestId: turn.requestId };
+        let done = await result(root, receipt, turn.text, false);
+        if (!done) {
+          await recheckStop(home, receipt);
+          done = await result(root, receipt, turn.text, false);
+        }
         if (!done) throw failure("sessionBusy");
         history.push(done);
       }

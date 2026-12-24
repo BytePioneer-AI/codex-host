@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { metadataFields } from "./desktop-fields.js";
-import { taskUpdate, type TaskUpdate } from "./transcript-step.js";
+import { matchesInput, taskUpdate, type TaskUpdate } from "./transcript-step.js";
 
 export function systemMessage(payload: Uint8Array) {
   const system = metadataFields(payload, [114], true)?.get(114);
@@ -13,12 +13,38 @@ export function systemMessage(payload: Uint8Array) {
   const recipient = address?.get(2);
   return {
     message: fields.get(1),
+    prompt: !kind && !envelope,
     system: !kind && !!sender && Buffer.from(sender).equals(Buffer.from("system")),
     sender: sender && Buffer.from(sender).toString("utf8"),
     recipient: recipient && Buffer.from(recipient).toString("utf8"),
     peer: !!kind && Buffer.from(kind).equals(Buffer.from("agent_message")),
     task: !!kind && Buffer.from(kind).equals(Buffer.from("task_notification")),
   };
+}
+
+export function userText(payload: Uint8Array) {
+  const user = metadataFields(payload, [19], true)?.get(19);
+  const text = user && metadataFields(user, [2], true)?.get(2);
+  if (text) return Buffer.from(text).toString("utf8");
+}
+
+// Legacy stores can keep plain text. Structured steps must contain the
+// marker in the prompt itself, never in tool output or adjacent metadata.
+export function nativePrompt(payload: unknown, marker: string, system: boolean) {
+  if (!(payload instanceof Uint8Array)) return;
+  if (system) {
+    const event = systemMessage(payload);
+    if (!event?.prompt || !event.message) return;
+    const content = Buffer.from(event.message).toString("utf8");
+    if (matchesInput({ type: "SYSTEM_MESSAGE", source: "SYSTEM", content }, marker)) return content;
+    return;
+  }
+  const raw = Buffer.from(payload).toString("utf8");
+  const content = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/u.test(raw)
+    ? userText(payload)
+    : raw;
+  if (matchesInput({ type: "USER_INPUT", source: "USER_EXPLICIT", content }, marker))
+    return content;
 }
 
 // Match the native event type and the same header as the transcript.
@@ -64,7 +90,8 @@ export function confirmedTask(db: DatabaseSync, id: string, step: number, expect
     !update ||
     update.task !== expected.task ||
     update.finished !== expected.finished ||
-    update.cancelled !== expected.cancelled
+    update.cancelled !== expected.cancelled ||
+    (expected.time !== undefined && expected.time !== update.time)
   )
     return false;
   if (!update.cancelled) return true;

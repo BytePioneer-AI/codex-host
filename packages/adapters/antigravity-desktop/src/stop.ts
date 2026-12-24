@@ -1,23 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { link, readFile, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { link, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { readStableFiles } from "@codexhost/harness-adapter/session-import";
 import type { Receipt } from "./bridge.js";
-import { continuationNotice, executorConfirms, latestInput } from "./cancel.js";
+import { executorConfirms, latestInput } from "./cancel.js";
 import { missingConversation, transcriptOnly } from "./native-activity.js";
-import { TranscriptTurn } from "./transcript-turn.js";
-import { confirmedTask } from "./native-messages.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { missedStop } from "./native-recovery.js";
-import { relocatedInput, withConversation } from "./native-acceptance.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
-import { hasMarker, peerHeader, turnInput } from "./transcript-step.js";
+import { readTurn } from "./turn-slice.js";
+import { hasMarker } from "./transcript-step.js";
 import { backgroundStopPath, backgroundOutcome, interruptBackground } from "./background-cancel.js";
+import { liveInvocation, matchesQuestion, type QuestionTarget } from "./native-questions.js";
 import type { HubCall } from "./desktop-hub.js";
 import { failure } from "./pipe.js";
 
@@ -179,101 +175,6 @@ async function findPending(
   }
 }
 
-async function readTurn(
-  path: string,
-  pending: Pending,
-  home: string,
-  purpose: "settle" | "control" = "settle",
-) {
-  if (relative(path, await realpath(path))) return;
-  return readStableFiles([path], async ([info]) => {
-    if (!info?.isFile()) return;
-    const input = createReadStream(path, { encoding: "utf8" });
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    const children = new Map<number, string>();
-    const { conversationId, marker } = pending;
-    let position = 0;
-    let turn: TranscriptTurn | undefined;
-    let systemInput = false;
-    let boundary: { nextInput?: number; repeatedMarker?: boolean; peer?: string | undefined } = {};
-    try {
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        const step: unknown = JSON.parse(line);
-        if (
-          !record(step) ||
-          typeof step.step_index !== "number" ||
-          !Number.isSafeInteger(step.step_index) ||
-          step.step_index < 0
-        )
-          return;
-        const index = step.step_index;
-        position++;
-        if (pending.afterLines === undefined) {
-          if (index <= pending.afterStep) continue;
-        } else if (
-          !turn &&
-          position <= pending.afterLines &&
-          (!line.includes(marker) ||
-            !(await relocatedInput(home, conversationId, marker, step, pending)))
-        )
-          continue;
-        const message = turnInput(step, conversationId, marker);
-        if (!turn) {
-          if (message === "request") {
-            turn = new TranscriptTurn(conversationId, index);
-            systemInput = step.type === "SYSTEM_MESSAGE";
-          }
-        } else if (!message) {
-          turn.observe(step);
-        } else if (message === "reminder") {
-          turn.reminder(index);
-        } else if (typeof message === "object") {
-          if (
-            message.cancelled &&
-            !(await withConversation(home, conversationId, (db) =>
-              confirmedTask(db, conversationId, index, message),
-            ))
-          )
-            return;
-          turn.wake(index, message);
-        } else {
-          const peer = peerHeader(step);
-          const kind =
-            peer && (await continuationNotice(home, conversationId, turn.inputStep, index, peer));
-          if (kind === "system") continue;
-          if (peer && kind === "child") {
-            children.set(index, peer);
-            turn.wake(index);
-            continue;
-          }
-          // A later App input closes the slice, including for cancellation.
-          if (!peer && (step.type !== "USER_INPUT" || step.source !== "USER_EXPLICIT")) return;
-          boundary = {
-            nextInput: index,
-            peer,
-            repeatedMarker: typeof step.content === "string" && step.content.includes(marker),
-          };
-          break;
-        }
-      }
-    } finally {
-      lines.close();
-      input.destroy();
-    }
-    if (!turn) return;
-    const snapshot = await turn.snapshot(home);
-    // Conflicting content cannot settle a request. The native input can
-    // still identify a question or interrupt, subject to latestInput below.
-    if (
-      snapshot.conflicted &&
-      (purpose !== "control" || (await missingConversation(home, conversationId)))
-    )
-      return;
-    return { ...snapshot, systemInput, notices: turn.notices, children, ...boundary };
-  });
-}
-
 // The Hub targets an entire conversation. Require the request's own native
 // input after the saved boundary, and reject a turn that has already settled.
 async function interruptState(home: string, receipt: Receipt) {
@@ -297,7 +198,7 @@ async function interruptState(home: string, receipt: Receipt) {
       return false;
     if (await result(root, receipt, "")) return false;
     const active = await latestInput(home, pending, turn);
-    return { pending, turn, active };
+    return { pending, turn, active } as const;
   }
   return false;
 }
@@ -306,9 +207,13 @@ export async function canCancel(home: string, receipt: Receipt) {
   return (await activeInputStep(home, receipt)) !== undefined;
 }
 
-export async function activeInputStep(home: string, receipt: Receipt) {
+export async function activeInput(home: string, receipt: Receipt) {
   const state = await interruptState(home, receipt);
-  if (state && state.active) return state.turn.inputStep;
+  if (state && state.active) return { step: state.turn.inputStep, ...state.active };
+}
+
+export async function activeInputStep(home: string, receipt: Receipt) {
+  return (await activeInput(home, receipt))?.step;
 }
 
 export async function interrupt(
@@ -316,6 +221,7 @@ export async function interrupt(
   receipt: Receipt,
   call: HubCall,
   closed: () => boolean,
+  expected?: QuestionTarget,
 ) {
   const state = await interruptState(home, receipt);
   if (!state || closed()) return false;
@@ -328,13 +234,29 @@ export async function interrupt(
       () => true,
       (error: NodeJS.ErrnoException) => error.code !== "ENOENT",
     );
-    if (pinned || (await result(root, receipt, "", false)) || closed()) return false;
+    if (pinned && !expected) return false;
+    // A Hub stop takes only a conversation ID. A live, bound interaction
+    // allows a new user action after a background stop. Never upgrade a retry.
+    const { trajectoryId } = state.active;
+    if (trajectoryId || expected) {
+      const live = await liveInvocation(call, receipt.conversationId, turn.inputStep);
+      if (
+        !live ||
+        (trajectoryId && live.trajectoryId !== trajectoryId) ||
+        (expected && !matchesQuestion(live, receipt.conversationId, turn.inputStep, expected))
+      )
+        return false;
+      const again = await activeInput(home, receipt);
+      if (again?.step !== turn.inputStep || again.trajectoryId !== trajectoryId) return false;
+    }
+    if ((await result(root, receipt, "", false)) || closed()) return false;
     const response = await call("CancelCascadeInvocation", { cascadeId: receipt.conversationId });
     if (!record(response) || "error" in response) throw failure("protocolError");
     return true;
   }
   // An idle parent has no invocation to interrupt. Its delegated work can
   // still be running, and cancelling it need not trigger another parent Stop.
+  if (expected) return false;
   const background = waitingWork(turn);
   return !!background && interruptBackground(home, pending, background, call, closed);
 }
@@ -413,7 +335,6 @@ export async function boundAnswer(home: string, receipt: Receipt) {
     transcriptPath(home, receipt.conversationId),
     {
       ...receipt,
-      submittedAt: 0,
       afterStep: -1,
       marker: "[codexhost:" + receipt.requestId + "]",
     },
@@ -543,7 +464,15 @@ export async function recheckStop(
       if (state === "cancelled") return publish(root, pending, { status: "cancelled", reply: "" });
       // A superseding planner must still pass the ordinary Stop checks or
       // prove each additional executor from native task notifications.
-    } else if (!hasNotice) return;
+    } else if (!hasNotice) {
+      // A later question may have been interrupted before a new planner
+      // could reply. A previous background stop is not its cancellation.
+      if (!checkNative || !turn) return;
+      const terminal = await missedStop(home, pending).catch(() => undefined);
+      if (terminal?.status === "cancelled" || terminal?.status === "failed")
+        await publish(root, pending, terminal);
+      return;
+    }
   }
   if (hasNotice && !turn) return;
   for (const event of notices) {
@@ -577,7 +506,7 @@ export async function recheckStop(
   if (!terminal) return;
   // A verified server restart replays the request marker and replaces the
   // previous branch. Its receipt also records the input needed for import.
-  const reason = terminal.status === "cancelled" ? "cancelled" : "normal";
+  const reason = terminal.status === "succeeded" ? "normal" : terminal.status;
   if (terminal.restartInputStep !== undefined || !notices.some((event) => event?.reason === reason))
     await publish(root, pending, terminal);
 }

@@ -180,7 +180,8 @@ function startSidecar(
         (method === "SendUserCascadeMessage" ||
           method === "CancelCascadeInvocation" ||
           method === "GetAllCascadeTrajectories" ||
-          method === "HandleCascadeUserInteraction") &&
+          method === "HandleCascadeUserInteraction" ||
+          method === "GetSlashCommands") &&
         send
       )
         return send(method, body);
@@ -864,7 +865,10 @@ it("extends a live turn on task progress and reconciles a late Stop after an idl
     clock.mockRestore();
   }
   const follow = { ...input, conversationId: app };
-  await expect(client.start(follow, signal)).rejects.toMatchObject({ code: "sessionBusy" });
+  await expect(client.start(follow, signal)).rejects.toMatchObject({
+    code: "sessionBusy",
+    message: expect.stringMatching(/check.*Antigravity Desktop.*reopen/i),
+  });
   await finish();
   expect(await client.history(app, home)).toMatchObject([
     { requestId: first.requestId, reply: "answer 0" },
@@ -875,7 +879,7 @@ it("extends a live turn on task progress and reconciles a late Stop after an idl
   expect(prompts).toHaveLength(2);
 });
 
-async function checkNativeQuestion(hint: boolean) {
+async function checkNativeQuestion(hint: boolean, interrupt = false) {
   await close();
   const trajectoryId = randomUUID();
   const stepIndex = 3;
@@ -911,12 +915,23 @@ async function checkNativeQuestion(hint: boolean) {
     lastUserInputStepIndex: 1,
     waitingSteps: [waiting],
   };
+  const reading = Promise.withResolvers<void>();
+  const stopping = Promise.withResolvers<void>();
+  const allowStop = Promise.withResolvers<void>();
   const stillWaiting = Promise.withResolvers<void>();
   let afterDeadline = false;
   close = await startSidecar(undefined, undefined, async (method, body) => {
     if (method === "GetAllCascadeTrajectories") {
+      if (interrupt) {
+        reading.resolve();
+        await stopping.promise;
+      }
       if (afterDeadline) stillWaiting.resolve();
       return { trajectorySummaries: { [app]: summary } };
+    }
+    if (interrupt && method === "CancelCascadeInvocation") {
+      stopping.resolve();
+      await allowStop.promise;
     }
     requests.push({ method, body });
     return {};
@@ -950,6 +965,39 @@ async function checkNativeQuestion(hint: boolean) {
     .wait(first.requestId, signal, undefined, (card) => cards.push(card))
     .catch((e: unknown) => e);
   try {
+    if (interrupt) {
+      // A Hub read started before a stop, but returns before the stop is acknowledged.
+      await reading.promise;
+      const stop = client.cancel(first.requestId, signal);
+      await expect
+        .poll(() => cards[0], { timeout: 1600 })
+        .toMatchObject({ stepIndex, afterStop: false });
+      allowStop.resolve();
+      await stop;
+      await expect
+        .poll(() => cards[1], { timeout: 1800 })
+        .toMatchObject({ stepIndex, afterStop: true });
+      const response = { type: "question" as const, answers: { q1: ["A"] } };
+      await expect(cards[0]!.respond(response)).rejects.toMatchObject({ code: "invalidState" });
+      await cards[1]!.respond(response);
+      expect(requests).toMatchObject([
+        { method: "CancelCascadeInvocation" },
+        {
+          method: "HandleCascadeUserInteraction",
+          body: {
+            interaction: {
+              stepIndex,
+              askQuestion: {
+                responses: [{ selectedOptionIds: ["1"] }],
+              },
+            },
+          },
+        },
+      ]);
+      await finish();
+      expect(await wait).toMatchObject({ reply: "answer 0" });
+      return;
+    }
     await expect
       .poll(() => cards[0], { timeout: 1600 })
       .toMatchObject({ stepIndex, questions: [{ prompt: "Pick" }] });
@@ -1001,15 +1049,20 @@ async function checkNativeQuestion(hint: boolean) {
     expect(await wait).toMatchObject({ reply: "answer 0" });
     expect(prompts).toHaveLength(1);
   } finally {
+    stopping.resolve();
+    allowStop.resolve();
     abort.abort();
     await wait;
     clock.mockRestore();
   }
 }
 
+it("revalidates an untargeted question that arrives during a stop", () =>
+  checkNativeQuestion(true, true));
+
 it.each([true, false])(
   "keeps a native question open with a planner hint of %s and revalidates before answering",
-  checkNativeQuestion,
+  (hint) => checkNativeQuestion(hint),
 );
 
 it("cancels a bound request through the Hub and resumes after its Stop without replaying it", async () => {
@@ -1127,6 +1180,75 @@ it("requires an idle import and a settled transcript again at dispatch", async (
     db.close();
   }
 });
+
+it.each(["summary", "log"])(
+  "releases an unsent follow-up when the %s changes during Skill lookup",
+  async (change) => {
+    const signal = AbortSignal.timeout(8000);
+    const client = await connect(home, home);
+    await client.start({ cwd: home, text: "first" }, signal);
+    await finish();
+    await close();
+    const db = await nativeConversation();
+    const index = new DatabaseSync(
+      join(home, ".gemini", "antigravity", "conversation_summaries.db"),
+    );
+    const file = transcriptPath(home, app);
+    const original = await readFile(file, "utf8");
+    let racing = true;
+    try {
+      db.exec("INSERT INTO executor_metadata VALUES(0,X'08041801')");
+      index.exec(
+        "CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,step_count,parent_conversation_id,killed)",
+      );
+      index
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES(?,'CASCADE_RUN_STATUS_IDLE',0,2,NULL,0)",
+        )
+        .run(app);
+      close = await startSidecar(undefined, undefined, async (method, body) => {
+        if (method === "GetSlashCommands") {
+          if (racing && change === "summary")
+            index.exec("UPDATE conversation_summaries SET not_fully_idle=1");
+          if (racing && change === "log")
+            await writeFile(
+              file,
+              original +
+                "\n" +
+                JSON.stringify({
+                  step_index: 2,
+                  type: "USER_INPUT",
+                  source: "USER_EXPLICIT",
+                  content: "manual",
+                }),
+            );
+          return { commands: [{ info: exampleSkill }] };
+        }
+        requests.push({ method, body });
+        return {};
+      });
+      const follow = {
+        cwd: home,
+        conversationId: app,
+        text: '[$explain](/demo/explain/SKILL.md "Read this skill") hello',
+      };
+      const send = () => client.start(follow, signal, "second");
+      await expect(send()).rejects.toMatchObject({ code: "sessionBusy" });
+      expect(requests).toEqual([]);
+      expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+      racing = false;
+      await writeFile(file, original);
+      index.exec("UPDATE conversation_summaries SET not_fully_idle=0");
+      await expect(send()).resolves.toMatchObject({ conversationId: app });
+      expect(requests).toMatchObject([
+        { method: "SendUserCascadeMessage", body: { cascadeId: app } },
+      ]);
+    } finally {
+      index.close();
+      db.close();
+    }
+  },
+);
 
 it("guards a Sidecar-created thread against App activity between resume and dispatch", async () => {
   const client = await connect(home, home);
@@ -1444,6 +1566,11 @@ it("handles an interrupt before the native writer flushes the first input", asyn
 it.each([
   { version: 2, build: undefined, expected: /Sidecar.*v2.*v8.*restart.*Antigravity Desktop/i },
   { version: 8, build: undefined, expected: /Sidecar.*build.*restart.*Antigravity Desktop/i },
+  {
+    version: 8,
+    build: "0.1.23",
+    expected: /0\.1\.23.*restart.*Antigravity Desktop.*retry.*without restarting CodexHost/i,
+  },
   { version: 8, build: "0.1.20", expected: /Sidecar.*0\.1\.20.*restart.*Antigravity Desktop/i },
 ])(
   "rejects stale Sidecar v$version build $build on refresh and after a pipe change",

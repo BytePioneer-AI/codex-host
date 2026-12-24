@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { metadataFields } from "./desktop-fields.js";
 import { confirmedTask } from "./native-messages.js";
-import { pendingStep, type TaskUpdate } from "./transcript-step.js";
+import { pendingStep, taskNotice, type TurnNotice, type TaskUpdate } from "./transcript-step.js";
 import { transcriptOnly } from "./native-activity.js";
 import { withConversation } from "./native-acceptance.js";
 
@@ -69,7 +69,7 @@ export function commandStatus(db: DatabaseSync, id: string, step: number) {
   if (row && command(id, row) === "regular") return row.status;
 }
 
-function confirmedDaemon(db: DatabaseSync, id: string, step: number) {
+export function confirmedDaemon(db: DatabaseSync, id: string, step: number) {
   const row = db
     .prepare(
       "SELECT idx,step_type,metadata,step_payload FROM steps WHERE idx=? AND status IN (2,3,6,7) " +
@@ -119,6 +119,7 @@ export type WorkStep = {
   source: unknown;
   status: unknown;
   created_at: unknown;
+  tools?: readonly (string | undefined)[];
   background: boolean;
   commandEnd: boolean;
   proof: "planner" | "replay" | "command" | "paired" | undefined;
@@ -138,7 +139,13 @@ export function legacyTaskFinish(db: DatabaseSync, task: number, notice: number)
   );
 }
 
-function confirmedStep(db: DatabaseSync, id: string, step: WorkStep, finish?: number) {
+function confirmedStep(
+  db: DatabaseSync,
+  id: string,
+  step: WorkStep,
+  finish?: number,
+  expectedTool?: string,
+) {
   const index = step.step_index;
   if (step.proof === "planner" || step.proof === "replay") {
     return !!db.prepare("SELECT 1 FROM steps WHERE idx=? AND step_type=15 AND status=3").get(index);
@@ -163,6 +170,18 @@ function confirmedStep(db: DatabaseSync, id: string, step: WorkStep, finish?: nu
     !confirmedTask(db, id, finish, { task: index, finished: true, cancelled: false })
   )
     return false;
+  // A late GENERIC line need not be a command. Resolve a normal tool
+  // only at the position assigned by its own planner and native call.
+  if (expectedTool && expectedTool !== "run_command") {
+    return (
+      !step.background &&
+      finish === undefined &&
+      row.status === status &&
+      !!tool(row.metadata, expectedTool) &&
+      row.step_payload instanceof Uint8Array &&
+      !!field(row.step_payload, 140)
+    );
+  }
   const kind = command(id, row);
   return kind === "daemon"
     ? [2, 3, 6, 7].includes(Number(row.status))
@@ -175,8 +194,9 @@ export async function pendingWork(
   home: string,
   id: string,
   steps: ReadonlyMap<number, WorkStep>,
-  notices: ReadonlyMap<number, "reminder" | TaskUpdate | undefined>,
+  notices: ReadonlyMap<number, TurnNotice>,
   late: ReadonlySet<number>,
+  inputStep: number,
 ) {
   const commands: number[] = [];
   const checks: WorkStep[] = [];
@@ -184,13 +204,15 @@ export async function pendingWork(
   const verify = new Map<number, TaskUpdate>();
   const revisions = new Map<number, number>();
   for (const [index, notice] of notices) {
-    if (!notice || notice === "reminder") continue;
+    if (!taskNotice(notice)) continue;
     if (notice.finished)
       finished.set(notice.task, Math.max(finished.get(notice.task) ?? -1, index));
-    if (late.has(index) || notice.cancelled) verify.set(index, notice);
+    if (late.has(index) || notice.cancelled || notice.task <= inputStep) verify.set(index, notice);
   }
   let blocked = false;
+  const planned = new Map<number, string | undefined>();
   for (const [index, step] of steps) {
+    step.tools?.forEach((name, i) => planned.set(index + i + 1, name));
     const open = pendingStep(step);
     if (!open) {
       if (step.proof) checks.push(step);
@@ -210,20 +232,14 @@ export async function pendingWork(
     const notice = finished.get(index);
     if (open === "placeholder" && notice !== undefined && notice > index) {
       const update = notices.get(notice);
-      if (step.background && update && update !== "reminder" && !update.cancelled)
-        checks.push(step);
+      if (step.background && taskNotice(update) && !update.cancelled) checks.push(step);
       continue;
     }
     if (open === "placeholder" && step.background) commands.push(index);
     else blocked = true;
   }
   for (const [index, notice] of notices) {
-    if (
-      !notice ||
-      notice === "reminder" ||
-      notice.finished ||
-      (finished.get(notice.task) ?? -1) > index
-    )
+    if (!taskNotice(notice) || notice.finished || (finished.get(notice.task) ?? -1) > index)
       continue;
     // A regular command may finish by revising its own step instead of
     // sending a separate task notification. Verify the exact native command
@@ -241,12 +257,17 @@ export async function pendingWork(
   const native = await withConversation(home, id, (db) => {
     db.exec("BEGIN");
     for (const [index, notice] of verify)
-      if (!confirmedTask(db, id, index, notice)) return { blocked: true, commands: [] };
+      if (
+        !confirmedTask(db, id, index, notice) ||
+        (notice.task <= inputStep && (!notice.cancelled || !confirmedDaemon(db, id, notice.task)))
+      )
+        return { blocked: true, commands: [] };
     for (const [step, status] of revisions)
       if (commandStatus(db, id, step) !== status) return { blocked: true, commands: [] };
     for (const check of checks) {
       const finish = check.status === "RUNNING" ? finished.get(check.step_index) : undefined;
-      if (!confirmedStep(db, id, check, finish)) return { blocked: true, commands: [] };
+      if (!confirmedStep(db, id, check, finish, planned.get(check.step_index)))
+        return { blocked: true, commands: [] };
     }
     const active = commands.filter((index) => !confirmedDaemon(db, id, index));
     return { blocked: blocked || active.length > 0, commands: active };

@@ -1,8 +1,10 @@
+import type { DatabaseSync } from "node:sqlite";
 import { readFile, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { Receipt } from "./bridge.js";
 import type { HubCall } from "./desktop-hub.js";
 import { ownsSlice, termination, type InputSlice } from "./cancel.js";
+import { peerHeader } from "./transcript-step.js";
 import { systemMessage } from "./native-messages.js";
 import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
@@ -164,6 +166,45 @@ async function parentExecutor(
   });
 }
 
+// A child can receive follow-up instructions from the parent which spawned it.
+// Any other prompt, unknown source or forwarded Host marker changes ownership.
+function sameParent(db: DatabaseSync, root: string, id: string) {
+  const messages = db
+    .prepare(
+      "SELECT idx,step_type,status,CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata, CASE WHEN length(step_payload)<=1048576 THEN step_payload END AS payload FROM steps WHERE step_type=14 OR (step_type=101 AND idx>0)",
+    )
+    .iterate();
+  for (const row of messages) {
+    if (
+      row.step_type !== 101 ||
+      row.status !== 3 ||
+      !(row.metadata instanceof Uint8Array) ||
+      !(row.payload instanceof Uint8Array) ||
+      Buffer.from(row.payload).includes("[codexhost:")
+    )
+      return false;
+    const source = metadataFields(row.metadata, [3])?.get(3);
+    if (source === 6) continue;
+    const event = systemMessage(row.payload);
+    if (
+      source !== 5 ||
+      !event?.peer ||
+      event.sender !== root ||
+      event.recipient !== id ||
+      !event.message
+    )
+      return false;
+    const header = peerHeader({
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      content: Buffer.from(event.message).toString("utf8"),
+    });
+    if (!header?.includes(" sender=" + root + " ")) return false;
+  }
+  return true;
+}
+
 async function childState(home: string, root: string, id: string, trajectory: string) {
   return withConversation(home, id, (db) => {
     db.exec("BEGIN");
@@ -173,12 +214,12 @@ async function childState(home: string, root: string, id: string, trajectory: st
           "trajectory_id AS trajectory,(SELECT max(idx) FROM steps) AS tail, " +
           "(SELECT data FROM trajectory_metadata_blob WHERE length(data)<=1048576) AS metadata " +
           "FROM trajectory_meta LEFT JOIN executor_metadata e ON 1 " +
-          "WHERE NOT EXISTS(SELECT 1 FROM steps WHERE step_type=14 OR (step_type=101 AND idx>0)) " +
           "ORDER BY e.idx DESC LIMIT 1",
       )
       .get();
     if (
       row?.trajectory !== trajectory ||
+      !sameParent(db, root, id) ||
       typeof row.tail !== "number" ||
       !(row.metadata instanceof Uint8Array)
     )

@@ -1,10 +1,15 @@
 import { pendingWork, type WorkStep } from "./native-tools.js";
 import {
   backgroundTask,
+  extendsAnswer,
+  visibleStep,
   finalPlanner,
   noTools,
   pendingStep,
   sameStepRevision,
+  taskNotice,
+  type Continuation,
+  type TurnNotice,
   type TaskUpdate,
 } from "./transcript-step.js";
 
@@ -25,8 +30,11 @@ function planner(step: Step) {
 export class TranscriptTurn {
   readonly #late = new Set<number>();
   readonly #seen = new Map<number, Revision>();
-  readonly #superseded = new Map<number, Revision[]>();
-  readonly notices = new Map<number, "reminder" | TaskUpdate | undefined>();
+  readonly #answers = new Map<number, Step>();
+  readonly #versions = new Map<number, Map<number, Revision>>();
+  readonly notices = new Map<number, TurnNotice>();
+  readonly #unpaired = new Set<number>();
+  readonly #resumed = new Map<number, number>();
   #lastReminder = -1;
   #wake = 0;
   #head: Step | undefined;
@@ -42,6 +50,12 @@ export class TranscriptTurn {
     this.#last = inputStep;
   }
 
+  // History uses exactly the same invocation identities as settlement.
+  plannerTimes(index: number) {
+    const versions = this.#versions.get(index);
+    if (versions && !this.#unpaired.has(index)) return [...versions.keys()].sort((a, b) => a - b);
+  }
+
   // A task can belong to a reply even after it has left the active set.
   ownsCommand(index: number) {
     return this.#seen.get(index)?.background === true;
@@ -52,6 +66,7 @@ export class TranscriptTurn {
   plannerAt(end: number) {
     while (this.notices.get(end) === "reminder") end--;
     if (this.#seen.get(end)?.final) return end;
+    return this.#resumed.get(end);
   }
 
   get last() {
@@ -71,17 +86,17 @@ export class TranscriptTurn {
   get contiguous() {
     return (
       this.#contiguous &&
-      !this.#conflict &&
+      !this.conflicted &&
       this.last - this.inputStep === this.#seen.size + this.notices.size
     );
   }
 
   get conflicted() {
-    return this.#conflict;
+    return this.#conflict || this.#unpaired.size > 0;
   }
 
   get head() {
-    if (!this.#conflict) return this.#head;
+    if (!this.conflicted) return this.#head;
   }
 
   // SDK reminders carry no work. They may be appended before or after
@@ -97,34 +112,119 @@ export class TranscriptTurn {
     this.#lastReminder = Math.max(this.#lastReminder, index);
   }
 
-  wake(index: number, update?: TaskUpdate) {
+  wake(index: number, update?: TaskUpdate | Continuation) {
     const known = this.notices.get(index);
-    if (
-      update &&
-      known &&
-      known !== "reminder" &&
-      known.task === update.task &&
-      known.finished === update.finished &&
-      known.cancelled === update.cancelled
-    )
-      return false;
+    if (known && known !== "reminder" && update) {
+      if (
+        taskNotice(known) && taskNotice(update)
+          ? known.task === update.task &&
+            known.finished === update.finished &&
+            known.cancelled === update.cancelled &&
+            known.time === update.time
+          : !taskNotice(known) &&
+            !taskNotice(update) &&
+            known.kind === update.kind &&
+            known.header === update.header
+      )
+        return false;
+    }
     const late = index <= this.#last;
     if (
+      index <= this.inputStep ||
       this.notices.has(index) ||
       this.#seen.has(index) ||
-      (late && (!update || update.task <= this.inputStep || update.task >= index))
+      (late &&
+        (!update ||
+          (taskNotice(update) &&
+            (update.task >= index || (update.task <= this.inputStep && !update.cancelled)))))
     ) {
       this.#conflict = true;
       return true;
     }
     this.notices.set(index, update);
     if (late) this.#late.add(index);
-    // The planner after a delayed task notice already belongs to this wake.
-    if (late) return true;
-    this.#last = index;
-    this.#wake++;
-    this.#head = undefined;
+    else {
+      this.#last = index;
+      this.#wake++;
+      this.#head = undefined;
+    }
+    this.#resolvePlanners();
     return true;
+  }
+
+  // Group dated revisions by invocation. For each adjacent pair, require
+  // a distinct command completion between their timestamps. A later arrival
+  // may add an earlier planner, its command or the missing wake.
+  #resolvePlanners() {
+    if (!this.#versions.size) return;
+    this.#resumed.clear();
+    for (const [index, versions] of this.#versions) {
+      this.#unpaired.add(index);
+      const times = [...versions.keys()].sort((a, b) => a - b);
+      let prior = index;
+      const used = new Set<number>();
+      const resumed: number[] = [];
+      for (let n = 1; n < times.length; n++) {
+        const from = times[n - 1]!,
+          to = times[n]!;
+        if (!versions.get(from)?.final) break;
+        const between = [...this.notices].filter(
+          ([i, update]) =>
+            i > prior &&
+            taskNotice(update) &&
+            update.finished &&
+            update.task < index &&
+            this.ownsCommand(update.task) &&
+            !used.has(update.task) &&
+            update.time !== undefined &&
+            from < update.time &&
+            update.time < to,
+        );
+        const [pair] = between;
+        if (!pair || between.length !== 1 || !taskNotice(pair[1])) break;
+        prior = pair[0];
+        if (versions.get(to)?.final) resumed.push(prior);
+        this.#late.add(prior);
+        used.add(pair[1].task);
+      }
+      if (used.size !== times.length - 1) continue;
+      this.#unpaired.delete(index);
+      for (const at of resumed) {
+        if (this.#resumed.has(at)) this.#conflict = true;
+        this.#resumed.set(at, index);
+      }
+      const newest = versions.get(times.at(-1)!)!;
+      this.#seen.set(index, newest);
+      if (prior === this.#last) {
+        this.#head = this.#answers.get(index);
+        this.#awaitingToolReply = false;
+      }
+    }
+  }
+
+  #reuse(previous: Revision, item: Revision, step: Step) {
+    const index = item.step_index;
+    if (
+      !dated(previous) ||
+      !dated(step) ||
+      previous.model !== item.model ||
+      (!item.final && (item.status !== "RUNNING" || !noTools(step) || step.error)) ||
+      (!previous.final && previous.status !== "RUNNING")
+    )
+      return this.#reject();
+    const first = Date.parse(String(previous.created_at));
+    const time = Date.parse(String(item.created_at));
+    const versions = this.#versions.get(index) ?? new Map([[first, previous]]);
+    const same = versions.get(time);
+    if (same && !sameStepRevision(same, step)) return this.#reject();
+    if (same?.final && item.status === "RUNNING") return false;
+    versions.set(time, item);
+    this.#versions.set(index, versions);
+    const latest = this.#answers.get(index);
+    if (!latest || time >= Date.parse(String(latest.created_at)))
+      this.#answers.set(index, visibleStep(step));
+    this.#resolvePlanners();
+    return false;
   }
 
   #reject() {
@@ -157,15 +257,13 @@ export class TranscriptTurn {
       dated(step) &&
       dated(previous) &&
       Date.parse(String(step.created_at)) > Date.parse(String(previous.created_at));
+    if (
+      planner(step) &&
+      planner(previous) &&
+      (this.#versions.has(index) || (!same && dated(previous) && dated(step)))
+    )
+      return this.#reuse(previous, item, step);
     if (!same) {
-      if (this.#superseded.get(index)?.some((old) => sameStepRevision(old, step))) return false;
-      if (planner(step) && planner(previous) && previous.wake < this.#wake && newer) {
-        const older = this.#superseded.get(index) ?? [];
-        older.push(previous);
-        this.#superseded.set(index, older);
-        this.#contiguous = false;
-        return true;
-      }
       if (
         previous.type !== item.type ||
         previous.source !== item.source ||
@@ -231,6 +329,8 @@ export class TranscriptTurn {
     )
       this.#contiguous = false;
     const previous = this.#seen.get(index);
+    const known = this.#answers.get(index);
+    if (known && extendsAnswer(step, known)) return false;
     const item: Revision = {
       step_index: index,
       type,
@@ -240,6 +340,13 @@ export class TranscriptTurn {
       status,
       wake: this.#wake,
       final: finalPlanner(step),
+      ...(planner(step) && Array.isArray(step.tool_calls)
+        ? {
+            tools: step.tool_calls.map((call) =>
+              typeof call?.name === "string" ? call.name : undefined,
+            ),
+          }
+        : {}),
       background: !step.error && backgroundTask(step, this.id),
       commandEnd:
         !step.error &&
@@ -253,6 +360,12 @@ export class TranscriptTurn {
       if (!this.#revise(previous, item, step)) return false;
     } else if (behind && !this.#gap(item, step)) return false;
     this.#seen.set(index, item);
+    if (
+      (item.final || (planner(step) && status === "RUNNING" && noTools(step) && !step.error)) &&
+      dated(step)
+    )
+      this.#answers.set(index, visibleStep(step));
+    this.#resolvePlanners();
     this.#last = Math.max(this.#last, index);
     const reused = previous && item.wake !== previous.wake;
     const current = index === this.#head?.step_index;
@@ -267,7 +380,7 @@ export class TranscriptTurn {
   // both wait for the last planner and every outstanding non-daemon step.
   get progress() {
     const step = this.head;
-    if (!step) return this.#conflict || this.#wake ? "active" : "input";
+    if (!step) return this.conflicted || this.#wake ? "active" : "input";
     if (
       step.type === "ERROR_MESSAGE" ||
       (planner(step) &&
@@ -278,7 +391,7 @@ export class TranscriptTurn {
   }
 
   pending(home: string) {
-    return pendingWork(home, this.id, this.#seen, this.notices, this.#late);
+    return pendingWork(home, this.id, this.#seen, this.notices, this.#late, this.inputStep);
   }
 
   async snapshot(home: string) {
@@ -304,7 +417,7 @@ export class TranscriptTurn {
           : ""
         : undefined;
     return {
-      conflicted: this.#conflict,
+      conflicted: this.conflicted,
       inputStep: this.inputStep,
       last: this.last,
       terminal,

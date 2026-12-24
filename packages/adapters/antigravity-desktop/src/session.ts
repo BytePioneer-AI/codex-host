@@ -316,8 +316,8 @@ export class DesktopSession implements HarnessSession {
       if (!isId(conversationId) || !isId(requestId) || (target && conversationId !== target)) {
         return failure("protocolError", "Unexpected Antigravity Desktop submission identity.");
       }
-      const active = new ActiveTurn(turnId, requestId, this.#channel, () =>
-        this.bridge.cancel(requestId, signal),
+      const active = new ActiveTurn(turnId, requestId, this.#channel, (expected) =>
+        this.bridge.cancel(requestId, signal, expected),
       );
       this.#phase = active;
       this.#historyVersion++;

@@ -347,6 +347,27 @@ it.each([
       initial(randomUUID());
       await refused();
       initial(id);
+      // Only a confirmed follow-up from this child's own parent can
+      // continue this invocation without making the stop ambiguous.
+      const followUp = (sender: string) =>
+        subs[0]!
+          .prepare("INSERT OR REPLACE INTO steps VALUES(2,101,3,X'1805',?)")
+          .run(
+            field(
+              114,
+              Buffer.concat([
+                field(
+                  1,
+                  "[Message] sender=" + sender + " priority=MESSAGE_PRIORITY_HIGH content=continue",
+                ),
+                field(3, "agent_message"),
+                field(4, Buffer.concat([field(2, children[0]!), field(3, sender)])),
+              ]),
+            ),
+          );
+      followUp(randomUUID());
+      await refused();
+      followUp(id);
       await expect(cancel()).rejects.toMatchObject({ code: "nativeFailure" });
       reject = false;
       await recheckStop(home, receipt);
@@ -367,6 +388,7 @@ it.each([
       close = undefined;
       await recheckStop(home, receipt);
       await expect(readFile(done)).rejects.toMatchObject({ code: "ENOENT" });
+      subs[0]!.exec("DELETE FROM steps WHERE idx=2");
       subs[1]!.exec("INSERT INTO executor_metadata VALUES(0,X'1801')");
       for (const sub of subs)
         sub.exec(

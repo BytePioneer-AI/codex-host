@@ -20,12 +20,12 @@ import { discardAbandonedPreparations, publish, submission } from "./submission.
 import { hasSkillReference, type ConversationMetadata } from "./skills.js";
 import { executorBoundary } from "./cancel.js";
 import { transcriptOnly } from "./native-activity.js";
-import { activeInputStep, interrupt, finishBinding, recheckStop } from "./stop.js";
+import { activeInput, interrupt, finishBinding, recheckStop } from "./stop.js";
 import { answerQuestion, readQuestion, type NativeQuestion } from "./native-questions.js";
 import type { HostQuestionResponse } from "@codexhost/harness-adapter";
 import { pipeBuild, pipeVersion } from "./pipe.js";
 import { result } from "./receipt.js";
-import { boundImport, recoverSource, resumeSource, dispatchBoundary } from "./native-import.js";
+import { boundImport, recoverSource, resumeSource, prepareDispatch } from "./native-import.js";
 import { dataRoot, isEntry, isId, isModelId, sidecarId } from "./paths.js";
 
 const execute = promisify(execFile);
@@ -307,15 +307,15 @@ export async function serve(
     let dispatched = false;
     try {
       let session: Conversation = { cwd: targetCwd, turns: [] };
-      let boundary = { afterStep: -1, afterLines: 0 };
+      let prepared: Awaited<ReturnType<typeof prepareDispatch>> | undefined;
       let resumed: { id: string; metadata: ConversationMetadata } | undefined;
       if (conversationId) {
         session = await conversation(home, conversationId, targetCwd, !!imported);
-        const last = session.turns.at(-1);
-        if (last) {
-          const receipt = { conversationId, requestId: last.requestId };
+        for (const turn of session.turns) {
+          const receipt = { conversationId, requestId: turn.requestId };
+          if (await result(root, receipt, turn.text, false)) continue;
           await recheckStop(home, receipt);
-          if (!(await result(root, receipt, last.text, false))) throw failure("sessionBusy");
+          if (!(await result(root, receipt, turn.text, false))) throw failure("sessionBusy");
         }
         const meta = (await api(["get-conversation-metadata", conversationId])) as {
           conversationMetadata?: { metadata?: ConversationMetadata };
@@ -335,13 +335,14 @@ export async function serve(
         )
           throw failure("sessionNotFound");
         resumed = { id: conversationId, metadata };
-        boundary = await dispatchBoundary(
+        prepared = await prepareDispatch(
           home,
           conversationId,
           !!imported,
           recovery ? (step) => idle(conversationId, step, recovery) : undefined,
         );
       }
+      const boundary = prepared?.boundary ?? { afterStep: -1, afterLines: 0 };
       let before: number | undefined;
       if (conversationId && !(await transcriptOnly(home, conversationId))) {
         before = await executorBoundary(home, conversationId);
@@ -369,6 +370,15 @@ export async function serve(
       await publish(pending, JSON.stringify(bind));
       const reserved = record;
       const dispatch = async () => {
+        // Model/skill resolution and reservation can take time. A new native
+        // executor or unfinished tool must invalidate the saved boundary.
+        if (
+          conversationId &&
+          before !== undefined &&
+          (await executorBoundary(home, conversationId)) !== before
+        )
+          throw failure("sessionBusy");
+        await prepared?.check();
         await reserved.dispatch();
         dispatched = true;
       };
@@ -442,18 +452,32 @@ export async function serve(
       await recheckStop(home, receipt);
       const call = hub ?? (await localHub(home));
       if (path === "/cancel") {
-        if (!(await interrupt(home, receipt, call, closed))) throw failure("invalidState");
+        if (!(await interrupt(home, receipt, call, closed, data.expected)))
+          throw failure("invalidState");
         return receipt;
       }
-      const inputStep = await activeInputStep(home, receipt);
+      const input = await activeInput(home, receipt);
       if (path === "/question") {
-        const question =
-          inputStep === undefined ? undefined : await readQuestion(call, conversationId, inputStep);
+        const question = input && (await readQuestion(call, conversationId, input.step));
+        if (input?.trajectoryId && input.trajectoryId !== question?.trajectoryId) return receipt;
         return { ...receipt, question };
       }
-      if (inputStep === undefined || closed()) throw failure("invalidState");
+      if (!input || closed()) throw failure("invalidState");
       if (!data.expected || !data.response) throw failure("invalidRequest");
-      await answerQuestion(call, conversationId, inputStep, data.expected, data.response, closed);
+      if (input.trajectoryId && input.trajectoryId !== data.expected.trajectoryId)
+        throw failure("invalidState");
+      await answerQuestion(
+        call,
+        conversationId,
+        input.step,
+        data.expected,
+        data.response,
+        closed,
+        async () => {
+          const again = await activeInput(home, receipt);
+          return again?.step === input.step && again.trajectoryId === input.trajectoryId;
+        },
+      );
       return receipt;
     } finally {
       if (path !== "/question") sending.delete(conversationId);

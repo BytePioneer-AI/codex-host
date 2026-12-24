@@ -30,6 +30,63 @@ export function finalPlanner(step: Step) {
   );
 }
 
+// Keep only the fields used to identify and display public text. Private
+// reasoning, attachments and tool arguments must not enter the reply index.
+export function visibleStep<T extends Step>(step: T) {
+  const {
+    type,
+    source,
+    status,
+    model,
+    created_at,
+    step_index,
+    input_tokens,
+    output_tokens,
+    cache_read_tokens,
+    truncated_fields,
+  } = step;
+  return {
+    type,
+    source,
+    status,
+    model,
+    created_at,
+    step_index,
+    input_tokens,
+    output_tokens,
+    cache_read_tokens,
+    truncated_fields,
+    content: step.content as T["content"],
+    ...(step.error ? { error: true } : {}),
+  };
+}
+
+export function clipped(step: Step) {
+  return Array.isArray(step.truncated_fields) && step.truncated_fields.includes("content");
+}
+
+// A shortened replay and an extended final must agree on this entire
+// identity. Different invocations can reuse the same planner index.
+export function extendsAnswer(prefix: Step, full: Step) {
+  return (
+    sameStepRevision(prefix, full) &&
+    finalPlanner(prefix) &&
+    finalPlanner(full) &&
+    prefix.input_tokens === full.input_tokens &&
+    prefix.cache_read_tokens === full.cache_read_tokens &&
+    Number.isSafeInteger(prefix.output_tokens) &&
+    Number(prefix.output_tokens) >= 0 &&
+    Number.isSafeInteger(full.output_tokens) &&
+    Number(full.output_tokens) > Number(prefix.output_tokens) &&
+    !clipped(prefix) &&
+    !clipped(full) &&
+    typeof prefix.content === "string" &&
+    !!prefix.content.trim() &&
+    typeof full.content === "string" &&
+    full.content.startsWith(prefix.content)
+  );
+}
+
 // Only a running generic placeholder can end via a task notification.
 // Waiting steps and independent tool steps require their own resolution.
 export function pendingStep(step: Step) {
@@ -61,14 +118,25 @@ function messageHeader(text: string) {
   return /^\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=(\S+) )?content=/u.exec(body);
 }
 
+// Only the prompt body can contain the trailing request marker. Desktop
+// appends its own metadata after the wrapper and regenerates it on replay.
+export function promptBody(text: string, system: boolean) {
+  const wrapper = system
+    ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
+    : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
+  return wrapper.exec(text)?.[1] ?? text;
+}
+
 export function matchesInput(step: Step, marker: string) {
-  return (
-    ((step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") ||
-      (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM")) &&
-    typeof step.content === "string" &&
-    (step.type !== "SYSTEM_MESSAGE" || !messageHeader(step.content)) &&
-    hasMarker(step.content, marker)
-  );
+  const system = step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM";
+  if (
+    (!system && (step.type !== "USER_INPUT" || step.source !== "USER_EXPLICIT")) ||
+    typeof step.content !== "string" ||
+    !hasMarker(step.content, marker)
+  )
+    return false;
+  const body = promptBody(step.content, system);
+  return (!system || !messageHeader(body)) && body.trimEnd().endsWith(marker);
 }
 
 // Desktop marks injected Hook reminders as SDK steps. They can precede
@@ -148,18 +216,17 @@ export function backgroundTask(step: Step, id: string) {
 export function turnInput(step: Step, id: string, marker: string) {
   if (step.type !== "SYSTEM_MESSAGE" && step.type !== "USER_INPUT") return;
   if (sdkReminder(step)) return "reminder";
-  if (matchesInput(step, marker) && typeof step.content === "string") {
-    const lines = step.content.split(/\r?\n/u).map((line) => line.trim());
-    const next = lines.slice(lines.indexOf(marker) + 1).find(Boolean);
-    return !next ||
-      next === (step.type === "SYSTEM_MESSAGE" ? "</SYSTEM_MESSAGE>" : "</USER_REQUEST>")
-      ? "request"
-      : "boundary";
-  }
+  if (matchesInput(step, marker)) return "request";
   return taskUpdate(step, id) ?? "boundary";
 }
 
-export type TaskUpdate = { task: number; finished: boolean; cancelled: boolean };
+export type TaskUpdate = { task: number; finished: boolean; cancelled: boolean; time?: number };
+export type Continuation = { kind: "child" | "system"; header: string };
+export type TurnNotice = "reminder" | TaskUpdate | Continuation | undefined;
+
+export function taskNotice(notice: TurnNotice): notice is TaskUpdate {
+  return typeof notice === "object" && "task" in notice;
+}
 
 export function taskUpdate(step: Step, id: string): TaskUpdate | undefined {
   const header = taskHeader(step, id);
@@ -173,5 +240,5 @@ export function taskUpdate(step: Step, id: string): TaskUpdate | undefined {
   const cancelled = header[2] === "MESSAGE_PRIORITY_LOW";
   const finished = cancelled || body.startsWith(`Task id "${sender}" finished with result:`);
   if (!finished && !body.startsWith("Background command is still running after ")) return;
-  return { task, finished, cancelled };
+  return { task, finished, cancelled, time: Date.parse(timestamp) };
 }

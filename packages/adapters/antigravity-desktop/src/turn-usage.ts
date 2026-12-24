@@ -1,4 +1,5 @@
 import type { HostUsageRequest } from "@codexhost/harness-adapter";
+import type { TranscriptTurn } from "./transcript-turn.js";
 import type { DesktopTurn } from "./bridge.js";
 
 type Usage = Omit<HostUsageRequest, "requestId">;
@@ -37,45 +38,55 @@ function tokens(step: Planner): Usage | undefined {
 // A native step may have multiple streaming revisions. If a notification
 // wakes the planner, it may also reuse a number for a distinct request.
 export class TurnUsage {
-  readonly #requests: (Usage | undefined)[] = [];
-  readonly #latest = new Map<
-    number,
-    { ordinal: number; wake: number; time: number; reused: boolean }
-  >();
-  #wake = 0;
+  readonly #calls = new Map<number, Map<number, { usage: Usage | undefined; model: unknown }>>();
   #ambiguous = false;
   #hasCounts = false;
-
-  wake() {
-    this.#wake++;
-  }
-
   planner(step: Planner) {
-    const previous = this.#latest.get(step.step_index);
+    const index = step.step_index;
     const time = typeof step.created_at === "string" ? Date.parse(step.created_at) : NaN;
-    let ordinal = previous?.ordinal ?? this.#requests.length;
-    if (previous && (previous.wake !== this.#wake || previous.reused) && time !== previous.time) {
-      if (previous.wake === this.#wake || !(time > previous.time)) {
-        // Preserve earlier observations on missing or out-of-order timestamps.
-        this.#ambiguous = true;
-        return;
-      }
-      ordinal = this.#requests.length;
+    let calls = this.#calls.get(index);
+    if (!calls) {
+      calls = new Map();
+      this.#calls.set(index, calls);
     }
-    // A late revision of the old step does not consume the wake. A newer
-    // timestamp can still identify the first request following that notice.
-    if (!previous || ordinal !== previous.ordinal)
-      this.#latest.set(step.step_index, { ordinal, wake: this.#wake, time, reused: !!previous });
     this.#hasCounts ||= step.input_tokens !== undefined || step.output_tokens !== undefined;
-    this.#requests[ordinal] = tokens(step);
+    const previous = calls.get(time);
+    if (previous?.usage && step.status === "RUNNING") return;
+    // A replay of a superseded planner cannot rewrite its original totals.
+    if (
+      previous &&
+      ((previous.model !== undefined && previous.model !== step.model) ||
+        (calls.size > 1 && [...calls.keys()].some((t) => t > time)))
+    ) {
+      this.#ambiguous = true;
+      return;
+    }
+    const usage = tokens(step);
+    if (
+      previous?.usage &&
+      usage &&
+      Number.isFinite(time) &&
+      previous.usage.inputTokens === usage.inputTokens &&
+      previous.usage.cachedInputTokens === usage.cachedInputTokens &&
+      previous.usage.outputTokens > usage.outputTokens
+    )
+      return;
+    calls.set(time, { model: step.model, usage });
   }
 
-  apply(turn: DesktopTurn) {
-    for (const [index, request] of this.#requests.entries()) {
-      if (request)
-        (turn.requests ??= []).push({ requestId: turn.requestId + "/" + index, ...request });
+  apply(turn: DesktopTurn, events: TranscriptTurn) {
+    let ordinal = 0;
+    for (const [index, calls] of [...this.#calls].sort(([a], [b]) => a - b)) {
+      const times = events.plannerTimes(index);
+      if (calls.size > 1 && !times) this.#ambiguous = true;
+      for (const time of times ?? [calls.keys().next().value!]) {
+        const usage = calls.get(time)?.usage;
+        if (usage)
+          (turn.requests ??= []).push({ requestId: turn.requestId + "/" + ordinal, ...usage });
+        ordinal++;
+      }
     }
-    if (this.#ambiguous || (this.#hasCounts && turn.requests?.length !== this.#requests.length))
+    if (this.#ambiguous || (this.#hasCounts && turn.requests?.length !== ordinal))
       turn.incompleteUsage = true;
   }
 }

@@ -1117,13 +1117,19 @@ export const GroupTimeline = memo(function GroupTimeline({
   };
 
   // Opening a fold while following the tail would push its header out of view, so hold the reading
-  // position until it closes again.
+  // position until that fold closes again.
   const handleFoldToggle = (fold: CollaborationFold): void => {
     const scrollTop = scroll.scrollRef.current?.scrollTop;
-    if (!fold.expanded && scroll.followingTail && scrollTop !== undefined) {
-      scroll.scrollToNavigationTop(scrollTop);
-      groupCollaborationFoldState.markResumeFollow(room.roomId);
-    } else if (fold.expanded && groupCollaborationFoldState.consumeResumeFollow(room.roomId)) {
+    const foldIds = fold.messages.map((msg) => msg.messageId);
+    if (!fold.expanded) {
+      if (scroll.followingTail && scrollTop !== undefined) {
+        scroll.scrollToNavigationTop(scrollTop);
+        groupCollaborationFoldState.markResumeFollow(room.roomId, foldIds);
+      } else {
+        // Opening another fold while browsing history supersedes any earlier tail-return mark.
+        groupCollaborationFoldState.clearResumeFollow(room.roomId);
+      }
+    } else if (groupCollaborationFoldState.consumeResumeFollow(room.roomId, foldIds)) {
       scroll.returnToBottom();
     }
     toggleFold(fold);

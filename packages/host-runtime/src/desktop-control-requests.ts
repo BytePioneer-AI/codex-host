@@ -91,6 +91,7 @@ import {
   storageSummaryParamsSchema,
   isNetworkProxyMethod,
   isStorageRpcMethod,
+  isWorkspaceFilesRpcMethod,
   WORKTREE_STORAGE_CLEAN_METHOD,
   worktreeStorageCleanParamsSchema,
   WORKTREE_STORAGE_LIST_METHOD,
@@ -252,6 +253,7 @@ export interface DesktopControlRequestHost {
   roleCatalog?: RoleCatalogService;
   notifyRolesChanged?: () => void;
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
+  handleWorkspaceFilesRequest?(request: JsonRpcRequest): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;
   handleArtifactsRequest(request: JsonRpcRequest): Promise<void>;
@@ -364,6 +366,18 @@ export class DesktopControlRequests {
   ): Promise<boolean> {
     if (isGroupMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request, origin));
+      return true;
+    }
+    if (isWorkspaceFilesRpcMethod(request.method)) {
+      this.#host.dispatchReply(request, async () => {
+        if (!this.#host.handleWorkspaceFilesRequest) {
+          await this.#host.writeJson(
+            rpcError(request, -32601, "Workspace file RPCs are unavailable on this Host"),
+          );
+          return;
+        }
+        await this.#host.handleWorkspaceFilesRequest(request);
+      });
       return true;
     }
     if (isScheduleMethod(request.method)) {

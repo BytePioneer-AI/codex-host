@@ -25,6 +25,7 @@ import {
   isHostExtensionManagementMethod,
   isNetworkProxyMethod,
   isStorageRpcMethod,
+  isWorkspaceFilesRpcMethod,
 } from "@codexhost/shared-contracts";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
@@ -78,6 +79,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     isArtifactsMethod(method) ||
     isHostExtensionManagementMethod(method) ||
     isStorageRpcMethod(method) ||
-    isNetworkProxyMethod(method)
+    isNetworkProxyMethod(method) ||
+    isWorkspaceFilesRpcMethod(method)
   );
 }

@@ -396,8 +396,9 @@ function ShareThisComputerPanel({
         onProbeRelayNodes={
           adapter.accessToken.probeRelayNodes !== undefined
             ? async () => {
-                await adapter.accessToken.probeRelayNodes?.();
-                await refresh();
+                const nodes = await adapter.accessToken.probeRelayNodes?.();
+                await refresh().catch(() => undefined);
+                return nodes;
               }
             : undefined
         }

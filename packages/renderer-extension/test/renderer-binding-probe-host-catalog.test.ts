@@ -597,6 +597,53 @@ describe("Renderer binding Harness directory diagnostics", () => {
     }
   });
 
+  it.each([null, { totalTokens: 120 }])(
+    "keeps periodic Codex checks out of picker rendering and handoff layout (usage %j)",
+    async (usage) => {
+      vi.useFakeTimers();
+      installFakeBrowser();
+      const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+      const probe = installRendererBindingProbe({ enabledAgents: ["codex"] });
+      const checks: string[] = [];
+      let layoutRead = false;
+      const client = {
+        listHarnessPlugins: async () => ({ plugins: [] }),
+        inspectThread: async () => ({ owner: "codex", locked: true }),
+        inspectThreadCommands: async () => ({ commands: [] }),
+        inspectThreadUsage: async () => ({ threadId: "thread-a", usage }),
+        usesIndependentNativeInference: async ({ threadId }: { threadId: string }) => {
+          checks.push(threadId);
+          return checks.length === 2;
+        },
+      };
+      try {
+        probe.setAdapter(
+          { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          undefined,
+          undefined,
+          { currentHostId: () => "local", clientForHost: () => client } as never,
+          () => true,
+          () => {
+            layoutRead = true;
+            return false;
+          },
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(layoutRead).toBe(true);
+        layoutRead = false;
+        checks.length = 0;
+        testState.renderedModelViews.length = 0;
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(checks).toEqual(["thread-a", "thread-a"]);
+        expect(layoutRead).toBe(false);
+        expect(testState.renderedModelViews).toEqual([]);
+      } finally {
+        probe.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps stock Codex usable and probes a replacement local connection", async () => {
     installFakeBrowser();
     const request = vi.fn(async (method: string) => {

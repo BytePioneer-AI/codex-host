@@ -119,7 +119,8 @@ export interface RendererNativeInferenceRoute {
 }
 
 export function createRendererNativeInferenceRoute(
-  onChange: () => void,
+  // Re-resolve the current client and draft before applying any asynchronous decision.
+  revalidate: (previouslyIndependent: boolean) => void,
   composer?: Element,
 ): RendererNativeInferenceRoute {
   let route: Route | null = null;
@@ -145,8 +146,9 @@ export function createRendererNativeInferenceRoute(
     const next = intersecting && !doc?.hidden;
     if (disposed || active === next) return;
     active = next;
+    const previous = route?.independent ?? false;
     if (!active) invalidate();
-    onChange();
+    if (active || previous) revalidate(previous);
   };
   const observer =
     Observer &&
@@ -165,13 +167,14 @@ export function createRendererNativeInferenceRoute(
         return;
       clearTimer();
       current.pending = false;
+      const previous = current.independent;
       current.independent = independent;
       current.checkedAt = Date.now();
       timer = setTimeout(() => {
         timer = null;
-        if (!disposed && route === current) onChange();
+        if (!disposed && route === current) revalidate(current.independent);
       }, REFRESH_MS);
-      onChange();
+      if (previous !== independent) revalidate(previous);
     };
     // Retain only a same-target proof during bounded revalidation, never after failure.
     timer = setTimeout(() => {

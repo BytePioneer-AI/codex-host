@@ -36,6 +36,7 @@ import {
   shouldKeepChromiumLocale,
   SUPPORTED_ELECTRON_RUNTIME_TARGETS,
   validateDesktopShellRuntimeManifest,
+  verifyBuiltElectronRuntimeArchive,
   verifyElectronRuntimeAgainstPinnedConfig,
   verifyElectronRuntimeArchive,
 } from "../../scripts/release/electron-runtime.mjs";
@@ -311,6 +312,92 @@ describe("Electron runtime skeleton config and builder", () => {
       size: archiveBytes.length,
       sha256: archiveDigest,
     });
+  });
+
+  it("allows building and self-verifying a new skeleton revision while config pins an older revision", async () => {
+    const work = await makeTempDir("codexhost-runtime-rev-upgrade-");
+    const fakeWinSrc = path.join(work, "fake-win-electron");
+    await mkdir(path.join(fakeWinSrc, "locales"), { recursive: true });
+    await mkdir(path.join(fakeWinSrc, "resources"), { recursive: true });
+    await writeFile(path.join(fakeWinSrc, "electron.exe"), "fake-pe-binary-v2");
+    await writeFile(path.join(fakeWinSrc, "locales", "en-US.pak"), "en");
+
+    const electronZip = path.join(work, "electron-v45.8.2-win32-x64.zip");
+    zipDirectory(fakeWinSrc, electronZip);
+    const zipSha = sha256Hex(await readFile(electronZip));
+    const shasumsPath = path.join(work, "SHASUMS256.txt");
+    await writeFile(shasumsPath, `${zipSha} *electron-v45.8.2-win32-x64.zip\n`);
+
+    const bootstrapPath = path.join(work, "bootstrap.cjs");
+    await writeFile(bootstrapPath, "module.exports = { rev: 2 };\n");
+
+    const pinnedV1Config = structuredClone(loadElectronRuntimeConfig());
+    pinnedV1Config.runtimeVersion = "45.8.2-1";
+    pinnedV1Config.targets["win32-x64"].assetName =
+      "codexhost-electron-runtime-45.8.2-1-win32-x64.zip";
+    pinnedV1Config.targets["win32-x64"].size = 111111;
+    pinnedV1Config.targets["win32-x64"].sha256 = "c".repeat(64);
+
+    const built = await buildElectronRuntime({
+      targetKey: "win32-x64",
+      runtimeVersion: "45.8.2-2",
+      outputDir: path.join(work, "out"),
+      root: repositoryRoot,
+      electronZipPath: electronZip,
+      electronShasumsPath: shasumsPath,
+      bootstrapPath,
+      sign: false,
+      skipFuses: true,
+      skipRcedit: true,
+      config: pinnedV1Config,
+    });
+    expect(built.manifest.runtimeVersion).toBe("45.8.2-2");
+    expect(built.manifest.assetName).toBe("codexhost-electron-runtime-45.8.2-2-win32-x64.zip");
+
+    // Production self-verification passes for 45.8.2-2 even though config pins 45.8.2-1.
+    const selfVerified = await verifyBuiltElectronRuntimeArchive({
+      manifestPath: built.manifestPath,
+      archivePath: built.archivePath,
+      targetOrKey: "win32-x64",
+      expectedRuntimeVersion: "45.8.2-2",
+      expectedElectronVersion: pinnedV1Config.electronVersion,
+      config: pinnedV1Config,
+    });
+    expect(selfVerified.manifest.runtimeVersion).toBe("45.8.2-2");
+    expect(selfVerified.sha256).toBe(built.manifest.sha256);
+
+    const unpinnedModeVerified = await verifyElectronRuntimeArchive({
+      manifestPath: built.manifestPath,
+      archivePath: built.archivePath,
+      targetOrKey: "win32-x64",
+      checkPinnedConfig: false,
+      expectedRuntimeVersion: "45.8.2-2",
+      config: pinnedV1Config,
+    });
+    expect(unpinnedModeVerified.sha256).toBe(built.manifest.sha256);
+
+    // Production self-verification still rejects version drift or tampered archive bytes.
+    await expect(
+      verifyBuiltElectronRuntimeArchive({
+        manifestPath: built.manifestPath,
+        archivePath: built.archivePath,
+        targetOrKey: "win32-x64",
+        expectedRuntimeVersion: "45.8.2-3",
+        config: pinnedV1Config,
+      }),
+    ).rejects.toThrow("version mismatch");
+
+    // Formal app release verification (default checkPinnedConfig: true) still rejects the 45.8.2-2 archive against the 45.8.2-1 lock.
+    await expect(
+      verifyElectronRuntimeArchive({
+        manifestPath: built.manifestPath,
+        archivePath: built.archivePath,
+        targetOrKey: "win32-x64",
+        config: pinnedV1Config,
+        requirePinned: true,
+        allowUnpinned: false,
+      }),
+    ).rejects.toThrow("config pins '45.8.2-1', manifest has '45.8.2-2'");
   });
 
   it("forbids skipping code signing or ad-hoc identity on macOS when requireDeveloperId is enabled", async () => {

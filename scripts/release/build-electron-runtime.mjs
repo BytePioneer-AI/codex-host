@@ -37,6 +37,7 @@ import {
   parseElectronShasums256,
   requireElectronRuntimeTarget,
   shouldKeepChromiumLocale,
+  verifyBuiltElectronRuntimeArchive,
 } from "./electron-runtime.mjs";
 import { createMacosShellInfoPlist, signMacosShellBundle } from "./macos-shell-bundle.mjs";
 
@@ -676,6 +677,14 @@ export async function buildElectronRuntime({
     const configPinSnippet = formatElectronRuntimeConfigPinSnippet(manifest, { config });
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     await writeFile(shasumsPath, `${archiveSha256}  ${assetName}\n`, "utf8");
+    await verifyBuiltElectronRuntimeArchive({
+      manifestPath,
+      archivePath,
+      targetOrKey: target.key,
+      expectedRuntimeVersion: resolvedRuntimeVersion,
+      expectedElectronVersion: resolvedElectronVersion,
+      config,
+    });
 
     return {
       target: target.key,

@@ -372,7 +372,7 @@ jobs:
             import {
               SUPPORTED_ELECTRON_RUNTIME_TARGETS,
               formatElectronRuntimeConfigPinSnippet,
-              verifyElectronRuntimeArchive,
+              verifyBuiltElectronRuntimeArchive,
             } from "./scripts/release/electron-runtime.mjs";
 
             const manifests = [];
@@ -380,12 +380,12 @@ jobs:
               const manifestPath = path.join("publish-assets", `desktop-shell-runtime-${target}.json`);
               const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
               const archivePath = path.join("publish-assets", raw.assetName);
-              const verified = await verifyElectronRuntimeArchive({
+              const verified = await verifyBuiltElectronRuntimeArchive({
                 manifestPath,
                 archivePath,
                 targetOrKey: target,
-                requirePinned: false,
-                allowUnpinned: true,
+                expectedRuntimeVersion: process.env.RUNTIME_VERSION,
+                expectedElectronVersion: process.env.ELECTRON_VERSION,
               });
               manifests.push(verified.manifest);
             }

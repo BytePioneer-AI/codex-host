@@ -17,6 +17,8 @@ use crate::{DATA_DIRECTORY_ENV, LAUNCHER_EXECUTABLE_ENV};
 
 const READY: &str = "desktop-shell-ready.json";
 const STOP_GRACE: Duration = Duration::from_secs(3);
+const CACHED_SPAWN_OBSERVE_WINDOW: Duration = Duration::from_millis(2500);
+const CACHED_SPAWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SHELL_APP_DIR_ENV: &str = "CODEXHOST_SHELL_APP_DIR";
 /// Turns Electron into plain Node; the shell must never inherit it.
 const ELECTRON_RUN_AS_NODE_ENV: &str = "ELECTRON_RUN_AS_NODE";
@@ -248,6 +250,142 @@ pub fn spawn(shell: &ShellLaunch, data: &Path, onboarding: bool) -> Result<(), B
     Ok(())
 }
 
+/// Starts a desktop shell from the runtime cache and briefly watches for
+/// immediate startup crashes so damaged caches can trigger a one-time repair.
+pub fn spawn_cached(
+    shell: &ShellLaunch,
+    data: &Path,
+    onboarding: bool,
+) -> Result<(), Box<dyn Error>> {
+    spawn_cached_with_window(shell, data, onboarding, CACHED_SPAWN_OBSERVE_WINDOW)
+}
+
+fn spawn_cached_with_window(
+    shell: &ShellLaunch,
+    data: &Path,
+    onboarding: bool,
+    observe_window: Duration,
+) -> Result<(), Box<dyn Error>> {
+    let mode = if onboarding {
+        LaunchMode::Onboarding
+    } else {
+        LaunchMode::Main
+    };
+    let pre_existing_running = running(data).unwrap_or(false);
+    let mut started = start(shell, data, mode)?;
+    observe_cached_start(
+        &mut started,
+        shell,
+        data,
+        pre_existing_running,
+        observe_window,
+    )
+}
+
+fn observe_cached_start(
+    started: &mut StartedShell,
+    shell: &ShellLaunch,
+    data: &Path,
+    pre_existing_running: bool,
+    observe_window: Duration,
+) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if matches!(started, StartedShell::LaunchServices { .. }) && pre_existing_running {
+        return Ok(());
+    }
+
+    let deadline = Instant::now() + observe_window;
+    #[cfg(target_os = "macos")]
+    let mut saw_live_launch_services_process = false;
+
+    loop {
+        if has_matching_ready_record(started, shell, data)? {
+            return Ok(());
+        }
+
+        match started {
+            StartedShell::Child(child) => {
+                if let Some(status) = child.try_wait()? {
+                    if !status.success() {
+                        return Err(format!(
+                            "Cached desktop shell exited immediately with {status}"
+                        )
+                        .into());
+                    }
+                    if pre_existing_running || running(data).unwrap_or(false) {
+                        return Ok(());
+                    }
+                    return Err(
+                        "Cached desktop shell exited before a shell instance became ready".into(),
+                    );
+                }
+            }
+            #[cfg(target_os = "macos")]
+            StartedShell::LaunchServices {
+                started_after_micros,
+            } => {
+                if running(data).unwrap_or(false) {
+                    return Ok(());
+                }
+                if let Some(alive) =
+                    launch_services_process_alive(&shell.executable, *started_after_micros)
+                {
+                    if alive {
+                        saw_live_launch_services_process = true;
+                    } else if saw_live_launch_services_process {
+                        if running(data).unwrap_or(false) {
+                            return Ok(());
+                        }
+                        return Err("Cached desktop shell exited before becoming ready".into());
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            #[cfg(target_os = "macos")]
+            if let StartedShell::LaunchServices {
+                started_after_micros,
+            } = started
+            {
+                if running(data).unwrap_or(false) {
+                    return Ok(());
+                }
+                if launch_services_process_alive(&shell.executable, *started_after_micros)
+                    == Some(false)
+                {
+                    return Err("Cached desktop shell exited before becoming ready".into());
+                }
+            }
+            return Ok(());
+        }
+
+        thread::sleep(CACHED_SPAWN_POLL_INTERVAL.min(deadline - now));
+    }
+}
+
+fn has_matching_ready_record(
+    started: &StartedShell,
+    shell: &ShellLaunch,
+    data: &Path,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(read_record(&data.join(READY))?
+        .as_deref()
+        .and_then(live_record)
+        .is_some_and(|(owner, executable)| {
+            is_started_shell(started, &shell.executable, owner, &executable)
+        }))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_services_process_alive(shell: &Path, started_after_micros: u64) -> Option<bool> {
+    let snapshots = codexhost_platform::process_snapshots().ok()?;
+    Some(snapshots.into_iter().any(|process| {
+        process.started_at_micros >= started_after_micros && same_file(&process.executable, shell)
+    }))
+}
+
 pub fn ensure_tray(shell: &ShellLaunch, data: &Path) -> Result<(), Box<dyn Error>> {
     if running(data).unwrap_or(false) {
         return Ok(());
@@ -267,13 +405,7 @@ pub fn spawn_for_update(shell: &ShellLaunch, data: &Path) -> Result<(), Box<dyn 
         {
             return Err(format!("Desktop shell exited before it was ready with {status}").into());
         }
-        if read_record(&data.join(READY))?
-            .as_deref()
-            .and_then(live_record)
-            .is_some_and(|(owner, executable)| {
-                is_started_shell(&started, &shell.executable, owner, &executable)
-            })
-        {
+        if has_matching_ready_record(&started, shell, data)? {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -808,6 +940,71 @@ mod tests {
         fs::write(data.join(READY), serde_json::to_vec(&record).unwrap()).unwrap();
         // A live ready record must short-circuit before spawning `missing_shell`.
         ensure_tray(&missing_shell, &data).unwrap();
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn write_fake_shell_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_cached_detects_early_exit_and_allows_single_instance_handoff_or_slow_start() {
+        let data = std::env::temp_dir().join(format!(
+            "codexhost-shell-cached-observe-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+
+        // 1. Non-zero early exit fails promptly.
+        let crash_script = data.join("crash-shell.sh");
+        write_fake_shell_script(&crash_script, "exit 17");
+        let start = Instant::now();
+        let err = spawn_cached(&ShellLaunch::bundled(crash_script), &data, false).unwrap_err();
+        assert!(err.to_string().contains("exited immediately"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // 2. Zero exit with no running shell instance is treated as abnormal early exit.
+        let silent_exit_script = data.join("silent-exit-shell.sh");
+        write_fake_shell_script(&silent_exit_script, "exit 0");
+        let err = spawn_cached(
+            &ShellLaunch::bundled(silent_exit_script.clone()),
+            &data,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("exited before a shell instance became ready")
+        );
+
+        // 3. Slow cold start still alive past the short window succeeds without killing the child.
+        let slow_script = data.join("slow-shell.sh");
+        write_fake_shell_script(&slow_script, "sleep 0.4");
+        spawn_cached_with_window(
+            &ShellLaunch::bundled(slow_script),
+            &data,
+            false,
+            Duration::from_millis(120),
+        )
+        .unwrap();
+
+        // 4. Zero exit with an existing live ready record is a normal single-instance handoff.
+        let current = codexhost_platform::process_snapshot(std::process::id()).unwrap();
+        let record = ReadyOwner {
+            pid: current.id,
+            started_at_micros: current.started_at_micros,
+            executable: current.executable,
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        fs::write(data.join(READY), serde_json::to_vec(&record).unwrap()).unwrap();
+        spawn_cached(&ShellLaunch::bundled(silent_exit_script), &data, false).unwrap();
+
         fs::remove_dir_all(&data).unwrap();
     }
 }

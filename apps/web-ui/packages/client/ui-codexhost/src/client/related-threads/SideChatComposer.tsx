@@ -457,6 +457,12 @@ export function SideChatComposer({
       });
   }, [catalog, catalogLoading, loadCatalog]);
 
+  useEffect(() => {
+    if (mode === "reply" && !currentModelLabel?.trim()) {
+      ensureCatalogLoaded();
+    }
+  }, [currentModelLabel, ensureCatalogLoaded, mode]);
+
   const visibleGroups = useMemo(
     () =>
       filterSelectableModelGroups({
@@ -513,7 +519,7 @@ export function SideChatComposer({
     (mode === "reply"
       ? currentModelLabel?.trim() ||
         lockedGroupName ||
-        (catalogLoading ? t("sidechat.composer.modelLoading") : "")
+        (catalogLoading ? t("sidechat.composer.modelLoading") : lockedHarnessId || "")
       : t("sidechat.composer.modelInherit"));
 
   const canSend =

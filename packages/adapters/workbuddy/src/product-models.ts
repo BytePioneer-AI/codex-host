@@ -1,6 +1,10 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { modelRef } from "@codexhost/adapter-codebuddy";
+import {
+  modelRef,
+  withContextWindowVariants,
+  type CodeBuddyRuntimeProfile,
+} from "@codexhost/adapter-codebuddy";
 import type { HarnessModelCatalog } from "@codexhost/harness-adapter";
 import {
   HARNESS_MODEL_LABEL_MAX_LENGTH,
@@ -169,6 +173,8 @@ export function mergeWorkBuddyProductModels(
   catalog: HarnessModelCatalog,
   productModels: readonly WorkBuddyProductModel[],
   listedIds?: readonly string[],
+  contextWindowVariant?: NonNullable<CodeBuddyRuntimeProfile["contextWindowVariant"]>,
+  options?: readonly Record<string, unknown>[],
 ): HarnessModelCatalog {
   // A currentValue outside the options has only a synthetic label. Keep its
   // native Thinking support but restore its position and label from the bundle.
@@ -212,7 +218,7 @@ export function mergeWorkBuddyProductModels(
   if (models.length === 0) {
     return catalog;
   }
-  return harnessModelCatalogSchema.parse({
+  const merged = harnessModelCatalogSchema.parse({
     ...catalog,
     thinkingOptionsScope: "activeModel",
     models: [
@@ -225,4 +231,7 @@ export function mergeWorkBuddyProductModels(
       ...models,
     ],
   });
+  return contextWindowVariant
+    ? withContextWindowVariants(merged, contextWindowVariant, options ?? [])
+    : merged;
 }

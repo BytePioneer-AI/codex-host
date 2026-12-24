@@ -241,7 +241,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       return harnessInspectionSchema.parse({
         status: "ready",
         catalog: supplemental
-          ? await supplemental.extend(config.catalog, config.listedIds)
+          ? await supplemental.extend(config.catalog, config.listedIds, config.options)
           : config.catalog,
         permissionModes: config.permissionModes,
         capabilities: capabilitiesForProfile(this.#profile),

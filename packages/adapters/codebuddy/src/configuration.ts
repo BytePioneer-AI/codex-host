@@ -149,7 +149,7 @@ export function configuration(
   const completeModelThinking = models.every(
     (item) => item.supportedThinkingOptionIds !== undefined,
   );
-  const catalog = harnessModelCatalogSchema.parse({
+  let catalog = harnessModelCatalogSchema.parse({
     models: models.map((item) => ({
       ...item,
       ...(item === currentModel && item.supportedThinkingOptionIds === undefined
@@ -161,6 +161,14 @@ export function configuration(
     thinkingOptionsScope: completeModelThinking ? "catalog" : "activeModel",
     ...(defaultThinking ? { defaultThinkingOptionId: defaultThinking.id } : {}),
   });
+  // Lightweight extended-context variant: when the native config exposes the 1M
+  // window option, expose a `[1M]` variant of every selectable Model. The variant
+  // ref is an adapter-side marker; selecting it switches the base Model and sets
+  // the native context-window option (see selectConfiguration).
+  const contextWindow = profile.contextWindowVariant;
+  if (contextWindow) {
+    catalog = withContextWindowVariants(catalog, contextWindow, options);
+  }
   const permissionModes = harnessPermissionModeCatalogSchema.parse({
     modes: rows(mode.options).map((option) => ({
       id: option.value,
@@ -228,6 +236,10 @@ export async function selectConfiguration(
     config &&
     (await profile.supplementalModels?.includes(value, config.listedIds, environment));
   if (!listed && !supplemental) {
+    const variant = profile.contextWindowVariant;
+    if (id === "model" && variant && value.endsWith(variant.suffix)) {
+      return selectContextWindowVariant(config, value, variant, profile, request, environment);
+    }
     throw new CodeBuddyError(
       "invalidRequest",
       `Unavailable ${profile.displayName} ${id} selection`,
@@ -287,4 +299,92 @@ export function confirmedConfiguration(
     throw new CodeBuddyError("protocolError", `ACP did not confirm ${id}`);
   }
   return result;
+}
+
+/** Append a lightweight extended-context variant ref for every Model in the catalog. */
+export function withContextWindowVariants(
+  catalog: HarnessModelCatalog,
+  variant: NonNullable<CodeBuddyRuntimeProfile["contextWindowVariant"]>,
+  options: readonly Record<string, unknown>[],
+): HarnessModelCatalog {
+  const windowOptions = rows(options.find((option) => option.id === variant.optionId)?.options);
+  if (!windowOptions.some((option) => option.value === variant.value)) return catalog;
+  const models = [...catalog.models];
+  const suffix = variant.suffix;
+  const maxLabel = HARNESS_MODEL_LABEL_MAX_LENGTH - suffix.length;
+  for (const item of [...models]) {
+    if (item.ref.id.endsWith(suffix)) continue;
+    const combined = `${item.label}${suffix}`;
+    models.push({
+      ...item,
+      ref: modelRef(`${item.ref.id}${suffix}`),
+      label:
+        combined.length <= HARNESS_MODEL_LABEL_MAX_LENGTH
+          ? combined
+          : `${item.label.slice(0, maxLabel)}${suffix}`,
+    });
+  }
+  return harnessModelCatalogSchema.parse({ ...catalog, models });
+}
+
+/**
+ * Select an extended-context Model variant: switch the base Model, then set the
+ * native context-window option. The confirmed state keeps the variant ref so an
+ * idle-release reconnect re-applies the window option.
+ */
+async function selectContextWindowVariant(
+  config: Configuration | undefined,
+  value: string,
+  variant: NonNullable<CodeBuddyRuntimeProfile["contextWindowVariant"]>,
+  profile: CodeBuddyRuntimeProfile,
+  request: (id: string, value: string) => Promise<unknown>,
+  environment: NodeJS.ProcessEnv,
+): Promise<Configuration> {
+  if (!config) {
+    throw new CodeBuddyError(
+      "invalidRequest",
+      `Unavailable ${profile.displayName} model selection`,
+    );
+  }
+  const baseId = value.slice(0, value.length - variant.suffix.length);
+  const modelOption = config.options.find((option) => option.id === "model");
+  const baseListed = rows(modelOption?.options).some((option) => option.value === baseId);
+  const baseSupplemental =
+    !baseListed &&
+    (await profile.supplementalModels?.includes(baseId, config.listedIds, environment));
+  if (!baseListed && !baseSupplemental) {
+    throw new CodeBuddyError(
+      "invalidRequest",
+      `Unavailable ${profile.displayName} model selection`,
+    );
+  }
+  // An idle-release reconnect may already run the base Model; only switch when it differs.
+  let confirmed = config;
+  if (effectiveOptionValue(config, "model") !== baseId) {
+    confirmed = await confirmedConfiguration(
+      await request("model", baseId),
+      "model",
+      baseId,
+      profile,
+      config.nativeModels,
+      config.state.effectiveModel?.id,
+    );
+  }
+  // Set the extended context window; confirmedConfiguration verifies the native echo.
+  const windowConfirmed = confirmedConfiguration(
+    await request(variant.optionId, variant.value),
+    variant.optionId,
+    variant.value,
+    profile,
+    config.nativeModels,
+    baseId,
+  );
+  // Persist the variant ref as the effective Model so resume re-applies the window option.
+  return {
+    ...windowConfirmed,
+    state: {
+      ...windowConfirmed.state,
+      effectiveModel: modelRef(value),
+    },
+  };
 }

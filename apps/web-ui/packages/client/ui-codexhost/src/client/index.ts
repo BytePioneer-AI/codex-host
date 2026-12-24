@@ -235,6 +235,7 @@ import {
 } from "./shell-badge.ts";
 import {
   createAndroidNotificationBridge,
+  getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,

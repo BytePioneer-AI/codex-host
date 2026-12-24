@@ -5,7 +5,11 @@ import type {
   SidebarBrowserImportSourcesResult,
   SidebarCookieBrowserId,
 } from "../../../shared/contracts.js";
-import { readChromiumCookiesForSites, scanChromiumSites } from "./chromium.js";
+import {
+  hasMatchingChromiumCookies,
+  readChromiumCookiesForSites,
+  scanChromiumSites,
+} from "./chromium.js";
 import { readFirefoxCookiesForSites, scanFirefoxSites } from "./firefox.js";
 import { KeychainError, readMacosSafeStoragePassword } from "./keychain.js";
 import {
@@ -113,6 +117,15 @@ export async function executeCookieImportTask(
           code: "failed",
           message: "Chromium decryption is not supported on this platform",
         };
+      }
+      if (!hasMatchingChromiumCookies(profile.cookieDbPath, task.sites, nowMs)) {
+        const data: ExtractCookiesTaskData = {
+          browserLabel: source.label,
+          profileName: profile.name,
+          cookies: [],
+          skippedCookieCount: 0,
+        };
+        return { ok: true, data };
       }
       const readPassword =
         deps.readKeychainPassword ??

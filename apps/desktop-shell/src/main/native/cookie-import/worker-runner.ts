@@ -54,27 +54,27 @@ export function runInlinedCookieImportWorker<T extends CookieImportWorkerTask>(
     });
 
     let settled = false;
-    let cancelKillTimer: ReturnType<typeof setTimeout> | null = null;
-    const hardTimeout = setTimeout(() => {
+    const scheduleGracefulTerminate = () => {
       try {
         worker.postMessage({ type: "cancel" });
       } catch {
         // Ignore if worker already closed.
       }
-      cancelKillTimer = setTimeout(() => {
+      const killTimer = setTimeout(() => {
         void worker.terminate();
       }, GRACEFUL_CANCEL_TIMEOUT_MS);
-      cancelKillTimer.unref?.();
-      finish({ ok: false, code: "failed", message: "Cookie import worker timed out" });
+      killTimer.unref?.();
+      worker.once("exit", () => clearTimeout(killTimer));
+    };
+
+    const hardTimeout = setTimeout(() => {
+      scheduleGracefulTerminate();
+      finish({ ok: false, code: "failed", message: "Cookie import worker timed out" }, false);
     }, timeoutMs);
     hardTimeout.unref?.();
 
     const cleanup = () => {
       clearTimeout(hardTimeout);
-      if (cancelKillTimer) {
-        clearTimeout(cancelKillTimer);
-        cancelKillTimer = null;
-      }
       signal.removeEventListener("abort", onAbort);
     };
 
@@ -94,16 +94,7 @@ export function runInlinedCookieImportWorker<T extends CookieImportWorkerTask>(
     };
 
     const onAbort = () => {
-      try {
-        worker.postMessage({ type: "cancel" });
-      } catch {
-        // Ignore if worker already closed.
-      }
-      const killTimer = setTimeout(() => {
-        void worker.terminate();
-      }, GRACEFUL_CANCEL_TIMEOUT_MS);
-      killTimer.unref?.();
-      worker.once("exit", () => clearTimeout(killTimer));
+      scheduleGracefulTerminate();
       finish({ ok: false, code: "cancelled", message: "Operation cancelled" }, false);
     };
 

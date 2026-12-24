@@ -320,6 +320,65 @@ export function scanChromiumSites(
 }
 
 /**
+ * Fast plaintext check for whether a Chromium Cookies database contains at least one
+ * unexpired, non-partitioned cookie matching `targetSites`. Used to avoid prompting
+ * macOS Keychain when nothing in the database matches the requested sites.
+ */
+export function hasMatchingChromiumCookies(
+  dbPath: string,
+  targetSites: readonly string[],
+  nowMs: number = Date.now(),
+): boolean {
+  const targetSet = new Set<string>();
+  for (const raw of targetSites) {
+    const normalized = registrableSite(raw) ?? raw.trim().toLowerCase();
+    if (normalized && !isBlockedGoogleSite(normalized)) {
+      targetSet.add(normalized);
+    }
+  }
+  if (targetSet.size === 0) {
+    return false;
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  return withTempSqliteCopy(dbPath, (copiedPath) => {
+    const db = new DatabaseSync(copiedPath);
+    try {
+      const cols = getCookieTableColumns(db);
+      if (!cols.has("host_key") || !cols.has("name")) {
+        return false;
+      }
+      const selectParts = [
+        "host_key",
+        "name",
+        cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
+        cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
+      ];
+      const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
+      stmt.setReadBigInts(true);
+      const rows = stmt.all() as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
+          continue;
+        }
+        if (isExpiredChromiumCookie(row.expires_utc, nowSec).expired) {
+          continue;
+        }
+        const hostKey = typeof row.host_key === "string" ? row.host_key : "";
+        const name = typeof row.name === "string" ? row.name : "";
+        const site = registrableSite(hostKey);
+        if (name.length > 0 && site && targetSet.has(site)) {
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      db.close();
+    }
+  });
+}
+
+/**
  * Decrypts and extracts unexpired, non-partitioned Chromium cookies belonging to `targetSites`.
  */
 export function readChromiumCookiesForSites(

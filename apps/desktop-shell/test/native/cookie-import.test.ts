@@ -36,7 +36,11 @@ import {
   discoverBrowserSources,
   discoverFirefoxProfiles,
 } from "../../src/main/native/cookie-import/sources.js";
-import { createCookieImportTaskRunner } from "../../src/main/native/cookie-import/worker-runner.js";
+import {
+  createCookieImportTaskRunner,
+  runInlinedCookieImportWorker,
+} from "../../src/main/native/cookie-import/worker-runner.js";
+import { executeCookieImportTask } from "../../src/main/native/cookie-import/worker.js";
 
 const CHROMIUM_EPOCH_OFFSET_SEC = 11_644_473_600;
 const tempDirs: string[] = [];
@@ -1052,5 +1056,88 @@ describe("createSidebarCookieImportController end-to-end", () => {
     const result = await runPromise;
     expect(result.status).toBe("cancelled");
     expect(capturedSignal!.aborted).toBe(true);
+  });
+
+  it("skips macOS Keychain prompt when Chromium profile has no matching unexpired cookies", async () => {
+    const homeDir = makeTempDir();
+    const nowMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+    const chromeDefault = path.join(
+      homeDir,
+      "Library",
+      "Application Support",
+      "Google",
+      "Chrome",
+      "Default",
+      "Network",
+    );
+    fs.mkdirSync(chromeDefault, { recursive: true });
+    const dbPath = path.join(chromeDefault, "Cookies");
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE cookies(
+          host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB,
+          path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER,
+          samesite INTEGER, last_access_utc INTEGER, creation_utc INTEGER,
+          top_frame_site_key TEXT
+        );
+      `);
+      db.prepare("INSERT INTO meta VALUES ('version', '24')").run();
+    } finally {
+      db.close();
+    }
+
+    const readKeychainPassword = vi.fn(async () => "should-never-be-called");
+    const res = await executeCookieImportTask(
+      {
+        kind: "extractCookies",
+        browserId: "chrome",
+        profileId: "Default",
+        sites: ["github.com"],
+        nowMs,
+        env: { platform: "darwin", homeDir },
+      },
+      new AbortController().signal,
+      { readKeychainPassword },
+    );
+
+    expect(readKeychainPassword).not.toHaveBeenCalled();
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect((res.data as { cookies: unknown[] }).cookies).toEqual([]);
+    }
+  });
+
+  it("delivers graceful cancel message before terminating worker on hardTimeout", async () => {
+    const markerFile = path.join(makeTempDir(), "cancelled.txt");
+    const workerCode = `
+      const fs = require("node:fs");
+      const { parentPort } = require("node:worker_threads");
+      parentPort.on("message", (msg) => {
+        if (msg && msg.type === "cancel") {
+          fs.writeFileSync(${JSON.stringify(markerFile)}, "received-cancel");
+          process.exit(0);
+        }
+      });
+      setInterval(() => {}, 1000);
+    `;
+
+    const res = await runInlinedCookieImportWorker(
+      workerCode,
+      { kind: "listSources" },
+      new AbortController().signal,
+      80,
+    );
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe("failed");
+      expect(res.message).toContain("timed out");
+    }
+    await vi.waitFor(() => {
+      expect(fs.existsSync(markerFile)).toBe(true);
+      expect(fs.readFileSync(markerFile, "utf8")).toBe("received-cancel");
+    });
   });
 });

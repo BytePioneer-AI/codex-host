@@ -51,6 +51,8 @@ import { ComposerSubmissionPolicy } from "./input/submission-policy.ts";
 import { queueDockEntry } from "./queue/QueueDock.tsx";
 import { EnterBehaviorRow } from "./settings/EnterBehaviorRow.tsx";
 import type { EnterBehaviorRowInjected } from "./settings/EnterBehaviorRow.tsx";
+import { PasteMarkdownRow } from "./settings/PasteMarkdownRow.tsx";
+import type { PasteMarkdownRowInjected } from "./settings/PasteMarkdownRow.tsx";
 import { ConversationRoot } from "./skeleton/ConversationRoot.tsx";
 import { ConversationContent } from "./skeleton/ConversationContent.tsx";
 import {
@@ -239,6 +241,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     ),
   );
 
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "composer-paste-markdown",
+        order: 25,
+        locale: NS,
+        inject: (): PasteMarkdownRowInjected => ({
+          hooks: { pasteMarkdownMode: submissionPolicy.pasteMarkdownMode },
+          setPasteMarkdownMode: (mode) => {
+            submissionPolicy.setPasteMarkdownMode(mode);
+          },
+        }),
+      },
+      PasteMarkdownRow,
+    ),
+  );
+
   const viewTabs = (): ViewTab[] => {
     const tabs: ViewTab[] = [];
     for (const entry of slots.entries("conversation.view")) {
@@ -302,7 +322,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: View selection");
 
-  const pendingDraft = new PendingDraftBuffer();
+  const readPasteMarkdownMode = () => submissionPolicy.pasteMarkdownMode.getSnapshot();
+  const pendingDraft = new PendingDraftBuffer(readPasteMarkdownMode);
   ctx.effect(() => {
     const source = workspaceNavigation.creating;
     if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
@@ -314,7 +335,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       pendingDraft.dispose();
     };
   }, "ui-conversation: pending new-session draft");
-  const inputHub = new InputHub(ctx, t, pendingDraft);
+  const inputHub = new InputHub(ctx, t, pendingDraft, readPasteMarkdownMode);
   ctx.provide("chatComposerRestore", {
     restoreRewoundPrompt: (sessionId, input) => {
       inputHub.restoreRewoundPrompt(sessionId, input);
@@ -531,7 +552,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           widthControls: { scope: "root" },
         },
         inject: (sessionId: SessionId | undefined): ConversationInjected => ({
-          referenceEditor: sessionId === undefined ? undefined : inputHub.shell(sessionId).editor,
+          referenceEditor:
+            sessionId === undefined ? undefined : inputHub.keyboard(sessionId).editor,
           retrySessionCreation: () => {
             workspaceNavigation.retryCreating?.();
           },

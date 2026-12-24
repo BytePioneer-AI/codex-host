@@ -171,26 +171,24 @@ describe("workspace file drag-drop payload parsing and @file mention formatting"
     ).toBe('@"docs/my notes.md"');
   });
 
-  it("computes leading whitespace from Lexical detectText coordinates across newlines and chips", () => {
+  it("computes leading whitespace from detectText coordinates across newlines and chips", () => {
     expect(formatMentionInsertionText("", 0, "@src/a.ts")).toBe("@src/a.ts ");
     expect(formatMentionInsertionText("check ", 6, "@src/a.ts")).toBe("@src/a.ts ");
     expect(formatMentionInsertionText("check", 5, "@src/a.ts")).toBe(" @src/a.ts ");
 
     const emptyLexicon = new Map<"/" | "@" | "#", readonly string[]>();
     const runtime = new DraftEditorRuntime({
-      onUpdate: () => {
-        runtime.refreshProjection();
-      },
+      onUpdate: () => {},
       openReference: () => false,
       activeClaimToken: () => null,
       lexicon: () => emptyLexicon,
       resolveLexicon: () => undefined,
     });
-    const dispose = runtime.register();
+    const dispose = () => runtime.dispose();
     try {
       runtime.setDraft("line1\nline2");
       const spanAfterLine2 = runtime.caretSpan();
-      const detectAfterLine2 = readEditorDetectText(runtime.editor);
+      const detectAfterLine2 = readEditorDetectText(runtime);
       expect(detectAfterLine2).toBe("line1\nline2");
       expect(
         runtime.insertAsyncText(
@@ -214,7 +212,7 @@ describe("workspace file drag-drop payload parsing and @file mention formatting"
         "",
       );
       const spanAfterChipSpace = runtime.caretSpan();
-      const detectAfterChipSpace = readEditorDetectText(runtime.editor);
+      const detectAfterChipSpace = readEditorDetectText(runtime);
       expect(detectAfterChipSpace).toBe("\ufffc ");
       expect(
         formatMentionInsertionText(
@@ -227,7 +225,7 @@ describe("workspace file drag-drop payload parsing and @file mention formatting"
       // Also test directly after a chip without trailing space (deletes trailing space first).
       runtime.replaceText({ start: 1, end: 2 }, "");
       const spanRightAfterChip = runtime.caretSpan();
-      const detectRightAfterChip = readEditorDetectText(runtime.editor);
+      const detectRightAfterChip = readEditorDetectText(runtime);
       expect(detectRightAfterChip).toBe("\ufffc");
       expect(
         formatMentionInsertionText(

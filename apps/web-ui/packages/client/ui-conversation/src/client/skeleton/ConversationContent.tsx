@@ -99,7 +99,6 @@ export function ConversationContent(props: ConversationContentProps) {
     renderSlotChain,
     selectWorkspace,
     retrySessionCreation,
-    referenceEditor,
     t,
     useFactorySlot,
   } = props;
@@ -465,7 +464,7 @@ export function ConversationContent(props: ConversationContentProps) {
         key={sessionId}
         container={null}
         containerRef={bodyRef}
-        editor={referenceEditor}
+        editor={props.referenceEditor}
         useSessions={useSessions}
         t={t}
         suppressed={splitContext.splitDropActive}

@@ -1,7 +1,33 @@
 /** Editor-facing ranges, reference projections, and the composer keyboard interface. */
-import type { LexicalEditor } from "lexical";
+import type { ReactNode } from "react";
 import type { InputState } from "./input.ts";
 import type { InputSubmitMode } from "./composer-submission.ts";
+
+/** Session-owned draft surface, independent of the editor engine. */
+export interface DraftEditorHandle {
+  readonly detectText: string;
+  getRootElement(): HTMLElement | null;
+  setRootElement(root: HTMLElement | null, renderChips?: (chips: ReactNode) => void): void;
+  setEditable(editable: boolean): void;
+  isEditable(): boolean;
+  subscribeAvailability(listener: () => void): () => void;
+  isComposing(): boolean;
+  flush(): void;
+  focus(placement?: "end"): void;
+  undo(): boolean;
+  handleThreadDrag(event: DragEvent): boolean;
+  bindGestures(gestures: DraftGestures): () => void;
+}
+
+export interface DraftGestures {
+  keydown(
+    event: KeyboardEvent,
+    composing: boolean,
+    atEnd: boolean,
+    nextChar: string | null,
+  ): boolean;
+  paste(event: ClipboardEvent): boolean;
+}
 
 /** Pick-time draft span guarded by the input revision. */
 export interface TokenSpan {
@@ -46,15 +72,15 @@ export type ArbitrateOutcome = "consumed" | "pick-highlighted" | "pass";
  * returns and event-handler semantics that must not enter the public provide
  * channel. Handed to the composer-bar entry through its own inject —
  * package-internal, never across a plugin boundary. The session shell
- * satisfies it structurally. Text editing itself rides the shell's Lexical
+ * satisfies it structurally. Text editing itself rides the shell's
  * editor (exposed here for the contenteditable binding); the members below
  * are the submit-plane and trigger-pipeline verbs the editor does not own.
  */
 export interface ComposerKeyboard {
   /** Live machine state for event-handler reads (render reads go through useInput). */
   readonly snapshot: InputState;
-  /** The shell-owned Lexical editor the composer binds its contenteditable to. */
-  readonly editor: LexicalEditor;
+  /** The shell-owned editor the composer binds its contenteditable to. */
+  readonly editor: DraftEditorHandle;
   /** Submit with an explicit delivery mode resolved by the submission policy (Enter gestures and the primary Send button). */
   submit(mode: InputSubmitMode, source?: "click" | "enter"): void;
   /**
@@ -96,13 +122,13 @@ export interface EditSelection {
 /**
  * One reference occurrence projected from the editor's chip nodes, in
  * clipboard-text coordinates. Identity is occurrenceId — a stable per-shell
- * assignment per chip NodeKey, so same-named references stay independently
+ * assignment stored on each chip, so same-named references stay independently
  * addressable and survive undo. label/appearance/clipboardText are the
  * owner's insert-time projections cached on the node (invalid flips instead
  * of dropping the occurrence).
  */
 export interface Occurrence {
-  /** Shell-assigned stable identity (monotonic per shell, keyed by NodeKey). */
+  /** Shell-assigned stable identity (monotonic per shell). */
   readonly occurrenceId: number;
   /** Owning source name (serializer routing key). */
   readonly source: string;

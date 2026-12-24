@@ -349,6 +349,7 @@ function permissionSuggestionScope(value: unknown): ClaudeApprovalSuggestionScop
 function parseApprovalRequest(
   requestId: string,
   toolName: string,
+  input: Record<string, unknown>,
   options: Parameters<CanUseTool>[2],
   agentLabel?: string,
 ): ClaudeApprovalRequest | null {
@@ -360,7 +361,21 @@ function parseApprovalRequest(
   const title = agentLabel
     ? `${agentLabel}: ${toolTitle}`.slice(0, APPROVAL_TITLE_MAX_LENGTH)
     : toolTitle;
-  const description = boundedDisplayText(options.description, APPROVAL_DESCRIPTION_MAX_LENGTH);
+  // The SDK may send only a tool name for shell approvals. Use the actual command as the preview.
+  const command =
+    (toolName === "Bash" || toolName === "PowerShell") && typeof input.command === "string"
+      ? input.command.trim()
+      : "";
+  let description = boundedDisplayText(options.description, APPROVAL_DESCRIPTION_MAX_LENGTH);
+  if (command) {
+    description =
+      description && description !== command && description !== toolTitle
+        ? `${command}\n\n${description}`
+        : command;
+    if (description.length > APPROVAL_DESCRIPTION_MAX_LENGTH) {
+      description = `${description.slice(0, APPROVAL_DESCRIPTION_MAX_LENGTH - 1)}…`;
+    }
+  }
   const suggestedScope = permissionSuggestionScope(options.suggestions);
   return {
     type: "approval",
@@ -1143,6 +1158,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
       request = parseApprovalRequest(
         requestId,
         toolName,
+        input,
         options,
         agentId ? this.#workflowAgentLabels.get(agentId) : undefined,
       );

@@ -2295,7 +2295,22 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     },
   );
 
-  it("resolves independent Edit and Bash callbacks with exact one-shot SDK results", async () => {
+  const shellApprovalCases = [
+    { shell: "Bash", command: "printf hello", displayedCommand: "printf hello" },
+    {
+      shell: "PowerShell",
+      command: "Remove-Item -LiteralPath ./example.tmp\nWrite-Output done",
+      displayedCommand: "Remove-Item -LiteralPath ./example.tmp\nWrite-Output done",
+    },
+    {
+      shell: "PowerShell",
+      command: `Write-Output ${"x".repeat(600)}`,
+      displayedCommand: `Write-Output ${"x".repeat(486)}…`,
+    },
+  ];
+
+  it.each(shellApprovalCases)("$shell approvals show the command", async (example) => {
+    const { shell, command, displayedCommand } = example;
     const value = fixture();
     await value.transport.start();
     const canUseTool = options(value).canUseTool;
@@ -2323,14 +2338,13 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
         },
       ],
     });
-    const bashPermission = canUseTool(
-      "Bash",
-      { command: "synthetic-command" },
+    const shellPermission = canUseTool(
+      shell,
+      { command },
       {
         signal: new AbortController().signal,
         toolUseID: "native-bash-tool",
         requestId: "native-bash-control",
-        displayName: "Run command",
       },
     );
 
@@ -2350,7 +2364,8 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       {
         type: "approval",
         requestId: "claude-approval-2",
-        title: "Run command",
+        title: shell,
+        description: displayedCommand,
       },
     ]);
     const exposed = JSON.stringify(requests);
@@ -2382,7 +2397,7 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       requestId: "claude-approval-2",
       decision: "deny",
     });
-    await expect(bashPermission).resolves.toEqual({
+    await expect(shellPermission).resolves.toEqual({
       behavior: "deny",
       message: "User denied the Tool request",
       toolUseID: "native-bash-tool",
@@ -3903,7 +3918,7 @@ describe("ClaudeSdkTransport Workflow agent Interactions", () => {
         type: "approval",
         requestId: "claude-approval-1",
         title: "count:a.txt: Bash",
-        description: "Count lines",
+        description: "wc -l a.txt\n\nCount lines",
       },
       agentScoped: true,
     });
@@ -3971,7 +3986,12 @@ describe("ClaudeSdkTransport Workflow agent Interactions", () => {
       },
       {
         type: "interaction.requested",
-        request: { type: "approval", requestId: "claude-approval-2", title: "Bash" },
+        request: {
+          type: "approval",
+          requestId: "claude-approval-2",
+          title: "Bash",
+          description: "ls",
+        },
         agentScoped: true,
       },
     ]);

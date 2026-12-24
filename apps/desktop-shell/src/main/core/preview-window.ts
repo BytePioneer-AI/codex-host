@@ -297,7 +297,7 @@ export class PreviewWindowManager {
     if (canceled || !filePath || win.isDestroyed()) {
       return;
     }
-    const response = await win.webContents.session.fetch(srcUrl);
+    const response = await win.webContents.session.fetch(srcUrl, { redirect: "error" });
     if (!response.ok) {
       throw new Error(`Image download failed (HTTP ${response.status})`);
     }

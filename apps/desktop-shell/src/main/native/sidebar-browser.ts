@@ -326,7 +326,7 @@ export function buildSidebarContextMenuTemplate(
   }
 
   if (params.mediaType === "image") {
-    const srcUrl = typeof params.srcURL === "string" ? params.srcURL.trim() : "";
+    const srcUrl = parseHttpHref(params.srcURL);
     sections.push([
       {
         id: "copy-image",
@@ -336,9 +336,9 @@ export function buildSidebarContextMenuTemplate(
       {
         id: "copy-image-url",
         label: label("复制图片地址", "Copy Image Address"),
-        enabled: srcUrl.length > 0,
+        enabled: srcUrl !== null,
         click: () => {
-          if (srcUrl.length > 0) actions.copyText(srcUrl);
+          if (srcUrl !== null) actions.copyText(srcUrl);
         },
       },
     ]);

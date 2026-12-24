@@ -297,9 +297,45 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 8px 14px;
   border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.footer .createBtn {
+  border: 0;
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.footer .createBtn:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  box-shadow: var(--dsw-elevation-settings-control);
+}
+
+.footer .manageAllBtn {
+  margin-inline-start: auto;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.footer .manageAllBtn:active:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .footer .createBtn:hover:not(:disabled) {
+    background: var(--dsw-alias-settings-control-fill);
+    box-shadow: var(--dsw-elevation-settings-control-hover);
+  }
+
+  .footer .manageAllBtn:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 @media (max-width: 900px) {
@@ -318,6 +354,13 @@
   .miniActionBtn {
     width: 36px;
     height: 36px;
+  }
+
+  .footer .createBtn,
+  .footer .manageAllBtn {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 12px;
   }
 }
 

@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionCard } from "../src/client/ConnectionCard.tsx";
+import { resetRelayHealthHistoryCache } from "../src/client/OfficialRelayNodesPanel.tsx";
 import { RelayControl, parseRelayHealthHistory } from "../src/client/RelayControl.tsx";
 import {
   resolveRemotePeerUpgradeDisplay,
@@ -184,6 +185,7 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     }
     container?.remove();
     container = undefined;
+    resetRelayHealthHistoryCache();
     vi.restoreAllMocks();
   });
 
@@ -598,6 +600,41 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       "active",
     );
     expect(activeHkCard?.textContent).toContain("当前");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(fetchInit?.cache).toBeUndefined();
+
+    // Unmounting and remounting within the 5-minute TTL reuses the cached health history without hitting CF again.
+    act(() => {
+      root!.unmount();
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange,
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: { status: "off" },
+            enabled: false,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: initialThreeNodes,
+          },
+          t,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-relay-v2-health-bar="hk-1"]')?.children.length).toBe(24);
 
     // Health parser tolerates array/object shapes and pads short histories cleanly.
     const parsed = parseRelayHealthHistory({

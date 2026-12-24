@@ -18,8 +18,69 @@ import css from "./OfficialRelayNodesPanel.module.css";
 
 const OFFICIAL_RELAY_HEALTH_HISTORY_URL = "https://ext-stats.chost.dev/v1/relay/health.json";
 const HEALTH_HISTORY_TIMEOUT_MS = 3_000;
+const HEALTH_HISTORY_CACHE_TTL_MS = 5 * 60_000;
 const HEALTH_HISTORY_BUCKETS = 24;
 const SKELETON_CARD_COUNT = 3;
+
+let cachedHealthHistory:
+  | {
+      readonly fetchedAt: number;
+      readonly data: ReadonlyMap<string, readonly HealthHistoryBucket[]>;
+    }
+  | undefined;
+let healthHistoryInFlight:
+  Promise<ReadonlyMap<string, readonly HealthHistoryBucket[]> | undefined> | undefined;
+
+/** Reset module-level health history cache between unit tests. */
+export function resetRelayHealthHistoryCache(): void {
+  cachedHealthHistory = undefined;
+  healthHistoryInFlight = undefined;
+}
+
+function getFreshCachedHealthHistory():
+  ReadonlyMap<string, readonly HealthHistoryBucket[]> | undefined {
+  if (!cachedHealthHistory) return undefined;
+  if (Date.now() - cachedHealthHistory.fetchedAt >= HEALTH_HISTORY_CACHE_TTL_MS) {
+    cachedHealthHistory = undefined;
+    return undefined;
+  }
+  return cachedHealthHistory.data;
+}
+
+function fetchOfficialHealthHistory(): Promise<
+  ReadonlyMap<string, readonly HealthHistoryBucket[]> | undefined
+> {
+  const cached = getFreshCachedHealthHistory();
+  if (cached) return Promise.resolve(cached);
+  if (healthHistoryInFlight) return healthHistoryInFlight;
+  if (typeof fetch !== "function") return Promise.resolve(undefined);
+
+  const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+  const timer = setTimeout(() => controller?.abort(), HEALTH_HISTORY_TIMEOUT_MS);
+
+  const request = fetch(OFFICIAL_RELAY_HEALTH_HISTORY_URL, {
+    headers: { accept: "application/json" },
+    ...(controller ? { signal: controller.signal } : {}),
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((json: unknown) => {
+      if (!json) return undefined;
+      const parsed = parseRelayHealthHistory(json);
+      if (parsed.size === 0) return undefined;
+      cachedHealthHistory = { fetchedAt: Date.now(), data: parsed };
+      return parsed;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      clearTimeout(timer);
+      if (healthHistoryInFlight === request) {
+        healthHistoryInFlight = undefined;
+      }
+    });
+
+  healthHistoryInFlight = request;
+  return request;
+}
 
 type RelayState = NonNullable<WebAccessState["relay"]>["state"];
 type HealthHistoryBucket = "ok" | "degraded" | "down" | "unknown";
@@ -130,7 +191,7 @@ export function OfficialRelayNodesPanel({
   const [probingNodes, setProbingNodes] = useState(false);
   const [healthHistory, setHealthHistory] = useState<
     ReadonlyMap<string, readonly HealthHistoryBucket[]>
-  >(() => new Map());
+  >(() => getFreshCachedHealthHistory() ?? new Map());
   const autoProbedRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -192,36 +253,23 @@ export function OfficialRelayNodesPanel({
     };
   }, [adapter, canQueryOfficialDirectory, needsInitialProbe, onProbeNodes, onRefresh]);
 
-  // Fetch optional 24-bucket health history silently when multi-node cards are displayed.
+  // Fetch optional 24-bucket health history silently when multi-node cards are displayed
+  // (deduplicated and cached for 5 minutes to avoid redundant requests across settings visits).
   useEffect(() => {
     if (!showCluster || !canQueryOfficialDirectory) return;
-    if (typeof fetch !== "function") return;
+    const cached = getFreshCachedHealthHistory();
+    if (cached) {
+      setHealthHistory(cached);
+      return;
+    }
     let cancelled = false;
-    const controller = typeof AbortController === "function" ? new AbortController() : undefined;
-    const timer = setTimeout(() => controller?.abort(), HEALTH_HISTORY_TIMEOUT_MS);
-
-    void fetch(OFFICIAL_RELAY_HEALTH_HISTORY_URL, {
-      cache: "no-store",
-      headers: { accept: "application/json" },
-      ...(controller ? { signal: controller.signal } : {}),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: unknown) => {
-        if (cancelled || !mountedRef.current || !json) return;
-        const parsed = parseRelayHealthHistory(json);
-        if (parsed.size > 0) setHealthHistory(parsed);
-      })
-      .catch(() => {
-        // Silently hide health history bars when unavailable.
-      })
-      .finally(() => {
-        clearTimeout(timer);
-      });
-
+    void fetchOfficialHealthHistory().then((parsed) => {
+      if (!cancelled && mountedRef.current && parsed) {
+        setHealthHistory(parsed);
+      }
+    });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
-      controller?.abort();
     };
   }, [showCluster, canQueryOfficialDirectory]);
 

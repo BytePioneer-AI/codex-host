@@ -3,11 +3,11 @@ import { Virtualizer } from "@tanstack/react-virtual";
 import { describe, expect, it } from "vitest";
 import {
   collaborationFoldRowKey,
+  CollaborationFoldUiState,
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
-  resolveSavedFoldAnchorId,
-  retainExpandedByRoom,
+  resolveHiddenSavedFoldAnchorId,
 } from "../src/client/groups/collaboration-folds.ts";
 
 const user = (seq: number, extra: Partial<GroupMessage> = {}) =>
@@ -96,31 +96,88 @@ describe("collaboration folds", () => {
     expect(plain.rows).toBe(TEAMWORK);
   });
 
-  it("restores saved reading anchors inside a fold and retains per-room expansions", () => {
+  it("restores only hidden saved reading anchors inside a fold and retains per-room expansions", () => {
     const bySeq = new Map(TEAMWORK.map((msg) => [msg.seq, msg]));
-    expect(resolveSavedFoldAnchorId(undefined, bySeq)).toBeUndefined();
+    expect(resolveHiddenSavedFoldAnchorId(undefined, TEAMWORK, "lead", bySeq)).toBeUndefined();
     expect(
-      resolveSavedFoldAnchorId({ followingTail: true, anchorKey: "m3", anchorSeq: 3 }, bySeq),
+      resolveHiddenSavedFoldAnchorId(
+        { followingTail: true, anchorKey: "m3", anchorSeq: 3 },
+        TEAMWORK,
+        "lead",
+        bySeq,
+      ),
+    ).toBeUndefined();
+    // Collapsed header row (m2) and foreground messages (m1, m5) stay visible without opening folds.
+    expect(
+      resolveHiddenSavedFoldAnchorId(
+        { followingTail: false, anchorKey: "m2", anchorSeq: 2 },
+        TEAMWORK,
+        "lead",
+        bySeq,
+      ),
     ).toBeUndefined();
     expect(
-      resolveSavedFoldAnchorId({ followingTail: false, anchorKey: "m3", anchorSeq: 3 }, bySeq),
+      resolveHiddenSavedFoldAnchorId(
+        { followingTail: false, anchorKey: "m5", anchorSeq: 5 },
+        TEAMWORK,
+        "lead",
+        bySeq,
+      ),
+    ).toBeUndefined();
+    // Interior folded messages (m3, m4) must expand their fold to restore the reading position.
+    expect(
+      resolveHiddenSavedFoldAnchorId(
+        { followingTail: false, anchorKey: "m3", anchorSeq: 3 },
+        TEAMWORK,
+        "lead",
+        bySeq,
+      ),
     ).toBe("m3");
-    expect(resolveSavedFoldAnchorId({ followingTail: false, anchorSeq: 4 }, bySeq)).toBe("m4");
+    expect(
+      resolveHiddenSavedFoldAnchorId(
+        { followingTail: false, anchorSeq: 4 },
+        TEAMWORK,
+        "lead",
+        bySeq,
+      ),
+    ).toBe("m4");
+    expect(
+      resolveHiddenSavedFoldAnchorId(
+        { followingTail: false, anchorKey: "m3", anchorSeq: 3 },
+        TEAMWORK,
+        undefined,
+        bySeq,
+      ),
+    ).toBeUndefined();
 
-    const restoredAnchor = resolveSavedFoldAnchorId(
+    const restoredAnchor = resolveHiddenSavedFoldAnchorId(
       { followingTail: false, anchorKey: "m3", anchorSeq: 3 },
+      TEAMWORK,
+      "lead",
       bySeq,
     );
     const view = fold(TEAMWORK, restoredAnchor === undefined ? [] : [restoredAnchor]);
     expect(view.seqs).toEqual([1, 2, 3, 4, 5]);
 
-    let byRoom = retainExpandedByRoom(new Map(), "room-a", new Set(["m2", "m3"]), 2);
-    byRoom = retainExpandedByRoom(byRoom, "room-b", new Set(["m9"]), 2);
+    const uiState = new CollaborationFoldUiState(2);
+    uiState.setExpanded("room-a", new Set(["m2", "m3"]));
+    uiState.setExpanded("room-b", new Set(["m9"]));
     // Touching room-a refreshes its LRU position before room-c evicts room-b.
-    byRoom = retainExpandedByRoom(byRoom, "room-a", new Set(["m2", "m3"]), 2);
-    byRoom = retainExpandedByRoom(byRoom, "room-c", new Set(["m12"]), 2);
-    expect([...byRoom.keys()]).toEqual(["room-a", "room-c"]);
-    expect(byRoom.get("room-a")?.has("m3")).toBe(true);
+    uiState.setExpanded("room-a", new Set(["m2", "m3"]));
+    uiState.setExpanded("room-c", new Set(["m12"]));
+    expect(uiState.hasExpanded("room-b")).toBe(false);
+    expect(uiState.getExpanded("room-a")?.has("m3")).toBe(true);
+    expect(uiState.getExpanded("room-c")?.has("m12")).toBe(true);
+
+    // Per-room resume-follow flags stay isolated across room switches and honor LRU capacity.
+    uiState.markResumeFollow("room-a");
+    uiState.markResumeFollow("room-b");
+    uiState.markResumeFollow("room-a");
+    uiState.markResumeFollow("room-c");
+    expect(uiState.hasResumeFollow("room-b")).toBe(false);
+    expect(uiState.consumeResumeFollow("room-a")).toBe(true);
+    expect(uiState.consumeResumeFollow("room-a")).toBe(false);
+    expect(uiState.hasResumeFollow("room-c")).toBe(true);
   });
 
   it("uses representation-scoped virtualizer keys so collapsed rows ignore stale message heights", () => {

@@ -70,6 +70,10 @@ const PROBE_MAX_TIMEOUT_MS = 2500;
 const UPLOAD_WS_BACKPRESSURE_BYTES = 1024 * 1024;
 const UPLOAD_WS_BACKPRESSURE_POLL_MS = 16;
 
+function isMonthlyQuota(reason) {
+  return reason === "monthly_quota_draining" || reason === "monthly_quota_exceeded";
+}
+
 function supportsMuxGzipDecompress() {
   return typeof DecompressionStream === "function";
 }
@@ -166,7 +170,9 @@ function authenticateRelayCandidate(ws, hostId, key, signal) {
       .then((handshake) => {
         if (settled) return;
         ws.onmessage = ({ data }) => {
-          // Only ServerHello is expected before the new tunnel is active.
+          // A draining sibling is shutting down. Keep the resumable tunnel
+          // instead of handing it off or parsing a text notice as ServerHello.
+          if (typeof data === "string") return cancel();
           ws.onmessage = cancel;
           handshake.finish(data).then(finish, cancel);
         };
@@ -663,6 +669,7 @@ export class RelayV2MuxSession {
     let finishHandshake = null;
     let pendingResume = null;
     let drainDelayMs = null;
+    let timeoutFailover = null;
     let pendingSequentialFrames = 0;
 
     const handleRecvError = (err) => {
@@ -697,8 +704,10 @@ export class RelayV2MuxSession {
           } catch {
             // The transport may already be gone.
           }
-          // A stalled upgrade can queue close() without ever firing onclose. End this
-          // attempt now. The socket identity check also ignores late close callbacks.
+          if (this._ws !== ws) return; // close() already delivered the real event.
+          // A stalled socket may never report close. A late refusal can still veto
+          // this discovery, but must never close a newer socket or reset its timers.
+          timeoutFailover = new AbortController();
           handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
         }
       }, HANDSHAKE_TIMEOUT_MS);
@@ -984,7 +993,18 @@ export class RelayV2MuxSession {
     };
 
     const handleSocketClose = (event) => {
-      if (this._ws !== ws) return;
+      const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
+      const lowerCloseReason = closeReason.toLowerCase();
+      if (this._ws !== ws) {
+        if (
+          event.code === CLOSE_CODE_UNAUTHORIZED ||
+          event.code === CLOSE_CODE_FORBIDDEN ||
+          (event.code === CLOSE_CODE_TOO_MANY && !isMonthlyQuota(lowerCloseReason))
+        ) {
+          timeoutFailover?.abort();
+        }
+        return;
+      }
       if (this._handshakeTimer) {
         clearTimeout(this._handshakeTimer);
         this._handshakeTimer = null;
@@ -993,9 +1013,6 @@ export class RelayV2MuxSession {
       this._clearActiveProbe(false);
       this._ws = null;
       this._transportReady = false;
-
-      const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
-      const lowerCloseReason = closeReason.toLowerCase();
 
       const preserve =
         !this._closedByUser &&
@@ -1047,6 +1064,7 @@ export class RelayV2MuxSession {
           closeReason,
           retryInMs: waitMs,
           nodeFailoverEligible: true,
+          failoverSignal: timeoutFailover?.signal,
         });
         return;
       }
@@ -1066,9 +1084,7 @@ export class RelayV2MuxSession {
         return;
       }
       if (event.code === CLOSE_CODE_TOO_MANY) {
-        const isNodeMonthlyQuota =
-          lowerCloseReason === "monthly_quota_draining" ||
-          lowerCloseReason === "monthly_quota_exceeded";
+        const isNodeMonthlyQuota = isMonthlyQuota(lowerCloseReason);
         const reason = isNodeMonthlyQuota
           ? lowerCloseReason
           : lowerCloseReason === "daily_quota_exceeded"
@@ -1094,6 +1110,7 @@ export class RelayV2MuxSession {
         resumable: preserve,
         preUpgradeFailure,
         nodeFailoverEligible: !preserve || preUpgradeFailure || handshakeTimedOut,
+        failoverSignal: timeoutFailover?.signal,
       });
     };
     ws.onclose = handleSocketClose;

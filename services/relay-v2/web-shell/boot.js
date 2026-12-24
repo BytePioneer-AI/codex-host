@@ -7579,7 +7579,7 @@ export class ShellApp {
         if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
       }
       if (ev.nodeFailoverEligible === true) {
-        void this._maybeDiscoverHostNode(session);
+        void this._maybeDiscoverHostNode(session, ev.failoverSignal);
       }
       if (this.appMounted) {
         this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
@@ -7641,8 +7641,11 @@ export class ShellApp {
     }
   }
 
-  async _maybeDiscoverHostNode(session) {
+  async _maybeDiscoverHostNode(session, failoverSignal) {
     if (this.session !== session || !this.activeProfile) return;
+    // Bind a delayed refusal to this round only, including an already running probe.
+    const discovery = this._nodeDiscovery ?? new AbortController();
+    failoverSignal?.addEventListener("abort", () => discovery.abort(), { once: true });
     if (this._nodeDiscovery) return;
     const now = Date.now();
     if (
@@ -7657,7 +7660,6 @@ export class ShellApp {
       return;
     }
 
-    const discovery = new AbortController();
     this._nodeDiscovery = discovery;
     const isCurrent = () => this.session === session && !discovery.signal.aborted;
     this._lastNodeDiscoveryAt = now;

@@ -573,9 +573,10 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
     return { app, bridge, control, jp, hk, socketFor, pair };
   }
 
-  for (const [description, acceptSibling] of [
-    ["recovers an official host when a stalled native reconnect never reports close", true],
-    ["resumes the original stream when a paired sibling fails authentication", false],
+  for (const [description, outcome] of [
+    ["recovers an official host when a stalled native reconnect never reports close", "switch"],
+    ["resumes the original stream when a paired sibling fails authentication", "rejected"],
+    ["cancels a pending handoff on a late daily quota close from the timed-out relay", "quota"],
   ]) {
     it(description, async (t) => {
       const { app, bridge, control, jp, hk, socketFor, pair } = await openOfficialHost(t);
@@ -631,14 +632,19 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       t.mock.timers.reset();
       const retryId = socketFor(jp);
       const sibling = await acceptHello(siblingId);
-      control.emitClose(stalledId, { code: 4408, reason: "late close" });
+      control.emitClose(
+        stalledId,
+        outcome === "quota"
+          ? { code: 4429, reason: "daily_quota_exceeded" }
+          : { code: 4408, reason: "late close" },
+      );
       assert.deepEqual(events, [], "pairing alone must not tear down the original stream");
       assert.notEqual(retryId, stalledId, "keep retrying the original relay during authentication");
       assert.equal(app.session.relayUrl, jp.url);
       assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
       assert.equal(hint, undefined, "paired alone must not change the native hint");
 
-      if (acceptSibling) {
+      if (outcome === "switch") {
         control.emitBinary(siblingId, sibling.serverHello);
         await app.session.waitUntilReady(1000);
         assert.deepEqual(events, ["closed"], "a new tunnel cannot resume the old stream");
@@ -650,7 +656,15 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
         return;
       }
 
-      control.emitClose(siblingId, { code: 4401, reason: "unauthorized" });
+      if (outcome === "quota") {
+        control.emitBinary(siblingId, sibling.serverHello);
+        await waitUntil(
+          () => control.calls.closeWebSocket.some(({ id }) => id === siblingId) || events.length,
+        );
+        assert.deepEqual(events, [], "the late refusal must prevent the authenticated handoff");
+      } else {
+        control.emitClose(siblingId, { code: 4401, reason: "unauthorized" });
+      }
       pair(retryId);
       const hello = parseResumeHello(await nextFrame(retryId));
       assert.equal(hello.tunnelSessionId, originalId);

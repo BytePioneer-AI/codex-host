@@ -943,6 +943,9 @@ const PROBE_MIN_TIMEOUT_MS = 1200;
 const PROBE_MAX_TIMEOUT_MS = 2500;
 const UPLOAD_WS_BACKPRESSURE_BYTES = 1024 * 1024;
 const UPLOAD_WS_BACKPRESSURE_POLL_MS = 16;
+function isMonthlyQuota(reason) {
+return reason === "monthly_quota_draining" || reason === "monthly_quota_exceeded";
+}
 function supportsMuxGzipDecompress() {
 return typeof DecompressionStream === "function";
 }
@@ -1031,6 +1034,7 @@ createClientHandshake({ hostId, psk: key })
 .then((handshake) => {
 if (settled) return;
 ws.onmessage = ({ data }) => {
+if (typeof data === "string") return cancel();
 ws.onmessage = cancel;
 handshake.finish(data).then(finish, cancel);
 };
@@ -1471,6 +1475,7 @@ let opened = Boolean(prePairedWs);
 let finishHandshake = null;
 let pendingResume = null;
 let drainDelayMs = null;
+let timeoutFailover = null;
 let pendingSequentialFrames = 0;
 const handleRecvError = (err) => {
 if (this._ws !== ws) return;
@@ -1500,6 +1505,8 @@ try {
 ws.close(CLOSE_CODE_TIMEOUT, reason);
 } catch {
 }
+if (this._ws !== ws) return; // close() already delivered the real event.
+timeoutFailover = new AbortController();
 handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
 }
 }, HANDSHAKE_TIMEOUT_MS);
@@ -1761,7 +1768,18 @@ handleRecvError(err);
 ws.onerror = () => {
 };
 const handleSocketClose = (event) => {
-if (this._ws !== ws) return;
+const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
+const lowerCloseReason = closeReason.toLowerCase();
+if (this._ws !== ws) {
+if (
+event.code === CLOSE_CODE_UNAUTHORIZED ||
+event.code === CLOSE_CODE_FORBIDDEN ||
+(event.code === CLOSE_CODE_TOO_MANY && !isMonthlyQuota(lowerCloseReason))
+) {
+timeoutFailover?.abort();
+}
+return;
+}
 if (this._handshakeTimer) {
 clearTimeout(this._handshakeTimer);
 this._handshakeTimer = null;
@@ -1770,8 +1788,6 @@ this._clearAckTimer();
 this._clearActiveProbe(false);
 this._ws = null;
 this._transportReady = false;
-const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
-const lowerCloseReason = closeReason.toLowerCase();
 const preserve =
 !this._closedByUser &&
 event.code !== CLOSE_CODE_UNAUTHORIZED &&
@@ -1817,6 +1833,7 @@ code: event.code,
 closeReason,
 retryInMs: waitMs,
 nodeFailoverEligible: true,
+failoverSignal: timeoutFailover?.signal,
 });
 return;
 }
@@ -1834,9 +1851,7 @@ nodeFailoverEligible: true,
 return;
 }
 if (event.code === CLOSE_CODE_TOO_MANY) {
-const isNodeMonthlyQuota =
-lowerCloseReason === "monthly_quota_draining" ||
-lowerCloseReason === "monthly_quota_exceeded";
+const isNodeMonthlyQuota = isMonthlyQuota(lowerCloseReason);
 const reason = isNodeMonthlyQuota
 ? lowerCloseReason
 : lowerCloseReason === "daily_quota_exceeded"
@@ -1862,6 +1877,7 @@ retryInMs: backoff,
 resumable: preserve,
 preUpgradeFailure,
 nodeFailoverEligible: !preserve || preUpgradeFailure || handshakeTimedOut,
+failoverSignal: timeoutFailover?.signal,
 });
 };
 ws.onclose = handleSocketClose;
@@ -11168,7 +11184,7 @@ if (fromPin !== undefined) session.pin = fromPin;
 if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
 }
 if (ev.nodeFailoverEligible === true) {
-void this._maybeDiscoverHostNode(session);
+void this._maybeDiscoverHostNode(session, ev.failoverSignal);
 }
 if (this.appMounted) {
 this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
@@ -11228,8 +11244,10 @@ this.view = { kind: "auth-error", message: ev.message || "" };
 this.render();
 }
 }
-async _maybeDiscoverHostNode(session) {
+async _maybeDiscoverHostNode(session, failoverSignal) {
 if (this.session !== session || !this.activeProfile) return;
+const discovery = this._nodeDiscovery ?? new AbortController();
+failoverSignal?.addEventListener("abort", () => discovery.abort(), { once: true });
 if (this._nodeDiscovery) return;
 const now = Date.now();
 if (
@@ -11243,7 +11261,6 @@ if (profile.pin || profile.trustDomain === "self-hosted") return;
 if (profile.trustDomain !== "official" && !isOfficialRelayUrl(profile.relayUrl)) {
 return;
 }
-const discovery = new AbortController();
 this._nodeDiscovery = discovery;
 const isCurrent = () => this.session === session && !discovery.signal.aborted;
 this._lastNodeDiscoveryAt = now;

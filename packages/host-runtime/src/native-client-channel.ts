@@ -9,6 +9,7 @@ import {
   type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
+  type ComposerSuggestionParams,
   type GroupInteractionQuestionAnswer,
   type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
@@ -31,6 +32,10 @@ import {
   updateNativeThreadSettings,
 } from "./codex-runtime/native-thread-controls.js";
 import { requestNativeGoal } from "./codex-runtime/native-goal.js";
+import {
+  ComposerSuggestions,
+  type ComposerSuggestionRequest,
+} from "./codex-runtime/composer-suggestions.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import {
@@ -72,6 +77,12 @@ export interface NativeClientChannelDependencies {
   readonly asyncQuestions?: NativeAsyncQuestions;
   refreshBeforeRequest?(): Promise<void> | undefined;
   request(method: string, params: JsonObject): Promise<NativeClientReply>;
+  /** Also reports the JSON-RPC id this connection sends, so `thread/sample` can be cancelled. */
+  requestWithId?(
+    method: string,
+    params: JsonObject,
+    onRequestId: (id: string | number) => void,
+  ): Promise<NativeClientReply>;
   respond(
     requestId: string | number,
     result: JsonValue,
@@ -257,10 +268,19 @@ export class NativeClientChannel {
   >();
   #generationToken = 0;
 
+  #suggestions: ComposerSuggestions;
+
   constructor(host: NativeClientChannelDependencies) {
     this.#host = host;
     this.#ownsAsyncQuestions = host.asyncQuestions === undefined;
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
+    this.#suggestions = new ComposerSuggestions({
+      publish: (suggestion) => this.#host.events.composerSuggestion(suggestion),
+      isBusy: (threadId) =>
+        this.#sending.has(threadId) ||
+        this.#reverts.has(threadId) ||
+        [...this.#pending.values()].some((item) => item.threadId === threadId),
+    });
   }
 
   noteThread(threadId: string): void {
@@ -270,6 +290,14 @@ export class NativeClientChannel {
   observeMessage(value: JsonValue): void {
     if (!isRecord(value) || typeof value.method !== "string") return;
     const params = isRecord(value.params) ? (value.params as JsonObject) : {};
+    if (
+      value.method === "thread/prediction/updated" ||
+      value.method === "thread/sample/textDelta"
+    ) {
+      this.#suggestions.observeMessage(value.method, params);
+      return;
+    }
+    this.#suggestions.observeMessage(value.method, params);
     this.#progress.observe(value);
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
@@ -498,6 +526,7 @@ export class NativeClientChannel {
   }
 
   #forgetThread(threadId: string): void {
+    this.#suggestions.forget(threadId);
     this.#knownThreads.delete(threadId);
     this.#relatedChildren.delete(threadId);
     this.#resumedThreads.delete(threadId);
@@ -570,6 +599,7 @@ export class NativeClientChannel {
       }
       if (method === "turn/start" || method === "thread/queue/start") {
         this.#knownRuntimeStatus.set(threadId, "active");
+        this.#suggestions.invalidateThread(threadId);
       }
       if (method === "thread/archive" || method === "thread/unsubscribe") {
         this.#resumedThreads.delete(threadId);
@@ -611,6 +641,31 @@ export class NativeClientChannel {
         }
       }
     }
+  }
+
+  async composerSuggestion(input: ComposerSuggestionParams): Promise<NativeClientReply> {
+    if (input.action === "cancel") {
+      this.#suggestions.cancel(input.threadId);
+      return { result: {} };
+    }
+    const generation = this.#generationToken;
+    const request: ComposerSuggestionRequest = async (method, params, onRequestId) => {
+      if (generation !== this.#generationToken) throw new Error("Native generation changed");
+      const reply =
+        onRequestId !== undefined && this.#host.requestWithId !== undefined
+          ? await this.#host.requestWithId(method, params, onRequestId)
+          : await this.#host.request(method, params);
+      if (generation !== this.#generationToken) throw new Error("Native generation changed");
+      return reply;
+    };
+    try {
+      const refreshing = this.#host.refreshBeforeRequest?.();
+      if (refreshing) await refreshing;
+      await this.#suggestions.requestSuggestion(input.threadId, request);
+    } catch {
+      // Suggestions are optional; never fail the client gesture.
+    }
+    return { result: {} };
   }
 
   async request(method: string, params: JsonObject): Promise<NativeClientReply> {
@@ -1662,6 +1717,7 @@ export class NativeClientChannel {
   }
 
   observeThreadUnsubscribed(threadId: string): void {
+    this.#suggestions.forget(threadId);
     this.#progress.resetTransient(threadId);
     this.#collaborationModes.delete(threadId);
     this.#unconfirmedModes.delete(threadId);
@@ -1676,6 +1732,7 @@ export class NativeClientChannel {
   resetGeneration(): void {
     const threads = [...this.#knownThreads];
     this.#generationToken += 1;
+    this.#suggestions.reset();
     this.#knownThreads.clear();
     this.#resumedThreads.clear();
     this.#startedThreads.clear();

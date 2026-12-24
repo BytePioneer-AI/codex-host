@@ -72,6 +72,7 @@ export const RELATED_THREADS_SIDE_CHAT_DELETE_METHOD =
 export const RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD =
   "codexhost/relatedThreads/sideChat/interrupt" as const;
 export const RELATED_THREADS_CHANGED_EVENT = "codexhost/related-threads-changed" as const;
+export const COMPOSER_SUGGESTION_EVENT = "codexhost/composer-suggestion" as const;
 export const WATCH_SETS_LIST_METHOD = "codexhost/watchSets/list" as const;
 export const WATCH_SETS_HOST_LIST_METHOD = "codexhost/watchSets/hostList" as const;
 export const WATCH_SETS_CHANGED_EVENT = "codexhost/watch-sets-changed" as const;

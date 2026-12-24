@@ -168,6 +168,23 @@ export class ClientChannelEvents {
       }
     }
   }
+  /** Ephemeral suggestion result; live-only so reconnects never replay a stale Turn's text. */
+  composerSuggestion(input: { threadId: string; sourceTurnId: string; text: string }): void {
+    const event: Extract<ClientChannelEvent, { type: "composer-suggestion" }> = {
+      type: "composer-suggestion",
+      cursor: { epoch: this.epoch, sequence: this.sequence },
+      threadId: input.threadId,
+      sourceTurnId: input.sourceTurnId,
+      text: input.text,
+    };
+    for (const listener of this.listeners.keys()) {
+      try {
+        listener(event);
+      } catch {
+        this.removeListener(listener);
+      }
+    }
+  }
   groupTurnNotification(input: {
     threadId: string;
     turnId: string;

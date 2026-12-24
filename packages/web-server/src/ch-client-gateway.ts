@@ -4,6 +4,7 @@ import {
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
+  COMPOSER_SUGGESTION_METHOD,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   SCHEDULES_CAPABILITY,
@@ -291,6 +292,20 @@ export async function serveChClientGateway(
             message: safeMode
               ? "Harness enablement is read-only in safe mode."
               : "Authentication must be enabled to change Harness enablement.",
+          },
+        });
+        return;
+      }
+      if (
+        input.method === COMPOSER_SUGGESTION_METHOD &&
+        ((!authenticated && !localOwner) || safeMode)
+      ) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Composer suggestions are unavailable in safe mode."
+              : "Composer suggestions require authentication.",
           },
         });
         return;

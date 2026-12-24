@@ -214,7 +214,7 @@ export class HostClientChannel {
             this.ready.resolve(undefined);
             this.publish({ type: "connection", online: true });
             this.publish(event);
-          } else if (event.type === "item-delta") {
+          } else if (event.type === "item-delta" || event.type === "composer-suggestion") {
             if (
               !this.cursor ||
               event.cursor.epoch !== this.cursor.epoch ||

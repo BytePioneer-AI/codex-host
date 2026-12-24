@@ -1,0 +1,48 @@
+import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import type {} from "@deepseek-ai/dsh-api-remotes/client";
+import type {} from "@deepseek-ai/dsh-api-session-controller/client";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
+import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import type {} from "@deepseek-ai/dsh-client-ui-slots";
+import { COMPOSER_SUGGESTION_EVENT } from "@codexhost/shared-contracts/constants";
+import { ComposerSuggestion, ComposerSuggestionSetting } from "./ComposerSuggestion.tsx";
+import { clearAllComposerSuggestions, setComposerSuggestion } from "./composer-suggestions.ts";
+
+/** Wires the inline next-step suggestion event stream, slot, and Settings row. */
+export function registerComposerSuggestion(ctx: ClientContext, namespace: "codexhostImport"): void {
+  ctx.effect(
+    () =>
+      ctx.remote.$on(COMPOSER_SUGGESTION_EVENT, (payload) => {
+        setComposerSuggestion(payload);
+      }),
+    "ui-codexhost: composer suggestion event",
+  );
+  ctx.effect(
+    () =>
+      ctx.on("connection/reset", () => {
+        clearAllComposerSuggestions();
+      }),
+    "ui-codexhost: clear composer suggestions on reconnect",
+  );
+  ctx.slots.inject("conversation.input.suggestion", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.suggestion",
+        locale: namespace,
+      },
+      ComposerSuggestion,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.composer-suggestions",
+        order: 22,
+        locale: namespace,
+      },
+      ComposerSuggestionSetting,
+    ),
+  );
+}

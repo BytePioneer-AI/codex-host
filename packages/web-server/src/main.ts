@@ -82,6 +82,7 @@ import {
   tailscaleStatus,
 } from "./tailscale-serve.ts";
 import {
+  COMPOSER_SUGGESTION_EVENT,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -690,6 +691,14 @@ const stopHarnessAccountsChanged = chHost.realtime?.subscribe((event) => {
   );
 });
 let stateVectorRealtimeInitialized = false;
+const stopComposerSuggestions = chHost.realtime?.subscribe((event) => {
+  if (event.type !== "composer-suggestion") return;
+  events.emit(COMPOSER_SUGGESTION_EVENT, {
+    threadId: event.threadId,
+    sourceTurnId: event.sourceTurnId,
+    text: event.text,
+  });
+});
 const stopStateVectorRealtime = chHost.realtime?.subscribe((event) => {
   if (event.type === "hello") {
     if (stateVectorRealtimeInitialized) stateVector.bumpAll();
@@ -1687,6 +1696,7 @@ function shutdown(exitCode = 0): Promise<void> {
       stopTailscaleRefresh();
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
+      stopComposerSuggestions?.();
       stopStateVectorRealtime?.();
       streams.close();
       webTelemetry.close();

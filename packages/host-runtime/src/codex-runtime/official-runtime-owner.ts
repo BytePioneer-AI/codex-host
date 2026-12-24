@@ -36,7 +36,12 @@ export interface OfficialClientSession {
   configure(params: JsonObject): void;
   initialize(params: JsonObject): Promise<JsonObject>;
   hasProtocolInitialization(): boolean;
-  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject>;
+  request(
+    method: string,
+    params: JsonObject,
+    beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
+  ): Promise<JsonObject>;
   unsubscribeIdleThread(threadId: string): Promise<JsonObject>;
   knowsThread(threadId: string): boolean;
   send(value: JsonObject): Promise<void>;
@@ -420,8 +425,8 @@ export class OfficialRuntimeOwner {
       configure: (params) => this.#configure(client, params),
       initialize: (params) => this.#initialize(client, params),
       hasProtocolInitialization: () => client.initialization !== undefined,
-      request: (method, params, beforeSend) =>
-        this.#request(client, method, structuredClone(params), beforeSend),
+      request: (method, params, beforeSend, onRequestId) =>
+        this.#request(client, method, structuredClone(params), beforeSend, false, onRequestId),
       unsubscribeIdleThread: (threadId) =>
         this.#request(client, "thread/unsubscribe", { threadId }, undefined, true),
       knowsThread: (threadId) => client.threads.has(threadId),
@@ -541,6 +546,7 @@ export class OfficialRuntimeOwner {
     params: JsonObject,
     beforeSend?: () => void,
     waitForReply = false,
+    onRequestId?: (id: string) => void,
   ): Promise<JsonObject> {
     this.#checkMethod(method);
     const finish = this.gate.admit();
@@ -552,7 +558,7 @@ export class OfficialRuntimeOwner {
       const snapshotOrdinal = this.#snapshotOrdinal(method, params);
       beforeSend?.();
       if (turnStart) client.pendingTurnStarts.add(turnStart);
-      response = await runtime.request(method, forwarded, waitForReply);
+      response = await runtime.request(method, forwarded, waitForReply, onRequestId);
       if (
         !this.#clients.has(client) ||
         client.runtime !== runtime ||

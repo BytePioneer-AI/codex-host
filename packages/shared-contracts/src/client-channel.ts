@@ -76,6 +76,7 @@ import {
 } from "./projectless-workspace.js";
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
+import { COMPOSER_SUGGESTION_METHOD, composerSuggestionSchema } from "./composer-suggestion.js";
 import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
@@ -249,6 +250,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/start",
   "thread/inject_items",
   "thread/name/set",
+  COMPOSER_SUGGESTION_METHOD,
   "codexhost/thread/title/generate",
   "thread/archive",
   THREAD_ARCHIVE_CONFIRM_METHOD,
@@ -559,6 +561,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("watch-sets-changed"),
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("composer-suggestion"),
+    cursor: clientChannelCursorSchema,
+    ...composerSuggestionSchema.shape,
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

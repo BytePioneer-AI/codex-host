@@ -1,6 +1,10 @@
 /** Copy for the CodexHost import panel. */
 export const en = {
   "goal.title": "Goal",
+  "suggestion.title": "Next message suggestions",
+  "suggestion.description":
+    "After a Codex reply, show a gray next-message draft in an empty composer. Accept with Tab, hide with Esc. Generating a suggestion may use model quota.",
+  "suggestion.hint": "Press Tab to use, Esc to hide",
   "goal.viewResult": "View result",
   "goal.status.active": "Active",
   "goal.status.paused": "Paused",
@@ -1725,6 +1729,10 @@ export type ImportLocaleKey = keyof typeof en;
 
 export const zh: Record<ImportLocaleKey, string> = {
   "goal.title": "目标",
+  "suggestion.title": "下一步建议",
+  "suggestion.description":
+    "Codex 回复后在空输入框中显示灰字下一步建议，按 Tab 填入草稿、按 Esc 隐藏。生成建议可能消耗模型额度。",
+  "suggestion.hint": "按 Tab 填入草稿，按 Esc 隐藏",
   "goal.viewResult": "查看结果",
   "goal.status.active": "进行中",
   "goal.status.paused": "已暂停",

@@ -359,6 +359,24 @@
   visibility: hidden;
 }
 
+/* The suggestion wraps over the same box as the empty editable surface and
+   never joins the Lexical document or selection. */
+.grow:has([data-composer-suggestion]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.grow:has([data-composer-suggestion]) > .input,
+.grow [data-composer-suggestion] {
+  grid-area: 1 / 1;
+}
+
+.grow:has([data-composer-suggestion]) > .placeholder,
+.grow:has(.input[data-composer-composing]) [data-composer-suggestion],
+.input[data-composer-composing] + .placeholder {
+  visibility: hidden;
+}
+
 /* figma 34:10434: #ADB2B8 light / #81858C dark — the caption pair exactly.
    Insets mirror .input's pads (the other right 4px sits on .scroll). One
    ellipsized line: a wrapped second line would clip against the docked

@@ -2040,6 +2040,20 @@ fn launch_default(interactive: bool) -> Result<(), Box<dyn Error>> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn leave_npm_platform_working_directory() {
+    let Ok(cwd) = env::current_dir() else {
+        return;
+    };
+    if !codexhost_platform::is_npm_platform_package_path(&cwd) {
+        return;
+    }
+    if let Some(dir) = shortcut::windows_stable_working_directory() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = env::set_current_dir(&dir);
+    }
+}
+
 fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match arguments.first().map(String::as_str) {
         #[cfg(target_os = "windows")]
@@ -2511,6 +2525,10 @@ fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     if start_menu_launch || appx_resume {
         hide_console_window();
+    }
+    #[cfg(target_os = "windows")]
+    if start_menu_launch {
+        leave_npm_platform_working_directory();
     }
     let launching = is_launch_command(&arguments);
     if launching {

@@ -480,6 +480,8 @@ export type HostItem =
 
 export type HostItemUpdate =
   | { type: "text.append"; text: string }
+  /** Replaces append-only text when a durable snapshot is authoritative. */
+  | { type: "text.replace"; text: string }
   | { type: "output.append"; text: string }
   | { type: "output.replace"; output: HostToolOutput }
   | { type: "fileChanges.replace"; changes: HostFileChange[] }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronsUpDown, Plus } from "lucide-react";
+import { Add01Icon, UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { CodexhostRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -11,6 +11,7 @@ import {
   Toast,
   Tooltip,
   type MenuEntry,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { remotePeersApi } from "./api.ts";
 import { DotGridLoader } from "./DotGridLoader.tsx";
@@ -25,7 +26,7 @@ import type {
 } from "./ssh-peer-contracts.ts";
 import css from "./ComputerSwitcher.module.css";
 
-interface AndroidHostSwitcherBridge {
+interface MobileHostSwitcherBridge {
   openHostSwitcher?: () => void;
   getCurrentHostName?: () => string;
   registerMounted?: () => void;
@@ -36,20 +37,26 @@ interface DesktopHostSwitchState {
   readonly homeName?: string | null;
   readonly homePlatform?: string | null;
   readonly homeOrigin?: string | null;
+  readonly homeNodeId?: string | null;
 }
 
 interface DesktopHostSwitcherBridge {
   getState?: () => Promise<DesktopHostSwitchState>;
   navigate?: (
     url: string,
-    homeMeta?: { readonly homeName?: string; readonly homePlatform?: string },
+    homeMeta?: {
+      readonly homeName?: string;
+      readonly homePlatform?: string;
+      readonly homeNodeId?: string;
+    },
   ) => Promise<void>;
   returnHome?: () => Promise<void>;
 }
 
 declare global {
   interface Window {
-    __codexhostAndroidHostSwitcher?: AndroidHostSwitcherBridge;
+    __codexhostMobileHostSwitcher?: MobileHostSwitcherBridge;
+    __codexhostAndroidHostSwitcher?: MobileHostSwitcherBridge;
     __codexhostDesktopHostSwitcher?: DesktopHostSwitcherBridge;
     __CODEXHOST_RELAY_V2__?: CodexhostRelayV2Global;
   }
@@ -210,7 +217,8 @@ export function ComputerSwitcher({
   navigateToUrl,
   t,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & ComputerSwitcherFace) {
-  const androidBridge = window.__codexhostAndroidHostSwitcher;
+  const mobileBridge =
+    window.__codexhostMobileHostSwitcher ?? window.__codexhostAndroidHostSwitcher;
   const desktopBridge = window.__codexhostDesktopHostSwitcher;
   const relayBridge = window.__CODEXHOST_RELAY_V2__;
 
@@ -387,8 +395,8 @@ export function ComputerSwitcher({
   }, [clearTimers]);
 
   useEffect(() => {
-    androidBridge?.registerMounted?.();
-  }, [androidBridge]);
+    mobileBridge?.registerMounted?.();
+  }, [mobileBridge]);
 
   useEffect(() => {
     if (desktopBridge?.getState === undefined) return;
@@ -438,7 +446,7 @@ export function ComputerSwitcher({
 
   const currentName =
     peerList?.localHostname?.trim() ||
-    androidBridge?.getCurrentHostName?.()?.trim() ||
+    mobileBridge?.getCurrentHostName?.()?.trim() ||
     relayBridge?.getCurrentHostName?.()?.trim() ||
     t("computerSwitcher.thisComputer");
 
@@ -544,8 +552,15 @@ export function ComputerSwitcher({
     const seenRelayKeys = new Set<string>();
     const enabledPeers = (peerList?.peers ?? []).filter((peer) => peer.enabled);
 
+    const homeNodeId =
+      desktopState?.isRemote && desktopBridge?.returnHome ? desktopState.homeNodeId : undefined;
     for (const peer of enabledPeers) {
-      if (homeOrigin !== null && peerMatchesOrigin(peer, homeOrigin)) continue;
+      // A reverse SSH peer can reach home through a different loopback port.
+      const isHome =
+        homeNodeId && peer.nodeId
+          ? peer.nodeId === homeNodeId
+          : peerMatchesOrigin(peer, homeOrigin);
+      if (isHome) continue;
       if (peer.relayV2) {
         if (activeRelayHostId && peer.relayV2.hostId === activeRelayHostId) continue;
         seenRelayKeys.add(`${peer.relayV2.hostId}@${normalizeRelayUrl(peer.relayV2.relayUrl)}`);
@@ -621,7 +636,7 @@ export function ComputerSwitcher({
       {
         id: "add-computer",
         label: t("computerSwitcher.addComputer"),
-        icon: <Plus size={14} strokeWidth={1.7} />,
+        icon: <UiIcon icon={Add01Icon} size={14} />,
       },
     ],
     [t],
@@ -781,6 +796,7 @@ export function ComputerSwitcher({
             if (desktopBridge?.navigate !== undefined) {
               await desktopBridge.navigate(result.url, {
                 homeName: currentName,
+                ...(peerList?.localNodeId ? { homeNodeId: peerList.localNodeId } : {}),
                 ...(currentPlatform ? { homePlatform: currentPlatform } : {}),
               });
               return;
@@ -813,6 +829,7 @@ export function ComputerSwitcher({
       desktopBridge,
       markNavigating,
       openConnectDevices,
+      peerList?.localNodeId,
       relayBridge,
       resetPendingSwitch,
       showError,
@@ -821,14 +838,14 @@ export function ComputerSwitcher({
   );
 
   const handleTriggerClick = useCallback(() => {
-    if (androidBridge !== undefined) {
-      androidBridge.openHostSwitcher?.();
+    if (mobileBridge !== undefined) {
+      mobileBridge.openHostSwitcher?.();
       return;
     }
     const next = !menuOpen;
     setMenuOpen(next);
     if (next && connected) refreshPeers();
-  }, [androidBridge, connected, menuOpen, refreshPeers]);
+  }, [connected, menuOpen, mobileBridge, refreshPeers]);
 
   const isSwitching = pendingTarget !== null;
   const displayName = pendingTarget?.name ?? currentName;
@@ -850,8 +867,8 @@ export function ComputerSwitcher({
         data-computer-switcher-trigger=""
         aria-label={triggerAriaLabel}
         aria-busy={isSwitching || undefined}
-        aria-haspopup={androidBridge !== undefined ? "dialog" : "menu"}
-        aria-expanded={androidBridge !== undefined ? undefined : menuOpen}
+        aria-haspopup={mobileBridge !== undefined ? "dialog" : "menu"}
+        aria-expanded={mobileBridge !== undefined ? undefined : menuOpen}
         onClick={handleTriggerClick}
       >
         <span className={css.triggerBadge} aria-hidden="true">
@@ -880,7 +897,7 @@ export function ComputerSwitcher({
               {isSwitching ? (
                 <DotGridLoader className={css.triggerDotGrid} />
               ) : (
-                <ChevronsUpDown size={14} strokeWidth={1.7} className={css.triggerChevron} />
+                <UiIcon icon={UnfoldMoreIcon} size={14} className={css.triggerChevron} />
               )}
             </span>
           </>
@@ -891,7 +908,7 @@ export function ComputerSwitcher({
 
   return (
     <div className={css.root} data-wide={wide}>
-      {androidBridge !== undefined ? (
+      {mobileBridge !== undefined ? (
         triggerButton
       ) : (
         <Menu

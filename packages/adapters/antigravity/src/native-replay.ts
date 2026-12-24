@@ -60,6 +60,52 @@ function textField(fields: readonly ProtoField[], number: number): string {
   return bytes ? Buffer.from(bytes).toString("utf8") : "";
 }
 
+function userInputText(body: ProtoField[]): string {
+  const items = body.flatMap((field) =>
+    field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
+  );
+  return items.join("") || textField(body, 2) || textField(body, 1);
+}
+
+/** The original prompt or a previous steer may still be waiting for its first durable step.
+ * Never let a late commit of identical text serve as the receipt for the next prompt. */
+export function steerInputBoundary(
+  dbPath: string,
+  afterStep: number,
+  expectedInputs: number,
+): number | undefined {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare("SELECT idx, status FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx LIMIT ?")
+      .all(afterStep, USER_INPUT, expectedInputs + 1);
+    if (rows.length !== expectedInputs || rows.some((row) => row.status !== DONE)) return undefined;
+    const idx = rows.at(-1)?.idx;
+    return typeof idx === "number" && Number.isSafeInteger(idx) ? idx : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Read the first user input past the pre-submission boundary, never a prior matching message. */
+export function readSteerInput(dbPath: string, after: number): string | undefined {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        "SELECT status, step_payload FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx LIMIT 1",
+      )
+      .get(after, USER_INPUT);
+    if (!row || row.status !== DONE) return undefined;
+    return userInputText(nested(message(row.step_payload), 19));
+  } finally {
+    db.close();
+  }
+}
+
 function planContinuationType(step: readonly ProtoField[]): PlanDirection | undefined {
   const eventType = textField(nested(step, 114), 3);
   return eventType === "plan_mode_handoff" || eventType === "plan_mode_handback"
@@ -586,10 +632,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       row.step_type === GENERIC_TOOL ? nested(step, 140) : message(messageField(step, number));
     switch (row.step_type) {
       case USER_INPUT: {
-        const items = body.flatMap((field) =>
-          field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
-        );
-        const text = items.join("") || textField(body, 2) || textField(body, 1);
+        const text = userInputText(body);
         if (text && nativeTurnIndex !== undefined) {
           events.push({ type: "user.text", text, nativeTurnIndex });
           eventTimestamps.push(currentStepTimestampMs);

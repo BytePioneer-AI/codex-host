@@ -31,7 +31,7 @@ import {
   createFontSizeRowStore,
 } from "./settings-store.ts";
 import { installThemeStyles } from "./styles.ts";
-import { en, zh, type ThemeKey } from "./locales.ts";
+import { type ThemeKey, loaders as localeLoaders } from "./locales.ts";
 import {
   ACCENT_COLOR_FIELD,
   buildCodeFontFamilyStack,
@@ -667,7 +667,7 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("theme", theme);
 
   ctx.effect(
-    () => ctx.locale.register(SETTINGS_NS, { zh, en }),
+    () => ctx.locale.registerLazy(SETTINGS_NS, localeLoaders),
     "ui-theme: settings row dictionaries",
   );
 

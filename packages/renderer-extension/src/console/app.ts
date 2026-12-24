@@ -39,7 +39,9 @@ import {
   createDefaultRendererSettingsPages,
 } from "../settings/pages.js";
 import settingsCss from "../settings/shell.css";
+import updatesPageCss from "../settings/updates-page.css";
 import tailwindCss from "../settings/tailwind.css";
+import { createRendererUpdatePageCache } from "../settings/update-cache.js";
 
 interface NavigationSection {
   label: string;
@@ -147,6 +149,7 @@ export function startConsoleApp(document: Document): void {
     subscribeHarnessInspectionChanged,
   );
   const updateClient = consoleUpdateClient();
+  const updateCache = createRendererUpdatePageCache();
   const remoteConnections = createConsoleRemoteConnections(manager);
   const settingsPages = createDefaultRendererSettingsPages(
     settingsMessages,
@@ -158,6 +161,14 @@ export function startConsoleApp(document: Document): void {
     () => null,
     () => remoteConnections,
     (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    updateCache,
   );
   const navigate = (pageId: string): void => {
     window.location.hash = pageId;
@@ -201,7 +212,7 @@ export function startConsoleApp(document: Document): void {
   // Constructable sheets: the page CSP forbids inline style elements.
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(
-    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
+    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
   );
   shadow.adoptedStyleSheets = [sheet];
 

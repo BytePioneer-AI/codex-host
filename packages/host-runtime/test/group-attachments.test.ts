@@ -25,6 +25,7 @@ import { GroupRoomHost, type GroupRoomStore } from "../src/group-room-host.js";
 import { handleGroupRoomRequest, isGroupMethod } from "../src/group-room-requests.js";
 import {
   buildGroupLocalFileOpenCommand,
+  defaultGroupLocalFileOpener,
   type GroupLocalFileCommand,
 } from "../src/group-local-files.js";
 import { groupMember, groupRoom } from "./group-chat-fixture.js";
@@ -892,4 +893,30 @@ describe("group attachments and controlled local file open", () => {
       detached: true,
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "treats an xdg-open that stays with its viewer as opened and still reports a failed one",
+    async () => {
+      const bin = mkdtempSync(path.join(os.tmpdir(), "codexhost-xdg-open-"));
+      const script = path.join(bin, "xdg-open");
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ""}`;
+      const open = () =>
+        defaultGroupLocalFileOpener({
+          command: "xdg-open",
+          args: ["/workspace/a.txt"],
+          platform: "linux",
+        });
+      try {
+        writeFileSync(script, "#!/bin/sh\nsleep 4\nexit 4\n", { mode: 0o755 });
+        await expect(open()).resolves.toBeUndefined();
+
+        writeFileSync(script, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+        await expect(open()).rejects.toThrow("exited with status 3");
+      } finally {
+        process.env.PATH = originalPath;
+        rmSync(bin, { recursive: true, force: true });
+      }
+    },
+  );
 });

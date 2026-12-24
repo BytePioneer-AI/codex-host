@@ -154,8 +154,7 @@ export function projectComposer({ doc, selection }: EditorState): EditorProjecti
 
   const { $from, $to } = selection;
   const start = detectOffsetAtPos(doc, $from.pos, detectText.length);
-  const end =
-    $to.depth === 0 ? detectText.length : detectOffsetAtPos(doc, $to.pos, detectText.length);
+  const end = detectOffsetAtPos(doc, $to.pos, detectText.length);
 
   return {
     detectText,

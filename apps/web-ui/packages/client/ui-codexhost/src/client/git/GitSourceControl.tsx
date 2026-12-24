@@ -7,6 +7,7 @@
  */
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -18,7 +19,7 @@ import { FileTypeIcon, Menu, Tooltip, type MenuEntry } from "@deepseek-ai/dsh-cl
 import { GitCommitBox } from "./GitCommitBox.tsx";
 import { GitStashPanel } from "./GitStashPanel.tsx";
 import { GitTriCheckbox } from "./GitTriCheckbox.tsx";
-import type { GitBusyAction } from "./git-store.ts";
+import type { GitBusyAction, RemoveWorktreeOutcome } from "./git-store.ts";
 import {
   buildRepoUnifiedChanges,
   collectTreeDirKeys,
@@ -49,6 +50,7 @@ import {
   SearchIcon,
   StageIcon,
   StashIcon,
+  TrashIcon,
   TreeViewIcon,
   UnstageIcon,
 } from "./git-workbench-icons.tsx";
@@ -93,6 +95,10 @@ export interface GitSourceControlProps {
   readonly onActivateRepo: (repoRoot: string) => void;
   readonly onOpenAddRepo: () => void;
   readonly onRemoveRepo: (repo: GitRepoDescriptor) => void;
+  readonly onRemoveWorktree?: (
+    repo: GitRepoDescriptor,
+    force?: boolean,
+  ) => Promise<RemoveWorktreeOutcome>;
   readonly onRefresh: () => void;
   readonly onSelectFile: (file: UnifiedChangeFile, repoRoot?: string) => void;
   readonly onStageFiles: (paths?: readonly string[], repoRoot?: string) => void;
@@ -161,6 +167,23 @@ function statusClassName(status: GitFileStatus): string {
   }
 }
 
+/**
+ * Select repositories belonging to a linked worktree family (main + linked worktrees), including
+ * when the current workspace itself is a linked worktree (`kind === "current"` and `isMainWorktree === false`).
+ */
+export function selectWorktreeRepos(
+  repos: readonly GitRepoDescriptor[],
+): readonly GitRepoDescriptor[] {
+  const hasLinkedWorktree = repos.some(
+    (repo) => repo.kind === "worktree" || repo.isMainWorktree === false,
+  );
+  if (!hasLinkedWorktree) return [];
+  const items = repos.filter(
+    (repo) => repo.kind === "worktree" || repo.isMainWorktree !== undefined,
+  );
+  return items.length > 1 ? items : [];
+}
+
 export function GitSourceControl({
   repos,
   activeRepoRoot,
@@ -187,6 +210,7 @@ export function GitSourceControl({
   onToggleRepoExpanded,
   onActivateRepo,
   onOpenAddRepo,
+  onRemoveWorktree,
   onRefresh,
   onSelectFile,
   onStageFiles,
@@ -208,6 +232,17 @@ export function GitSourceControl({
 }: GitSourceControlProps): ReactNode {
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const [worktreesExpanded, setWorktreesExpanded] = useState(true);
+  const [pendingWorktreeRemove, setPendingWorktreeRemove] = useState<{
+    readonly repo: GitRepoDescriptor;
+    readonly dirty: boolean;
+  } | null>(null);
+  const worktreeRepos = useMemo(() => selectWorktreeRepos(repos), [repos]);
+  useEffect(() => {
+    setPendingWorktreeRemove((prev) =>
+      prev && worktreeRepos.some((repo) => repo.repoRoot === prev.repo.repoRoot) ? prev : null,
+    );
+  }, [worktreeRepos]);
   const [changesExpanded, setChangesExpanded] = useState(true);
   const [untrackedExpanded, setUntrackedExpanded] = useState(false);
   const [stashExpanded, setStashExpanded] = useState(false);
@@ -870,6 +905,51 @@ export function GitSourceControl({
         </div>
       )}
 
+      {pendingWorktreeRemove && onRemoveWorktree && (
+        <div className={css.confirmBar} role="alert" data-worktree-remove-confirm="">
+          <div className={css.confirmText}>
+            {pendingWorktreeRemove.dirty
+              ? t("worktrees.removeDirtyConfirm", {
+                  name: pendingWorktreeRemove.repo.branch ?? pendingWorktreeRemove.repo.name,
+                })
+              : t("worktrees.removeConfirm", {
+                  name: pendingWorktreeRemove.repo.branch ?? pendingWorktreeRemove.repo.name,
+                })}
+          </div>
+          <div className={css.confirmActions}>
+            <button
+              type="button"
+              className={css.confirmDangerBtn}
+              disabled={isBusy}
+              onClick={() => {
+                const { repo, dirty } = pendingWorktreeRemove;
+                void onRemoveWorktree(repo, dirty).then((outcome) => {
+                  if (outcome.ok) {
+                    setPendingWorktreeRemove(null);
+                  } else if (outcome.dirty) {
+                    setPendingWorktreeRemove({ repo, dirty: true });
+                  } else {
+                    setPendingWorktreeRemove(null);
+                  }
+                });
+              }}
+            >
+              {pendingWorktreeRemove.dirty
+                ? t("worktrees.removeForceButton")
+                : t("worktrees.removeButton")}
+            </button>
+            <button
+              type="button"
+              className={css.confirmCancelBtn}
+              disabled={isBusy}
+              onClick={() => setPendingWorktreeRemove(null)}
+            >
+              {t("group.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Scrollable hierarchical changes tree */}
       <div className={css.treeScroll} role="tree" aria-label={t("group.changes")}>
         {!hasAnyVisibleFiles ? (
@@ -1041,6 +1121,101 @@ export function GitSourceControl({
               </div>
             )}
           </>
+        )}
+
+        {/* Collapsible Worktrees section (shown when repository has linked worktrees) */}
+        {worktreeRepos.length > 0 && (
+          <div className={`${css.sectionBlock} ${css.worktreesSection}`} data-worktrees-section="">
+            <div
+              className={css.rootGroupRow}
+              role="treeitem"
+              tabIndex={0}
+              aria-expanded={worktreesExpanded}
+              onClick={() => setWorktreesExpanded((prev) => !prev)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setWorktreesExpanded((prev) => !prev);
+                }
+              }}
+            >
+              <span className={css.chevron}>
+                {worktreesExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+              </span>
+              <GitBranchIcon size={13} className={css.stashHeaderIcon} />
+              <span className={css.rootGroupTitle}>{t("worktrees.sectionTitle")}</span>
+              <span className={css.stashBadge}>{worktreeRepos.length}</span>
+            </div>
+
+            {worktreesExpanded &&
+              worktreeRepos.map((repo) => {
+                const isActive = repo.repoRoot === activeRepoRoot;
+                const label = repo.detached
+                  ? (repo.headSha ?? "").slice(0, 7) || repo.name
+                  : repo.branch || repo.name;
+                const canClean =
+                  onRemoveWorktree !== undefined &&
+                  repo.kind === "worktree" &&
+                  repo.isMainWorktree !== true &&
+                  repo.managedWorktree === true;
+                return (
+                  <div
+                    key={repo.repoRoot}
+                    className={
+                      isActive ? `${css.worktreeRow} ${css.worktreeRowActive}` : css.worktreeRow
+                    }
+                    role="treeitem"
+                    tabIndex={0}
+                    aria-selected={isActive}
+                    data-worktree-row={repo.repoRoot}
+                    title={t("worktrees.switchTooltip", {
+                      name: label,
+                      path: repo.displayPath,
+                    })}
+                    onClick={() => onActivateRepo(repo.repoRoot)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.target === event.currentTarget &&
+                        (event.key === "Enter" || event.key === " ")
+                      ) {
+                        event.preventDefault();
+                        onActivateRepo(repo.repoRoot);
+                      }
+                    }}
+                  >
+                    <GitBranchIcon size={12} className={css.worktreeIcon} />
+                    <span className={css.worktreeLabel}>{label}</span>
+                    {repo.kind === "current" && (
+                      <span className={css.worktreeTag}>{t("worktrees.badgeCurrent")}</span>
+                    )}
+                    {repo.isMainWorktree === true && (
+                      <span className={css.worktreeTag}>{t("worktrees.badgeMain")}</span>
+                    )}
+                    {repo.managedWorktree === true && (
+                      <span className={css.worktreeTagManaged}>{t("worktrees.badgeManaged")}</span>
+                    )}
+                    {canClean && (
+                      <Tooltip label={t("worktrees.removeAction")} side="left" portal>
+                        <button
+                          type="button"
+                          className={css.worktreeRemoveBtn}
+                          data-worktree-remove-btn=""
+                          disabled={isBusy}
+                          aria-label={t("worktrees.removeAction")}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setPendingRollback(null);
+                            setPendingWorktreeRemove({ repo, dirty: false });
+                          }}
+                        >
+                          <TrashIcon size={12} />
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
         )}
 
         {/* Collapsible Stashed Changes section (shown when stashes exist or toolbar toggled) */}

@@ -11,8 +11,11 @@ import {
   resolveMemberSidebarVisibilityTooltipKey,
   resolveThinkingOptionsForSnapshot,
 } from "../src/client/groups/GroupMemberManagement.tsx";
-import { en as groupsEn, zh as groupsZh } from "../src/client/groups/locales.ts";
-import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../src/client/roles/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
+import groupsZh from "../src/client/groups/locales/zh.json";
+import rolesEn from "../src/client/roles/locales/en.json";
+import rolesZh from "../src/client/roles/locales/zh.json";
+import { type RolesLocaleKey } from "../src/client/roles/locales.ts";
 import { resolveRoleThinkingEfforts } from "../src/client/roles/RoleEditorDrawer.tsx";
 import {
   formatRoleThinkingEffortLabel,

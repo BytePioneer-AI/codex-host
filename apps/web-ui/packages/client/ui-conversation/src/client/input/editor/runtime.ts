@@ -10,8 +10,14 @@ import {
   undoNoScroll,
 } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
-import { Slice, type Node } from "prosemirror-model";
-import { EditorState, Selection, type Transaction } from "prosemirror-state";
+import { Fragment, Slice, type Mark, type Node } from "prosemirror-model";
+import {
+  EditorState,
+  NodeSelection,
+  Selection,
+  TextSelection,
+  type Transaction,
+} from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import type {
   DraftEditorHandle,
@@ -38,6 +44,7 @@ import { decorations, decorationsPlugin, type Lexicon } from "./decorations-plug
 import { looksLikeMarkdown, parseMarkdownToDoc, serializeSliceToText } from "./markdown-codec.ts";
 import {
   insertLineBreak,
+  normalizeLeadingBlockToParagraph,
   splitMarkdownListItem,
   unwrapMarkdownBlockOnBackspace,
 } from "./markdown-commands.ts";
@@ -298,11 +305,16 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     this.view?.focus();
   }
 
-  private readonly chip = (ref: ReferenceInsert): Node =>
-    schema.node("reference_chip", {
-      ...ref,
-      occurrenceId: ++this.occurrenceSeq,
-    });
+  private readonly chip = (ref: ReferenceInsert, marks?: readonly Mark[]): Node =>
+    schema.node(
+      "reference_chip",
+      {
+        ...ref,
+        occurrenceId: ++this.occurrenceSeq,
+      },
+      undefined,
+      marks,
+    );
 
   private apply(tr: Transaction | null, native = false, independent = false): boolean {
     if (!tr) return false;
@@ -415,7 +427,32 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     return this.apply($replaceDetectSpanWithText(this.state.tr, span, text));
   }
 
+  replaceCommandClaim(span: EditSelection, token: string): boolean {
+    const tr = $replaceDetectSpanWithText(this.state.tr, span, token);
+    if (!tr) return false;
+    normalizeLeadingBlockToParagraph(tr);
+    const caret = Math.min(1 + Fragment.fromArray(inlineText(token)).size, tr.doc.content.size);
+    tr.setSelection(TextSelection.create(tr.doc, caret));
+    return this.apply(tr.scrollIntoView());
+  }
+
   insertAsyncText(span: EditSelection, text: string): boolean {
+    const sel = this.state.selection;
+    const caret = this.projection.selection;
+    if (
+      sel instanceof NodeSelection &&
+      sel.node.isBlock &&
+      sel.node.isLeaf &&
+      caret !== null &&
+      span.start === caret.start &&
+      span.end === caret.end
+    ) {
+      const block = schema.node("paragraph", null, inlineText(cleanText(text)));
+      const tr = this.state.tr.replaceSelectionWith(block);
+      const pos = Math.min(sel.from + 1 + block.content.size, tr.doc.content.size);
+      tr.setSelection(TextSelection.create(tr.doc, pos));
+      return this.apply(tr, false, true);
+    }
     return this.apply($replaceDetectSpanWithText(this.state.tr, span, text), false, true);
   }
 

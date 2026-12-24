@@ -1,0 +1,13 @@
+{
+  "history.back": "Back",
+  "history.forward": "Forward",
+  "panels.customizeHeading": "Show in sidebar",
+  "panels.label": "Global panels",
+  "panels.settings.description": "Choose which global entries stay visible in the sidebar. Restore hidden entries here or by right-clicking the top sidebar navigation area.",
+  "panels.settings.reset": "Reset defaults",
+  "panels.settings.title": "Sidebar navigation entries",
+  "session.new": "New Session",
+  "session.new.label": "New session",
+  "toggle.collapse": "Collapse sidebar",
+  "toggle.open": "Open sidebar"
+}

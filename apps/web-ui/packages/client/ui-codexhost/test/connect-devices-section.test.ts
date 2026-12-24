@@ -8,7 +8,7 @@ import {
   resolveRemotePeerUpgradeDisplay,
   upgradePhaseLabel,
 } from "../src/client/RemotePeersPanel.tsx";
-import { en, zh } from "../src/client/locales.ts";
+import { en, zh } from "./locale-test-dicts.ts";
 import {
   buildRelayV2AccessLink,
   decodeCompactRelayV2Fragment,
@@ -81,6 +81,36 @@ describe("relay-v2-link encoding, decoding, and display formatting", () => {
     expect(formatRelayV2LinkDisplay(officialLink)).toBe(
       "https://app.chost.dev/#v=2&host=aaaaaaaaaa…",
     );
+
+    // Non-default official nodes (*.n.chost.dev and catalog official domains) also omit &r= permanently.
+    for (const [relayUrl, officialNodeUrls] of [
+      ["https://hk-1.n.chost.dev", undefined],
+      ["https://jp-1.n.chost.dev", undefined],
+      ["https://sg-1.custom-official.chost.dev", ["https://sg-1.custom-official.chost.dev"]],
+    ] as const) {
+      const nodeLink = buildRelayV2AccessLink({
+        entryUrl: `https://app.chost.dev/#v=2&relay=${encodeURIComponent(relayUrl)}&host=${hostId}`,
+        relayUrl,
+        hostId,
+        secret: key,
+        officialNodeUrls,
+      });
+      expect(nodeLink).toMatch(/^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}$/);
+      expect(nodeLink).not.toContain("&r=");
+      expect(parseRelayV2AccessLink(nodeLink)?.relayUrl).toBe("https://ws.chost.dev");
+    }
+
+    // Legacy links with &r=hk-1.n.chost.dev and #v=2&relay=... remain 100% parseable.
+    const compactPayload = officialLink.split("#")[1]!;
+    expect(
+      parseRelayV2AccessLink(`https://app.chost.dev/#${compactPayload}&r=hk-1.n.chost.dev`)
+        ?.relayUrl,
+    ).toBe("https://hk-1.n.chost.dev");
+    expect(
+      parseRelayV2AccessLink(
+        `https://app.chost.dev/#v=2&relay=${encodeURIComponent("https://jp-1.n.chost.dev")}&host=${hostId}&key=${key}`,
+      )?.relayUrl,
+    ).toBe("https://jp-1.n.chost.dev");
 
     // Self-hosted compact with IP + SPKI pin + name preserves &r, &p, &n outside the 48-byte blob.
     const selfIpLink = buildRelayV2AccessLink({

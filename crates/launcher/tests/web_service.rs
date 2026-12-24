@@ -1317,6 +1317,27 @@ fn shared_host_supervisor_keeps_portable_desktop_discoverable() {
     assert!(environment["CODEXHOST_INSTALL_ROOT"].is_null());
 }
 
+#[cfg(target_os = "macos")]
+fn updater_launchd_labels() -> std::collections::HashSet<String> {
+    let uid_output = Command::new("/usr/bin/id").arg("-u").output().unwrap();
+    assert!(uid_output.status.success());
+    let uid = String::from_utf8_lossy(&uid_output.stdout)
+        .trim()
+        .to_owned();
+    let domain = Command::new("/bin/launchctl")
+        .args(["print", &format!("gui/{uid}")])
+        .output()
+        .unwrap();
+    if !domain.status.success() {
+        return Default::default();
+    }
+    String::from_utf8_lossy(&domain.stdout)
+        .split_whitespace()
+        .filter(|label| label.starts_with("ai.bytepioneer.codexhost.updater."))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(unix)]
 #[test]
 fn service_supervisor_hands_off_once_and_can_retry_without_desktop() {
@@ -1327,6 +1348,8 @@ fn service_supervisor_hands_off_once_and_can_retry_without_desktop() {
             let _ = fs::write(&self.0, "finish");
         }
     }
+    #[cfg(target_os = "macos")]
+    let existing_updaters = updater_launchd_labels();
     let fixture = Fixture::new();
     let installed = fixture.installed_launcher();
     let started = {
@@ -1479,22 +1502,10 @@ setInterval(() => {{
                 snapshot.process_group_id, updater,
                 "macOS updater must lead its own process group"
             );
-            let uid_output = Command::new("/usr/bin/id").arg("-u").output().unwrap();
-            assert!(uid_output.status.success());
-            let uid = String::from_utf8_lossy(&uid_output.stdout)
-                .trim()
-                .to_owned();
-            let domain = Command::new("/bin/launchctl")
-                .args(["print", &format!("gui/{uid}")])
-                .output()
-                .unwrap();
-            if domain.status.success() {
-                let listing = String::from_utf8_lossy(&domain.stdout);
-                assert!(
-                    !listing.contains("ai.bytepioneer.codexhost.updater."),
-                    "trampoline launchd job must be unloaded before handoff completes so loginwindow cannot attribute it to an app coalition"
-                );
-            }
+            assert!(
+                updater_launchd_labels().is_subset(&existing_updaters),
+                "trampoline launchd job must be unloaded before handoff completes so loginwindow cannot attribute it to an app coalition"
+            );
         }
         if attempt == 2 {
             let stopped = fixture.command("host", "stop").output().unwrap();

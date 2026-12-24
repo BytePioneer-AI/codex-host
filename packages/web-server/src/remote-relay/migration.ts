@@ -7,6 +7,8 @@ import type { PeerHostManager } from "../peer-host-manager.ts";
 import { classifyPeerTransport, isRelayV2PeerRecord, isSshPeerRecord } from "../peer-host-store.ts";
 import { sanitizePairingError } from "../peer-pairing.ts";
 import { formatRelayV2AccessUrl, parseRelayV2SetupLink } from "../remote-relay-v2/links.ts";
+import { OFFICIAL_RELAY_V2_URL } from "./settings.ts";
+import { normalizeNodeUrlKey } from "./v2-pinned-channel.ts";
 import type { RemoteRelay } from "./state.ts";
 
 const DEFAULT_UPGRADE_POLL_INTERVAL_MS = 1_000;
@@ -586,4 +588,38 @@ export async function runRelayV2Migration(
       error: message,
     });
   }
+}
+
+export function formatStagedRelayV2PairingUrl(
+  pending: {
+    readonly alreadyV2: boolean;
+    readonly kind: c.WebRelayKind;
+    readonly relayUrl: string;
+    readonly webEntryUrl: string;
+    readonly hostId: string;
+    readonly pin?: string | undefined;
+    readonly supportsCompactLink?: boolean | undefined;
+  },
+  secret: string,
+  officialCatalogUrls: readonly string[],
+): string {
+  const preserveStagedRelayUrl =
+    !pending.alreadyV2 &&
+    pending.kind === "official" &&
+    normalizeNodeUrlKey(pending.relayUrl) !== normalizeNodeUrlKey(OFFICIAL_RELAY_V2_URL);
+  return formatRelayV2AccessUrl({
+    webEntryUrl: pending.webEntryUrl,
+    relayUrl: pending.relayUrl,
+    hostId: pending.hostId,
+    key: secret,
+    pin: pending.pin,
+    ...(pending.kind === "official" && !preserveStagedRelayUrl
+      ? { officialNodeUrls: officialCatalogUrls }
+      : {}),
+    ...(preserveStagedRelayUrl
+      ? { compact: false }
+      : pending.supportsCompactLink
+        ? { compact: true }
+        : {}),
+  });
 }

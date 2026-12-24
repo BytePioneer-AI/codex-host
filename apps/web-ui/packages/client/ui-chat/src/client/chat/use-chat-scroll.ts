@@ -60,6 +60,7 @@ import {
   registerReflowScrollWriter,
   scrollMetrics,
 } from "./scroll-metrics.ts";
+import { isEditableTarget, listenForCommandOpen } from "./scroll-input.ts";
 import { sessionRowSizeCache } from "./session-row-sizes.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
 import { estimateChatRowSize, type ChatRowLayout, type ChatVirtualRow } from "./virtual-rows.ts";
@@ -190,15 +191,6 @@ export interface ChatScrollController {
   readonly revealResponseAnnotation: (annotation: DraftResponseAnnotation) => boolean;
   readonly loadEarlier: () => void;
   readonly returnToBottom: () => void;
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return (
-    target.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
-    ) !== null
-  );
 }
 
 function isIOSWebKit(): boolean {
@@ -1119,6 +1111,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       window.removeEventListener("pointercancel", releaseScrollbarHold, true);
     };
 
+    const stopCommandListener = listenForCommandOpen(el, () => {
+      if (policyRef.current.mode !== "following") return;
+      cancelPendingNavigation();
+      cancelWidthResizeRecovery();
+      dispatchPolicy({ type: "pause", metrics: scrollMetrics(el) });
+      schedulePersistReadingPosition();
+    });
     const onWheel = (event: WheelEvent): void => {
       if (event.ctrlKey || event.deltaY === 0) return;
       if (innerScrollerCanConsumeVertical(event.target, el, event.deltaY < 0 ? "up" : "down")) {
@@ -1250,6 +1249,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
     return () => {
       releaseScrollbarHold();
+      stopCommandListener();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);

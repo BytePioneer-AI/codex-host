@@ -1,0 +1,19 @@
+{
+  "chip.exitFailed": "退出計畫模式失敗",
+  "chip.label": "計畫",
+  "chip.on.aria": "計畫模式已開啟，按下關閉",
+  "chip.on.title": "計畫模式已開啟 — 點選關閉（/plan off）",
+  "preview.action": "開啟",
+  "preview.document": "計畫 · Markdown",
+  "preview.expired": "暫存計畫預覽已失效，請從仍在等待核准的卡片重新開啟。",
+  "preview.failed": "無法讀取計畫",
+  "preview.full": "檢視全文",
+  "preview.historyUnavailable": "無法讀取對話歷程",
+  "preview.invalidAddress": "計畫地址無效",
+  "preview.loading": "正在讀取計畫…",
+  "preview.notFound": "找不到這份計畫",
+  "preview.open": "在側邊欄開啟計畫",
+  "preview.openNamed": "開啟計畫：{title}",
+  "preview.title": "計畫",
+  "preview.unavailable": "計畫預覽無法使用"
+}

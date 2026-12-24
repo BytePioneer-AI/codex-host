@@ -145,6 +145,9 @@ export function resolveRelayV2JumpTarget(
       hostId,
       secret: ctx.secret,
       pin: relay.kind === "self-hosted" ? relay.v2CustomPin : undefined,
+      ...(relay.kind === "official" && relay.v2Nodes
+        ? { officialNodeUrls: relay.v2Nodes.map((node) => node.url) }
+        : {}),
     });
     return { v2Link, hostId };
   }

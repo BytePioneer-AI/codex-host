@@ -2,6 +2,8 @@ package ai.bytepioneer.codexhost.android
 
 import android.content.Context
 import android.webkit.CookieManager
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.webkit.ProfileStore
@@ -9,6 +11,7 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.SingleProfileIsolation
 import ai.bytepioneer.codexhost.android.core.SingleProfileOwnerStore
@@ -47,6 +50,30 @@ internal object BrowserBoundary {
 
     fun injectThemeSyncFallback(view: WebView) {
         view.evaluateJavascript(WebChromeThemeSyncScript.SCRIPT, null)
+    }
+
+    fun installMobileBridgeShim(view: WebView, origin: Origin): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        WebViewCompat.addDocumentStartJavaScript(view, NativeBridgeScript.MOBILE_SHIM_SCRIPT, setOf(origin.address))
+        return true
+    }
+
+    fun installPinnedRelayWebSocketShim(
+        view: WebView,
+        entryOrigin: Origin,
+        relayOrigin: Origin,
+        pin: String,
+    ) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        WebViewCompat.addDocumentStartJavaScript(
+            view,
+            NativeBridgeScript.pinnedRelayWebSocketShimScript(relayOrigin, pin),
+            setOf(entryOrigin.address),
+        )
+    }
+
+    fun injectMobileBridgeShimFallback(view: WebView) {
+        view.evaluateJavascript(NativeBridgeScript.MOBILE_SHIM_SCRIPT, null)
     }
 
     fun cookiesFor(id: String): CookieManager =
@@ -153,6 +180,47 @@ internal object BrowserBoundary {
 
     private var initialized = false
     private var owner: Any? = null // Accessed on the main thread; only the latest session may reset the proxy.
+    private var serviceWorkerOwner: Any? = null // Accessed on the main thread; tracks active pinned SW interception.
+    private var serviceWorkerController: ServiceWorkerController? = null // Accessed on the main thread.
+
+    private fun serviceWorkerControllerFor(profileId: String): ServiceWorkerController =
+        if (supportsMultiProfile()) {
+            ProfileStore.getInstance().getOrCreateProfile(profileId).serviceWorkerController
+        } else {
+            ServiceWorkerController.getInstance()
+        }
+
+    fun installPinnedServiceWorkerClient(
+        session: Any,
+        profileId: String,
+        client: ServiceWorkerClient,
+    ) {
+        if (
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+        ) {
+            return
+        }
+        val controller = serviceWorkerControllerFor(profileId)
+        val previousOwner = serviceWorkerOwner
+        val previousController = serviceWorkerController
+        if (previousOwner != null && previousOwner !== session && previousController != null && previousController !== controller) {
+            previousController.setServiceWorkerClient(null)
+        }
+        serviceWorkerOwner = session
+        serviceWorkerController = controller
+        controller.setServiceWorkerClient(client)
+    }
+
+    fun clearPinnedServiceWorkerClient(session: Any) {
+        if (serviceWorkerOwner !== session) return
+        val controller = serviceWorkerController
+        serviceWorkerOwner = null
+        serviceWorkerController = null
+        if (controller != null && WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+            controller.setServiceWorkerClient(null)
+        }
+    }
 
     suspend fun initialize(executor: Executor) {
         if (initialized) return

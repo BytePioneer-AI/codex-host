@@ -183,12 +183,15 @@
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   --dsh-group-avatar-ring: var(--dsh-row-surface);
   position: relative;
+  isolation: isolate;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 7px;
   min-height: 30px;
   padding: 0 8px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
+  background-color: transparent;
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -200,10 +203,20 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.row:hover,
+.row:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4%,
+    var(--dsw-specific-sidebar-fill)
+  );
+}
+
 .row.menuOpen {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-hover);
-  --dsh-group-avatar-ring: color-mix(
+  background: var(--dsh-row-surface);
+}
+
+.row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible)) {
+  --dsh-row-surface: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 4%,
     var(--dsw-specific-sidebar-fill)
@@ -211,11 +224,15 @@
   background: var(--dsh-row-surface);
 }
 
+:global([role="tree"]:not([data-glide-active="true"]))
+  .row[data-row-key]:not(.selected):not(.menuOpen):is(:focus-visible, :has(:focus-visible)) {
+  background: var(--dsh-row-surface);
+}
+
 .row.selected {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
-  --dsh-group-avatar-ring: color-mix(
+  --dsh-row-surface: color-mix(
     in srgb,
-    var(--dsw-alias-label-primary) 7%,
+    var(--dsw-alias-label-primary) 6%,
     var(--dsw-specific-sidebar-fill)
   );
   background: var(--dsh-row-surface);
@@ -223,24 +240,42 @@
   font-weight: 500;
 }
 
-.row.selected:hover {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
-  --dsh-group-avatar-ring: color-mix(
+.row.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(
     in srgb,
-    var(--dsw-alias-label-primary) 7%,
+    var(--dsw-alias-label-primary) 8%,
     var(--dsw-specific-sidebar-fill)
   );
 }
 
-:global(body[data-ds-dark-theme]) .row.selected,
-:global(body[data-ds-dark-theme]) .row.selected:hover {
-  --dsh-group-avatar-ring: var(--dsw-specific-sidebar-nav-item-active);
+@media (hover: hover) {
+  .row[data-row-key][data-hovered="true"] {
+    --dsh-row-surface: color-mix(
+      in srgb,
+      var(--dsw-alias-label-primary) 4%,
+      var(--dsw-specific-sidebar-fill)
+    );
+  }
+
+  /* Fallback hover fill when the list's compositor glide capsule is inactive. */
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .row[data-row-key]:not(.selected):not(.menuOpen)[data-hovered="true"] {
+    background: var(--dsh-row-surface);
+  }
+
+  .row.selected[data-hovered="true"],
+  .row.selected:not([data-row-key]):hover {
+    --dsh-row-surface: color-mix(
+      in srgb,
+      var(--dsw-alias-label-primary) 8%,
+      var(--dsw-specific-sidebar-fill)
+    );
+  }
 }
 
 :global(body[data-codexhost-wallpaper]) .row {
   --dsh-row-surface: transparent;
   --dsh-group-avatar-ring: var(--dsw-alias-border-l2);
-  background: var(--dsh-row-surface);
 }
 
 :global(body[data-codexhost-wallpaper]) .row:is(:focus-visible, :has(:focus-visible), .menuOpen) {
@@ -257,11 +292,13 @@
 }
 
 @media (hover: hover) {
-  :global(body[data-codexhost-wallpaper]) .row:hover {
+  :global(body[data-codexhost-wallpaper]) .row[data-row-key][data-hovered="true"],
+  :global(body[data-codexhost-wallpaper]) .row:not([data-row-key]):hover {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
   }
 
-  :global(body[data-codexhost-wallpaper]) .row.selected:hover {
+  :global(body[data-codexhost-wallpaper]) .row.selected[data-hovered="true"],
+  :global(body[data-codexhost-wallpaper]) .row.selected:not([data-row-key]):hover {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }
@@ -368,19 +405,15 @@
   margin-inline-start: auto;
 }
 
-.trailingSlot {
-  display: grid;
+.rowActions {
+  flex: none;
+  display: inline-flex;
   align-items: center;
-  justify-items: end;
-  min-width: 22px;
-}
-
-.trailingSlot > * {
-  grid-area: 1 / 1;
+  gap: 2px;
 }
 
 .expandTrigger {
-  display: none;
+  display: grid;
   place-items: center;
   width: 22px;
   height: 22px;
@@ -391,12 +424,8 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
-    background 120ms ease,
-    color 120ms ease;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen, .expanded) .expandTrigger {
-  display: grid;
+    background var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease;
 }
 
 /* A sidebar extension can mount its own disclosure over the avatars. */
@@ -411,7 +440,7 @@
 
 .expandChevron {
   flex-shrink: 0;
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .expandChevronCollapsed {
@@ -424,6 +453,7 @@
   justify-content: flex-end;
   gap: 5px;
   min-width: 22px;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .statusCluster {
@@ -434,12 +464,6 @@
 
 .statusCluster [data-state="done"] {
   color: var(--dsw-alias-state-business-primary);
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
 }
 
 .memberCount {
@@ -460,20 +484,102 @@
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .menuTrigger {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
+  transition:
+    background var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease;
 }
 
 .menuTrigger:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rowActions {
+    position: absolute;
+    inset-inline-end: 8px;
+    top: 50%;
+    z-index: 1;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(-50%);
+    background: var(--dsh-row-surface);
+    border-radius: var(--dsw-radius-sm);
+    transition: none;
+  }
+
+  .rowActions::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 100%;
+    width: 12px;
+    background: linear-gradient(to right, transparent, var(--dsh-row-surface));
+    pointer-events: none;
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .metaCluster,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .metaCluster {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  :global(body[data-codexhost-wallpaper]) .rowActions {
+    background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 82%, transparent);
+  }
+
+  :global(body[data-codexhost-wallpaper])
+    .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  :global(body[data-codexhost-wallpaper])
+    .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  :global(body[data-codexhost-wallpaper])
+    [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+
+  :global(body[data-codexhost-wallpaper]) .rowActions::before {
+    display: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .rowActions {
+    transform: translateY(-50%) translateX(4px);
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    transform: translateY(-50%) translateX(0);
+    transition:
+      opacity var(--dsw-duration-fast) ease,
+      transform var(--dsw-duration-fast) var(--dsw-ease-out),
+      visibility 0s linear 0s;
+  }
 }
 
 .dangerItem {
@@ -499,8 +605,17 @@
     min-height: 44px;
   }
 
-  .trailingSlot {
-    display: contents;
+  .rowActions {
+    position: static;
+    transform: none;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    background: transparent;
+  }
+
+  .rowActions::before {
+    display: none;
   }
 
   .expandTrigger,
@@ -508,20 +623,9 @@
     display: grid;
     width: 44px;
     height: 44px;
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
   }
 
   .metaCluster {
-    order: -1;
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-  }
-
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
-    display: inline-flex;
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
@@ -552,8 +656,17 @@
   min-height: 44px;
 }
 
-:global([data-phone-drawer]) .trailingSlot {
-  display: contents;
+:global([data-phone-drawer]) .rowActions {
+  position: static;
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  background: transparent;
+}
+
+:global([data-phone-drawer]) .rowActions::before {
+  display: none;
 }
 
 :global([data-phone-drawer]) .expandTrigger,
@@ -561,22 +674,9 @@
   display: grid;
   width: 44px;
   height: 44px;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
 }
 
 :global([data-phone-drawer]) .metaCluster {
-  order: -1;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-:global([data-phone-drawer])
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
-  .metaCluster {
-  display: inline-flex;
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -586,7 +686,9 @@
   .heading,
   .chevron,
   .addButton,
-  .expandChevron {
+  .expandChevron,
+  .metaCluster,
+  .rowActions {
     animation: none;
     transition: none;
   }

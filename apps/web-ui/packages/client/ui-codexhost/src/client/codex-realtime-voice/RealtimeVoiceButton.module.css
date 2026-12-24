@@ -1,0 +1,123 @@
+.status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.controls {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  vertical-align: middle;
+}
+
+.controls[data-call] {
+  padding-inline: 2px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-bg-module-platform),
+    var(--dsw-alias-label-primary) 6%
+  );
+  color: var(--dsw-alias-label-primary);
+}
+
+.controls .button,
+.indicator {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.controls .button {
+  padding: 0;
+}
+
+.controls[data-call] .button {
+  border-radius: var(--dsw-radius-pill);
+}
+
+.indicator {
+  display: inline-grid;
+  place-items: center;
+}
+
+.wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.wave > span {
+  width: 2px;
+  height: 8px;
+  border-radius: var(--dsw-radius-pill);
+  background: currentColor;
+}
+
+.wave > span:nth-child(2) {
+  height: 13px;
+}
+
+.wave > span:nth-child(3) {
+  height: 10px;
+}
+
+.wave > span:nth-child(4) {
+  height: 6px;
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .controls .button {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+:global([data-phone]) .controls .button {
+  width: 44px;
+  height: 44px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spinner,
+  .button[data-phase="ending"] svg {
+    animation: spin calc(4 * var(--dsw-duration-normal)) linear infinite;
+  }
+
+  .wave > span {
+    animation: wave calc(5 * var(--dsw-duration-slow)) ease-in-out infinite;
+  }
+
+  .wave > span:nth-child(2) {
+    animation-delay: calc(-3 * var(--dsw-duration-normal));
+  }
+
+  .wave > span:nth-child(3) {
+    animation-delay: calc(-1 * var(--dsw-duration-normal));
+  }
+
+  .wave > span:nth-child(4) {
+    animation-delay: calc(-4 * var(--dsw-duration-normal));
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes wave {
+  0%,
+  100% {
+    transform: scaleY(0.68);
+  }
+
+  50% {
+    transform: scaleY(1.06);
+  }
+}

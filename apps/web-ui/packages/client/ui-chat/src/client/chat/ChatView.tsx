@@ -29,7 +29,8 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { assertNever } from "@deepseek-ai/dsh-util-values";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
-import type { ChatSnapshot } from "../contract/snapshot.ts";
+import type { ChatSnapshot, CommandNode } from "../contract/snapshot.ts";
+import type { ManualCompactionChatData } from "../contract/chat-nodes.ts";
 import {
   PendingSteeringBubble,
   PendingSubmissionBubble,
@@ -54,7 +55,11 @@ import {
   WEB_HANDOFF_PROJECTION,
   WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
-import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type {
+  NativeThreadProgress,
+  ThreadHandoffMetadata,
+  WebRealtimeTranscriptProjection,
+} from "@codexhost/shared-contracts";
 import {
   fileMediaUrl,
   resolveWorkspacePath,
@@ -63,7 +68,21 @@ import {
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
 import { useMessageFork } from "./use-message-fork.ts";
-import { SelectionActions } from "./SelectionActions.tsx";
+import {
+  isCompletedAnswerHost,
+  SelectionActions,
+  type SelectionAnnotationDraft,
+  type SelectionExtraAction,
+} from "./SelectionActions.tsx";
+
+/** Cancelable window event dispatched when the user asks about a main-chat selection in a Side Chat. */
+export const SIDE_CHAT_QUOTE_ASK_EVENT = "codexhost:side-chat-quote-ask" as const;
+
+export interface SideChatQuoteAskDetail {
+  readonly sessionId: string;
+  readonly text: string;
+  readonly action: "ask";
+}
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
@@ -73,7 +92,10 @@ import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
+import { ChatFindBar, useChatFind } from "./find/ChatFindBar.tsx";
 import css from "./ChatView.module.css";
+import messageCss from "./MessageItem.module.css";
+import assistantCss from "./AssistantMarkdown.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
@@ -86,8 +108,11 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     codexhostHandoff: ThreadHandoffMetadata | null;
     /** Last confirmed progress of an active native Codex Turn. */
     codexhostThreadProgress: NativeThreadProgress | null;
+    codexhostRealtimeTranscript: WebRealtimeTranscriptProjection;
   }
 }
+
+const NOOP_FLUSH_TAIL_HYDRATION = (): void => {};
 
 /** Resolve a remote-peer image path to the Hub file proxy without touching local workspace roots. */
 function remotePeerFileMediaUrl(
@@ -141,6 +166,15 @@ function observedInputs(
   let lastInputTurn: number | undefined;
   for (const key of order) {
     const node = nodes.get(key);
+    if (node?.kind === "command" || node?.kind === "manual-compaction") {
+      const command =
+        node.kind === "command"
+          ? (node.data as CommandNode)
+          : (node.data as ManualCompactionChatData).command;
+      if (command.source?.kind === "user" && command.source.rpcId)
+        observed.add(command.source.rpcId);
+      continue;
+    }
     if (
       node === undefined ||
       (node.kind !== "user" && node.kind !== "steering" && node.kind !== "turn-trigger")
@@ -394,6 +428,37 @@ export function ChatView({
     !removed &&
     (subagent === null ||
       (subagent.address.mode === "continuable" && subagent.parentAvailable === true));
+  const canAskInSideChat =
+    canAnnotate &&
+    subagent === null &&
+    !sessionId.startsWith("draft-") &&
+    !sessionId.startsWith("web-remote:");
+  const askInSideChat = useCallback(
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
+      const trimmed = draft.text.trim();
+      if (!trimmed || typeof window === "undefined" || !isCompletedAnswerHost(host)) return false;
+      const event = new CustomEvent<SideChatQuoteAskDetail>(SIDE_CHAT_QUOTE_ASK_EVENT, {
+        cancelable: true,
+        detail: { sessionId, text: trimmed, action: "ask" },
+      });
+      return !window.dispatchEvent(event) || event.defaultPrevented;
+    },
+    [sessionId],
+  );
+  const selectionExtraActions = useMemo<readonly SelectionExtraAction[] | undefined>(
+    () =>
+      canAskInSideChat
+        ? [
+            {
+              id: "ask-in-side-chat",
+              label: t("selection.askInSideChat"),
+              available: isCompletedAnswerHost,
+              onSelect: askInSideChat,
+            },
+          ]
+        : undefined,
+    [askInSideChat, canAskInSideChat, t],
+  );
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
@@ -588,12 +653,14 @@ export function ChatView({
   const showRewindError = messageRewind.error !== null || messageRewind.sessionError !== null;
   const showSyncing = openState === "loading" && order.length > 0;
 
+  const realtimeTranscript = useProjection("codexhostRealtimeTranscript");
   const rows = useMemo(
     () =>
       buildVirtualRows({
         sessionId,
         entries,
         nodeStore,
+        realtimeTranscript,
         groupedView,
         chatStoreState,
         foldCompleted,
@@ -611,6 +678,7 @@ export function ChatView({
       sessionId,
       entries,
       nodeStore,
+      realtimeTranscript,
       groupedView,
       chatStoreState,
       foldCompleted,
@@ -651,7 +719,8 @@ export function ChatView({
     sessionId,
     rows,
     pinnedRowKeys,
-    displayReady: openState === "open" || order.length > 0,
+    displayReady:
+      openState === "open" || order.length > 0 || Boolean(realtimeTranscript?.messages.length),
     historyReady: openState === "open",
     firstSeq,
     hasMore,
@@ -908,6 +977,20 @@ export function ChatView({
             t={t}
           />
         );
+      case "voice-transcript":
+        return row.message.role === "user" ? (
+          <div className={messageCss.userRow} data-voice-transcript="user">
+            <div className={messageCss.userStack}>
+              <div className={messageCss.bubble} data-user-bubble="">
+                {row.message.text}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={assistantCss.body} data-voice-transcript="assistant">
+            <div className={css.voiceTranscriptText}>{row.message.text}</div>
+          </div>
+        );
       case "submission":
         return (
           <PendingSubmissionBubble
@@ -982,6 +1065,55 @@ export function ChatView({
     totalSize - ((lastItem?.end ?? scroll.scrollMargin) - scroll.scrollMargin),
   );
 
+  const revealFindTarget = useCallback(
+    (target: {
+      readonly seq?: number;
+      readonly messageId?: string;
+      readonly query?: string;
+      readonly snippet?: string;
+    }): boolean => {
+      const resolved = findMessageRevealTarget({
+        entries,
+        groupedView,
+        nodeStore,
+        messageId: target.messageId,
+        seq: target.seq,
+        query: target.query ?? "",
+        snippet: target.snippet ?? "",
+      });
+      if (resolved === null) return false;
+      if (resolved.turnToExpand !== undefined) {
+        actions.setTurnProcessOpen(
+          resolved.turnToExpand.turn,
+          resolved.turnToExpand.answerStep,
+          true,
+        );
+      }
+      if (resolved.groupKeyToExpand !== undefined) {
+        virtualUiState.setGroupOpen(resolved.groupKeyToExpand, true);
+      }
+      return scroll.revealRowByKey(resolved.rowKey, "center");
+    },
+    [actions, entries, groupedView, nodeStore, scroll, virtualUiState],
+  );
+
+  const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}`;
+  const hasUnmountedRows = virtualItems.length < rows.length;
+  const find = useChatFind({
+    sessionId,
+    openState,
+    hasMore,
+    virtualized: hasUnmountedRows,
+    firstSeq,
+    renderedCount: virtualItems.length,
+    renderedKey: virtualWindowKey,
+    scopeRef: frameRef,
+    columnRef: scroll.columnRef,
+    loadThrough,
+    flushTailHydration: NOOP_FLUSH_TAIL_HYDRATION,
+    revealTarget: revealFindTarget,
+  });
+
   return (
     <ImageLightboxGalleryProvider
       scopeKey={sessionId}
@@ -992,7 +1124,8 @@ export function ChatView({
       onInsertAnnotatedImage={canAnnotate ? undefined : null}
     >
       <ChatVirtualStateContext.Provider value={virtualUiState}>
-        <div ref={frameRef} className={css.frame} data-chat-virtualized="">
+        <div ref={frameRef} className={css.frame} data-chat-virtualized="" data-chat-find-scope="">
+          <ChatFindBar find={find} t={t} />
           {scroll.initialized && (
             <TurnNavigator
               variant="primary"
@@ -1141,6 +1274,7 @@ export function ChatView({
                 unavailable: t("selection.commentUnavailable"),
               }}
               onAdd={attachSelection}
+              extraActions={selectionExtraActions}
               container={scroll.columnRef}
             />
           )}

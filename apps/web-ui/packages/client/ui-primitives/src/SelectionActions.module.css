@@ -3,10 +3,11 @@
   z-index: 30;
   display: flex;
   padding: 2px;
-  background: var(--dsw-alias-button-primary-fill);
-  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-tooltip-bg);
+  color: var(--dsw-static-neutral-bluish-00);
   border-radius: 9999px;
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 16%, transparent);
+  corner-shape: round;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-static-neutral-bluish-00) 14%, transparent);
   box-shadow: var(--dsw-shadow-lv3);
   animation: selection-island-in 170ms var(--dsw-ease-spring);
   overflow: hidden;
@@ -20,6 +21,7 @@
   padding: 0 10px;
   border: none;
   border-radius: 9999px;
+  corner-shape: round;
   background: transparent;
   color: inherit;
   font-family: var(--dsw-font-family);
@@ -102,6 +104,7 @@
   place-items: center;
   padding: 0 5px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(
     in srgb,
     var(--dsw-alias-state-business-primary) 14%,

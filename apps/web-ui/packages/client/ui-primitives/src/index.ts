@@ -197,7 +197,11 @@ export type {
   ResponseAnnotationMarksProps,
 } from "./ResponseAnnotationMarks.tsx";
 export { SelectionActions, selectionAnswerClassName } from "./SelectionActions.tsx";
-export type { SelectionActionsLabels, SelectionAnnotationDraft } from "./SelectionActions.tsx";
+export type {
+  SelectionActionsLabels,
+  SelectionAnnotationDraft,
+  SelectionExtraAction,
+} from "./SelectionActions.tsx";
 export { COMMENT_CARD_HEIGHT, SelectionCommentCard } from "./SelectionCommentCard.tsx";
 export type { SelectionCommentLabels } from "./SelectionCommentCard.tsx";
 export {
@@ -298,6 +302,8 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 /* ==================== Brand, Avatars & Icons ==================== */
 
+export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
+export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
@@ -312,6 +318,8 @@ export {
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export { EmptyCalendarIllustration } from "./EmptyCalendarIllustration.tsx";
+export type { EmptyCalendarIllustrationProps } from "./EmptyCalendarIllustration.tsx";
 export {
   ROLE_ACCENT_SWATCHES,
   knownRoleAvatar,
@@ -395,6 +403,16 @@ export {
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export {
+  triggerMobileHapticImpact,
+  triggerMobileHapticNotification,
+  triggerMobileHapticSelection,
+} from "./mobile-haptics.ts";
+export type {
+  MobileHapticImpactStyle,
+  MobileHapticNotificationType,
+  MobileHapticsBridge,
+} from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
 export { writeClipboard } from "./clipboard.ts";

@@ -12,7 +12,6 @@ import {
 import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js";
 import { handleRemoteConnectionsRequest } from "./remote-connections-request.js";
 import {
-  GROUPS_LIST_METHOD,
   ROLES_AVATAR_METHOD,
   ROLES_LIST_METHOD,
   catalogModelForRef,
@@ -22,7 +21,6 @@ import {
   decodeHarnessPluginRoute,
   harnessIdSchema,
   permissionModeFixedAtCreate,
-  type GroupsListResult,
   type HarnessCommandDescriptor,
   type HarnessEnablementGetResult,
   type HarnessInspection,
@@ -188,6 +186,7 @@ import {
 import {
   createDesktopGroupsRelay,
   createDesktopTreeRelay,
+  desktopGroupsClient,
   openLocalExtensionThread,
 } from "./desktop-extension-api.js";
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
@@ -5508,15 +5507,7 @@ export function installRendererBindingProbe(
   const treeRelay = createDesktopTreeRelay(
     (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
   );
-  groupsRelay = createDesktopGroupsRelay(() => {
-    const client = modelClientForHost("local");
-    if (!client?.sendDesktopSurfaceRequest || !client.subscribeGroupsChanged) return null;
-    return {
-      identity: client,
-      listGroups: () => client.sendDesktopSurfaceRequest!<GroupsListResult>(GROUPS_LIST_METHOD, {}),
-      subscribeGroupsChanged: (listener) => client.subscribeGroupsChanged!(() => listener()),
-    };
-  });
+  groupsRelay = createDesktopGroupsRelay(() => desktopGroupsClient(modelClientForHost("local")));
   const unbindDesktopExtensions = installDesktopExtensionHost().bind({
     ready: () =>
       !disposed && window.__codexhostRendererBindingProbeV1?.status().adapter.state === "ready",

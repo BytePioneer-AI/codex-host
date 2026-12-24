@@ -9,7 +9,9 @@ const read = (file) => readFile(path.join(root, file), "utf8");
 
 describe("workflow and form contracts", () => {
   it.each([
+    ".github/workflows/android-apk.yml",
     ".github/workflows/ci.yml",
+    ".github/workflows/ios-testflight.yml",
     ".github/workflows/repository-maintenance.yml",
     ".github/workflows/release-packages.yml",
     ".github/workflows/sync-cnb-release.yml",
@@ -80,19 +82,68 @@ describe("workflow and form contracts", () => {
     );
     expect(packageJob).toContain("apps/desktop-shell/src-tauri -> target");
     expect(packageJob).toContain("shared-key: release-${{ matrix.target }}");
-    expect(packageJob).toContain("save-if: ${{ github.ref == 'refs/heads/main' }}");
+    expect(packageJob).toContain(
+      "save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}",
+    );
     expect(packageJob).toContain("cache-on-failure: false");
     expect(packageJob).toContain('HOMEBREW_NO_AUTO_UPDATE: "1"');
     expect(packageJob).toContain("name: release-shared-js");
     expect(packageJob.match(/--reuse-shared-js build\/shared-js/gu)).toHaveLength(4);
   });
 
-  it("cancels superseded PR runs without cancelling main release evidence", async () => {
+  it("cancels superseded PR and push runs while isolating manual and scheduled runs", async () => {
     const workflow = await read(".github/workflows/ci.yml");
     expect(workflow).toContain(
-      "group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
+      "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}",
     );
-    expect(workflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
+    expect(workflow).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}",
+    );
+  });
+
+  it("skips docs-only main pushes and gates cross-platform matrices to native changes, schedule, or manual dispatch", async () => {
+    const workflow = await read(".github/workflows/ci.yml");
+    expect(workflow).toMatch(
+      /push:\s+branches:\s+- main\s+paths-ignore:\s+- "docs\/\*\*"\s+- "\*\*\/\*\.md"/u,
+    );
+    expect(workflow).toMatch(/schedule:\s+- cron: "0 18 \* \* \*"/u);
+    expect(workflow).toContain(
+      "if: steps.draft.outputs.is_draft != 'true' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'",
+    );
+    expect(workflow).toContain(
+      '[ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "schedule" ]',
+    );
+    expect(workflow).toContain("apps/desktop-shell/");
+    expect(workflow).toContain(String.raw`\.github/workflows/(ci|release-packages)\.yml`);
+
+    const checkJob = workflow.slice(
+      workflow.indexOf("  check:"),
+      workflow.indexOf("  check-linux-arm64:"),
+    );
+    const arm64Job = workflow.slice(workflow.indexOf("  check-linux-arm64:"));
+    expect(checkJob).toContain(
+      "(needs.changes.outputs.rust == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
+    );
+    expect(arm64Job).toContain(
+      "(needs.changes.outputs.rust == 'true' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.platform == 'all'))",
+    );
+  });
+
+  it("restricts Android APK pushes to main and configures concurrency on mobile workflows", async () => {
+    const android = await read(".github/workflows/android-apk.yml");
+    expect(android).toMatch(/push:\s+branches:\s+- main\s+paths:/u);
+    expect(android).toContain(
+      "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}",
+    );
+    expect(android).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}",
+    );
+
+    const ios = await read(".github/workflows/ios-testflight.yml");
+    expect(ios).toContain(
+      "group: ${{ github.event_name == 'pull_request' && format('ios-testflight-pr-{0}', github.event.pull_request.number) || 'ios-testflight-release' }}",
+    );
+    expect(ios).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
   });
 
   it("runs write-capable maintenance only with trusted code and no dependency installation", async () => {
@@ -157,11 +208,11 @@ describe("workflow and form contracts", () => {
     const workflow = await read(".github/workflows/release-packages.yml");
     expect(workflow).not.toContain("ref: ${{ needs.prepare.outputs.tag }}");
     expect(workflow.match(/ref: \$\{\{ needs\.prepare\.outputs\.commit_sha \}\}/gu)).toHaveLength(
-      6,
+      7,
     );
     expect(
       workflow.match(/ref: \$\{\{ needs\.prepare\.outputs\.automation_sha \}\}/gu),
-    ).toHaveLength(4);
+    ).toHaveLength(5);
     expect(workflow.match(/await verifyRelease\(/gu)).toHaveLength(2);
     expect(workflow).toContain("release-evidence.json");
     expect(workflow).toContain("timeout-minutes: 35");

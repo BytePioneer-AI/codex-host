@@ -707,7 +707,6 @@ describe("Renderer fixed Model request client", () => {
       "getHarnessLaunchSettings",
       "getHarnessPreferences",
       "getHostExtensionSettings",
-      "getMacOsSigningStatus",
       "getReleaseAnnouncement",
       "getStorageSummary",
       "getWorktreeStorageSettings",
@@ -737,6 +736,7 @@ describe("Renderer fixed Model request client", () => {
       "listHostExtensions",
       "listLoadedSessions",
       "listManagedWorktrees",
+      "listReleaseHistory",
       "listSessionImportSources",
       "listSkills",
       "listThreadOwnership",
@@ -755,7 +755,6 @@ describe("Renderer fixed Model request client", () => {
       "readUpdateStatus",
       "recoverHostExtensions",
       "refreshCodexAccounts",
-      "removeMacOsSigning",
       "requestWebConnectDevices",
       "runtimeStatus",
       "selectThreadModel",
@@ -771,7 +770,6 @@ describe("Renderer fixed Model request client", () => {
       "setHostExtensionSettings",
       "setIdleReleaseSettings",
       "setWorktreeStorageSettings",
-      "setupMacOsSigning",
       "setupSsh",
       "snapshotHostExtensions",
       "starGitHubRepository",
@@ -1523,6 +1521,36 @@ describe("Renderer fixed Model request client", () => {
       [HOST_EXTENSIONS_RPC.backendInvoke, invoke],
     ]);
   });
+
+  it.each(["code", "jsonRpcCode"])(
+    "retries groups/list without includeThreads only for invalid params in %s",
+    async (key) => {
+      const invalid = Object.assign(new Error("Invalid params"), { [key]: -32602 });
+      const unavailable = Object.assign(new Error("Host unavailable"), { [key]: -32000 });
+      const sendRequest = vi
+        .fn()
+        .mockRejectedValueOnce(invalid)
+        .mockResolvedValueOnce({ rooms: [] })
+        .mockRejectedValueOnce(unavailable)
+        .mockRejectedValueOnce(invalid);
+      const client = createRendererModelClient([{ sendRequest }]);
+      if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+      const method = "codexhost/groups/list";
+      const params = { includeThreads: true };
+      await expect(client.sendDesktopSurfaceRequest?.(method, params)).resolves.toEqual({
+        rooms: [],
+      });
+      await expect(client.sendDesktopSurfaceRequest?.(method, params)).rejects.toBe(unavailable);
+      await expect(client.sendDesktopSurfaceRequest?.(method, {})).rejects.toBe(invalid);
+      expect(sendRequest.mock.calls).toEqual([
+        [method, params],
+        [method, {}],
+        [method, params],
+        [method, {}],
+      ]);
+    },
+  );
 
   it("enforces the Desktop surface method allowlist, starts Role threads, and forwards groups changed events", async () => {
     const sendRequest = vi

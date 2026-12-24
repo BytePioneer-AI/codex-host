@@ -338,8 +338,24 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.input.notice": { kind: "list"; scope: "session" };
     /** Ambient entries below the composer card. */
     "conversation.composer.dock": { kind: "list"; scope: "session" };
+    /** Compact controls below the blank-session Hero composer card. */
+    "conversation.hero.dock": {
+      kind: "list";
+      scope: "session";
+      ownerProps: { readonly setSubmitHold?: (token: string, held: boolean) => void };
+    };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
+    /** Optional inline suggestion over the empty editable draft. */
+    "conversation.input.suggestion": {
+      kind: "single";
+      scope: "session";
+      owner: InputControlOwnerProps & {
+        menuOpen: boolean;
+        composing: () => boolean;
+        bindKeys: (handle: (key: "Tab" | "Escape") => boolean) => () => void;
+      };
+    };
     /**
      * Compact controls before submit. An action opting into the phone overflow
      * menu marks its resident trigger `data-composer-overflow-action` and keeps
@@ -349,6 +365,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "list";
       scope: "session";
       owner: { overflowActions?: boolean };
+    };
+    /** A session action may occupy the primary seat while the composer is empty. */
+    "conversation.input.emptyAction": {
+      kind: "single";
+      scope: "session";
+      owner: { defaultAction: ReactNode; keepDefaultAction: boolean; className: string };
     };
     /** Compact action after the model selector; it can expand across the toolbar while retaining the editor and submit action. */
     "conversation.input.activity": {
@@ -686,6 +708,8 @@ export interface InputControlOwnerProps {
 
 /** A toolbar activity hides ordinary accessory controls while expanded; its occupant must release expansion on unmount. */
 export interface InputActivityOwnerProps extends InputControlOwnerProps {
+  /** Whether the composer is in the shell's phone layout. */
+  phone: boolean;
   /** @param active - whether the occupant needs the toolbar width before the submit action. */
   onActiveChange: (active: boolean) => void;
 }
@@ -698,10 +722,12 @@ export type ComposerBarProps = PropsRuntime<"conversation.composer.bar"> &
     | "conversation.input.notice"
     | "conversation.input.permission"
     | "conversation.input.left"
+    | "conversation.input.suggestion"
     | "conversation.input.plan"
     | "conversation.input.right"
     | "conversation.input.model"
     | "conversation.input.activity"
+    | "conversation.input.emptyAction"
     | "conversation.composer.dock"
   > &
   InjectFace<ComposerBarInjected> &

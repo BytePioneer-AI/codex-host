@@ -3,15 +3,27 @@ import type { ChatViewSlotProps } from "../contract/slots.ts";
 import type { ProcessActivitySummary } from "../contract/process-groups.ts";
 
 /**
- * Compose a closed group's localized title from its top three categories without counts.
+ * Compose a closed group's localized title from its top three categories with command totals first.
  * @param summary - ranked work and phase evidence for this range.
  * @param t - Chat namespace translator.
  * @returns the secondary disclosure title.
  */
 export function processTitle(summary: ProcessActivitySummary, t: ChatViewSlotProps["t"]): string {
+  if (summary.browserOnly) return t("message.stepProcess.done.browserUse");
+  const hasCommands = summary.counts[0]?.kind === "commands";
   const labels = summary.counts
     .slice(0, 3)
-    .map(({ kind }) => t(`message.stepProcess.done.${kind}`));
+    .map(({ kind, count }) =>
+      kind === "commands"
+        ? count === 1
+          ? t("message.stepProcess.done.commands.one")
+          : t("message.stepProcess.done.commands.many", { count })
+        : hasCommands && kind === "read"
+          ? t("message.stepProcess.done.shellRead")
+          : hasCommands && kind === "search"
+            ? t("message.stepProcess.done.shellSearch")
+            : t(`message.stepProcess.done.${kind}`),
+    );
   const first = labels[0];
   if (first === undefined) return t("message.stepProcess.done.thinking");
   const continuation = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1);

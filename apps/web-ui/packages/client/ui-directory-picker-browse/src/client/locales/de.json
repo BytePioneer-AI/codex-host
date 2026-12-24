@@ -1,0 +1,15 @@
+{
+  "browser.cancel": "Abbrechen",
+  "browser.create": "Erstellen",
+  "browser.createIn": "Neuer Ordner in „{name}“",
+  "browser.editPath": "Pfad bearbeiten",
+  "browser.folderName": "Ordnername",
+  "browser.home": "Home",
+  "browser.loading": "Wird geladen…",
+  "browser.newFolder": "Neuer Ordner",
+  "browser.open": "Öffnen",
+  "browser.showHidden": "Versteckte Dateien anzeigen",
+  "browser.title": "Workspace-Ordner wählen",
+  "browser.truncated": "Zu viele Ordner zum Auflisten; nur der Anfang wird angezeigt.",
+  "browser.untitledFolder": "Unbenannter Ordner"
+}

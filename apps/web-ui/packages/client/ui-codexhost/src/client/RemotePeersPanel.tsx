@@ -1,6 +1,6 @@
 /** Remote peer host management: pair, test, reconnect, edit, and remove remote CodexHost peers. */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Globe, Link2, Pencil, Terminal } from "lucide-react";
+import { ArrowDown01Icon, PencilEdit01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   IconEditOutlineRegular,
@@ -17,6 +17,7 @@ import {
   Tag,
   Tooltip,
   settingsControlStyles,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   REMOTE_PEER_COLORS,
@@ -70,6 +71,7 @@ import {
   ConfirmRunningTasksUpgradeModal,
   LegacyPeerUpgradeModal,
 } from "./RemotePeerUpgradeModals.tsx";
+import { RemotePeersEmptyState } from "./RemotePeersEmptyState.tsx";
 import { RemotePeersTopology, topologyEdgeKey } from "./RemotePeersTopology.tsx";
 import {
   formatPeerEndpointDisplay,
@@ -927,7 +929,7 @@ export function RemotePeersPanel({
                         setEditingLocal(true);
                       }}
                     >
-                      <Pencil size={14} strokeWidth={1.7} />
+                      <UiIcon icon={PencilEdit01Icon} size={14} />
                     </button>
                   </Tooltip>
                 }
@@ -935,29 +937,11 @@ export function RemotePeersPanel({
             );
           })()}
           {view.peers.length === 0 ? (
-            <div className={css.emptyState}>
-              <Globe size={22} strokeWidth={1.7} className={css.emptyIcon} aria-hidden="true" />
-              <p className={css.emptyTitle}>{t("remotePeers.emptyTitle")}</p>
-              <p className={css.emptyDescription}>{t("remotePeers.emptyDescription")}</p>
-              <div className={css.emptyActions}>
-                <Button
-                  variant="tinted"
-                  className={settingsControlStyles.tintedAction}
-                  icon={<Link2 size={14} strokeWidth={1.7} />}
-                  onClick={() => setAddModalTab("standard")}
-                >
-                  {t("remotePeers.emptyAddLink")}
-                </Button>
-                <Button
-                  variant="outline"
-                  className={css.inlineAction}
-                  icon={<Terminal size={14} strokeWidth={1.7} />}
-                  onClick={() => setAddModalTab("ssh")}
-                >
-                  {t("remotePeers.emptyAddSsh")}
-                </Button>
-              </div>
-            </div>
+            <RemotePeersEmptyState
+              onAddStandard={() => setAddModalTab("standard")}
+              onAddSsh={() => setAddModalTab("ssh")}
+              t={t}
+            />
           ) : (
             view.peers.map((peer) => {
               const reconnecting = reconnectingIds.has(peer.peerId);
@@ -1406,9 +1390,9 @@ export function RemotePeersPanel({
                   aria-label={t("remotePeers.topology.title")}
                   onClick={() => setTopologyExpanded((open) => !open)}
                 >
-                  <ChevronDown
+                  <UiIcon
+                    icon={ArrowDown01Icon}
                     size={15}
-                    strokeWidth={1.7}
                     className={
                       topologyExpanded
                         ? settingsControlStyles.chevronOpen

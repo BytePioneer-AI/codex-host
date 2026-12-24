@@ -47,7 +47,6 @@ mod macos_aqua_process;
 mod macos_disclaim;
 #[cfg(target_os = "macos")]
 mod macos_launchd_process;
-mod macos_local_signing;
 mod macos_native_harness_broker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix_process_observation;
@@ -82,6 +81,11 @@ pub use process_identity::observe_expected_process_snapshot;
 pub use process_identity::{
     ProcessIdentity, ProcessIdentityExpectation, observe_expected_process_identity,
     observe_process_identity, process_identity, process_instance,
+};
+mod desktop_shell_runtime;
+pub use desktop_shell_runtime::{
+    DesktopShellRuntimeManifest, RUNTIME_CACHE_DIR_ENV, RUNTIME_INSTALL_LOCK_FILE,
+    RUNTIME_MANIFEST_RELATIVE, RUNTIME_READY_FILE, current_runtime_target, runtime_cache_root,
 };
 mod process_supervision;
 mod process_termination;
@@ -128,14 +132,6 @@ pub use installation::discover_desktop_managed_codex_cli;
 pub use installation::discover_registered_codex_desktop;
 #[cfg(target_os = "linux")]
 pub use linux_installation::{discover_codex_desktop, discover_desktop_managed_codex_cli};
-pub use macos_local_signing::{
-    DEFAULT_LOCAL_SIGNING_CERT_NAME, MACOS_LOCAL_SIGNING_FILE, MacOsLocalSigningConfig,
-    MacOsLocalSigningStatus, inspect_macos_local_signing, read_macos_local_signing_config,
-    remove_macos_local_signing, remove_macos_local_signing_config, setup_macos_local_signing,
-    write_macos_local_signing_config,
-};
-#[cfg(target_os = "macos")]
-pub use macos_local_signing::{resign_staged_macos_app_if_enabled, sign_macos_app_bundle};
 pub use macos_native_harness_broker::{
     NATIVE_HARNESS_BROKER_LABEL, NativeHarnessBrokerCommand, NativeHarnessBrokerInstallStep,
     NativeHarnessBrokerLaunchAgentPlan, NativeHarnessBrokerLaunchctlPlan,

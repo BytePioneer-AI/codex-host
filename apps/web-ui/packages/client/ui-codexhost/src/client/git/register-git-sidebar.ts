@@ -19,7 +19,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { GuideArtworkGit } from "./GitIcon.tsx";
 import { GitTitle, type GitTitleInjected } from "./GitTitle.tsx";
 import { LazyGitBody, type LazyGitBodyInjected } from "./LazyGitBody.tsx";
-import { en, zh } from "./git-locales.ts";
+import { loaders as localeLoaders } from "./git-locales.ts";
 import type {} from "./git-locales.ts";
 import { LazyGitWorkbenchStore, type GitStoreHandle } from "./git-store-loader.ts";
 
@@ -98,7 +98,7 @@ export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitStoreHan
   const store = sharedStore ?? new LazyGitWorkbenchStore();
 
   ctx.effect(
-    () => ctx.locale.register(GIT_LOCALE_NS, { zh, en }),
+    () => ctx.locale.registerLazy(GIT_LOCALE_NS, localeLoaders, { defer: "post-paint" }),
     "ui-codexhost: git workbench dictionaries",
   );
 

@@ -951,6 +951,23 @@ describe("Codex UI projector", () => {
     );
   });
 
+  it("keeps a compaction receipt in the client snapshot, not on the Desktop wire", () => {
+    const value = projector();
+    const item = { type: "contextCompaction" as const, itemId: itemId("manual") };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item });
+    const { messages } = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...item, compactionResult: "committed" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(value.snapshotTurn().items).toMatchObject([{ compactionResult: "committed" }]);
+    expect(JSON.stringify(messages)).not.toContain("compactionResult");
+  });
+
   it("projects native context compaction before the continued Agent reply", () => {
     const value = projector();
     const compactionId = itemId("compaction-1");
@@ -2695,6 +2712,75 @@ it.each([false, true])(
     ]);
   },
 );
+
+it("does not flush replaced agent text to the wire before completion", () => {
+  const value = projector();
+  const messageId = itemId("replaced-agent");
+  const toolId = itemId("tool-after-replacement");
+  value.project({ type: "turn.started", turnId });
+  value.project({
+    type: "item.started",
+    turnId,
+    item: { type: "agentMessage", itemId: messageId, text: "" },
+  });
+  expect(
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: messageId,
+      update: { type: "text.append", text: "Draft" },
+    }).messages,
+  ).toContainEqual(
+    expect.objectContaining({
+      method: "item/agentMessage/delta",
+      params: expect.objectContaining({ delta: "Draft" }),
+    }),
+  );
+  expect(
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: messageId,
+      update: { type: "text.replace", text: "`final`" },
+    }).messages,
+  ).toEqual([]);
+
+  const tool = {
+    type: "commandExecution" as const,
+    itemId: toolId,
+    command: "ls",
+  };
+  const startedTool = value.project({ type: "item.started", turnId, item: tool });
+  expect(startedTool.messages.some((message) => message.method === "item/agentMessage/delta")).toBe(
+    false,
+  );
+  const completedMessage = value.project({
+    type: "item.completed",
+    turnId,
+    snapshot: {
+      item: { type: "agentMessage", itemId: messageId, text: "`final`" },
+      outcome: { status: "succeeded" },
+    },
+  });
+  expect(completedMessage.messages).toContainEqual(
+    expect.objectContaining({
+      method: "item/completed",
+      params: expect.objectContaining({
+        item: expect.objectContaining({ id: messageId, text: "`final`" }),
+      }),
+    }),
+  );
+  value.project({
+    type: "item.completed",
+    turnId,
+    snapshot: { item: tool, outcome: { status: "succeeded" } },
+  });
+  value.project({
+    type: "turn.completed",
+    turnId,
+    outcome: { status: "succeeded" },
+  });
+});
 
 it("preserves startedAt on in-progress snapshotTurn() while keeping explicit base compatible", () => {
   const turnId = hostTurnIdSchema.parse("turn-started-at");

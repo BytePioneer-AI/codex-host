@@ -5,7 +5,6 @@ import type {
   HostItem,
   HostItemOutcome,
   HostItemSnapshot,
-  HostItemUpdate,
   HostQuestionInteraction,
   HostTextInput,
   HostToolOutput,
@@ -51,6 +50,12 @@ import {
 } from "./codex-question.js";
 import { inferredFinalAnswer } from "./final-answer-phase.js";
 import { createAgentMedia, projectAgentMessageMedia } from "./codex-agent-media.js";
+import {
+  applyHostItemUpdate,
+  projectTextUpdate,
+  type ProjectedTextItem,
+} from "./codex-ui-text-update.js";
+import { applyCompactionSnapshotState } from "./context-compaction-projection.js";
 
 export type ProjectableHostEvent =
   | TurnStartedEvent
@@ -85,14 +90,10 @@ export interface HistoricalTurnProjectionInput {
   snapshot: HostTurnSnapshot;
 }
 
-interface ProjectedItem {
+interface ProjectedItem extends ProjectedTextItem {
   /** Native text is authoritative for validation and failure recovery. */
   item: HostItem;
-  media?: ReturnType<typeof createAgentMedia>;
   outcome: HostItemOutcome | null;
-  /** Incremental O(N) reasoning summary projector for active reasoning Items. */
-  reasoningStream?: IncrementalReasoningSummary;
-  wireStarted: boolean;
   /** Holds its place in the Turn's Item order before its wire Item starts. */
   orderReserved?: boolean;
   startedAtMs?: number;
@@ -889,28 +890,6 @@ export function historicalPlanUpdate(
   return null;
 }
 
-function applyUpdate(item: HostItem, update: HostItemUpdate): HostItem {
-  if (
-    (item.type === "agentMessage" || item.type === "reasoning") &&
-    update.type === "text.append"
-  ) {
-    return { ...item, text: item.text + update.text };
-  }
-  if (item.type === "commandExecution" && update.type === "output.append") {
-    return { ...item, output: (item.output ?? "") + update.text };
-  }
-  if (item.type === "toolExecution" && update.type === "output.replace") {
-    return { ...item, output: update.output };
-  }
-  if (item.type === "fileChange" && update.type === "fileChanges.replace") {
-    return { ...item, changes: update.changes };
-  }
-  if (item.type === "subagentDelegation" && update.type === "subagents.replace") {
-    return { ...item, subagents: update.subagents };
-  }
-  throw new Error(`Host Item '${item.type}' cannot apply update '${update.type}'`);
-}
-
 function diffText(changes: HostFileChange[]): string {
   return changes.map(({ unifiedDiff }) => unifiedDiff).join("\n");
 }
@@ -1146,18 +1125,13 @@ export class CodexTurnProjector {
             itemId === this.#fileItemId ? this.#fileSummary() : projected.item,
             projected.outcome,
           );
-          // Desktop's compaction wire Item has no status; snapshot clients need
-          // its own outcome even while the containing Turn continues.
-          if (projected.item.type === "contextCompaction") {
-            item.status =
-              projected.outcome?.status === "cancelled"
-                ? "interrupted"
-                : itemStatus(projected.outcome);
-            if (projected.outcome?.status === "failed")
-              item.error = { message: projected.outcome.error.message };
-            if (projected.outcome?.status === "cancelled" && projected.outcome.reason)
-              item.error = { message: projected.outcome.reason };
-          }
+          if (projected.item.type === "contextCompaction")
+            applyCompactionSnapshotState(
+              item,
+              projected.item,
+              projected.outcome,
+              itemStatus(projected.outcome),
+            );
           return [item];
         }),
       ],
@@ -1457,43 +1431,32 @@ export class CodexTurnProjector {
   #updateItem(event: ItemUpdatedEvent, emittedAtMs: number): CodexTurnProjection {
     const projected = this.#activeItem(event.itemId);
     const previous = projected.item;
-    const next = applyUpdate(previous, event.update);
+    const next = applyHostItemUpdate(previous, event.update);
     projected.item = next;
+    const textMessages = projectTextUpdate({
+      update: event.update,
+      itemId: event.itemId,
+      previous,
+      next,
+      projected,
+      emittedAtMs,
+      background: this.#background.has(event.itemId),
+      cwd: this.#cwd,
+      wire: {
+        mediaItem: (item) => this.#mediaItem(item),
+        agentMedia: (itemId) => this.#agentMedia(itemId),
+        flushOpenAgentMedia: (itemId, at) => this.#flushOpenAgentMedia(itemId, at),
+        startWireItem: (item, at) => this.#startWireItem(projected, item, at),
+        startReasoningTranscript: (item, at) => this.#startReasoningTranscript(item, at),
+        reasoningOutputDelta: (itemId, delta, at) => this.#reasoningOutputDelta(itemId, delta, at),
+        reasoningSummaryMessages: (itemId, ops, at) =>
+          this.#reasoningSummaryMessages(itemId, ops, at),
+        agentDelta: (itemId, delta, at) => this.#agentDelta(itemId, delta, at),
+      },
+    });
+    if (textMessages !== undefined) return { messages: textMessages };
     const messages: JsonObject[] = [];
-    if (event.update.type === "text.append") {
-      if (event.update.text.length === 0) return { messages };
-      if (next.type === "agentMessage") {
-        const before = projected.wireStarted ? undefined : this.#mediaItem(previous);
-        const media = this.#agentMedia(event.itemId);
-        const delta =
-          media.append(event.update.text) +
-          (this.#background.has(event.itemId) ? media.flush() : "");
-        if (!delta) return { messages };
-        if (!projected.wireStarted && before) {
-          messages.push(
-            ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
-            this.#startWireItem(projected, before, emittedAtMs),
-          );
-        }
-        messages.push(this.#agentDelta(event.itemId, delta, emittedAtMs));
-      } else if (next.type === "reasoning") {
-        const stream = projected.reasoningStream;
-        if (!stream) throw new Error("Reasoning summary stream state is missing");
-        const { outputDelta, summaryOps } = stream.append(event.update.text);
-        if (!outputDelta) return { messages };
-        if (!projected.wireStarted) {
-          messages.push(
-            ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
-            this.#startWireItem(projected, { ...next, text: "" }, emittedAtMs),
-            this.#startReasoningTranscript({ ...next, text: "" }, emittedAtMs),
-          );
-        }
-        messages.push(
-          this.#reasoningOutputDelta(event.itemId, outputDelta, emittedAtMs),
-          ...this.#reasoningSummaryMessages(event.itemId, summaryOps, emittedAtMs),
-        );
-      }
-    } else if (event.update.type === "output.append") {
+    if (event.update.type === "output.append") {
       messages.push({
         method: "item/commandExecution/outputDelta",
         emittedAtMs,
@@ -1569,7 +1532,7 @@ export class CodexTurnProjector {
     const before = this.#mediaItem(projected.item);
     const delta =
       projected.item.type === "agentMessage" ? this.#agentMedia(projected.item.itemId).flush() : "";
-    if (delta) {
+    if (delta && !projected.wireTextStale) {
       if (!projected.wireStarted) {
         mediaMessages.push(
           ...this.#flushOpenAgentMedia(projected.item.itemId, emittedAtMs),
@@ -1857,7 +1820,7 @@ export class CodexTurnProjector {
       }
       const before = this.#mediaItem(projected.item);
       const delta = this.#agentMedia(projected.item.itemId).flush();
-      if (!delta) continue;
+      if (!delta || projected.wireTextStale) continue;
       if (!projected.wireStarted)
         messages.push(this.#startWireItem(projected, before, emittedAtMs));
       messages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));
@@ -1961,7 +1924,10 @@ export class CodexTurnProjector {
     }
     const stream = projected.reasoningStream;
     if (!stream) throw new Error("Reasoning summary stream state is missing");
-    return this.#reasoningSummaryMessages(projected.item.itemId, stream.flush(), emittedAtMs);
+    const ops = stream.flush();
+    return projected.wireTextStale
+      ? []
+      : this.#reasoningSummaryMessages(projected.item.itemId, ops, emittedAtMs);
   }
 
   #reasoningSummaryMessages(

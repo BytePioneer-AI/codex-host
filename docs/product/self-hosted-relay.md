@@ -187,7 +187,10 @@ codexhost-relay-v2 link \
 - **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`/var/lib/codexhost-relay-v2/access-key`，`0600` 权限；Docker 部署位于 `/data/access-key`），未经授权的电脑无法注册；仅在完全内网或由外部网关控制准入时才使用 `--open`。
 - **单二进制升级**：重新执行第一步的 `curl` 命令替换 `/usr/local/bin/codexhost-relay-v2`，再运行 `systemctl restart codexhost-relay-v2` 即可，数据目录中的访问密钥和自签证书不受影响。
 - **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
+- **同机部署跳过公网回环（`relayV2DialUrl`）**：当 `codexhost-relay-v2` 与 codexhost Web 运行在同一台主机上、前面挂了反向代理或隧道（如 Cloudflare Tunnel）时，可在 `~/.codexhost/web/service.json` 中额外配置可选的 `"relayV2DialUrl"`（例如 `"http://127.0.0.1:8080"`）。该字段仅覆盖主机自身建立 `/v2/host`、`/v2/standby/*`、`/v2/accept/*` 与 `/v2/info` 连接的拨号目标，不会修改对外公布的 `relayV2Url`、配对链接或官方中转行为；当 `relayV2DialUrl` 为 `http://` / `ws://` 时会忽略 `relayV2Pin`（对外配对链接仍保留原 `pin`）。若后续切换至不同的 `relayV2Url`，旧的 `relayV2DialUrl` 会被自动清除。
 - **多节点目录与自动选路（仅官方集群）**：官方入口可通过 `--nodes-file <path>` 挂载 HTTPS 官方节点目录（支持热加载、ETag 缓存与 CORS），由 `GET /v2/nodes.json` 下发并在 `/v2/info` 的 `regions` 中反映当前健康区域；未配置时返回空列表并保持单机行为。**自动优选与故障寻回仅适用于官方节点信任域**：电脑端基于 30 ms 速度梯队与连接占容量比自动分流，并在 90% 月配额软排空时先注册新节点再平滑停止旧节点接新会话（存量隧道保持不断开）；手机端与跨机 Peer 仅对官方信任域配对执行官方同级节点自动寻回，自建与自签固定证书配对严格不查询官方目录、不提供自建多节点自动发现。
+  - 官方目录可另设 `pinnedNodes[]`，每项包含唯一 `id`、使用公网 IPv4 或方括号 IPv6 字面量及 1024–65535 端口的 HTTPS 地址 `url`，以及叶证书 SPKI 的 SHA-256 摘要 `pin`（43 位无填充 base64url）。电脑端独立直连探测和注册，原生壳优先尝试固定节点，失败后回退到公网节点。浏览器和配对链接仍使用公网通道。
+  - `PUT /api/nodes` 省略 `pinnedNodes` 时保留磁盘上的配置，显式传入 `[]` 清空。撤回或轮换 pin 后，电脑端刷新目录时停止旧通道接收新会话，已有隧道继续排空。回滚到不支持该字段的版本前请备份目录，旧版管理接口写入会丢弃该字段。重新升级后请核对并恢复当前有效的 pin。
 - **连接限额与流量/速率保护**：
   - `--max-conns`、`--max-clients-per-host`：限制总 WebSocket 连接数与单台电脑并发客户端数。
   - `--soft-max-conns <N>`（默认 `0`，即按 `--max-conns` 的 **85%** 自动计算有效软容量）与 `--soft-bandwidth <rate>`（如 `3Mbps`、`500KB/s`，默认 `0` 不限）：多节点零调参负载均衡软水位阈值。`GET /healthz` 在请求 JSON（`Accept: application/json` 或 `?format=json`）时返回 `accepting`、`load`、`activeConns`、`capacity` 及拒绝原因 `reason`（`soft_full` / `quota_draining` / `quota_exceeded` / `draining`），到达软水位时仅引导新注册溢出到其他节点，**绝不断开已有会话**；普通纯文本健康检查仍返回 `200 ok`。

@@ -1,7 +1,9 @@
 import {
   clientChannelEventSchema,
-  type MacOsLocalSigningStatus,
+  type UpdateCheckParams,
   type UpdateCheckResult,
+  type UpdateReleaseHistoryParams,
+  type UpdateReleaseHistoryResult,
   type UpdateStartResult,
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
@@ -137,14 +139,11 @@ export function subscribeHarnessInspectionChanged(
 /** Updates go through the console, which uses the running Host when there is one. */
 export function consoleUpdateClient(): RendererUpdateClient {
   return {
-    checkUpdate: () => consolePost<UpdateCheckResult | null>("/api/update/check"),
+    checkUpdate: (params?: UpdateCheckParams) =>
+      consolePost<UpdateCheckResult | null>("/api/update/check", params ?? {}),
+    listReleaseHistory: (params?: UpdateReleaseHistoryParams) =>
+      consolePost<UpdateReleaseHistoryResult>("/api/update/releases", params ?? {}),
     startUpdate: () => consolePost<UpdateStartResult>("/api/update/start"),
     readUpdateStatus: () => consoleGet<UpdateStatusResult>("/api/update/status"),
-    getMacOsSigningStatus: () =>
-      consoleGet<MacOsLocalSigningStatus | null>("/api/update/macos-signing/status"),
-    setupMacOsSigning: () =>
-      consolePost<MacOsLocalSigningStatus>("/api/update/macos-signing/setup"),
-    removeMacOsSigning: () =>
-      consolePost<MacOsLocalSigningStatus>("/api/update/macos-signing/remove"),
   };
 }

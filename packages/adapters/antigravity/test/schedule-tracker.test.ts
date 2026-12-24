@@ -236,4 +236,61 @@ describe("AntigravityScheduleTracker", () => {
     expect(tracker.hasActiveSchedules()).toBe(false);
     tracker.dispose();
   });
+
+  it("tracks non-daemon backgrounded run_command tasks and clears them on transcript completion or manage_task", () => {
+    const tracker = new AntigravityScheduleTracker({ now: () => 5_000 });
+
+    // Non-daemon run_command exceeding WaitMsBeforeAsync settles as completed with a background task id.
+    tracker.observeToolEvent({
+      type: "tool.call",
+      toolCallId: "tc-cmd-1",
+      name: "run_command",
+      status: "in_progress",
+      args: { CommandLine: "sleep 12 && echo done", WaitMsBeforeAsync: 10000 },
+    });
+    tracker.observeToolEvent({
+      type: "tool.update",
+      toolCallId: "tc-cmd-1",
+      status: "completed",
+      rawOutput: "Tool is running as a background task with task id: sess-1/task-99",
+    });
+    expect(tracker.hasBlockingBackgroundCommands()).toBe(true);
+    expect(tracker.hasBlockingSchedules()).toBe(false);
+
+    // Daemon run_command (e.g. dev server) is NOT blocking.
+    tracker.observeToolEvent({
+      type: "tool.call",
+      toolCallId: "tc-cmd-daemon",
+      name: "run_command",
+      status: "completed",
+      args: { CommandLine: "npm run dev", IsDaemon: true },
+      rawOutput: "Tool is running as a background task with task id: sess-1/task-100",
+    });
+    expect(tracker.hasBlockingBackgroundCommands()).toBe(true);
+
+    // Transcript SYSTEM_MESSAGE completion clears the non-daemon background command.
+    tracker.reconcileCompletedTaskIds(["sess-1/task-99"]);
+    expect(tracker.hasBlockingBackgroundCommands()).toBe(false);
+
+    // manage_task(status COMPLETED) also clears a tracked background command.
+    tracker.observeToolEvent({
+      type: "tool.call",
+      toolCallId: "tc-cmd-2",
+      name: "run_command",
+      status: "completed",
+      args: { CommandLine: "gh run view" },
+      rawOutput: "Tool is running as a background task with task id: sess-1/task-101",
+    });
+    expect(tracker.hasBlockingBackgroundCommands()).toBe(true);
+    tracker.observeToolEvent({
+      type: "tool.call",
+      toolCallId: "tc-status-1",
+      name: "manage_task",
+      status: "completed",
+      args: { Action: "status", TaskId: "sess-1/task-101" },
+      rawOutput: "Task: sess-1/task-101\nStatus: COMPLETED",
+    });
+    expect(tracker.hasBlockingBackgroundCommands()).toBe(false);
+    tracker.dispose();
+  });
 });

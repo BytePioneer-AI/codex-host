@@ -21,6 +21,7 @@ import { readServiceOptions } from "../src/background-service.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import {
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  relayV2DialUrl,
   relayV2WebEntryUrl,
 } from "../src/remote-relay/settings.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
@@ -1041,6 +1042,119 @@ it("defaults self-hosted Relay v2 web entry to the self-hosted relay URL instead
     }),
     "http://127.0.0.1:18443",
   );
+  assert.equal(
+    relayV2DialUrl({
+      relayKind: "official",
+      relayProtocol: "v2",
+      relayV2DialUrl: "http://127.0.0.1:3085",
+    }),
+    undefined,
+  );
+  assert.equal(
+    relayV2DialUrl({
+      relayKind: "self-hosted",
+      relayProtocol: "v2",
+      relayV2Url: "https://relay.example.com",
+    }),
+    "https://relay.example.com",
+  );
+  assert.equal(
+    relayV2DialUrl({
+      relayKind: "self-hosted",
+      relayProtocol: "v2",
+      relayV2Url: "https://relay.example.com",
+      relayV2DialUrl: "http://127.0.0.1:3085",
+    }),
+    "http://127.0.0.1:3085",
+  );
+});
+
+it("uses relayV2DialUrl for co-located self-hosted Relay v2 transport without leaking it into advertised URLs", async (t) => {
+  const accessKey = "chrv2_dial_url_test_key";
+  const relayServer = await startMockRelayV2(t, { accessKey, standbyPool: true });
+  const data = createTempData(t, "relay-v2-dial-url-");
+  const trust = new RequestTrust(undefined);
+  const tokens = new AccessTokenStore(data);
+  const publicUrl = "https://relay.example.invalid";
+  const publicPin = "A".repeat(43);
+
+  const backend = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => backend.close());
+
+  data.writeJson("service.json", {
+    host: "127.0.0.1",
+    port: backendPort,
+    relayEnabled: true,
+    relayKind: "self-hosted",
+    relayProtocol: "v2",
+    relayV2Url: publicUrl,
+    relayV2DialUrl: relayServer.baseUrl,
+    relayV2AccessKey: accessKey,
+    relayV2Pin: publicPin,
+  });
+
+  const relay = new RemoteRelay(data, true, backend, trust, undefined, {
+    localPort: () => backendPort,
+    appVersion: "0.99.0-test",
+    accessTokens: tokens,
+  });
+  t.after(() => relay.close());
+  relay.start();
+
+  await until(() => relay.state.status === "connected");
+  assert.equal(relay.state.status, "connected");
+  assert.equal(relay.state.protocol, "v2");
+  assert.equal(relay.state.relayUrl, publicUrl);
+  assert.ok(relay.state.url.startsWith(`${publicUrl}/#`));
+  assert.equal(relay.state.url.includes("127.0.0.1"), false);
+  assert.equal(relay.access.v2CustomUrl, publicUrl);
+  assert.equal(JSON.stringify(relay.access).includes("127.0.0.1"), false);
+
+  const secret = tokens.current().secret;
+  const pairingUrl = relay.pairingUrl(secret);
+  assert.ok(pairingUrl?.startsWith(`${publicUrl}/#`));
+  assert.ok(pairingUrl?.includes(`pin=${publicPin}`) || pairingUrl?.includes(`p=${publicPin}`));
+  assert.equal(pairingUrl?.includes("127.0.0.1"), false);
+
+  // Standby pool and /v2/info also use the loopback dial URL.
+  await until(() => (relayServer.standbyCount(relay.state.hostId ?? "") ?? 0) >= 1);
+
+  // Real E2EE traffic works end-to-end through the loopback transport.
+  const client = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: relay.state.hostId ?? "",
+    psk: secret,
+  });
+  t.after(() => client.close());
+  client.sendMux({
+    type: MUX_HTTP_REQ_HEAD,
+    streamId: 1,
+    head: {
+      method: "GET",
+      path: "/healthz",
+      headers: {},
+      hasBody: false,
+    },
+  });
+  const resp = await client.nextMux();
+  assert.equal(resp.type, MUX_HTTP_RES_HEAD);
+  assert.equal(resp.head.status, 200);
+
+  // Switching to a different self-hosted relay URL clears the stale dial override.
+  relay.setEnabled(false);
+  relay.setEnabled(false, undefined, {
+    kind: "self-hosted",
+    protocol: "v2",
+    relayUrl: "https://other.example.invalid",
+  });
+  const updated = readServiceOptions(data);
+  assert.equal(updated.relayV2Url, "https://other.example.invalid");
+  assert.equal(updated.relayV2DialUrl, undefined);
 });
 
 it("maintains standby accept pool, reuses loopback keep-alive sockets, and resumes 60s E2EE sessions with zero dropped inner WS streams", async (t) => {
@@ -2530,7 +2644,7 @@ it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hos
   const key = randomBytes(32).toString("base64url");
   const pin = randomBytes(32).toString("base64url");
 
-  // 1) Official Relay v2: exactly 89 chars, omits ws.chost.dev completely.
+  // 1) Official Relay v2: exactly 89 chars, omits ws.chost.dev AND *.n.chost.dev AND catalog official domain nodes completely.
   const officialUrl = formatRelayV2AccessUrl({
     webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
     relayUrl: OFFICIAL_RELAY_V2_URL,
@@ -2552,6 +2666,46 @@ it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hos
     transportKind: "relay-v2",
     encrypted: true,
     relayV2: { relayUrl: OFFICIAL_RELAY_V2_URL, hostId, trustDomain: "official" },
+  });
+
+  for (const [nodeRelayUrl, extraCatalog] of [
+    ["https://hk-1.n.chost.dev", undefined],
+    ["https://jp-1.n.chost.dev", undefined],
+    ["https://sg-1.custom-official.chost.dev", ["https://sg-1.custom-official.chost.dev"]],
+  ] as const) {
+    const nodeOfficialUrl = formatRelayV2AccessUrl({
+      webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+      relayUrl: nodeRelayUrl,
+      hostId,
+      key,
+      name: "My Mac",
+      officialNodeUrls: extraCatalog,
+    });
+    assert.match(nodeOfficialUrl, /^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}&n=My%20Mac$/);
+    assert.equal(nodeOfficialUrl.includes("&r="), false);
+    assert.deepEqual(parseRelayV2PeerLink(nodeOfficialUrl), {
+      relayUrl: OFFICIAL_RELAY_V2_URL,
+      hostId,
+      key,
+      name: "My Mac",
+      webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    });
+  }
+
+  // Backward-compatibility: legacy compact links with &r=hk-1.n.chost.dev / jp-1.n.chost.dev still parse cleanly.
+  const legacyHkFrag = `2.${officialUrl.split("#2.")[1]!}&r=hk-1.n.chost.dev`;
+  assert.deepEqual(parseRelayV2PeerLink(`https://app.chost.dev/#${legacyHkFrag}`), {
+    relayUrl: "https://hk-1.n.chost.dev",
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+  const legacyJpUrl = `https://app.chost.dev/#v=2&relay=${encodeURIComponent("https://jp-1.n.chost.dev")}&host=${hostId}&key=${key}`;
+  assert.deepEqual(parseRelayV2PeerLink(legacyJpUrl), {
+    relayUrl: "https://jp-1.n.chost.dev",
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
   });
 
   // 2) Self-hosted domain same-origin with compact: true omits &r=.

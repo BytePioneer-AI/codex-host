@@ -77,6 +77,7 @@ export function HoverCard({
   const copyHeightRef = useRef<number | null>(null);
   const copyEpochRef = useRef(0);
   const copyingRef = useRef(false);
+  const deferredEnterRef = useRef(false);
   const mountedRef = useRef(true);
   const [phase, setPhase] = useState<"closed" | "open" | "closing">("closed");
   const open = phase !== "closed";
@@ -131,6 +132,7 @@ export function HoverCard({
   // Owner disabling mid-hover (menu opened, drag started) starts dismissal.
   useEffect(() => {
     if (!disabled) return;
+    deferredEnterRef.current = false;
     clearTimer();
     cancelClose();
     close();
@@ -297,10 +299,24 @@ export function HoverCard({
     copyTimerRef.current = setTimeout(clearCopied, 1000);
   };
 
+  const armOpen = (): void => {
+    // Coming back inside during the grace (the gap, or the card itself)
+    // keeps the current card rather than restarting the dwell.
+    cancelClose();
+    if (open) {
+      setPhase("open");
+      return;
+    }
+    clearTimer();
+    timerRef.current = setTimeout(() => {
+      setPhase("open");
+    }, openDelayMs);
+  };
   const copyable = copyText !== undefined;
   const dismissFromAnchor = (event: SyntheticEvent<HTMLSpanElement>): void => {
     // Portal content is a React child, but its clicks and text selection do not activate the anchor.
     if (cardRef.current?.contains(event.target as Node)) return;
+    deferredEnterRef.current = false;
     clearTimer();
     cancelClose();
     close();
@@ -389,25 +405,35 @@ export function HoverCard({
       }
       onPointerEnter={(event) => {
         if (disabled || (inline && event.pointerType === "touch")) return;
-        // Coming back inside during the grace (the gap, or the card itself)
-        // keeps the current card rather than restarting the dwell.
-        cancelClose();
-        if (open) {
-          setPhase("open");
+        if (event.buttons !== 0) {
+          deferredEnterRef.current = true;
           return;
         }
-        clearTimer();
-        timerRef.current = setTimeout(() => {
-          setPhase("open");
-        }, openDelayMs);
+        deferredEnterRef.current = false;
+        armOpen();
+      }}
+      onPointerUpCapture={(event) => {
+        if (cardRef.current?.contains(event.target as Node)) return;
+        if (
+          !deferredEnterRef.current ||
+          disabled ||
+          event.buttons !== 0 ||
+          (inline && event.pointerType === "touch")
+        ) {
+          return;
+        }
+        deferredEnterRef.current = false;
+        armOpen();
       }}
       onPointerLeave={() => {
+        deferredEnterRef.current = false;
         clearTimer();
         // Leaving a closed card schedules a no-op close; only arm while
         // open, matching Menu's shape.
         if (open) armClose();
       }}
       onPointerDownCapture={dismissFromAnchor}
+      onDragStartCapture={dismissFromAnchor}
       onClickCapture={dismissFromAnchor}
     >
       <TooltipSuppression.Provider value={setSuppressed}>{anchor}</TooltipSuppression.Provider>

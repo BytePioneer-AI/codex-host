@@ -28,7 +28,7 @@ import {
 } from "../src/client/groups/GroupComposer.tsx";
 import { setGroupRpcTransport } from "../src/client/groups/api.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
-import { en as groupsEn } from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

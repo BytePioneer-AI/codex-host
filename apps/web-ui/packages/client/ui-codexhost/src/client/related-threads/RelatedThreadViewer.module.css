@@ -413,6 +413,52 @@
   min-width: 0;
 }
 
+.sideChatRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.sideChatMore {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.sideChatMore:hover,
+.sideChatMore[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+button.deleteSideChat,
+button.deleteSideChat:hover:not(:disabled) {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+.sideChatDeleteError {
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .sideChatMore {
+    width: 44px;
+    height: 44px;
+  }
+  .sideChatRow .listRow {
+    min-height: 44px;
+  }
+}
+
 .listRow {
   display: flex;
   align-items: center;

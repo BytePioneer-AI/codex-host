@@ -424,6 +424,15 @@ export interface RendererSettingsMessages {
   readonly connectionStatus: string;
   readonly connectionHostsScrollLeft: string;
   readonly connectionHostsScrollRight: string;
+  readonly dshLaunchPathLabel: string;
+  readonly dshLaunchPathPlaceholder: string;
+  readonly dshLaunchPathHelp: string;
+  readonly dshLaunchPathReset: string;
+  readonly dshAdvancedSettings: string;
+  readonly dshCustomPath: string;
+  readonly dshDefaultPath: string;
+  readonly dshVerificationHistory: string;
+  readonly dshWebProviderHint: string;
   readonly launchPathLabel: string;
   readonly launchPathPlaceholder: string;
   readonly launchPathWorkbuddyHelp: string;
@@ -446,7 +455,6 @@ export interface RendererSettingsMessages {
   readonly launchPathCleanup: string;
   readonly connectionOfficialWebsite: string;
   readonly connectionOpenHarnessWeb: string;
-  readonly connectionDeepSeekTestedVersions: string;
   readonly connectionInstall: string;
   readonly connectionInstallDescription: string;
   readonly connectionInstallRunning: string;
@@ -567,12 +575,24 @@ export interface RendererSettingsMessages {
   readonly updateDownloadFromReleases: string;
   readonly updateDownloadWindowsInstaller: string;
   readonly updateViewAnnouncement: string;
-  readonly updateOptionsGroup: string;
   readonly updateResourcesGroup: string;
   readonly updateAnnouncementRowTitle: string;
   readonly updateAnnouncementRowDescription: string;
   readonly updateReleasesRowTitle: string;
   readonly updateNotesTitle: string;
+  readonly updateCheckedJustNow: string;
+  readonly updateCheckedMinutesAgo: string;
+  readonly updateCheckedHoursAgo: string;
+  readonly updateCheckedAtTime: string;
+  readonly updateRefreshingBackground: string;
+  readonly updateHistoryCount: string;
+  readonly updateHistoryCountOne: string;
+  readonly updateVersionCurrentTag: string;
+  readonly updateVersionNewTag: string;
+  readonly updateHistoryDegradedHint: string;
+  readonly updateHistoryViewOnGitHub: string;
+  readonly updateHistoryNoNotes: string;
+  readonly updateHistoryLoading: string;
   readonly releaseAnnouncement: {
     readonly title: string;
     readonly acknowledge: string;
@@ -588,17 +608,6 @@ export interface RendererSettingsMessages {
   readonly githubStarCardBody: string;
   readonly githubStarCardThanks: string;
   readonly githubStarCardClose: string;
-  readonly macosSigningTitle: string;
-  readonly macosSigningDescription: string;
-  readonly macosSigningHelpLabel: string;
-  readonly macosSigningHelpLines: readonly string[];
-  readonly macosSigningStatusEnabled: string;
-  readonly macosSigningStatusNeedsResign: string;
-  readonly macosSigningEnableButton: string;
-  readonly macosSigningResignButton: string;
-  readonly macosSigningSettingUp: string;
-  readonly macosSigningRemoveButton: string;
-  readonly macosSigningRemoving: string;
   readonly aboutDescription: string;
   readonly aboutTagline: string;
   readonly aboutParagraphs: readonly string[];
@@ -807,6 +816,17 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatus: "Status",
   connectionHostsScrollLeft: "Show previous Hosts",
   connectionHostsScrollRight: "Show more Hosts",
+  dshLaunchPathLabel: "DSH launch path",
+  dshLaunchPathPlaceholder: "Desktop folder or dsh CLI",
+  dshLaunchPathHelp:
+    "Use an absolute path to fix detection or switch installations. Restart CodexHost to apply.",
+  dshLaunchPathReset: "Reset path",
+  dshAdvancedSettings: "Advanced settings",
+  dshCustomPath: "Advanced settings · Custom path",
+  dshDefaultPath: "Advanced settings · No override",
+  dshVerificationHistory: "View verification history",
+  dshWebProviderHint:
+    "Desktop and Web use separate provider settings. If models are missing, configure them in Web.",
   launchPathLabel: "Installed application path",
   launchPathPlaceholder: "Installation folder, e.g. D:\\program\\WorkBuddy",
   launchPathWorkbuddyHelp:
@@ -838,8 +858,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "Saved. Restart codexhost and verify the connection. Then clear the old path in {source} manually and restart again.",
   connectionOfficialWebsite: "Visit official website",
   connectionOpenHarnessWeb: "Open DeepSeek Harness Web",
-  connectionDeepSeekTestedVersions:
-    "Supported DSH versions: 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1, 0.3.0-rc.2 and 0.3.0-rc.3. Versions newer than 0.3.0-rc.3 can be tried, but compatibility may be limited; versions older than 0.1.7-rc.1 must be upgraded first.",
   connectionInstall: "Install",
   connectionInstallDescription: "This Harness was not detected.",
   connectionInstallRunning:
@@ -981,12 +999,24 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateDownloadFromReleases: "Download from GitHub Releases",
   updateDownloadWindowsInstaller: "Download Windows installer",
   updateViewAnnouncement: "View release announcement",
-  updateOptionsGroup: "Update options",
   updateResourcesGroup: "Releases & manual install",
   updateAnnouncementRowTitle: "Release announcement",
   updateAnnouncementRowDescription: "Highlights and key changes in this release.",
   updateReleasesRowTitle: "GitHub Releases",
-  updateNotesTitle: "Release notes",
+  updateNotesTitle: "Changelog",
+  updateCheckedJustNow: "Checked just now",
+  updateCheckedMinutesAgo: "Checked {minutes}m ago",
+  updateCheckedHoursAgo: "Checked {hours}h ago",
+  updateCheckedAtTime: "Checked {time}",
+  updateRefreshingBackground: "Refreshing…",
+  updateHistoryCount: "{count} releases",
+  updateHistoryCountOne: "1 release",
+  updateVersionCurrentTag: "Current",
+  updateVersionNewTag: "New",
+  updateHistoryDegradedHint: "Release history is currently unavailable; showing cached notes only.",
+  updateHistoryViewOnGitHub: "View v{version} on GitHub",
+  updateHistoryNoNotes: "No release notes provided for this version.",
+  updateHistoryLoading: "Loading release history…",
   releaseAnnouncement: Object.freeze({
     title: "Release announcement",
     acknowledge: "Got it",
@@ -1003,20 +1033,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarCardBody: "Enjoying CodexHost? A GitHub star helps more developers find it.",
   githubStarCardThanks: "Thanks for starring CodexHost!",
   githubStarCardClose: "Dismiss",
-  macosSigningTitle: "Keep macOS permissions after updates",
-  macosSigningDescription: "Keep notification and microphone permissions across updates.",
-  macosSigningHelpLabel: "How local signing keeps macOS permissions",
-  macosSigningHelpLines: Object.freeze([
-    "Verified once on this Mac with a local signing certificate.",
-    "Future DMG updates reuse the same local identity so macOS does not reset app permissions.",
-  ]),
-  macosSigningStatusEnabled: "On",
-  macosSigningStatusNeedsResign: "Needs re-sign",
-  macosSigningEnableButton: "Enable",
-  macosSigningResignButton: "Re-sign",
-  macosSigningSettingUp: "Verifying...",
-  macosSigningRemoveButton: "Turn off",
-  macosSigningRemoving: "Turning off...",
   aboutDescription: "Product overview, open-source links, and local support tools.",
   aboutTagline: "Multi-Agent workbench synced across desktop, web, and mobile",
   aboutParagraphs: Object.freeze([
@@ -1290,6 +1306,15 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatus: "状态",
   connectionHostsScrollLeft: "查看前面的 Host",
   connectionHostsScrollRight: "查看更多 Host",
+  dshLaunchPathLabel: "DSH 启动路径",
+  dshLaunchPathPlaceholder: "桌面端安装目录或 dsh 命令的绝对路径",
+  dshLaunchPathHelp: "自动发现失败或切换安装版本时填写。修改后重启 CodexHost 生效。",
+  dshLaunchPathReset: "恢复默认路径",
+  dshAdvancedSettings: "高级设置",
+  dshCustomPath: "高级设置 · 自定义路径",
+  dshDefaultPath: "高级设置 · 未指定路径",
+  dshVerificationHistory: "查看完整验证记录",
+  dshWebProviderHint: "桌面端与 Web 的模型服务配置相互独立。缺少模型时，请在 Web 中配置。",
   launchPathLabel: "应用安装路径",
   launchPathPlaceholder: "填写安装目录，例如 D:\\program\\WorkBuddy",
   launchPathWorkbuddyHelp:
@@ -1315,8 +1340,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     "已保存。重启 codexhost 并确认连接正常后，再手动清除 {source} 的旧路径并再次重启。",
   connectionOfficialWebsite: "访问官网",
   connectionOpenHarnessWeb: "打开 DeepSeek Harness Web",
-  connectionDeepSeekTestedVersions:
-    "支持 DSH 版本：0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 和 0.3.0-rc.3。高于 0.3.0-rc.3 的版本可以尝试连接，但适配度可能有限；低于 0.1.7-rc.1 的版本需要先升级。",
   connectionInstall: "安装",
   connectionInstallDescription: "尚未检测到该 Harness。",
   connectionInstallRunning: "正在所选 Host 上安装，离开页面不会中断。安装后可能仍需登录或配置。",
@@ -1447,12 +1470,24 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateDownloadFromReleases: "前往 GitHub Releases 下载",
   updateDownloadWindowsInstaller: "下载 Windows 安装包",
   updateViewAnnouncement: "查看本版公告",
-  updateOptionsGroup: "更新选项",
   updateResourcesGroup: "发布与获取",
   updateAnnouncementRowTitle: "本版更新公告",
   updateAnnouncementRowDescription: "查看当前版本的重点更新与亮点。",
   updateReleasesRowTitle: "GitHub Releases",
   updateNotesTitle: "更新日志",
+  updateCheckedJustNow: "上次检查：刚刚",
+  updateCheckedMinutesAgo: "上次检查：{minutes} 分钟前",
+  updateCheckedHoursAgo: "上次检查：{hours} 小时前",
+  updateCheckedAtTime: "上次检查：{time}",
+  updateRefreshingBackground: "后台刷新中…",
+  updateHistoryCount: "{count} 个版本",
+  updateHistoryCountOne: "1 个版本",
+  updateVersionCurrentTag: "当前版本",
+  updateVersionNewTag: "新版本",
+  updateHistoryDegradedHint: "历史版本列表暂不可用，仅展示当前已缓存的版本说明。",
+  updateHistoryViewOnGitHub: "在 GitHub 查看 v{version}",
+  updateHistoryNoNotes: "该版本暂无详细更新说明。",
+  updateHistoryLoading: "正在加载版本历史…",
   releaseAnnouncement: Object.freeze({
     title: "更新公告",
     acknowledge: "我知道了",
@@ -1468,20 +1503,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarCardBody: "CodexHost 用着顺手吗？点个 Star 支持一下开源吧。",
   githubStarCardThanks: "感谢你的 Star 支持！",
   githubStarCardClose: "关闭",
-  macosSigningTitle: "更新后保留系统权限",
-  macosSigningDescription: "更新后无需重新授予通知、麦克风等系统权限。",
-  macosSigningHelpLabel: "了解本机签名如何保留系统权限",
-  macosSigningHelpLines: Object.freeze([
-    "仅需在本机验证一次，通过本机自签证书保持应用签名身份一致。",
-    "开启后，后续 DMG 更新会自动复用同一签名，避免系统重置通知与麦克风权限。",
-  ]),
-  macosSigningStatusEnabled: "已开启",
-  macosSigningStatusNeedsResign: "需重新验证",
-  macosSigningEnableButton: "开启",
-  macosSigningResignButton: "重新验证",
-  macosSigningSettingUp: "验证中…",
-  macosSigningRemoveButton: "关闭",
-  macosSigningRemoving: "关闭中…",
   aboutDescription: "了解 CodexHost 的产品定位、开源仓库与本机工具入口。",
   aboutTagline: "多 Agent 协作工作台，桌面、Web 与手机实时同步",
   aboutParagraphs: Object.freeze([

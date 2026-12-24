@@ -121,6 +121,10 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
     /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png">/u,
   );
   assert.match(anonymous.body, /<link rel="manifest" href="\/manifest\.webmanifest">/u);
+  assert.match(
+    anonymous.body,
+    /<link rel="icon" type="image\/png" sizes="32x32" href="\/favicon-32\.png">/u,
+  );
   assert.equal(anonymous.headers["set-cookie"], undefined);
   assert.equal(anonymous.headers["x-content-type-options"], "nosniff");
   assert.equal(anonymous.headers["content-security-policy"], "frame-ancestors 'self'");
@@ -133,6 +137,7 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
   assert.equal(manifestRes.status, 200);
   assert.match(String(manifestRes.headers["content-type"]), /^application\/manifest\+json/u);
   for (const iconPath of [
+    "/favicon-32.png",
     "/apple-touch-icon.png",
     "/apple-touch-icon-precomposed.png",
     "/apple-touch-icon-180x180.png",
@@ -150,9 +155,6 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
       `${iconPath} must be a valid PNG`,
     );
   }
-  const faviconSvg = await send(base, "/favicon.svg");
-  assert.equal(faviconSvg.status, 200);
-  assert.equal(faviconSvg.headers["content-type"], "image/svg+xml");
   const faviconIco = await fetch(new URL("/favicon.ico", base));
   assert.equal(faviconIco.status, 200);
   assert.equal(faviconIco.headers.get("content-type"), "image/x-icon");

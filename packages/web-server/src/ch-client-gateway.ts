@@ -4,8 +4,10 @@ import {
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
+  COMPOSER_SUGGESTION_METHOD,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  SCHEDULES_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
@@ -24,6 +26,7 @@ import {
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_HOST_LIST_METHOD,
@@ -96,6 +99,7 @@ export async function serveChClientGateway(
         : undefined;
       const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
       const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+      const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
       const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
       const supportsGroupTurnNotifications =
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
@@ -103,6 +107,7 @@ export async function serveChClientGateway(
         url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
       const supportsRelatedThreadsChanged =
         url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
+      const consumerId = url.searchParams.get("consumerId")?.trim() || undefined;
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -131,6 +136,7 @@ export async function serveChClientGateway(
         const hidden =
           (event.type === "sections-changed" && !supportsSections) ||
           (event.type === "groups-changed" && !supportsGroups) ||
+          (event.type === "schedules-changed" && !supportsSchedules) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
           (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
@@ -150,6 +156,11 @@ export async function serveChClientGateway(
       response.on("close", () => {
         clearInterval(heartbeat);
         stop();
+        if (consumerId !== undefined) {
+          void channel
+            .request(COMPOSER_SUGGESTION_METHOD, { consumerId, action: "release" })
+            .catch(() => undefined);
+        }
       });
       return;
     }
@@ -200,11 +211,14 @@ export async function serveChClientGateway(
         });
         return;
       }
-      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+      if (
+        input.method === RELATED_THREADS_HOST_READ_METHOD ||
+        input.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD
+      ) {
         await reply(403, {
           error: {
             code: -32601,
-            message: "Related Thread Host read is internal to the Web server",
+            message: "Related Thread Host method is internal to the Web server",
           },
         });
         return;
@@ -284,6 +298,20 @@ export async function serveChClientGateway(
             message: safeMode
               ? "Harness enablement is read-only in safe mode."
               : "Authentication must be enabled to change Harness enablement.",
+          },
+        });
+        return;
+      }
+      if (
+        input.method === COMPOSER_SUGGESTION_METHOD &&
+        ((!authenticated && !localOwner) || safeMode)
+      ) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Composer suggestions are unavailable in safe mode."
+              : "Composer suggestions require authentication.",
           },
         });
         return;

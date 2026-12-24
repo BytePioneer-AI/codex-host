@@ -65,8 +65,10 @@ import { InputBar } from "./skeleton/InputBar.tsx";
 import { todoDockEntry } from "./skeleton/TodoPanel.tsx";
 import { SplitPaneController } from "./split/controller.ts";
 import { installStopShortcut } from "./stop-shortcut.ts";
+import { installComposerFocusShortcut } from "./composer-focus-shortcut.ts";
+import { focusDraftEditor } from "./input/editor/view-binding.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
-import { en, NS, zh, type ConversationKey } from "./locales.ts";
+import { NS, loaders as localeLoaders } from "./locales.ts";
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
   type ConversationSettings,
@@ -208,7 +210,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   const workspaceNavigation = ctx.get("uiWorkspace") as unknown as WorkspaceNavigation;
   const uiConversation = new UiConversation(ctx, sessions);
 
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
   const viewSetters = new Map<SessionId, (view: string) => void>();
@@ -432,6 +434,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         dispose();
       };
     }, "ui-conversation: fixed stop reference");
+    scope.effect(
+      () =>
+        installComposerFocusShortcut(scope.shortcuts, {
+          label: () => t("shortcut.composerFocus"),
+          unavailableReason: () => t("shortcut.composerFocusUnavailable"),
+          sessions,
+          focus: (sessionId) => {
+            if (sessions.binding(sessionId) === undefined) return;
+            inputHub.shell(sessionId).focus();
+          },
+          canFocusPendingDraft: () => pendingDraft.editor.getRootElement()?.isConnected === true,
+          focusPendingDraft: () => {
+            focusDraftEditor(pendingDraft.editor, () => {});
+          },
+        }),
+      "ui-conversation: composer focus shortcut",
+    );
   });
 
   const composerBlocks = new ComposerBlockRegistry();
@@ -762,11 +781,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.input.notice": { kind: "list", scope: "session" },
           "conversation.input.permission": { kind: "single", scope: "session" },
           "conversation.input.left": { kind: "list", scope: "session" },
+          "conversation.input.suggestion": { kind: "single", scope: "session" },
           "conversation.input.plan": { kind: "single", scope: "session" },
           "conversation.input.right": { kind: "list", scope: "session" },
           "conversation.input.model": { kind: "single", scope: "session" },
           "conversation.input.activity": { kind: "single", scope: "session" },
+          "conversation.input.emptyAction": { kind: "single", scope: "session" },
           "conversation.composer.dock": { kind: "list", scope: "session" },
+          "conversation.hero.dock": { kind: "list", scope: "session" },
         },
         inject: (sessionId: SessionId | undefined): ComposerBarInjected => {
           if (sessionId === undefined) {

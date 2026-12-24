@@ -10,6 +10,7 @@ const BG_RUNNING_PATTERN = /running as a background task/i;
 const TASK_ID_PATTERN = /task id:\s*([^\s"'`]+)/i;
 const TASK_CANCELLED_PATTERN = /Task\s+"([^"]+)"\s+(?:cancel+ed|killed|stopped)/i;
 const ENDED_TEXT_PATTERN = /\b(?:cancel+ed|killed|stopped|fired|expired)\b/i;
+const STATUS_TERMINAL_PATTERN = /\bStatus:\s*(?:COMPLETED|FAILED|CANCEL+ED|STOPPED|DONE)\b/i;
 const NO_BG_TASKS_PATTERN = /No background tasks are currently running/i;
 
 export type AntigravityToolEvent = Extract<
@@ -47,6 +48,11 @@ interface ParsedScheduleInput {
 interface TrackedManageTask {
   action: string | null;
   taskId: string | null;
+}
+
+interface TrackedBackgroundCommand {
+  toolCallId: string;
+  taskId: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -207,16 +213,28 @@ function isManageTaskToolName(event: AntigravityToolEvent): boolean {
   return compactToolName(candidate) === "managetask" || event.title === "Run manage_task";
 }
 
+function isRunCommandToolName(event: AntigravityToolEvent): boolean {
+  const candidate = event.name ?? event.title ?? "";
+  return (
+    compactToolName(candidate) === "runcommand" ||
+    event.title === "Run command" ||
+    event.kind === "execute"
+  );
+}
+
 /**
- * Tracks active Antigravity `schedule` timers and crons across ACP tool events so the adapter
- * knows both whether background schedules protect the session from idle eviction and whether a
- * non-daemon schedule is keeping `session/prompt` open.
+ * Tracks active Antigravity `schedule` timers/crons and non-daemon backgrounded `run_command`
+ * tasks across ACP tool events so the adapter knows both whether background work protects the
+ * session from idle eviction and whether non-daemon schedules alone are keeping `session/prompt`
+ * open.
  */
 export class AntigravityScheduleTracker {
   readonly #now: () => number;
   readonly #schedules = new Map<string, TrackedSchedule>();
   readonly #pendingScheduleCalls = new Set<string>();
   readonly #manageCalls = new Map<string, TrackedManageTask>();
+  readonly #backgroundCommands = new Map<string, TrackedBackgroundCommand>();
+  readonly #commandDaemonFlags = new Map<string, boolean>();
 
   constructor(options?: AntigravityScheduleTrackerOptions) {
     this.#now = options?.now ?? Date.now;
@@ -232,9 +250,18 @@ export class AntigravityScheduleTracker {
 
     const isKnownSchedule =
       this.#schedules.has(event.toolCallId) || this.#pendingScheduleCalls.has(event.toolCallId);
-    if (!isKnownSchedule && !isScheduleToolName(event)) return;
+    if (isKnownSchedule || isScheduleToolName(event)) {
+      this.#observeSchedule(event, now);
+      return;
+    }
 
-    this.#observeSchedule(event, now);
+    if (
+      this.#backgroundCommands.has(event.toolCallId) ||
+      this.#commandDaemonFlags.has(event.toolCallId) ||
+      isRunCommandToolName(event)
+    ) {
+      this.#observeRunCommand(event);
+    }
   }
 
   hasActiveSchedules(): boolean {
@@ -248,12 +275,26 @@ export class AntigravityScheduleTracker {
     return false;
   }
 
+  hasBlockingBackgroundCommands(): boolean {
+    return this.#backgroundCommands.size > 0;
+  }
+
+  reconcileCompletedTaskIds(completedTaskIds: readonly string[] | undefined): void {
+    if (!completedTaskIds?.length) return;
+    for (const taskId of completedTaskIds) {
+      this.#removeBackgroundCommandByTaskId(taskId);
+      this.#removeTimerByTaskId(taskId);
+    }
+  }
+
   onNonDaemonTurnSettled(): void {
     for (const [toolCallId, entry] of this.#schedules) {
       if (!entry.daemon) {
         this.#removeSchedule(toolCallId, entry);
       }
     }
+    this.#backgroundCommands.clear();
+    this.#commandDaemonFlags.clear();
   }
 
   onWakeActivity(now?: number): void {
@@ -276,10 +317,46 @@ export class AntigravityScheduleTracker {
     this.#schedules.clear();
     this.#pendingScheduleCalls.clear();
     this.#manageCalls.clear();
+    this.#backgroundCommands.clear();
+    this.#commandDaemonFlags.clear();
   }
 
   dispose(): void {
     this.clearAll();
+  }
+
+  #observeRunCommand(event: AntigravityToolEvent): void {
+    const input = extractToolInput(event);
+    if (input) {
+      const daemon = input.IsDaemon === true || input.isDaemon === true;
+      this.#commandDaemonFlags.set(event.toolCallId, daemon);
+    }
+    const isDaemon = this.#commandDaemonFlags.get(event.toolCallId) === true;
+
+    if (event.status === "failed") {
+      this.#backgroundCommands.delete(event.toolCallId);
+      this.#commandDaemonFlags.delete(event.toolCallId);
+      return;
+    }
+
+    const outputText = eventOutputText(event);
+    if (ENDED_TEXT_PATTERN.test(outputText)) {
+      this.#backgroundCommands.delete(event.toolCallId);
+      this.#commandDaemonFlags.delete(event.toolCallId);
+      return;
+    }
+
+    if (!isDaemon && BG_RUNNING_PATTERN.test(outputText)) {
+      const taskId = extractTaskId(event, outputText);
+      if (taskId) {
+        this.#backgroundCommands.set(event.toolCallId, {
+          toolCallId: event.toolCallId,
+          taskId,
+        });
+      }
+    } else if (event.status === "completed") {
+      this.#commandDaemonFlags.delete(event.toolCallId);
+    }
   }
 
   #observeSchedule(event: AntigravityToolEvent, now: number): void {
@@ -386,6 +463,16 @@ export class AntigravityScheduleTracker {
         call.taskId ?? extractCancelledTaskId(outputText) ?? extractTaskId(event, outputText);
       if (targetId) {
         this.#removeByTaskId(targetId);
+        this.#removeBackgroundCommandByTaskId(targetId);
+      }
+      return;
+    }
+
+    if (call.action === "status" && STATUS_TERMINAL_PATTERN.test(outputText)) {
+      const targetId = call.taskId ?? extractTaskId(event, outputText);
+      if (targetId) {
+        this.#removeBackgroundCommandByTaskId(targetId);
+        this.#removeTimerByTaskId(targetId);
       }
       return;
     }
@@ -395,6 +482,7 @@ export class AntigravityScheduleTracker {
         for (const [toolCallId, entry] of this.#schedules) {
           this.#removeSchedule(toolCallId, entry);
         }
+        this.#backgroundCommands.clear();
         return;
       }
       const listedIds = parseListedTaskIds(event, outputText);
@@ -405,6 +493,11 @@ export class AntigravityScheduleTracker {
         if (!entry.taskId) continue;
         if (!liveIds.has(entry.taskId) && !liveShortIds.has(shortTaskId(entry.taskId))) {
           this.#removeSchedule(toolCallId, entry);
+        }
+      }
+      for (const [toolCallId, entry] of this.#backgroundCommands) {
+        if (!liveIds.has(entry.taskId) && !liveShortIds.has(shortTaskId(entry.taskId))) {
+          this.#backgroundCommands.delete(toolCallId);
         }
       }
     }
@@ -419,6 +512,33 @@ export class AntigravityScheduleTracker {
           (entry.taskId === targetId || shortTaskId(entry.taskId) === targetShort))
       ) {
         this.#removeSchedule(toolCallId, entry);
+      }
+    }
+  }
+
+  #removeTimerByTaskId(targetId: string): void {
+    const targetShort = shortTaskId(targetId);
+    for (const [toolCallId, entry] of this.#schedules) {
+      if (entry.mode !== "timer") continue;
+      if (
+        toolCallId === targetId ||
+        (entry.taskId !== null &&
+          (entry.taskId === targetId || shortTaskId(entry.taskId) === targetShort))
+      ) {
+        this.#removeSchedule(toolCallId, entry);
+      }
+    }
+  }
+
+  #removeBackgroundCommandByTaskId(targetId: string): void {
+    const targetShort = shortTaskId(targetId);
+    for (const [toolCallId, entry] of this.#backgroundCommands) {
+      if (
+        toolCallId === targetId ||
+        entry.taskId === targetId ||
+        shortTaskId(entry.taskId) === targetShort
+      ) {
+        this.#backgroundCommands.delete(toolCallId);
       }
     }
   }

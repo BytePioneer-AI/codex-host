@@ -1,4 +1,5 @@
 import type { HarnessAdapter, InspectHarnessInput } from "@codexhost/harness-adapter";
+import type { ExternalConfigurationSelection } from "@codexhost/protocol-core";
 import {
   catalogModelForRef,
   normalizeOfficialCodexModelRef,
@@ -24,6 +25,14 @@ export async function normalizeStoredModelRef(
   } catch {
     return undefined;
   }
+}
+
+export interface RestoreSelection {
+  selection: ExternalConfigurationSelection | null;
+  migrated: boolean;
+  unmatchedStoredModel: boolean;
+  catalogUnavailable: boolean;
+  thinkingVerified: boolean;
 }
 
 export async function storedModelCatalog(adapter: HarnessAdapter, input?: InspectHarnessInput) {

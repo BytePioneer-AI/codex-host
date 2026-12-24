@@ -4,7 +4,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import z from "@deepseek-ai/schemastery";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { describe, expect, it } from "vitest";
+import type { Context } from "@deepseek-ai/cordis";
+import { Slice } from "prosemirror-model";
+import { EditorState, NodeSelection } from "prosemirror-state";
+import { describe, expect, it, vi } from "vitest";
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
   ConversationSettingsFields,
@@ -18,8 +21,12 @@ import {
   looksLikeMarkdown,
   parseMarkdownToDoc,
   serializeDocToMarkdown,
+  serializeSliceToText,
 } from "../src/client/input/editor/markdown-codec.ts";
+import { projectComposer } from "../src/client/input/editor/projection.ts";
 import { DraftEditorRuntime } from "../src/client/input/editor/runtime.ts";
+import { SessionInputShell } from "../src/client/input/facade.ts";
+import type { InputTriggerController } from "../src/client/contract/input.ts";
 import type { Lexicon } from "../src/client/input/editor/decorations-plugin.ts";
 
 function parse(source: string) {
@@ -291,6 +298,170 @@ describe("composer Markdown runtime integration", () => {
       expect(refs).toEqual(["@src/c.ts"]);
     } finally {
       runtime.dispose();
+    }
+  });
+
+  it("moves leading and trailing whitespace outside strong/em delimiters while keeping chip offsets", () => {
+    const chip = schema.node(
+      "reference_chip",
+      {
+        occurrenceId: 1,
+        source: "file",
+        ref: "src/a.ts",
+        label: "a.ts",
+        appearance: "file",
+        clipboardText: "@a",
+      },
+      undefined,
+      [schema.mark("strong")],
+    );
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.text("hello ", [schema.mark("strong")]),
+        schema.text(" world", [schema.mark("em")]),
+        schema.text(" ", [schema.mark("strong")]),
+        schema.text("lead ", [schema.mark("strong")]),
+        chip,
+        schema.text(" ", [schema.mark("strong")]),
+      ]),
+    ]);
+    const { text, occurrences } = serializeDocToMarkdown(doc);
+    expect(text).toBe("**hello**  *world* **lead @a** ");
+    expect(occurrences).toHaveLength(1);
+    expect(
+      text.slice(occurrences[0]!.offset, occurrences[0]!.offset + occurrences[0]!.length),
+    ).toBe("@a");
+    expect(serializeSliceToText(schema, new Slice(doc.content, 0, 0))).toBe(text);
+  });
+
+  it("escapes backslash and brackets only inside link labels for lossless round-tripping", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.text("arr[0]\\x "),
+        schema.text("array[i]\\j", [schema.mark("link", { href: "https://example.org" })]),
+      ]),
+    ]);
+    const { text } = serializeDocToMarkdown(doc);
+    expect(text).toBe("arr[0]\\x [array\\[i\\]\\\\j](https://example.org)");
+    const reparsed = parse(text);
+    expect(reparsed.eq(doc)).toBe(true);
+  });
+
+  it("preserves inline marks when converting pasted skill references into chips", () => {
+    const runtime = createRuntime({ mode: () => "rendered" });
+    const root = document.createElement("div");
+    runtime.setRootElement(root);
+    try {
+      runtime.paste("**[$demo](/skills/demo/SKILL.md)**");
+      const strong = root.querySelector("strong");
+      expect(strong?.querySelector("[data-composer-chip=codexhost-skill]")).not.toBeNull();
+      const { clipboardText, occurrences } = runtime.projection;
+      expect(clipboardText).toBe("**[$demo](/skills/demo/SKILL.md)**");
+      expect(occurrences).toHaveLength(1);
+      expect(
+        clipboardText.slice(
+          occurrences[0]!.offset,
+          occurrences[0]!.offset + occurrences[0]!.length,
+        ),
+      ).toBe("[$demo](/skills/demo/SKILL.md)");
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it("projects root-level block NodeSelection without extending to document end and accepts paste on an atomic block", () => {
+    const docWithTail = parse("---\n\nafter");
+    const projected = projectComposer(
+      EditorState.create({ doc: docWithTail, selection: NodeSelection.create(docWithTail, 0) }),
+    );
+    expect(projected.selection).toEqual({ start: 0, end: 0 });
+
+    const runtime = createRuntime({ mode: () => "rendered" });
+    const root = document.createElement("div");
+    document.body.append(root);
+    runtime.setRootElement(root);
+    try {
+      runtime.paste("---");
+      const hr = root.querySelector("hr");
+      expect(hr).not.toBeNull();
+      root.focus();
+      const range = document.createRange();
+      range.selectNode(hr!);
+      const sel = document.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      runtime.flush();
+      expect(runtime.projection.selection).toEqual({ start: 0, end: 0 });
+      runtime.paste("hello");
+      expect(root.querySelector("hr")).toBeNull();
+      expect(runtime.projection.clipboardText).toBe("hello");
+    } finally {
+      runtime.dispose();
+      root.remove();
+    }
+  });
+
+  it("normalizes a heading or blockquote to a paragraph when accepting a command claim", async () => {
+    const submitted: string[] = [];
+    const defaultSink = vi.fn(async () => ({ kind: "success" as const }));
+    const inputTriggers = {
+      track: vi.fn(),
+      arbitrate: () => "pass" as const,
+      onSpace: () => false,
+      serializeReference: async (_source: string, ref: string) => ref,
+      openReference: () => false,
+      adjudicate: async () => undefined,
+      lexicon: createSnapshotStore(new Map()),
+    } as unknown as InputTriggerController;
+
+    const shell = new SessionInputShell({
+      actx: {} as Context,
+      inputTriggers: () => inputTriggers,
+      defaultSink,
+      commandAttachments: {
+        serialize: async () => [],
+        release: () => {},
+        unsupportedNotice: () => "",
+      },
+      pasteMarkdownMode: () => "rendered",
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell.editor.setRootElement(root);
+    try {
+      for (const source of ["# /", "> /"]) {
+        shell.setDraft("");
+        shell.paste(source);
+        expect(shell.editor.detectText).toBe("/");
+        const applied = shell.beginCommand(
+          {
+            name: "goal",
+            token: "/goal ",
+            submit: async (args) => {
+              submitted.push(args);
+              return { kind: "success" as const };
+            },
+          },
+          { start: 0, end: 1, draftRev: shell.snapshot.draftRev },
+        );
+        expect(applied).toBe(true);
+        expect(shell.snapshot.phase).toBe("claimed");
+        expect(shell.snapshot.draft).toBe("/goal ");
+        expect(root.querySelector("h1, blockquote")).toBeNull();
+        shell.paste("ship it");
+        expect(shell.snapshot.phase).toBe("claimed");
+        expect(shell.snapshot.draft).toBe("/goal ship it");
+        shell.submit("queue", "enter");
+        await vi.waitFor(() => {
+          expect(shell.snapshot.phase).toBe("plain");
+        });
+      }
+      expect(submitted).toEqual(["ship it", "ship it"]);
+      expect(defaultSink).not.toHaveBeenCalled();
+    } finally {
+      shell.dispose();
+      root.remove();
     }
   });
 

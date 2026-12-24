@@ -142,6 +142,86 @@ function delimiter(mark: Mark, closing: boolean): string {
   }
 }
 
+type InlineToken =
+  | { readonly kind: "open"; readonly mark: Mark }
+  | { readonly kind: "close"; readonly mark: Mark }
+  | { readonly kind: "text"; text: string }
+  | { readonly kind: "atom"; readonly text: string; readonly chip?: Omit<Occurrence, "offset"> };
+
+function isEmphasisMark(mark: Mark): boolean {
+  return mark.type.name === "strong" || mark.type.name === "em";
+}
+
+function hoistEmphasisWhitespace(tokens: InlineToken[]): InlineToken[] {
+  const out: InlineToken[] = [];
+  for (const token of tokens) {
+    const prev = out.at(-1);
+    if (token.kind === "text" && prev?.kind === "text") {
+      prev.text += token.text;
+    } else {
+      out.push(token);
+    }
+  }
+
+  for (let i = 0; i < out.length; i++) {
+    const token = out[i]!;
+    if (token.kind !== "text") continue;
+    let firstOpen = i;
+    while (firstOpen > 0) {
+      const before = out[firstOpen - 1]!;
+      if (before.kind === "open" && isEmphasisMark(before.mark)) firstOpen--;
+      else break;
+    }
+    if (firstOpen === i) continue;
+    const match = /^\s+/u.exec(token.text);
+    if (!match) continue;
+    const lead = match[0];
+    token.text = token.text.slice(lead.length);
+    out.splice(firstOpen, 0, { kind: "text", text: lead });
+    i++;
+    if (token.text === "") {
+      out.splice(i, 1);
+      i--;
+    }
+  }
+
+  for (let i = 0; i < out.length; i++) {
+    const token = out[i]!;
+    if (token.kind !== "text") continue;
+    let lastClose = i;
+    while (lastClose + 1 < out.length) {
+      const after = out[lastClose + 1]!;
+      if (after.kind === "close" && isEmphasisMark(after.mark)) lastClose++;
+      else break;
+    }
+    if (lastClose === i) continue;
+    const match = /\s+$/u.exec(token.text);
+    if (!match) continue;
+    const trail = match[0];
+    token.text = token.text.slice(0, -trail.length);
+    out.splice(lastClose + 1, 0, { kind: "text", text: trail });
+    if (token.text === "") {
+      out.splice(i, 1);
+      i--;
+    }
+  }
+
+  let removed = true;
+  while (removed) {
+    removed = false;
+    for (let i = 0; i + 1 < out.length; i++) {
+      const a = out[i]!;
+      const b = out[i + 1]!;
+      if (a.kind === "open" && b.kind === "close" && isEmphasisMark(a.mark) && a.mark.eq(b.mark)) {
+        out.splice(i, 2);
+        removed = true;
+        i = Math.max(-1, i - 2);
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Serialize a rich ProseMirror document back into Markdown text while recording
  * exact UTF-16 offsets of every reference chip in the resulting string.
@@ -156,46 +236,68 @@ export function serializeDocToMarkdown(doc: PMNode): {
   const occurrences: Occurrence[] = [];
 
   function inline(parent: PMNode, prefix: string) {
+    const tokens: InlineToken[] = [];
     let active: readonly Mark[] = [];
     function transition(next: readonly Mark[]) {
       let shared = 0;
       while (shared < active.length && shared < next.length && active[shared]!.eq(next[shared]!)) {
         shared++;
       }
-      for (let i = active.length - 1; i >= shared; i--) text += delimiter(active[i]!, true);
-      for (let i = shared; i < next.length; i++) text += delimiter(next[i]!, false);
+      for (let i = active.length - 1; i >= shared; i--) {
+        tokens.push({ kind: "close", mark: active[i]! });
+      }
+      for (let i = shared; i < next.length; i++) {
+        tokens.push({ kind: "open", mark: next[i]! });
+      }
       active = next;
     }
+    let chipCount = 0;
     parent.forEach((node) => {
       transition(node.marks);
       if (node.type.name === "reference_chip") {
         const { occurrenceId, source, ref, label, clipboardText, appearance, invalid } = node.attrs;
-        occurrences.push({
-          occurrenceId: occurrenceId ?? -(occurrences.length + 1),
-          source,
-          ref,
-          label,
-          clipboardText,
-          offset: text.length,
-          length: clipboardText.length,
-          ...(appearance == null ? {} : { appearance }),
-          ...(invalid ? { invalid: true } : {}),
+        chipCount += 1;
+        tokens.push({
+          kind: "atom",
+          text: clipboardText,
+          chip: {
+            occurrenceId: occurrenceId ?? -(occurrences.length + chipCount),
+            source,
+            ref,
+            label,
+            clipboardText,
+            length: clipboardText.length,
+            ...(appearance == null ? {} : { appearance }),
+            ...(invalid ? { invalid: true } : {}),
+          },
         });
-        text += clipboardText;
       } else if (node.type.name === "hard_break") {
-        text += `  \n${prefix}`;
+        tokens.push({ kind: "atom", text: `  \n${prefix}` });
       } else if (node.marks.some((mark) => mark.type.name === "code")) {
         const value = node.textContent;
         const fence = fenceFor(value, 1);
         const pad = /^`|`$/u.test(value) || (/^ .* $/u.test(value) && value.trim()) ? " " : "";
-        text += fence + pad + value + pad + fence;
+        tokens.push({ kind: "atom", text: fence + pad + value + pad + fence });
       } else {
         const inLink = node.marks.some((mark) => mark.type.name === "link");
-        const content = inLink ? node.textContent.replace(/\]/gu, "\\]") : node.textContent;
-        text += content.split("\n").join(`\n${prefix}`);
+        const content = inLink ? node.textContent.replace(/[\\[\]]/gu, "\\$&") : node.textContent;
+        tokens.push({ kind: "text", text: content });
       }
     });
     transition([]);
+
+    for (const token of hoistEmphasisWhitespace(tokens)) {
+      if (token.kind === "open") {
+        text += delimiter(token.mark, false);
+      } else if (token.kind === "close") {
+        text += delimiter(token.mark, true);
+      } else if (token.kind === "text") {
+        text += token.text.split("\n").join(`\n${prefix}`);
+      } else {
+        if (token.chip) occurrences.push({ ...token.chip, offset: text.length });
+        text += token.text;
+      }
+    }
   }
 
   function blocks(parent: PMNode, prefix: string) {

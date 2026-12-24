@@ -1,0 +1,82 @@
+.headerBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 190px;
+  min-width: 0;
+  height: 22px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent);
+  border-radius: var(--dsw-radius-pill);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.headerBadge:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+.headerBadgeIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-brand-primary);
+}
+
+.headerBadgeText {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sidebarBadge {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 88px;
+  padding: 1px 5px;
+  border-radius: var(--dsw-radius-xs);
+  overflow: hidden;
+  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 72%, var(--dsw-alias-label-primary));
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 12%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent)
+  );
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+}
+
+.sidebarBadgeIcon {
+  flex: 0 0 auto;
+}
+
+.sidebarBadgeText {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:global(body[data-ds-dark-theme]) .sidebarBadge {
+  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 68%, var(--dsw-alias-label-primary));
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 18%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent)
+  );
+}
+
+@media (pointer: coarse) {
+  .headerBadge {
+    min-height: 44px;
+  }
+}

@@ -10,7 +10,7 @@ const source = readFileSync(
 );
 
 interface SubscriptionChangeEventStub {
-  oldSubscription?: { options: { applicationServerKey?: Uint8Array } };
+  oldSubscription?: { endpoint?: string; options: { applicationServerKey?: Uint8Array } };
   waitUntil(promise: Promise<void>): void;
 }
 
@@ -83,7 +83,10 @@ for (const keySource of ["old", "missing-key", "missing-subscription"] as const)
     await f.change(
       keySource === "missing-subscription"
         ? undefined
-        : { options: keySource === "old" ? { applicationServerKey: key } : {} },
+        : {
+            endpoint: "https://push.example/old",
+            options: keySource === "old" ? { applicationServerKey: key } : {},
+          },
     );
     assert.equal(f.options.length, 1);
     assert.equal(f.options[0]?.userVisibleOnly, true);
@@ -112,7 +115,13 @@ for (const keySource of ["old", "missing-key", "missing-subscription"] as const)
         payload: {
           args:
             method === "codexhost/pushSubscribe"
-              ? { subscription: f.subscription, userAgent: "iPhone" }
+              ? {
+                  subscription: f.subscription,
+                  userAgent: "iPhone",
+                  ...(keySource === "missing-subscription"
+                    ? {}
+                    : { previousEndpoint: "https://push.example/old" }),
+                }
               : {},
         },
       });

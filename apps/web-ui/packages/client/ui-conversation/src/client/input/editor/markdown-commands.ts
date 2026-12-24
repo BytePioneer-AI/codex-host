@@ -94,6 +94,41 @@ export const unwrapMarkdownBlockOnBackspace: Command = (state, dispatch) => {
   return false;
 };
 
+/** Convert the document's leading block into a top-level paragraph, preserving remaining blocks. */
+export function normalizeLeadingBlockToParagraph(tr: Transaction): void {
+  const paragraph = tr.doc.type.schema.nodes.paragraph;
+  if (!paragraph) return;
+  let guard = 0;
+  while (guard++ < 32) {
+    const first = tr.doc.firstChild;
+    if (!first || first.type.name === "paragraph") return;
+    if (first.type.name === "heading" || first.type.name === "code_block") {
+      tr.setNodeMarkup(0, paragraph);
+      return;
+    }
+    if (first.type.name === "blockquote") {
+      const inner = first.child(0);
+      const replacements =
+        first.childCount > 1 ? [inner, first.copy(first.content.cut(inner.nodeSize))] : [inner];
+      tr.replaceWith(0, first.nodeSize, Fragment.fromArray(replacements));
+      continue;
+    }
+    if (first.type.name === "bullet_list" || first.type.name === "ordered_list") {
+      const item = first.child(0);
+      const replacements: PMNode[] = [];
+      item.forEach((child) => {
+        replacements.push(child);
+      });
+      if (first.childCount > 1) {
+        replacements.push(first.type.create(first.attrs, first.content.cut(item.nodeSize)));
+      }
+      tr.replaceWith(0, first.nodeSize, Fragment.fromArray(replacements));
+      continue;
+    }
+    return;
+  }
+}
+
 /** Split a list item on plain Enter (e.g. touch keyboards), or exit the list on an empty item. */
 export const splitMarkdownListItem: Command = (state, dispatch) => {
   const { $from, $to } = state.selection;

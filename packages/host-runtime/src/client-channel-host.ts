@@ -9,12 +9,18 @@ import {
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
+  COMPOSER_SUGGESTION_METHOD,
+  composerSuggestionParamsSchema,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_INSPECT_METHOD,
   voiceConfigUpdateParamsSchema,
+  worktreeCreateParamsSchema,
+  worktreeInspectParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -44,6 +50,8 @@ import {
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
+import { DelegationControlError } from "./delegation-types.js";
+import { createManagedWorktree, inspectWorktreeDirectory } from "./delegation-worktree.js";
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
@@ -66,22 +74,29 @@ import {
   type NativeClientChannelDependencies,
 } from "./native-client-channel.js";
 import { classifyCreateRequestRoute } from "./route-observation.js";
-import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  projectlessWorkspaceAllocationError,
+} from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import { isScheduleMethod } from "./schedule-requests.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
   "thread/read": "native",
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
+  "thread/realtime/start": "native",
+  "thread/realtime/stop": "native",
   "thread/fork": "native",
   "thread/inject_items": "native",
   "thread/revert": "native",
   "codexhost/thread/rewind": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
+  "thread/timeline/list": "native",
   "thread/name/set": "native",
   "thread/metadata/update": "native",
   "thread/archive": "native",
@@ -127,9 +142,13 @@ export async function prepareClientNativeThreadStart(
     const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
     if (!choice.success || params.cwd !== undefined || params.ephemeral === true)
       return { error: { code: -32602, message: "Invalid projectless workspace choice" } };
-    nativeParams.cwd = (
-      await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
-    ).cwd;
+    try {
+      nativeParams.cwd = (
+        await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
+      ).cwd;
+    } catch (error) {
+      return { error: projectlessWorkspaceAllocationError(error) };
+    }
     delete nativeParams.projectlessWorkspace;
   }
   return { params: nativeParams };
@@ -322,6 +341,18 @@ export class ClientChannelHost {
         return { error: { code: -32602, message: "Invalid archive confirmation params" } };
       return this.#host.submit(method, confirm.data, undefined);
     }
+    if (method === COMPOSER_SUGGESTION_METHOD) {
+      const input = composerSuggestionParamsSchema.safeParse(params);
+      if (!input.success)
+        return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      if (!this.#native) return { result: {} };
+      if (
+        input.data.action !== "release" &&
+        (await this.#host.locateExternalThread(input.data.threadId)).kind !== "official"
+      )
+        return { result: {} };
+      return this.#native.composerSuggestion(input.data);
+    }
     if (method === "codexhost/thread/title/generate") {
       const title = threadTitleInputSchema.safeParse(params);
       if (!title.success)
@@ -359,6 +390,43 @@ export class ClientChannelHost {
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
+    if (method === WORKTREE_INSPECT_METHOD) {
+      const inspected = worktreeInspectParamsSchema.safeParse(params);
+      if (!inspected.success)
+        return { error: { code: -32602, message: "Invalid worktree inspect parameters" } };
+      return {
+        result: jsonValueSchema.parse(
+          await inspectWorktreeDirectory(inspected.data.cwd, {
+            environment: this.#host.environment(),
+          }),
+        ),
+      };
+    }
+    if (method === WORKTREE_CREATE_METHOD) {
+      const createInput = worktreeCreateParamsSchema.safeParse(params);
+      if (!createInput.success)
+        return { error: { code: -32602, message: "Invalid worktree create parameters" } };
+      try {
+        return {
+          result: jsonValueSchema.parse(
+            await createManagedWorktree({
+              ...createInput.data,
+              environment: this.#host.environment(),
+            }),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof DelegationControlError) {
+          return {
+            error: {
+              code: error.code === "INVALID_ARGUMENT" ? -32602 : -32090,
+              message: error.message,
+            },
+          };
+        }
+        throw error;
+      }
+    }
     if (method === "codexhost/workspace/read") {
       const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
       if (!capabilities.success)
@@ -424,9 +492,12 @@ export class ClientChannelHost {
     if (
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
-      !isGroupMethod(method)
+      !isGroupMethod(method) &&
+      !isScheduleMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (method.startsWith("thread/realtime/") && location.kind !== "official")
+        return { error: { code: -32078, message: "Voice requires a local native Codex Thread" } };
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
         return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };
       const official = location.kind === "official" ? OFFICIAL_METHODS[method] : undefined;

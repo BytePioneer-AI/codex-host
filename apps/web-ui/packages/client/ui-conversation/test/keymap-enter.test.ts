@@ -20,11 +20,16 @@ function setup(coarse = false, menu = false) {
   const sends: boolean[] = [];
   const recalls: string[] = [];
   const picks: string[] = [];
+  const suggestions: string[] = [];
   registerComposerKeymap(editor, {
     arbitrate: (key) => {
       if (!menu) return "pass";
       picks.push(key);
       return "pick-highlighted";
+    },
+    suggestionKey: (key) => {
+      suggestions.push(key);
+      return true;
     },
     space: () => false,
     dismissPopup: () => {},
@@ -42,7 +47,7 @@ function setup(coarse = false, menu = false) {
     root.dispatchEvent(event);
     return event.defaultPrevented;
   }
-  return { editor, root, press, sends, recalls, picks };
+  return { editor, root, press, sends, recalls, picks, suggestions };
 }
 
 describe("composer keyboard", () => {
@@ -78,6 +83,19 @@ describe("composer keyboard", () => {
       expect(picks).toEqual(["enter", "tabBack"]);
       expect(sends).toEqual([]);
       expect(editor.detectText).toBe("");
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  it("routes unmodified Tab and Escape to inline suggestions when the menu passes", () => {
+    const { editor, press, suggestions } = setup(false, false);
+    try {
+      expect(press("Tab")).toBe(true);
+      expect(press("Escape")).toBe(true);
+      expect(press("Tab", { shiftKey: true })).toBe(false);
+      expect(press("Tab", { isComposing: true })).toBe(false);
+      expect(suggestions).toEqual(["Tab", "Escape"]);
     } finally {
       editor.dispose();
     }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/url"
 	"path"
 	"strings"
@@ -52,6 +53,19 @@ type Config struct {
 	StatusPath     string
 	StatusToken    string
 
+	// APNs push gateway options. Enabled when APNSKeyPath, APNSKeyID, and APNSTeamID are all non-empty.
+	APNSKeyPath      string
+	APNSKeyID        string
+	APNSTeamID       string
+	APNSTopic        string
+	APNSAllowSandbox bool
+	APNSAuthToken    string
+
+	// Optional APNs transport overrides for deterministic tests.
+	APNSProductionBaseURL string
+	APNSSandboxBaseURL    string
+	APNSHTTPClient        *http.Client
+
 	// Timing parameters; zero values default to protocol specifications.
 	RegisterTimeout    time.Duration
 	HeartbeatInterval  time.Duration
@@ -78,6 +92,8 @@ func DefaultConfig() Config {
 		MaxClientsPerHost:  DefaultMaxClientsHost,
 		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
 		BillingDay:         DefaultBillingDay,
+		APNSTopic:          DefaultAPNSTopic,
+		APNSAllowSandbox:   true,
 		RegisterTimeout:    10 * time.Second,
 		HeartbeatInterval:  25 * time.Second,
 		PairTimeout:        10 * time.Second,
@@ -132,6 +148,9 @@ func (c *Config) normalize() {
 	}
 	if c.BillingDay == 0 {
 		c.BillingDay = DefaultBillingDay
+	}
+	if strings.TrimSpace(c.APNSTopic) == "" {
+		c.APNSTopic = DefaultAPNSTopic
 	}
 }
 

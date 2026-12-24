@@ -105,14 +105,20 @@ export interface PiModelRuntimeLike {
     providerId: string,
     type: "api_key" | "oauth",
     interaction: PiAuthInteraction,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; getDeviceId?: () => string },
   ): Promise<unknown>;
   logout(providerId: string, options?: { signal?: AbortSignal }): Promise<void>;
+}
+
+interface PiDeviceSettings {
+  getOrCreateDeviceId(): string;
+  flush(): Promise<void>;
 }
 
 export interface PiLoadedAuthRuntime {
   backend: PiAuthStorageBackend;
   runtime: PiModelRuntimeLike;
+  deviceSettings?: PiDeviceSettings;
 }
 
 export interface PiAuthOptions {
@@ -256,6 +262,7 @@ async function loadInstalledPiAuthRuntime(
   environment: NodeJS.ProcessEnv,
   agentDir: string,
   authPath: string,
+  methodId?: string,
 ): Promise<PiLoadedAuthRuntime> {
   const resolved = resolvePiExecutable({
     ...(command ? { command } : {}),
@@ -313,7 +320,19 @@ async function loadInstalledPiAuthRuntime(
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
-  return { backend, runtime };
+  const loaded: PiLoadedAuthRuntime = { backend, runtime };
+  if (methodId !== `${OAUTH_METHOD_PREFIX}openai`) return loaded;
+
+  const settingsPath = path.join(packageDir, "dist", "core", "settings-manager.js");
+  if (!existsSync(settingsPath)) return loaded;
+  const { SettingsManager } = (await import(pathToFileURL(settingsPath).href)) as {
+    SettingsManager?: {
+      create(cwd: string, agentDir: string, options: { projectTrusted: boolean }): PiDeviceSettings;
+    };
+  };
+  const settings = SettingsManager?.create?.(process.cwd(), agentDir, { projectTrusted: false });
+  if (typeof settings?.getOrCreateDeviceId === "function") loaded.deviceSettings = settings;
+  return loaded;
 }
 
 function providerSortRank(id: string): number {
@@ -438,19 +457,13 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
     ...options.environment,
   });
 
-  const loadRuntime = async (): Promise<{
-    agentDir: string;
-    authPath: string;
-    backend: PiAuthStorageBackend;
-    runtime: PiModelRuntimeLike;
-  }> => {
+  const loadRuntime = async (methodId?: string): Promise<PiLoadedAuthRuntime> => {
     const env = effectiveEnv();
     const agentDir = resolvePiAgentDir(env);
     const authPath = path.join(agentDir, "auth.json");
-    const loaded = options.loadRuntime
-      ? await options.loadRuntime({ agentDir, authPath })
-      : await loadInstalledPiAuthRuntime(options.command, env, agentDir, authPath);
-    return { agentDir, authPath, ...loaded };
+    return options.loadRuntime
+      ? options.loadRuntime({ agentDir, authPath })
+      : loadInstalledPiAuthRuntime(options.command, env, agentDir, authPath, methodId);
   };
 
   const stopActiveLogin = (): void => {
@@ -610,9 +623,10 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
       }
 
       if (params.action === "loginStart") {
-        let loaded: { backend: PiAuthStorageBackend; runtime: PiModelRuntimeLike };
+        const methodId = params.methodId.trim();
+        let loaded: PiLoadedAuthRuntime;
         try {
-          loaded = await loadRuntime();
+          loaded = await loadRuntime(methodId);
         } catch (error) {
           return buildStatus({
             error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
@@ -628,8 +642,6 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
             error: "Pi Adapter is closed",
           });
         }
-
-        const methodId = params.methodId.trim();
 
         // API key flow
         if (methodId === API_KEY_METHOD_ID || methodId.startsWith(API_KEY_METHOD_PREFIX)) {
@@ -799,8 +811,12 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           },
         };
 
+        const { deviceSettings } = loaded;
         void loaded.runtime
-          .login(providerId, "oauth", interaction, { signal: controller.signal })
+          .login(providerId, "oauth", interaction, {
+            signal: controller.signal,
+            ...(deviceSettings ? { getDeviceId: () => deviceSettings.getOrCreateDeviceId() } : {}),
+          })
           .then(() => {
             clearTimeout(session.timer);
             if (session.pendingPrompt) {
@@ -836,6 +852,8 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         const waitTimer = setTimeout(() => session.readyResolve?.(), loginReadyWaitMs);
         await readyPromise;
         clearTimeout(waitTimer);
+        // Pi queues the first device ID write; a cancelled login may be retried immediately.
+        if (deviceSettings) await deviceSettings.flush();
 
         if (session.state === "succeeded") {
           const snapshot = buildActiveLoginSnapshot(session, "succeeded");

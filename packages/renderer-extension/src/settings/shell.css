@@ -1722,7 +1722,6 @@
   line-height: 19px;
 }
 
-.settings-about-page,
 .settings-update-page {
   display: flex;
   flex-direction: column;
@@ -1730,12 +1729,7 @@
   min-width: 0;
 }
 
-.settings-update-page {
-  width: 100%;
-}
-
 .settings-about-header,
-.settings-update-header,
 .settings-resources-header {
   display: flex;
   align-items: flex-start;
@@ -1746,13 +1740,11 @@
 }
 
 .settings-about-header .settings-section-label,
-.settings-update-header .settings-section-label,
 .settings-resources-header .settings-section-label {
   padding-bottom: 0;
 }
 
 .settings-about-header .settings-page-description,
-.settings-update-header .settings-page-description,
 .settings-resources-header .settings-page-description {
   margin: 6px 0 0;
 }
@@ -2025,317 +2017,6 @@
   box-shadow: var(--settings-card-shadow);
 }
 
-.settings-update-card {
-  display: flex;
-  flex-direction: column;
-  background: var(--settings-panel);
-  border: 0;
-  border-radius: var(--settings-card-radius);
-  box-shadow: var(--settings-card-shadow);
-  overflow: hidden;
-}
-
-.settings-update-card__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 16px;
-  min-height: 56px;
-  padding: 14px 16px;
-}
-
-.settings-update-card__identity {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1 1 200px;
-}
-
-.settings-update-card__mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  padding: 4px;
-  flex: none;
-  color: var(--settings-text);
-  background: light-dark(var(--settings-surface), color-mix(in srgb, white 92%, transparent));
-  border: 1px solid var(--settings-border);
-  border-radius: 11px;
-}
-
-.settings-update-card__mark .codexhost-colored-brand {
-  background: transparent;
-  border-radius: 0;
-}
-
-.settings-update-card__mark .codexhost-colored-brand__image {
-  transform: none;
-}
-
-.settings-update-card__copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.settings-update-card__product {
-  color: var(--settings-text);
-  font-size: 14.5px;
-  font-weight: 600;
-  line-height: 20px;
-  letter-spacing: -0.01em;
-}
-
-.settings-update-metadata {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  min-height: 20px;
-}
-
-.settings-update-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
-  gap: 10px;
-  padding: 14px 16px;
-  color: var(--settings-text);
-  background: var(--settings-subpanel-fill);
-  border: 0;
-  border-top: 1px solid var(--settings-divider);
-  border-radius: 0;
-}
-
-.settings-update-panel[data-update-state="ready"],
-.settings-update-panel[data-update-state="succeeded"] {
-  background: color-mix(in srgb, var(--settings-success) 6%, var(--settings-subpanel-fill));
-}
-
-.settings-update-panel[data-update-state="failed"],
-.settings-update-panel[data-update-state="error"] {
-  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-subpanel-fill));
-}
-
-.settings-update-panel[data-update-state="warning"] {
-  background: var(--settings-warning-bg);
-}
-
-.settings-update-panel[data-update-state="warning"]
-  .settings-update-panel__head
-  .codexhost-settings-icon {
-  color: var(--settings-warning);
-}
-
-/* Update available: status on the left, the one action on the right; wraps cleanly on narrow screens. */
-.settings-update-panel[data-inline] {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  padding: 14px 16px;
-}
-
-.settings-update-panel[data-inline] > .settings-update-panel__head {
-  flex: 1 1 180px;
-}
-
-.settings-update-panel[data-inline] > .settings-update-actions {
-  flex: none;
-}
-
-.settings-update-panel[data-inline]
-  > :not(.settings-update-panel__head):not(.settings-update-actions) {
-  flex: 1 0 100%;
-  min-width: 0;
-}
-
-.settings-update-panel__head {
-  display: flex;
-  align-items: flex-start;
-  min-width: 0;
-  gap: 8px;
-}
-
-.settings-update-panel__head .codexhost-settings-icon {
-  margin-top: 2px;
-  color: var(--settings-muted);
-}
-
-.settings-update-panel[data-update-state="available"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="pending"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="prepared"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="waiting-for-exit"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="downloading"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="installing"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="restarting"]
-  .settings-update-panel__head
-  .codexhost-settings-icon {
-  color: var(--settings-focus);
-}
-
-.settings-update-panel[data-update-state="current"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="ready"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="succeeded"]
-  .settings-update-panel__head
-  .codexhost-settings-icon {
-  color: var(--settings-success);
-}
-
-.settings-update-panel[data-update-state="failed"]
-  .settings-update-panel__head
-  .codexhost-settings-icon,
-.settings-update-panel[data-update-state="error"]
-  .settings-update-panel__head
-  .codexhost-settings-icon {
-  color: var(--settings-danger);
-}
-
-.settings-update-panel__title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--settings-text);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-}
-
-.settings-update-summary,
-.settings-update-error {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: 12.5px;
-  line-height: 19px;
-}
-
-.settings-update-summary {
-  color: var(--settings-muted);
-}
-
-/* Host stop output is opaque text of any width; wrap it so it cannot widen the panel. */
-.settings-update-service-stop-output {
-  min-width: 0;
-  max-width: 100%;
-  margin: 0;
-  padding: 8px 10px;
-  color: var(--settings-muted);
-  background: var(--settings-inset);
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
-  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  font-size: 11.5px;
-  font-variant-ligatures: none;
-  line-height: 17px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.settings-update-error {
-  color: var(--settings-danger);
-}
-
-.settings-update-progress-group {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-
-.settings-update-progress-track {
-  width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--settings-text) 10%, transparent);
-  overflow: hidden;
-}
-
-.settings-update-progress-fill {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--settings-focus);
-  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.settings-update-progress-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.settings-update-progress-detail,
-.settings-update-progress-percent {
-  color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-update-progress-percent {
-  flex: none;
-  color: var(--settings-text);
-  font-weight: 500;
-}
-
-/* Release notes scroll with the page; a scroller inside a scroller traps the wheel. */
-.settings-update-notes-section {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  margin-top: 32px;
-}
-
-.settings-update-notes-section:empty {
-  display: none;
-}
-
-.settings-update-notes-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.settings-update-notes-version {
-  color: var(--settings-subtle);
-  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  font-size: 11.5px;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-  font-variant-ligatures: none;
-}
-
-.settings-update-notes-card {
-  min-width: 0;
-  padding: 16px;
-  background: var(--settings-panel);
-  border: 0;
-  border-radius: var(--settings-card-radius);
-  box-shadow: var(--settings-card-shadow);
-}
-
 .settings-update-notes {
   display: grid;
   min-width: 0;
@@ -2570,10 +2251,6 @@
   overflow: hidden;
 }
 
-.settings-macos-signing .settings-update-group__card {
-  overflow: visible;
-}
-
 .settings-update-group__card > * {
   position: relative;
 }
@@ -2656,143 +2333,6 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   font-variant-ligatures: none;
-}
-
-.settings-macos-signing__row {
-  flex-wrap: wrap;
-  gap: 10px 16px;
-}
-
-.settings-macos-signing__copy {
-  display: grid;
-  gap: 2px;
-  flex: 1 1 240px;
-  min-width: 0;
-}
-
-.settings-macos-signing__title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.settings-macos-signing__title {
-  color: var(--settings-text);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 19px;
-  cursor: pointer;
-}
-
-.settings-macos-signing__badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-}
-
-.settings-macos-signing__badge[data-state="warn"] {
-  color: var(--settings-warning);
-  background: color-mix(in srgb, var(--settings-warning) 14%, transparent);
-}
-
-.settings-macos-signing__description {
-  margin: 0;
-  color: var(--settings-subtle);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.settings-macos-signing__actions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.settings-macos-signing__busy {
-  color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.settings-macos-signing__error-row {
-  padding: 10px 16px 12px;
-  background: color-mix(in srgb, var(--settings-danger) 5%, var(--settings-panel));
-  border-radius: 0 0 11px 11px;
-}
-
-/* Inline help tooltip for settings rows (hover, keyboard focus, Escape to dismiss). */
-.settings-update-help {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.settings-update-help__trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--settings-subtle);
-  cursor: help;
-  transition: color 120ms ease;
-}
-
-.settings-update-help__trigger:hover,
-.settings-update-help__trigger:focus-visible {
-  color: var(--settings-text);
-}
-
-.settings-update-help__trigger:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 2px;
-}
-
-.settings-update-help__tooltip {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 20;
-  width: min(300px, calc(100vw - 48px));
-  max-width: min(300px, calc(100vw - 48px));
-  padding: 10px 12px;
-  color: var(--settings-text);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 18px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--settings-text) 14%, transparent);
-  pointer-events: none;
-  visibility: hidden;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-
-.settings-update-help:hover .settings-update-help__tooltip,
-.settings-update-help:focus-within .settings-update-help__tooltip {
-  visibility: visible;
-  opacity: 1;
-}
-
-.settings-update-help__list {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding-left: 16px;
 }
 
 /* Tactile pill switch (referenced from affectui-switch), mapped to --settings-* tokens. */
@@ -3488,22 +3028,9 @@ button[data-loading="true"] .codexhost-thinking__dots {
     line-height: 26px;
   }
 
-  .settings-update-card__top {
-    padding: 14px 16px;
-  }
-
-  .settings-update-panel,
-  .settings-update-panel[data-inline] {
-    padding: 12px 16px;
-  }
-
   .settings-update-row,
   .settings-update-manual {
     padding: 12px 14px;
-  }
-
-  .settings-update-notes-card {
-    padding: 14px 16px;
   }
 
   .settings-status-row {
@@ -4248,12 +3775,6 @@ button[data-loading="true"] .codexhost-thinking__dots {
 
   .settings-update-row {
     min-height: 56px;
-  }
-
-  .settings-update-help__trigger {
-    width: 44px;
-    height: 44px;
-    margin: -13px;
   }
 
   .settings-affect-switch {

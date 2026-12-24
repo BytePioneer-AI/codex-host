@@ -228,6 +228,19 @@ export interface KimiNativeTurnBuilder {
   fileHistoryCheckpoint: Map<string, { key: string; version: number; size?: number }>;
 }
 
+function parseTurnId(raw: unknown): number | undefined {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/u.test(trimmed)) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBuilder> {
   const turns = new Map<number, KimiNativeTurnBuilder>();
   let eventOrder = 0;
@@ -257,7 +270,7 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
     }
 
     if (typeof record.time === "number") {
-      const rawTurnId = typeof record.turnId === "number" ? record.turnId : undefined;
+      const rawTurnId = parseTurnId(record.turnId);
       const turn = rawTurnId === undefined ? undefined : turns.get(rawTurnId);
       if (turn) turn.lastSeenTimeMs = Math.max(turn.lastSeenTimeMs ?? 0, record.time);
     }
@@ -409,13 +422,7 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
       if (!event) continue;
 
       const eventType = event.type;
-      const rawTurnId = event.turnId;
-      const turnId =
-        typeof rawTurnId === "number"
-          ? rawTurnId
-          : typeof rawTurnId === "string"
-            ? Number.parseInt(rawTurnId, 10)
-            : (Array.from(turns.keys()).pop() ?? 0);
+      const turnId = parseTurnId(event.turnId) ?? Array.from(turns.keys()).pop() ?? 0;
       const turn = getOrCreateTurn(turnId);
 
       if (eventType === "content.part") {

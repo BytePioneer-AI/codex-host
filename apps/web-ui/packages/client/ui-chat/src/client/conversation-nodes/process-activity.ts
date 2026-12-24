@@ -1,6 +1,11 @@
 /** Tool-category and live-detail interpretation owned by Chat grouping. */
+import { shellActions, shellCategory } from "@deepseek-ai/dsh-client-ui-conversation/shell-actions";
 import type { ToolArgs } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { ProcessActivity, ProcessActivitySummary } from "../contract/process-groups.ts";
+import type {
+  ProcessActivity,
+  ProcessActivitySummary,
+  ProcessCategory,
+} from "../contract/process-groups.ts";
 import type { ChatNode } from "../contract/chat-nodes.ts";
 import { isRunningTool } from "../contract/chat-nodes.ts";
 import type { ToolCallBlock } from "../contract/snapshot.ts";
@@ -162,10 +167,11 @@ function liveToolDetail(name: string, args: ToolArgs): string {
  * @returns all ranked categories and the latest running tool category and bounded task detail.
  */
 export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySummary {
-  const counts = new Map<ProcessActivity, number>();
+  const counts = new Map<ProcessCategory, number>();
   const seen = new Set<string>();
   let running: ProcessActivity | undefined;
   let runningDetail = "";
+  let browserOnly = true;
   let runningTime = -Infinity;
   let preparing: boolean | undefined;
   const visit = (tool: ToolCallBlock): void => {
@@ -174,6 +180,7 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
     const call = isRunningTool(tool) ? tool : tool.call;
     if (call !== null) {
       const kind = activity(call.name);
+      browserOnly &&= call.name === "cua_repl__js";
       if (isRunningTool(tool) && tool.time >= runningTime) {
         running = kind;
         preparing = tool.phase === "preparing";
@@ -181,6 +188,11 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
         runningTime = tool.time;
       }
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
+      if (kind === "commands" && !isRunningTool(tool) && !tool.isError) {
+        const actions = shellActions(call.name, tool);
+        for (const action of new Set(actions?.map(shellCategory)))
+          counts.set(action, (counts.get(action) ?? 0) + 1);
+      }
     }
     for (const child of tool.subCalls) visit(child);
   };
@@ -189,7 +201,13 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
   }
   if (running === undefined) runningDetail = liveReasoningDetail(nodes);
   return {
-    counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
+    ...(browserOnly && counts.size > 0 ? { browserOnly: true } : {}),
+    counts: [...counts]
+      .map(([kind, count]) => ({ kind, count }))
+      .sort(
+        (a, b) =>
+          Number(b.kind === "commands") - Number(a.kind === "commands") || b.count - a.count,
+      ),
     running,
     runningDetail,
     ...(preparing ? { preparing: true } : {}),

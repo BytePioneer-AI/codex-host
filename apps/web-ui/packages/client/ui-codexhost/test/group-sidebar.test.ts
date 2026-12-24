@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+
+vi.mock("@deepseek-ai/dsh-client-ui-workspace/client", () => ({
+  ReferenceSessionMenuItem: () => null,
+}));
+
+import { apply as applyUiCodexhost } from "../src/client/index.ts";
 import {
   GROUP_REQUEST_TIMEOUT_MS,
   GroupRequestError,
@@ -2039,5 +2045,163 @@ describe("GroupStore leader selection queue", () => {
     expect(store.store.getSnapshot().hasMoreByRoom[room.roomId]).toBe(true);
 
     store.dispose();
+  });
+
+  it("registers group sidebar and visibility slots when ui-codexhost mounts uiSession + modelDirectories", () => {
+    const disposers: Array<() => void> = [];
+    const registeredSlots: Array<{ name: string; id?: string }> = [];
+    const injectors: Array<{ deps: readonly string[]; fn: (scope: unknown) => void }> = [];
+    const noopSub = () => () => {};
+    const makeStore = <T>(value: T) => ({
+      getSnapshot: () => value,
+      subscribe: noopSub,
+    });
+
+    vi.stubGlobal("window", {
+      navigator: {},
+      location: { href: "http://127.0.0.1:4400/", pathname: "/", search: "", hash: "" },
+      history: { replaceState: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "hidden",
+      hasFocus: () => false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      documentElement: { style: { setProperty: () => {}, removeProperty: () => {} } },
+    });
+    vi.stubGlobal("fetch", async () => Response.json({ result: { ok: true, value: {} } }));
+
+    const ctx: Record<string, unknown> = {
+      locale: {
+        register: () => () => {},
+        registerLazy: () => () => {},
+        registerTieredLazy: () => () => {},
+        bind: () => (key: string) => key,
+        subscribe: noopSub,
+        getSnapshot: () => "zh",
+      },
+      slots: {
+        inject: (_name: string, fn: () => unknown) => {
+          const dispose = fn();
+          if (typeof dispose === "function") disposers.push(dispose as () => void);
+          return () => {};
+        },
+        register: (meta: { name: string; id?: string }) => {
+          registeredSlots.push({
+            name: meta.name,
+            ...(meta.id === undefined ? {} : { id: meta.id }),
+          });
+          return () => {};
+        },
+      },
+      layout: {
+        panelInfo: makeStore({ activePanelId: null }),
+        selectPanel: () => {},
+        beginNavigation: () => new AbortController().signal,
+        registerPanelRightbarDefault: () => () => {},
+      },
+      uiWorkspace: {
+        openSession: () => {},
+        startSession: () => {},
+        startSessionInFolder: async () => {},
+        registerPanelSubView: () => () => {},
+        setGroupSidebarSource: () => () => {},
+        setRelatedThreadRedirect: () => () => {},
+      },
+      workspaces: {
+        list: makeStore({ byId: {}, order: [] }),
+        archiveSession: async () => {},
+      },
+      sessions: {
+        list: makeStore({ byId: {}, order: [] }),
+        search: async () => ({ ok: true, value: { items: [] } }),
+        loadSummary: async () => {},
+        loadMore: async () => {},
+        syncSummary: () => false,
+      },
+      uiSession: {
+        sessionStatus: makeStore({}),
+        markCompletionsRead: () => {},
+      },
+      modelDirectories: {
+        roles: { store: makeStore({ items: [] }), load: async () => {} },
+        harnessCatalog: makeStore({ harnesses: [] }),
+      },
+      remote: {
+        $on: noopSub,
+        session: {
+          modelCatalog: async () => ({ ok: true, value: { harnesses: [] } }),
+          openWorkspacePath: async () => ({ ok: true, value: undefined }),
+        },
+        commands: {},
+        workspaceFiles: {},
+      },
+      inputTriggers: { registerSource: () => () => {} },
+      theme: {
+        mode: makeStore("dark"),
+        resolved: makeStore("dark"),
+        subscribe: noopSub,
+      },
+      connection: {
+        state: makeStore({ status: "connected" }),
+        generation: makeStore({ id: 1 }),
+        rpc: { call: async () => ({ ok: true, value: {} }) },
+      },
+      on: noopSub,
+      get: (name: string) => ctx[name],
+      provide: () => () => {},
+      effect: (fn: () => unknown) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") disposers.push(cleanup as () => void);
+        return () => {};
+      },
+      inject: (deps: readonly string[], fn: (scope: unknown) => void) => {
+        injectors.push({ deps, fn });
+        return () => {};
+      },
+    };
+
+    try {
+      applyUiCodexhost(ctx as never);
+      const groupInjector = injectors.find(
+        (entry) =>
+          entry.deps.length === 2 &&
+          entry.deps.includes("uiSession") &&
+          entry.deps.includes("modelDirectories"),
+      );
+      expect(groupInjector).toBeDefined();
+      groupInjector!.fn(ctx);
+
+      expect(registeredSlots).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "sidebar.workspaces.groups.section" }),
+          expect.objectContaining({ name: "sidebar.workspaces.groups.row" }),
+          expect.objectContaining({
+            name: "settings.general.item",
+            id: "codexhost.group-chats-visibility",
+          }),
+        ]),
+      );
+    } finally {
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose();
+        } catch {
+          // ignore stub cleanup errors
+        }
+      }
+      vi.unstubAllGlobals();
+    }
   });
 });

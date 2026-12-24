@@ -3,6 +3,7 @@ import type {
   RelatedSideChatCreateResponse,
   RelatedSideChatInterruptRequest,
   RelatedSideChatInterruptResponse,
+  RelatedSideChatQuote,
   RelatedSideChatSendRequest,
   RelatedSideChatSendResponse,
   RelatedThreadBodyUnavailableReason,
@@ -16,6 +17,7 @@ import type {
 import { relatedThreadAddress } from "./related-threads-address.ts";
 import {
   createSideChat,
+  deleteSideChat,
   followRelatedThread,
   interruptSideChat,
   isRetryableRelatedThreadReadError,
@@ -26,6 +28,11 @@ import {
   sendSideChatMessage,
   type FollowRelatedThreadCallbacks,
 } from "./related-threads-api.ts";
+
+export interface PendingSideChatQuote {
+  readonly id: string;
+  readonly quote: RelatedSideChatQuote;
+}
 
 const LOCAL_HOST_ID = "local";
 const MAX_CACHED_CATALOGS = 64;
@@ -112,6 +119,7 @@ export interface RelatedThreadsTransport {
   ) => () => void;
   readonly createSideChat?: typeof createSideChat;
   readonly sendSideChat?: typeof sendSideChatMessage;
+  readonly deleteSideChat?: typeof deleteSideChat;
   readonly interruptSideChat?: typeof interruptSideChat;
 }
 
@@ -215,6 +223,8 @@ export class RelatedThreadsStore {
   private readonly summaryListeners = new Set<() => void>();
   private readonly noticeListeners = new Set<() => void>();
   private readonly sideChatNotices = new Map<string, string>();
+  private readonly pendingSideChatQuotes = new Map<string, readonly PendingSideChatQuote[]>();
+  private readonly pendingQuoteListeners = new Map<string, Set<() => void>>();
   private notice: RelatedNoticeState | null = null;
   private noticeSeq = 0;
   private noticeTimer?: ReturnType<typeof setTimeout>;
@@ -229,6 +239,9 @@ export class RelatedThreadsStore {
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.notice = null;
     this.noticeListeners.clear();
+    this.pendingSideChatQuotes.clear();
+    for (const listeners of this.pendingQuoteListeners.values()) listeners.clear();
+    this.pendingQuoteListeners.clear();
     for (const entry of this.catalogs.values()) {
       entry.abort?.abort();
       entry.listeners.clear();
@@ -285,6 +298,54 @@ export class RelatedThreadsStore {
 
   dismissSideChatFallbackNotice(childId: string): void {
     this.sideChatNotices.delete(childId);
+  }
+
+  /** Queue one cross-pane quote for the parent's New Side Chat composer without overwriting earlier queued quotes. */
+  enqueuePendingSideChatQuote(parentId: string, pending: PendingSideChatQuote): void {
+    if (this.disposed) return;
+    const current = this.pendingSideChatQuotes.get(parentId) ?? [];
+    this.pendingSideChatQuotes.set(parentId, [...current, pending]);
+    const listeners = this.pendingQuoteListeners.get(parentId);
+    if (listeners) {
+      for (const listener of listeners) listener();
+    }
+  }
+
+  getPendingSideChatQuote(parentId: string): PendingSideChatQuote | null {
+    return this.pendingSideChatQuotes.get(parentId)?.[0] ?? null;
+  }
+
+  /** Atomically claim one queued cross-pane quote so only a single Side Chat composer consumes it. */
+  claimPendingSideChatQuote(parentId: string, id: string): boolean {
+    const current = this.pendingSideChatQuotes.get(parentId);
+    if (!current) return false;
+    const next = current.filter((item) => item.id !== id);
+    if (next.length === current.length) return false;
+    if (next.length === 0) {
+      this.pendingSideChatQuotes.delete(parentId);
+    } else {
+      this.pendingSideChatQuotes.set(parentId, next);
+    }
+    const listeners = this.pendingQuoteListeners.get(parentId);
+    if (listeners) {
+      for (const listener of listeners) listener();
+    }
+    return true;
+  }
+
+  subscribePendingSideChatQuote(parentId: string, listener: () => void): () => void {
+    let listeners = this.pendingQuoteListeners.get(parentId);
+    if (!listeners) {
+      listeners = new Set();
+      this.pendingQuoteListeners.set(parentId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const set = this.pendingQuoteListeners.get(parentId);
+      if (!set) return;
+      set.delete(listener);
+      if (set.size === 0) this.pendingQuoteListeners.delete(parentId);
+    };
   }
 
   async createSideChat(
@@ -380,6 +441,38 @@ export class RelatedThreadsStore {
       }
     }
     return response;
+  }
+
+  async deleteSideChat(item: RelatedThreadSummary): Promise<void> {
+    await (this.transport.deleteSideChat ?? deleteSideChat)(item);
+    if (this.disposed) return;
+    const { parentId, childId } = item;
+    const address = relatedThreadAddress(item);
+    this.dismissSideChatFallbackNotice(childId);
+    if (this.knownSummaries.delete(address)) {
+      for (const listener of this.summaryListeners) listener();
+    }
+    const viewer = this.viewers.get(address);
+    if (viewer && !viewer.disposed) {
+      viewer.stopStream?.();
+      delete viewer.stopStream;
+      viewer.streamEnded = true;
+      viewer.snapshot = {
+        ...viewer.snapshot,
+        status: "unavailable",
+        error: "This related Thread was deleted.",
+        errorCode: "related-thread/deleted",
+        liveSupported: false,
+      };
+      this.emitViewer(viewer);
+    }
+    const entry = this.catalogs.get(catalogKey(parentId, "sidechat"));
+    if (!entry) return;
+    entry.snapshot = {
+      ...entry.snapshot,
+      items: entry.snapshot.items.filter((row) => row.childId !== childId),
+    };
+    this.refreshCatalog(parentId, "sidechat");
   }
 
   async interruptSideChat(

@@ -2,11 +2,13 @@
 import type { ChHostClient } from "./ch-host-client.ts";
 import {
   WEB_HANDOFF_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
+import { ChRealtimeTimeline } from "./codex-realtime-voice/ch-realtime-timeline.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
 import { ChQueueProjectionCache, type QueueEditEvaluator } from "./ch-queue-edit.ts";
 import type { ProjectionListener } from "./session-log.ts";
@@ -63,6 +65,7 @@ function isInvalidCursorError(error: unknown): boolean {
 export class ChThreadHistory extends ChThreadView {
   private loaded = false;
   private readonly commands: ChCommandPresentation;
+  private readonly realtimeTimeline: ChRealtimeTimeline | undefined;
   private readonly queueProjection = new ChQueueProjectionCache();
   private readonly hasProjectInput: boolean;
   private readonly canEditQueueItem: QueueEditEvaluator | undefined;
@@ -92,14 +95,18 @@ export class ChThreadHistory extends ChThreadView {
     projectImage?: (path: string, projectionKey: string) => unknown,
     options?: {
       hostThreadId?: string;
+      remoteHostId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
       prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
+      retryRealtimeTranscript?: () => void;
       /** Read-time first-turn hint of a just-created official Thread; see `nativeFirstHistory`. */
       firstHistory?: () => ClientSnapshotOptions["nativeFirstHistory"];
     },
   ) {
     const pagination = { cursor: null as string | null };
+    const realtimeTranscript =
+      harnessId === "codex" && Boolean(host.realtime) && !options?.hostThreadId;
     super(
       { ...thread, turns: [] },
       harnessId,
@@ -111,8 +118,10 @@ export class ChThreadHistory extends ChThreadView {
       projectImage,
       {
         ...(options?.projectText ? { projectText: options.projectText } : {}),
+        ...(options?.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
         generatedImages: harnessId === "codex" && projectImage !== undefined,
         compactToolOutputs: true,
+        realtimeTranscript,
         loadTurn: (turnId) => this.readTurn(turnId),
       },
     );
@@ -125,6 +134,12 @@ export class ChThreadHistory extends ChThreadView {
     this.overrideThreadIdentity = options?.hostThreadId !== undefined;
     this.viewId = thread.id;
     this.viewCwd = thread.cwd;
+    if (realtimeTranscript)
+      this.realtimeTimeline = new ChRealtimeTimeline(
+        host,
+        this.hostThreadId,
+        options?.retryRealtimeTranscript,
+      );
     this.commands = new ChCommandPresentation(this.log);
   }
 
@@ -299,7 +314,10 @@ export class ChThreadHistory extends ChThreadView {
   /** First open reads only the newest five Turns. Later opens reuse this window;
    * a metadata probe avoids rereading unchanged idle history, even after cache TTL.
    */
-  refresh(force = false): Promise<void> {
+  refresh(
+    force = false,
+    realtime?: { reset: boolean; realtimeTranscriptChanged?: boolean },
+  ): Promise<void> {
     if (this.refreshing) return this.refreshing;
     const generation = this.refreshGeneration;
     const isStale = () => generation !== this.refreshGeneration;
@@ -397,6 +415,11 @@ export class ChThreadHistory extends ChThreadView {
           "host/history-changed",
           "CH history was rewritten. Reload this page to reopen its current history.",
         );
+      await this.realtimeTimeline?.refresh(
+        this.thread.turns[0]?.id ?? descending.at(-1)?.id,
+        realtime ? realtime.reset || realtime.realtimeTranscriptChanged === true : force,
+      );
+      if (isStale()) return;
       if (!this.loaded) {
         const chronological = [...descending].reverse();
         await this.prewarmImages?.(chronological);
@@ -452,13 +475,24 @@ export class ChThreadHistory extends ChThreadView {
           },
         };
       }
-      this.commands.update(snapshot?.command, this.thread.turns);
+      this.publishRealtimeTranscript();
+      this.commands.update(snapshot, this.thread.turns);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
       if (this.refreshing === run) this.refreshing = undefined;
     });
     this.refreshing = run;
     return run;
+  }
+
+  private publishRealtimeTranscript(): void {
+    const projection = this.realtimeTimeline?.project(
+      this.log.firstSeq,
+      this.thread.turns,
+      (turnId, type) => this.nativeBoundarySeq(turnId, type),
+      (turnId, itemId) => this.nativeItemSeq(turnId, itemId),
+    );
+    if (projection) this.log.setProjection(WEB_REALTIME_TRANSCRIPT_PROJECTION, projection);
   }
 
   /** Warm one page once per loaded window, not once per browser subscriber. */
@@ -490,9 +524,11 @@ export class ChThreadHistory extends ChThreadView {
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
       await this.prewarmImages?.(olderTurns);
+      if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
       if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();
       this.prepend(olderTurns);
+      this.publishRealtimeTranscript();
       this.rememberPageCursors(page.data, cursor);
       this.seenCursors.add(cursor);
       this.pagination.cursor = page.nextCursor;

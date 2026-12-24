@@ -1,10 +1,17 @@
+export const WEB_DELETE_SESSION_SIDE_CHATS_METHOD = "codexhost/deleteSessionSideChats";
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
 export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
+export const WEB_REALTIME_TRANSCRIPT_PROJECTION = "codexhostRealtimeTranscript";
+
+export interface WebRealtimeTranscriptProjection {
+  messages: Array<{ id: string; role: "user" | "assistant"; text: string; afterSeq: number }>;
+}
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
   "codexhostResumableTurnId",
   "codexhostTurnChanges",
   "codexhostToolOutput",
@@ -66,9 +73,12 @@ export const RELATED_THREADS_SIDE_CHAT_CREATE_METHOD =
   "codexhost/relatedThreads/sideChat/create" as const;
 export const RELATED_THREADS_SIDE_CHAT_SEND_METHOD =
   "codexhost/relatedThreads/sideChat/send" as const;
+export const RELATED_THREADS_SIDE_CHAT_DELETE_METHOD =
+  "codexhost/relatedThreads/sideChat/delete" as const;
 export const RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD =
   "codexhost/relatedThreads/sideChat/interrupt" as const;
 export const RELATED_THREADS_CHANGED_EVENT = "codexhost/related-threads-changed" as const;
+export const COMPOSER_SUGGESTION_EVENT = "codexhost/composer-suggestion" as const;
 export const WATCH_SETS_LIST_METHOD = "codexhost/watchSets/list" as const;
 export const WATCH_SETS_HOST_LIST_METHOD = "codexhost/watchSets/hostList" as const;
 export const WATCH_SETS_CHANGED_EVENT = "codexhost/watch-sets-changed" as const;
@@ -78,6 +88,7 @@ export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
 
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
+export const SCHEDULES_CAPABILITY = "schedulesV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 

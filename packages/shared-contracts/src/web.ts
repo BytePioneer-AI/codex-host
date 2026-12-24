@@ -32,6 +32,27 @@ export const webTurnDiffsRequestSchema = z.object({
 });
 export const webTurnDiffsResultSchema = z.object({ diffs: z.array(webFileDiffSchema) });
 
+export const webDeleteSessionSideChatsSchema = z.object({
+  sessionIds: z.array(z.string().min(1)).min(1),
+  confirmed: z
+    .array(
+      z.object({
+        parentId: z.string().min(1),
+        childId: z.string().min(1),
+        external: z.boolean(),
+        archived: z.boolean(),
+      }),
+    )
+    .min(1)
+    .optional(),
+});
+export type WebSessionSideChat = NonNullable<
+  z.infer<typeof webDeleteSessionSideChatsSchema>["confirmed"]
+>[number] & {
+  title: string;
+  running: boolean;
+};
+
 export const webThreadMarkdownRequestSchema = z.object({
   sessionId: z.string().min(1),
 });

@@ -1,6 +1,7 @@
 export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
+export * from "./composer-suggestion.js";
 export * from "./thread-catalog.js";
 export * from "./thread-link.js";
 export * from "./related-threads.js";
@@ -41,6 +42,7 @@ export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
+  COMPOSER_SUGGESTION_EVENT,
   THREAD_HANDOFF_METHOD,
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_CONNECT_DEVICES_ALLOWED_METHODS,
@@ -49,6 +51,8 @@ export {
   WEB_HANDOFF_PROJECTION,
   WEB_OPEN_METHOD,
   WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  type WebRealtimeTranscriptProjection,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
   type WebToolOutputPreview,
@@ -95,6 +99,7 @@ export {
   BUILTIN_GROUP_AVATAR_OTTER_IDS,
   BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_AVATAR_FILENAME_PATTERN,
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_PREFIX,
@@ -162,6 +167,7 @@ export {
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isBuiltinGroupAvatarId,
+  isCustomGroupAvatar,
   isGroupNoReply,
   isGroupRoomAvatar,
   maskGroupMentionCode,
@@ -175,6 +181,7 @@ export {
   stripGroupMentionLinks,
   type BuiltinGroupAvatar,
   type BuiltinGroupAvatarId,
+  type CustomGroupAvatar,
   type GroupMentionSegment,
   type GroupRoomAvatar,
   type ParsedGroupContextEntry,
@@ -182,6 +189,8 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./schedules-pure.js";
+export * from "./schedules.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -552,18 +561,18 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
-  MACOS_SIGNING_REMOVE_METHOD,
-  MACOS_SIGNING_SETUP_METHOD,
-  MACOS_SIGNING_STATUS_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
   UPDATE_SEMVER_PATTERN,
-  macosLocalSigningStatusSchema,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
+  updateCheckParamsSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updateReleaseHistoryEntrySchema,
+  updateReleaseHistoryParamsSchema,
+  updateReleaseHistoryResultSchema,
   updateSemanticVersionSchema,
   updateStartResultSchema,
   npmDownloadProgressSchema,
@@ -573,12 +582,15 @@ export {
   updateServiceRecoverySchema,
 } from "./updates.js";
 export type {
-  MacOsLocalSigningStatus,
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
+  UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdateReleaseHistoryEntry,
+  UpdateReleaseHistoryParams,
+  UpdateReleaseHistoryResult,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -734,6 +746,7 @@ export {
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   REMOTE_IDENTITY_MAX_LENGTH,
   type RemoteDeliveryReply,
   type RemoteQueueSnapshot,
@@ -956,3 +969,4 @@ export {
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
+export * from "./worktree.js";

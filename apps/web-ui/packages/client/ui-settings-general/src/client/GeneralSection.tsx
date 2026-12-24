@@ -41,6 +41,7 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
       "browser-address-opening",
       "composer-enter",
       "composer-paste-markdown",
+      "codexhost.composer-suggestions",
       "codexhost.voice",
     ],
   },

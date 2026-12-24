@@ -7,7 +7,12 @@
  * community rows, cross-mount snapshot caching, SWR catalog hydration, and non-blank fading icons.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ArrowUpDown, SlidersHorizontal, Upload } from "lucide-react";
+import {
+  ArrowUp02Icon,
+  ArrowUpDownIcon,
+  SlidersHorizontalIcon,
+  Upload04Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   IconCheckOutlineRegular,
@@ -25,6 +30,7 @@ import {
   Switch,
   type SlidingTabOption,
   usePresenceExit,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -206,22 +212,6 @@ export interface WebExtensionsFace {
   hasPageTabs?: boolean | undefined;
   onClose?: (() => void) | undefined;
   onUpdatesChange?: (hasUpdates: boolean) => void;
-}
-
-function SlidersIcon(): ReactNode {
-  return <SlidersHorizontal size={13} strokeWidth={1.7} aria-hidden="true" />;
-}
-
-function SortArrowsIcon(): ReactNode {
-  return <ArrowUpDown size={13} strokeWidth={1.7} aria-hidden="true" />;
-}
-
-function UploadArrowIcon(): ReactNode {
-  return <Upload size={13} strokeWidth={1.7} aria-hidden="true" />;
-}
-
-function UpdateArrowIcon(): ReactNode {
-  return <ArrowUp size={12} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function MarketSkeleton(): ReactNode {
@@ -1642,7 +1632,7 @@ export function WebExtensionsSection({
           data-action="update"
           disabled={controlsDisabled}
           aria-busy={isUpdating}
-          icon={!isUpdating ? <UpdateArrowIcon /> : undefined}
+          icon={!isUpdating ? <UiIcon icon={ArrowUp02Icon} size={12} /> : undefined}
           title={t("extensions.updateToVersion", { version: entry.version.replace(/^v/u, "") })}
           onClick={() => handleUpdate(validInstalled, entry)}
         >
@@ -1869,7 +1859,7 @@ export function WebExtensionsSection({
                     data-action="update-extension"
                     disabled={controlsDisabled || !canInstall}
                     aria-busy={isUpdating}
-                    icon={!isUpdating ? <UpdateArrowIcon /> : undefined}
+                    icon={!isUpdating ? <UiIcon icon={ArrowUp02Icon} size={12} /> : undefined}
                     title={t("extensions.updateToVersion", {
                       version: catalogEntry.version.replace(/^v/u, ""),
                     })}
@@ -1952,7 +1942,7 @@ export function WebExtensionsSection({
               className={css.headerActionButton}
               data-action="open-import"
               disabled={!canMutate || !canInstall || recovering || manualInstalling}
-              icon={<UploadArrowIcon />}
+              icon={<UiIcon icon={Upload04Icon} size={13} />}
               onClick={() => {
                 setInstallError(null);
                 setInstallOpen(true);
@@ -2032,7 +2022,7 @@ export function WebExtensionsSection({
                     setSortMenuOpen((open) => !open);
                   }}
                 >
-                  <SortArrowsIcon />
+                  <UiIcon icon={ArrowUpDownIcon} size={13} />
                   <span>{sortModeLabel(sortMode, t)}</span>
                   {sortActive && <span className={css.filterActiveDot} aria-hidden="true" />}
                   <IconChevronDownOutlineRegular size={11} />
@@ -2107,7 +2097,7 @@ export function WebExtensionsSection({
                   setFilterMenuOpen((open) => !open);
                 }}
               >
-                <SlidersIcon />
+                <UiIcon icon={SlidersHorizontalIcon} size={13} />
                 <span>
                   {filterActive
                     ? capabilityFilterLabel(capabilityFilter, t)

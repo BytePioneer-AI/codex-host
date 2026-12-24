@@ -30,7 +30,7 @@ import type { DesktopBrowserBridge } from "../types.ts";
 import { browserWorkspace } from "./electron/workspace.ts";
 import type { BrowserPageFactory } from "./browser/BrowserPage.ts";
 import { BROWSER_ID, browserDefinition } from "./definition.tsx";
-import { en, zh } from "./locales.ts";
+import { loaders as localeLoaders } from "./locales.ts";
 import { createBrowserStore } from "./browser/store.ts";
 
 export type { BrowserBodyProps } from "./view/BrowserBody.tsx";
@@ -186,7 +186,7 @@ export function apply(ctx: Context): void {
   ).dshDesktop;
   const desktop = carrier?.protocolVersion === 1 ? carrier.browser : undefined;
   const tauriBridge = desktop === undefined ? getTauriSidebarBrowserBridge() : undefined;
-  ctx.effect(() => ctx.locale.register(namespace, { zh, en }), "ui-sidebar-browser.copy");
+  ctx.effect(() => ctx.locale.registerLazy(namespace, localeLoaders), "ui-sidebar-browser.copy");
   ctx.effect(
     () =>
       ctx.sidebarRightTabs.register({

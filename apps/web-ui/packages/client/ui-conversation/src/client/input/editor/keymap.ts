@@ -9,6 +9,8 @@ import { clipboardFiles } from "../file-intake.ts";
 
 export interface ComposerKeymapHandlers {
   arbitrate(key: ArbitrateKey, composing: boolean): ArbitrateOutcome;
+  /** Inline suggestion gesture; true = the keystroke was consumed. */
+  suggestionKey?(key: "Tab" | "Escape"): boolean;
   space(): boolean;
   dismissPopup(): void;
   recallHistory(direction: "older" | "newer"): boolean;
@@ -32,6 +34,14 @@ export function registerComposerKeymap(
         return handled;
       };
       const pick = (key: ArbitrateKey) => handlers.arbitrate(key, composing) !== "pass";
+      const suggestionKey = (key: "Tab" | "Escape") =>
+        !event.defaultPrevented &&
+        !altKey &&
+        !ctrlKey &&
+        !metaKey &&
+        !shiftKey &&
+        !composing &&
+        (handlers.suggestionKey?.(key) ?? false);
       switch (key) {
         case "Home":
         case "End": {
@@ -71,12 +81,13 @@ export function registerComposerKeymap(
             nextChar !== null && (nextChar === "" || /\s/u.test(nextChar)) && pick("right"),
           );
         case "Tab":
-          return consume(pick(shiftKey ? "tabBack" : "tab"));
+          return consume(pick(shiftKey ? "tabBack" : "tab") || suggestionKey("Tab"));
         case "Escape":
           handlers.dismissPopup();
           // Skip the view's unconditional Escape prevention when the menu passes.
-          consume(handlers.arbitrate("escape", composing) === "consumed");
-          return true;
+          return consume(
+            handlers.arbitrate("escape", composing) === "consumed" || suggestionKey("Escape"),
+          );
         case " ":
           return consume(!composing && handlers.space());
         case "Enter": {

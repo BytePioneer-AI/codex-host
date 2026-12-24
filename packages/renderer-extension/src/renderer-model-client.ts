@@ -27,6 +27,7 @@ import {
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUPS_CHANGED_EVENT,
   GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_LIST_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
@@ -219,11 +220,6 @@ import {
   type ReleaseAnnouncementAcknowledgeParams,
   type ReleaseAnnouncementGetParams,
   type ReleaseAnnouncementGetResult,
-  macosLocalSigningStatusSchema,
-  updateCheckResultSchema,
-  updateEmptyParamsSchema,
-  updateStartResultSchema,
-  updateStatusResultSchema,
   type ExternalThreadForkParams,
   type ExternalThreadForkResult,
   type CodexAccountChanged,
@@ -247,10 +243,6 @@ import {
   type ThreadOwnershipListResult,
   type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
-  type MacOsLocalSigningStatus,
-  type UpdateCheckResult,
-  type UpdateStartResult,
-  type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 import {
   runRendererCodexInstallation,
@@ -332,12 +324,16 @@ const THREAD_USAGE_REFRESH_METHODS = [
   THREAD_USAGE_UPDATED_METHOD,
   TURN_COMPLETED_METHOD,
 ] as const;
-export const UPDATE_CHECK_METHOD = "codexhost/update/check";
-export const UPDATE_START_METHOD = "codexhost/update/start";
-export const UPDATE_STATUS_METHOD = "codexhost/update/status";
-export const MACOS_SIGNING_STATUS_METHOD = "codexhost/update/macos-signing/status";
-export const MACOS_SIGNING_SETUP_METHOD = "codexhost/update/macos-signing/setup";
-export const MACOS_SIGNING_REMOVE_METHOD = "codexhost/update/macos-signing/remove";
+export {
+  UPDATE_CHECK_METHOD,
+  UPDATE_RELEASES_METHOD,
+  UPDATE_START_METHOD,
+  UPDATE_STATUS_METHOD,
+} from "./renderer-update-client.js";
+import {
+  createRendererUpdateRpcMethods,
+  type RendererUpdateRpcMethods,
+} from "./renderer-update-client.js";
 export const CODEX_ACCOUNT_LIST_METHOD = "codexhost/account/list";
 export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
@@ -385,7 +381,8 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 /** Target of a native inference route check: an existing Thread or a new draft's workspace. */
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
-export interface RendererModelClient extends Partial<RendererSessionImportClient> {
+export interface RendererModelClient
+  extends Partial<RendererSessionImportClient>, Partial<RendererUpdateRpcMethods> {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -503,9 +500,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readDelegationThread?(input: DelegationReadParams): Promise<unknown>;
   runtimeStatus?(): Promise<RuntimeStatus>;
   updateRemote?(version: string): Promise<RuntimeStatus>;
-  checkUpdate(): Promise<UpdateCheckResult | null>;
-  startUpdate(): Promise<UpdateStartResult>;
-  readUpdateStatus(): Promise<UpdateStatusResult>;
+  checkUpdate: RendererUpdateRpcMethods["checkUpdate"];
+  listReleaseHistory?: RendererUpdateRpcMethods["listReleaseHistory"];
+  startUpdate: RendererUpdateRpcMethods["startUpdate"];
+  readUpdateStatus: RendererUpdateRpcMethods["readUpdateStatus"];
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
   getGitHubStarPrompt?(): Promise<GitHubStarPromptState>;
@@ -516,9 +514,6 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   setExtensionStarBackfill?(
     params: ExtensionStarBackfillSetParams,
   ): Promise<ExtensionStarBackfillResult>;
-  getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
-  setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
-  removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   getReleaseAnnouncement?(
     input?: ReleaseAnnouncementGetParams,
   ): Promise<ReleaseAnnouncementGetResult | null>;
@@ -1358,27 +1353,7 @@ export function createRendererModelClient(
         await manager.sendRequest(HOST_EXTENSIONS_RPC.backendInvoke, schema.params.parse(input)),
       );
     },
-    async checkUpdate(): Promise<UpdateCheckResult | null> {
-      const result = await manager.sendRequest(
-        UPDATE_CHECK_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateCheckResultSchema.nullable().parse(result);
-    },
-    async startUpdate(): Promise<UpdateStartResult> {
-      const result = await manager.sendRequest(
-        UPDATE_START_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateStartResultSchema.parse(result);
-    },
-    async readUpdateStatus(): Promise<UpdateStatusResult> {
-      const result = await manager.sendRequest(
-        UPDATE_STATUS_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateStatusResultSchema.parse(result);
-    },
+    ...createRendererUpdateRpcMethods((method, params) => manager.sendRequest(method, params)),
     async getGitHubStarStatus() {
       return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
     },
@@ -1426,27 +1401,6 @@ export function createRendererModelClient(
           extensionStarBackfillSetParamsSchema.parse(params),
         ),
       );
-    },
-    async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
-      const result = await manager.sendRequest(
-        MACOS_SIGNING_STATUS_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return macosLocalSigningStatusSchema.nullable().parse(result);
-    },
-    async setupMacOsSigning(): Promise<MacOsLocalSigningStatus> {
-      const result = await manager.sendRequest(
-        MACOS_SIGNING_SETUP_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return macosLocalSigningStatusSchema.parse(result);
-    },
-    async removeMacOsSigning(): Promise<MacOsLocalSigningStatus> {
-      const result = await manager.sendRequest(
-        MACOS_SIGNING_REMOVE_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return macosLocalSigningStatusSchema.parse(result);
     },
     async getReleaseAnnouncement(
       input: ReleaseAnnouncementGetParams = {},
@@ -1609,7 +1563,14 @@ export function createRendererModelClient(
       ) {
         throw new Error("Group attachment payload exceeds the 10 MiB RPC limit");
       }
-      return (await manager.sendRequest(method, params)) as T;
+      try {
+        return (await manager.sendRequest(method, params)) as T;
+      } catch (error) {
+        if (method !== GROUPS_LIST_METHOD || !params.includeThreads || !isInvalidParams(error)) {
+          throw error;
+        }
+        return (await manager.sendRequest(method, {})) as T;
+      }
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
       const notifications = notificationTarget(source);
@@ -1688,5 +1649,5 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 function isInvalidParams(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === -32602;
+  return isRecord(error) && (error.code === -32602 || error.jsonRpcCode === -32602);
 }

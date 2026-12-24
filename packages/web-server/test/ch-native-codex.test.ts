@@ -12,7 +12,7 @@ import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
-it("buffers a native browser completion until the commentary settles and replays only its title", () => {
+it("hides standalone browser completions during streaming and replay", () => {
   const row = new FakeChHost().add("native-browser", "/demo");
   const turn = row.turns[0]!;
   const marker = '::browser-complete{title="Checked browser host availability"}';
@@ -49,7 +49,8 @@ it("buffers a native browser completion until the commentary settles and replays
     const messages = JSON.stringify(
       result.log.events.filter((e) => e.type === "assistant/message"),
     );
-    assert.match(messages, /Checked browser host availability/);
+    assert.doesNotMatch(messages, /Checked browser host availability/);
+    assert.match(messages, /Done\./);
     assert.doesNotMatch(messages, /browser-complete/);
     assert.equal(result.thread.turns[0]?.items[0]?.text, marker);
   }
@@ -480,21 +481,28 @@ it("keeps draft Plan Mode coherent across capability reads, selection changes an
   assert.ok(
     (await call("session/selectModel", { sessionId, provider: "codex", model: "gpt-5.4" })).ok,
   );
-  for (const change of [
-    () => sessions.discardUnsubmittedDraft(sessionId),
-    () => sessions.close(),
-  ]) {
-    // Reuse the caller-provided draft identity to exercise replacement/removal as well as shutdown.
-    await sessions.prepareDraft(
+  for (const kind of ["discard", "close"] as const) {
+    // Use a fresh ChSessions per race case because supportsCodexPlanMode() caches per hostEpoch.
+    const raceSessions = new ChSessions(
+      host,
+      new Workspaces(new DataDir(root), root),
+      new EventHub(root),
+    );
+    t.after(() => raceSessions.close());
+    const raceRpc = new RpcRegistry();
+    raceSessions.register(raceRpc, new StreamRegistry());
+    raceSessions.registerCommands(raceRpc);
+    await raceSessions.prepareDraft(
       { sessionId, cwd: root },
       { selection: { provider: "codex", model: "gpt-5.4" } },
     );
     const commandGate = held();
-    const command = rpc.dispatch("commands/execute", {
+    const command = raceRpc.dispatch("commands/execute", {
       args: { agentId: sessionId, line: "/plan" },
     });
     await commandGate.started;
-    await change();
+    if (kind === "discard") await raceSessions.discardUnsubmittedDraft(sessionId);
+    else await raceSessions.close();
     commandGate.release();
     assert.equal((await command).ok, false, "a removed or closed draft cannot confirm plan mode");
   }

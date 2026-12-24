@@ -1,0 +1,150 @@
+/* Common */
+"common.cancel" = "Cancel";
+"common.delete" = "Delete";
+"common.done" = "Done";
+"common.ok" = "OK";
+"common.open_settings" = "Open Settings";
+"common.rename" = "Rename";
+"common.retry" = "Retry";
+"common.save" = "Save";
+
+/* Transport Security */
+"transport.https" = "Encrypted HTTPS";
+"transport.local_http" = "Local network · Unencrypted HTTP";
+"transport.public_http" = "Unencrypted HTTP";
+"transport.relay_https" = "Relay · Encrypted HTTPS";
+
+/* Host List */
+"host_list.add_computer" = "Add Computer";
+"host_list.delete.confirm_action" = "Delete Computer & Clear Data";
+"host_list.delete.confirm_message" = "This deletes the saved access token from Keychain and clears this computer’s isolated session data.";
+"host_list.delete.confirm_title" = "Remove %@?";
+"host_list.delete.failed_message" = "Some data could not be removed. The computer is still listed so you can try again.";
+"host_list.delete.failed_title" = "Couldn’t Remove Computer";
+"host_list.delete.fallback_name" = "this computer";
+"host_list.empty.description" = "Scan the connection QR code from codexhost on your computer, or enter it manually.";
+"host_list.empty.title" = "No Computers Connected";
+"host_list.notifications" = "Notifications";
+"host_list.rename.placeholder" = "Computer name";
+"host_list.rename.title" = "Rename Computer";
+
+/* Pair Host */
+"pair.action.save_connect" = "Verify & Connect";
+"pair.error.invalid_link" = "Enter a valid HTTP(S) connection link and access token.";
+"pair.error.invalid_qr" = "QR code is not a valid codexhost pairing link.";
+"pair.field.address" = "Connection link or address";
+"pair.field.name" = "Display name (optional)";
+"pair.field.token" = "Access token (if not in link)";
+"pair.mode.manual" = "Manual";
+"pair.mode.picker_label" = "Pairing Mode";
+"pair.mode.scan" = "Scan QR";
+"pair.preview.origin" = "Origin";
+"pair.preview.relay" = "Relay";
+"pair.preview.transport" = "Transport";
+"pair.privacy.hidden" = "Pairing credentials hidden";
+"pair.scan.hint" = "Point at the pairing QR code on your computer";
+"pair.section.connection" = "Connection";
+"pair.section.preview" = "Preview";
+"pair.title" = "Add Computer";
+"pair.warning.public_http" = "This connection uses unencrypted HTTP over a public address. Prefer HTTPS on public networks.";
+
+/* QR Scanner */
+"qr.access_needed.description" = "Enable Camera access in Settings to scan pairing QR codes, or switch to Manual entry.";
+"qr.access_needed.title" = "Camera Access Needed";
+"qr.requesting_access" = "Requesting camera access…";
+"qr.unavailable.message" = "Camera unavailable. Enter the connection link manually.";
+"qr.unavailable.title" = "Camera Unavailable";
+
+/* Host Switcher */
+"switcher.active_badge" = "Active";
+"switcher.add_computer" = "Add Computer";
+"switcher.all_computers" = "All Computers";
+"switcher.section.computers" = "Computers";
+"switcher.status.connected" = "Connected";
+"switcher.status.connecting" = "Connecting…";
+"switcher.status.error" = "Connection Issue";
+"switcher.title" = "Switch Computer";
+
+/* Notification Settings */
+"notifications.action.send_test" = "Send Test Notification";
+"notifications.allow_task_notifications" = "Allow Task Notifications";
+"notifications.apns_footer" = "Delivered via Apple Push Notification service even when codexhost is in the background or closed.";
+"notifications.denied.description" = "Allow notifications for codexhost in iOS Settings to receive lock-screen alerts when tasks need you or finish.";
+"notifications.denied.title" = "System Notifications Disabled";
+"notifications.live_activities_disabled" = "Live Activities are disabled in iOS Settings.";
+"notifications.open_system_settings" = "Open System Settings";
+"notifications.privacy_footer" = "Replaces session titles with generic status text on both lock-screen alerts and Live Activities.";
+"notifications.row.banners_sounds_badges" = "Banners, Sounds & Badges";
+"notifications.section.alert_content" = "Alert Content";
+"notifications.section.live_activities" = "Live Activities";
+"notifications.section.privacy" = "Privacy";
+"notifications.section.system_and_test" = "System & Test";
+"notifications.test.awaiting_token" = "Request accepted, awaiting device token sync.";
+"notifications.test.error.disabled" = "Enable task notifications first.";
+"notifications.test.error.generic" = "Test notification failed.";
+"notifications.test.error.no_active_host" = "Connect to a paired computer first.";
+"notifications.test.error.timeout" = "No response from the computer. Update codexhost on your computer and try again.";
+"notifications.test.error.with_reason" = "Test notification failed: %@";
+"notifications.test.open_session_hint" = "Open a paired computer session to send a test push.";
+"notifications.test.sent" = "Test notification sent.";
+"notifications.title" = "Notifications";
+"notifications.toggle.hide_titles" = "Hide Session Titles";
+"notifications.toggle.live_activities" = "Dynamic Island & Lock Screen";
+"notifications.toggle.needs_attention" = "Needs Attention (Approvals & Questions)";
+"notifications.toggle.task_finished" = "Task Finished (Completed & Failed)";
+
+/* Session WebView */
+"session.error.auth_repeated" = "Authentication failed repeatedly. Try reconnecting or pairing again.";
+"session.error.boundary_init" = "Unable to initialize isolated network boundary.";
+"session.error.cookie_store" = "Could not save the session cookie. Try again.";
+"session.error.destination_url" = "Unable to construct destination URL.";
+"session.error.host_rejected" = "The computer did not return a valid codexhost sign-in.";
+"session.error.host_unreachable" = "Could not reach this computer. Check its network and that codexhost is running.";
+"session.error.invalid_origin" = "Saved computer address is invalid.";
+"session.error.invalid_relay" = "Saved relay address is invalid.";
+"session.error.load_failed" = "Could not load this computer’s session.";
+"session.error.not_found_message" = "The selected computer is no longer saved on this device.";
+"session.error.not_found_title" = "Computer Not Found";
+"session.error.process_terminated" = "Session process terminated unexpectedly.";
+"session.error.rate_limited" = "Too many sign-in attempts. Wait a while before trying again.";
+"session.error.too_many_requests" = "Too many requests. Wait a while before trying again.";
+"session.offline.message" = "No network connection. Will reconnect automatically when back online.";
+"session.offline.short" = "No network connection.";
+"session.offline.title" = "Offline";
+"session.pair_again" = "Pair Again";
+"session.reconnecting" = "Reconnecting…";
+"session.revoked.message" = "The access token is no longer valid. Scan a new pairing QR code to reconnect.";
+"session.revoked.title" = "Sign-In Expired";
+"session.switch_computer" = "Switch Computer";
+
+/* Native Header Chrome */
+"header_chrome.new_session" = "New session";
+"header_chrome.open_right_sidebar" = "Open right sidebar";
+"header_chrome.open_sidebar" = "Open sidebar";
+
+/* Keychain Errors */
+"keychain.error.encoding" = "Failed to encode credential.";
+"keychain.error.failure" = "Keychain error (%d).";
+
+/* Live Activity */
+"live_activity.fallback.active" = "Active";
+"live_activity.fallback.completed" = "Finished";
+"live_activity.fallback.error" = "Needs review";
+"live_activity.fallback.needs_you" = "Waiting for your reply";
+"live_activity.fallback.running" = "Working in progress";
+"live_activity.redacted.subtitle.completed" = "Completed on %@";
+"live_activity.redacted.subtitle.error" = "Failed on %@";
+"live_activity.redacted.subtitle.needs_you_many" = "%d items waiting";
+"live_activity.redacted.subtitle.needs_you_one" = "Waiting on %@";
+"live_activity.redacted.subtitle.running_many" = "%d tasks active";
+"live_activity.redacted.subtitle.running_one" = "Running on %@";
+"live_activity.redacted.title.completed" = "Task Completed";
+"live_activity.redacted.title.error" = "Task Failed";
+"live_activity.redacted.title.needs_you" = "Needs Your Attention";
+"live_activity.redacted.title.running" = "Task Running";
+"live_activity.status.action" = "Action";
+"live_activity.status.action_count" = "Action %d";
+"live_activity.status.active" = "Active";
+"live_activity.status.done" = "Done";
+"live_activity.status.error" = "Error";
+"live_activity.status.running" = "Running";

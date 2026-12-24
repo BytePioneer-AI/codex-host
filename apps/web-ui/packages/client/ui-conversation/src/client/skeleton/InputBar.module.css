@@ -357,6 +357,24 @@
   visibility: hidden;
 }
 
+/* The suggestion wraps over the same box as the empty editable surface and
+   never joins the Lexical document or selection. */
+.grow:has([data-composer-suggestion]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.grow:has([data-composer-suggestion]) > .input,
+.grow [data-composer-suggestion] {
+  grid-area: 1 / 1;
+}
+
+.grow:has([data-composer-suggestion]) > .placeholder,
+.grow:has(.input[data-composer-composing]) [data-composer-suggestion],
+.input[data-composer-composing] + .placeholder {
+  visibility: hidden;
+}
+
 /* figma 34:10434: #ADB2B8 light / #81858C dark — the caption pair exactly.
    Insets mirror .input's pads (the other right 4px sits on .scroll). One
    ellipsized line: a wrapped second line would clip against the docked
@@ -472,9 +490,13 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
@@ -538,9 +560,13 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-foreground);
   cursor: pointer;
@@ -638,7 +664,7 @@
 .row[data-phone-toolbar] {
   --dsh-composer-edge-inset: 2px;
   --dsh-composer-edge-gap: 2px;
-  --dsh-composer-harness-width: 44px;
+  --dsh-composer-voice-width: 38px;
   padding-inline: var(--dsh-composer-edge-inset);
   flex-wrap: nowrap;
   position: relative;
@@ -663,9 +689,10 @@
   scrollbar-width: none;
 }
 
-.row[data-phone-toolbar] .controlScroll:has([data-toolbar-fixed="harness"]) {
+.row[data-phone-toolbar]:not([data-toolbar-activity])
+  .controlScroll:has([data-toolbar-fixed="voice"]) {
   margin-right: calc(
-    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-harness-width) + 2 *
+    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-voice-width, 44px) + 2 *
       var(--dsh-composer-edge-gap)
   );
 }
@@ -696,6 +723,7 @@
 }
 
 .row[data-phone-toolbar] .standardControls {
+  order: -1;
   flex: none;
   width: max-content;
   gap: var(--dsh-composer-edge-gap);
@@ -705,7 +733,7 @@
 
 @media (pointer: coarse) {
   .row[data-phone-toolbar] .controlScroll button {
-    min-width: 44px;
+    min-width: 36px;
     min-height: 44px;
   }
 }

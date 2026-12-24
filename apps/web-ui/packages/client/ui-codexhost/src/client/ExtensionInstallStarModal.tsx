@@ -4,13 +4,14 @@
  * repository isn't already starred.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { Star } from "lucide-react";
+import { StarIcon } from "@hugeicons/core-free-icons";
 import {
   Button,
   Checkbox,
   Modal,
   SettingsGroup,
   SettingsRow,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./ExtensionInstallStarModal.module.css";
@@ -73,7 +74,7 @@ export function ExtensionInstallStarModal({ t, target, onClose, onChoose }: Prop
             data-modal-autofocus
             disabled={saving}
             aria-busy={saving}
-            icon={<Star size={14} strokeWidth={1.7} aria-hidden="true" />}
+            icon={<UiIcon icon={StarIcon} size={14} />}
             onClick={() => void handleSelect(true)}
           >
             {t("extensions.starPrompt.installAndStar")}
@@ -88,7 +89,7 @@ export function ExtensionInstallStarModal({ t, target, onClose, onChoose }: Prop
               title={
                 <span className={css.targetHeader}>
                   <span className={css.targetIcon} aria-hidden="true">
-                    <Star size={16} strokeWidth={1.7} />
+                    <UiIcon icon={StarIcon} size={16} />
                   </span>
                   <span className={css.targetName} title={target.displayName}>
                     {target.displayName}

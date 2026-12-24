@@ -24,6 +24,8 @@ mod tray;
 mod visibility;
 mod web_content_recovery;
 mod window_state;
+#[cfg(any(target_os = "windows", test))]
+mod windows_badge;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -118,6 +120,7 @@ impl Page {
 
 #[derive(Clone, Debug, Default)]
 struct HomeComputerMeta {
+    node_id: Option<String>,
     name: Option<String>,
     platform: Option<String>,
 }
@@ -126,6 +129,8 @@ struct HomeComputerMeta {
 #[serde(rename_all = "camelCase")]
 struct HostSwitchStatePayload {
     is_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_node_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     home_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1223,6 +1228,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     };
     hibernate::visibility_changed(app, visible);
     if visible {
+        let was_visible = notifications::is_window_visible_for_badge(&window);
         #[cfg(target_os = "macos")]
         {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -1231,6 +1237,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        notifications::sync_badge_after_window_show(app, was_visible, shown);
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
@@ -2058,6 +2065,7 @@ fn host_switch_state(
     let home_origin = home_login.origin().ascii_serialization();
     Ok(HostSwitchStatePayload {
         is_remote,
+        home_node_id: view.home_meta.as_ref().and_then(|m| m.node_id.clone()),
         home_name: view.home_meta.as_ref().and_then(|m| m.name.clone()),
         home_platform: view.home_meta.as_ref().and_then(|m| m.platform.clone()),
         home_origin: (home_origin != "null").then_some(home_origin),
@@ -2070,6 +2078,7 @@ fn host_switch_navigate(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
     url: String,
+    home_node_id: Option<String>,
     home_name: Option<String>,
     home_platform: Option<String>,
 ) -> Result<(), String> {
@@ -2090,17 +2099,13 @@ fn host_switch_navigate(
             home_login
         } else {
             if is_same_web_origin(&current_url, &home_login) {
-                let next_name = sanitize_home_meta_field(home_name, 120);
-                let next_platform = sanitize_home_meta_field(home_platform, 64);
-                if next_name.is_some() || next_platform.is_some() {
-                    let meta = view.home_meta.get_or_insert_with(HomeComputerMeta::default);
-                    if next_name.is_some() {
-                        meta.name = next_name;
-                    }
-                    if next_platform.is_some() {
-                        meta.platform = next_platform;
-                    }
-                }
+                let previous = view.home_meta.take().unwrap_or_default();
+                let node_id = sanitize_home_meta_field(home_node_id, 64);
+                view.home_meta = Some(HomeComputerMeta {
+                    node_id,
+                    name: sanitize_home_meta_field(home_name, 120).or(previous.name),
+                    platform: sanitize_home_meta_field(home_platform, 64).or(previous.platform),
+                });
             }
             view.pending_switch = Some(PendingHostSwitch {
                 origin: registered_origin,
@@ -2428,7 +2433,7 @@ async fn notification_set_enabled(
     if changed {
         schedule_notification_persist(&shell);
         if !enabled {
-            notifications::set_badge_count(&app, 0);
+            notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -2448,7 +2453,7 @@ async fn notification_set_mode(
     if changed {
         schedule_notification_persist(&shell);
         if mode == NotificationMode::Banner {
-            notifications::set_badge_count(&app, 0);
+            notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -2466,9 +2471,7 @@ async fn notification_set_badge_count(
     count: u64,
 ) -> Result<bool, String> {
     require_live_web_window(&webview, &shell)?;
-    let active = shell.notifications.lock().unwrap().badge_enabled();
-    notifications::set_badge_count(&app, if active { count } else { 0 });
-    Ok(active)
+    Ok(notifications::update_badge_count(&app, &shell, count))
 }
 
 #[tauri::command]
@@ -2510,10 +2513,7 @@ async fn notification_send(
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
     }
-    if preview_badge {
-        notifications::set_badge_count(&app, 1);
-    }
-    Ok(true)
+    Ok((preview_badge && notifications::set_badge_count(&app, 1)) || allowed)
 }
 
 #[tauri::command]

@@ -478,3 +478,10 @@
 .modalAction {
   min-width: 72px;
 }
+
+.voiceTranscriptText {
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(23px + var(--dsh-content-font-delta, 0px));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -194,6 +194,9 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         forwarded.push({ method, params });
+        if (method === GROUPS_LIST_METHOD && params.includeThreads) {
+          throw new RpcError("host/rejected", "Invalid Group Room request", { hostCode: -32602 });
+        }
         return responses[method] as T;
       },
     },
@@ -309,6 +312,11 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     ALL_GROUP_METHODS,
   );
   assert.equal(forwarded.length, ALL_GROUP_METHODS.length);
+
+  // Strict older Hosts reject the opt-in field but still serve ordinary memberships.
+  const legacy = await rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+  assert.ok(legacy.ok);
+  assert.deepEqual(legacy.value, { rooms: [ROOM] });
 });
 
 it("rejects invalid Group Chat RPC params with groups/invalid before calling Host", async () => {
@@ -476,6 +484,149 @@ it("bridges Host groups-changed and hello realtime events to EventHub and unsubs
   assert.equal(pushed.length, 3);
 });
 
+for (const refresh of ["newer list", "newer room", "groups-changed", "hello"] as const) {
+  it(`does not restore stale group visibility after ${refresh}`, async (t) => {
+    const release = Promise.withResolvers<void>();
+    let listener: ((event: HostClientUpdate) => void) | undefined;
+    let current = ROOM;
+    const groups = new WebGroups(
+      {
+        request: async <T>(method: string) => {
+          if (method === GROUPS_GET_METHOD) {
+            return { room: current, messages: [], hasMore: false } as T;
+          }
+          const room = current;
+          if (room === ROOM) await release.promise;
+          return { rooms: [room] } as T;
+        },
+        realtime: {
+          subscribe(fn) {
+            listener = fn;
+            return () => {
+              listener = undefined;
+            };
+          },
+        },
+      },
+      new EventHub("/tmp/home"),
+    );
+    t.after(() => groups.close());
+    const rpc = new RpcRegistry();
+    groups.register(rpc);
+    const pending =
+      refresh === "hello"
+        ? groups.ensureSidebarVisibility()
+        : rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+    current = { ...ROOM, members: [{ ...MEMBER, showInSidebar: false }] };
+    const cursor = { epoch: EPOCH, sequence: 2 };
+    assert.ok(listener);
+    if (refresh === "newer list") {
+      assert.ok((await rpc.dispatch(GROUPS_LIST_METHOD, {})).ok);
+    } else if (refresh === "newer room") {
+      assert.ok((await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } })).ok);
+    } else if (refresh === "hello") {
+      listener({ type: "hello", version: 1, cursor, reset: false });
+    } else {
+      listener({ type: "groups-changed", cursor, roomId: ROOM_ID });
+    }
+    release.resolve();
+    const result = await pending;
+    if ("hiddenIds" in result) assert.ok(result.hiddenIds.has(MEMBER.threadId));
+    else assert.ok(result.ok);
+    assert.ok((await groups.ensureSidebarVisibility()).hiddenIds.has(MEMBER.threadId));
+  });
+}
+
+for (const change of ["hidden", "deleted"] as const) {
+  it(`keeps other rooms from a slow list after a GET reports a ${change} room`, async (t) => {
+    const memberB = { ...MEMBER, threadId: "thread-2" };
+    const roomB = {
+      ...ROOM,
+      roomId: "33333333-3333-4333-8333-333333333333",
+      members: [memberB],
+    };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const groups = new WebGroups(
+      {
+        request: async <T>(method: string, params: Record<string, unknown>) => {
+          if (method === GROUPS_GET_METHOD) {
+            const room =
+              change === "deleted"
+                ? null
+                : { ...ROOM, members: [{ ...MEMBER, showInSidebar: false }] };
+            return { room, messages: [], hasMore: false } as T;
+          }
+          if (!params.includeThreads) return { rooms: [ROOM, roomB] } as T;
+          started.resolve();
+          await release.promise;
+          return {
+            rooms: [ROOM, { ...roomB, members: [{ ...memberB, showInSidebar: false }] }],
+          } as T;
+        },
+      },
+      new EventHub("/tmp/home"),
+    );
+    t.after(() => groups.close());
+    const rpc = new RpcRegistry();
+    groups.register(rpc);
+    const initial = await groups.ensureSidebarVisibility();
+    assert.deepEqual(initial.visibleIds, new Set([MEMBER.threadId, memberB.threadId]));
+
+    const pending = rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+    await started.promise;
+    assert.ok((await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } })).ok);
+    release.resolve();
+    assert.ok((await pending).ok);
+    assert.deepEqual(await groups.ensureSidebarVisibility(), {
+      hiddenIds: new Set(
+        change === "deleted" ? [memberB.threadId] : [MEMBER.threadId, memberB.threadId],
+      ),
+      visibleIds: new Set(),
+    });
+
+    assert.ok((await rpc.dispatch(GROUPS_LIST_METHOD, {})).ok);
+    assert.deepEqual(groups.sidebarVisibility(), initial);
+  });
+}
+
+for (const key of ["code", "jsonRpcCode"]) {
+  it(`retries a legacy Desktop groups/list rejection reported via ${key}`, async (t) => {
+    const host = new FakeChHost();
+    let code = -32602;
+    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      host.requests.push({ method, params });
+      if (params.includeThreads) throw Object.assign(new Error("Rejected"), { [key]: code });
+      return { rooms: [ROOM] } as T;
+    };
+    const server = await startFakeChDebugger(host, { rpc: true });
+    const client = new DesktopChHostClient(server.endpoint);
+    const groups = new WebGroups(client, new EventHub("/tmp/home"));
+    t.after(async () => {
+      groups.close();
+      client.close();
+      await server.close();
+    });
+    const rpc = new RpcRegistry();
+    groups.register(rpc);
+    const list = () => rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+    const result = await list();
+    assert.ok(result.ok);
+    assert.deepEqual(result.value, { rooms: [ROOM] });
+    assert.deepEqual(
+      host.requests.map(({ method, params }) => [method, Object.entries(params)]),
+      [
+        [GROUPS_LIST_METHOD, [["includeThreads", true]]],
+        [GROUPS_LIST_METHOD, []],
+      ],
+    );
+
+    code = -32000;
+    assert.equal((await list()).ok, false);
+    assert.equal(host.requests.length, 3);
+  });
+}
+
 it("allows all 10 Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
   const host = new FakeChHost();
   const baseRequest = host.request.bind(host);
@@ -512,6 +663,9 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const PROJECTED_THREAD_ID = remoteSessionId(REMOTE_HOST_ID, REMOTE_THREAD_ID);
   const formerThreadIds = ["shared-old", "remote-old"];
 
+  const localThreads = {
+    "shared-old": { harnessId: "pi", title: "Local draft", archived: true, status: "idle" },
+  };
   const localRoom: GroupRoom = {
     ...ROOM,
     members: [{ ...MEMBER, formerThreadIds: ["shared-old", "local-old"] }],
@@ -552,7 +706,12 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
-        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        if (method === GROUPS_LIST_METHOD) {
+          return {
+            rooms: [remoteRoom],
+            threads: { "shared-old": { ...localThreads["shared-old"], title: "Remote draft" } },
+          } as T;
+        }
         if (method === GROUPS_GET_METHOD) {
           return { room: remoteRoom, messages: [remoteMessage], hasMore: false } as T;
         }
@@ -621,9 +780,14 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
     {
-      request: async <T>(method: string) => {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
         localCalls.push(method);
-        if (method === GROUPS_LIST_METHOD) return { rooms: [localRoom] } as T;
+        if (method === GROUPS_LIST_METHOD) {
+          return {
+            rooms: [localRoom],
+            ...(params.includeThreads ? { threads: localThreads } : {}),
+          } as T;
+        }
         throw new Error(`unexpected local method ${method}`);
       },
     },
@@ -641,9 +805,14 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   );
   groups.register(rpc);
 
-  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
   assert.ok(listResult.ok);
-  const listValue = listResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  const listValue = listResult.value as {
+    rooms: GroupRoom[];
+    failedHostIds?: string[];
+    threads?: typeof localThreads;
+  };
+  assert.deepEqual(listValue.threads, localThreads);
   const listed = listValue.rooms;
   assert.deepEqual(listValue.failedHostIds, ["remote-peer:peer-legacy"]);
   assert.equal(listed.length, 2);
@@ -1229,6 +1398,14 @@ it("blocks avatar updates to remote peers without groupRoomAvatar capability and
     params: { roomId: REMOTE_ROOM_ID, avatar: "builtin:studio-core-dev" },
   });
   assert.equal((allowed.value as { room: GroupRoom }).room.avatar, "builtin:studio-core-dev");
+
+  const customBlocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: MODERN_PROJECTED_ROOM_ID, avatar: "custom:local-upload.webp" },
+  });
+  assert.equal(customBlocked.ok, false);
+  if (!customBlocked.ok) {
+    assert.equal(customBlocked.error.code, "groups/unsupported");
+  }
 
   groups.close();
 });

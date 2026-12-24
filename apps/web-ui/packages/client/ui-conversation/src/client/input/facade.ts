@@ -1258,7 +1258,7 @@ export class SessionInputShell implements SessionInput {
     // Leading-trigger contract: only whitespace may precede the span; the
     // whitespace prefix is dropped so the claimed watch (startsWith) holds.
     if (this.projection.detectText.slice(0, span.start).trim() !== "") return false;
-    const applied = this.draftEditor.replaceText({ start: 0, end: span.end }, claim.token);
+    const applied = this.draftEditor.replaceCommandClaim({ start: 0, end: span.end }, claim.token);
     if (!applied) return false;
     this.dispatchRun({ type: "claim", claim });
     return true;

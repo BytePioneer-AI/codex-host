@@ -1,5 +1,6 @@
 /**
- * Anchored Top-Layer Group Chat avatar popover with sliding 3-tab picker (mosaic/stack, Otter Workshop, Minimal Studio).
+ * Anchored Top-Layer Group Chat avatar popover with sliding picker tabs
+ * (Auto mosaic/stack, Otter Workshop, Minimal Studio, and local Custom image upload/crop).
  * Top-layer placement and directional transform-origin motion adapted from affectUI Popover (MIT):
  * https://affectui.com/components/popover
  */
@@ -10,6 +11,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
@@ -18,6 +23,7 @@ import {
   BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   resolveGroupRoomAvatar,
   type BuiltinGroupAvatarId,
+  type CustomGroupAvatar,
 } from "@codexhost/shared-contracts/group-chat";
 import type { GroupMember, GroupRoom, GroupRoomAvatar } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -25,20 +31,34 @@ import {
   groupAvatarUrl,
   IconCheckOutlineRegular,
   IconEditOutlineRegular,
+  IconPlusOutlineRegular,
   SegmentedTabs,
+  StateDot,
   Tooltip,
   useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  computeCropPreviewLayout,
+  extractGroupAvatarFile,
+  GROUP_AVATAR_MAX_ZOOM,
+  GROUP_AVATAR_MIN_ZOOM,
+  GroupAvatarUploadError,
+  isGroupAvatarUploadEnabled,
+  prepareCustomGroupAvatarBlob,
+  uploadGroupAvatar,
+  validateGroupAvatarSourceFile,
+} from "./avatar-api.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import type { GroupsLocaleKey } from "./locales.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupAvatarPopover.module.css";
 
-type AvatarTab = "auto" | "otter" | "studio";
+export type AvatarTab = "auto" | "otter" | "studio" | "custom";
 type PlacementSide = "bottom" | "top" | "left" | "right";
 type PlacementAlign = "start" | "center" | "end";
 
 const EXIT_DURATION_MS = 150;
+const CROP_FRAME_PX = 148;
 
 const PRESET_LABEL_KEYS: Readonly<Record<BuiltinGroupAvatarId, GroupsLocaleKey>> = {
   "otter-core-dev": "settings.avatar.preset.coreDev",
@@ -61,7 +81,8 @@ const PRESET_LABEL_KEYS: Readonly<Record<BuiltinGroupAvatarId, GroupsLocaleKey>>
   "studio-team-lounge": "settings.avatar.preset.teamLounge",
 };
 
-export function tabForGroupAvatar(avatar: GroupRoomAvatar): AvatarTab {
+export function tabForGroupAvatar(avatar: GroupRoomAvatar, allowCustom = true): AvatarTab {
+  if (avatar.startsWith("custom:")) return allowCustom ? "custom" : "auto";
   if (avatar.startsWith("builtin:otter-")) return "otter";
   if (avatar.startsWith("builtin:studio-")) return "studio";
   return "auto";
@@ -298,80 +319,313 @@ function enqueueRoomAvatarSave(
   drainRoomAvatarSave(groupStore, roomId, entry);
 }
 
-export interface GroupAvatarPickerContentProps {
+interface StagedAvatarDraft {
+  readonly file: File;
+  readonly objectUrl: string;
+  readonly naturalWidth: number;
+  readonly naturalHeight: number;
+}
+
+interface CropDragOrigin {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly startPanX: number;
+  readonly startPanY: number;
+}
+
+function formatUploadError(error: unknown, t: TranslateNS<"codexhostGroups">): string {
+  if (error instanceof GroupAvatarUploadError) {
+    if (error.code === "invalid-type") return t("settings.avatar.custom.invalidType");
+    if (error.code === "too-large") return t("settings.avatar.custom.tooLarge");
+    if (error.code === "decode") return t("settings.avatar.custom.decodeFailed");
+    return t("settings.avatar.custom.uploadFailed", { message: error.message });
+  }
+  return t("settings.avatar.custom.uploadFailed", {
+    message: error instanceof Error ? error.message : String(error),
+  });
+}
+
+interface GroupAvatarPickerBodyProps {
   readonly room: GroupRoom;
   readonly members: readonly GroupMember[];
-  readonly groupStore: GroupStore;
-  readonly onSaved?: (() => void) | undefined;
+  readonly selectedAvatar: GroupRoomAvatar;
+  readonly activeTab: AvatarTab;
+  readonly onActiveTabChange: (tab: AvatarTab) => void;
+  readonly onSelectAvatar: (avatar: GroupRoomAvatar) => void;
+  readonly errorText: string | null;
+  readonly onErrorTextChange: (message: string | null) => void;
   readonly onNotify: (message: string) => void;
+  readonly pasteActive: boolean;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-/** Standalone 3-tab group avatar picker body (reused inside mobile BottomSheet subview). */
-export function GroupAvatarPickerContent({
+/** Shared tab bar & panel content used by both the desktop popover and mobile bottom sheet. */
+function GroupAvatarPickerBody({
   room,
   members,
-  groupStore,
-  onSaved,
+  selectedAvatar,
+  activeTab,
+  onActiveTabChange,
+  onSelectAvatar,
+  errorText,
+  onErrorTextChange,
   onNotify,
+  pasteActive,
   t,
-}: GroupAvatarPickerContentProps): ReactNode {
-  const savedAvatar = resolveGroupRoomAvatar(room.avatar);
-  const [activeTab, setActiveTab] = useState<AvatarTab>(() => tabForGroupAvatar(savedAvatar));
+}: GroupAvatarPickerBodyProps): ReactNode {
+  const canUploadCustom = room.remote === undefined && isGroupAvatarUploadEnabled();
+  const effectiveTab: AvatarTab = activeTab === "custom" && !canUploadCustom ? "auto" : activeTab;
+
   const [hoveredPresetId, setHoveredPresetId] = useState<BuiltinGroupAvatarId | null>(null);
-  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(
-    () => roomAvatarQueuesByStore.get(groupStore)?.get(room.roomId)?.pending ?? null,
+  const [recentCustomAvatar, setRecentCustomAvatar] = useState<CustomGroupAvatar | null>(() =>
+    selectedAvatar.startsWith("custom:") ? (selectedAvatar as CustomGroupAvatar) : null,
   );
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [draft, setDraft] = useState<StagedAvatarDraft | null>(null);
+  const [panX, setPanX] = useState(0);
+  const [panY, setPanY] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [dragOver, setDragOver] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   const tabsId = useId();
+  const zoomInputId = useId();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const cropDragRef = useRef<CropDragOrigin | null>(null);
+  const draftRef = useRef<StagedAvatarDraft | null>(null);
+  const uploadGenRef = useRef(0);
   const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
   translateRef.current = t;
-  const onSavedRef = useRef(onSaved);
-  onSavedRef.current = onSaved;
+  const onErrorRef = useRef(onErrorTextChange);
+  onErrorRef.current = onErrorTextChange;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
-  const selectedAvatar = pendingAvatar ?? savedAvatar;
+  const clearDraft = useCallback((): void => {
+    uploadGenRef.current += 1;
+    cropDragRef.current = null;
+    if (draftRef.current !== null) {
+      URL.revokeObjectURL(draftRef.current.objectUrl);
+      draftRef.current = null;
+    }
+    setDraft(null);
+    setPanX(0);
+    setPanY(0);
+    setZoom(1);
+    setDragOver(false);
+    setUploading(false);
+  }, []);
 
   useEffect(() => {
-    const entry = getOrCreateRoomAvatarEntry(groupStore, room.roomId);
-    const listener: RoomAvatarListener = {
-      onPendingChange: (avatar) => setPendingAvatar(avatar),
-      onSaved: () => onSavedRef.current?.(),
-      onError: (err) => {
-        const msg = translateRef.current("settings.avatar.saveFailed", {
-          message: err instanceof Error ? err.message : String(err),
-        });
-        setErrorText(msg);
-        onNotifyRef.current(msg);
-      },
-    };
-    entry.listeners.add(listener);
-    setPendingAvatar(entry.pending);
-    return () => {
-      entry.listeners.delete(listener);
-      cleanupRoomAvatarEntryIfIdle(groupStore, room.roomId, entry);
-    };
-  }, [groupStore, room.roomId]);
+    if (selectedAvatar.startsWith("custom:")) {
+      setRecentCustomAvatar(selectedAvatar as CustomGroupAvatar);
+    }
+  }, [selectedAvatar]);
 
   useEffect(() => {
     if (prevRoomIdRef.current === room.roomId) return;
     prevRoomIdRef.current = room.roomId;
-    setActiveTab(tabForGroupAvatar(resolveGroupRoomAvatar(room.avatar)));
+    clearDraft();
     setHoveredPresetId(null);
-    setErrorText(null);
-  }, [room.roomId, room.avatar]);
+    setRecentCustomAvatar(
+      selectedAvatar.startsWith("custom:") ? (selectedAvatar as CustomGroupAvatar) : null,
+    );
+  }, [room.roomId, selectedAvatar, clearDraft]);
 
-  const selectAvatar = useCallback(
-    (nextAvatar: GroupRoomAvatar): void => {
-      if (nextAvatar === selectedAvatar) return;
-      setErrorText(null);
-      enqueueRoomAvatarSave(groupStore, room.roomId, nextAvatar);
+  useEffect(() => () => clearDraft(), [clearDraft]);
+
+  const stageFile = useCallback(
+    (file: File): void => {
+      if (!canUploadCustom) return;
+      onErrorRef.current(null);
+      try {
+        validateGroupAvatarSourceFile(file);
+      } catch (error: unknown) {
+        onErrorRef.current(formatUploadError(error, translateRef.current));
+        return;
+      }
+      const nextUrl = URL.createObjectURL(file);
+      const gen = ++uploadGenRef.current;
+      const probe = new Image();
+      probe.decoding = "async";
+      probe.onload = () => {
+        if (uploadGenRef.current !== gen || probe.naturalWidth <= 0 || probe.naturalHeight <= 0) {
+          URL.revokeObjectURL(nextUrl);
+          if (uploadGenRef.current === gen) {
+            setUploading(false);
+            onErrorRef.current(translateRef.current("settings.avatar.custom.decodeFailed"));
+          }
+          return;
+        }
+        if (draftRef.current !== null) {
+          URL.revokeObjectURL(draftRef.current.objectUrl);
+        }
+        const nextDraft: StagedAvatarDraft = {
+          file,
+          objectUrl: nextUrl,
+          naturalWidth: probe.naturalWidth,
+          naturalHeight: probe.naturalHeight,
+        };
+        draftRef.current = nextDraft;
+        cropDragRef.current = null;
+        setDraft(nextDraft);
+        setPanX(0);
+        setPanY(0);
+        setZoom(1);
+        setUploading(false);
+      };
+      probe.onerror = () => {
+        URL.revokeObjectURL(nextUrl);
+        if (uploadGenRef.current === gen) {
+          setUploading(false);
+          onErrorRef.current(translateRef.current("settings.avatar.custom.decodeFailed"));
+        }
+      };
+      probe.src = nextUrl;
     },
-    [groupStore, room.roomId, selectedAvatar],
+    [canUploadCustom],
   );
+
+  useEffect(() => {
+    if (!pasteActive || !canUploadCustom || effectiveTab !== "custom") return;
+    const onPaste = (event: ClipboardEvent): void => {
+      const file = extractGroupAvatarFile(event.clipboardData);
+      if (file === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      stageFile(file);
+    };
+    window.addEventListener("paste", onPaste, true);
+    return () => window.removeEventListener("paste", onPaste, true);
+  }, [pasteActive, canUploadCustom, effectiveTab, stageFile]);
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    stageFile(file);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (!canUploadCustom) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (!dragOver) setDragOver(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    event.stopPropagation();
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragOver(false);
+    if (!canUploadCustom) return;
+    const file = extractGroupAvatarFile(event.dataTransfer);
+    if (file !== null) stageFile(file);
+  };
+
+  const handleCropPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (draft === null || uploading || event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    cropDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startPanX: panX,
+      startPanY: panY,
+    };
+  };
+
+  const handleCropPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = cropDragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId || draft === null) return;
+    const layout = computeCropPreviewLayout(
+      draft.naturalWidth,
+      draft.naturalHeight,
+      CROP_FRAME_PX,
+      { panX: drag.startPanX, panY: drag.startPanY, zoom },
+    );
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    const nextPanX =
+      layout.maxOffsetX > 0
+        ? Math.min(1, Math.max(-1, drag.startPanX + dx / layout.scale / layout.maxOffsetX))
+        : 0;
+    const nextPanY =
+      layout.maxOffsetY > 0
+        ? Math.min(1, Math.max(-1, drag.startPanY + dy / layout.scale / layout.maxOffsetY))
+        : 0;
+    setPanX(nextPanX);
+    setPanY(nextPanY);
+  };
+
+  const handleCropPointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (cropDragRef.current?.pointerId === event.pointerId) {
+      cropDragRef.current = null;
+    }
+  };
+
+  const handleCropKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (draft === null || uploading) return;
+    const step = event.shiftKey ? 0.25 : 0.1;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setPanX((prev) => Math.max(-1, prev - step));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setPanX((prev) => Math.min(1, prev + step));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setPanY((prev) => Math.max(-1, prev - step));
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setPanY((prev) => Math.min(1, prev + step));
+    } else if (event.key === "0" || event.key === "Home") {
+      event.preventDefault();
+      setPanX(0);
+      setPanY(0);
+    }
+  };
+
+  const selectAvatarAndCancelUpload = (next: GroupRoomAvatar): void => {
+    uploadGenRef.current += 1;
+    setUploading(false);
+    onSelectAvatar(next);
+  };
+
+  const handleApplyDraft = async (): Promise<void> => {
+    if (draft === null || uploading) return;
+    const gen = ++uploadGenRef.current;
+    onErrorRef.current(null);
+    setUploading(true);
+    try {
+      const source =
+        previewImgRef.current !== null && previewImgRef.current.naturalWidth > 0
+          ? previewImgRef.current
+          : draft.file;
+      const prepared = await prepareCustomGroupAvatarBlob(source, { panX, panY, zoom });
+      if (uploadGenRef.current !== gen) return;
+      const uploaded = await uploadGroupAvatar(prepared.blob, prepared.mime);
+      if (uploadGenRef.current !== gen) return;
+      setRecentCustomAvatar(uploaded.avatar);
+      clearDraft();
+      onSelectAvatar(uploaded.avatar);
+    } catch (error: unknown) {
+      if (uploadGenRef.current !== gen) return;
+      setUploading(false);
+      const message = formatUploadError(error, translateRef.current);
+      onErrorRef.current(message);
+      onNotifyRef.current(message);
+    }
+  };
 
   const renderPresetGrid = (
     ids: readonly BuiltinGroupAvatarId[],
@@ -410,7 +664,7 @@ export function GroupAvatarPickerContent({
                 data-group-avatar-option={ref}
                 onMouseEnter={() => setHoveredPresetId(id)}
                 onFocus={() => setHoveredPresetId(id)}
-                onClick={() => selectAvatar(ref)}
+                onClick={() => selectAvatarAndCancelUpload(ref)}
               >
                 <img
                   src={src}
@@ -440,47 +694,235 @@ export function GroupAvatarPickerContent({
     );
   };
 
+  const renderCustomTab = (): ReactNode => {
+    const cropLayout =
+      draft !== null
+        ? computeCropPreviewLayout(draft.naturalWidth, draft.naturalHeight, CROP_FRAME_PX, {
+            panX,
+            panY,
+            zoom,
+          })
+        : null;
+    const currentCustom = selectedAvatar.startsWith("custom:")
+      ? (selectedAvatar as CustomGroupAvatar)
+      : recentCustomAvatar;
+
+    return (
+      <div
+        key="custom"
+        className={css.customSection}
+        role="group"
+        aria-label={t("settings.avatar.group.custom")}
+        data-group-avatar-series="custom"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          className={css.fileInput}
+          data-group-avatar-file-input=""
+          onChange={handleFileChange}
+        />
+
+        {draft !== null && cropLayout !== null ? (
+          <div className={css.cropStage} data-group-avatar-crop="">
+            <div
+              className={css.cropViewport}
+              style={{ width: CROP_FRAME_PX, height: CROP_FRAME_PX }}
+              tabIndex={uploading ? -1 : 0}
+              role="application"
+              aria-label={t("settings.avatar.custom.cropHint")}
+              onPointerDown={handleCropPointerDown}
+              onPointerMove={handleCropPointerMove}
+              onPointerUp={handleCropPointerEnd}
+              onPointerCancel={handleCropPointerEnd}
+              onKeyDown={handleCropKeyDown}
+            >
+              <img
+                ref={previewImgRef}
+                src={draft.objectUrl}
+                alt=""
+                draggable={false}
+                className={css.cropImage}
+                style={{
+                  width: cropLayout.width,
+                  height: cropLayout.height,
+                  left: cropLayout.left,
+                  top: cropLayout.top,
+                }}
+              />
+            </div>
+
+            <div className={css.cropControls}>
+              <label htmlFor={zoomInputId} className={css.cropZoomLabel}>
+                <span>{t("settings.avatar.custom.zoom")}</span>
+                <span className={css.cropZoomValue}>{`${zoom.toFixed(1)}×`}</span>
+              </label>
+              <input
+                id={zoomInputId}
+                type="range"
+                min={GROUP_AVATAR_MIN_ZOOM}
+                max={GROUP_AVATAR_MAX_ZOOM}
+                step={0.1}
+                value={zoom}
+                disabled={uploading}
+                className={css.cropZoomSlider}
+                onChange={(event) => setZoom(Number(event.target.value))}
+              />
+              <span className={css.cropHint}>{t("settings.avatar.custom.cropHint")}</span>
+            </div>
+
+            <div className={css.cropActions}>
+              <button
+                type="button"
+                className={css.secondaryBtn}
+                disabled={uploading}
+                onClick={clearDraft}
+              >
+                {t("settings.avatar.custom.cancel")}
+              </button>
+              <button
+                type="button"
+                className={css.primaryBtn}
+                disabled={uploading}
+                data-group-avatar-apply=""
+                onClick={() => void handleApplyDraft()}
+              >
+                {uploading ? (
+                  <>
+                    <StateDot state="ongoing" />
+                    <span>{t("settings.avatar.custom.applying")}</span>
+                  </>
+                ) : (
+                  <span>{t("settings.avatar.custom.apply")}</span>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {currentCustom !== null && (
+              <div className={css.customCurrentCard} data-group-avatar-custom-current="">
+                <button
+                  type="button"
+                  className={clsx(
+                    css.customCurrentPick,
+                    selectedAvatar === currentCustom && css.customCurrentPickActive,
+                  )}
+                  aria-pressed={selectedAvatar === currentCustom}
+                  data-group-avatar-option={currentCustom}
+                  onClick={() => selectAvatarAndCancelUpload(currentCustom)}
+                >
+                  <GroupAvatarStack
+                    members={members}
+                    avatar={currentCustom}
+                    hostId={room.remote?.hostId}
+                    size="lg"
+                  />
+                  <span className={css.customCurrentMeta}>
+                    <span className={css.modeTitle}>{t("settings.avatar.custom.current")}</span>
+                  </span>
+                  {selectedAvatar === currentCustom && (
+                    <span className={css.modeCheck} aria-hidden="true">
+                      <IconCheckOutlineRegular size={12} />
+                    </span>
+                  )}
+                </button>
+                <div className={css.customCurrentActions}>
+                  <button
+                    type="button"
+                    className={css.secondaryBtn}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {t("settings.avatar.custom.replace")}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.secondaryBtn}
+                    data-group-avatar-reset=""
+                    onClick={() => selectAvatarAndCancelUpload("mosaic")}
+                  >
+                    {t("settings.avatar.custom.reset")}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={clsx(css.dropZone, dragOver && css.dropZoneActive)}
+              data-group-avatar-dropzone=""
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <span className={css.dropIcon} aria-hidden="true">
+                <IconPlusOutlineRegular size={16} />
+              </span>
+              <span className={css.dropTitle}>{t("settings.avatar.custom.dropTitle")}</span>
+              <span className={css.dropHint}>{t("settings.avatar.custom.dropHint")}</span>
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const autoTab = {
+    value: "auto" as const,
+    id: `${tabsId}-auto`,
+    panelId: `${tabsId}-panel-auto`,
+    label: t("settings.avatar.tab.auto"),
+  };
+  const otterTab = {
+    value: "otter" as const,
+    id: `${tabsId}-otter`,
+    panelId: `${tabsId}-panel-otter`,
+    label: t("settings.avatar.tab.otter"),
+  };
+  const studioTab = {
+    value: "studio" as const,
+    id: `${tabsId}-studio`,
+    panelId: `${tabsId}-panel-studio`,
+    label: t("settings.avatar.tab.studio"),
+  };
+  const tabItems = canUploadCustom
+    ? ([
+        autoTab,
+        otterTab,
+        studioTab,
+        {
+          value: "custom" as const,
+          id: `${tabsId}-custom`,
+          panelId: `${tabsId}-panel-custom`,
+          label: t("settings.avatar.tab.custom"),
+        },
+      ] as const)
+    : ([autoTab, otterTab, studioTab] as const);
+
   return (
-    <div data-group-avatar-picker="embedded">
+    <>
       <div className={css.tabsWrap}>
         <SegmentedTabs<AvatarTab>
           label={t("settings.avatar")}
-          value={activeTab}
+          value={effectiveTab}
           onChange={(next) => {
             setHoveredPresetId(null);
-            setActiveTab(next);
+            onActiveTabChange(next);
           }}
           className={css.tabs}
-          items={[
-            {
-              value: "auto",
-              id: `${tabsId}-auto`,
-              panelId: `${tabsId}-panel-auto`,
-              label: t("settings.avatar.tab.auto"),
-            },
-            {
-              value: "otter",
-              id: `${tabsId}-otter`,
-              panelId: `${tabsId}-panel-otter`,
-              label: t("settings.avatar.tab.otter"),
-            },
-            {
-              value: "studio",
-              id: `${tabsId}-studio`,
-              panelId: `${tabsId}-panel-studio`,
-              label: t("settings.avatar.tab.studio"),
-            },
-          ]}
+          items={tabItems}
         />
       </div>
 
       <div
-        id={`${tabsId}-panel-${activeTab}`}
+        id={`${tabsId}-panel-${effectiveTab}`}
         role="tabpanel"
-        aria-labelledby={`${tabsId}-${activeTab}`}
+        aria-labelledby={`${tabsId}-${effectiveTab}`}
         className={css.panelBody}
       >
-        {activeTab === "auto" ? (
+        {effectiveTab === "auto" ? (
           <div
             key="auto"
             className={css.modeList}
@@ -493,10 +935,15 @@ export function GroupAvatarPickerContent({
               className={clsx(css.modeCard, selectedAvatar === "mosaic" && css.modeCardActive)}
               aria-pressed={selectedAvatar === "mosaic"}
               data-group-avatar-option="mosaic"
-              onClick={() => selectAvatar("mosaic")}
+              onClick={() => selectAvatarAndCancelUpload("mosaic")}
             >
               <span className={css.modePreview}>
-                <GroupAvatarStack members={members} avatar="mosaic" size="lg" />
+                <GroupAvatarStack
+                  members={members}
+                  avatar="mosaic"
+                  hostId={room.remote?.hostId}
+                  size="lg"
+                />
               </span>
               <span className={css.modeCopy}>
                 <span className={css.modeTitle}>{t("settings.avatar.mode.mosaic")}</span>
@@ -514,10 +961,15 @@ export function GroupAvatarPickerContent({
               className={clsx(css.modeCard, selectedAvatar === "stack" && css.modeCardActive)}
               aria-pressed={selectedAvatar === "stack"}
               data-group-avatar-option="stack"
-              onClick={() => selectAvatar("stack")}
+              onClick={() => selectAvatarAndCancelUpload("stack")}
             >
               <span className={css.modePreview}>
-                <GroupAvatarStack members={members} avatar="stack" size="sm" />
+                <GroupAvatarStack
+                  members={members}
+                  avatar="stack"
+                  hostId={room.remote?.hostId}
+                  size="sm"
+                />
               </span>
               <span className={css.modeCopy}>
                 <span className={css.modeTitle}>{t("settings.avatar.mode.stack")}</span>
@@ -530,18 +982,20 @@ export function GroupAvatarPickerContent({
               )}
             </button>
           </div>
-        ) : activeTab === "otter" ? (
+        ) : effectiveTab === "otter" ? (
           renderPresetGrid(
             BUILTIN_GROUP_AVATAR_OTTER_IDS,
             t("settings.avatar.group.otter"),
             "otter",
           )
-        ) : (
+        ) : effectiveTab === "studio" ? (
           renderPresetGrid(
             BUILTIN_GROUP_AVATAR_STUDIO_IDS,
             t("settings.avatar.group.studio"),
             "studio",
           )
+        ) : (
+          renderCustomTab()
         )}
 
         {errorText !== null && (
@@ -550,6 +1004,100 @@ export function GroupAvatarPickerContent({
           </div>
         )}
       </div>
+    </>
+  );
+}
+
+export interface GroupAvatarPickerContentProps {
+  readonly room: GroupRoom;
+  readonly members: readonly GroupMember[];
+  readonly groupStore: GroupStore;
+  readonly onSaved?: (() => void) | undefined;
+  readonly onNotify: (message: string) => void;
+  readonly t: TranslateNS<"codexhostGroups">;
+}
+
+/** Standalone group avatar picker body (reused inside mobile BottomSheet subview). */
+export function GroupAvatarPickerContent({
+  room,
+  members,
+  groupStore,
+  onSaved,
+  onNotify,
+  t,
+}: GroupAvatarPickerContentProps): ReactNode {
+  const canUploadCustom = room.remote === undefined && isGroupAvatarUploadEnabled();
+  const savedAvatar = resolveGroupRoomAvatar(room.avatar);
+  const [activeTab, setActiveTab] = useState<AvatarTab>(() =>
+    tabForGroupAvatar(savedAvatar, canUploadCustom),
+  );
+  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(
+    () => roomAvatarQueuesByStore.get(groupStore)?.get(room.roomId)?.pending ?? null,
+  );
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const prevRoomIdRef = useRef(room.roomId);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const selectedAvatar = pendingAvatar ?? savedAvatar;
+
+  useEffect(() => {
+    const entry = getOrCreateRoomAvatarEntry(groupStore, room.roomId);
+    const listener: RoomAvatarListener = {
+      onPendingChange: (avatar) => setPendingAvatar(avatar),
+      onSaved: () => onSavedRef.current?.(),
+      onError: (err) => {
+        const msg = translateRef.current("settings.avatar.saveFailed", {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setErrorText(msg);
+        onNotifyRef.current(msg);
+      },
+    };
+    entry.listeners.add(listener);
+    setPendingAvatar(entry.pending);
+    return () => {
+      entry.listeners.delete(listener);
+      cleanupRoomAvatarEntryIfIdle(groupStore, room.roomId, entry);
+    };
+  }, [groupStore, room.roomId]);
+
+  useEffect(() => {
+    if (prevRoomIdRef.current === room.roomId) return;
+    prevRoomIdRef.current = room.roomId;
+    setActiveTab(tabForGroupAvatar(resolveGroupRoomAvatar(room.avatar), canUploadCustom));
+    setErrorText(null);
+  }, [room.roomId, room.avatar, canUploadCustom]);
+
+  const selectAvatar = useCallback(
+    (nextAvatar: GroupRoomAvatar): void => {
+      if (nextAvatar === selectedAvatar) return;
+      setErrorText(null);
+      enqueueRoomAvatarSave(groupStore, room.roomId, nextAvatar);
+    },
+    [groupStore, room.roomId, selectedAvatar],
+  );
+
+  return (
+    <div data-group-avatar-picker="embedded">
+      <GroupAvatarPickerBody
+        room={room}
+        members={members}
+        selectedAvatar={selectedAvatar}
+        activeTab={activeTab}
+        onActiveTabChange={setActiveTab}
+        onSelectAvatar={selectAvatar}
+        errorText={errorText}
+        onErrorTextChange={setErrorText}
+        onNotify={onNotify}
+        pasteActive
+        t={t}
+      />
     </div>
   );
 }
@@ -582,19 +1130,20 @@ export function GroupAvatarPopover({
   onNotify,
   t,
 }: GroupAvatarPopoverProps): ReactNode {
+  const canUploadCustom = room.remote === undefined && isGroupAvatarUploadEnabled();
   const savedAvatar = resolveGroupRoomAvatar(room.avatar);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const [mounted, setMounted] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [activeTab, setActiveTab] = useState<AvatarTab>(() => tabForGroupAvatar(savedAvatar));
-  const [hoveredPresetId, setHoveredPresetId] = useState<BuiltinGroupAvatarId | null>(null);
+  const [activeTab, setActiveTab] = useState<AvatarTab>(() =>
+    tabForGroupAvatar(savedAvatar, canUploadCustom),
+  );
   const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(
     () => roomAvatarQueuesByStore.get(groupStore)?.get(room.roomId)?.pending ?? null,
   );
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const tabsId = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const exitTimerRef = useRef<number | null>(null);
@@ -652,12 +1201,11 @@ export function GroupAvatarPopover({
 
   const togglePopover = useCallback((): void => {
     if (!open) {
-      setActiveTab(tabForGroupAvatar(selectedAvatar));
-      setHoveredPresetId(null);
+      setActiveTab(tabForGroupAvatar(selectedAvatar, canUploadCustom));
       setErrorText(null);
     }
     setOpenState(!open);
-  }, [open, selectedAvatar, setOpenState]);
+  }, [open, selectedAvatar, canUploadCustom, setOpenState]);
 
   useEffect(() => {
     if (prevRoomIdRef.current === room.roomId) return;
@@ -666,7 +1214,6 @@ export function GroupAvatarPopover({
     setOpenState(false);
     setMounted(false);
     setLeaving(false);
-    setHoveredPresetId(null);
     setErrorText(null);
   }, [room.roomId, clearExitTimer, setOpenState]);
 
@@ -676,8 +1223,7 @@ export function GroupAvatarPopover({
     if (open) {
       clearExitTimer();
       if (!wasOpen) {
-        setActiveTab(tabForGroupAvatar(selectedAvatar));
-        setHoveredPresetId(null);
+        setActiveTab(tabForGroupAvatar(selectedAvatar, canUploadCustom));
         setErrorText(null);
       }
       setMounted(true);
@@ -734,7 +1280,6 @@ export function GroupAvatarPopover({
         !eventTargetsNode(event, panelRef.current) &&
         !eventTargetsNode(event, triggerRef.current)
       ) {
-        // Ignore clicks on an external toggle button carrying data-group-avatar-external-toggle
         const path = typeof event.composedPath === "function" ? event.composedPath() : [];
         if (
           path.some(
@@ -773,73 +1318,6 @@ export function GroupAvatarPopover({
     [groupStore, room.roomId, selectedAvatar],
   );
 
-  const renderPresetGrid = (
-    ids: readonly BuiltinGroupAvatarId[],
-    seriesLabel: string,
-    seriesKey: "otter" | "studio",
-  ): ReactNode => {
-    const activeIdInSeries = ids.find((id) => selectedAvatar === `builtin:${id}`) ?? null;
-    const captionId =
-      hoveredPresetId !== null && ids.includes(hoveredPresetId)
-        ? hoveredPresetId
-        : activeIdInSeries;
-    return (
-      <div
-        key={seriesKey}
-        className={css.presetSection}
-        onMouseLeave={() => setHoveredPresetId(null)}
-      >
-        <div
-          className={css.presetGrid}
-          role="group"
-          aria-label={seriesLabel}
-          data-group-avatar-series={seriesKey}
-        >
-          {ids.map((id) => {
-            const ref: GroupRoomAvatar = `builtin:${id}`;
-            const active = selectedAvatar === ref;
-            const label = t(PRESET_LABEL_KEYS[id]);
-            const src = groupAvatarUrl(ref);
-            return (
-              <button
-                key={id}
-                type="button"
-                className={clsx(css.presetBtn, active && css.presetBtnActive)}
-                aria-label={`${seriesLabel} · ${label}`}
-                aria-pressed={active}
-                data-group-avatar-option={ref}
-                onMouseEnter={() => setHoveredPresetId(id)}
-                onFocus={() => setHoveredPresetId(id)}
-                onClick={() => selectAvatar(ref)}
-              >
-                <img
-                  src={src}
-                  alt=""
-                  className={css.presetImg}
-                  draggable={false}
-                  loading="lazy"
-                  decoding="async"
-                />
-                {active && (
-                  <span className={css.presetCheck} aria-hidden="true">
-                    <IconCheckOutlineRegular size={9} />
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        <div className={css.presetCaption} aria-live="polite">
-          <span>
-            {captionId !== null
-              ? `${seriesLabel} · ${t(PRESET_LABEL_KEYS[captionId])}`
-              : t("settings.avatar.pickHint")}
-          </span>
-        </div>
-      </div>
-    );
-  };
-
   const isStack = selectedAvatar === "stack";
   const triggerSize = variant === "header" ? "md" : isStack ? "xs" : "md";
 
@@ -864,7 +1342,12 @@ export function GroupAvatarPopover({
             togglePopover();
           }}
         >
-          <GroupAvatarStack members={members} avatar={selectedAvatar} size={triggerSize} />
+          <GroupAvatarStack
+            members={members}
+            avatar={selectedAvatar}
+            hostId={room.remote?.hostId}
+            size={triggerSize}
+          />
           <span
             className={clsx(
               css.triggerEditBadge,
@@ -888,114 +1371,19 @@ export function GroupAvatarPopover({
           data-group-avatar-picker=""
           onClick={(event) => event.stopPropagation()}
         >
-          <div className={css.tabsWrap}>
-            <SegmentedTabs<AvatarTab>
-              label={t("settings.avatar")}
-              value={activeTab}
-              onChange={(next) => {
-                setHoveredPresetId(null);
-                setActiveTab(next);
-              }}
-              className={css.tabs}
-              items={[
-                {
-                  value: "auto",
-                  id: `${tabsId}-auto`,
-                  panelId: `${tabsId}-panel-auto`,
-                  label: t("settings.avatar.tab.auto"),
-                },
-                {
-                  value: "otter",
-                  id: `${tabsId}-otter`,
-                  panelId: `${tabsId}-panel-otter`,
-                  label: t("settings.avatar.tab.otter"),
-                },
-                {
-                  value: "studio",
-                  id: `${tabsId}-studio`,
-                  panelId: `${tabsId}-panel-studio`,
-                  label: t("settings.avatar.tab.studio"),
-                },
-              ]}
-            />
-          </div>
-
-          <div
-            id={`${tabsId}-panel-${activeTab}`}
-            role="tabpanel"
-            aria-labelledby={`${tabsId}-${activeTab}`}
-            className={css.panelBody}
-          >
-            {activeTab === "auto" ? (
-              <div
-                key="auto"
-                className={css.modeList}
-                role="group"
-                aria-label={t("settings.avatar.group.auto")}
-                data-group-avatar-series="auto"
-              >
-                <button
-                  type="button"
-                  className={clsx(css.modeCard, selectedAvatar === "mosaic" && css.modeCardActive)}
-                  aria-pressed={selectedAvatar === "mosaic"}
-                  data-group-avatar-option="mosaic"
-                  onClick={() => selectAvatar("mosaic")}
-                >
-                  <span className={css.modePreview}>
-                    <GroupAvatarStack members={members} avatar="mosaic" size="lg" />
-                  </span>
-                  <span className={css.modeCopy}>
-                    <span className={css.modeTitle}>{t("settings.avatar.mode.mosaic")}</span>
-                    <span className={css.modeDesc}>{t("settings.avatar.mode.mosaicDesc")}</span>
-                  </span>
-                  {selectedAvatar === "mosaic" && (
-                    <span className={css.modeCheck} aria-hidden="true">
-                      <IconCheckOutlineRegular size={12} />
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  className={clsx(css.modeCard, selectedAvatar === "stack" && css.modeCardActive)}
-                  aria-pressed={selectedAvatar === "stack"}
-                  data-group-avatar-option="stack"
-                  onClick={() => selectAvatar("stack")}
-                >
-                  <span className={css.modePreview}>
-                    <GroupAvatarStack members={members} avatar="stack" size="sm" />
-                  </span>
-                  <span className={css.modeCopy}>
-                    <span className={css.modeTitle}>{t("settings.avatar.mode.stack")}</span>
-                    <span className={css.modeDesc}>{t("settings.avatar.mode.stackDesc")}</span>
-                  </span>
-                  {selectedAvatar === "stack" && (
-                    <span className={css.modeCheck} aria-hidden="true">
-                      <IconCheckOutlineRegular size={12} />
-                    </span>
-                  )}
-                </button>
-              </div>
-            ) : activeTab === "otter" ? (
-              renderPresetGrid(
-                BUILTIN_GROUP_AVATAR_OTTER_IDS,
-                t("settings.avatar.group.otter"),
-                "otter",
-              )
-            ) : (
-              renderPresetGrid(
-                BUILTIN_GROUP_AVATAR_STUDIO_IDS,
-                t("settings.avatar.group.studio"),
-                "studio",
-              )
-            )}
-
-            {errorText !== null && (
-              <div className={css.errorText} role="alert" data-group-avatar-error="">
-                {errorText}
-              </div>
-            )}
-          </div>
+          <GroupAvatarPickerBody
+            room={room}
+            members={members}
+            selectedAvatar={selectedAvatar}
+            activeTab={activeTab}
+            onActiveTabChange={setActiveTab}
+            onSelectAvatar={selectAvatar}
+            errorText={errorText}
+            onErrorTextChange={setErrorText}
+            onNotify={onNotify}
+            pasteActive={open}
+            t={t}
+          />
         </div>
       )}
     </span>

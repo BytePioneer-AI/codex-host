@@ -20,7 +20,6 @@ mod launch_preferences;
 mod loopback_http;
 #[cfg(any(target_os = "macos", test))]
 mod macos_desktop_screenshot;
-mod macos_signing;
 mod native_harness_broker;
 mod runtime_instance;
 #[cfg(unix)]
@@ -299,7 +298,6 @@ const USAGE: &str = "usage:
   codexhost autostart on|off|status
   codexhost shortcut install|remove|status [--json]
   codexhost shortcut install|remove --windows-taskbar
-  codexhost macos-signing status|setup|remove [--app <path>] [--json]
   codexhost console
   codexhost update
   codexhost launch [--windows-direct] [--shim <absolute-file>] [--node <absolute-file>] [--host-runtime <absolute-file>] [--desktop-controller <absolute-file>] [--renderer <absolute-file>] [--pi <absolute-file>] [--custom-install <absolute-directory>]
@@ -313,6 +311,7 @@ const USAGE: &str = "usage:
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
   codexhost group list|read|post|member ...
+  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
   codexhost role list|check ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
@@ -2093,7 +2092,6 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("autostart") => autostart::run(&arguments[1..]),
         Some("shortcut") => shortcut::run(&arguments[1..]),
-        Some("macos-signing") => macos_signing::run(&arguments[1..]),
         Some("console") if arguments.len() == 1 => run_console_command("open"),
         Some("update") if arguments.len() == 1 => run_console_command("update"),
         Some("update") => Err("update accepts no arguments".into()),
@@ -2415,12 +2413,8 @@ fn plan_update_recovery_disclaim(
     UpdateRecoveryDisclaimAction::PassThrough(raw_arguments)
 }
 
-fn is_delegation_cli_command(command: &str) -> bool {
-    matches!(
-        command,
-        "project" | "harness" | "delegate" | "thread" | "client" | "events" | "group" | "role"
-    )
-}
+mod schedule_cli_tests;
+use schedule_cli_tests::is_delegation_cli_command;
 
 fn is_delegation_host_command(arguments: &[String]) -> bool {
     arguments.first().is_some_and(|arg| arg == "host")

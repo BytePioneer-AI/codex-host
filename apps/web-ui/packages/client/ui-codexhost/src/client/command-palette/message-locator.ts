@@ -3,20 +3,25 @@
  * conversation from a message-body search result. Operates purely on the rendered
  * conversation DOM without coupling to internal chat view state.
  */
-import { tokenizeQuery } from "./model.ts";
+import { foldCase, tokenizeQuery } from "./model.ts";
 
 const LOCATE_TIMEOUT_MS = 4500;
 const HIGHLIGHT_DURATION_MS = 2200;
+const CHAT_MESSAGE_JUMP_EVENT = "codexhost:chat-message-jump";
+const PENDING_JUMP_KEY = "__codexhostPendingChatMessageJump";
+
+interface ChatMessageJumpDetail {
+  readonly sessionId: string;
+  readonly query: string;
+  readonly snippet: string;
+  readonly messageId?: string;
+  readonly seq?: number;
+}
 
 let activeCancel: (() => void) | undefined;
 
 function cleanSnippetAnchor(snippet: string): string {
-  return snippet
-    .replaceAll("…", " ")
-    .replaceAll("...", " ")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .toLowerCase();
+  return foldCase(snippet.replaceAll("…", " ").replaceAll("...", " ").replace(/\s+/gu, " ").trim());
 }
 
 const MESSAGE_BLOCK_SELECTOR =
@@ -36,7 +41,7 @@ function scoreCandidates(
     ) {
       continue;
     }
-    const text = (candidate.textContent ?? "").replace(/\s+/gu, " ").trim().toLowerCase();
+    const text = foldCase((candidate.textContent ?? "").replace(/\s+/gu, " ").trim());
     if (text === "" || text.length > 8000) continue;
 
     let score = 0;
@@ -155,20 +160,47 @@ function applyTransientHighlight(element: HTMLElement): () => void {
 }
 
 /**
- * Observe the target session's rendered conversation DOM and scroll/highlight
- * the first matching message block once history mounts.
+ * Coordinate with the mounted ChatView's on-demand pagination + CSS.highlights jump pipeline,
+ * falling back to rendered-DOM observation when no ChatView claims the jump.
  */
 export function locateAndHighlightMessage(
   sessionId: string,
   query: string,
   snippet: string,
   messageId?: string,
+  seq?: number,
 ): () => void {
   activeCancel?.();
   activeCancel = undefined;
 
   if (typeof document === "undefined" || typeof window === "undefined") {
     return () => {};
+  }
+
+  const jumpDetail: ChatMessageJumpDetail = {
+    sessionId,
+    query,
+    snippet,
+    ...(messageId !== undefined ? { messageId } : {}),
+    ...(seq !== undefined ? { seq } : {}),
+  };
+  const globalHost = globalThis as unknown as Record<string, unknown>;
+  globalHost[PENDING_JUMP_KEY] = jumpDetail;
+
+  if (typeof CustomEvent !== "undefined") {
+    const event = new CustomEvent<ChatMessageJumpDetail>(CHAT_MESSAGE_JUMP_EVENT, {
+      detail: jumpDetail,
+      cancelable: true,
+    });
+    const notClaimed = window.dispatchEvent(event);
+    if (!notClaimed) {
+      // Mounted ChatView claimed the jump synchronously (handles loadThrough, auto-expand, CSS.highlights).
+      return () => {
+        if (globalHost[PENDING_JUMP_KEY] === jumpDetail) {
+          delete globalHost[PENDING_JUMP_KEY];
+        }
+      };
+    }
   }
 
   let disposed = false;
@@ -196,18 +228,29 @@ export function locateAndHighlightMessage(
     stopWaiting();
     cleanupHighlight?.();
     cleanupHighlight = undefined;
+    if (globalHost[PENDING_JUMP_KEY] === jumpDetail) {
+      delete globalHost[PENDING_JUMP_KEY];
+    }
     if (activeCancel === cancel) activeCancel = undefined;
   };
   activeCancel = cancel;
 
   const tryLocate = (): boolean => {
     if (disposed) return true;
+    // If ChatView mounted and consumed the pending jump, yield control to ChatView.
+    if (globalHost[PENDING_JUMP_KEY] !== jumpDetail) {
+      stopWaiting();
+      return true;
+    }
     const selector = `[data-conversation-session="${escapeAttrValue(sessionId)}"]`;
     const container = document.querySelector(selector);
     if (container === null) return false;
     const match = findMatchingMessageElement(container, query, snippet, messageId);
     if (match === null) return false;
     stopWaiting();
+    if (globalHost[PENDING_JUMP_KEY] === jumpDetail) {
+      delete globalHost[PENDING_JUMP_KEY];
+    }
     cleanupHighlight = applyTransientHighlight(match);
     return true;
   };
@@ -229,6 +272,9 @@ export function locateAndHighlightMessage(
   observer.observe(document.body, { childList: true, subtree: true });
   timeoutId = window.setTimeout(() => {
     stopWaiting();
+    if (globalHost[PENDING_JUMP_KEY] === jumpDetail) {
+      delete globalHost[PENDING_JUMP_KEY];
+    }
   }, LOCATE_TIMEOUT_MS);
 
   return cancel;

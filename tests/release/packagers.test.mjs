@@ -1,27 +1,48 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 import {
+  MACOS_APP_ENTITLEMENTS_PATH,
   MACOS_SHELL_APP_RELATIVE,
   MACOS_SHELL_SIGNATURE_PATH,
   createMacosShellInfoPlist,
+  signMacosShellBundle,
   stageMacosShellBundle,
 } from "../../scripts/release/macos-shell-bundle.mjs";
+import { signMacosNpmPackage } from "../../scripts/release/prepare-npm.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 
 describe("platform packagers", () => {
-  it("creates a standard ad-hoc signed macOS DMG", async () => {
-    const source = await readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8");
+  it("signs macOS app and DMG with hardened runtime, minimal entitlements, and ad-hoc fallback", async () => {
+    const [source, nodeEntitlements, appEntitlements] = await Promise.all([
+      readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
+    ]);
     expect(source).toContain('CONTENTS="$APP_PATH/Contents"');
     expect(source).toContain('RESOURCES="$CONTENTS/Resources"');
     expect(source).toContain('"$CONTENTS/Helpers/CodexHost.app"');
+    expect(source).toContain('SIGN_IDENTITY="${CODEXHOST_MACOS_SIGN_IDENTITY:--}"');
+    expect(source).toContain("--options runtime");
+    expect(source).toContain("--timestamp");
+    expect(source).toContain("--entitlements");
+    expect(source).toContain("entitlements-node.plist");
+    expect(source).toContain("entitlements-app.plist");
+    expect(source).toContain("pty.node");
+    expect(source).toContain("spawn-helper");
+    expect(source).toContain("koffi.node");
+    expect(source).toContain("com.apple.security.get-task-allow");
+    expect(source).not.toContain("--preserve-metadata=entitlements");
     expect(source).toContain("codesign --verify --deep --strict");
     expect(source).toContain('runtime/node" -e');
-    expect(source).not.toContain("--options runtime");
+    expect(source).toContain(
+      '/usr/bin/codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"',
+    );
+    expect(source).toContain('/usr/bin/codesign --verify --verbose=2 "$DMG_PATH"');
     expect(source).toContain('"$ASSETS_DIR/codexhost-icon.png"');
     expect(source).not.toContain("sips -s format png");
     expect(source).toContain("iconutil -c icns");
@@ -42,6 +63,125 @@ describe("platform packagers", () => {
     expect(source).toContain("hdiutil verify");
     expect(source).not.toContain("ditto -c -k");
     expect(source).not.toContain("cargo-packager");
+
+    // Ensure minimal entitlements without get-task-allow (which Apple notarization rejects).
+    expect(nodeEntitlements).toContain("<key>com.apple.security.cs.allow-jit</key>");
+    expect(nodeEntitlements).toContain(
+      "<key>com.apple.security.cs.allow-unsigned-executable-memory</key>",
+    );
+    expect(nodeEntitlements).toContain(
+      "<key>com.apple.security.cs.disable-library-validation</key>",
+    );
+    expect(nodeEntitlements).not.toContain("com.apple.security.get-task-allow");
+    expect(appEntitlements).toContain("<key>com.apple.security.device.audio-input</key>");
+    expect(appEntitlements).not.toContain("com.apple.security.get-task-allow");
+    if (process.platform === "darwin") {
+      execFileSync(
+        "/usr/bin/plutil",
+        ["-lint", path.join(root, "scripts/release/macos/entitlements-node.plist")],
+        { stdio: "pipe" },
+      );
+      execFileSync(
+        "/usr/bin/plutil",
+        ["-lint", path.join(root, "scripts/release/macos/entitlements-app.plist")],
+        { stdio: "pipe" },
+      );
+    }
+  });
+
+  it("signs macOS shell bundle and npm platform package with hardened runtime when given a Developer ID identity", async () => {
+    const shellCalls = [];
+    const shellAppPath = "/tmp/fixture/libexec/CodexHost.app";
+    signMacosShellBundle(shellAppPath, {
+      signIdentity: "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
+      execFile: (command, args) => shellCalls.push([command, args]),
+    });
+    expect(shellCalls).toEqual([
+      [
+        "/usr/bin/codesign",
+        [
+          "--force",
+          "--options",
+          "runtime",
+          "--timestamp",
+          "--entitlements",
+          MACOS_APP_ENTITLEMENTS_PATH,
+          "--sign",
+          "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
+          path.join(shellAppPath, "Contents", "MacOS", "CodexHost"),
+        ],
+      ],
+      [
+        "/usr/bin/codesign",
+        [
+          "--force",
+          "--options",
+          "runtime",
+          "--timestamp",
+          "--entitlements",
+          MACOS_APP_ENTITLEMENTS_PATH,
+          "--sign",
+          "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
+          shellAppPath,
+        ],
+      ],
+      ["/usr/bin/codesign", ["--verify", "--deep", "--strict", shellAppPath]],
+    ]);
+
+    const work = await mkdtemp(path.join(os.tmpdir(), "codexhost-npm-sign-test-"));
+    try {
+      const fixtureFiles = [
+        "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
+        "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
+        "app/web-modules/node_modules/@koromix/koffi-darwin-arm64/koffi.node",
+        "libexec/codexhost-shim",
+        "libexec/codexhost-updater",
+        "libexec/CodexHost.app/Contents/MacOS/CodexHost",
+        "bin/codexhost",
+      ];
+      for (const relative of fixtureFiles) {
+        const full = path.join(work, relative);
+        await mkdir(path.dirname(full), { recursive: true });
+        await writeFile(full, "fixture");
+      }
+
+      const skippedCalls = [];
+      const skipped = await signMacosNpmPackage({
+        packageRoot: work,
+        signIdentity: "-",
+        execFile: (command, args) => skippedCalls.push([command, args]),
+      });
+      expect(skipped.signed).toBe(false);
+      expect(skippedCalls).toEqual([]);
+
+      const npmCalls = [];
+      const signed = await signMacosNpmPackage({
+        packageRoot: work,
+        signIdentity: "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
+        execFile: (command, args) => npmCalls.push([command, args]),
+      });
+      expect(signed.signed).toBe(true);
+      const signedTargets = npmCalls
+        .filter(([, args]) => args.includes("--sign"))
+        .map(([, args]) => path.relative(work, args.at(-1)).split(path.sep).join("/"));
+      expect(signedTargets).toEqual([
+        "app/web-modules/node_modules/@koromix/koffi-darwin-arm64/koffi.node",
+        "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
+        "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
+        "libexec/codexhost-shim",
+        "libexec/codexhost-updater",
+        "libexec/CodexHost.app/Contents/MacOS/CodexHost",
+        "libexec/CodexHost.app",
+        "bin/codexhost",
+      ]);
+      // Native .node libraries must not receive --options runtime, whereas executables must.
+      expect(npmCalls[0][1]).not.toContain("--options");
+      expect(npmCalls[2][1]).toContain("--options");
+      expect(npmCalls[2][1]).toContain("runtime");
+      expect(npmCalls.at(-1)[1]).toContain("--entitlements");
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 
   it.runIf(process.platform === "darwin")(
@@ -75,6 +215,48 @@ describe("platform packagers", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "allows ad-hoc signing only when all Apple secrets are empty",
+    async ({ onTestFinished }) => {
+      const work = await mkdtemp(path.join(os.tmpdir(), "codexhost-signing-env-"));
+      onTestFinished(() => rm(work, { recursive: true, force: true }));
+      const githubEnv = path.join(work, "github-env");
+      const workflow = await readFile(
+        path.join(root, ".github/workflows/release-packages.yml"),
+        "utf8",
+      );
+      const step = workflow
+        .split("Import macOS signing certificate")[1]
+        .split("run: |")[1]
+        .split("KC_PATH=")[0];
+      const check = (issuer) =>
+        spawnSync("bash", ["-c", step], {
+          encoding: "utf8",
+          env: {
+            GITHUB_ENV: githubEnv,
+            MACOS_SIGN_P12_BASE64: "",
+            MACOS_SIGN_P12_PASSWORD: "",
+            APPLE_API_KEY_P8_BASE64: "",
+            APPLE_API_KEY_ID: "",
+            APPLE_API_ISSUER_ID: issuer,
+          },
+        });
+      const empty = check("");
+      expect(empty.status).toBe(0);
+      expect(await readFile(githubEnv, "utf8")).toContain("CODEXHOST_MACOS_SIGN_IDENTITY=-");
+      const partial = check("issuer");
+      expect(partial.status).toBe(1);
+      for (const name of [
+        "MACOS_SIGN_P12_BASE64",
+        "MACOS_SIGN_P12_PASSWORD",
+        "APPLE_API_KEY_P8_BASE64",
+        "APPLE_API_KEY_ID",
+      ]) {
+        expect(partial.stderr).toContain(name);
+      }
+    },
+  );
+
   it("publishes one tag-bound four-platform installer and npm release", async () => {
     const [workflow, releaseBuilder, releaseClient, releaseValidation] = await Promise.all([
       readFile(path.join(root, ".github/workflows/release-packages.yml"), "utf8"),
@@ -100,6 +282,25 @@ describe("platform packagers", () => {
     );
 
     expect(workflow).toContain("codexhost-*.dmg");
+    expect(workflow).toContain("Import macOS signing certificate");
+    expect(workflow).toContain("secrets.MACOS_SIGN_P12_BASE64");
+    expect(workflow).toContain("secrets.MACOS_SIGN_P12_PASSWORD");
+    expect(workflow).toContain("secrets.APPLE_API_KEY_P8_BASE64");
+    expect(workflow).toContain("secrets.APPLE_API_KEY_ID");
+    expect(workflow).toContain("secrets.APPLE_API_ISSUER_ID");
+    expect(workflow).toContain(
+      'security import "$P12_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security',
+    );
+    expect(workflow).toContain(`trap 'rm -f "$KEY_PATH" "$NOTARY_OUTPUT"' EXIT`);
+    expect(workflow).toContain("security set-key-partition-list -S apple-tool:,apple:,codesign:");
+    expect(workflow).toContain("Notarize and staple macOS DMG");
+    expect(workflow).toContain("xcrun notarytool submit");
+    expect(workflow).toContain("xcrun notarytool log");
+    expect(workflow).toContain("xcrun stapler staple");
+    expect(workflow).toContain("xcrun stapler validate");
+    expect(workflow).toContain("spctl --assess --type open --context context:primary-signature");
+    expect(workflow).toContain("Clean up macOS signing keychain and credentials");
+    expect(workflow).toContain("if: always() && runner.os == 'macOS'");
     expect(workflow).toContain("codexhost-*.exe");
     expect(workflow).toContain("codexhost-*.tar.gz");
     expect(workflow).not.toContain("codexhost-*.msi");

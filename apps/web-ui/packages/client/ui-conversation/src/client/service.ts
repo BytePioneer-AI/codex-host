@@ -400,6 +400,21 @@ export class ConversationController extends Service implements IConversation {
         const result = await session.prompt(content, mode, signal);
         return result.ok ? { kind: "success" } : { kind: "error" };
       }
+      if (snapshot.blank) {
+        const modelDirectories = (
+          this.ctx.get as (name: string) =>
+            | {
+                waitForPendingSelection?: (
+                  sessionId: SessionId,
+                ) => Promise<{ readonly ok: boolean }>;
+              }
+            | undefined
+        )("modelDirectories");
+        if (modelDirectories?.waitForPendingSelection !== undefined) {
+          const settled = await modelDirectories.waitForPendingSelection(session.sessionId);
+          if (!settled.ok) return { kind: "error" };
+        }
+      }
       const canAutoReuploadAll =
         attachments.length > 0 && attachments.every((attachment) => "file" in attachment);
       const runAttempt = async (

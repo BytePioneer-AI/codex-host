@@ -1,3 +1,4 @@
+import { elicitationApprovalResult } from "@codexhost/shared-contracts";
 import type {
   ClientInteraction,
   ClientThreadSnapshot,
@@ -177,15 +178,7 @@ function presentation(
         const params = record(pending.request.params);
         if ("actionId" in record(record(params.requestedSchema).properties))
           return { action: "accept", content: { actionId: action.id } };
-        if (action.effect === "deny") return { action: "decline" };
-        if (action.effect === "allowOnce") return { action: "accept", content: {} };
-        if (action.effect === "allowForSession" || action.effect === "allowAlways")
-          return {
-            action: "accept",
-            content: {},
-            _meta: { persist: action.effect === "allowAlways" ? "always" : "session" },
-          };
-        throw new Error("Host approval action is unsupported by this client version");
+        return elicitationApprovalResult(action);
       },
     };
   }

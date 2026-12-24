@@ -1,0 +1,291 @@
+name: iOS TestFlight
+
+on:
+  pull_request:
+    paths:
+      - "apps/ios-shell/**"
+      - ".github/workflows/ios-testflight.yml"
+      - "scripts/release/ios-testflight.mjs"
+      - "tests/release/ios-testflight.test.mjs"
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/ios-shell/**"
+      - ".github/workflows/ios-testflight.yml"
+      - "scripts/release/ios-testflight.mjs"
+      - "tests/release/ios-testflight.test.mjs"
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: "Archive, sign, upload, and distribute build to TestFlight"
+        type: boolean
+        default: true
+      version_mode:
+        description: "Marketing version strategy (auto/package: max of package.json and live; reuse_live: reuse approved version; Beta App Review may still be required)"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - package
+          - reuse_live
+      runner:
+        description: "macOS runner label (fallback to macos-15-intel during arm64 capacity crunches)"
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15-intel
+          - macos-15
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ios-testflight-pr-{0}', github.event.pull_request.number) || 'ios-testflight-release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      should_run_macos: ${{ steps.plan.outputs.should_run_macos }}
+      should_upload: ${{ steps.plan.outputs.should_upload }}
+      marketing_version: ${{ steps.plan.outputs.marketing_version }}
+      build_number: ${{ steps.plan.outputs.build_number }}
+      reason: ${{ steps.plan.outputs.reason }}
+      days_until_expiration: ${{ steps.plan.outputs.days_until_expiration }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Detect iOS source changes
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PACKAGE_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+          echo "package_version=${PACKAGE_VERSION}" >> "$GITHUB_OUTPUT"
+
+          IOS_SOURCE_CHANGED="false"
+          if [ "$EVENT_NAME" = "push" ]; then
+            ZERO_SHA="0000000000000000000000000000000000000000"
+            BASE_SHA=""
+
+            if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid github.run_id: ${RUN_ID}"
+              exit 1
+            fi
+
+            # Compare against the last successful push run so queued source updates
+            # superseded by a later docs-only push in the concurrency group are still detected.
+            LAST_SUCCESS_SHA=$(gh api "repos/${REPOSITORY}/actions/workflows/ios-testflight.yml/runs?branch=main&event=push&status=success&per_page=10" \
+              --jq "[.workflow_runs[] | select(.id != ${RUN_ID})][0].head_sha // empty")
+            if [ -n "$LAST_SUCCESS_SHA" ] && [ "$LAST_SUCCESS_SHA" != "$ZERO_SHA" ]; then
+              BASE_SHA="$LAST_SUCCESS_SHA"
+            elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO_SHA" ]; then
+              BASE_SHA="$BEFORE_SHA"
+            fi
+
+            CHANGED_FILES=""
+            if [ -n "$BASE_SHA" ]; then
+              COMPARE_JSON=""
+              if COMPARE_JSON=$(gh api "repos/${REPOSITORY}/compare/${BASE_SHA}...${HEAD_SHA}" 2>/dev/null); then
+                COMPARE_STATUS=$(printf '%s' "$COMPARE_JSON" | jq -r '.status // empty')
+                COMPARE_FILE_COUNT=$(printf '%s' "$COMPARE_JSON" | jq -r '.files | length')
+                if [ "$COMPARE_STATUS" = "behind" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO_SHA" ] && [ "$BEFORE_SHA" != "$BASE_SHA" ]; then
+                  BASE_SHA="$BEFORE_SHA"
+                  COMPARE_JSON=""
+                elif [[ "$COMPARE_FILE_COUNT" =~ ^[0-9]+$ ]] && [ "$COMPARE_FILE_COUNT" -lt 300 ]; then
+                  CHANGED_FILES=$(printf '%s' "$COMPARE_JSON" | jq -r '.files[].filename')
+                else
+                  COMPARE_JSON=""
+                fi
+              fi
+
+              if [ -z "$COMPARE_JSON" ]; then
+                if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+                  git fetch --no-tags --depth=1 origin "$BASE_SHA"
+                fi
+                CHANGED_FILES=$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}")
+              fi
+            else
+              CHANGED_FILES=$(git show -m --first-parent --name-only --pretty="" "$HEAD_SHA")
+            fi
+
+            if printf '%s\n' "$CHANGED_FILES" | grep -E '^apps/ios-shell/(App/|Core/|project\.yml$)' >/dev/null; then
+              IOS_SOURCE_CHANGED="true"
+            fi
+          fi
+          echo "ios_source_changed=${IOS_SOURCE_CHANGED}" >> "$GITHUB_OUTPUT"
+
+      - name: Plan TestFlight release
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PACKAGE_VERSION: ${{ steps.detect.outputs.package_version }}
+          RUN_NUMBER: ${{ github.run_number }}
+          IOS_SOURCE_CHANGED: ${{ steps.detect.outputs.ios_source_changed }}
+          VERSION_MODE: ${{ inputs.version_mode || 'auto' }}
+          UPLOAD_TESTFLIGHT: ${{ inputs.upload_testflight == true }}
+          RENEWAL_THRESHOLD_DAYS: "25"
+          BUNDLE_ID: "ai.bytepioneer.codexhost.ios"
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: node scripts/release/ios-testflight.mjs plan
+
+  ios-shell:
+    needs: plan
+    if: needs.plan.outputs.should_run_macos == 'true'
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Select newest installed Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+
+      - name: Run CodexHostCore unit tests
+        run: swift test --package-path apps/ios-shell/Core
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec apps/ios-shell/project.yml
+
+      - name: Build iOS Simulator target
+        run: |
+          xcodebuild build \
+            -project apps/ios-shell/CodexHost.xcodeproj \
+            -scheme CodexHost \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            MARKETING_VERSION="${{ needs.plan.outputs.marketing_version }}" \
+            CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build_number }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Archive and upload to TestFlight
+        if: needs.plan.outputs.should_upload == 'true'
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_VERSION: ${{ needs.plan.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required secret: ${var}"
+              exit 1
+            fi
+          done
+
+          KEY_PATH="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
+          ARCHIVE_PATH="${RUNNER_TEMP}/CodexHost.xcarchive"
+          EXPORT_DIR="${RUNNER_TEMP}/export"
+          EXPORT_OPTIONS_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          python3 - "$EXPORT_OPTIONS_PLIST" "$APPLE_TEAM_ID" <<'PY'
+          import plistlib, sys
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(
+                  {
+                      "method": "app-store-connect",
+                      "destination": "upload",
+                      "signingStyle": "automatic",
+                      "teamID": sys.argv[2],
+                      "uploadSymbols": True,
+                  },
+                  f,
+              )
+          PY
+          plutil -lint "$EXPORT_OPTIONS_PLIST"
+
+          xcodebuild archive \
+            -project apps/ios-shell/CodexHost.xcodeproj \
+            -scheme CodexHost \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+            -exportPath "$EXPORT_DIR" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID"
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}"/AuthKey_*.p8 "${RUNNER_TEMP}/ExportOptions.plist" "${RUNNER_TEMP}/CodexHost.xcarchive" "${RUNNER_TEMP}/export"
+
+  distribute-testflight:
+    needs:
+      - plan
+      - ios-shell
+    if: needs.plan.outputs.should_upload == 'true' && needs.ios-shell.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Distribute TestFlight build to external beta testers
+        env:
+          MARKETING_VERSION: ${{ needs.plan.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
+          REASON: ${{ needs.plan.outputs.reason }}
+          BUNDLE_ID: "ai.bytepioneer.codexhost.ios"
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: node scripts/release/ios-testflight.mjs distribute

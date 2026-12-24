@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { NativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
@@ -8,6 +9,7 @@ import {
   harnessModelRefFromKey,
   harnessModelRefKey,
   harnessPluginRouteSchema,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   harnessThinkingOptionIdSchema,
   roleSlugSchema,
   type RemoteSessionOperation,
@@ -47,7 +49,13 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
     providers.map(async ({ id, name }) => {
       try {
         const inspection = harnessInspectionSchema.parse(
-          await call({ kind: "inspectHarness", ...target, harnessId: id }),
+          await call({
+            kind: "inspectHarness",
+            hostId,
+            epoch,
+            ...(target.cwd ? { cwd: target.cwd } : {}),
+            harnessId: id,
+          }),
         );
         if (inspection.status === "ready" && inspection.catalog.models[0]) {
           return {
@@ -84,7 +92,45 @@ function requestedRoleSlug(value: unknown): string | null | undefined {
   return parsed.data;
 }
 
-/** An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store. */
+export interface BoundDraftTarget {
+  readonly draftId: string;
+  readonly hostId: string;
+  readonly projectId: string;
+}
+
+export function describeDraftCanonicalId(draft: RemoteProjectDraft | undefined): {
+  readonly isDraft: boolean;
+  readonly canonicalId?: string;
+  readonly hostId?: string;
+  readonly projectId?: string;
+} {
+  if (!draft) return { isDraft: false };
+  return {
+    isDraft: true,
+    ...(draft.canonicalId !== undefined ? { canonicalId: draft.canonicalId } : {}),
+    hostId: draft.target.hostId,
+    ...(draft.projectId !== null ? { projectId: draft.projectId } : {}),
+  };
+}
+
+export function boundDraftsForCanonicalId(
+  drafts: Iterable<RemoteProjectDraft>,
+  canonicalId: string,
+): readonly BoundDraftTarget[] {
+  const matches: BoundDraftTarget[] = [];
+  for (const draft of drafts) {
+    if (draft.canonicalId === canonicalId && draft.projectId !== null) {
+      matches.push({ draftId: draft.id, hostId: draft.target.hostId, projectId: draft.projectId });
+    }
+  }
+  return matches;
+}
+
+/**
+ * An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store.
+ * A `null` project means no project: `target.cwd` is empty and the first send asks the remote
+ * Host to allocate its own directory, which it does not register as a project.
+ */
 export class RemoteProjectDraft {
   readonly id = "web-remote:draft-" + randomUUID();
   readonly createdAt = Date.now();
@@ -94,6 +140,8 @@ export class RemoteProjectDraft {
   roleSlug?: string;
   private selectedHarnessName: string | undefined;
   private permissions: DraftPermissions | null = null;
+  private permissionCalibration?: { harnessId: string; promise: Promise<void> };
+  discarded = false;
 
   private catalogRequest?: Promise<RemoteDraftCatalog>;
   submission?: { key: string; result: Promise<unknown> };
@@ -101,7 +149,7 @@ export class RemoteProjectDraft {
   uploadScope?: string;
   constructor(
     readonly workspaceId: string,
-    readonly projectId: string,
+    readonly projectId: string | null,
     readonly target: Target,
     readonly displayName: string,
   ) {}
@@ -172,6 +220,7 @@ export class RemoteProjectDraft {
     )
       throw new RpcError("session/model-unavailable", "Choose a model from the remote project.");
     if (group.id !== previous?.provider) {
+      delete this.permissionCalibration;
       const controls = permissions ? await permissions(group.id) : null;
       if (this.submission || this.selection !== previous)
         throw new RpcError("session/busy", "Draft selection changed.");
@@ -198,15 +247,55 @@ export class RemoteProjectDraft {
     const mode = this.permissionModes?.find((item) => item.id === modeId);
     if (!mode || !this.permissions)
       throw new RpcError("session/permission-unavailable", "Mode not advertised by this Harness.");
+    delete this.permissionCalibration;
     this.permissions.modeId = modeId;
     return mode;
   }
 
-  async startOperation(load: RemoteDraftCatalogLoader): Promise<RemoteSessionOperation> {
+  setPermissionCalibration(harnessId: string, promise: Promise<void>): void {
+    this.permissionCalibration = { harnessId, promise };
+    void promise.finally(() => {
+      if (this.permissionCalibration?.promise === promise) {
+        delete this.permissionCalibration;
+      }
+    });
+  }
+
+  markDiscarded(): void {
+    this.discarded = true;
+    delete this.permissionCalibration;
+  }
+
+  recalibratePermissions(
+    harnessId: string,
+    expectedModeId: string | undefined,
+    next: DraftPermissions | null,
+    allowSubmitting = false,
+  ): boolean {
+    if (
+      this.discarded ||
+      (!allowSubmitting && this.submission) ||
+      this.canonicalId ||
+      this.selection?.provider !== harnessId ||
+      this.permissions?.modeId !== expectedModeId
+    )
+      return false;
+    if (isDeepStrictEqual(this.permissions, next)) return false;
+    this.permissions = next;
+    return true;
+  }
+
+  async startOperation(
+    load: RemoteDraftCatalogLoader,
+    promptHint = "",
+  ): Promise<RemoteSessionOperation> {
     const selection: ModelSelection | undefined =
       this.selection ?? (await this.catalog(load)).default;
     if (!selection) {
       throw new RpcError("remote/no-harness", "No ready Harness in the selected remote project.");
+    }
+    if (this.permissionCalibration?.harnessId === selection.provider) {
+      await this.permissionCalibration.promise.catch(() => undefined);
     }
     const { provider, model, reasoningEffort } = selection;
     const ref = harnessModelRefFromKey(model);
@@ -218,7 +307,19 @@ export class RemoteProjectDraft {
             roleSlug: this.roleSlug,
             ...(!reasoningEffort ? { thinkingOptionId: null as null } : {}),
           };
-    const base = { kind: "startSelected" as const, ...this.target, harnessId: provider };
+    const { cwd, ...host } = this.target;
+    const base = {
+      kind: "startSelected" as const,
+      ...host,
+      ...(this.projectId === null
+        ? {
+            projectlessWorkspace: {
+              prompt: promptHint.slice(0, REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH),
+            },
+          }
+        : { cwd }),
+      harnessId: provider,
+    };
     if (provider !== "codex")
       return {
         ...base,

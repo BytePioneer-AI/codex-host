@@ -22,6 +22,7 @@ export interface ChRealtimeThreadTrigger {
   statusChanged: boolean;
   configChanged: boolean;
   goalChanged: boolean;
+  realtimeTranscriptChanged?: boolean;
 }
 
 export interface ChRealtimeOptions {
@@ -135,6 +136,7 @@ export class ChRealtime {
     if (patch.statusChanged) current.statusChanged = true;
     if (patch.configChanged) current.configChanged = true;
     if (patch.goalChanged) current.goalChanged = true;
+    if (patch.realtimeTranscriptChanged) current.realtimeTranscriptChanged = true;
   }
   invalidate(id: string): void {
     if (this.watched.has(id)) this.schedule(id, DEFAULT_DEBOUNCE_MS);
@@ -285,6 +287,12 @@ export class ChRealtime {
         } else if (event.method.startsWith("thread/goal/")) {
           this.mergeTrigger(event.threadId, { goalChanged: true });
         }
+        if (
+          event.method === "thread/realtime/transcript/done" ||
+          event.method === "thread/realtime/item/completed" ||
+          event.method === "thread/realtime/closed"
+        )
+          this.mergeTrigger(event.threadId, { realtimeTranscriptChanged: true });
         if (!(DELTA_ONLY_METHODS.has(event.method) && this.liveDeltaActive.has(event.threadId))) {
           this.schedule(
             event.threadId,
@@ -378,7 +386,8 @@ export class ChRealtime {
           trigger.turnCompleted ||
           trigger.statusChanged ||
           trigger.configChanged ||
-          trigger.goalChanged)
+          trigger.goalChanged ||
+          trigger.realtimeTranscriptChanged)
       ) {
         this.mergeTrigger(id, trigger);
       }

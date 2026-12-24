@@ -1,0 +1,1468 @@
+import CodexHostCore
+import Combine
+import Foundation
+import Network
+import SwiftUI
+import UIKit
+import WebKit
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+@MainActor
+final class SessionWebViewController: UIViewController {
+    enum SessionStatus: Equatable {
+        case connecting
+        case connected
+        case error
+    }
+
+    var onOpenHostSwitcher: (() -> Void)?
+    var onOpenNotificationSettings: (() -> Void)?
+    var onConsumeNotificationClick: ((UUID) -> Void)?
+    var onPairAgain: ((UUID) -> Void)?
+    var onStatusChange: ((SessionStatus) -> Void)?
+    var onThemeChange: ((WebChromeTheme?) -> Void)?
+
+    private let store: KeychainHostStore
+    private let pushManager: PushNotificationManager
+    private let authClient = AuthSessionClient()
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "ai.bytepioneer.codexhost.ios.network-monitor")
+
+    private var hostID: UUID
+    private var currentHostName: String = ""
+    private var selectedOrigin: Origin?
+    private var activeRelayV2: RelayV2Profile?
+    private var activeRelayOrigin: Origin?
+
+    private var webView: WKWebView?
+    private var relayTransport: NativeRelayTransport?
+    private let voiceRecorder = NativeVoiceRecorder()
+    private var registrationCancellable: AnyCancellable?
+    private var lastDispatchedRegistrationJSON: String?
+    private var pendingNotificationClick: PendingNotificationClick?
+
+    private var currentNotificationHostId: String {
+        activeRelayV2?.hostId ?? hostID.uuidString
+    }
+    private var enteredBackground = false
+    private var connectGeneration: UInt64 = 0
+    private var connectTask: Task<Void, Never>?
+    private var fallbackPillTask: Task<Void, Never>?
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+
+    private var isOnline = true
+    private var bridgeMounted = false
+    private var coverActive = true
+    private var opened = false
+    private var failed = false
+    private var revoked = false
+    private var retryWhenOnline = false
+    private var reconnectOnResume = false
+    private var autoRecoveredRendererCrash = false
+    private var pageFinishedAtMs: Int64?
+    private var authRecovery: SessionAuthRecovery = .ready
+    private var sessionStatus: SessionStatus = .connecting {
+        didSet {
+            updatePillStatusDot()
+            onStatusChange?(sessionStatus)
+        }
+    }
+    private var useLightSystemBars = false
+
+    // MARK: - Native Chrome & Cover Subviews
+
+    private let webContainer = UIView()
+    private let headerChromeModel = NativeHeaderChromeModel()
+    private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
+    private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
+    private let fallbackPillButton = UIButton(type: .system)
+    private let pillDotView = UIView()
+    private let pillTitleLabel = UILabel()
+
+    private let coverView = UIView()
+    private let coverStack = UIStackView()
+    private let coverSpinner = UIActivityIndicatorView(style: .large)
+    private let coverTitleLabel = UILabel()
+    private let coverMessageLabel = UILabel()
+    private let coverPrimaryButton = UIButton(type: .system)
+    private let coverSwitchButton = UIButton(type: .system)
+
+    init(
+        hostID: UUID,
+        store: KeychainHostStore,
+        pushManager: PushNotificationManager? = nil
+    ) {
+        self.hostID = hostID
+        self.store = store
+        self.pushManager = pushManager ?? .shared
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        voiceRecorder.cancelImmediatelyFromDeinit()
+        relayTransport?.invalidateAll()
+        pathMonitor.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        useLightSystemBars ? .darkContent : .lightContent
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.systemBackground
+        setupLayout()
+        configureVoiceRecorder()
+        startNetworkMonitoring()
+        observeAppLifecycle()
+        observePushRegistration()
+        connect()
+    }
+
+    func switchHost(to nextID: UUID) {
+        if nextID == hostID && !revoked && !failed {
+            return
+        }
+        voiceRecorder.cancelImmediately()
+        hostID = nextID
+        revoked = false
+        failed = false
+        retryWhenOnline = false
+        reconnectOnResume = false
+        autoRecoveredRendererCrash = false
+        authRecovery = .ready
+        connect()
+    }
+
+    func updateHostNameIfNeeded(_ name: String) {
+        guard name != currentHostName else { return }
+        currentHostName = name
+        pillTitleLabel.text = name
+        let script = NativeBridgeScript.makeHostNameUpdateScript(name)
+        webView?.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func reconnectAfterRepair() {
+        revoked = false
+        autoRecoveredRendererCrash = false
+        connect(forceRefresh: true)
+    }
+
+    func setPendingNotificationClick(_ click: PendingNotificationClick?) {
+        pendingNotificationClick = click
+        deliverPendingNotificationClickIfReady()
+    }
+
+    private func observePushRegistration() {
+        registrationCancellable = pushManager.$registrationRevision
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
+                self.dispatchNotificationRegistration(payloadJSON)
+            }
+
+        pushManager.onSendTestRequest = { [weak self] deviceId in
+            guard let self, let webView = self.webView, self.opened, !self.failed else {
+                return false
+            }
+            let script = NativeBridgeScript.makeNotificationTestRequestDispatchScript(deviceId: deviceId)
+            webView.evaluateJavaScript(script, completionHandler: nil)
+            return true
+        }
+    }
+
+    private func dispatchNotificationRegistration(_ payloadJSON: String, force: Bool = false) {
+        guard let webView, opened, !failed, !payloadJSON.isEmpty else { return }
+        if !force && lastDispatchedRegistrationJSON == payloadJSON {
+            return
+        }
+        lastDispatchedRegistrationJSON = payloadJSON
+        let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func deliverPendingNotificationClickIfReady() {
+        guard let click = pendingNotificationClick,
+              click.hostProfileID == hostID,
+              let webView,
+              opened,
+              !failed else {
+            return
+        }
+        pendingNotificationClick = nil
+        let clickID = click.id
+        Task { @MainActor [weak self] in
+            self?.onConsumeNotificationClick?(clickID)
+        }
+        let script = NativeBridgeScript.makeNotificationClickDispatchScript(
+            payloadJSON: click.deepLink.clickEventJSON()
+        )
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    // MARK: - Layout Setup
+
+    private func setupLayout() {
+        webContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webContainer)
+        // Extend the WebView edge-to-edge into both top and bottom safe areas so
+        // the web app's viewport-fit=cover CSS owns safe-area clearance cleanly
+        // without leaving a dead band below the composer when the keyboard is closed.
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
+
+        NSLayoutConstraint.activate([
+            webContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            webContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+
+        setupHeaderChromeOverlay()
+        setupFallbackPill()
+        setupCoverView()
+    }
+
+    private func setupHeaderChromeOverlay() {
+        headerChromeOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerChromeOverlayContainer)
+
+        NSLayoutConstraint.activate([
+            headerChromeOverlayContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            headerChromeOverlayContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerChromeOverlayContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerChromeOverlayContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        let hostingController = UIHostingController(
+            rootView: NativeHeaderChromeOverlayView(
+                model: headerChromeModel,
+                onAction: { [weak self] action in
+                    self?.handleHeaderChromeAction(action)
+                }
+            )
+        )
+        hostingController.safeAreaRegions = []
+        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
+        hostingController.view.backgroundColor = .clear
+        hostingController.view.isOpaque = false
+
+        addChild(hostingController)
+        headerChromeOverlayContainer.addSubview(hostingController.view)
+        NSLayoutConstraint.activate([
+            hostingController.view.topAnchor.constraint(equalTo: headerChromeOverlayContainer.topAnchor),
+            hostingController.view.leadingAnchor.constraint(equalTo: headerChromeOverlayContainer.leadingAnchor),
+            hostingController.view.trailingAnchor.constraint(equalTo: headerChromeOverlayContainer.trailingAnchor),
+            hostingController.view.bottomAnchor.constraint(equalTo: headerChromeOverlayContainer.bottomAnchor),
+        ])
+        hostingController.didMove(toParent: self)
+        headerChromeHostingController = hostingController
+    }
+
+    private func setupFallbackPill() {
+        fallbackPillButton.translatesAutoresizingMaskIntoConstraints = false
+        fallbackPillButton.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        fallbackPillButton.layer.cornerRadius = 16
+        fallbackPillButton.layer.borderWidth = 0.5
+        fallbackPillButton.layer.borderColor = UIColor.separator.cgColor
+        fallbackPillButton.layer.shadowColor = UIColor.black.cgColor
+        fallbackPillButton.layer.shadowOpacity = 0.12
+        fallbackPillButton.layer.shadowRadius = 6
+        fallbackPillButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        fallbackPillButton.isHidden = true
+        fallbackPillButton.addTarget(self, action: #selector(handleOpenSwitcherTap), for: .touchUpInside)
+
+        pillDotView.translatesAutoresizingMaskIntoConstraints = false
+        pillDotView.layer.cornerRadius = 4
+        pillDotView.isUserInteractionEnabled = false
+
+        pillTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        pillTitleLabel.font = .preferredFont(forTextStyle: .footnote)
+        pillTitleLabel.textColor = .label
+        pillTitleLabel.lineBreakMode = .byTruncatingTail
+        pillTitleLabel.isUserInteractionEnabled = false
+
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.up.chevron.down"))
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        chevron.tintColor = .secondaryLabel
+        chevron.contentMode = .scaleAspectFit
+        chevron.isUserInteractionEnabled = false
+
+        let contentStack = UIStackView(arrangedSubviews: [pillDotView, pillTitleLabel, chevron])
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .horizontal
+        contentStack.alignment = .center
+        contentStack.spacing = 6
+        contentStack.isUserInteractionEnabled = false
+
+        fallbackPillButton.addSubview(contentStack)
+        view.addSubview(fallbackPillButton)
+
+        NSLayoutConstraint.activate([
+            pillDotView.widthAnchor.constraint(equalToConstant: 8),
+            pillDotView.heightAnchor.constraint(equalToConstant: 8),
+            chevron.widthAnchor.constraint(equalToConstant: 11),
+            chevron.heightAnchor.constraint(equalToConstant: 11),
+            contentStack.topAnchor.constraint(equalTo: fallbackPillButton.topAnchor, constant: 6),
+            contentStack.bottomAnchor.constraint(equalTo: fallbackPillButton.bottomAnchor, constant: -6),
+            contentStack.leadingAnchor.constraint(equalTo: fallbackPillButton.leadingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: fallbackPillButton.trailingAnchor, constant: -12),
+            fallbackPillButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            fallbackPillButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            fallbackPillButton.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.72),
+        ])
+        updatePillStatusDot()
+    }
+
+    private func setupCoverView() {
+        coverView.translatesAutoresizingMaskIntoConstraints = false
+        coverView.backgroundColor = .systemBackground
+        view.addSubview(coverView)
+
+        coverStack.translatesAutoresizingMaskIntoConstraints = false
+        coverStack.axis = .vertical
+        coverStack.alignment = .center
+        coverStack.spacing = 12
+        coverView.addSubview(coverStack)
+
+        coverSpinner.hidesWhenStopped = true
+
+        coverTitleLabel.font = .preferredFont(forTextStyle: .headline)
+        coverTitleLabel.textColor = .label
+        coverTitleLabel.textAlignment = .center
+        coverTitleLabel.numberOfLines = 2
+
+        coverMessageLabel.font = .preferredFont(forTextStyle: .subheadline)
+        coverMessageLabel.textColor = .secondaryLabel
+        coverMessageLabel.textAlignment = .center
+        coverMessageLabel.numberOfLines = 0
+
+        var primaryConfig = UIButton.Configuration.filled()
+        primaryConfig.title = L10n.Common.retry
+        primaryConfig.cornerStyle = .medium
+        coverPrimaryButton.configuration = primaryConfig
+        coverPrimaryButton.addTarget(self, action: #selector(handlePrimaryCoverAction), for: .touchUpInside)
+
+        var switchConfig = UIButton.Configuration.tinted()
+        switchConfig.title = L10n.Session.switchComputer
+        switchConfig.cornerStyle = .medium
+        coverSwitchButton.configuration = switchConfig
+        coverSwitchButton.addTarget(self, action: #selector(handleOpenSwitcherTap), for: .touchUpInside)
+
+        let buttonRow = UIStackView(arrangedSubviews: [coverPrimaryButton, coverSwitchButton])
+        buttonRow.axis = .horizontal
+        buttonRow.spacing = 12
+
+        coverStack.addArrangedSubview(coverSpinner)
+        coverStack.addArrangedSubview(coverTitleLabel)
+        coverStack.addArrangedSubview(coverMessageLabel)
+        coverStack.addArrangedSubview(buttonRow)
+
+        NSLayoutConstraint.activate([
+            coverView.topAnchor.constraint(equalTo: view.topAnchor),
+            coverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            coverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            coverView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            coverStack.centerXAnchor.constraint(equalTo: coverView.centerXAnchor),
+            coverStack.centerYAnchor.constraint(equalTo: coverView.centerYAnchor),
+            coverStack.leadingAnchor.constraint(greaterThanOrEqualTo: coverView.leadingAnchor, constant: 28),
+            coverStack.trailingAnchor.constraint(lessThanOrEqualTo: coverView.trailingAnchor, constant: -28),
+        ])
+    }
+
+    // MARK: - Network & Lifecycle
+
+    private func startNetworkMonitoring() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathUpdate(online: satisfied)
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+    }
+
+    private func handleNetworkPathUpdate(online: Bool) {
+        isOnline = online
+        if online {
+            if SessionNetworkRecovery.shouldAutoRetryOnNetworkAvailable(
+                opened: opened,
+                retryWhenOnline: retryWhenOnline,
+                connecting: connectTask != nil,
+                revoked: revoked,
+                online: isOnline
+            ) {
+                connect()
+            }
+        } else {
+            switch SessionNetworkRecovery.onNetworkLost(opened: opened, online: false, revoked: revoked) {
+            case .ignore, .keepLiveWebView:
+                break
+            case .showOfflineAndAwaitNetwork:
+                connectTask?.cancel()
+                connectTask = nil
+                showError(
+                    title: currentHostName.isEmpty ? L10n.Session.offlineTitle : currentHostName,
+                    message: L10n.Session.offlineMessage,
+                    retryOnNetwork: true
+                )
+            }
+        }
+    }
+
+    private func observeAppLifecycle() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleDidEnterBackground() {
+        enteredBackground = true
+    }
+
+    @objc private func handleDidBecomeActive() {
+        guard enteredBackground else { return }
+        enteredBackground = false
+        relayTransport?.handleDidBecomeActiveAfterBackground()
+    }
+
+    @objc private func handleWillEnterForeground() {
+        if reconnectOnResume && !revoked {
+            reconnectOnResume = false
+            connect()
+        } else if SessionNetworkRecovery.shouldAutoRetryOnNetworkAvailable(
+            opened: opened,
+            retryWhenOnline: retryWhenOnline,
+            connecting: connectTask != nil,
+            revoked: revoked,
+            online: isOnline
+        ) {
+            connect()
+        }
+    }
+
+    // MARK: - Connection Flow
+
+    func teardownSession() {
+        registrationCancellable?.cancel()
+        registrationCancellable = nil
+        pushManager.onSendTestRequest = nil
+        pathMonitor.cancel()
+        NotificationCenter.default.removeObserver(self)
+        resetConnection()
+    }
+
+    private func resetConnection() {
+        connectGeneration &+= 1
+        connectTask?.cancel()
+        connectTask = nil
+        fallbackPillTask?.cancel()
+        fallbackPillTask = nil
+        pageFinishedAtMs = nil
+        opened = false
+        retryWhenOnline = false
+        reconnectOnResume = false
+        lastDispatchedRegistrationJSON = nil
+        hideHeaderChromeImmediately()
+        teardownWebView()
+    }
+
+    private func connect(forceRefresh: Bool = false) {
+        resetConnection()
+        let generation = connectGeneration
+        bridgeMounted = false
+        fallbackPillButton.isHidden = true
+        failed = false
+        authRecovery = .ready
+
+        guard let profile = store.get(id: hostID) else {
+            showError(title: L10n.Session.notFoundTitle, message: L10n.Session.notFoundMessage)
+            return
+        }
+
+        currentHostName = profile.name
+        pillTitleLabel.text = profile.name
+
+        guard let origin = profile.parsedOrigin else {
+            showError(title: profile.name, message: L10n.Session.invalidOrigin)
+            return
+        }
+
+        let relayV2 = profile.relayV2
+        let relayOrigin = relayV2?.relayOrigin
+        if relayV2 != nil && relayOrigin == nil {
+            showError(title: profile.name, message: L10n.Session.invalidRelay)
+            return
+        }
+
+        selectedOrigin = origin
+        activeRelayV2 = relayV2
+        activeRelayOrigin = relayOrigin
+
+        guard let token = store.token(for: hostID), isValidToken(token) else {
+            showRevoked()
+            return
+        }
+
+        if !isOnline {
+            showError(
+                title: profile.name,
+                message: L10n.Session.offlineMessage,
+                retryOnNetwork: true
+            )
+            return
+        }
+
+        showConnectingCover(title: profile.name, message: profile.displayAddress)
+
+        let targetHostID = hostID
+        connectTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.connectGeneration == generation else { return }
+            defer {
+                if self.connectGeneration == generation {
+                    self.connectTask = nil
+                }
+            }
+
+            let allowedOrigins = [origin, relayOrigin].compactMap { $0 }
+            let dataStore = await BrowserBoundary.makeIsolatedDataStore(
+                for: targetHostID,
+                allowedOrigins: allowedOrigins
+            )
+            guard !Task.isCancelled, self.connectGeneration == generation else { return }
+            guard let dataStore else {
+                self.showError(
+                    title: profile.name,
+                    message: L10n.Session.boundaryInit
+                )
+                return
+            }
+
+            if relayV2 == nil {
+                let hasCookie = await AuthSessionClient.hasValidCookie(for: origin, in: dataStore)
+                guard !Task.isCancelled, self.connectGeneration == generation else { return }
+                if !hasCookie || forceRefresh {
+                    let outcome = await self.authClient.login(origin: origin, token: token)
+                    guard !Task.isCancelled, self.connectGeneration == generation else { return }
+
+                    switch outcome {
+                    case .authenticated(let cookie):
+                        let applied = await AuthSessionClient.applyCookie(cookie, origin: origin, to: dataStore)
+                        guard !Task.isCancelled, self.connectGeneration == generation else { return }
+                        if !applied {
+                            self.showError(title: profile.name, message: L10n.Session.cookieStore)
+                            return
+                        }
+                        self.authRecovery = .loadingWithFreshCookie
+                    case .tokenExpiredOrInvalid:
+                        try? self.store.clearToken(for: targetHostID)
+                        await AuthSessionClient.clearCookies(in: dataStore)
+                        guard !Task.isCancelled, self.connectGeneration == generation else { return }
+                        self.showRevoked()
+                        return
+                    case .rateLimited:
+                        self.showError(title: profile.name, message: L10n.Session.rateLimited)
+                        return
+                    case .unavailable:
+                        self.showError(
+                            title: profile.name,
+                            message: self.isOnline ? L10n.Session.hostUnreachable : L10n.Session.offlineShort,
+                            retryOnNetwork: true
+                        )
+                        return
+                    case .rejected:
+                        self.showError(title: profile.name, message: L10n.Session.hostRejected)
+                        return
+                    }
+                }
+            }
+
+            let contentRuleList = await BrowserBoundary.compileContentRuleList(
+                hostID: targetHostID,
+                allowedOrigins: allowedOrigins
+            )
+            guard !Task.isCancelled, self.connectGeneration == generation else { return }
+
+            let relayPolicy = RelayTransportPolicy(
+                entryOrigin: origin,
+                pairedRelayOrigin: relayOrigin,
+                pairedRelayPin: relayV2?.pin
+            )
+            let enableRelayTransport = relayPolicy.shouldExposeBridge
+            let webView = self.buildWebView(
+                dataStore: dataStore,
+                allowedOrigins: allowedOrigins,
+                contentRuleList: contentRuleList,
+                observeAuthStatus401: relayV2 == nil,
+                enableNativeRelayTransport: enableRelayTransport
+            )
+            if enableRelayTransport {
+                self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
+                    Task { @MainActor [weak self, weak webView] in
+                        guard let self, let webView, self.webView === webView else { return }
+                        let script = NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: payloadJSON)
+                        webView.evaluateJavaScript(script, completionHandler: nil)
+                    }
+                }
+            }
+
+            let destinationString = relayV2?.buildUrl(
+                entryOrigin: origin,
+                key: token,
+                name: profile.name
+            ) ?? "\(origin.address)/"
+
+            guard let destinationURL = URL(string: destinationString) else {
+                self.showError(title: profile.name, message: L10n.Session.destinationUrl)
+                return
+            }
+
+            webView.load(URLRequest(url: destinationURL))
+        }
+    }
+
+    private func buildWebView(
+        dataStore: WKWebsiteDataStore,
+        allowedOrigins: [Origin],
+        contentRuleList: WKContentRuleList?,
+        observeAuthStatus401: Bool,
+        enableNativeRelayTransport: Bool
+    ) -> WKWebView {
+        let controller = WKUserContentController()
+        let initialNotificationRegistrationJSON = pushManager.registrationPayloadJSON(
+            forHostId: currentNotificationHostId
+        )
+        lastDispatchedRegistrationJSON = initialNotificationRegistrationJSON
+        let bridgeSource = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: currentHostName,
+            allowedOrigins: allowedOrigins,
+            observeAuthStatus401: observeAuthStatus401,
+            enableNativeRelayTransport: enableNativeRelayTransport,
+            initialNotificationRegistrationJSON: initialNotificationRegistrationJSON
+        )
+        let userScript = WKUserScript(
+            source: bridgeSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        controller.addUserScript(userScript)
+        controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.messageHandlerName)
+        controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.notificationsMessageHandlerName)
+        if let contentRuleList {
+            controller.add(contentRuleList)
+        }
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore
+        config.userContentController = controller
+        config.allowsInlineMediaPlayback = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.isOpaque = false
+        webView.backgroundColor = view.backgroundColor
+        webView.underPageBackgroundColor = view.backgroundColor
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+
+        // Prevent WebKit from shifting the root document when focusing inputs with the software keyboard.
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.delegate = self
+
+        webContainer.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor),
+        ])
+        webView.isHidden = true
+        self.webView = webView
+        return webView
+    }
+
+    private func teardownWebView() {
+        voiceRecorder.cancelImmediately()
+        hideHeaderChromeImmediately()
+        relayTransport?.invalidateAll()
+        relayTransport = nil
+        guard let existing = webView else { return }
+        existing.stopLoading()
+        existing.navigationDelegate = nil
+        existing.uiDelegate = nil
+        existing.scrollView.delegate = nil
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.messageHandlerName
+        )
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.notificationsMessageHandlerName
+        )
+        existing.removeFromSuperview()
+        webView = nil
+    }
+
+    // MARK: - Cover & Pill UI
+
+    private func showConnectingCover(title: String, message: String) {
+        sessionStatus = .connecting
+        coverActive = true
+        hideHeaderChromeImmediately()
+        coverView.isHidden = false
+        coverSpinner.startAnimating()
+        coverTitleLabel.text = title
+        coverMessageLabel.text = message
+        coverPrimaryButton.isHidden = true
+        coverSwitchButton.isHidden = false
+    }
+
+    private func showError(title: String, message: String, retryOnNetwork: Bool = false) {
+        voiceRecorder.cancelImmediately()
+        failed = true
+        retryWhenOnline = retryOnNetwork
+        sessionStatus = .error
+        coverActive = true
+        hideHeaderChromeImmediately()
+        fallbackPillTask?.cancel()
+        fallbackPillButton.isHidden = true
+        coverView.isHidden = false
+        coverSpinner.stopAnimating()
+        coverTitleLabel.text = title
+        coverMessageLabel.text = message
+        var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
+        primaryConfig.title = L10n.Common.retry
+        coverPrimaryButton.configuration = primaryConfig
+        coverPrimaryButton.isHidden = false
+        coverSwitchButton.isHidden = false
+    }
+
+    private func showRevoked() {
+        voiceRecorder.cancelImmediately()
+        revoked = true
+        failed = true
+        retryWhenOnline = false
+        sessionStatus = .error
+        coverActive = true
+        hideHeaderChromeImmediately()
+        teardownWebView()
+        fallbackPillTask?.cancel()
+        fallbackPillButton.isHidden = true
+        coverView.isHidden = false
+        coverSpinner.stopAnimating()
+        coverTitleLabel.text = currentHostName.isEmpty ? L10n.Session.revokedTitle : currentHostName
+        coverMessageLabel.text = L10n.Session.revokedMessage
+        var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
+        primaryConfig.title = L10n.Session.pairAgain
+        coverPrimaryButton.configuration = primaryConfig
+        coverPrimaryButton.isHidden = false
+        coverSwitchButton.isHidden = false
+    }
+
+    private func revealWebView() {
+        coverActive = false
+        coverSpinner.stopAnimating()
+        coverView.isHidden = true
+        webView?.isHidden = false
+        scheduleFallbackPillIfUnmounted()
+    }
+
+    private func scheduleFallbackPillIfUnmounted() {
+        fallbackPillTask?.cancel()
+        guard !bridgeMounted else { return }
+        fallbackPillTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_800))
+            guard let self, !Task.isCancelled, !self.bridgeMounted, !self.coverActive, !self.failed else {
+                return
+            }
+            self.fallbackPillButton.isHidden = false
+        }
+    }
+
+    private func updatePillStatusDot() {
+        switch sessionStatus {
+        case .connected:
+            pillDotView.backgroundColor = .systemGreen
+        case .connecting:
+            pillDotView.backgroundColor = .systemOrange
+        case .error:
+            pillDotView.backgroundColor = .systemRed
+        }
+    }
+
+    private func applyChromeTheme(_ theme: WebChromeTheme) {
+        let color = UIColor(
+            red: CGFloat(theme.backgroundColor.red) / 255.0,
+            green: CGFloat(theme.backgroundColor.green) / 255.0,
+            blue: CGFloat(theme.backgroundColor.blue) / 255.0,
+            alpha: 1.0
+        )
+        switch theme.themeSource {
+        case .light:
+            overrideUserInterfaceStyle = .light
+        case .dark:
+            overrideUserInterfaceStyle = .dark
+        case .system:
+            overrideUserInterfaceStyle = .unspecified
+        }
+        view.backgroundColor = color
+        webView?.backgroundColor = color
+        webView?.underPageBackgroundColor = color
+        useLightSystemBars = theme.lightSystemBars
+        setNeedsStatusBarAppearanceUpdate()
+        onThemeChange?(theme)
+    }
+
+    private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
+        headerChromeOverlayContainer.hitRects = state.hitRects()
+        headerChromeModel.update(state)
+    }
+
+    private func hideHeaderChromeImmediately() {
+        headerChromeOverlayContainer.hitRects = []
+        headerChromeModel.hideImmediately()
+    }
+
+    private func handleHeaderChromeAction(_ action: NativeHeaderChromeAction) {
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.prepare()
+        generator.impactOccurred()
+        let script = NativeBridgeScript.makeHeaderChromeActionDispatchScript(actionId: action.rawValue)
+        webView?.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func configureVoiceRecorder() {
+        voiceRecorder.onLevel = { [weak self] level in
+            self?.dispatchVoiceRecorderEvent([
+                "type": "level",
+                "level": level,
+            ])
+        }
+        voiceRecorder.onError = { [weak self] code, message in
+            var payload: [String: Any] = [
+                "type": "error",
+                "code": code,
+            ]
+            if let message, !message.isEmpty {
+                payload["message"] = message
+            }
+            self?.dispatchVoiceRecorderEvent(payload)
+        }
+    }
+
+    private func dispatchVoiceRecorderEvent(_ payload: [String: Any], to targetWebView: WKWebView? = nil) {
+        let resolvedWebView = targetWebView ?? webView
+        guard let webView = resolvedWebView,
+              self.webView === webView,
+              opened,
+              !failed,
+              !revoked,
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let script = NativeBridgeScript.makeVoiceRecorderEventDispatchScript(payloadJSON: json)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func handleVoiceRecorderStart(body: [String: Any], webView: WKWebView) {
+        guard let requestId = body["requestId"] as? String, !requestId.isEmpty else { return }
+        guard opened, !failed, !revoked else {
+            dispatchVoiceRecorderEvent([
+                "type": "startResult",
+                "requestId": requestId,
+                "ok": false,
+                "code": NativeVoiceRecorder.RecorderError.recordFailed(nil).code,
+                "message": "Session is not active",
+            ], to: webView)
+            return
+        }
+        let format: NativeVoiceRecorder.AudioFormat = (body["audioFormat"] as? String) == "wav" ? .wav : .native
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView else { return }
+            let result = await self.voiceRecorder.start(format: format)
+            guard self.webView === webView, self.opened, !self.failed, !self.revoked else {
+                if case .success = result {
+                    self.voiceRecorder.cancelImmediately()
+                }
+                return
+            }
+            switch result {
+            case .success:
+                self.dispatchVoiceRecorderEvent([
+                    "type": "startResult",
+                    "requestId": requestId,
+                    "ok": true,
+                ], to: webView)
+            case .failure(let error):
+                var payload: [String: Any] = [
+                    "type": "startResult",
+                    "requestId": requestId,
+                    "ok": false,
+                    "code": error.code,
+                ]
+                if let message = error.message, !message.isEmpty {
+                    payload["message"] = message
+                }
+                self.dispatchVoiceRecorderEvent(payload, to: webView)
+            }
+        }
+    }
+
+    private func handleVoiceRecorderStop(body: [String: Any], webView: WKWebView) {
+        guard let requestId = body["requestId"] as? String, !requestId.isEmpty else { return }
+        let result = voiceRecorder.stop()
+        switch result {
+        case .success(let audio):
+            dispatchVoiceRecorderEvent([
+                "type": "stopResult",
+                "requestId": requestId,
+                "ok": true,
+                "audioBase64": audio.audioBase64,
+                "mimeType": audio.mimeType,
+            ], to: webView)
+        case .failure(let error):
+            var payload: [String: Any] = [
+                "type": "stopResult",
+                "requestId": requestId,
+                "ok": false,
+                "code": error.code,
+            ]
+            if let message = error.message, !message.isEmpty {
+                payload["message"] = message
+            }
+            dispatchVoiceRecorderEvent(payload, to: webView)
+        }
+    }
+
+    private func handleVoiceRecorderCancel(body: [String: Any], webView: WKWebView) {
+        voiceRecorder.cancelImmediately()
+        guard let requestId = body["requestId"] as? String, !requestId.isEmpty else { return }
+        dispatchVoiceRecorderEvent([
+            "type": "cancelResult",
+            "requestId": requestId,
+            "ok": true,
+        ], to: webView)
+    }
+
+    private func handleUnauthorizedResponse() {
+        guard activeRelayV2 == nil, !revoked, !failed else { return }
+        if authRecovery.canRefreshAfterUnauthorized(nowMs: Self.monotonicNowMs()) {
+            connect(forceRefresh: true)
+        } else {
+            showError(title: currentHostName, message: L10n.Session.authRepeated)
+        }
+    }
+
+    private func handleNotifyOfficialRelayHint(hostId reportedHostId: String, nextRelayUrl: String) {
+        guard !failed, !revoked, let selectedOrigin, let currentV2 = activeRelayV2 else { return }
+        let cachedNodes = relayTransport?.currentCachedNodes() ?? []
+        guard let validatedUrl = RelayTransportPolicy.validateOfficialRelayHint(
+            entryOrigin: selectedOrigin,
+            currentRelayV2: currentV2,
+            reportedHostId: reportedHostId,
+            nextRelayUrl: nextRelayUrl,
+            cachedNodes: cachedNodes
+        ) else {
+            return
+        }
+        if currentV2.relayUrl != validatedUrl {
+            let updatedV2 = RelayV2Profile(
+                relayUrl: validatedUrl,
+                hostId: currentV2.hostId,
+                entryPath: currentV2.entryPath,
+                pin: nil
+            )
+            activeRelayV2 = updatedV2
+            activeRelayOrigin = updatedV2.relayOrigin
+        }
+        try? store.updateOfficialRelayHint(id: hostID, hostId: currentV2.hostId, nextRelayUrl: validatedUrl)
+    }
+
+    @objc private func handleOpenSwitcherTap() {
+        onOpenHostSwitcher?()
+    }
+
+    @objc private func handlePrimaryCoverAction() {
+        if revoked {
+            onPairAgain?(hostID)
+        } else {
+            autoRecoveredRendererCrash = false
+            connect(forceRefresh: false)
+        }
+    }
+
+    private static func monotonicNowMs() -> Int64 {
+        Int64(ProcessInfo.processInfo.systemUptime * 1_000.0)
+    }
+}
+
+// MARK: - UIScrollViewDelegate
+
+extension SessionWebViewController: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === webView?.scrollView && scrollView.contentOffset != .zero {
+            scrollView.contentOffset = .zero
+        }
+    }
+}
+
+// MARK: - WKScriptMessageHandler
+
+extension SessionWebViewController: WKScriptMessageHandler {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let webView, message.webView === webView,
+              message.frameInfo.isMainFrame,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(message.frameInfo.securityOrigin, expected: selectedOrigin),
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else {
+            return
+        }
+
+        if message.name == NativeBridgeScript.notificationsMessageHandlerName {
+            handleNotificationsMessage(action: action, body: body)
+            return
+        }
+
+        guard message.name == NativeBridgeScript.messageHandlerName else {
+            return
+        }
+
+        switch action {
+        case "registerMounted":
+            bridgeMounted = true
+            fallbackPillTask?.cancel()
+            fallbackPillButton.isHidden = true
+        case "openHostSwitcher":
+            onOpenHostSwitcher?()
+        case "updateSystemBarsTheme":
+            let rawColor = body["backgroundColor"] as? String
+            let isDark = body["isDark"] as? Bool
+            let rawThemeSource = body["themeSource"] as? String
+            if let theme = WebChromeThemeParser.parse(
+                rawColor: rawColor,
+                darkHint: isDark,
+                themeSource: rawThemeSource
+            ) {
+                applyChromeTheme(theme)
+            }
+        case "authUnauthorized":
+            handleUnauthorizedResponse()
+        case "haptics":
+            handleHapticsMessage(body)
+        case "updateHeaderChrome":
+            guard !failed, !revoked else {
+                hideHeaderChromeImmediately()
+                return
+            }
+            if let state = NativeHeaderChromeParser.parse(body) {
+                applyHeaderChromeState(state)
+            }
+        case "relayFetchJson":
+            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            let pin = body["pin"] as? String
+            let timeoutMs = (body["timeoutMs"] as? NSNumber)?.intValue
+            let headers = body["headers"] as? [String: String]
+            relayTransport?.handleFetchJson(id: id, url: url, pin: pin, timeoutMs: timeoutMs, headers: headers)
+        case "relayWsOpen":
+            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            let pin = body["pin"] as? String
+            let protocols = body["protocols"] as? [String]
+            relayTransport?.handleWebSocketOpen(id: id, url: url, pin: pin, protocols: protocols)
+        case "relayWsSendText":
+            guard let id = body["id"] as? String, let data = body["data"] as? String else { return }
+            relayTransport?.handleWebSocketSendText(id: id, data: data)
+        case "relayWsSendBinary":
+            guard let id = body["id"] as? String, let base64Data = body["base64Data"] as? String else { return }
+            relayTransport?.handleWebSocketSendBinary(id: id, base64Data: base64Data)
+        case "relayWsClose":
+            guard let id = body["id"] as? String else { return }
+            let code = (body["code"] as? NSNumber)?.intValue
+            let reason = body["reason"] as? String
+            relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)
+        case "voiceRecorderStart":
+            handleVoiceRecorderStart(body: body, webView: webView)
+        case "voiceRecorderStop":
+            handleVoiceRecorderStop(body: body, webView: webView)
+        case "voiceRecorderCancel":
+            handleVoiceRecorderCancel(body: body, webView: webView)
+        case "notifyOfficialRelayHint":
+            guard let reportedHostId = body["hostId"] as? String,
+                  let nextRelayUrl = body["nextRelayUrl"] as? String else { return }
+            handleNotifyOfficialRelayHint(hostId: reportedHostId, nextRelayUrl: nextRelayUrl)
+        default:
+            break
+        }
+    }
+
+    private func handleNotificationsMessage(action: String, body: [String: Any]) {
+        switch action {
+        case "openSettings":
+            onOpenNotificationSettings?()
+        case "reportTestResult":
+            let ok = body["ok"] as? Bool ?? false
+            let sent = (body["sent"] as? NSNumber)?.intValue ?? 0
+            let reason = body["reason"] as? String
+            pushManager.handleTestResult(ok: ok, sent: sent, reason: reason)
+        case "updateForegroundState":
+            let effectiveHostId = activeRelayV2?.hostId ?? hostID.uuidString
+            pushManager.handleForegroundStateUpdate(
+                body,
+                hostUUID: hostID,
+                hostId: effectiveHostId,
+                hostName: currentHostName
+            )
+        default:
+            break
+        }
+    }
+
+    private func handleHapticsMessage(_ body: [String: Any]) {
+        guard let kind = body["kind"] as? String else { return }
+        switch kind {
+        case "impact":
+            let style: UIImpactFeedbackGenerator.FeedbackStyle
+            switch body["style"] as? String {
+            case "medium": style = .medium
+            case "heavy": style = .heavy
+            default: style = .light
+            }
+            let generator = UIImpactFeedbackGenerator(style: style)
+            generator.prepare()
+            generator.impactOccurred()
+        case "selection":
+            let generator = UISelectionFeedbackGenerator()
+            generator.prepare()
+            generator.selectionChanged()
+        case "notification":
+            let type: UINotificationFeedbackGenerator.FeedbackType
+            switch body["type"] as? String {
+            case "success": type = .success
+            case "warning": type = .warning
+            case "error": type = .error
+            default: return
+            }
+            let generator = UINotificationFeedbackGenerator()
+            generator.prepare()
+            generator.notificationOccurred(type)
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - WKNavigationDelegate
+
+extension SessionWebViewController: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard webView === self.webView, !failed, let selectedOrigin else {
+            decisionHandler(.cancel)
+            return
+        }
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+
+        let target = url.absoluteString
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+
+        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
+            if navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
+            } else {
+                decisionHandler(.allow)
+            }
+            return
+        }
+
+        if isMainFrame && Origin.parse(target) != nil {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        guard webView === self.webView, !failed, let selectedOrigin else {
+            decisionHandler(.cancel)
+            return
+        }
+
+        if let httpResponse = navigationResponse.response as? HTTPURLResponse,
+           let url = httpResponse.url,
+           Origin.parse(url.absoluteString) == selectedOrigin,
+           navigationResponse.isForMainFrame {
+            if activeRelayV2 == nil && httpResponse.statusCode == 401 {
+                decisionHandler(.cancel)
+                handleUnauthorizedResponse()
+                return
+            }
+            if httpResponse.statusCode == 429 {
+                decisionHandler(.cancel)
+                showError(title: currentHostName, message: L10n.Session.tooManyRequests)
+                return
+            }
+        }
+
+        if !navigationResponse.canShowMIMEType {
+            if let url = navigationResponse.response.url,
+               selectedOrigin.allowsWebRequest(
+                   target: url.absoluteString,
+                   isMainFrame: false,
+                   extraSubresourceOrigins: activeRelayOrigin.map { [$0] } ?? []
+               ) {
+                decisionHandler(.download)
+                return
+            }
+            decisionHandler(.cancel)
+            return
+        }
+
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView, !failed, let selectedOrigin else { return }
+        if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
+            return
+        }
+        authRecovery = authRecovery.onPageVisible(nowMs: Self.monotonicNowMs())
+        retryWhenOnline = false
+        reconnectOnResume = false
+        sessionStatus = .connected
+        revealWebView()
+
+        let firstOpen = !opened
+        if firstOpen {
+            opened = true
+            try? store.markOpened(id: hostID)
+            pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
+        } else {
+            // A subsequent main-frame commit replaces the JS context, so release any active
+            // recording from the previous document to avoid leaving the recorder stuck busy.
+            voiceRecorder.cancelImmediately()
+        }
+        dispatchNotificationRegistration(
+            pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
+            force: true
+        )
+        deliverPendingNotificationClickIfReady()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView, !failed, opened else { return }
+        if pageFinishedAtMs == nil {
+            pageFinishedAtMs = Self.monotonicNowMs()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleNavigationFailure(webView: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleNavigationFailure(webView: webView, error: error)
+    }
+
+    private func handleNavigationFailure(webView: WKWebView, error: Error) {
+        guard webView === self.webView, !failed, !opened else { return }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+            // Frame load interrupted by policy change (e.g., external Safari handoff or download).
+            return
+        }
+        showError(
+            title: currentHostName,
+            message: isOnline ? L10n.Session.loadFailed : L10n.Session.offlineShort,
+            retryOnNetwork: true
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let (disposition, credential) = BrowserBoundary.evaluateServerTrust(
+            challenge: challenge,
+            relayOrigin: activeRelayOrigin,
+            expectedPin: activeRelayV2?.pin
+        )
+        completionHandler(disposition, credential)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        let stableSession = SessionNetworkRecovery.isRendererSessionStable(
+            pageFinishedAtMs: pageFinishedAtMs,
+            nowMs: Self.monotonicNowMs()
+        )
+        teardownWebView()
+        if stableSession {
+            autoRecoveredRendererCrash = false
+        }
+        let isForeground = UIApplication.shared.applicationState == .active
+        switch SessionNetworkRecovery.onWebContentProcessTerminated(
+            isForeground: isForeground,
+            autoRecoveredCrash: autoRecoveredRendererCrash,
+            stableSession: stableSession
+        ) {
+        case .reconnectOnResume:
+            reconnectOnResume = true
+            showConnectingCover(title: currentHostName, message: L10n.Session.reconnecting)
+        case .reconnectNow:
+            autoRecoveredRendererCrash = true
+            connect()
+        case .showError:
+            showError(title: currentHostName, message: L10n.Session.processTerminated)
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+}
+
+// MARK: - WKUIDelegate
+
+extension SessionWebViewController: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let url = navigationAction.request.url else { return nil }
+        let target = url.absoluteString
+        if let selectedOrigin, selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
+            webView.load(navigationAction.request)
+        } else if Origin.parse(target) != nil {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        guard webView === self.webView,
+              !failed,
+              !coverActive,
+              type == .microphone,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(origin, expected: selectedOrigin) else {
+            decisionHandler(.deny)
+            return
+        }
+        decisionHandler(.grant)
+    }
+}
+
+// MARK: - WKDownloadDelegate
+
+extension SessionWebViewController: WKDownloadDelegate {
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let sanitized = suggestedFilename
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = sanitized.isEmpty ? "download" : sanitized
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codexhost-downloads-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent(filename)
+            downloadDestinations[ObjectIdentifier(download)] = destination
+            completionHandler(destination)
+        } catch {
+            completionHandler(nil)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        guard let fileURL = downloadDestinations.removeValue(forKey: key) else { return }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        present(activity, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(download)
+        if let fileURL = downloadDestinations.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }
+    }
+}

@@ -16,7 +16,7 @@
   --dsh-thread-parent-icon-size: 22px;
   /* Expanded session rows replace the leading icon/avatar with the centered fold chevron. */
   --dsh-thread-parent-glyph-size: 10px;
-  --dsh-thread-guide-parent-gap: 3px;
+  --dsh-thread-guide-parent-gap: 11px;
   --dsh-thread-guide-start: calc(
     var(--dsh-thread-guide-parent-gap) -
       (var(--dsh-thread-row-height) - var(--dsh-thread-parent-glyph-size)) / 2 -
@@ -31,7 +31,7 @@
 /* Group Chat rows keep their 22px avatar visible while expanded (chevron is trailing). */
 .branch[data-group-thread-branch] > .children {
   --dsh-thread-parent-glyph-size: var(--dsh-thread-parent-icon-size);
-  --dsh-thread-guide-parent-gap: 4px;
+  --dsh-thread-guide-parent-gap: 5px;
 }
 
 .children[hidden] {

@@ -2,10 +2,23 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { RemoteSessionOperation } from "@codexhost/shared-contracts";
 import type { ChThread, ChTurn } from "../src/ch-thread-view.ts";
+import type { PeerChHostClient } from "../src/peer-ch-host-client.ts";
+import { PeerThreadSource } from "../src/peer-thread-source.ts";
 import { readRemoteHistory } from "../src/remote-session-history.ts";
-import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
-import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/transport.ts";
+import {
+  RemoteSessions,
+  remoteSessionId,
+  type RemotePeerProvider,
+} from "../src/remote-sessions.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamSink,
+} from "../src/transport.ts";
 import { RemoteSessionError } from "@codexhost/desktop-control";
+import { FakeChChannel } from "./support/ch-channel.ts";
 
 const identity = { hostId: "remote-ssh-discovered:fixture", threadId: "thread" };
 function turn(id: string, status = "completed", text = id): ChTurn {
@@ -781,4 +794,314 @@ it("publishes new output and running state to an existing follower, and stops th
   assert.deepEqual(statuses.at(-1), [id, false]);
   assert.match(JSON.stringify(frames), /complete/);
   for (const close of closing) close();
+});
+
+function createPeerRemoteFixture(hostId: string, threadId: string) {
+  const channel = new FakeChChannel();
+  const row = channel.add(threadId, "/remote");
+  row.turns = [turn("t-0", "completed", "initial reply")];
+  const peerHost = Object.assign(channel, {
+    manifestEpoch: () => channel.epoch,
+  }) as unknown as PeerChHostClient;
+  let onThreadChanged: ((h: string, t: string) => unknown) | undefined;
+  let onThreadConfigurationChanged: ((h: string, t: string) => void) | undefined;
+  let onReset: ((h: string, epoch: string, full: boolean) => void) | undefined;
+  let onConnection: ((h: string, online: boolean) => void) | undefined;
+  const source = new PeerThreadSource({
+    hostId,
+    host: peerHost,
+    onCatalogChanged: () => {},
+    onThreadChanged: (tid) => onThreadChanged?.(hostId, tid),
+    onThreadConfigurationChanged: (tid) => onThreadConfigurationChanged?.(hostId, tid),
+    onConnection: (online) => onConnection?.(hostId, online),
+    onReset: (epoch, full) => onReset?.(hostId, epoch, full),
+  });
+  const provider: RemotePeerProvider = {
+    source: (candidate) => (candidate === hostId ? source : undefined),
+    get onThreadChanged() {
+      return onThreadChanged;
+    },
+    set onThreadChanged(fn) {
+      onThreadChanged = fn;
+    },
+    get onThreadConfigurationChanged() {
+      return onThreadConfigurationChanged;
+    },
+    set onThreadConfigurationChanged(fn) {
+      onThreadConfigurationChanged = fn;
+    },
+    get onReset() {
+      return onReset;
+    },
+    set onReset(fn) {
+      onReset = fn;
+    },
+    get onConnection() {
+      return onConnection;
+    },
+    set onConnection(fn) {
+      onConnection = fn;
+    },
+  };
+  const summaries: Array<{ sessionId: string; projections: { values: Record<string, unknown> } }> =
+    [];
+  const events = new EventHub("peer-history-recovery");
+  events.emit = (event, ...args) => {
+    if (event === "api-session/added") {
+      summaries.push(args[0] as (typeof summaries)[number]);
+    }
+  };
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [{ hostId, online: true, epoch: channel.epoch, displayName: "R2C12703-zcw.local" }];
+      }
+      if (op.kind === "rename") return {};
+      return [];
+    },
+    undefined,
+    provider,
+  );
+  const rpc = new RpcRegistry();
+  rpc.register("session/rename", () => {
+    throw new Error("must not route locally");
+  });
+  const streams = new StreamRegistry();
+  let route: Parameters<StreamRegistry["routeSessions"]>[0] | undefined;
+  streams.routeSessions = (value) => {
+    route = value;
+  };
+  remote.install(rpc, streams);
+  return {
+    channel,
+    row,
+    source,
+    remote,
+    rpc,
+    route: route!,
+    summaries,
+    triggerConfigChanged: () => onThreadConfigurationChanged?.(hostId, threadId),
+    triggerReset: (epoch: string, full: boolean) => onReset?.(hostId, epoch, full),
+  };
+}
+
+it("replays cleared remoteHistoryError on session/control reconnect and clears it even on readPeer early return during needsInspect", async (t) => {
+  const hostId = "remote-peer:replay-and-early-return";
+  const threadId = "peer-thread-1";
+  const sessionId = remoteSessionId(hostId, threadId);
+  const f = createPeerRemoteFixture(hostId, threadId);
+  t.after(() => {
+    f.remote.close();
+    f.source.close();
+  });
+
+  await f.remote.refresh(hostId);
+  const initialView = await f.remote.read(sessionId, true);
+  assert.equal(initialView.log.projections.remoteHistoryError, null);
+
+  // Trigger HTTP 502 while view exists -> sets remoteHistoryError projection on view & summary.
+  const baseSnapshot = f.channel.realtime.snapshot.bind(f.channel.realtime);
+  let failNextSnapshot = true;
+  f.channel.realtime.snapshot = async (tid, opts) => {
+    if (failNextSnapshot) {
+      failNextSnapshot = false;
+      throw new RpcError("remote/request-failed", "Remote peer returned HTTP 502", {
+        httpStatus: 502,
+      });
+    }
+    return baseSnapshot(tid, opts);
+  };
+  await assert.rejects(() => f.remote.read(sessionId, true), /HTTP 502/);
+  assert.deepEqual(initialView.log.projections.remoteHistoryError, {
+    code: "remote/request-failed",
+    message: "Remote peer returned HTTP 502",
+  });
+
+  // Next readPeer succeeds in history.refresh(), then blocks in codexhost/thread/inspect and hits
+  // an early return when handlePeerReset bumps peerResetRevisions mid-inspect.
+  let inspectStarted!: () => void;
+  const waitInspect = new Promise<void>((resolve) => {
+    inspectStarted = resolve;
+  });
+  let releaseInspect!: () => void;
+  const blockInspect = new Promise<void>((resolve) => {
+    releaseInspect = resolve;
+  });
+  const baseRequest = f.channel.request.bind(f.channel);
+  let blockNextInspect = true;
+  f.channel.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/inspect" && blockNextInspect) {
+      blockNextInspect = false;
+      inspectStarted();
+      await blockInspect;
+    }
+    return baseRequest<T>(method, params);
+  };
+
+  // Invalidate peerInspected via configuration-changed so needsInspect runs on the next readPeer;
+  // then fire reset mid-inspect so readPeer returns early right after inspect resolves.
+  f.triggerConfigChanged();
+  f.summaries.length = 0;
+  const readPromise = f.remote.read(sessionId, true);
+  await waitInspect;
+  f.triggerReset(f.channel.epoch, true);
+  releaseInspect();
+  await readPromise;
+
+  // Even though readPeer took the early return after needsInspect, remoteHistoryError MUST be cleared.
+  assert.equal(initialView.log.projections.remoteHistoryError, null);
+  assert.equal(
+    f.summaries.filter((s) => s.sessionId === sessionId).at(-1)?.projections.values
+      .remoteHistoryError,
+    null,
+  );
+
+  // Reconnecting session/control must replay remoteHistoryError: null so a browser that missed
+  // the live clearing frame while disconnected clears its stale banner immediately.
+  const controlFrames: unknown[] = [];
+  const controlClosers: Array<() => void> = [];
+  const controlSink: StreamSink = {
+    id: "control-reconnect",
+    closed: false,
+    push: (frame) => controlFrames.push(frame),
+    end() {},
+    fail() {},
+    onClose: (fn) => controlClosers.push(fn),
+  };
+  await f.route("session/control", {}, controlSink, async (wrapped) => {
+    wrapped.push({ type: "baseline", value: { projections: {} } });
+  });
+  assert.ok(
+    controlFrames.some(
+      (frame) =>
+        typeof frame === "object" &&
+        frame !== null &&
+        (frame as Record<string, unknown>).type === "projection" &&
+        (frame as Record<string, unknown>).sessionId === sessionId &&
+        (frame as Record<string, unknown>).key === "remoteHistoryError" &&
+        (frame as Record<string, unknown>).value === null,
+    ),
+    "session/control reconnect must replay remoteHistoryError: null for peer sessions",
+  );
+  for (const close of controlClosers) close();
+});
+
+it("keeps followPeer SWR alive on transient 502 and self-heals via bounded recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hostId = "remote-peer:swr-self-heal";
+  const threadId = "peer-thread-swr";
+  const sessionId = remoteSessionId(hostId, threadId);
+  const f = createPeerRemoteFixture(hostId, threadId);
+  t.after(() => {
+    f.remote.close();
+    f.source.close();
+  });
+
+  await f.remote.refresh(hostId);
+
+  // Warm the Peer view via an initial followPeer so the second follow takes the SWR cachedView path.
+  const warmClosers: Array<() => void> = [];
+  const warmSink: StreamSink = {
+    id: "warm",
+    closed: false,
+    push() {},
+    end() {},
+    fail(code, msg) {
+      throw new Error(`unexpected warm fail: ${code} ${msg}`);
+    },
+    onClose: (fn) => warmClosers.push(fn),
+  };
+  await f.route(
+    "session/follow",
+    { request: { address: { sessionId }, assistantStream: true } },
+    warmSink,
+    async () => {},
+  );
+  for (const close of warmClosers) close();
+
+  // Next snapshot (SWR background reconcile) fails with HTTP 502; subsequent recovery read succeeds
+  // with a new turn.
+  const baseSnapshot = f.channel.realtime.snapshot.bind(f.channel.realtime);
+  let snapshotFailsRemaining = 1;
+  let snapshotCalls = 0;
+  f.channel.realtime.snapshot = async (tid, opts) => {
+    snapshotCalls += 1;
+    if (snapshotFailsRemaining > 0) {
+      snapshotFailsRemaining -= 1;
+      throw new RpcError("remote/request-failed", "Remote peer returned HTTP 502", {
+        httpStatus: 502,
+      });
+    }
+    return baseSnapshot(tid, opts);
+  };
+
+  let swrFailed = false;
+  const swrFrames: unknown[] = [];
+  const swrClosers: Array<() => void> = [];
+  const swrSink: StreamSink = {
+    id: "swr",
+    closed: false,
+    push: (frame) => swrFrames.push(frame),
+    end() {},
+    fail() {
+      swrFailed = true;
+    },
+    onClose: (fn) => swrClosers.push(fn),
+  };
+  await f.route(
+    "session/follow",
+    { request: { address: { sessionId }, assistantStream: true } },
+    swrSink,
+    async () => {},
+  );
+
+  // Let setImmediate SWR reconcile run and fail with HTTP 502.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(swrFailed, false, "transient 502 on SWR reconcile must not fail the live stream");
+  assert.equal(snapshotCalls, 1);
+  assert.match(JSON.stringify(swrFrames), /Remote peer returned HTTP 502/);
+
+  // Peer recovers with a new reply; advance 2s recovery timer and verify automatic healing.
+  f.row.turns.push(turn("t-1", "completed", "recovered after 502"));
+  swrFrames.length = 0;
+  t.mock.timers.tick(2_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(snapshotCalls, 2);
+  assert.match(JSON.stringify(swrFrames), /recovered after 502/);
+  assert.match(JSON.stringify(swrFrames), /"remoteHistoryError"[^}]*null/);
+  for (const close of swrClosers) close();
+
+  // Persistent 502 on a non-watch post-mutation read stops after bounded recovery attempts.
+  // First snapshot serves the pre-rename read; subsequent post-rename read + 2 retries fail with 502.
+  snapshotCalls = 0;
+  let failAfterFirstCall = true;
+  f.channel.realtime.snapshot = async (tid, opts) => {
+    snapshotCalls += 1;
+    if (failAfterFirstCall && snapshotCalls >= 2) {
+      throw new RpcError("remote/request-failed", "Remote peer returned HTTP 502", {
+        httpStatus: 502,
+      });
+    }
+    return baseSnapshot(tid, opts);
+  };
+  const renamed = await f.rpc.dispatch("session/rename", {
+    args: { request: { sessionId, title: "Updated Title" } },
+  });
+  assert.ok(renamed.ok);
+  assert.equal(snapshotCalls, 2);
+  t.mock.timers.tick(2_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(snapshotCalls, 3);
+  t.mock.timers.tick(5_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(snapshotCalls, 4);
+  t.mock.timers.tick(60_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(snapshotCalls, 4, "bounded recovery must stop after exhausting its retry budget");
+  failAfterFirstCall = false;
 });

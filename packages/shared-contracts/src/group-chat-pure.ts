@@ -602,6 +602,8 @@ export interface ParsedGroupContextEntry {
   readonly from: string;
   readonly senderType?: "user" | "agent" | "system";
   readonly private?: boolean;
+  readonly scheduled?: boolean;
+  readonly scheduleName?: string;
   readonly content: string;
 }
 
@@ -674,11 +676,15 @@ export function parseGroupContextMessage(text: string): ParsedGroupContextMessag
           ? "user"
           : "agent";
     const isPrivate = readXmlAttribute(attrs, "private") === "true";
+    const isScheduled = readXmlAttribute(attrs, "scheduled") === "true";
+    const scheduleName = readXmlAttribute(attrs, "schedule_name");
     messages.push({
       ...(seq === undefined ? {} : { seq }),
       from,
       senderType,
       ...(isPrivate ? { private: true } : {}),
+      ...(isScheduled ? { scheduled: true } : {}),
+      ...(scheduleName !== undefined ? { scheduleName } : {}),
       content: unescapeGroupXml(rawContent),
     });
   }

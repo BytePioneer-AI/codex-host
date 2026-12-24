@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
+import { createWebSchedules } from "./schedules.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
@@ -609,8 +610,7 @@ if (!values["safe-mode"]) {
           "/index.html",
           "/extensions",
           "/favicon.ico",
-          "/favicon.svg",
-          "/favicon-dark.svg",
+          "/favicon-32.png",
           "/manifest.webmanifest",
           "/apple-touch-icon.png",
           "/apple-touch-icon-precomposed.png",
@@ -902,19 +902,9 @@ new WebGit(
 ).register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),
-  uploadGroupAttachment: (peer, roomId, chunks, name, imageMediaType, contentLength) =>
-    peerAttachments.uploadGroupAttachment(
-      peer,
-      roomId,
-      chunks,
-      name,
-      imageMediaType,
-      contentLength,
-    ),
-  serveGroupImage: (peer, attachmentId, request, response) =>
-    peerAttachments.serveGroupImage(peer, attachmentId, request, response),
-  serveGroupDownload: (peer, attachmentId, name, request, response) =>
-    peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
+  uploadGroupAttachment: (...args) => peerAttachments.uploadGroupAttachment(...args),
+  serveGroupImage: (...args) => peerAttachments.serveGroupImage(...args),
+  serveGroupDownload: (...args) => peerAttachments.serveGroupDownload(...args),
 };
 const groups = new WebGroups(
   chHost,
@@ -952,6 +942,8 @@ sessions.setHiddenGroupVisibilityProvider(
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 groups.register(rpc);
+const schedules = createWebSchedules(chHost, events, peerManager);
+schedules.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 notifications.register(rpc);
@@ -1720,6 +1712,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await preferences?.close();
       roles.close();
       groups.close();
+      schedules.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

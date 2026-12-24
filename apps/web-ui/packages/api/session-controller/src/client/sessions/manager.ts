@@ -498,7 +498,14 @@ export class SessionManager {
         if (controller.signal.aborted) return;
         if (result.ok) {
           if (result.value !== null) {
-            store.seed({ ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) });
+            // A concurrent frame may have updated same-seq keys while the RPC was in flight;
+            // only let a fresh baseline override equal-seq rows.
+            store.seed(
+              { ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) },
+              undefined,
+              undefined,
+              store.revision === initialRevision,
+            );
           } else if (store.revision === initialRevision) {
             // A later frame proves existence independently of an earlier missing read.
             store.clear();

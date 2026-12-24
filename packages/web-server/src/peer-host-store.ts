@@ -89,6 +89,25 @@ export function formatRelayV2PeerOrigin(config: RemotePeerRelayV2Config): string
   return `relay-v2://${config.hostId}@${hostPort}${basePath}`;
 }
 
+export function withRelayV2Url(
+  record: PeerRecord,
+  relayUrl: string,
+  trustDomain?: RemotePeerRelayV2Config["trustDomain"],
+): PeerRecord {
+  if (!record.relayV2) return record;
+  const nextRelayV2: RemotePeerRelayV2Config = {
+    ...record.relayV2,
+    relayUrl,
+    ...(trustDomain !== undefined ? { trustDomain } : {}),
+  };
+  return {
+    ...record,
+    relayV2: nextRelayV2,
+    origin: formatRelayV2PeerOrigin(nextRelayV2),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function formatSshPeerOrigin(
   ssh: Pick<RemotePeerSshConfig, "host" | "port" | "user">,
 ): string {

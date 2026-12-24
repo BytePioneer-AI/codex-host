@@ -99,8 +99,8 @@
     <string name="notify_error">Task failed</string>
     <string name="notify_settings">Notifications</string>
     <string name="notify_master">Background notifications</string>
-    <string name="notify_follow">Follows the active direct computer (%1$s) for completed, failed, or waiting tasks. HTTP sends tokens in cleartext; use trusted networks only.</string>
-    <string name="notify_no_host">No direct connection</string>
+    <string name="notify_follow">Follows the active computer (%1$s) over direct or encrypted Relay v2 connections for completed, failed, or waiting tasks. HTTP sends tokens in cleartext; use trusted networks only.</string>
+    <string name="notify_no_host">No active computer</string>
     <string name="notify_system_settings">System settings</string>
     <string name="notify_battery">Battery optimization exemption</string>
     <string name="notify_open_settings">Open</string>

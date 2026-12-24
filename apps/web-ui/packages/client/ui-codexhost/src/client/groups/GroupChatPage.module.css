@@ -1828,6 +1828,40 @@
   color: var(--dsw-alias-state-warn-secondary);
 }
 
+.scheduleBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
+  color: var(--dsw-alias-link);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  line-height: 1;
+  box-sizing: border-box;
+}
+
+.scheduleBadge svg {
+  flex: none;
+}
+
+.scheduleBadgeText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheduleBadgeUser {
+  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
+}
+
 .mentionChip {
   display: inline;
   padding: 1px 6px;

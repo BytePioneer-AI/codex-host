@@ -97,7 +97,7 @@ import { prepareSteerReceipt, promptParts } from "./prompt-input.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import {
   AntigravityBackgroundWaitDetector,
-  readLatestAntigravityTranscriptTail,
+  createAntigravityTranscriptTailReader,
 } from "./background-wait.js";
 import { resolveAntigravityExecutable } from "./command.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
@@ -588,6 +588,7 @@ export class AntigravitySession implements HarnessSession {
       this.#pending.size > 0 ||
       this.#hasActiveDetachedWork() ||
       this.#schedules.hasActiveSchedules() ||
+      this.#schedules.hasBlockingBackgroundCommands() ||
       Boolean(this.#transport?.hasParkedPrompt?.())
     );
   }
@@ -1948,9 +1949,10 @@ export class AntigravitySession implements HarnessSession {
       const before = this.#confirmedCount;
       turn.dbPath = file;
       const transcriptPath = antigravityTranscriptPath(ref.nativeSessionId, home);
-      const [compactionAfterStep, initialTail] = await Promise.all([
+      const tailReader = createAntigravityTranscriptTailReader(transcriptPath);
+      const [compactionAfterStep] = await Promise.all([
         readNativeStepWatermark(file),
-        readLatestAntigravityTranscriptTail(transcriptPath).catch(() => null),
+        tailReader.prime().catch(() => null),
       ]);
       if (!this.#isCurrent(turn)) return;
       if (turn.cancelled) {
@@ -1983,21 +1985,15 @@ export class AntigravitySession implements HarnessSession {
       const parkedWait = new Promise<"parked">((resolve) => {
         resolveParkedWait = () => resolve("parked");
       });
-      let initialTailPending = true;
-      const readTranscriptTail = () => {
-        if (initialTailPending) {
-          initialTailPending = false;
-          return Promise.resolve(initialTail);
-        }
-        return readLatestAntigravityTranscriptTail(transcriptPath);
-      };
       turn.backgroundWait = new AntigravityBackgroundWaitDetector({
-        readTail: readTranscriptTail,
+        readTail: () => tailReader.read(),
+        onTailRead: (tail) => this.#schedules.reconcileCompletedTaskIds(tail.completedTaskIds),
         canSettle: () =>
           this.#isCurrent(turn) &&
           !turn.cancelled &&
           turn.promptPhase === "submitted" &&
           this.#schedules.hasBlockingSchedules() &&
+          !this.#schedules.hasBlockingBackgroundCommands() &&
           !this.#subagents.running &&
           this.#pending.size === 0 &&
           !(turn.tracker?.hasActiveNonDaemonTools() ?? false),

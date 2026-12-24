@@ -33,6 +33,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-sidebar-files/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-right/test/*.test.ts",
   "apps/web-ui/packages/client/ui-theme/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-tool/test/*.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/activity-view.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/delegated-completion-ack.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/navigation-history.test.ts",

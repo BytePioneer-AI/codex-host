@@ -924,4 +924,163 @@ describe("Delegation steering through CLI and Host", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("resumes on consecutive sends to an official Thread on this Host", async () => {
+    let api: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (value) => {
+        api = value;
+        return undefined;
+      },
+    });
+    await bindOfficialThread(fixture, "open-native-thread");
+    if (!api) throw new Error("Missing Delegation API");
+    const methods: string[] = [];
+    let turnCounter = 0;
+    let buffer = "";
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      let newline = buffer.indexOf("\n");
+      while (newline !== -1) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) {
+          newline = buffer.indexOf("\n");
+          continue;
+        }
+        const req = JSON.parse(line) as { id?: number | string; method?: string };
+        if (req.method) methods.push(req.method);
+        if (req.method === "initialize") {
+          fixture.official.stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+        } else if (req.method === "thread/read") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: req.id,
+              result: {
+                thread: {
+                  id: "open-native-thread",
+                  status: { type: "idle" },
+                  turns: [],
+                },
+              },
+            })}\n`,
+          );
+        } else if (req.method === "thread/resume") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: req.id,
+              result: {
+                thread: {
+                  id: "open-native-thread",
+                  status: { type: "idle" },
+                  turns: [],
+                },
+              },
+            })}\n`,
+          );
+        } else if (req.method === "turn/start") {
+          turnCounter += 1;
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: req.id,
+              result: { turn: { id: `turn-${turnCounter}`, status: "inProgress" } },
+            })}\n`,
+          );
+        }
+        newline = buffer.indexOf("\n");
+      }
+    });
+    try {
+      // First send resumes because this Host has not subscribed to the thread yet.
+      await expect(
+        api.send({ threadId: "open-native-thread", message: "first run" }),
+      ).resolves.toMatchObject({ threadId: "open-native-thread", harnessId: "codex" });
+      expect(methods.filter((m) => m === "thread/resume")).toHaveLength(1);
+
+      // Mark the first turn completed so the thread becomes idle again.
+      fixture.official.stdout.write(
+        `${JSON.stringify({
+          method: "turn/completed",
+          params: {
+            threadId: "open-native-thread",
+            turn: { id: "turn-1", status: "completed" },
+          },
+        })}\n`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Second send also re-subscribes via thread/resume before starting the next Turn.
+      await expect(
+        api.send({ threadId: "open-native-thread", message: "second run" }),
+      ).resolves.toMatchObject({ threadId: "open-native-thread", harnessId: "codex" });
+      expect(methods.filter((m) => m === "thread/resume")).toHaveLength(2);
+      expect(methods.filter((m) => m === "turn/start")).toHaveLength(2);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("surfaces a clear writerConflict detail when thread/resume hits another active writer", async () => {
+    let api: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (value) => {
+        api = value;
+        return undefined;
+      },
+    });
+    await bindOfficialThread(fixture, "locked-thread");
+    if (!api) throw new Error("Missing Delegation API");
+    let buffer = "";
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      let newline = buffer.indexOf("\n");
+      while (newline !== -1) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) {
+          newline = buffer.indexOf("\n");
+          continue;
+        }
+        const req = JSON.parse(line) as { id?: number | string; method?: string };
+        if (req.method === "initialize") {
+          fixture.official.stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+        } else if (req.method === "thread/read") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: req.id,
+              result: {
+                thread: {
+                  id: "locked-thread",
+                  status: { type: "notLoaded" },
+                  turns: [],
+                },
+              },
+            })}\n`,
+          );
+        } else if (req.method === "thread/resume") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: req.id,
+              error: {
+                code: -32600,
+                message: "thread locked-thread already has an active writer",
+              },
+            })}\n`,
+          );
+        }
+        newline = buffer.indexOf("\n");
+      }
+    });
+    try {
+      await expect(
+        api.send({ threadId: "locked-thread", message: "scheduled ping" }),
+      ).rejects.toMatchObject({
+        code: "DELEGATION_FAILED",
+        message: expect.stringContaining("Close this Thread in the other client or process"),
+        details: expect.objectContaining({ notStarted: true, writerConflict: true }),
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

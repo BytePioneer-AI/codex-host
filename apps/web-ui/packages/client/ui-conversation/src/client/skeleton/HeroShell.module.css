@@ -79,6 +79,11 @@
   display: inline;
 }
 
+:global([data-phone]) .fishHitbox,
+:global([data-phone]) .previewBadge {
+  display: none;
+}
+
 /* Keep hover detection on a stationary box while the mark moves within it;
    hover rules target the hitbox so a slot-occupant mark swims too. */
 .fishHitbox {

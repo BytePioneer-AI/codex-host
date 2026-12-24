@@ -295,6 +295,26 @@ export async function runDelegationCli(input: {
         await runGroupCli({
           command,
           arguments: rest,
+          cwd: process.cwd(),
+          stdin: input.stdin,
+          callerThreadId: callerThreadId(environment),
+          request: (path, body) =>
+            requestRuntime({
+              environment,
+              path,
+              body,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            }),
+        }),
+      );
+      return 0;
+    }
+    if (group === "schedule") {
+      const { runScheduleCli } = await import("./schedule-cli.js");
+      output.write(
+        await runScheduleCli({
+          command,
+          arguments: rest,
           stdin: input.stdin,
           callerThreadId: callerThreadId(environment),
           request: (path, body) =>

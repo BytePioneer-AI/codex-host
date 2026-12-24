@@ -33,6 +33,7 @@ export const COMMAND_PALETTE_SHORTCUT_ID = "commandPalette.open" as ShortcutComm
 export interface RegisterCommandPaletteOptions {
   readonly rolesPanelId: MainPanelId;
   readonly groupChatPanelId: MainPanelId;
+  readonly schedulesPanelId: MainPanelId;
   readonly importPanelId: MainPanelId;
 }
 
@@ -106,6 +107,22 @@ function createSettingsAndPanelsSnapshot(
         category: "panel",
         panelId: options.groupChatPanelId,
         keywords: ["groups", "group chat", "rooms", "群聊"],
+      },
+      {
+        id: options.schedulesPanelId,
+        title: t("panel.schedules"),
+        category: "panel",
+        panelId: options.schedulesPanelId,
+        keywords: [
+          "schedules",
+          "cron",
+          "timer",
+          "recurring",
+          "automation",
+          "定时",
+          "定时任务",
+          "计划任务",
+        ],
       },
       {
         id: options.importPanelId,

@@ -693,5 +693,80 @@ describe("Kimi Code History & Diff", () => {
       expect(turn.completedAtMs).toBe(5500);
       expect(turn.outcome.status).toBe("cancelled");
     });
+
+    it("validates event turnId strictly as a non-negative safe integer and falls back cleanly", async () => {
+      const wire = [
+        JSON.stringify({
+          type: "context.append_loop_event",
+          event: {
+            type: "content.part",
+            turnId: "abc",
+            part: { type: "text", text: "empty-fallback" },
+          },
+        }),
+        JSON.stringify({
+          type: "turn.prompt",
+          turnId: 1,
+          input: [{ type: "text", text: "turn one" }],
+        }),
+        ...["abc", "12abc", "-1", "1.5", "", "99999999999999999999", null, -1, 1.5, 1e20].map(
+          (invalidTurnId, index) =>
+            JSON.stringify({
+              type: "context.append_loop_event",
+              event: {
+                type: "content.part",
+                turnId: invalidTurnId,
+                part: { type: "text", text: `bad-${index}` },
+              },
+            }),
+        ),
+        JSON.stringify({
+          type: "context.append_loop_event",
+          event: {
+            type: "content.part",
+            turnId: "2",
+            part: { type: "text", text: "string-two" },
+          },
+        }),
+        JSON.stringify({
+          type: "context.append_loop_event",
+          event: {
+            type: "content.part",
+            turnId: " 3 ",
+            part: { type: "text", text: "trimmed-three" },
+          },
+        }),
+      ].join("\n");
+
+      const snapshots = await parseKimiWireLog(wire, "s-turn-id-validation");
+      expect(snapshots.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
+        "turn:0",
+        "turn:1",
+        "turn:2",
+        "turn:3",
+      ]);
+      const turn0Text = snapshots[0]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      expect(turn0Text).toContain("empty-fallback");
+      const turn1Text = snapshots[1]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      for (let index = 0; index < 10; index += 1) {
+        expect(turn1Text).toContain(`bad-${index}`);
+      }
+      const turn2Text = snapshots[2]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      expect(turn2Text).toContain("string-two");
+      const turn3Text = snapshots[3]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      expect(turn3Text).toContain("trimmed-three");
+    });
   });
 });

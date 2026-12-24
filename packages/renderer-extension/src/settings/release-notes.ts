@@ -8,8 +8,137 @@ const DETAILS_OPEN_PATTERN = /^<details(\s+open)?\s*>$/iu;
 const DETAILS_CLOSE_PATTERN = /^<\/details>\s*$/iu;
 const SUMMARY_LINE_PATTERN = /^<summary>(.*?)<\/summary>\s*$/iu;
 const THEMATIC_BREAK_PATTERN = /^(?:---|___|\*\*\*)[ \t]*$/u;
+const BILINGUAL_SEPARATOR_PATTERN = /^---[ \t]*$/u;
 const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u;
 const INLINE_PATTERN = /(`+)((?:(?!\1).)+)\1|\*\*(.+?)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/gu;
+const HTML_TAG_PATTERN = /<[^>]+>/gu;
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(INLINE_PATTERN, (_match, _ticks, code, bold, linkLabel) => {
+      if (code !== undefined) return String(code);
+      if (bold !== undefined) return String(bold);
+      if (linkLabel !== undefined) return String(linkLabel);
+      return "";
+    })
+    .replace(HTML_TAG_PATTERN, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * Split bilingual release notes (Chinese preamble + `---` + English preamble)
+ * so the page shows the active UI language cleanly, falling back to full notes
+ * whenever no bilingual split is detected.
+ */
+export function selectLocalizedReleaseNotes(markdown: string, locale: string): string {
+  const normalized = markdown.replaceAll("\r\n", "\n").trim();
+  if (!normalized) return "";
+  const lines = normalized.split("\n");
+  let inFence = false;
+  let detailsDepth = 0;
+  let separatorIndex = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index] ?? "";
+    const trimmed = raw.trim();
+    if (FENCE_PATTERN.test(raw)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (DETAILS_OPEN_PATTERN.test(trimmed)) {
+      detailsDepth += 1;
+      continue;
+    }
+    if (DETAILS_CLOSE_PATTERN.test(trimmed)) {
+      detailsDepth = Math.max(0, detailsDepth - 1);
+      continue;
+    }
+    if (detailsDepth === 0 && BILINGUAL_SEPARATOR_PATTERN.test(raw)) {
+      const left = lines.slice(0, index).join("\n").trim();
+      const right = lines
+        .slice(index + 1)
+        .join("\n")
+        .trim();
+      if (left.length > 0 && right.length > 0) {
+        const leftHasCjk = CJK_PATTERN.test(left);
+        const rightLead = right.split("\n").find((line) => line.trim().length > 0) ?? "";
+        const rightStartsCjk = CJK_PATTERN.test(rightLead);
+        if (leftHasCjk !== rightStartsCjk) {
+          separatorIndex = index;
+          break;
+        }
+      }
+    }
+  }
+  if (separatorIndex < 0) return normalized;
+  const left = lines.slice(0, separatorIndex).join("\n").trim();
+  const right = lines
+    .slice(separatorIndex + 1)
+    .join("\n")
+    .trim();
+  const leftIsZh = CJK_PATTERN.test(left);
+  const preferZh = locale.toLowerCase().startsWith("zh");
+  if (preferZh) return leftIsZh ? left : right;
+  return leftIsZh ? right : left;
+}
+
+/** Extract a concise single-line summary from release notes for collapsed timeline items. */
+export function extractReleaseNotesSummary(markdown: string, maxLength = 160): string | null {
+  const normalized = markdown.replaceAll("\r\n", "\n").trim();
+  if (!normalized) return null;
+  const lines = normalized.split("\n");
+  const paragraph: string[] = [];
+  let inFence = false;
+  let detailsDepth = 0;
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (FENCE_PATTERN.test(raw)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (DETAILS_OPEN_PATTERN.test(trimmed)) {
+      detailsDepth += 1;
+      continue;
+    }
+    if (DETAILS_CLOSE_PATTERN.test(trimmed)) {
+      detailsDepth = Math.max(0, detailsDepth - 1);
+      continue;
+    }
+    if (detailsDepth > 0) continue;
+    if (!trimmed) {
+      if (paragraph.length > 0) break;
+      continue;
+    }
+    if (
+      HEADING_PATTERN.test(raw) ||
+      THEMATIC_BREAK_PATTERN.test(raw) ||
+      BLOCKQUOTE_PATTERN.test(raw) ||
+      UNORDERED_ITEM_PATTERN.test(raw) ||
+      ORDERED_ITEM_PATTERN.test(raw)
+    ) {
+      if (paragraph.length > 0) break;
+      continue;
+    }
+    paragraph.push(trimmed);
+  }
+  if (paragraph.length === 0) {
+    // Fall back to the first heading text if there is no lead paragraph.
+    for (const raw of lines) {
+      const heading = HEADING_PATTERN.exec(raw);
+      if (heading?.[2]) {
+        const cleaned = stripInlineMarkdown(heading[2]);
+        if (cleaned)
+          return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
+      }
+    }
+    return null;
+  }
+  const cleaned = stripInlineMarkdown(paragraph.join(" "));
+  if (!cleaned) return null;
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
+}
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 

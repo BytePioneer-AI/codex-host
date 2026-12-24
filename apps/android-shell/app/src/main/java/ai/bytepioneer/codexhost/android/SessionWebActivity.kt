@@ -9,6 +9,7 @@ import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
@@ -34,14 +35,17 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
+import ai.bytepioneer.codexhost.android.core.InitialNotificationOnboardingAction
 import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
+import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
@@ -61,6 +65,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class SessionWebActivity : NativeActivity() {
     private enum class SessionState { CONNECTING, CONNECTED, ERROR }
@@ -137,15 +142,18 @@ internal class SessionWebActivity : NativeActivity() {
 
     private val uploads = AttachmentPicker(this) { tell(R.string.picker_error) }
     private val pendingAudioPermissionRequests = mutableListOf<PermissionRequest>()
+    private val pendingNativeAudioPermissionCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var pendingAudioPermissionWebView: WebView? = null
     private var audioPermissionInFlight = false
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         audioPermissionInFlight = false
         val requests = pendingAudioPermissionRequests.toList()
+        val nativeCallbacks = pendingNativeAudioPermissionCallbacks.toList()
         val owner = pendingAudioPermissionWebView
         pendingAudioPermissionRequests.clear()
+        pendingNativeAudioPermissionCallbacks.clear()
         pendingAudioPermissionWebView = null
-        if (requests.isEmpty()) return@registerForActivityResult
+        if (requests.isEmpty() && nativeCallbacks.isEmpty()) return@registerForActivityResult
         val canGrant =
             granted &&
             !isFinishing &&
@@ -161,12 +169,47 @@ internal class SessionWebActivity : NativeActivity() {
                 runCatching { request.deny() }
             }
         }
+        for (callback in nativeCallbacks) {
+            runCatching { callback(canGrant) }
+        }
     }
+    private var notificationOnboardingInFlight = false
+    private var pendingOnboardingHost: String? = null
+    private var pendingOnboardingNetwork: Network? = null
+    private var pendingOnboardingRequiresPinnedNetwork = false
+    private val notificationOnboardingPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            notificationOnboardingInFlight = false
+            val host = pendingOnboardingHost
+            val network = pendingOnboardingNetwork
+            val requiresPinnedNetwork = pendingOnboardingRequiresPinnedNetwork
+            pendingOnboardingHost = null
+            pendingOnboardingNetwork = null
+            pendingOnboardingRequiresPinnedNetwork = false
+            if (
+                !granted ||
+                host == null ||
+                isFinishing ||
+                isDestroyed ||
+                failed ||
+                revoked ||
+                TaskNotifications.current != host ||
+                TaskNotifications.needsConfirmation(this) ||
+                TaskNotifications.isInvalid(host)
+            ) {
+                return@registerForActivityResult
+            }
+            if (requiresPinnedNetwork && TaskNotifications.activeNetwork(this) != network) {
+                return@registerForActivityResult
+            }
+            TaskNotifications.confirmAndEnable(this)
+        }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (origin?.secure == true && sessionState == SessionState.CONNECTED && !failed && !revoked) {
+            val secureTarget = if (activeRelayV2 != null) activeRelayOrigin?.secure == true else origin?.secure == true
+            if (secureTarget && sessionState == SessionState.CONNECTED && !failed && !revoked) {
                 followConnectedHost()
             }
             maybeAutoReconnectOnNetwork()
@@ -218,6 +261,7 @@ internal class SessionWebActivity : NativeActivity() {
     private var themeSyncScriptInstalled = false
     private var mobileBridgeShimInstalled = false
     private var relayTransportBridge: NativeRelayTransportBridge? = null
+    private var voiceRecorderBridge: NativeVoiceRecorderBridge? = null
     private var wentToBackground = false
     private lateinit var id: String
     private lateinit var rootContainer: View
@@ -235,6 +279,7 @@ internal class SessionWebActivity : NativeActivity() {
     private lateinit var switchCoverButton: MaterialButton
     private lateinit var switcherSheet: HostSwitcherSheet
     private var origin: Origin? = null
+    private var committedRelayPath: String? = null
     private var activeRelayV2: RelayV2Profile? = null
     private var activeRelayOrigin: Origin? = null
     private var clientCertJob: Job? = null
@@ -295,6 +340,11 @@ internal class SessionWebActivity : NativeActivity() {
         connectivity?.let {
             observingNetwork = runCatching { it.registerDefaultNetworkCallback(networkListener) }.isSuccess
         }
+        lifecycleScope.launch {
+            DirectNotificationService.readyRelayHost.collect { ready ->
+                if (ready != null) deliverPendingRelayNotification(recovering = true)
+            }
+        }
         updatePillStatusDot()
         refreshHostUi()
         connect()
@@ -312,6 +362,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun handleHostIntent(intent: Intent) {
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
         if (targetId.isBlank() || runCatching { store.get(targetId) }.getOrNull() == null) return
+        notifications.delivery.reset()
         setIntent(intent)
         switchToHost(targetId)
     }
@@ -335,6 +386,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onStop() {
         wentToBackground = true
+        voiceRecorderBridge?.onBackground()
         super.onStop()
     }
 
@@ -346,7 +398,10 @@ internal class SessionWebActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         notifications.resume(id)
-        if (sessionState == SessionState.CONNECTED && !failed && !revoked) followConnectedHost()
+        if (sessionState == SessionState.CONNECTED && !failed && !revoked) {
+            followConnectedHost()
+            maybeRunInitialNotificationOnboarding()
+        }
         refreshHostUi()
         if (reconnectOnResume && !revoked) {
             reconnectOnResume = false
@@ -354,6 +409,7 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             maybeAutoReconnectOnNetwork()
         }
+        deliverPendingRelayNotification(recovering = true)
         ApkUpdater.resumePendingInstall(this)
     }
 
@@ -394,10 +450,75 @@ internal class SessionWebActivity : NativeActivity() {
             }
     }
 
+    private fun canFollowConnectedHost(): Boolean = if (activeRelayV2 != null) {
+        activeRelayOrigin?.secure == true
+    } else {
+        origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
+    }
+
     private fun followConnectedHost() {
         if (!notifications.resumed) return
-        val allowed = origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
-        TaskNotifications.follow(this, id.takeIf { activeRelayV2 == null && allowed })
+        TaskNotifications.follow(this, id.takeIf { canFollowConnectedHost() })
+    }
+
+    private fun maybeRunInitialNotificationOnboarding() {
+        if (
+            !notifications.resumed ||
+            isFinishing ||
+            isDestroyed ||
+            failed ||
+            revoked ||
+            sessionState != SessionState.CONNECTED ||
+            audioPermissionInFlight ||
+            notificationOnboardingInFlight
+        ) {
+            return
+        }
+        val hostAllowed = canFollowConnectedHost()
+        if (!hostAllowed) return
+        if (TaskNotifications.enabled(this)) {
+            if (!TaskNotifications.isInitialOnboardingDone(this)) {
+                TaskNotifications.markInitialOnboardingDone(this)
+            }
+            return
+        }
+        if (TaskNotifications.isInvalid(id)) return
+        val prefs = TaskNotifications.prefs(this)
+        val runtimePermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        val action = NotificationPolicy.initialNotificationOnboardingAction(
+            hostAllowed = hostAllowed,
+            alreadyOnboarded = TaskNotifications.isInitialOnboardingDone(this),
+            notificationsEnabled = TaskNotifications.enabled(this),
+            needsNetworkConfirmation = TaskNotifications.needsConfirmation(this),
+            sdkInt = Build.VERSION.SDK_INT,
+            runtimePermissionGranted = runtimePermissionGranted,
+            systemNotificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled(),
+            permissionAlreadyRequested = prefs.getBoolean("requested", false),
+        )
+        when (action) {
+            InitialNotificationOnboardingAction.NONE -> Unit
+            InitialNotificationOnboardingAction.AUTO_ENABLE -> {
+                TaskNotifications.markInitialOnboardingDone(this)
+                TaskNotifications.confirmAndEnable(this)
+            }
+            InitialNotificationOnboardingAction.REQUEST_PERMISSION -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+                TaskNotifications.markInitialOnboardingDone(this)
+                prefs.edit().putBoolean("requested", true).apply()
+                pendingOnboardingHost = id
+                pendingOnboardingNetwork = TaskNotifications.activeNetwork(this)
+                pendingOnboardingRequiresPinnedNetwork = activeRelayV2 == null && origin?.secure == false
+                notificationOnboardingInFlight = true
+                if (runCatching { notificationOnboardingPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }.isFailure) {
+                    notificationOnboardingInFlight = false
+                    pendingOnboardingHost = null
+                    pendingOnboardingNetwork = null
+                    pendingOnboardingRequiresPinnedNetwork = false
+                }
+            }
+        }
     }
 
     private fun refreshHostUi() {
@@ -411,10 +532,30 @@ internal class SessionWebActivity : NativeActivity() {
         intent.removeExtra(DirectNotificationService.ROOM)
     }
 
+    // A page can announce a listener before the native encrypted subscription is ready.
+    private fun deliverPendingRelayNotification(recovering: Boolean = false) {
+        val relay = activeRelayV2 ?: return
+        if (!notifications.resumed || !notifications.delivery.canSend(recovering)) return
+        if (intent.data?.scheme != "codexhost" || intent.getStringExtra(EXTRA_ID) != id) return
+        val entry = origin ?: return
+        if (TaskNotifications.current != id) return
+        val ready = DirectNotificationService.readyRelayHost.value
+        val allowed = NotificationPolicy.canDeliverRelay(
+            id, relay, ready, entry, committedRelayPath, notifications.supportsReceipt,
+        )
+        if (allowed) {
+            notifications.open(intent, relay = true)
+        }
+    }
+
     private fun switchToHost(targetId: String) {
         switcherSheet.dismiss()
         if (targetId == id && !revoked && !failed) {
             if (intent.data?.scheme != "codexhost") return
+            if (activeRelayV2 != null && web != null) {
+                deliverPendingRelayNotification()
+                return
+            }
             if (notifications.open(intent)) {
                 if (!notifications.supportsReceipt) clearNotificationTarget()
                 return
@@ -577,7 +718,13 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
-        notifications.install(view, selected, { web === view }, ::clearNotificationTarget)
+        notifications.install(
+            view,
+            selected,
+            { web === view },
+            ::clearNotificationTarget,
+            onListen = { deliverPendingRelayNotification() },
+        )
         val hostSwitcherBridge = AndroidHostSwitcherBridge(view, themeGeneration)
         view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.HOST_SWITCHER_BRIDGE_NAME)
         if (!mobileBridgeShimInstalled) {
@@ -595,6 +742,21 @@ internal class SessionWebActivity : NativeActivity() {
             } else {
                 bridge.destroy()
             }
+        }
+        val voiceBridge = NativeVoiceRecorderBridge(
+            context = applicationContext,
+            entryOrigin = selected,
+            hasAudioPermission = {
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            },
+            requestAudioPermission = { callback ->
+                requestNativeAudioPermission(view, callback)
+            },
+        )
+        if (voiceBridge.install(view) { web === view && !failed && !isFinishing && !isDestroyed }) {
+            voiceRecorderBridge = voiceBridge
+        } else {
+            voiceBridge.destroy()
         }
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
@@ -647,7 +809,7 @@ internal class SessionWebActivity : NativeActivity() {
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
                 runOnUiThread {
                     pendingAudioPermissionRequests.removeAll { it === request }
-                    if (pendingAudioPermissionRequests.isEmpty()) {
+                    if (pendingAudioPermissionRequests.isEmpty() && pendingNativeAudioPermissionCallbacks.isEmpty()) {
                         pendingAudioPermissionWebView = null
                     }
                 }
@@ -693,7 +855,12 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             if (view === web) {
-                notifications.reset()
+                committedRelayPath = null
+                val navigationId = if (relayV2 == null) {
+                    url.toHttpUrlOrNull()?.queryParameter("notificationClick")
+                } else null
+                notifications.reset(navigationId)
+                voiceRecorderBridge?.onPageReset()
             }
         }
 
@@ -704,11 +871,14 @@ internal class SessionWebActivity : NativeActivity() {
             reconnectOnResume = false
             sessionState = SessionState.CONNECTED
             followConnectedHost()
+            maybeRunInitialNotificationOnboarding()
             updatePillStatusDot()
             coverActive = false
             view.isVisible = true
             if (!opened && !switcherSheet.isShowing) view.requestFocus()
+            committedRelayPath = if (relayV2 != null) url.toHttpUrlOrNull()?.encodedPath else null
             notifications.refresh()
+            deliverPendingRelayNotification()
             revealWebViewOverCover()
             chromeThemeState.onPageCommitVisible(themeGeneration)?.let(::applyWebChromeTheme)
             if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
@@ -736,8 +906,10 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             if (web !== view || failed || !opened || Origin.parse(url) != selected) return
-            // Legacy pages only acknowledge delivery by finishing the target URL.
-            if (!notifications.supportsReceipt && intent.data?.scheme == "codexhost") clearNotificationTarget()
+            // Legacy direct pages only acknowledge delivery by finishing the target URL.
+            if (relayV2 == null && !notifications.supportsReceipt && intent.data?.scheme == "codexhost") {
+                clearNotificationTarget()
+            }
             if (pageFinishedAtMillis == null) {
                 pageFinishedAtMillis = SystemClock.elapsedRealtime()
             }
@@ -802,6 +974,14 @@ internal class SessionWebActivity : NativeActivity() {
                     // Unlike cancel(), ignore() lets the user retry without restarting the app.
                     request.ignore()
                 } else {
+                    relayOrigin?.let { origin ->
+                        TaskNotifications.rememberClientCertificate(
+                            this@SessionWebActivity,
+                            id,
+                            origin,
+                            identity,
+                        )
+                    }
                     request.proceed(identity.privateKey, identity.chain)
                 }
             }
@@ -975,6 +1155,7 @@ internal class SessionWebActivity : NativeActivity() {
         fallbackJob = null
         fallbackPillBar.isVisible = false
         clearPendingAudioPermissionRequests()
+        voiceRecorderBridge?.onPageReset()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
@@ -1077,24 +1258,57 @@ internal class SessionWebActivity : NativeActivity() {
         child.destroy()
     }
 
+    private fun requestNativeAudioPermission(ownerView: WebView, callback: (Boolean) -> Unit) {
+        runOnUiThread {
+            if (web !== ownerView || failed || coverActive || isFinishing || isDestroyed) {
+                callback(false)
+                return@runOnUiThread
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                callback(true)
+                return@runOnUiThread
+            }
+            if (pendingAudioPermissionWebView != null && pendingAudioPermissionWebView !== ownerView) {
+                clearPendingAudioPermissionRequests()
+            }
+            pendingNativeAudioPermissionCallbacks.add(callback)
+            pendingAudioPermissionWebView = ownerView
+            if (!audioPermissionInFlight) {
+                audioPermissionInFlight = true
+                if (runCatching { audioPermission.launch(Manifest.permission.RECORD_AUDIO) }.isFailure) {
+                    audioPermissionInFlight = false
+                    clearPendingAudioPermissionRequests()
+                }
+            }
+        }
+    }
+
     private fun clearPendingAudioPermissionRequests() {
-        if (pendingAudioPermissionRequests.isEmpty()) {
+        if (pendingAudioPermissionRequests.isEmpty() && pendingNativeAudioPermissionCallbacks.isEmpty()) {
             pendingAudioPermissionWebView = null
             return
         }
         val requests = pendingAudioPermissionRequests.toList()
+        val nativeCallbacks = pendingNativeAudioPermissionCallbacks.toList()
         pendingAudioPermissionRequests.clear()
+        pendingNativeAudioPermissionCallbacks.clear()
         pendingAudioPermissionWebView = null
         for (request in requests) {
             runCatching { request.deny() }
+        }
+        for (callback in nativeCallbacks) {
+            runCatching { callback(false) }
         }
     }
 
     private fun closeWebView() {
         clientCertJob?.cancel()
         clientCertJob = null
+        committedRelayPath = null
         relayTransportBridge?.destroy()
         relayTransportBridge = null
+        voiceRecorderBridge?.destroy()
+        voiceRecorderBridge = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null

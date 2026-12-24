@@ -96,10 +96,13 @@
 /* Keep the current effort and a bounded model label together while scrolling. */
 :global([data-phone-toolbar]) .root {
   flex: none;
+  order: -1;
 }
 
 :global([data-phone-toolbar]) .trigger {
   max-width: none;
+  padding: 0 4px;
+  gap: 4px;
 }
 
 :global([data-phone]) .triggerLabel {

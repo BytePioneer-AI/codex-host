@@ -943,6 +943,7 @@ it("projects running tool output and individual completion without rebroadcastin
   view.update(structuredClone(row));
   const result = defined(view.log.events.find((event) => event.type === "tool/result"));
   assert.deepEqual((result.data as { meta: unknown }).meta, {
+    cwd: "/synthetic",
     commandActions: [{ kind: "read", target: "demo.txt" }],
   });
   assert.deepEqual(view.log.projectionBaseline().values.codexhostToolOutput, {});

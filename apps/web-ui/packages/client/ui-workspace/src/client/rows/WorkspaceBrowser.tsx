@@ -175,7 +175,7 @@ import {
   type HostScopeFilterState,
 } from "./host-scope-filter.ts";
 import {
-  collectHiddenGroupMemberIds,
+  collectSidebarHiddenSets,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   recentExpandCrossesWatermark,
@@ -944,12 +944,9 @@ function SessionTree({
     const entry = row ?? tree?.querySelector<HTMLElement>('[data-row-key][tabindex="0"]');
     entry?.focus();
   }, [pinnedWorkspaceIds]);
-  const hiddenGroupMemberIds = useMemo(
-    () =>
-      rowState.archivedFilter === "only"
-        ? EMPTY_HIDDEN_MEMBER_IDS
-        : collectHiddenGroupMemberIds(groupRooms),
-    [groupRooms, rowState.archivedFilter],
+  const { all: hiddenSidebarSessionIds, metadata: hiddenMetadataSessionIds } = useMemo(
+    () => collectSidebarHiddenSets(groupRooms, list.byId, rowState.archivedFilter === "only"),
+    [groupRooms, list.byId, rowState.archivedFilter],
   );
   const forestCacheRef = useRef(new Map<SessionId, SessionNode>());
   const rawForest = useMemo(
@@ -964,15 +961,15 @@ function SessionTree({
   );
   const visibleForestRoots = useMemo(
     () =>
-      hiddenGroupMemberIds.size === 0
+      hiddenSidebarSessionIds.size === 0
         ? forestRoots
         : new Map(
-            filterVisibleSidebarSessions(rawForest, hiddenGroupMemberIds).map((node) => [
+            filterVisibleSidebarSessions(rawForest, hiddenSidebarSessionIds).map((node) => [
               node.id,
               node,
             ]),
           ),
-    [forestRoots, rawForest, hiddenGroupMemberIds],
+    [forestRoots, rawForest, hiddenSidebarSessionIds],
   );
   const nativeLayout = useMemo(
     () =>
@@ -1146,7 +1143,7 @@ function SessionTree({
       {
         expandedGroups,
         excludePinned: true,
-        hiddenSessionIds: hiddenGroupMemberIds,
+        hiddenSessionIds: hiddenSidebarSessionIds,
       },
       forestRoots,
     );
@@ -1175,7 +1172,7 @@ function SessionTree({
     rowState,
     statuses,
     expandedGroups,
-    hiddenGroupMemberIds,
+    hiddenSidebarSessionIds,
     canStartProjectless,
     groupRooms.length,
     forestRoots,
@@ -1507,6 +1504,7 @@ function SessionTree({
             sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
             current,
             revealSessionId,
+            hiddenMetadataSessionIds,
           )
         : null;
     const visible = recentWindow === null ? sessionWindow(group) : null;
@@ -1974,6 +1972,7 @@ function SessionTree({
                       rowState.archivedFilter === "only" ? [] : recentGroupRooms,
                       nextLimit,
                       recentCatalogWatermark,
+                      hiddenMetadataSessionIds,
                     )
                   ) {
                     loadMoreSessions();
@@ -3079,7 +3078,7 @@ function WorkspaceBrowserContent({
   if (pendingPresetHostKeysRef.current === null) {
     const initialPending = new Set<string>();
     for (const hostKey of Object.keys(hostScopeFilter.perHost)) {
-      if (hostKey !== "local" && hostKey !== hostScopeFilter.selectedHost) {
+      if (hostKey !== "local") {
         initialPending.add(hostKey);
       }
     }

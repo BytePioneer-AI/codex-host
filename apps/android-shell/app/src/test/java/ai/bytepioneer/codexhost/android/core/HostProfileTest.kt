@@ -47,6 +47,12 @@ class HostProfileTest {
         assertEquals("secretA", restored.token)
         assertFalse(restored.toString().contains("secretA"))
 
+        val renamed = profileA.copy(name = "Renamed", lastOpenedAtMillis = 1L)
+        assertTrue(restored.sameConnectionAs(StoredHost(renamed, linkA.token)))
+        assertFalse(restored.sameConnectionAs(StoredHost(profileA, "rotated")))
+        val unpinned = profileA.copy(relayV2 = linkA.relayV2!!.copy(pin = null))
+        assertFalse(restored.sameConnectionAs(StoredHost(unpinned, linkA.token)))
+
         assertTrue(profileA.matches(linkA))
         assertFalse(profileA.matches(linkB))
         assertEquals("app.chost.dev · aaaaaaaa…", profileA.displayAddress)

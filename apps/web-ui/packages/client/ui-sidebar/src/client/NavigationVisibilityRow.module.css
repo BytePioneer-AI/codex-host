@@ -33,66 +33,79 @@
 }
 
 .pills {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 136px), 1fr));
   gap: 8px;
 }
 
-.pill {
-  gap: 6px;
-  max-width: 100%;
-  padding: 0 11px 0 9px;
-}
-
-.pillSelected {
-  font-weight: 500;
+.pills .pill {
+  display: flex;
+  min-width: 0;
+  gap: 0;
+  padding: 0;
+  cursor: default;
+  user-select: none;
 }
 
 .pillUnselected {
   box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
   height: 32px;
   border: 1px dashed var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-sm);
-  background: transparent;
   color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.pills .pill[data-dragging] {
+  z-index: 1;
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-panel);
+  outline: var(--dsw-hairline-width) solid var(--dsw-alias-state-business-primary);
+}
+
+.handle,
+.toggle {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
   font: inherit;
-  font-size: var(--dsw-font-xs-13-font-size);
-  font-weight: 400;
-  line-height: var(--dsw-font-xs-13-line-height);
+  color: inherit;
+  padding: 0;
+}
+
+.handle {
+  flex: 0 0 28px;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: grab;
+  touch-action: none;
+}
+
+.handle:active {
+  cursor: grabbing;
+}
+
+.toggle {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  gap: 4px;
+  padding-inline-end: 10px;
   cursor: pointer;
   touch-action: manipulation;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.pillUnselected:active {
-  background: var(--dsw-alias-interactive-bg-active);
+.toggle svg {
+  flex: none;
 }
 
-.pillUnselected:focus-visible {
+.handle:focus-visible,
+.toggle:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
-}
-
-.pillIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  opacity: 0.65;
-}
-
-.pillSelected .pillIcon {
-  opacity: 1;
 }
 
 .pillLabel {
@@ -108,20 +121,20 @@
     color: var(--dsw-alias-label-primary);
   }
 
-  .pillUnselected:hover:not(:active) {
+  .handle:hover,
+  .pillUnselected:hover {
     border-color: var(--dsw-alias-border-l4);
     color: var(--dsw-alias-label-secondary);
   }
 }
 
 @media (pointer: coarse) {
-  .pill {
-    padding: 0 13px 0 11px;
+  .pills .pill {
+    height: 46px;
   }
 
-  .pillUnselected {
-    min-height: 44px;
-    height: 44px;
+  .handle {
+    flex-basis: 44px;
   }
 
   .resetButton {
@@ -133,7 +146,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .resetButton,
-  .pillUnselected {
-    transition: none;
+  .pills .pill {
+    transition: none !important;
   }
 }

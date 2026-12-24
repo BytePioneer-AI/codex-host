@@ -1,6 +1,6 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
 import clsx from "clsx";
-import { PanelLeftIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { PencilEdit02Icon, SidebarLeftIcon } from "@hugeicons/core-free-icons";
 import { Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls the frame's shell.leading slot and root standard hook declarations.
@@ -67,7 +67,7 @@ export function HeaderLeadingControls({
             toggleSidebar();
           }}
         >
-          <UiIcon icon={PanelLeftIcon} size={15} className={css.sidebarIcon} />
+          <UiIcon icon={SidebarLeftIcon} size={18} className={css.sidebarIcon} />
           {indicator !== undefined && (
             <span className={css.indicator} data-indicator={indicator} aria-hidden="true" />
           )}

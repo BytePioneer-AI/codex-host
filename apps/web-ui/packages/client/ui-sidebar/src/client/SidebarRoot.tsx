@@ -28,7 +28,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowDown01Icon, PanelLeftIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, PencilEdit02Icon, SidebarLeftIcon } from "@hugeicons/core-free-icons";
 import {
   isDarwinDesktop,
   ShortcutKeys,
@@ -380,7 +380,6 @@ export function SidebarRoot({
   const buildVersion = localBuildVersion();
 
   const darwinDesktop = isDarwinDesktop();
-  // Expanded keeps the panel toggle at 16px; collapsed rail uses 18px to match the rail icons.
   const toggle = (
     <Tooltip
       label={toggleLabel}
@@ -397,11 +396,7 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <UiIcon
-          icon={PanelLeftIcon}
-          className={css.panelIcon}
-          size={wide || windowsTitlebar ? 15 : 17}
-        />
+        <UiIcon icon={SidebarLeftIcon} className={css.panelIcon} size={18} />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
     </Tooltip>

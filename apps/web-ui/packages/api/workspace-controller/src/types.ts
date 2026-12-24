@@ -128,7 +128,8 @@ export interface WorkspaceInsertSessionBeforeRequest {
 /** Session requested for archival from Workspace grouping surfaces. */
 export interface WorkspaceArchiveSessionRequest {
   readonly sessionId: SessionId;
-  readonly scope?: "single";
+  /** `"tree"` archives or restores the Session together with its delegation tree. */
+  readonly scope?: "single" | "tree";
   /**
    * Stop the Session's running work — its turn, subagent descendants, owned
    * background jobs, and active schedules — instead of refusing the archive
@@ -156,6 +157,11 @@ export type WorkspaceDeleteSessionValue = Record<string, never>;
 /** Complete archived Session set after a mutation. */
 export interface WorkspaceArchiveValue {
   readonly archivedSessionIds: readonly SessionId[];
+  /**
+   * Descendants a `"tree"` archive left unarchived, such as running ones; omitted
+   * when nothing was left behind.
+   */
+  readonly failedSessionIds?: readonly SessionId[];
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */

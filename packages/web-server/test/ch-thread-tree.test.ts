@@ -550,6 +550,43 @@ it("uses the same cascade for sidebar Workspace archive and restore commands", a
   assert.equal(host.archivedIds.size, 0);
 });
 
+it("reports unloaded and running descendants of a Workspace tree archive in the response", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  for (const id of ["root", "child", "rejected"]) add(id);
+  add("grandchild").status = { type: "active" };
+  host.parents = { child: "root", grandchild: "child", rejected: "root" };
+  host.pageIds = new Set(["root"]);
+  host.failures.add("rejected");
+  await list();
+  const result = await call<{ archivedSessionIds: string[]; failedSessionIds?: string[] }>(
+    "workspace/archiveSession",
+    { sessionId: "root", scope: "tree" },
+  );
+  assert.deepEqual(result.archivedSessionIds, ["child", "root"]);
+  assert.deepEqual(result.failedSessionIds, ["rejected", "grandchild"]);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "child", "rejected"],
+  );
+});
+
+it("leaves a loaded running descendant out of a Workspace tree archive", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  for (const id of ["root", "child"]) add(id);
+  add("child").status = { type: "active" };
+  host.parents = { child: "root" };
+  await list();
+  const result = await call<{ failedSessionIds?: string[] }>("workspace/archiveSession", {
+    sessionId: "root",
+    scope: "tree",
+  });
+  assert.deepEqual(result.failedSessionIds, ["child"]);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root"],
+  );
+});
+
 it("refreshes the catalog once per cascade rather than once per descendant", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   add("root");

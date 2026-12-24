@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,8 +25,33 @@ type hostSession struct {
 	done       chan struct{}
 	closeDone  sync.Once
 
+	accountAuth atomic.Pointer[AccountClaims]
+
 	reasonMu         sync.Mutex
 	disconnectReason string
+}
+
+func (h *hostSession) setAccountAuth(claims *AccountClaims) {
+	if h == nil {
+		return
+	}
+	if claims == nil || claims.UserID == "" {
+		h.accountAuth.Store(nil)
+		return
+	}
+	cp := *claims
+	h.accountAuth.Store(&cp)
+}
+
+func (h *hostSession) getAccountAuth() (AccountClaims, bool) {
+	if h == nil {
+		return AccountClaims{}, false
+	}
+	p := h.accountAuth.Load()
+	if p == nil || p.UserID == "" {
+		return AccountClaims{}, false
+	}
+	return *p, true
 }
 
 func (h *hostSession) setDisconnectReason(reason string) {
@@ -133,6 +159,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		conn:       conn,
 		done:       make(chan struct{}),
 	}
+	s.applyHostRelayToken(session, reg.RelayToken)
 
 	var replaced *hostSession
 	var replacedStandby []*standbySlot
@@ -251,9 +278,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Drain incoming frames so gorilla invokes PongHandler and detects disconnect.
+	// Process control frames (e.g. refresh_auth) while gorilla invokes PongHandler and detects disconnect.
 	for {
-		if _, _, err := rawConn.ReadMessage(); err != nil {
+		mt, payload, err := rawConn.ReadMessage()
+		if err != nil {
 			var ce *websocket.CloseError
 			if errors.As(err, &ce) {
 				if ce.Text != "" {
@@ -266,10 +294,38 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		if mt == websocket.TextMessage {
+			s.handleHostControlFrame(session, payload)
+		}
 	}
 
 	session.markDone()
 	<-hbDone
+}
+
+func (s *Server) applyHostRelayToken(session *hostSession, rawToken string) {
+	tok := strings.TrimSpace(rawToken)
+	if tok == "" {
+		session.setAccountAuth(nil)
+		return
+	}
+	if claims, ok := s.accountVerifier.Verify(tok); ok {
+		session.setAccountAuth(&claims)
+		return
+	}
+	session.setAccountAuth(nil)
+}
+
+func (s *Server) handleHostControlFrame(session *hostSession, payload []byte) {
+	var msg RefreshAuthMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return
+	}
+	if msg.Type != "refresh_auth" {
+		return
+	}
+	s.applyHostRelayToken(session, msg.RelayToken)
+	s.EnforceActiveQuotas()
 }
 
 func isTimeoutError(err error) bool {

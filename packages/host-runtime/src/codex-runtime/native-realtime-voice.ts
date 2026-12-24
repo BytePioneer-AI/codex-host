@@ -16,6 +16,10 @@ export class NativeRealtimeVoice {
     }
   >();
 
+  has(threadId: string): boolean {
+    return this.#calls.has(threadId);
+  }
+
   observe(threadId: string, method: string, params: JsonObject): void {
     const call = this.#calls.get(threadId);
     if (!call) return;

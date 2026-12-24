@@ -61,10 +61,12 @@ function selectRoutedMembers<T extends Pick<GroupMember, "memberId">>(
     readonly replyToSeq: number | undefined;
     readonly replyWake: boolean | undefined;
     readonly replyTargetMemberId: string | undefined;
+    readonly restrictPeerRelays: boolean;
   },
 ): T[] {
   let routed = candidates.filter((m) => input.mentionAll || input.namedMemberIds.has(m.memberId));
   if (
+    input.restrictPeerRelays &&
     input.senderMemberId !== undefined &&
     room.leaderMemberId !== undefined &&
     input.senderMemberId !== room.leaderMemberId
@@ -138,6 +140,7 @@ export function resolveGroupPostTargetsAndRecipients(input: GroupPostRoutingInpu
   const targets = selectRoutedMembers(input.active, room, {
     ...shared,
     namedMemberIds: new Set(input.mentioned.map((m) => m.memberId)),
+    restrictPeerRelays: true,
   });
   if (!isLightweight) return { targets, recipientMemberIds: undefined };
   const present = room.members.filter(
@@ -146,6 +149,7 @@ export function resolveGroupPostTargetsAndRecipients(input: GroupPostRoutingInpu
   const addressed = selectRoutedMembers(present, room, {
     ...shared,
     namedMemberIds: new Set(input.addressedMemberIds),
+    restrictPeerRelays: false,
   });
   return { targets, recipientMemberIds: addressed.map((m) => m.memberId) };
 }

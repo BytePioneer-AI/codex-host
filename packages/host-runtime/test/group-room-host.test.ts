@@ -11688,3 +11688,58 @@ it("retains an explicitly @mentioned muted member in lightweight recipientMember
   expect(input).toContain("muted mention task");
   expect(input).toContain("follow up after unmute");
 });
+
+it("retains a muted peer explicitly @mentioned by a non-leader member in lightweight recipientMemberIds without peer auto-wake", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, workerA, workerB],
+  } = await create(
+    ["Lead", "WorkerA", "WorkerB"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: workerB!.memberId,
+    status: "muted",
+  });
+
+  // Wake WorkerA and have non-leader WorkerA explicitly @mention muted peer WorkerB.
+  await post(roomId, `${formatGroupMemberMentionLink("WorkerA", workerA!.memberId)} handoff note`);
+  const turnA = await started(workerA!.threadId);
+  await answer(
+    turnA,
+    1,
+    `${formatGroupMemberMentionLink("WorkerB", workerB!.memberId)} peer context while muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.senderMemberId).toBe(workerA!.memberId),
+  );
+  const peerMsg = (await read(roomId)).at(-1);
+  expect(peerMsg?.senderMemberId).toBe(workerA!.memberId);
+  expect(peerMsg?.recipientMemberIds).toEqual([workerB!.memberId]);
+  expect(peerMsg?.mentionedMemberIds).toEqual([]);
+  const mutedSnapB = await fixture.adapter.sessions[2]!.readSnapshot();
+  expect(mutedSnapB.ok && mutedSnapB.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(workerB!.memberId);
+
+  // Unmute WorkerB and wake via user @mention: WorkerB sees WorkerA's earlier peer mention in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: workerB!.memberId,
+    status: "active",
+  });
+  await post(roomId, `${formatGroupMemberMentionLink("WorkerB", workerB!.memberId)} please resume`);
+  const turnB = await started(workerB!.threadId);
+  await answer(turnB, 2, "received peer note");
+  const snapB = await fixture.adapter.sessions[2]!.readSnapshot();
+  if (!snapB.ok) throw new Error(snapB.error.message);
+  const inputB = snapB.value.turns[0]?.input[0]?.text;
+  expect(inputB).toContain("peer context while muted");
+  expect(inputB).toContain("please resume");
+});

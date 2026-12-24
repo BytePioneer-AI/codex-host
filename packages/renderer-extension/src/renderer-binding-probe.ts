@@ -2003,10 +2003,8 @@ export function installRendererBindingProbe(
     console.error("codexhost Harness command could not claim the current Composer editor");
   };
 
-  const renderThreadUsage = (
-    mounted: MountedComposer,
-    { usage, accountCredits = null, accountBalance = null }: ThreadUsageInspection,
-  ): void => {
+  const renderThreadUsage = (mounted: MountedComposer, result: ThreadUsageInspection): void => {
+    const { usage, accountCredits = null, accountBalance = null } = result;
     if (
       mounted.usage === usage &&
       mounted.accountCredits === accountCredits &&

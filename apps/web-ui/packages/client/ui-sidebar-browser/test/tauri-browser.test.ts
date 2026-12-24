@@ -694,6 +694,29 @@ describe("TauriWebViewFrame and TauriWebViewPresentation lifecycle", () => {
     });
     expect(fake.ensured).toHaveLength(0);
 
+    // Stale native Webview title/URL events from a previously open page must be ignored while unavailable
+    // so Retry still targets the failed remote URL.
+    fake.emit({
+      tabId: "web-remote:peer-legacy:tab-remote-err",
+      kind: "state",
+      url: "https://stale-previous.example/page-a",
+      title: "Stale Page A",
+      loading: false,
+    });
+    expect(page.frame.getSnapshot().target?.url).toBe("http://localhost:5173/app");
+    expect(page.frame.getSnapshot().unavailable?.reason).toBe("peer-connect-failed");
+
+    resolveForward.mockResolvedValueOnce({
+      mode: "stream",
+      reason: "forward-failed",
+      hostName: "Peer-B",
+    });
+    page.frame.reload();
+    await vi.waitFor(() => {
+      expect(resolveForward).toHaveBeenCalledTimes(3);
+    });
+    expect(resolveForward.mock.calls[2]?.[1]).toBe("http://localhost:5173/app");
+
     unmount();
     await page.frame.dispose();
   });

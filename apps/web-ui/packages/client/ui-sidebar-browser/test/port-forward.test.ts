@@ -199,7 +199,11 @@ describe("RemoteFrame local port-forward lifecycle", () => {
   function setupFrame(options: {
     sessionId: string;
     isLocal: boolean;
-    resolveForward: (sessionId: string, url: string) => Promise<SidebarBrowserForwardResponse>;
+    resolveForward: (
+      sessionId: string,
+      url: string,
+      signal?: AbortSignal,
+    ) => Promise<SidebarBrowserForwardResponse>;
   }) {
     FakeWebSocket.created = [];
     FakeWebSocket.instances = [];
@@ -242,7 +246,7 @@ describe("RemoteFrame local port-forward lifecycle", () => {
       {
         sessionId: options.sessionId,
         isLocalOrigin: () => options.isLocal,
-        resolveForward: (sessionId, url) => options.resolveForward(sessionId, url),
+        resolveForward: (sessionId, url, signal) => options.resolveForward(sessionId, url, signal),
       },
     );
     return { frame, iframeUpdates, direct };
@@ -621,7 +625,11 @@ describe("RemoteFrame local port-forward lifecycle", () => {
     expect(resolveForward).toHaveBeenCalledTimes(1);
 
     // Unmounting mid-lookup aborts the forward probe without falling back to stream mode.
+    const firstSignal = resolveForward.mock.calls[0]?.[2];
+    expect(firstSignal).toBeDefined();
+    expect(firstSignal?.aborted).toBe(false);
     frame.handlePresentationUnmounted();
+    expect(firstSignal?.aborted).toBe(true);
     await Promise.resolve();
     await Promise.resolve();
     expect(FakeWebSocket.instances).toHaveLength(0);
@@ -634,6 +642,70 @@ describe("RemoteFrame local port-forward lifecycle", () => {
     expect(resolveForward).toHaveBeenCalledTimes(2);
     expect(FakeWebSocket.instances).toHaveLength(0);
     expect(iframeUpdates.at(-1)?.localUrl).toBe("http://127.0.0.1:44123/app");
+
+    await frame.dispose();
+  });
+
+  it("recovers expired server tabs on remount without clobbering still-alive tabs", async () => {
+    const resolveForward = vi.fn(async (): Promise<SidebarBrowserForwardResponse> => ({
+      mode: "stream",
+      reason: "not-loopback",
+    }));
+    const { frame } = setupFrame({
+      sessionId: "web-remote:peer-live",
+      isLocal: false,
+      resolveForward,
+    });
+
+    frame.loadUrl({ kind: "http", url: "https://example.com/docs", title: "example.com" });
+    const firstWs = FakeWebSocket.instances[0]!;
+    firstWs.emit("open");
+    firstWs.emit("message", {
+      data: JSON.stringify({
+        type: "state",
+        url: "https://example.com/docs",
+        title: "Docs",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+      }),
+    });
+    expect(frame.getSnapshot().address).toBe("observed");
+
+    // Switching away closes the stream; remounting onto a still-live server tab reuses it without re-navigating.
+    frame.handlePresentationUnmounted();
+    frame.handlePresentationMounted();
+    const aliveWs = FakeWebSocket.instances[1]!;
+    aliveWs.emit("open");
+    aliveWs.emit("message", {
+      data: JSON.stringify({
+        type: "state",
+        url: "https://example.com/docs",
+        title: "Docs",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+      }),
+    });
+    expect(aliveWs.sent.filter((msg) => msg.includes('"navigate"'))).toHaveLength(0);
+
+    // Remounting after the server swept the detached tab (initial state.url === undefined) re-navigates to the preserved target.
+    frame.handlePresentationUnmounted();
+    frame.handlePresentationMounted();
+    const sweptWs = FakeWebSocket.instances[2]!;
+    sweptWs.emit("open");
+    sweptWs.emit("message", {
+      data: JSON.stringify({
+        type: "state",
+        title: "",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+      }),
+    });
+    expect(sweptWs.sent).toContain(
+      JSON.stringify({ type: "navigate", url: "https://example.com/docs" }),
+    );
 
     await frame.dispose();
   });

@@ -73,10 +73,10 @@ const MAX_BROWSER_PAYLOAD_BYTES = 128 * 1024;
 const MAX_SESSION_ID_LENGTH = 2048;
 const MAX_PRECONNECT_MESSAGES = 64;
 const MAX_PRECONNECT_BYTES = 64 * 1024;
+const UPLINK_HARD_LIMIT = 2 * 1024 * 1024;
 const MAX_UPSTREAM_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_UPSTREAM_TEXT_BYTES = 1024 * 1024;
 const DOWNLINK_HIGH_WATER_MARK = 4 * 1024 * 1024;
-const DOWNLINK_LOW_WATER_MARK = 1 * 1024 * 1024;
 const DOWNLINK_HARD_LIMIT = 16 * 1024 * 1024;
 const ALLOWED_UPSTREAM_TEXT_TYPES = new Set(["state", "editable", "open"]);
 
@@ -485,7 +485,8 @@ export class RemotePeerSidebarBrowser {
     let browserAlive = true;
     let upstreamMissedPongs = 0;
     let upstreamOpened = false;
-    let upstreamPaused = false;
+    let inFlightBrowserSends = 0;
+    let pendingBinaryFrame: Buffer | undefined;
     let closed = false;
     let releaseStream: (() => void) | undefined;
     const preconnectQueue: string[] = [];
@@ -506,6 +507,7 @@ export class RemotePeerSidebarBrowser {
       }
       connectAbort.abort();
       preconnectQueue.length = 0;
+      pendingBinaryFrame = undefined;
       releaseStream?.();
       releaseStream = undefined;
 
@@ -587,17 +589,22 @@ export class RemotePeerSidebarBrowser {
       if (message.type === "transport") return;
 
       const serialized = JSON.stringify(message);
+      const bytes = Buffer.byteLength(serialized, "utf8");
       if (upstreamOpened && upstreamWs?.readyState === WebSocket.OPEN) {
+        if (upstreamWs.bufferedAmount + bytes > UPLINK_HARD_LIMIT) {
+          cleanup({ reason: "peer-disconnected", retriable: true });
+          return;
+        }
         upstreamWs.send(serialized);
         return;
       }
       // Drop transient pointer hover noise before upstream finishes handshake.
       if (message.type === "mouse" && message.action === "move") return;
-      const bytes = Buffer.byteLength(serialized, "utf8");
       if (
         preconnectQueue.length >= MAX_PRECONNECT_MESSAGES ||
         preconnectBytes + bytes > MAX_PRECONNECT_BYTES
       ) {
+        cleanup({ reason: "peer-disconnected", retriable: true });
         return;
       }
       preconnectQueue.push(serialized);
@@ -616,6 +623,7 @@ export class RemotePeerSidebarBrowser {
           },
           signal: connectAbort.signal,
           handshakeTimeoutMs: this.wsHandshakeTimeoutMs,
+          maxPayload: MAX_UPSTREAM_FRAME_BYTES,
           ...target.peer.outboundFetchOptions?.(),
         });
         if (closed) {
@@ -651,6 +659,10 @@ export class RemotePeerSidebarBrowser {
           upstreamOpened = true;
           for (const queued of preconnectQueue.splice(0)) {
             if (ws.readyState !== WebSocket.OPEN) break;
+            if (ws.bufferedAmount + Buffer.byteLength(queued, "utf8") > UPLINK_HARD_LIMIT) {
+              cleanup({ reason: "peer-disconnected", retriable: true });
+              return;
+            }
             ws.send(queued);
           }
           preconnectBytes = 0;
@@ -686,24 +698,38 @@ export class RemotePeerSidebarBrowser {
           byteLength: number,
           binary: boolean,
         ): void => {
+          // Coalesce excess binary video frames instead of calling ws.pause() so ping/pong
+          // control frames continue flowing normally on both sides of the relay.
+          if (
+            binary &&
+            inFlightBrowserSends > 0 &&
+            browserWs.bufferedAmount > DOWNLINK_HIGH_WATER_MARK
+          ) {
+            pendingBinaryFrame = payload as Buffer;
+            return;
+          }
           if (browserWs.bufferedAmount + byteLength > DOWNLINK_HARD_LIMIT) {
             cleanup({ reason: "peer-disconnected", retriable: true });
             return;
           }
+          inFlightBrowserSends += 1;
           browserWs.send(payload, { binary }, (error) => {
+            inFlightBrowserSends = Math.max(0, inFlightBrowserSends - 1);
             if (error) {
               cleanup();
               return;
             }
-            if (upstreamPaused && !closed && browserWs.bufferedAmount <= DOWNLINK_LOW_WATER_MARK) {
-              upstreamPaused = false;
-              ws.resume();
+            if (
+              !closed &&
+              pendingBinaryFrame !== undefined &&
+              browserWs.readyState === WebSocket.OPEN &&
+              browserWs.bufferedAmount <= DOWNLINK_HIGH_WATER_MARK
+            ) {
+              const nextFrame = pendingBinaryFrame;
+              pendingBinaryFrame = undefined;
+              forwardToBrowser(nextFrame, nextFrame.byteLength, true);
             }
           });
-          if (!upstreamPaused && browserWs.bufferedAmount > DOWNLINK_HIGH_WATER_MARK) {
-            upstreamPaused = true;
-            ws.pause();
-          }
         };
 
         ws.on("message", (data, isBinary) => {

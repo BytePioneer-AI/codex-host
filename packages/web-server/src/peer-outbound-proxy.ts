@@ -1269,6 +1269,7 @@ export interface PeerOutboundWebSocketOptions {
   readonly headers?: Record<string, string> | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly handshakeTimeoutMs?: number | undefined;
+  readonly maxPayload?: number | undefined;
   readonly allowLoopback?: boolean | undefined;
   readonly managedLoopbackPort?: (() => number | undefined) | undefined;
   readonly dnsLookup?: PeerDnsLookup | undefined;
@@ -1318,6 +1319,7 @@ export async function openPeerWebSocket(
     agent,
     headers: options.headers,
     handshakeTimeout: options.handshakeTimeoutMs ?? CONNECT_TIMEOUT_MS,
+    ...(options.maxPayload !== undefined ? { maxPayload: options.maxPayload } : {}),
     ...(!route.proxy && route.lookup ? { lookup: route.lookup } : {}),
   };
 

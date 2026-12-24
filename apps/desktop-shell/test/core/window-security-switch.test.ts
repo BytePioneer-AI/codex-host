@@ -36,9 +36,18 @@ interface FakeWebContents extends EventEmitter {
   setWindowOpenHandler: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   reload: ReturnType<typeof vi.fn>;
+  undo: ReturnType<typeof vi.fn>;
+  redo: ReturnType<typeof vi.fn>;
+  cut: ReturnType<typeof vi.fn>;
+  copy: ReturnType<typeof vi.fn>;
+  paste: ReturnType<typeof vi.fn>;
+  selectAll: ReturnType<typeof vi.fn>;
+  copyImageAt: ReturnType<typeof vi.fn>;
+  downloadURL: ReturnType<typeof vi.fn>;
 }
 
 interface FakeBrowserWindow extends EventEmitter {
+  readonly options: Record<string, unknown>;
   readonly webContents: FakeWebContents;
   readonly loadedUrls: string[];
   loadUrlImpl: ((url: string) => Promise<void>) | null;
@@ -63,6 +72,14 @@ const electronMockState = vi.hoisted(() => {
   const { EventEmitter: NodeEventEmitter } = require("node:events") as typeof import("node:events");
   let nextWcId = 1;
   const openExternal = vi.fn(async () => {});
+  const writeClipboardText = vi.fn();
+  const menuPopup = vi.fn();
+  const buildFromTemplate = vi.fn((template: unknown[]) => ({
+    template,
+    popup: menuPopup,
+  }));
+  const showSaveDialog = vi.fn(async () => ({ canceled: true, filePath: undefined }));
+  const nativeThemeState = { themeSource: "system", shouldUseDarkColors: false };
   const windows: FakeBrowserWindow[] = [];
 
   const createFakeSession = (): FakeSession => {
@@ -82,6 +99,11 @@ const electronMockState = vi.hoisted(() => {
   let defaultSession = createFakeSession();
 
   class MockBrowserWindow extends NodeEventEmitter implements FakeBrowserWindow {
+    static fromWebContents(wc: FakeWebContents): FakeBrowserWindow | null {
+      return windows.find((win) => win.webContents === wc) ?? null;
+    }
+
+    readonly options: Record<string, unknown>;
     readonly webContents: FakeWebContents;
     readonly loadedUrls: string[] = [];
     loadUrlImpl: ((url: string) => Promise<void>) | null = null;
@@ -91,8 +113,9 @@ const electronMockState = vi.hoisted(() => {
     maximize = vi.fn();
     setFullScreen = vi.fn();
 
-    constructor() {
+    constructor(options: Record<string, unknown> = {}) {
       super();
+      this.options = options;
       const wc = new NodeEventEmitter() as FakeWebContents;
       Object.assign(wc, {
         id: nextWcId++,
@@ -109,6 +132,14 @@ const electronMockState = vi.hoisted(() => {
           wc.sentEvents.push({ channel, payload });
         }),
         reload: vi.fn(),
+        undo: vi.fn(),
+        redo: vi.fn(),
+        cut: vi.fn(),
+        copy: vi.fn(),
+        paste: vi.fn(),
+        selectAll: vi.fn(),
+        copyImageAt: vi.fn(),
+        downloadURL: vi.fn(),
       });
       this.webContents = wc;
       windows.push(this);
@@ -160,11 +191,22 @@ const electronMockState = vi.hoisted(() => {
   return {
     MockBrowserWindow,
     openExternal,
+    writeClipboardText,
+    menuPopup,
+    buildFromTemplate,
+    showSaveDialog,
+    nativeThemeState,
     windows,
     getDefaultSession: () => defaultSession,
     reset() {
       nextWcId = 1;
       openExternal.mockClear();
+      writeClipboardText.mockClear();
+      menuPopup.mockClear();
+      buildFromTemplate.mockClear();
+      showSaveDialog.mockClear();
+      nativeThemeState.themeSource = "system";
+      nativeThemeState.shouldUseDarkColors = false;
       windows.length = 0;
       defaultSession = createFakeSession();
     },
@@ -174,16 +216,29 @@ const electronMockState = vi.hoisted(() => {
 vi.mock("electron", () => ({
   app: { getLocale: () => "en-US" },
   BrowserWindow: electronMockState.MockBrowserWindow,
-  nativeTheme: { themeSource: "system" },
+  Menu: { buildFromTemplate: electronMockState.buildFromTemplate },
+  clipboard: { writeText: electronMockState.writeClipboardText },
+  dialog: { showSaveDialog: electronMockState.showSaveDialog },
+  nativeTheme: electronMockState.nativeThemeState,
   screen: {
-    getPrimaryDisplay: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
-    getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }],
+    getPrimaryDisplay: () => ({
+      id: 1,
+      scaleFactor: 1,
+      workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+    }),
+    getAllDisplays: () => [
+      { id: 1, scaleFactor: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+    ],
   },
   shell: {
     openExternal: electronMockState.openExternal,
   },
 }));
 
+import {
+  attachNativeContextMenu,
+  buildNativeContextMenuTemplate,
+} from "../../src/main/core/context-menu.js";
 import { HibernateTimer, emptyHibernateBlockers } from "../../src/main/core/hibernate.js";
 import {
   MainWindowController,
@@ -193,7 +248,17 @@ import {
   applyMainNavigationCommit,
   isRemoteHostNavigationActive,
 } from "../../src/main/core/main-window.js";
-import { allowNavigation, authorizeIpcCommand } from "../../src/main/core/security.js";
+import {
+  PreviewWindowManager,
+  resolvePreviewZoomShortcut,
+} from "../../src/main/core/preview-window.js";
+import {
+  APP_ORIGIN,
+  ONBOARDING_PATH,
+  allowNavigation,
+  authorizeIpcCommand,
+  embeddedUrl,
+} from "../../src/main/core/security.js";
 import { SessionWindowManager } from "../../src/main/core/session-window.js";
 import { createShellIpcHandlers } from "../../src/main/core/shell-ipc-handlers.js";
 import type { PendingHostSwitch, ShellPage } from "../../src/main/core/types.js";
@@ -350,6 +415,10 @@ function createHarness() {
     sessionWindows,
     ipcHandlers,
     win,
+    getPage: () => page,
+    setPage: (next: ShellPage) => {
+      page = next;
+    },
     getActiveOrigin: () => activeOrigin,
     setActiveOrigin: (next: string | null) => {
       activeOrigin = next;
@@ -904,5 +973,410 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     h.win.webContents.emit("did-navigate", {}, HOME_LOGIN, 200, "OK");
     expect(h.getActiveOrigin()).toBeNull();
     expect(h.getPendingSwitch()).toBeNull();
+  });
+});
+
+describe("clipboard/fullscreen permissions, native context menu, preview window & window lifecycle", () => {
+  it("allows clipboard and fullscreen across shared defaultSession for main/session/embedded while keeping remote media blocked", () => {
+    const h = createHarness();
+    const session = electronMockState.getDefaultSession();
+
+    h.sessionWindows.open(REMOTE_ORIGIN, "/?session=remote-clip", "Remote");
+    const remoteSessionWin = electronMockState.windows[1]!;
+    remoteSessionWin.webContents.url = "https://peer-a.example.com/?session=remote-clip";
+
+    const requestPermission = (
+      wc: FakeWebContents,
+      permission: string,
+      details: Record<string, unknown>,
+    ): boolean => {
+      let granted = false;
+      session.requestHandler!(wc, permission, (allow) => (granted = allow), details);
+      return granted;
+    };
+
+    for (const perm of ["clipboard-sanitized-write", "clipboard-read", "fullscreen"]) {
+      expect(
+        requestPermission(h.win.webContents, perm, {
+          isMainFrame: true,
+          requestingUrl: HOME_PAGE_URL,
+          securityOrigin: "http://127.0.0.1:4400",
+        }),
+      ).toBe(true);
+      expect(
+        requestPermission(remoteSessionWin.webContents, perm, {
+          isMainFrame: true,
+          requestingUrl: remoteSessionWin.webContents.url,
+          securityOrigin: "https://peer-a.example.com",
+        }),
+      ).toBe(true);
+    }
+
+    // Embedded onboarding page allows clipboard-sanitized-write only
+    h.setPage({ kind: "onboarding" });
+    h.win.webContents.url = embeddedUrl(ONBOARDING_PATH);
+    expect(
+      requestPermission(h.win.webContents, "clipboard-sanitized-write", {
+        isMainFrame: true,
+        requestingUrl: embeddedUrl(ONBOARDING_PATH),
+        securityOrigin: APP_ORIGIN,
+      }),
+    ).toBe(true);
+    expect(
+      requestPermission(h.win.webContents, "clipboard-read", {
+        isMainFrame: true,
+        requestingUrl: embeddedUrl(ONBOARDING_PATH),
+        securityOrigin: APP_ORIGIN,
+      }),
+    ).toBe(false);
+  });
+
+  it("builds localized native context menus for editable, selection, link, image, and skips blank areas", () => {
+    const actions = {
+      undo: vi.fn(),
+      redo: vi.fn(),
+      cut: vi.fn(),
+      copy: vi.fn(),
+      paste: vi.fn(),
+      selectAll: vi.fn(),
+      writeClipboardText: vi.fn(),
+      openExternal: vi.fn(),
+      copyImageAt: vi.fn(),
+      saveImage: vi.fn(),
+    };
+
+    // 1. Editable input with editFlags
+    const editableMenu = buildNativeContextMenuTemplate(
+      {
+        isEditable: true,
+        selectionText: "hello",
+        linkURL: "",
+        mediaType: "none",
+        srcURL: "",
+        x: 10,
+        y: 20,
+        editFlags: {
+          canUndo: true,
+          canRedo: false,
+          canCut: true,
+          canCopy: true,
+          canPaste: true,
+          canSelectAll: true,
+        },
+      },
+      actions,
+      { locale: "zh-CN" },
+    );
+    expect(editableMenu.map((item) => item.id ?? item.type)).toEqual([
+      "undo",
+      "redo",
+      "separator",
+      "cut",
+      "copy",
+      "paste",
+      "select-all",
+    ]);
+    expect(editableMenu[0]?.label).toBe("撤销");
+    expect(editableMenu[0]?.enabled).toBe(true);
+    expect(editableMenu[1]?.enabled).toBe(false);
+
+    // 2. Non-editable selected text
+    const selectionMenu = buildNativeContextMenuTemplate(
+      {
+        isEditable: false,
+        selectionText: "selected phrase",
+        linkURL: "",
+        mediaType: "none",
+        srcURL: "",
+        x: 0,
+        y: 0,
+        editFlags: { canCopy: true },
+      },
+      actions,
+      { locale: "en-US" },
+    );
+    expect(selectionMenu.map((item) => item.id)).toEqual(["copy"]);
+    expect(selectionMenu[0]?.label).toBe("Copy");
+
+    // 3. HTTP(S) link
+    const linkMenu = buildNativeContextMenuTemplate(
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "https://example.com/docs",
+        mediaType: "none",
+        srcURL: "",
+        x: 0,
+        y: 0,
+      },
+      actions,
+      { locale: "zh-CN" },
+    );
+    expect(linkMenu.map((item) => item.id)).toEqual(["copy-link", "open-link"]);
+    linkMenu[0]?.click?.({} as never, undefined, {} as never);
+    linkMenu[1]?.click?.({} as never, undefined, {} as never);
+    expect(actions.writeClipboardText).toHaveBeenCalledWith("https://example.com/docs");
+    expect(actions.openExternal).toHaveBeenCalledWith("https://example.com/docs");
+
+    // Non-HTTP links are ignored
+    const jsLinkMenu = buildNativeContextMenuTemplate(
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "javascript:alert(1)",
+        mediaType: "none",
+        srcURL: "",
+        x: 0,
+        y: 0,
+      },
+      actions,
+      { locale: "en-US" },
+    );
+    expect(jsLinkMenu).toEqual([]);
+
+    // 4. Image with allowSaveImage
+    const imageMenu = buildNativeContextMenuTemplate(
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "http://127.0.0.1:4400/api/file?path=/tmp/a.png",
+        x: 42,
+        y: 84,
+      },
+      actions,
+      { locale: "en-US", allowSaveImage: true },
+    );
+    expect(imageMenu.map((item) => item.id)).toEqual([
+      "copy-image",
+      "copy-image-address",
+      "save-image",
+    ]);
+    imageMenu[0]?.click?.({} as never, undefined, {} as never);
+    imageMenu[2]?.click?.({} as never, undefined, {} as never);
+    expect(actions.copyImageAt).toHaveBeenCalledWith(42, 84);
+    expect(actions.saveImage).toHaveBeenCalledWith(
+      "http://127.0.0.1:4400/api/file?path=/tmp/a.png",
+    );
+
+    // 5. Blank non-editable area produces empty template and does not pop up menu
+    const blankWin = new electronMockState.MockBrowserWindow();
+    const dispose = attachNativeContextMenu(blankWin.webContents as never, {
+      getLocale: () => "zh-CN",
+    });
+    blankWin.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "   ",
+        linkURL: "",
+        mediaType: "none",
+        srcURL: "",
+        x: 5,
+        y: 5,
+        editFlags: {},
+      },
+    );
+    expect(electronMockState.menuPopup).not.toHaveBeenCalled();
+
+    // Non-blank event pops up the menu
+    blankWin.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "hello",
+        linkURL: "",
+        mediaType: "none",
+        srcURL: "",
+        x: 5,
+        y: 5,
+        editFlags: { canCopy: true },
+      },
+    );
+    expect(electronMockState.menuPopup).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it("hardens PreviewWindowManager with center, will-redirect blocking, and zoom shortcuts", () => {
+    const preview = new PreviewWindowManager({
+      userAgent: "CodexHostShell/0.57.0",
+      getLocale: () => "zh-CN",
+    });
+    const mediaUrl = "http://127.0.0.1:4400/api/file?path=/tmp/shot.png";
+    expect(preview.open(mediaUrl, HOME_LOGIN)).toBe(true);
+
+    const win = electronMockState.windows[0]!;
+    expect(win.options.center).toBe(true);
+
+    // Unauthorized redirect is blocked without opening external browser
+    const blockedRedirect = {
+      preventDefault: vi.fn(),
+      url: "https://evil.example.com/steal",
+      isMainFrame: true,
+    };
+    win.webContents.emit(
+      "will-redirect",
+      blockedRedirect,
+      "https://evil.example.com/steal",
+      false,
+      true,
+    );
+    expect(blockedRedirect.preventDefault).toHaveBeenCalledTimes(1);
+    expect(electronMockState.openExternal).not.toHaveBeenCalled();
+
+    // Same allowed URL redirect passes
+    const allowedRedirect = { preventDefault: vi.fn(), url: mediaUrl, isMainFrame: true };
+    win.webContents.emit("will-redirect", allowedRedirect, mediaUrl, false, true);
+    expect(allowedRedirect.preventDefault).not.toHaveBeenCalled();
+
+    // Zoom shortcuts Cmd/Ctrl + / - / 0
+    expect(
+      resolvePreviewZoomShortcut(
+        { type: "keyDown", key: "+", code: "Equal", meta: true, control: false, alt: false },
+        100,
+        "darwin",
+      ),
+    ).toBe(110);
+    expect(
+      resolvePreviewZoomShortcut(
+        { type: "keyDown", key: "-", code: "Minus", meta: false, control: true, alt: false },
+        100,
+        "linux",
+      ),
+    ).toBe(90);
+    expect(
+      resolvePreviewZoomShortcut(
+        { type: "keyDown", key: "0", code: "Digit0", meta: true, control: false, alt: false },
+        150,
+        "darwin",
+      ),
+    ).toBe(100);
+
+    const zoomEvent = { preventDefault: vi.fn() };
+    win.webContents.emit("before-input-event", zoomEvent, {
+      type: "keyDown",
+      key: "+",
+      code: "Equal",
+      meta: process.platform === "darwin",
+      control: process.platform !== "darwin",
+      alt: false,
+    });
+    expect(zoomEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(win.webContents.setZoomFactor).toHaveBeenCalledWith(1.1);
+  });
+
+  it("updates nativeTheme from session windows, checks macOS occlusion for session visibility, and captures fullscreen/maximize state", () => {
+    electronMockState.nativeThemeState.shouldUseDarkColors = true;
+    const windowStateCapture = vi.fn();
+    const windowStateRestore = vi.fn(() => ({ maximized: true, fullscreen: false }));
+    const occlusionIsOccluded = vi.fn(() => true);
+
+    const mainWindow = new MainWindowController({
+      preloadPath: "/preload/main-preload.cjs",
+      userAgent: "CodexHostShell/0.57.0",
+      platform: "linux",
+      windowState: {
+        restore: windowStateRestore,
+        capture: windowStateCapture,
+        flush: vi.fn(),
+        setShown: vi.fn(),
+        getState: vi.fn(() => ({})),
+        queue: vi.fn(),
+      } as unknown as WindowStateStore,
+      visibility: new WindowVisibilityTracker(false),
+      occlusion: { isOccluded: occlusionIsOccluded, observe: () => () => {} },
+      getPage: () => ({ kind: "web" }),
+      getHomeLogin: () => HOME_LOGIN,
+      getActiveOrigin: () => null,
+      getPendingOrigin: () => null,
+      getZoomFactor: () => 1,
+      isStopping: () => false,
+      onNavigationCommitted: vi.fn(),
+      onPendingSwitchFailed: vi.fn(),
+      onRenderProcessGone: vi.fn(),
+      onCloseRequested: vi.fn(),
+      onDestroyed: vi.fn(),
+      onOpenPreviewWindow: vi.fn(),
+    });
+
+    const mainWin = mainWindow.create(HOME_PAGE_URL) as unknown as FakeBrowserWindow;
+    expect(mainWin.options.backgroundColor).toBe("#151517");
+    // Deferred maximize is not called until applyPendingWindowMode()
+    expect(mainWin.maximize).not.toHaveBeenCalled();
+    mainWindow.applyPendingWindowMode();
+    expect(mainWin.maximize).toHaveBeenCalledTimes(1);
+
+    for (const ev of ["enter-full-screen", "leave-full-screen", "maximize", "unmaximize"]) {
+      mainWin.emit(ev);
+    }
+    expect(windowStateCapture).toHaveBeenCalledTimes(4);
+
+    const sessionWindows = new SessionWindowManager({
+      preloadPath: "/preload/main-preload.cjs",
+      userAgent: "CodexHostShell/0.57.0",
+      platform: "darwin",
+      getHomeLogin: () => HOME_LOGIN,
+      getZoomFactor: () => 1,
+      openPreviewWindow: vi.fn(),
+      onShortcutRelease: vi.fn(),
+    });
+    sessionWindows.open(HOME_LOGIN, "/?session=s-occ", "Session");
+    const sessionWin = electronMockState.windows[1]!;
+    expect(sessionWindows.getOriginByWebContentsId(sessionWin.webContents.id)).toBe(HOME_LOGIN);
+
+    const ipc = createShellIpcHandlers({
+      canonicalDataDir: "/tmp/codexhost-test",
+      version: "0.57.0",
+      bootId: "boot-1",
+      homeOriginNonce: "nonce-1",
+      launcher: {} as never,
+      processIdentity: {} as never,
+      zoom: {} as never,
+      visibility: new WindowVisibilityTracker(false),
+      recovery: { clearTripped: vi.fn(), reset: vi.fn() } as never,
+      mainWindow,
+      sessionWindows,
+      sidebar: { closeAll: vi.fn() } as never,
+      downloads: {} as never,
+      notifications: {} as never,
+      trayAndMenu: { setShortcutRecording: vi.fn(), showPageMenu: vi.fn() } as never,
+      occlusion: { isOccluded: occlusionIsOccluded, observe: () => () => {} },
+      platform: "darwin",
+      supportsNativeDownloads: true,
+      supportsSidebarBrowser: true,
+      sidebarBrowserVersion: 1,
+      allowForeground: () => false,
+      listSystemFonts: async () => [],
+      getPage: () => ({ kind: "web" }),
+      setPage: vi.fn(),
+      getHomeLogin: () => HOME_LOGIN,
+      getActiveOrigin: () => null,
+      setActiveOrigin: vi.fn(),
+      setPendingSwitch: vi.fn(),
+      beginHostSwitch: vi.fn() as never,
+      setPendingRoute: vi.fn(),
+      getHomeMeta: () => ({ name: null, platform: null }),
+      getHostRouteRevision: () => 0,
+      takeHostRouteFallback: () => null,
+      setMemoryDraft: vi.fn(),
+      setActiveDownloads: vi.fn(),
+      setActiveSidebarTab: vi.fn(),
+      setNotificationFlags: vi.fn(),
+      getNotificationsEnabled: () => false,
+      beginWeb: vi.fn(),
+      navigateMain: vi.fn(),
+      setMainVisible: vi.fn(),
+      applyZoom: vi.fn(),
+    });
+
+    const sessionCaller = ipc.resolveCaller(sessionWin.webContents.id, HOME_PAGE_URL)!;
+    ipc.windowSetTheme(sessionCaller, "dark");
+    expect(electronMockState.nativeThemeState.themeSource).toBe("dark");
+
+    expect(ipc.windowVisibilityGet(sessionCaller)).toEqual({ hidden: true, revision: 0 });
+    expect(occlusionIsOccluded).toHaveBeenCalledTimes(1);
   });
 });

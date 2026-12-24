@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { parseCliOptions, parseCodexHostUrl } from "../../src/main/core/cli.js";
 import {
+  EMBEDDED_HTML_CSP,
+  buildEmbeddedResponseHeaders,
+} from "../../src/main/core/embedded-protocol.js";
+import {
   APP_ORIGIN,
   IPC_COMMAND_PERMISSIONS,
   LOADING_PATH,
@@ -72,6 +76,37 @@ describe("cli option & codexhost:// URL parsing", () => {
       parseCliOptions(["--route", "/settings"], { HOME: "/Users/alice" }, "darwin"),
     ).toThrow();
     expect(() => parseCliOptions(["unexpected"], { HOME: "/Users/alice" }, "darwin")).toThrow();
+
+    // Unknown Chromium / Electron internal flags (including under --tray) are skipped transparently
+    const trayWithChromiumFlags = parseCliOptions(
+      [
+        "--tray",
+        "--allow-file-access-from-files",
+        "--force-renderer-accessibility",
+        "--user-data-dir=/tmp/electron-profile",
+        "--original-process-start-time=987654321",
+        "--unknown-electron-switch",
+      ],
+      { HOME: "/Users/alice" },
+      "darwin",
+    );
+    expect(trayWithChromiumFlags.tray).toBe(true);
+    expect(trayWithChromiumFlags.onboarding).toBe(false);
+    expect(trayWithChromiumFlags.route).toBeNull();
+  });
+
+  it("sets strict Content-Security-Policy header on embedded HTML responses only", () => {
+    const htmlHeaders = buildEmbeddedResponseHeaders(".html");
+    expect(htmlHeaders["content-type"]).toBe("text/html; charset=utf-8");
+    expect(htmlHeaders["cache-control"]).toBe("no-store");
+    expect(htmlHeaders["content-security-policy"]).toBe(EMBEDDED_HTML_CSP);
+    expect(EMBEDDED_HTML_CSP).toContain("default-src 'self'");
+    expect(EMBEDDED_HTML_CSP).toContain("script-src 'self'");
+    expect(EMBEDDED_HTML_CSP).toContain("object-src 'none'");
+    expect(EMBEDDED_HTML_CSP).toContain("base-uri 'none'");
+
+    const jsHeaders = buildEmbeddedResponseHeaders(".js");
+    expect(jsHeaders["content-security-policy"]).toBeUndefined();
   });
 
   it("parses valid codexhost://new links and rejects malformed/unsafe links", () => {
@@ -460,6 +495,164 @@ describe("three-tier origin IPC permission matrix", () => {
         context: remoteCtx,
       }),
     ).toBe(false);
+  });
+
+  it("allows clipboard and fullscreen on home_web/active_web main frame and clipboard-sanitized-write on embedded only", () => {
+    const homeCtx = {
+      page: { kind: "web" } as const,
+      homeLogin,
+      activeOrigin: null,
+      isMainWindow: true,
+    };
+    const remoteCtx = {
+      page: { kind: "web" } as const,
+      homeLogin,
+      activeOrigin: remoteOrigin,
+      isMainWindow: true,
+    };
+    const onboardingCtx = {
+      page: { kind: "onboarding" } as const,
+      homeLogin: null,
+      activeOrigin: null,
+      isMainWindow: true,
+    };
+    const homeUrl = "http://127.0.0.1:4400/?session=s1";
+    const remoteUrl = "https://remote-peer.example.com/?session=r1";
+    const onboardingUrl = embeddedUrl(ONBOARDING_PATH);
+
+    for (const perm of ["clipboard-sanitized-write", "clipboard-read", "fullscreen"]) {
+      // Main frame on home_web and active_web is allowed when same-origin
+      expect(
+        isAllowedShellPermission({
+          permission: perm,
+          pageUrl: homeUrl,
+          requestingOrigin: "http://127.0.0.1:4400",
+          details: {
+            isMainFrame: true,
+            requestingUrl: homeUrl,
+            securityOrigin: "http://127.0.0.1:4400",
+          },
+          context: homeCtx,
+        }),
+        `home_web ${perm}`,
+      ).toBe(true);
+
+      expect(
+        isAllowedShellPermission({
+          permission: perm,
+          pageUrl: remoteUrl,
+          requestingOrigin: "https://remote-peer.example.com",
+          details: {
+            isMainFrame: true,
+            requestingUrl: remoteUrl,
+            securityOrigin: "https://remote-peer.example.com",
+          },
+          context: remoteCtx,
+        }),
+        `active_web ${perm}`,
+      ).toBe(true);
+
+      // Subframes are denied
+      expect(
+        isAllowedShellPermission({
+          permission: perm,
+          pageUrl: homeUrl,
+          requestingOrigin: "http://127.0.0.1:4400",
+          details: { isMainFrame: false, requestingUrl: homeUrl },
+          context: homeCtx,
+        }),
+        `subframe ${perm}`,
+      ).toBe(false);
+
+      // Cross-origin requestingOrigin / securityOrigin / requestingUrl / embeddingOrigin is denied
+      expect(
+        isAllowedShellPermission({
+          permission: perm,
+          pageUrl: homeUrl,
+          requestingOrigin: "https://evil.example.com",
+          details: { isMainFrame: true, requestingUrl: homeUrl },
+          context: homeCtx,
+        }),
+        `cross-origin requestingOrigin ${perm}`,
+      ).toBe(false);
+      expect(
+        isAllowedShellPermission({
+          permission: perm,
+          pageUrl: remoteUrl,
+          requestingOrigin: "https://remote-peer.example.com",
+          details: {
+            isMainFrame: true,
+            securityOrigin: "https://evil.example.com",
+            requestingUrl: remoteUrl,
+          },
+          context: remoteCtx,
+        }),
+        `cross-origin securityOrigin ${perm}`,
+      ).toBe(false);
+      expect(
+        isAllowedShellPermission({
+          permission: perm,
+          pageUrl: homeUrl,
+          requestingOrigin: "http://127.0.0.1:4400",
+          details: {
+            isMainFrame: true,
+            embeddingOrigin: "https://evil.example.com",
+          },
+          context: homeCtx,
+        }),
+        `cross-origin embeddingOrigin ${perm}`,
+      ).toBe(false);
+    }
+
+    // Embedded onboarding page: clipboard-sanitized-write allowed, clipboard-read/fullscreen/media denied
+    expect(
+      isAllowedShellPermission({
+        permission: "clipboard-sanitized-write",
+        pageUrl: onboardingUrl,
+        requestingOrigin: APP_ORIGIN,
+        details: {
+          isMainFrame: true,
+          requestingUrl: onboardingUrl,
+          securityOrigin: APP_ORIGIN,
+        },
+        context: onboardingCtx,
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedShellPermission({
+        permission: "clipboard-sanitized-write",
+        pageUrl: onboardingUrl,
+        requestingOrigin: "https://evil.example.com",
+        details: { isMainFrame: true, requestingUrl: onboardingUrl },
+        context: onboardingCtx,
+      }),
+    ).toBe(false);
+    for (const deniedOnEmbedded of ["clipboard-read", "fullscreen", "media", "audioCapture"]) {
+      expect(
+        isAllowedShellPermission({
+          permission: deniedOnEmbedded,
+          pageUrl: onboardingUrl,
+          requestingOrigin: APP_ORIGIN,
+          details: { isMainFrame: true, requestingUrl: onboardingUrl, mediaTypes: ["audio"] },
+          context: onboardingCtx,
+        }),
+        `embedded ${deniedOnEmbedded}`,
+      ).toBe(false);
+    }
+
+    // Other sensitive permissions remain denied everywhere
+    for (const denied of ["notifications", "pointerLock", "midi", "hid", "geolocation"]) {
+      expect(
+        isAllowedShellPermission({
+          permission: denied,
+          pageUrl: homeUrl,
+          requestingOrigin: "http://127.0.0.1:4400",
+          details: { isMainFrame: true, requestingUrl: homeUrl },
+          context: homeCtx,
+        }),
+        `denied ${denied}`,
+      ).toBe(false);
+    }
   });
 
   it("restricts session windows and rejects untrusted / userinfo / preview media frames", () => {

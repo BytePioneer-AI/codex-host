@@ -551,31 +551,75 @@ export interface ShellPermissionEvaluationInput {
 }
 
 const ALLOWED_HOME_MEDIA_PERMISSIONS = new Set(["media", "audioCapture"]);
+const ALLOWED_WEB_UI_PERMISSIONS = new Set([
+  "clipboard-sanitized-write",
+  "clipboard-read",
+  "fullscreen",
+]);
+const ALLOWED_EMBEDDED_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
+
+function permissionOriginKey(raw: string | null | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  if (isAppOrigin(raw)) {
+    return APP_ORIGIN;
+  }
+  return originString(raw);
+}
 
 /**
  * Evaluates browser permission requests and checks for managed shell windows.
- * Only main-frame audio capture on the authenticated local `home_web` origin is allowed;
- * remote Peers (`active_web`), subframes, video capture, and all other permissions are denied.
+ * - `media` / `audioCapture`: main-frame audio capture on local `home_web` only.
+ * - `clipboard-sanitized-write`, `clipboard-read`, `fullscreen`: main-frame `home_web` and
+ *   `active_web`, verified same-origin with `pageUrl`.
+ * - `clipboard-sanitized-write`: also allowed on main-frame `embedded` (`codexhost-app://localhost`).
+ * - Subframes, cross-origin requests, video capture, and all other permissions are denied.
  */
 export function isAllowedShellPermission(input: ShellPermissionEvaluationInput): boolean {
   const { permission, pageUrl, requestingOrigin, details, context } = input;
-  if (!context || context.page.kind !== "web" || !context.homeLogin) {
+  if (!context || details?.isMainFrame !== true) {
     return false;
   }
-  if (!ALLOWED_HOME_MEDIA_PERMISSIONS.has(permission)) {
+
+  const tier = classifyOriginTier(pageUrl, context);
+  if (tier === "untrusted") {
     return false;
   }
-  if (details?.isMainFrame !== true) {
+
+  const isMediaPermission = ALLOWED_HOME_MEDIA_PERMISSIONS.has(permission);
+  const isWebUiPermission = ALLOWED_WEB_UI_PERMISSIONS.has(permission);
+  if (!isMediaPermission && !isWebUiPermission) {
     return false;
   }
-  const homeOrigin = originString(context.homeLogin);
-  if (!homeOrigin) {
+
+  if (isMediaPermission) {
+    if (context.page.kind !== "web" || !context.homeLogin || tier !== "home_web") {
+      return false;
+    }
+  } else if (tier === "embedded") {
+    if (!ALLOWED_EMBEDDED_PERMISSIONS.has(permission)) {
+      return false;
+    }
+  } else if (context.page.kind !== "web") {
     return false;
   }
-  if (classifyOriginTier(pageUrl, context) !== "home_web") {
+
+  const expectedOrigin = permissionOriginKey(pageUrl);
+  if (!expectedOrigin) {
     return false;
   }
-  if (originString(pageUrl) !== homeOrigin) {
+  if (tier === "home_web") {
+    const homeOrigin = originString(context.homeLogin);
+    if (!homeOrigin || expectedOrigin !== homeOrigin) {
+      return false;
+    }
+  } else if (tier === "active_web") {
+    const activeOrigin = originString(context.activeOrigin);
+    if (!activeOrigin || expectedOrigin !== activeOrigin) {
+      return false;
+    }
+  } else if (expectedOrigin !== APP_ORIGIN) {
     return false;
   }
 
@@ -588,16 +632,20 @@ export function isAllowedShellPermission(input: ShellPermissionEvaluationInput):
     return false;
   }
   for (const candidate of candidateOrigins) {
-    if (originString(candidate) !== homeOrigin) {
+    if (permissionOriginKey(candidate) !== expectedOrigin) {
       return false;
     }
   }
   if (
     typeof details?.embeddingOrigin === "string" &&
     details.embeddingOrigin.trim().length > 0 &&
-    originString(details.embeddingOrigin) !== homeOrigin
+    permissionOriginKey(details.embeddingOrigin) !== expectedOrigin
   ) {
     return false;
+  }
+
+  if (!isMediaPermission) {
+    return true;
   }
 
   const hasMediaTypes = details?.mediaTypes !== undefined && details.mediaTypes !== null;

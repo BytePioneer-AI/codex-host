@@ -15,12 +15,19 @@ import {
 } from "../../src/main/core/startup-log.js";
 import { WindowVisibilityTracker, computeWindowHidden } from "../../src/main/core/visibility.js";
 import {
+  WINDOW_STATE_VERSION,
   WindowStateStore,
   getValidBounds,
+  migrateLegacyPhysicalBounds,
   restoreWindowPosition,
 } from "../../src/main/core/window-state.js";
 import { ZoomController, persistZoomPercent, snapZoomPercent } from "../../src/main/core/zoom.js";
-import { RECOVERY_WINDOW_MS, SHELL_ZOOM_FILE, ZOOM_LADDER } from "../../src/shared/contracts.js";
+import {
+  RECOVERY_WINDOW_MS,
+  SHELL_WINDOW_STATE_FILE,
+  SHELL_ZOOM_FILE,
+  ZOOM_LADDER,
+} from "../../src/shared/contracts.js";
 
 const tempDirs: string[] = [];
 
@@ -111,6 +118,10 @@ describe("window-state debounce & multi-display restoration", () => {
     expect(WindowStateStore.load(dir).getState().x).toBeUndefined();
 
     vi.advanceTimersByTime(1);
+    const persistedJson = JSON.parse(
+      fs.readFileSync(path.join(dir, SHELL_WINDOW_STATE_FILE), "utf8"),
+    ) as Record<string, unknown>;
+    expect(persistedJson.version).toBe(WINDOW_STATE_VERSION);
     expect(WindowStateStore.load(dir).getState()).toEqual({
       x: 50,
       y: 60,
@@ -118,6 +129,71 @@ describe("window-state debounce & multi-display restoration", () => {
       height: 800,
       maximized: true,
       fullscreen: false,
+    });
+  });
+
+  it("migrates legacy unversioned Tauri physical-pixel bounds on HiDPI displays and supports deferred window mode", () => {
+    const dir = makeTempDir();
+    // Legacy Tauri file without `version`, saved on a 2x Retina display
+    fs.writeFileSync(
+      path.join(dir, SHELL_WINDOW_STATE_FILE),
+      JSON.stringify({
+        x: 200,
+        y: 160,
+        width: 2400,
+        height: 1600,
+        maximized: true,
+        fullscreen: false,
+      }),
+    );
+
+    const store = WindowStateStore.load(dir);
+    const workArea = { x: 0, y: 25, width: 1440, height: 875 };
+    const adapter = {
+      isMinimized: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      getBounds: () => ({ x: 100, y: 80, width: 1200, height: 800 }),
+      setPosition: vi.fn(),
+      setSize: vi.fn(),
+      maximize: vi.fn(),
+      setFullScreen: vi.fn(),
+    };
+
+    const mode = store.restore(adapter, [workArea], {
+      primaryScaleFactor: 2,
+      deferWindowMode: true,
+    });
+    expect(adapter.setPosition).toHaveBeenCalledWith(100, 80);
+    expect(adapter.setSize).toHaveBeenCalledWith(1200, 800);
+    // Deferred mode must not call maximize/setFullScreen during hidden window creation
+    expect(adapter.maximize).not.toHaveBeenCalled();
+    expect(adapter.setFullScreen).not.toHaveBeenCalled();
+    expect(mode).toEqual({ maximized: true, fullscreen: false });
+
+    // Flushing upgrades the file on disk to version: 2 with logical DIP coordinates
+    store.flush();
+    const upgraded = JSON.parse(
+      fs.readFileSync(path.join(dir, SHELL_WINDOW_STATE_FILE), "utf8"),
+    ) as Record<string, unknown>;
+    expect(upgraded).toEqual({
+      version: WINDOW_STATE_VERSION,
+      x: 100,
+      y: 80,
+      width: 1200,
+      height: 800,
+      maximized: true,
+      fullscreen: false,
+    });
+
+    // Oversized legacy bounds are clamped into the active work area
+    expect(
+      migrateLegacyPhysicalBounds({ x: 3000, y: 2000, width: 3200, height: 2200 }, 2, [workArea]),
+    ).toEqual({
+      x: 0,
+      y: 25,
+      width: 1440,
+      height: 875,
     });
   });
 });

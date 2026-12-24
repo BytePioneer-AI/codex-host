@@ -1,10 +1,14 @@
-import { BrowserWindow, screen, shell } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+
+import { BrowserWindow, app, nativeTheme, screen, shell } from "electron";
 
 import {
   MACOS_TRAFFIC_LIGHT_POSITION,
   type NativeOcclusionBridge,
   type WindowVisibilityPayload,
 } from "../../shared/contracts.js";
+import { attachNativeContextMenu } from "./context-menu.js";
 import {
   allowNavigation,
   classifyNewWindow,
@@ -13,6 +17,7 @@ import {
   mainPageRecoveryUrl,
   registerManagedSessionPermissions,
 } from "./security.js";
+import { resolveIconsDir } from "./shell-paths.js";
 import type { PendingHostSwitch, ShellPage } from "./types.js";
 import {
   WINDOW_HIDE_RECONCILE_DELAYS_MS,
@@ -61,6 +66,33 @@ export function createGeometryAdapter(win: BrowserWindow): WindowGeometryAdapter
     maximize: () => win.maximize(),
     setFullScreen: (flag) => win.setFullScreen(flag),
   };
+}
+
+export function getPrimaryDisplayScaleFactor(): number {
+  const primary = screen.getPrimaryDisplay();
+  const scaleFactor = primary?.scaleFactor;
+  return typeof scaleFactor === "number" && Number.isFinite(scaleFactor) && scaleFactor > 0
+    ? scaleFactor
+    : 1;
+}
+
+export function resolveWindowIconPath(platform: NodeJS.Platform): string | undefined {
+  if (platform === "darwin") {
+    return undefined;
+  }
+  const iconsDir = resolveIconsDir();
+  const candidates = platform === "win32" ? ["icon.ico", "dock.png"] : ["dock.png", "icon.ico"];
+  for (const name of candidates) {
+    const candidate = path.join(iconsDir, name);
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // ignore fs errors
+    }
+  }
+  return undefined;
 }
 
 export function getDisplayWorkAreas(): RectBounds[] {
@@ -179,6 +211,7 @@ export interface MainWindowCallbacks {
   preloadPath: string;
   userAgent: string;
   platform: NodeJS.Platform;
+  getLocale?: () => string;
   windowState: WindowStateStore;
   visibility: WindowVisibilityTracker;
   occlusion: NativeOcclusionBridge;
@@ -205,6 +238,8 @@ export class MainWindowController {
   private win: BrowserWindow | null = null;
   private disposeOcclusion: (() => void) | null = null;
   private disposePermissions: (() => void) | null = null;
+  private disposeContextMenu: (() => void) | null = null;
+  private pendingWindowMode: "fullscreen" | "maximized" | null = null;
   private reconcileTimers: NodeJS.Timeout[] = [];
   private activeSwitchNavigation: {
     attemptId: number;
@@ -331,6 +366,8 @@ export class MainWindowController {
       return existing;
     }
 
+    const backgroundColor = nativeTheme.shouldUseDarkColors ? "#151517" : "#ffffff";
+    const icon = resolveWindowIconPath(this.cb.platform);
     const win = new BrowserWindow({
       title: "CodexHost",
       width: DEFAULT_MAIN_WIDTH,
@@ -338,6 +375,8 @@ export class MainWindowController {
       minWidth: MIN_MAIN_WIDTH,
       minHeight: MIN_MAIN_HEIGHT,
       show: false,
+      backgroundColor,
+      ...(icon ? { icon } : {}),
       frame: this.cb.platform !== "win32",
       titleBarStyle: this.cb.platform === "darwin" ? "hidden" : undefined,
       trafficLightPosition:
@@ -356,7 +395,19 @@ export class MainWindowController {
     wc.setUserAgent(this.cb.userAgent);
     wc.setZoomFactor(this.cb.getZoomFactor());
 
-    this.cb.windowState.restore(createGeometryAdapter(win), getDisplayWorkAreas());
+    const restoredMode = this.cb.windowState.restore(
+      createGeometryAdapter(win),
+      getDisplayWorkAreas(),
+      {
+        primaryScaleFactor: getPrimaryDisplayScaleFactor(),
+        deferWindowMode: true,
+      },
+    );
+    this.pendingWindowMode = restoredMode?.fullscreen
+      ? "fullscreen"
+      : restoredMode?.maximized
+        ? "maximized"
+        : null;
 
     this.disposePermissions?.();
     this.disposePermissions = registerManagedSessionPermissions(wc.session, wc.id, () => ({
@@ -365,6 +416,11 @@ export class MainWindowController {
       activeOrigin: this.cb.getActiveOrigin(),
       isMainWindow: true,
     }));
+
+    this.disposeContextMenu?.();
+    this.disposeContextMenu = attachNativeContextMenu(wc, {
+      getLocale: () => this.cb.getLocale?.() ?? app.getLocale() ?? "en",
+    });
 
     wc.on("will-navigate", (event, navUrl) => {
       const decision = allowNavigation(
@@ -517,9 +573,14 @@ export class MainWindowController {
       this.cb.windowState.capture(createGeometryAdapter(win));
     });
 
-    win.on("move", () => {
+    const captureWindowState = () => {
       this.cb.windowState.capture(createGeometryAdapter(win));
-    });
+    };
+    win.on("move", captureWindowState);
+    win.on("enter-full-screen", captureWindowState);
+    win.on("leave-full-screen", captureWindowState);
+    win.on("maximize", captureWindowState);
+    win.on("unmaximize", captureWindowState);
 
     win.on("minimize", () => {
       this.scheduleVisibilityRefresh();
@@ -545,6 +606,9 @@ export class MainWindowController {
       this.teardownOcclusion();
       this.disposePermissions?.();
       this.disposePermissions = null;
+      this.disposeContextMenu?.();
+      this.disposeContextMenu = null;
+      this.pendingWindowMode = null;
       this.clearReconcileTimers();
       this.activeSwitchNavigation = null;
       if (this.win === win) {
@@ -604,6 +668,20 @@ export class MainWindowController {
     });
   }
 
+  applyPendingWindowMode(): void {
+    const win = this.getWindow();
+    const mode = this.pendingWindowMode;
+    if (!win || !mode) {
+      return;
+    }
+    this.pendingWindowMode = null;
+    if (mode === "fullscreen") {
+      win.setFullScreen(true);
+    } else if (mode === "maximized") {
+      win.maximize();
+    }
+  }
+
   reload(): boolean {
     const win = this.getWindow();
     if (!win) {
@@ -622,6 +700,9 @@ export class MainWindowController {
     this.teardownOcclusion();
     this.disposePermissions?.();
     this.disposePermissions = null;
+    this.disposeContextMenu?.();
+    this.disposeContextMenu = null;
+    this.pendingWindowMode = null;
     this.clearReconcileTimers();
     this.activeSwitchNavigation = null;
     if (win && !win.isDestroyed()) {

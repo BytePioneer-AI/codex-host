@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 
-import { app } from "electron";
+import { app, dialog, shell, type BrowserWindow, type WebContents } from "electron";
 
 import {
   SHELL_BUNDLE_ID,
@@ -43,13 +43,19 @@ import {
 } from "./main-window.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
-import { ShellReadyFile, WebReadinessWatcher, type WebReadinessEvent } from "./readiness.js";
+import {
+  ShellReadyFile,
+  WebReadinessWatcher,
+  ensureWebReady,
+  type WebReadinessEvent,
+} from "./readiness.js";
 import { WebContentRecovery } from "./recovery.js";
 import {
   LOADING_PATH,
   ONBOARDING_PATH,
   applyHostRoute,
   embeddedUrl,
+  isSameWebOrigin,
   mainPageRecoveryUrl,
   originString,
   shouldDispatchInPageRoute,
@@ -143,6 +149,7 @@ export class ShellApplication {
   private notificationsEnabled = false;
   private badgeEnabled = false;
   private startupPendingOpenUrlRoute: string | null = null;
+  private startupPendingActivations: TraditionalActivationAction[] = [];
   private setupComplete = false;
   private cleaningUp = false;
 
@@ -203,13 +210,17 @@ export class ShellApplication {
     }
 
     app.on("second-instance", (_event, argv) => {
+      let action: TraditionalActivationAction = "show";
       try {
         const args = extractCliArgsFromProcessArgv(argv, Boolean(process.defaultApp));
-        this.handleActivation(
-          optionsToActivation(parseCliOptions(args, process.env, process.platform)),
-        );
+        action = optionsToActivation(parseCliOptions(args, process.env, process.platform));
       } catch {
-        this.showMain(null);
+        action = "show";
+      }
+      if (!this.setupComplete) {
+        this.startupPendingActivations.push(action);
+      } else {
+        this.handleActivation(action);
       }
     });
 
@@ -244,6 +255,7 @@ export class ShellApplication {
 
     installEmbeddedProtocolHandler(this.uiDir);
     this.wireCapabilities();
+    await this.syncInitialNotificationState();
 
     this.previewWindows = new PreviewWindowManager({
       userAgent: this.userAgent,
@@ -256,6 +268,7 @@ export class ShellApplication {
       preloadPath: this.preloadPath,
       userAgent: this.userAgent,
       platform: process.platform,
+      getLocale: () => app.getLocale() || "en",
       getHomeLogin: () => this.homeLogin,
       getZoomFactor: () => this.zoom.getFactor(),
       openPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
@@ -268,6 +281,7 @@ export class ShellApplication {
       preloadPath: this.preloadPath,
       userAgent: this.userAgent,
       platform: process.platform,
+      getLocale: () => app.getLocale() || "en",
       windowState: this.windowState,
       visibility: this.visibility,
       occlusion: this.occlusion,
@@ -305,6 +319,8 @@ export class ShellApplication {
         downloads: this.downloads,
         notifications: this.notifications,
         trayAndMenu: this.trayAndMenu,
+        occlusion: this.occlusion,
+        platform: process.platform,
         supportsNativeDownloads: this.supportsNativeDownloads,
         supportsSidebarBrowser: this.supportsSidebarBrowser,
         sidebarBrowserVersion: this.sidebarBrowserVersion,
@@ -344,8 +360,7 @@ export class ShellApplication {
           this.activeSidebarTab = active;
         },
         setNotificationFlags: (enabled, badgeEnabled) => {
-          this.notificationsEnabled = enabled;
-          this.badgeEnabled = badgeEnabled;
+          this.updateNotificationFlags(enabled, badgeEnabled);
         },
         getNotificationsEnabled: () => this.notificationsEnabled,
         beginWeb: (replacePage) => this.beginWeb(replacePage),
@@ -389,6 +404,121 @@ export class ShellApplication {
       this.startupPendingOpenUrlRoute = null;
       this.showMain(route);
     }
+    if (this.startupPendingActivations.length > 0) {
+      const pending = this.startupPendingActivations.splice(0);
+      for (const action of pending) {
+        this.handleActivation(action);
+      }
+    }
+  }
+
+  private async syncInitialNotificationState(): Promise<void> {
+    try {
+      const state = await this.notifications.getState();
+      this.updateNotificationFlags(
+        state.enabled,
+        state.enabled && (state.mode === "badge" || state.mode === "both"),
+      );
+    } catch {
+      // Keep default notification flags if backend query fails at startup.
+    }
+  }
+
+  private updateNotificationFlags(enabled: boolean, badgeEnabled: boolean): void {
+    this.notificationsEnabled = enabled;
+    this.badgeEnabled = badgeEnabled;
+    this.syncMacDockPolicyIfAllWindowsHidden();
+  }
+
+  private syncMacDockPolicyIfAllWindowsHidden(): void {
+    if (process.platform !== "darwin") return;
+    const mainWin = this.mainWindow?.getWindow();
+    const mainVisible = mainWin ? mainWin.isVisible() : false;
+    if (
+      !mainVisible &&
+      !(this.previewWindows?.hasOpenWindows() ?? false) &&
+      !(this.sessionWindows?.hasOpenWindows() ?? false)
+    ) {
+      this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
+    }
+  }
+
+  private quitApp(): void {
+    if (!this.launcher.beginStop()) {
+      return;
+    }
+    // Unpublish the ready file before invoking `codexhost stop` so the launcher can stop
+    // background services and return its result instead of terminating this shell early.
+    this.readyFile?.removeIfOwned();
+    this.hibernate.cancel();
+    this.watcher?.stop();
+    const mainWin = this.mainWindow?.getWindow();
+    if (mainWin && !mainWin.isDestroyed()) {
+      this.windowState.capture(createGeometryAdapter(mainWin));
+      this.windowState.flush();
+      mainWin.hide();
+    }
+    void this.finishQuitAfterStop();
+  }
+
+  private async finishQuitAfterStop(): Promise<void> {
+    try {
+      await this.launcher.run(["stop"]);
+      this.cleanupSync();
+      app.exit(0);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const zh = (app.getLocale() || "en").toLowerCase().startsWith("zh");
+      try {
+        await dialog.showMessageBox({
+          type: "error",
+          title: "CodexHost",
+          message: zh
+            ? "停止 CodexHost 后台服务失败"
+            : "Failed to stop CodexHost background services",
+          detail,
+          buttons: [zh ? "确定" : "OK"],
+        });
+      } catch {
+        // Ignore dialog failures in headless environments.
+      }
+      this.cleanupSync();
+      app.exit(1);
+    }
+  }
+
+  private returnHome(): void {
+    if (this.launcher.isStopping()) {
+      return;
+    }
+    this.activeOrigin = null;
+    this.pendingSwitch = null;
+    this.pendingRoute = null;
+    this.recovery.clearTripped();
+    this.sidebar.closeAll();
+    this.activeSidebarTab = false;
+    const hasWindow = this.mainWindow?.getWindow() !== null;
+    if (!hasWindow || this.page.kind === "hibernated") {
+      this.showMain(null);
+      return;
+    }
+    if (this.homeLogin) {
+      this.page = { kind: "web" };
+      this.navigateMain(this.homeLogin);
+    } else {
+      this.beginWeb(true);
+    }
+    this.setMainVisible(true);
+  }
+
+  private async openWebBrowser(): Promise<void> {
+    const ready = await ensureWebReady(this.launcher, this.processIdentity);
+    await shell.openExternal(ready.loginUrl);
+  }
+
+  private async openOfficialDesktop(): Promise<void> {
+    this.allowForegroundFn();
+    await this.launcher.openCodex();
   }
 
   private wireCapabilities(): void {
@@ -405,12 +535,14 @@ export class ShellApplication {
             this.activeDownloads = true;
           }
           if (phase === "completed" || phase === "failed" || phase === "cancelled") {
-            this.activeDownloads = false;
+            this.activeDownloads = this.downloads.hasActiveDownloads?.() ?? false;
           }
           this.mainWindow?.emitEvent({ type: "download", payload });
         } else if (channel === "sidebar-browser" || channel === "codexhost:sidebar-browser-state") {
           const kind = (payload as { kind?: string } | null)?.kind;
-          if (kind === "closed") this.activeSidebarTab = false;
+          if (kind === "closed") {
+            this.activeSidebarTab = this.sidebar.hasActiveTab?.() ?? false;
+          }
           this.mainWindow?.emitEvent({ type: "sidebar-browser", payload });
         } else if (
           channel === "notification-click" ||
@@ -430,8 +562,18 @@ export class ShellApplication {
         else this.showMain(action.route);
       },
       quitApp: () => {
-        this.launcher.beginStop();
-        app.quit();
+        this.quitApp();
+      },
+      returnHome: () => {
+        this.returnHome();
+      },
+      openWebBrowser: () => this.openWebBrowser(),
+      openOfficialDesktop: () => this.openOfficialDesktop(),
+      onNotificationSettingsChanged: (record) => {
+        this.updateNotificationFlags(
+          record.enabled,
+          record.enabled && (record.mode === "badge" || record.mode === "both"),
+        );
       },
     };
 
@@ -517,6 +659,7 @@ export class ShellApplication {
       this.ensureMainSessionDownloadFallback(win);
       this.applyMacActivationPolicy("regular");
       win.show();
+      this.mainWindow.applyPendingWindowMode();
       if (win.isMinimized()) win.restore();
       win.focus();
       this.trayAndMenu.syncBadgeAfterWindowShow?.(wasVisible);
@@ -542,10 +685,10 @@ export class ShellApplication {
         visible: win.isVisible(),
         stopping: this.launcher.isStopping(),
         notifications: this.notificationsEnabled,
-        downloads: this.activeDownloads,
+        downloads: this.downloads.hasActiveDownloads?.() ?? this.activeDownloads,
         preview: this.previewWindows.hasOpenWindows(),
         sessionWindow: this.sessionWindows.hasOpenWindows(),
-        sidebar: this.activeSidebarTab,
+        sidebar: this.sidebar.hasActiveTab?.() ?? this.activeSidebarTab,
         memoryDraft: this.memoryDraft,
         remote: isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch),
       });
@@ -852,13 +995,46 @@ export class ShellApplication {
     this.instanceServer?.shutdownSync();
   }
 
-  private ensureMainSessionDownloadFallback(win: import("electron").BrowserWindow): void {
+  private resolveDownloadDocumentOrigin(webContents?: WebContents): string | null {
+    if (!webContents) {
+      return null;
+    }
+    const mainWin = this.mainWindow?.getWindow();
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id === webContents.id) {
+      return this.page.kind === "web" ? originString(this.activeOrigin ?? this.homeLogin) : null;
+    }
+    const sessionOrigin = this.sessionWindows?.getOriginByWebContentsId(webContents.id);
+    if (sessionOrigin) {
+      return originString(sessionOrigin);
+    }
+    return null;
+  }
+
+  private isMainHomeWebContents(webContents?: WebContents): boolean {
+    if (!webContents) {
+      return false;
+    }
+    const mainWin = this.mainWindow?.getWindow();
+    if (!mainWin || mainWin.isDestroyed() || mainWin.webContents.id !== webContents.id) {
+      return false;
+    }
+    if (this.page.kind !== "web" || !this.homeLogin) {
+      return false;
+    }
+    return this.activeOrigin === null || isSameWebOrigin(this.activeOrigin, this.homeLogin);
+  }
+
+  private ensureMainSessionDownloadFallback(win: BrowserWindow): void {
     const attach = this.downloads.attachSessionFallback;
     if (!attach || win.isDestroyed()) return;
     const session = win.webContents.session;
     if (this.attachedDownloadSession === session) return;
     this.disposeDownloadFallback?.();
     this.attachedDownloadSession = session;
-    this.disposeDownloadFallback = attach(session, () => originString(this.homeLogin));
+    this.disposeDownloadFallback = attach(
+      session,
+      (webContents) => this.resolveDownloadDocumentOrigin(webContents),
+      (webContents) => this.isMainHomeWebContents(webContents),
+    );
   }
 }

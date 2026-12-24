@@ -1,6 +1,7 @@
-import { BrowserWindow, shell } from "electron";
+import { BrowserWindow, app, shell } from "electron";
 
 import { MACOS_TRAFFIC_LIGHT_POSITION, MAX_SESSION_WINDOWS } from "../../shared/contracts.js";
+import { attachNativeContextMenu } from "./context-menu.js";
 import {
   allowNavigation,
   applyHostRoute,
@@ -55,6 +56,7 @@ export class SessionWindowManager {
       preloadPath: string;
       userAgent: string;
       platform: NodeJS.Platform;
+      getLocale?: () => string;
       getHomeLogin: () => string | null;
       getZoomFactor: () => number;
       openPreviewWindow: (url: string, loginUrl: string | null) => void;
@@ -79,6 +81,14 @@ export class SessionWindowManager {
 
   getByWebContentsId(webContentsId: number): ManagedSessionWindow | null {
     return this.byWebContentsId.get(webContentsId) ?? null;
+  }
+
+  getOriginByWebContentsId(webContentsId: number): string | null {
+    const entry = this.byWebContentsId.get(webContentsId);
+    if (!entry || entry.window.isDestroyed()) {
+      return null;
+    }
+    return entry.originUrl;
   }
 
   getByLabel(label: string): BrowserWindow | null {
@@ -144,6 +154,10 @@ export class SessionWindowManager {
       activeOrigin: entry.originUrl,
       isMainWindow: false,
     }));
+
+    const disposeContextMenu = attachNativeContextMenu(wc, {
+      getLocale: () => this.options.getLocale?.() ?? app.getLocale() ?? "en",
+    });
 
     wc.on("will-navigate", (event, navUrl) => {
       const decision = allowNavigation(
@@ -216,6 +230,7 @@ export class SessionWindowManager {
 
     win.on("closed", () => {
       disposePermissions();
+      disposeContextMenu();
       this.byLabel.delete(label);
       this.byWebContentsId.delete(wc.id);
       this.options.onShortcutRelease(label);

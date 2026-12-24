@@ -1,14 +1,27 @@
+import path from "node:path";
 import type { Readable } from "node:stream";
 import {
   GROUP_MEMORY_HARD_MAX_BYTES,
+  GROUP_MEMORY_MIN_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
+  MAX_GROUP_AGENT_HOPS,
+  groupCliAddMemberParamsSchema,
+  groupCliCreateParamsSchema,
+  groupCliDeleteParamsSchema,
+  groupCliDeleteResultSchema,
   groupCliListParamsSchema,
   groupCliListResultSchema,
+  groupCliMemberInputSchema,
   groupCliRebindMemberParamsSchema,
+  groupCliRemoveMemberParamsSchema,
+  groupCliRemoveMemberResultSchema,
   groupCliResetMemberParamsSchema,
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
+  groupUnmentionedPolicySchema,
+  groupsAddMemberResultSchema,
+  groupsCreateResultSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryParamsSchema,
@@ -22,14 +35,26 @@ import {
   groupsUpdateMemoryParamsSchema,
   groupsUpdateMemoryResultSchema,
   groupUtf8ByteLength,
+  harnessIdSchema,
+  harnessPermissionModeIdSchema,
+  harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
+  roleModelSchema,
+  roleSlugSchema,
+  type GroupCliDeleteResult,
   type GroupCliListEntry,
+  type GroupCliMemberInput,
+  type GroupCliRemoveMemberResult,
   type GroupMessage,
+  type GroupsAddMemberResult,
+  type GroupsCreateResult,
   type GroupsReadMemoryResult,
   type GroupsRebindMemberResult,
   type GroupsResetMemberResult,
   type GroupsResetMembersResult,
   type GroupsUpdateMemoryResult,
+  type HarnessPermissionModeId,
+  type HarnessThinkingOptionId,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
@@ -38,9 +63,13 @@ import { DelegationControlError, type DelegationCallerAuthContext } from "./dele
 import type { GroupRoomHost } from "./group-room-host.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
+export const GROUP_CLI_CREATE = "/v1/group/create";
+export const GROUP_CLI_DELETE = "/v1/group/delete";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
 export const GROUP_CLI_RESET = "/v1/group/reset";
+export const GROUP_CLI_MEMBER_ADD = "/v1/group/member/add";
+export const GROUP_CLI_MEMBER_REMOVE = "/v1/group/member/remove";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
 export const GROUP_CLI_MEMBER_RESET = "/v1/group/member/reset";
 export const GROUP_CLI_MEMORY_READ = "/v1/group/memory/read";
@@ -48,6 +77,10 @@ export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
 export type GroupCliApi = Pick<
   GroupRoomHost,
   | "listForThread"
+  | "createFromCli"
+  | "addMemberFromCli"
+  | "removeMemberFromCli"
+  | "deleteFromCli"
   | "read"
   | "readMemoryFromCli"
   | "updateMemoryFromCli"
@@ -72,11 +105,37 @@ function normalizeGroupThreadId(raw: string): HostThreadId {
   return parsed.data;
 }
 
+function resolveBestEffortAgentThreadId(
+  api: Pick<GroupCliApi, "activeNativeThreadIds">,
+  auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
+  callerThreadId: unknown,
+): HostThreadId | undefined {
+  let raw = auth.boundThreadId;
+  if (!raw && typeof callerThreadId === "string") {
+    const activeNative = api.activeNativeThreadIds();
+    if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
+      raw = callerThreadId;
+    }
+  }
+  if (!raw) return undefined;
+  const parsed = hostThreadIdSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "read" | "post" | "memoryRead" | "memoryUpdate" | "memberReset",
+  action:
+    | "list"
+    | "read"
+    | "post"
+    | "memoryRead"
+    | "memoryUpdate"
+    | "memberReset"
+    | "memberAdd"
+    | "memberRemove"
+    | "delete",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -92,7 +151,13 @@ function resolveAgentThreadId(
               ? "Multiple native Codex Threads are active; group read requires an unambiguous Thread identity"
               : action === "memberReset"
                 ? "Multiple native Codex Threads are active; group member reset requires an unambiguous Thread identity"
-                : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+                : action === "memberAdd"
+                  ? "Multiple native Codex Threads are active; group member add requires an unambiguous Thread identity"
+                  : action === "memberRemove"
+                    ? "Multiple native Codex Threads are active; group member remove requires an unambiguous Thread identity"
+                    : action === "delete"
+                      ? "Multiple native Codex Threads are active; group delete requires an unambiguous Thread identity"
+                      : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -110,7 +175,13 @@ function resolveAgentThreadId(
             ? "Group reading from a managed session requires an active Thread identity"
             : action === "memberReset"
               ? "Group member reset from a managed session requires an active Thread identity"
-              : "Group memory access from a managed session requires an active Thread identity",
+              : action === "memberAdd"
+                ? "Group member add from a managed session requires an active Thread identity"
+                : action === "memberRemove"
+                  ? "Group member remove from a managed session requires an active Thread identity"
+                  : action === "delete"
+                    ? "Group delete from a managed session requires an active Thread identity"
+                    : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -158,6 +229,54 @@ export function routeGroupCliRequest(
     const agentThreadId =
       auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "list") : undefined;
     return api.listForThread(parsed.data.threadId, agentThreadId);
+  }
+  if (route === GROUP_CLI_CREATE) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupCliCreateParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group create parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveBestEffortAgentThreadId(api, auth, callerThreadId)
+        : undefined;
+    return api.createFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_DELETE) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupCliDeleteParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group delete parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "delete")
+        : undefined;
+    return api.deleteFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMBER_ADD) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupCliAddMemberParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member add parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memberAdd")
+        : undefined;
+    return api.addMemberFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMBER_REMOVE) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupCliRemoveMemberParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member remove parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memberRemove")
+        : undefined;
+    return api.removeMemberFromCli(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_READ) {
     const { callerThreadId, ...readParams } = body;
@@ -252,7 +371,9 @@ export function routeGroupCliRequest(
 }
 
 function formatMessage(message: GroupMessage): string {
-  const sender = message.senderHandle ? `@${message.senderHandle}` : message.senderType;
+  const sender = message.senderHandle
+    ? `@${message.senderHandle}`
+    : message.senderName || message.senderType;
   const privacy = message.visibleToMemberIds !== undefined ? " [private]" : "";
   return `[${message.seq}] ${sender} (${message.senderType})${privacy}: ${message.content}`;
 }
@@ -262,6 +383,223 @@ function formatRoomEntry(entry: GroupCliListEntry): string {
   if (!entry.member) return base;
   const role = entry.member.roleName ? `, role=${entry.member.roleName}` : "";
   return `${base} -> @${entry.member.handle} [${entry.member.memberId}] (${entry.member.displayName}, ${entry.member.status}, ${entry.member.harnessId}${role})`;
+}
+
+function formatCreatedRoom(result: GroupsCreateResult): string {
+  const { room } = result;
+  const active = room.members.filter((m) => m.status !== "removed");
+  const lines = [
+    `Created group ${room.roomId} "${room.title}" (cwd=${room.defaultCwd}, members=${active.length}, memoryVersion=${room.memoryVersion})`,
+    ...active.map((m) => {
+      const role = m.roleSlug ? ` role=${m.roleSlug}` : "";
+      const leader = room.leaderMemberId === m.memberId ? " [leader]" : "";
+      return `  @${m.handle} [${m.memberId}] displayName=${m.displayName} harness=${m.harnessId} thread=${m.threadId}${role}${leader}`;
+    }),
+  ];
+  return lines.join("\n");
+}
+
+function formatAddedMember(result: GroupsAddMemberResult): string {
+  const { room, member } = result;
+  const role = member.roleSlug ? `, role=${member.roleSlug}` : "";
+  return `Added @${member.handle} [${member.memberId}] to ${room.roomId} (displayName=${member.displayName}, harness=${member.harnessId}, thread=${member.threadId}${role}, rosterVersion=${room.rosterVersion})`;
+}
+
+function formatRemovedMember(result: GroupCliRemoveMemberResult): string {
+  const { room, member } = result;
+  return `Removed @${member.handle} [${member.memberId}] from ${room.roomId} (displayName=${member.displayName}, thread=${member.threadId}, rosterVersion=${room.rosterVersion})`;
+}
+
+function formatDeletedRoom(result: GroupCliDeleteResult): string {
+  if (!result.deleted) {
+    return `Group ${result.roomId} was not found`;
+  }
+  const lines = [
+    `Deleted group ${result.roomId} (archived=${result.archivedThreadIds.length}, discarded=${result.discardedThreadIds.length}, skipped=${result.skippedThreads.length}, failed=${result.failedThreads.length})`,
+    ...result.archivedThreadIds.map((threadId) => `archived: ${threadId}`),
+    ...result.discardedThreadIds.map((threadId) => `discarded: ${threadId}`),
+    ...result.skippedThreads.map(
+      (entry) => `skipped: ${entry.displayName} [${entry.threadId}]: ${entry.reason}`,
+    ),
+    ...result.failedThreads.map(
+      (entry) => `failed: ${entry.displayName} [${entry.threadId}]: ${entry.message}`,
+    ),
+  ];
+  return lines.join("\n");
+}
+
+function parseBooleanOption(
+  options: ReadonlyMap<string, string>,
+  name: string,
+): boolean | undefined {
+  const raw = options.get(name);
+  if (raw === undefined) return undefined;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw invalid(`${name} must be true or false`);
+}
+
+function parseBoundedIntOption(
+  options: ReadonlyMap<string, string>,
+  name: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const raw = options.get(name);
+  if (raw === undefined) return undefined;
+  const value = /^[0-9]+$/u.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw invalid(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return value;
+}
+
+function parseMemberHandleValue(raw: string, flagName: string): string {
+  const stripped = raw.startsWith("@") ? raw.slice(1) : raw;
+  const parsed = groupMemberHandleSchema.safeParse(stripped.toLowerCase());
+  if (!parsed.success) {
+    throw invalid(`${flagName} requires a valid handle (lowercase letters, digits, '-' or '_')`);
+  }
+  return parsed.data;
+}
+
+function parseMemberSpec(raw: string): GroupCliMemberInput {
+  let spec = raw.trim();
+  if (!spec) throw invalid("--member must not be empty");
+  let handle: string | undefined;
+  if (spec.startsWith("@")) {
+    const eq = spec.indexOf("=");
+    if (eq <= 1 || eq === spec.length - 1) {
+      throw invalid("--member starting with @ must use @handle=<role|harness|existing:thread>");
+    }
+    handle = parseMemberHandleValue(spec.slice(1, eq), "--member handle");
+    spec = spec.slice(eq + 1).trim();
+  }
+  if (spec.startsWith("codex://threads/")) {
+    return {
+      kind: "existing",
+      threadId: normalizeGroupThreadId(spec),
+      ...(handle !== undefined ? { handle } : {}),
+    };
+  }
+  if (spec.startsWith("existing:") || spec.startsWith("thread:")) {
+    const threadRef = spec.slice(spec.indexOf(":") + 1).trim();
+    if (!threadRef) throw invalid("--member existing: requires a Thread identifier");
+    return {
+      kind: "existing",
+      threadId: normalizeGroupThreadId(threadRef),
+      ...(handle !== undefined ? { handle } : {}),
+    };
+  }
+  let explicitKind: "role" | "harness" | undefined;
+  if (spec.startsWith("role:")) {
+    explicitKind = "role";
+    spec = spec.slice("role:".length);
+  } else if (spec.startsWith("harness:")) {
+    explicitKind = "harness";
+    spec = spec.slice("harness:".length);
+  }
+  const firstColon = spec.indexOf(":");
+  const target = (firstColon === -1 ? spec : spec.slice(0, firstColon)).trim();
+  if (!target) {
+    throw invalid("--member requires a role slug, harness id, or existing:<threadId>");
+  }
+  let model: string | undefined;
+  let thinkingOptionId: HarnessThinkingOptionId | undefined;
+  if (firstColon !== -1) {
+    const rest = spec.slice(firstColon + 1);
+    const lastColon = rest.lastIndexOf(":");
+    if (lastColon === -1) {
+      const candidateModel = rest.trim();
+      if (!candidateModel) throw invalid("--member model must not be empty after ':'");
+      model = candidateModel;
+    } else {
+      const candidateModel = rest.slice(0, lastColon).trim();
+      const candidateThinking = rest.slice(lastColon + 1).trim();
+      if (!candidateThinking) {
+        throw invalid("--member thinking option must not be empty after ':'");
+      }
+      if (candidateModel) model = candidateModel;
+      const parsedThinking = harnessThinkingOptionIdSchema.safeParse(candidateThinking);
+      if (!parsedThinking.success) {
+        throw invalid(`Invalid thinking option '${candidateThinking}' in --member`);
+      }
+      thinkingOptionId = parsedThinking.data;
+    }
+  }
+  if (model !== undefined && !roleModelSchema.safeParse(model).success) {
+    throw invalid(`Invalid model '${model}' in --member`);
+  }
+  const extras = {
+    ...(handle !== undefined ? { handle } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+  };
+  if (explicitKind === "role") {
+    const slug = roleSlugSchema.safeParse(target);
+    if (!slug.success) throw invalid(`Invalid role slug '${target}' in --member`);
+    return { kind: "role", roleSlug: slug.data, ...extras };
+  }
+  if (explicitKind === "harness") {
+    const harness = harnessIdSchema.safeParse(target);
+    if (!harness.success) throw invalid(`Invalid harness id '${target}' in --member`);
+    return { kind: "harness", harnessId: harness.data, ...extras };
+  }
+  return { kind: "auto", target, ...extras };
+}
+
+function parseMemberJson(raw: string): GroupCliMemberInput {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw invalid(
+      `--member-json must be valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw invalid("--member-json must be a JSON object");
+  }
+  const candidate: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+  if (candidate.kind === undefined) {
+    const inferredKinds: Array<"role" | "harness" | "existing" | "auto"> = [];
+    if (candidate.roleSlug !== undefined) inferredKinds.push("role");
+    if (candidate.harnessId !== undefined) inferredKinds.push("harness");
+    if (candidate.threadId !== undefined) inferredKinds.push("existing");
+    if (candidate.target !== undefined) inferredKinds.push("auto");
+    if (inferredKinds.length === 1) {
+      candidate.kind = inferredKinds[0];
+    } else if (inferredKinds.length > 1) {
+      throw invalid(
+        "--member-json specifies multiple member identity fields; set kind explicitly or provide only one of roleSlug, harnessId, threadId, or target",
+      );
+    } else {
+      throw invalid(
+        "--member-json requires kind ('role', 'harness', 'existing', or 'auto') or one of roleSlug, harnessId, threadId, or target",
+      );
+    }
+  }
+  if (typeof candidate.handle === "string") {
+    candidate.handle = parseMemberHandleValue(candidate.handle, "--member-json handle");
+  }
+  if (candidate.kind === "existing" && typeof candidate.threadId === "string") {
+    candidate.threadId = normalizeGroupThreadId(candidate.threadId);
+  }
+  const validated = groupCliMemberInputSchema.safeParse(candidate);
+  if (!validated.success) {
+    throw invalid(validated.error.issues[0]?.message ?? "Invalid --member-json object");
+  }
+  return validated.data;
+}
+
+function resolveLocalMemberCwd(member: GroupCliMemberInput, baseCwd: string): GroupCliMemberInput {
+  if (member.kind === "existing" || member.hostId !== undefined || member.cwd === undefined) {
+    return member;
+  }
+  return {
+    ...member,
+    cwd: path.resolve(baseCwd, member.cwd),
+  };
 }
 
 function formatRebind(result: GroupsRebindMemberResult): string {
@@ -324,10 +662,13 @@ function renderOutput(format: "json" | "compact" | "text", output: unknown, text
 export async function runGroupCli(input: {
   command: string | undefined;
   arguments: string[];
+  cwd?: string | undefined;
   stdin: (Readable & { isTTY?: boolean }) | undefined;
   callerThreadId: string | undefined;
   request(route: string, body: Record<string, unknown>): Promise<unknown>;
 }): Promise<string> {
+  const baseCwd = input.cwd ?? process.cwd();
+
   if (input.command === "list") {
     const { positionals, options } = parseDelegationArguments(input.arguments);
     if (positionals.length > 0) throw invalid("group list accepts no positional arguments");
@@ -344,6 +685,155 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, result.rooms.map(formatRoomEntry).join("\n"));
   }
 
+  if (input.command === "create") {
+    const { positionals, options, repeatedEntries } = parseDelegationArguments(input.arguments, [
+      "--member",
+      "--member-json",
+      "--thread",
+    ]);
+    if (positionals.length > 0) throw invalid("group create accepts no positional arguments");
+    const format = parseFormat(options);
+    assertAllowedOptions(
+      options,
+      new Set([
+        "--name",
+        "--title",
+        "--cwd",
+        "--member",
+        "--member-json",
+        "--thread",
+        "--description",
+        "--memory",
+        "--memory-file",
+        "--leader",
+        "--unmentioned-policy",
+        "--allow-agent-mentions",
+        "--max-agent-hops",
+        "--memory-max-bytes",
+      ]),
+    );
+    if (options.has("--name") && options.has("--title")) {
+      throw invalid("--name and --title are mutually exclusive");
+    }
+    const rawTitle = options.get("--name") ?? options.get("--title");
+    if (rawTitle !== undefined && !rawTitle.trim()) {
+      throw invalid("--name must be a non-empty string");
+    }
+    const title = rawTitle?.trim();
+    const rawCwd = options.get("--cwd");
+    if (rawCwd !== undefined && !rawCwd.trim()) {
+      throw invalid("--cwd must be a non-empty path");
+    }
+    const defaultCwd = rawCwd !== undefined ? path.resolve(baseCwd, rawCwd) : undefined;
+    const members: GroupCliMemberInput[] = [];
+    for (const entry of repeatedEntries) {
+      if (entry.name === "--member") {
+        members.push(parseMemberSpec(entry.value));
+      } else if (entry.name === "--member-json") {
+        members.push(resolveLocalMemberCwd(parseMemberJson(entry.value), baseCwd));
+      } else if (entry.name === "--thread") {
+        members.push({
+          kind: "existing",
+          threadId: normalizeGroupThreadId(entry.value),
+        });
+      }
+    }
+    if (members.length === 0) {
+      throw invalid("group create requires at least one --member, --member-json, or --thread");
+    }
+    const rawDescription = options.get("--description");
+    if (rawDescription !== undefined && !rawDescription.trim()) {
+      throw invalid("--description must be a non-empty string");
+    }
+    const resolvedMemory = await resolveCliTextInput(options, "--memory", input.stdin);
+    if (options.has("--memory") && !resolvedMemory?.trim()) {
+      throw invalid("--memory must be a non-empty string");
+    }
+    const initialMemory =
+      rawDescription && resolvedMemory
+        ? `${rawDescription.trim()}\n\n${resolvedMemory}`
+        : (resolvedMemory ?? rawDescription?.trim());
+    if (
+      initialMemory !== undefined &&
+      groupUtf8ByteLength(initialMemory) > GROUP_MEMORY_HARD_MAX_BYTES
+    ) {
+      throw invalid(
+        `Shared room memory must be at most ${GROUP_MEMORY_HARD_MAX_BYTES} UTF-8 bytes`,
+      );
+    }
+    const rawPolicy = options.get("--unmentioned-policy");
+    let unmentionedPolicy: "none" | "last_speaker" | "all" | undefined;
+    if (rawPolicy !== undefined) {
+      const parsedPolicy = groupUnmentionedPolicySchema.safeParse(rawPolicy);
+      if (!parsedPolicy.success) {
+        throw invalid("--unmentioned-policy must be none, last_speaker or all");
+      }
+      unmentionedPolicy = parsedPolicy.data;
+    }
+    const allowAgentMentions = parseBooleanOption(options, "--allow-agent-mentions");
+    const maxAgentHops = parseBoundedIntOption(
+      options,
+      "--max-agent-hops",
+      0,
+      MAX_GROUP_AGENT_HOPS,
+    );
+    const memoryMaxBytes = parseBoundedIntOption(
+      options,
+      "--memory-max-bytes",
+      GROUP_MEMORY_MIN_BYTES,
+      GROUP_MEMORY_HARD_MAX_BYTES,
+    );
+    const rawLeader = options.get("--leader");
+    let leaderMemberIndex: number | undefined;
+    let leaderHandle: string | undefined;
+    if (rawLeader !== undefined) {
+      if (rawLeader.startsWith("@")) {
+        leaderHandle = parseMemberHandleValue(rawLeader, "--leader");
+      } else if (/^[0-9]+$/u.test(rawLeader)) {
+        const index = Number(rawLeader);
+        if (!Number.isSafeInteger(index) || index < 0 || index >= members.length) {
+          throw invalid(`--leader index must be between 0 and ${members.length - 1}`);
+        }
+        leaderMemberIndex = index;
+      } else {
+        throw invalid("--leader requires @handle or a 0-based member index");
+      }
+    }
+    const result = groupsCreateResultSchema.parse(
+      await input.request(GROUP_CLI_CREATE, {
+        ...(title !== undefined ? { title } : {}),
+        ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+        ...(unmentionedPolicy !== undefined ? { unmentionedPolicy } : {}),
+        ...(allowAgentMentions !== undefined ? { allowAgentMentions } : {}),
+        ...(maxAgentHops !== undefined ? { maxAgentHops } : {}),
+        ...(memoryMaxBytes !== undefined ? { memoryMaxBytes } : {}),
+        ...(leaderMemberIndex !== undefined ? { leaderMemberIndex } : {}),
+        ...(leaderHandle !== undefined ? { leaderHandle } : {}),
+        ...(initialMemory !== undefined ? { initialMemory } : {}),
+        members,
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatCreatedRoom(result));
+  }
+
+  if (input.command === "delete") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--archive-threads"]));
+    const archiveThreads = parseBooleanOption(options, "--archive-threads") ?? false;
+    const result = groupCliDeleteResultSchema.parse(
+      await input.request(GROUP_CLI_DELETE, {
+        roomId: roomId.data,
+        ...(archiveThreads ? { archiveThreads: true } : {}),
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatDeletedRoom(result));
+  }
+
   if (input.command === "reset") {
     const { positionals, options } = parseDelegationArguments(input.arguments);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
@@ -358,14 +848,158 @@ export async function runGroupCli(input: {
 
   if (input.command === "member") {
     const [subcommand, ...subArgs] = input.arguments;
-    if (subcommand !== "rebind" && subcommand !== "reset") {
-      throw invalid("Use group member rebind or group member reset; see group member --help");
+    if (
+      subcommand !== "add" &&
+      subcommand !== "remove" &&
+      subcommand !== "rebind" &&
+      subcommand !== "reset"
+    ) {
+      throw invalid(
+        "Use group member add, group member remove, group member rebind or group member reset; see group member --help",
+      );
     }
     const { positionals, options } = parseDelegationArguments(subArgs);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
     if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
     const format = parseFormat(options);
     const rawMember = options.get("--member");
+    if (subcommand === "add") {
+      assertAllowedOptions(
+        options,
+        new Set([
+          "--member",
+          "--member-json",
+          "--thread",
+          "--handle",
+          "--name",
+          "--display-name",
+          "--note",
+          "--cwd",
+          "--model",
+          "--thinking",
+          "--permission-mode",
+          "--worktree",
+          "--include-recent-history",
+        ]),
+      );
+      const rawMemberJson = options.get("--member-json");
+      const rawThread = options.get("--thread");
+      const sourceCount =
+        (rawMember !== undefined ? 1 : 0) +
+        (rawMemberJson !== undefined ? 1 : 0) +
+        (rawThread !== undefined ? 1 : 0);
+      if (sourceCount !== 1) {
+        throw invalid(
+          "group member add requires exactly one of --member, --member-json, or --thread",
+        );
+      }
+      let baseMember: GroupCliMemberInput =
+        rawMember !== undefined
+          ? parseMemberSpec(rawMember)
+          : rawMemberJson !== undefined
+            ? parseMemberJson(rawMemberJson)
+            : { kind: "existing", threadId: normalizeGroupThreadId(rawThread!) };
+      if (options.has("--name") && options.has("--display-name")) {
+        throw invalid("--name and --display-name are mutually exclusive");
+      }
+      const rawHandle = options.get("--handle");
+      const rawDisplayName = options.get("--name") ?? options.get("--display-name");
+      if (rawDisplayName !== undefined && !rawDisplayName.trim()) {
+        throw invalid("--name must be a non-empty string");
+      }
+      const note = options.get("--note");
+      const rawCwd = options.get("--cwd");
+      if (rawCwd !== undefined && !rawCwd.trim()) {
+        throw invalid("--cwd must be a non-empty path");
+      }
+      const model = options.get("--model");
+      const thinking = options.get("--thinking");
+      const permissionMode = options.get("--permission-mode");
+      const worktree = parseBooleanOption(options, "--worktree");
+      const includeRecentHistory = parseBooleanOption(options, "--include-recent-history");
+      if (baseMember.kind === "existing") {
+        if (
+          rawCwd !== undefined ||
+          model !== undefined ||
+          thinking !== undefined ||
+          permissionMode !== undefined ||
+          worktree !== undefined
+        ) {
+          throw invalid(
+            "--cwd, --model, --thinking, --permission-mode and --worktree cannot be used with an existing Thread member",
+          );
+        }
+        baseMember = {
+          ...baseMember,
+          ...(rawHandle !== undefined
+            ? { handle: parseMemberHandleValue(rawHandle, "--handle") }
+            : {}),
+          ...(rawDisplayName !== undefined ? { displayName: rawDisplayName.trim() } : {}),
+          ...(note !== undefined ? { note } : {}),
+          ...(includeRecentHistory !== undefined ? { includeRecentHistory } : {}),
+        };
+      } else {
+        if (includeRecentHistory !== undefined) {
+          throw invalid("--include-recent-history can only be used with an existing Thread member");
+        }
+        if (model !== undefined && !roleModelSchema.safeParse(model).success) {
+          throw invalid(`Invalid --model '${model}'`);
+        }
+        let parsedThinking: HarnessThinkingOptionId | undefined;
+        if (thinking !== undefined) {
+          const check = harnessThinkingOptionIdSchema.safeParse(thinking);
+          if (!check.success) throw invalid(`Invalid --thinking '${thinking}'`);
+          parsedThinking = check.data;
+        }
+        let parsedPermissionMode: HarnessPermissionModeId | undefined;
+        if (permissionMode !== undefined) {
+          const check = harnessPermissionModeIdSchema.safeParse(permissionMode);
+          if (!check.success) throw invalid(`Invalid --permission-mode '${permissionMode}'`);
+          parsedPermissionMode = check.data;
+        }
+        const isRemoteMember = "hostId" in baseMember && baseMember.hostId !== undefined;
+        const effectiveCwd = rawCwd !== undefined ? rawCwd : baseMember.cwd;
+        baseMember = {
+          ...baseMember,
+          ...(rawHandle !== undefined
+            ? { handle: parseMemberHandleValue(rawHandle, "--handle") }
+            : {}),
+          ...(rawDisplayName !== undefined ? { displayName: rawDisplayName.trim() } : {}),
+          ...(note !== undefined ? { note } : {}),
+          ...(effectiveCwd !== undefined
+            ? { cwd: isRemoteMember ? effectiveCwd : path.resolve(baseCwd, effectiveCwd) }
+            : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
+          ...(parsedPermissionMode !== undefined ? { permissionModeId: parsedPermissionMode } : {}),
+          ...(worktree !== undefined ? { worktree } : {}),
+        };
+      }
+      const validated = groupCliMemberInputSchema.safeParse(baseMember);
+      if (!validated.success) {
+        throw invalid(validated.error.issues[0]?.message ?? "Invalid group member definition");
+      }
+      const result = groupsAddMemberResultSchema.parse(
+        await input.request(GROUP_CLI_MEMBER_ADD, {
+          roomId: roomId.data,
+          member: validated.data,
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatAddedMember(result));
+    }
+    if (subcommand === "remove") {
+      assertAllowedOptions(options, new Set(["--member"]));
+      if (!rawMember) throw invalid("group member remove requires --member");
+      const result = groupCliRemoveMemberResultSchema.parse(
+        await input.request(GROUP_CLI_MEMBER_REMOVE, {
+          roomId: roomId.data,
+          ...parseResetMemberTarget(rawMember),
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatRemovedMember(result));
+    }
     if (subcommand === "reset") {
       assertAllowedOptions(options, new Set(["--member"]));
       if (!rawMember) throw invalid("group member reset requires --member");
@@ -481,7 +1115,7 @@ export async function runGroupCli(input: {
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post, group reset, group member rebind, group member reset or group memory; see group --help",
+      "Use group list, group create, group delete, group read, group post, group reset, group member add|remove|rebind|reset or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

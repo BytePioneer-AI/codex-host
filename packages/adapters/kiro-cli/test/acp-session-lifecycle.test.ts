@@ -427,3 +427,178 @@ describe("Kiro concurrent ACP interactions", () => {
     },
   );
 });
+
+describe("Kiro 3.13.0 protocol alignment (unauthenticated fast-fail, thought stream, title, live config, errors)", () => {
+  it.each([
+    { loadSession: false, authMethods: [] },
+    { loadSession: true, authMethods: [{ id: "kiro-login", name: "Kiro Login" }] },
+  ])(
+    "fails fast with authenticationRequired on unauthenticated initialize %j without hanging on chat --list-models",
+    async ({ loadSession, authMethods }) => {
+      peer = new NativePeer();
+      vi.spyOn(peer, "receive").mockImplementation((message) => {
+        if (message.method === "initialize") {
+          peer.send({
+            id: message.id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession },
+              authMethods,
+            },
+          });
+        }
+      });
+      const probe = new KiroAdapter({ commandTimeoutMs: 500 }, { locateSession: async () => null });
+      const started = Date.now();
+      try {
+        const inspection = await probe.inspect({ cwd: process.cwd(), refresh: true });
+        expect(inspection).toMatchObject({
+          status: "error",
+          error: { code: "authenticationRequired" },
+        });
+        expect(Date.now() - started).toBeLessThan(400);
+      } finally {
+        await probe.close();
+      }
+    },
+  );
+
+  it("streams agent_thought_chunk, session_info_update title, and idle config_option_update", async () => {
+    // Emit an idle config_option_update before starting a turn.
+    peer.config.model = "other";
+    peer.config.effortLevel = "high";
+    peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: { sessionUpdate: "config_option_update", configOptions: peer.configOptions() },
+      },
+    });
+    await vi.waitFor(() => expect(events("session.state.changed")).toHaveLength(1));
+    expect(events("session.state.changed")[0]).toMatchObject({
+      event: {
+        type: "session.state.changed",
+        state: {
+          effectiveModel: { id: "other" },
+          effectiveThinkingOptionId: "high",
+        },
+      },
+    });
+    expect(session.modelCatalog?.()?.models.map((m) => m.ref.id)).toEqual(["adjustable", "other"]);
+
+    // Emit thought chunk, text chunk, and session title during a turn.
+    await startTurn();
+    peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Thinking carefully." },
+          _meta: { kiro: { messageId: "thought-1" } },
+        },
+      },
+    });
+    peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "OK" },
+          _meta: { kiro: { messageId: "reply-1" } },
+        },
+      },
+    });
+    peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: {
+          sessionUpdate: "session_info_update",
+          title: "Auto Generated Title",
+        },
+      },
+    });
+    // Duplicate title must not emit twice.
+    peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: {
+          sessionUpdate: "session_info_update",
+          title: "Auto Generated Title",
+        },
+      },
+    });
+    peer.complete();
+    await vi.waitFor(() => expect(events("turn.completed")).toHaveLength(1));
+
+    expect(events("session.title.changed")).toEqual([
+      {
+        kind: "event",
+        event: { type: "session.title.changed", title: "Auto Generated Title" },
+      },
+    ]);
+    const completedItems = events("item.completed").map((output) =>
+      output.kind === "event" && output.event.type === "item.completed"
+        ? output.event.snapshot.item
+        : null,
+    );
+    expect(completedItems).toMatchObject([
+      { type: "reasoning", text: "Thinking carefully." },
+      { type: "agentMessage", text: "OK", phase: "final_answer" },
+    ]);
+  });
+
+  it("normalizes _kiro/error/rate_limit notifications and _meta.kiro.failureReason", async () => {
+    await startTurn();
+    peer.send({
+      method: "_kiro/error/rate_limit",
+      params: {
+        message: "Too many requests",
+        resetsAt: "2027-01-01T00:05:00.000Z",
+      },
+    });
+    peer.send({
+      id: peer.promptId,
+      result: {
+        stopReason: "error",
+        _meta: { kiro: { failureReason: "error", message: "Rate limit exceeded" } },
+      },
+    });
+    peer.promptId = undefined;
+    await vi.waitFor(() => expect(events("turn.completed")).toHaveLength(1));
+    expect(events("turn.completed")[0]).toMatchObject({
+      event: {
+        type: "turn.completed",
+        outcome: {
+          status: "failed",
+          error: {
+            code: "rateLimited",
+            retryable: true,
+            resetsAt: "2027-01-01T00:05:00.000Z",
+          },
+        },
+      },
+    });
+
+    // Next turn reports _meta.kiro.failureReason: "cancelled"
+    await startTurn(hostTurnIdSchema.parse("turn-cancelled-meta"));
+    peer.send({
+      id: peer.promptId,
+      result: {
+        stopReason: "end_turn",
+        _meta: { kiro: { failureReason: "cancelled" } },
+      },
+    });
+    peer.promptId = undefined;
+    await vi.waitFor(() => expect(events("turn.completed")).toHaveLength(2));
+    expect(events("turn.completed")[1]).toMatchObject({
+      event: {
+        type: "turn.completed",
+        outcome: { status: "cancelled" },
+      },
+    });
+  });
+});

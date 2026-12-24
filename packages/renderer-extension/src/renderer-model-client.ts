@@ -66,6 +66,37 @@ import {
   REMOTE_UPDATE_METHOD,
   runtimeStatusSchema,
   type RuntimeStatus,
+  STORAGE_CACHE_CLEAN_METHOD,
+  storageCacheCleanParamsSchema,
+  storageCacheCleanResultSchema,
+  type StorageCacheCleanParams,
+  type StorageCacheCleanResult,
+  STORAGE_OPEN_FOLDER_METHOD,
+  storageOpenFolderParamsSchema,
+  storageOpenFolderResultSchema,
+  type StorageOpenFolderParams,
+  type StorageOpenFolderResult,
+  STORAGE_SUMMARY_METHOD,
+  storageSummaryParamsSchema,
+  storageSummaryResultSchema,
+  type StorageSummaryParams,
+  type StorageSummaryResult,
+  WORKTREE_STORAGE_CLEAN_METHOD,
+  worktreeStorageCleanParamsSchema,
+  worktreeStorageCleanResultSchema,
+  type WorktreeStorageCleanParams,
+  type WorktreeStorageCleanResult,
+  WORKTREE_STORAGE_LIST_METHOD,
+  worktreeStorageListParamsSchema,
+  worktreeStorageListResultSchema,
+  type WorktreeStorageListParams,
+  type WorktreeStorageListResult,
+  WORKTREE_STORAGE_SETTINGS_GET_METHOD,
+  WORKTREE_STORAGE_SETTINGS_SET_METHOD,
+  worktreeStorageSettingsSchema,
+  worktreeStorageSettingsSetParamsSchema,
+  type WorktreeStorageSettings,
+  type WorktreeStorageSettingsSetParams,
 } from "@codexhost/shared-contracts";
 import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
@@ -189,11 +220,6 @@ import {
   type ReleaseAnnouncementAcknowledgeParams,
   type ReleaseAnnouncementGetParams,
   type ReleaseAnnouncementGetResult,
-  macosLocalSigningStatusSchema,
-  updateCheckResultSchema,
-  updateEmptyParamsSchema,
-  updateStartResultSchema,
-  updateStatusResultSchema,
   type ExternalThreadForkParams,
   type ExternalThreadForkResult,
   type CodexAccountChanged,
@@ -217,10 +243,6 @@ import {
   type ThreadOwnershipListResult,
   type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
-  type MacOsLocalSigningStatus,
-  type UpdateCheckResult,
-  type UpdateStartResult,
-  type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 import {
   runRendererCodexInstallation,
@@ -302,12 +324,16 @@ const THREAD_USAGE_REFRESH_METHODS = [
   THREAD_USAGE_UPDATED_METHOD,
   TURN_COMPLETED_METHOD,
 ] as const;
-export const UPDATE_CHECK_METHOD = "codexhost/update/check";
-export const UPDATE_START_METHOD = "codexhost/update/start";
-export const UPDATE_STATUS_METHOD = "codexhost/update/status";
-export const MACOS_SIGNING_STATUS_METHOD = "codexhost/update/macos-signing/status";
-export const MACOS_SIGNING_SETUP_METHOD = "codexhost/update/macos-signing/setup";
-export const MACOS_SIGNING_REMOVE_METHOD = "codexhost/update/macos-signing/remove";
+export {
+  UPDATE_CHECK_METHOD,
+  UPDATE_RELEASES_METHOD,
+  UPDATE_START_METHOD,
+  UPDATE_STATUS_METHOD,
+} from "./renderer-update-client.js";
+import {
+  createRendererUpdateRpcMethods,
+  type RendererUpdateRpcMethods,
+} from "./renderer-update-client.js";
 export const CODEX_ACCOUNT_LIST_METHOD = "codexhost/account/list";
 export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
@@ -355,12 +381,15 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 /** Target of a native inference route check: an existing Thread or a new draft's workspace. */
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
-export interface RendererModelClient extends Partial<RendererSessionImportClient> {
+export interface RendererModelClient
+  extends Partial<RendererSessionImportClient>, Partial<RendererUpdateRpcMethods> {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
     id: string,
   ): Promise<{ exists: boolean; attachedToThreadId?: string | null }>;
+  /** Reads the workspace cwd of an existing Thread via metadata-only `thread/read`. */
+  readThreadCwd?(threadId: HostThreadId): Promise<string | null>;
   getHarnessPreferences?(scope?: string): Promise<HarnessPreferenceSnapshot>;
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
   subscribeHarnessPreferences?(listener: () => void): () => void;
@@ -471,9 +500,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readDelegationThread?(input: DelegationReadParams): Promise<unknown>;
   runtimeStatus?(): Promise<RuntimeStatus>;
   updateRemote?(version: string): Promise<RuntimeStatus>;
-  checkUpdate(): Promise<UpdateCheckResult | null>;
-  startUpdate(): Promise<UpdateStartResult>;
-  readUpdateStatus(): Promise<UpdateStatusResult>;
+  checkUpdate: RendererUpdateRpcMethods["checkUpdate"];
+  listReleaseHistory?: RendererUpdateRpcMethods["listReleaseHistory"];
+  startUpdate: RendererUpdateRpcMethods["startUpdate"];
+  readUpdateStatus: RendererUpdateRpcMethods["readUpdateStatus"];
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
   getGitHubStarPrompt?(): Promise<GitHubStarPromptState>;
@@ -484,9 +514,6 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   setExtensionStarBackfill?(
     params: ExtensionStarBackfillSetParams,
   ): Promise<ExtensionStarBackfillResult>;
-  getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
-  setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
-  removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   getReleaseAnnouncement?(
     input?: ReleaseAnnouncementGetParams,
   ): Promise<ReleaseAnnouncementGetResult | null>;
@@ -814,6 +841,18 @@ export function createRendererModelClient(
         ...(attachedToThreadId ? { attachedToThreadId } : {}),
       };
     },
+    async readThreadCwd(threadId: HostThreadId): Promise<string | null> {
+      const parsedId = hostThreadIdSchema.parse(threadId);
+      const result = await manager.sendRequest("thread/read", {
+        threadId: parsedId,
+        includeTurns: false,
+      });
+      if (!isRecord(result) || !isRecord(result.thread) || result.thread.id !== parsedId) {
+        return null;
+      }
+      const { cwd } = result.thread;
+      return typeof cwd === "string" && cwd.trim().length > 0 ? cwd : null;
+    },
     subscribeHarnessPreferences(listener: () => void) {
       return (
         notificationTarget(source)?.addNotificationCallback?.(
@@ -922,6 +961,53 @@ export function createRendererModelClient(
     },
     async listLoadedSessions(): Promise<LoadedSession[]> {
       return loadedSessionsSchema.parse(await manager.sendRequest(LOADED_SESSIONS_METHOD, {}));
+    },
+    async getWorktreeStorageSettings(): Promise<WorktreeStorageSettings> {
+      return worktreeStorageSettingsSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_SETTINGS_GET_METHOD, {}),
+      );
+    },
+    async setWorktreeStorageSettings(
+      input: WorktreeStorageSettingsSetParams,
+    ): Promise<WorktreeStorageSettings> {
+      const params = worktreeStorageSettingsSetParamsSchema.parse(input);
+      return worktreeStorageSettingsSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_SETTINGS_SET_METHOD, params),
+      );
+    },
+    async listManagedWorktrees(
+      input: WorktreeStorageListParams = {},
+    ): Promise<WorktreeStorageListResult> {
+      const params = worktreeStorageListParamsSchema.parse(input);
+      return worktreeStorageListResultSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_LIST_METHOD, params),
+      );
+    },
+    async cleanManagedWorktrees(
+      input: WorktreeStorageCleanParams,
+    ): Promise<WorktreeStorageCleanResult> {
+      const params = worktreeStorageCleanParamsSchema.parse(input);
+      return worktreeStorageCleanResultSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_CLEAN_METHOD, params),
+      );
+    },
+    async getStorageSummary(input: StorageSummaryParams = {}): Promise<StorageSummaryResult> {
+      const params = storageSummaryParamsSchema.parse(input);
+      return storageSummaryResultSchema.parse(
+        await manager.sendRequest(STORAGE_SUMMARY_METHOD, params),
+      );
+    },
+    async cleanStorageCache(input: StorageCacheCleanParams = {}): Promise<StorageCacheCleanResult> {
+      const params = storageCacheCleanParamsSchema.parse(input);
+      return storageCacheCleanResultSchema.parse(
+        await manager.sendRequest(STORAGE_CACHE_CLEAN_METHOD, params),
+      );
+    },
+    async openStorageFolder(input: StorageOpenFolderParams): Promise<StorageOpenFolderResult> {
+      const params = storageOpenFolderParamsSchema.parse(input);
+      return storageOpenFolderResultSchema.parse(
+        await manager.sendRequest(STORAGE_OPEN_FOLDER_METHOD, params),
+      );
     },
     async setIdleReleaseSettings(settings: IdleReleaseSettings): Promise<IdleReleaseSettings> {
       const params = idleReleaseSettingsSchema.parse(settings);
@@ -1267,27 +1353,7 @@ export function createRendererModelClient(
         await manager.sendRequest(HOST_EXTENSIONS_RPC.backendInvoke, schema.params.parse(input)),
       );
     },
-    async checkUpdate(): Promise<UpdateCheckResult | null> {
-      const result = await manager.sendRequest(
-        UPDATE_CHECK_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateCheckResultSchema.nullable().parse(result);
-    },
-    async startUpdate(): Promise<UpdateStartResult> {
-      const result = await manager.sendRequest(
-        UPDATE_START_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateStartResultSchema.parse(result);
-    },
-    async readUpdateStatus(): Promise<UpdateStatusResult> {
-      const result = await manager.sendRequest(
-        UPDATE_STATUS_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateStatusResultSchema.parse(result);
-    },
+    ...createRendererUpdateRpcMethods((method, params) => manager.sendRequest(method, params)),
     async getGitHubStarStatus() {
       return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
     },
@@ -1335,27 +1401,6 @@ export function createRendererModelClient(
           extensionStarBackfillSetParamsSchema.parse(params),
         ),
       );
-    },
-    async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
-      const result = await manager.sendRequest(
-        MACOS_SIGNING_STATUS_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return macosLocalSigningStatusSchema.nullable().parse(result);
-    },
-    async setupMacOsSigning(): Promise<MacOsLocalSigningStatus> {
-      const result = await manager.sendRequest(
-        MACOS_SIGNING_SETUP_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return macosLocalSigningStatusSchema.parse(result);
-    },
-    async removeMacOsSigning(): Promise<MacOsLocalSigningStatus> {
-      const result = await manager.sendRequest(
-        MACOS_SIGNING_REMOVE_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return macosLocalSigningStatusSchema.parse(result);
     },
     async getReleaseAnnouncement(
       input: ReleaseAnnouncementGetParams = {},

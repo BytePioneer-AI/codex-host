@@ -14,6 +14,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { Bell, BellOff } from "lucide-react";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
@@ -59,7 +60,7 @@ import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import { groupAnnotationTrayLabels, groupImageAnnotatorLabels } from "./locales.ts";
-import type { VoiceComposerActions, VoiceInputState, VoiceInsertionSpan } from "../voice-input.ts";
+import type { VoiceComposerActions, VoiceInsertionSpan } from "../voice-input.ts";
 import { groupVoiceKey, IDLE_VOICE_STATE, type VoiceInputLike } from "../voice-status-store.ts";
 import {
   fallbackVoiceTranslate,
@@ -674,53 +675,28 @@ export const GroupComposer = memo(function GroupComposer({
       ?.scrollIntoView({ block: "nearest" });
   }, [mentionMatch, activeMentionIndex, mentionCandidates.length]);
 
-  const insertMention = (label: string, target: string): void => {
-    if (sending) return;
+  const insertMention = (label: string, target: string, match?: MentionMatch): void => {
+    if (sending || imeGuard.isActiveComposition()) return;
     const el = textareaRef.current;
-    if (!el) {
-      updateDraft(
-        (prev) =>
-          insertMentionInDraft(prev, prev.text.length, prev.text.length, label, target, true).draft,
-      );
-      return;
-    }
-    const start = el.selectionStart ?? draft.text.length;
-    const end = el.selectionEnd ?? draft.text.length;
     const { draft: nextDraft, nextCursor } = insertMentionInDraft(
       draft,
-      start,
-      end,
+      match?.start ?? el?.selectionStart ?? draft.text.length,
+      match?.end ?? el?.selectionEnd ?? draft.text.length,
       label,
       target,
-      true,
+      match === undefined,
     );
-    updateDraft(nextDraft);
-    setMentionMatch(null);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(nextCursor, nextCursor);
+    // Commit the controlled value before positioning the caret. The next frame may follow a keystroke.
+    flushSync(() => {
+      updateDraft(nextDraft);
+      setMentionMatch(null);
     });
+    el?.focus();
+    el?.setSelectionRange(nextCursor, nextCursor);
   };
 
   const applyMentionChoice = (label: string, target: string): void => {
-    if (sending || !mentionMatch) return;
-    const { draft: nextDraft, nextCursor } = insertMentionInDraft(
-      draft,
-      mentionMatch.start,
-      mentionMatch.end,
-      label,
-      target,
-      false,
-    );
-    updateDraft(nextDraft);
-    setMentionMatch(null);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    if (mentionMatch) insertMention(label, target, mentionMatch);
   };
 
   const attachmentsSupported = canUploadGroupAttachments(room);
@@ -815,16 +791,41 @@ export const GroupComposer = memo(function GroupComposer({
     : (draftSnapshot.sendError ?? localError);
   const annotationTrayLabels = useMemo(() => groupAnnotationTrayLabels(t), [t]);
   const imageAnnotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
+  const imageAttachments = useMemo(
+    () => attachments.filter((item) => item.isImage && item.previewUrl !== undefined),
+    [attachments],
+  );
   const previewAttachment = useMemo(
     () =>
       previewAttachmentId === null
         ? null
-        : (attachments.find(
-            (item) =>
-              item.id === previewAttachmentId && item.isImage && item.previewUrl !== undefined,
-          ) ?? null),
-    [attachments, previewAttachmentId],
+        : (imageAttachments.find((item) => item.id === previewAttachmentId) ?? null),
+    [imageAttachments, previewAttachmentId],
   );
+  const previewAttachmentIndex =
+    previewAttachment === null
+      ? -1
+      : imageAttachments.findIndex((item) => item.id === previewAttachment.id);
+  const handlePreviousPreviewAttachment = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreviewAttachmentId((currentId) => {
+      if (currentId === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === currentId);
+      if (idx === -1) return currentId;
+      return (
+        imageAttachments[(idx - 1 + imageAttachments.length) % imageAttachments.length]?.id ?? null
+      );
+    });
+  }, [imageAttachments]);
+  const handleNextPreviewAttachment = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreviewAttachmentId((currentId) => {
+      if (currentId === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === currentId);
+      if (idx === -1) return currentId;
+      return imageAttachments[(idx + 1) % imageAttachments.length]?.id ?? null;
+    });
+  }, [imageAttachments]);
   const closePreviewAttachment = useCallback(() => {
     setPreviewAttachmentId(null);
   }, []);
@@ -2038,6 +2039,18 @@ export const GroupComposer = memo(function GroupComposer({
               close: t("markdown.image.close"),
               annotator: imageAnnotatorLabels,
             }}
+            navigation={
+              previewAttachmentIndex !== -1 && imageAttachments.length > 1
+                ? {
+                    itemKey: previewAttachment.id,
+                    previousLabel: t("markdown.image.previous"),
+                    nextLabel: t("markdown.image.next"),
+                    counter: `${previewAttachmentIndex + 1} / ${imageAttachments.length}`,
+                    onPrevious: handlePreviousPreviewAttachment,
+                    onNext: handleNextPreviewAttachment,
+                  }
+                : undefined
+            }
             onClose={closePreviewAttachment}
             annotate={{
               fileName: previewAttachment.name,

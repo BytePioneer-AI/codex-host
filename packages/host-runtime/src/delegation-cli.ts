@@ -19,7 +19,11 @@ import { assertDelegationTextCommand, textDelegationOutput } from "./delegation-
 import { resolveRuntimeConnection, usesExternalClient } from "./delegation-runtime-connection.js";
 import { runClientCommand } from "./external-client-cli.js";
 import { originClientName } from "./external-client-origin.js";
-import { isRemoteHostId, isRemotePeerHostId } from "./remote-peer-delegation.js";
+import {
+  isRemoteHostId,
+  isRemotePeerHostId,
+  parseThreadReferenceInput,
+} from "./remote-peer-delegation.js";
 
 export { DELEGATION_HELP } from "./delegation-cli-help.js";
 
@@ -68,31 +72,16 @@ function prefixedDelegationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.P
 }
 
 function normalizeThreadId(value: string): string {
-  const prefix = "codex://threads/";
-  const normalized = value.startsWith(prefix) ? value.slice(prefix.length) : value;
-  if (!normalized || normalized.includes("/") || normalized.includes("?")) {
+  if (value.startsWith("codex://threads/")) return parseThreadReferenceInput(value).threadId;
+  if (!value || value.includes("/") || value.includes("?")) {
     throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is invalid");
   }
-  return normalized;
+  return value;
 }
 
 function readThreadReference(value: string): { threadId: string; hostId?: string } {
   if (!value.startsWith("thread://")) return { threadId: normalizeThreadId(value) };
-  const match = /^thread:\/\/([^/?#]+)(?:\?hostId=([^&#]+))?$/u.exec(value);
-  if (!match?.[1])
-    throw new DelegationControlError("INVALID_ARGUMENT", "Thread reference is invalid");
-  return {
-    threadId: normalizeThreadId(match[1]),
-    ...(match[2] ? { hostId: decodeHostId(match[2]) } : {}),
-  };
-}
-
-function decodeHostId(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw new DelegationControlError("INVALID_ARGUMENT", "Thread reference is invalid");
-  }
+  return parseThreadReferenceInput(value);
 }
 
 function positiveInteger(value: string | undefined, name: string, maximum?: number): number {
@@ -304,6 +293,26 @@ export async function runDelegationCli(input: {
       const { runGroupCli } = await import("./group-cli.js");
       output.write(
         await runGroupCli({
+          command,
+          arguments: rest,
+          cwd: process.cwd(),
+          stdin: input.stdin,
+          callerThreadId: callerThreadId(environment),
+          request: (path, body) =>
+            requestRuntime({
+              environment,
+              path,
+              body,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            }),
+        }),
+      );
+      return 0;
+    }
+    if (group === "schedule") {
+      const { runScheduleCli } = await import("./schedule-cli.js");
+      output.write(
+        await runScheduleCli({
           command,
           arguments: rest,
           stdin: input.stdin,

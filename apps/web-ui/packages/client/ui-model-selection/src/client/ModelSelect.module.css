@@ -96,10 +96,13 @@
 /* Keep the current effort and a bounded model label together while scrolling. */
 :global([data-phone-toolbar]) .root {
   flex: none;
+  order: -1;
 }
 
 :global([data-phone-toolbar]) .trigger {
   max-width: none;
+  padding: 0 4px;
+  gap: 4px;
 }
 
 :global([data-phone]) .triggerLabel {
@@ -141,7 +144,7 @@
   overflow: hidden;
   padding: 8px;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
   box-shadow: var(--dsw-elevation-prominent);
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);

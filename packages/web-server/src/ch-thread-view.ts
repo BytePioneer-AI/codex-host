@@ -1,4 +1,5 @@
 /** In-memory projection of the CH protocol onto the existing Web UI wire format. */
+import { hasBrowserSurface, mcpResultText } from "./ch-mcp-result.ts";
 import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
@@ -14,6 +15,7 @@ import {
   type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
+  type ThreadScheduleRef,
   type ClientThreadSnapshot,
   type NativeThreadProgress,
   type WebFileDiff,
@@ -22,6 +24,7 @@ import {
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { isNativeResumeMessage } from "./ch-resume.ts";
 import { projectGeneratedImage } from "./generated-images.ts";
 import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
@@ -32,7 +35,7 @@ import {
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
-import { threadRecencyMs } from "./ch-thread-time.ts";
+import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
@@ -84,7 +87,7 @@ export interface ChThread {
   createdAt: number;
   updatedAt: number;
   recencyAt?: number | null | undefined;
-  status: { type: string };
+  status: { type: string; activeFlags?: readonly string[] };
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
@@ -105,10 +108,8 @@ export interface ChThread {
   codexhostProgress?: NativeThreadProgress | undefined;
   /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
   roleSnapshot?: ThreadRoleSnapshot | undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  showInSidebar?: boolean | undefined;
+  scheduleRef?: ThreadScheduleRef | undefined;
 }
 
 function fileChangeKind(value: unknown): HostFileChange["kind"] {
@@ -164,19 +165,6 @@ function hostFileChanges(value: unknown, truncation?: ClientItemTruncation): Hos
 
 function hasFileChangePath(item: Extract<HostItem, { type: "fileChange" }>): boolean {
   return item.changes.some((change) => change.path.trim() !== "");
-}
-
-/** The text an MCP result or error carries; non-text blocks keep their JSON form. */
-function mcpResultText(item: ChItem): string {
-  if (isRecord(item.error) && typeof item.error.message === "string") return item.error.message;
-  if (!isRecord(item.result) || !Array.isArray(item.result.content)) return "";
-  return item.result.content
-    .map((block) =>
-      isRecord(block) && block.type === "text" && typeof block.text === "string"
-        ? block.text
-        : JSON.stringify(block),
-    )
-    .join("\n");
 }
 
 const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
@@ -343,6 +331,7 @@ function itemOf(
         itemId,
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
+        ...(hasBrowserSurface(item) ? { browserUse: true } : {}),
         arguments: item.arguments ?? {},
         output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
@@ -625,7 +614,10 @@ function compactItemToolOutput(item: ChItem): ChItem {
         if (resultText.length > TOOL_OUTPUT_PREVIEW || rawLength > TOOL_OUTPUT_PREVIEW) {
           next = {
             ...(next ?? item),
-            result: { content: [{ type: "text", text: previewToolText(resultText) }] },
+            result: {
+              ...(hasBrowserSurface(item) ? { _meta: { "codex/browserUse": true } } : {}),
+              content: [{ type: "text", text: previewToolText(resultText) }],
+            },
           };
         }
       }
@@ -663,6 +655,7 @@ export interface ChThreadViewOptions {
   loadTurn?: (turnId: string) => Promise<ChTurn | undefined>;
   /** Rewrite projected text fields (for example translating peer thread links). */
   projectText?: ((text: string) => string) | undefined;
+  remoteHostId?: string | undefined;
   /** Micro-batch interval for rapid live `item-delta` bursts after 0 ms first-token flush (defaults to 16 ms). */
   deltaCoalesceMs?: number;
 }
@@ -721,7 +714,7 @@ export class ChThreadView {
     protected readonly projectInput: (content: unknown[]) => unknown[] = (content) => content,
     private readonly projectImage: (path: string, projectionKey: string) => unknown = () =>
       undefined,
-    options?: ChThreadViewOptions,
+    private readonly options?: ChThreadViewOptions,
   ) {
     this.compactToolOutputs = options?.compactToolOutputs === true;
     this.generatedImages = options?.generatedImages === true;
@@ -1246,10 +1239,10 @@ export class ChThreadView {
     this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
-    this.log.setProjection("sessionListMetadata", {
-      blank: thread.turns.length === 0,
-      lastPromptAt: threadRecencyMs(thread),
-    });
+    this.log.setProjection(
+      "sessionListMetadata",
+      threadListMeta(thread, thread.turns.length === 0, this.options?.remoteHostId),
+    );
     let newlyCompleted: Set<string>;
     try {
       newlyCompleted = this.projectTurns(thread, projectionsByTurn);
@@ -1398,7 +1391,10 @@ export class ChThreadView {
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
     if (this.harnessId !== "codex") return items;
-    return externalImportHistoryItems(turn, items).map((item, index, visible) => {
+    const visible = externalImportHistoryItems(turn, items).filter(
+      (item) => !isNativeResumeMessage(item),
+    );
+    return visible.map((item, index) => {
       if (item.type !== "agentMessage") return item;
       const original = String(item.codexhostNativeText ?? item.text ?? "");
       let text: string;

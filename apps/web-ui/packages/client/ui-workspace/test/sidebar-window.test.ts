@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
   collectHiddenGroupMemberIds,
+  collectHiddenMetadataSessionIds,
+  collectHiddenSidebarSessionIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  recentExpandCrossesWatermark,
+  recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
@@ -140,6 +144,66 @@ const recentRow = (
   ...overrides,
 });
 
+it("orders pending and running Recents before ordinary rows, including group members and descendants", () => {
+  const child = recentRow("child", 20, { running: true });
+  const sessions = [
+    recentRow("new", 1000),
+    recentRow("pending-new", 80, { pendingInteraction: "question" }),
+    recentRow("pending-old", 30, { pendingInteraction: "approval" }),
+    {
+      ...recentRow("parent", 50),
+      tree: {
+        children: [child],
+        descendantIds: [child.id],
+        activity: { running: 1, pendingInteraction: 0 },
+      },
+    },
+    recentRow("hidden-member", 40, { pendingInteraction: "question" }),
+    recentRow("running", 60, { runningSubagentCount: 1 }),
+    { ...recentRow("archived", 900, { running: true }), archived: true },
+  ];
+  const rooms = [
+    {
+      roomId: "room",
+      updatedAt: 70,
+      memberThreadIds: ["hidden-member"],
+      hiddenMemberThreadIds: ["hidden-member"],
+    },
+  ];
+  const result = recentSidebarWindow(sessions, rooms, 10);
+  assert.deepEqual(
+    result.entries.map((entry) =>
+      entry.kind === "group" ? `group:${entry.room.roomId}` : entry.node.id,
+    ),
+    ["pending-new", "group:room", "pending-old", "running", "parent", "new", "archived"],
+  );
+});
+
+it("prioritizes every room containing an active shared member without duplicating its row", () => {
+  const sessions = [
+    recentRow("ordinary", 1000),
+    recentRow("shared", 100, { pendingInteraction: "approval" }),
+  ];
+  const rooms = [
+    { roomId: "first", updatedAt: 300, memberThreadIds: ["shared"] },
+    {
+      roomId: "second",
+      updatedAt: 200,
+      memberThreadIds: ["shared"],
+      hiddenMemberThreadIds: ["shared"],
+    },
+  ];
+  const { entries } = recentSidebarWindow(sessions, rooms, 10);
+  assert.deepEqual(
+    entries.map((entry) =>
+      entry.kind === "group"
+        ? [entry.room.roomId, entry.members.map((member) => member.id), entry.updatedAt]
+        : [entry.node.id],
+    ),
+    [["first", ["shared"], 300], ["second", [], 200], ["ordinary"]],
+  );
+});
+
 it("counts each group chat and all its members as one Recent slot so standalone chats stay visible", () => {
   const sessions = [
     recentRow("g1-m1", 990),
@@ -260,7 +324,7 @@ it("orders a group by its latest member activity and preserves groups with no lo
   );
 });
 
-it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, recency, and pinned fallback", () => {
+it("hides hiddenMemberThreadIds (including pinned members) from Recent member rows while keeping activity and recency", () => {
   const sessions = [
     recentRow("solo-1", 1000),
     recentRow("solo-2", 990),
@@ -285,7 +349,7 @@ it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, 
       hiddenMemberThreadIds: ["hidden-only"],
     },
   ];
-  const allSessions = [...sessions, recentRow("hidden-only", 996)];
+  const allSessions = [...sessions, recentRow("hidden-only", 996, { pinned: true })];
 
   const result = recentSidebarWindow(allSessions, rooms, GROUP_INITIAL_ROWS);
   assert.equal(result.entries[0]?.kind, "group");
@@ -294,7 +358,7 @@ it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, 
     assert.equal(result.entries[0].updatedAt, 1200);
     assert.deepEqual(
       result.entries[0].members.map((m) => m.id),
-      ["g-hidden-pinned", "g-visible"],
+      ["g-visible"],
     );
   }
   const allHiddenEntry = result.entries.find(
@@ -303,6 +367,14 @@ it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, 
   assert.ok(allHiddenEntry && allHiddenEntry.kind === "group");
   assert.deepEqual(allHiddenEntry.members, []);
   assert.equal(allHiddenEntry.updatedAt, 996);
+  assert.equal(
+    result.entries.some((entry) => entry.kind === "session" && entry.node.id === "g-hidden-pinned"),
+    false,
+  );
+  assert.equal(
+    result.entries.some((entry) => entry.kind === "session" && entry.node.id === "hidden-only"),
+    false,
+  );
 
   // Even when a hidden member is beyond limit, running or targeting it keeps the room visible without exposing the hidden row.
   const quietSessions = [
@@ -460,4 +532,152 @@ it("prunes nested hidden group members and promotes visible non-member descendan
   assert.ok(promotedEntry && promotedEntry.kind === "session");
   assert.equal(promotedEntry.node.tree?.depth, 0);
   assert.equal(promotedEntry.node.tree?.parentId, null);
+});
+
+it("triggers server pagination when expanding Recents crosses the paginated Codex/remote watermark", () => {
+  const codex20 = Array.from({ length: 20 }, (_, i) => ({
+    id: `codex-${i}`,
+    updatedAt: 1000 - i * 10,
+    blank: false,
+    harnessId: "codex",
+  }));
+  const ext60 = Array.from({ length: 60 }, (_, i) => ({
+    id: `ext-${i}`,
+    updatedAt: 995 - i * 10,
+    blank: false,
+    harnessId: "antigravity",
+  }));
+  const watermark = recentPaginatedCatalogWatermark(
+    [
+      ...codex20,
+      ...ext60,
+      { id: "pinned-old", updatedAt: 50, blank: false, harnessId: "codex" },
+      { id: "parent-old", updatedAt: 60, blank: false, harnessId: "codex" },
+      { id: "archived-old", updatedAt: 70, blank: false, harnessId: "codex" },
+    ],
+    {
+      excludedIds: new Set(["pinned-old"]),
+      archivedIds: new Set(["archived-old"]),
+      archivedFilter: "default",
+      parentIds: new Set(["parent-old"]),
+    },
+  );
+  assert.equal(watermark, 810);
+
+  // Under archivedFilter="show", separate live/archived branches take the newest tail so
+  // older archived rows cannot pull the live watermark into the distant past.
+  const showWatermark = recentPaginatedCatalogWatermark(
+    [
+      ...codex20,
+      { id: "archived-old", updatedAt: 70, blank: false, harnessId: "codex" },
+      { id: "remote-1", updatedAt: 850, blank: false, remote: { hostId: "peer-1" } },
+    ],
+    {
+      excludedIds: new Set(),
+      archivedIds: new Set(["archived-old"]),
+      archivedFilter: "show",
+      parentIds: new Set(),
+    },
+  );
+  assert.equal(showWatermark, 850);
+
+  const rowsForWindow = [
+    ...codex20.map((s) => recentRow(s.id, s.updatedAt)),
+    ...ext60.map((s) => recentRow(s.id, s.updatedAt)),
+    recentRow("running-old", 100, { running: true }),
+  ];
+  assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, watermark), false);
+  assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 45, watermark), true);
+  assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, undefined), true);
+});
+
+it("counts idle group chats toward the Recents watermark but skips rooms with an active member", () => {
+  // Recency order: solo-0 (1000), room-1 (950), solo-1 (900), solo-2 (800), solo-3 (200).
+  // With limit 2 the room is inside the window in every case below and solo-3 stays hidden.
+  const rooms = [
+    {
+      roomId: "room-1",
+      updatedAt: 900,
+      memberThreadIds: ["g-visible", "g-hidden"],
+      hiddenMemberThreadIds: ["g-hidden"],
+    },
+  ];
+  type Activity = Parameters<typeof recentRow>[2];
+  const crosses = (visible: Activity, hidden: Activity, watermark: number): boolean =>
+    recentExpandCrossesWatermark(
+      [
+        recentRow("solo-0", 1000),
+        recentRow("g-visible", 930, visible),
+        recentRow("g-hidden", 950, hidden),
+        recentRow("solo-1", 900),
+        recentRow("solo-2", 800),
+        recentRow("solo-3", 200),
+      ],
+      rooms,
+      2,
+      watermark,
+    );
+
+  // An idle room is an ordinary entry: its own recency (950) decides whether the window crosses.
+  assert.equal(crosses({}, {}, 940), false);
+  assert.equal(crosses({}, {}, 960), true);
+  // A room with an active member takes no ordinary slot, so solo-1 (900) bounds the window instead.
+  assert.equal(crosses({ running: true }, {}, 940), true);
+  for (const activity of [
+    { running: true },
+    { runningSubagentCount: 1 },
+    { pendingInteraction: "approval" },
+    { blank: true },
+  ]) {
+    assert.equal(crosses({}, activity, 940), true);
+  }
+});
+
+it("hides sessions marked showInSidebar: false from Recents and unified sidebar sets while keeping pinned rows", () => {
+  const hiddenMeta = collectHiddenMetadataSessionIds({
+    "sched-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "sched-pinned": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "normal-1": { projectionValues: { sessionListMetadata: { showInSidebar: true } } },
+  });
+  assert.deepEqual([...hiddenMeta].sort(), ["sched-1", "sched-pinned"]);
+
+  const unified = collectHiddenSidebarSessionIds(
+    [{ memberThreadIds: ["g-1"], hiddenMemberThreadIds: ["g-1"] }],
+    {
+      "sched-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    },
+  );
+  assert.deepEqual([...unified].sort(), ["g-1", "sched-1"]);
+
+  const sessions = [
+    {
+      id: "normal-1",
+      blank: false,
+      pinned: false,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 300,
+    },
+    {
+      id: "sched-1",
+      blank: false,
+      pinned: false,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 200,
+    },
+    {
+      id: "sched-pinned",
+      blank: false,
+      pinned: true,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 100,
+    },
+  ];
+  const recent = recentSidebarWindow(sessions, [], 10, undefined, undefined, hiddenMeta);
+  assert.deepEqual(
+    recent.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    ["normal-1", "sched-pinned"],
+  );
 });

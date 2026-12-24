@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { CodeBuddyError, type CodeBuddyInvocationFactory } from "@codexhost/adapter-codebuddy";
 import {
   commandInvocation,
+  disclaimedMacosAppInvocation,
   environmentValue,
   isExecutableFile,
   isDirectory,
@@ -438,19 +439,21 @@ export function workBuddyInvocation(
         ELECTRON_RUN_AS_NODE: "1",
       }
     : configuredEnvironment;
+  const launchArguments = [
+    ...(bundle
+      ? ["--eval", `${WORKBUDDY_CREDENTIAL_PRELOAD}\nrequire(process.argv[1]);`, bundle.cli]
+      : []),
+    ...acpArguments,
+    ...(serve ? ["--serve", "--host", "127.0.0.1", "--port", "0", "--auth", "password"] : []),
+  ];
+  const disclaimed = disclaimedMacosAppInvocation(
+    executable,
+    launchArguments,
+    childEnvironment,
+    platform,
+  );
   return {
-    ...commandInvocation(
-      executable,
-      [
-        ...(bundle
-          ? ["--eval", `${WORKBUDDY_CREDENTIAL_PRELOAD}\nrequire(process.argv[1]);`, bundle.cli]
-          : []),
-        ...acpArguments,
-        ...(serve ? ["--serve", "--host", "127.0.0.1", "--port", "0", "--auth", "password"] : []),
-      ],
-      childEnvironment,
-      platform,
-    ),
+    ...commandInvocation(disclaimed.command, disclaimed.arguments, childEnvironment, platform),
     environment: childEnvironment,
     ...(bundle ? { bundledCliPath: bundle.cli } : {}),
   };

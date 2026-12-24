@@ -1,3 +1,4 @@
+import { Monitor, SquareMousePointer } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   IconApiOutlineRegular,
@@ -46,6 +47,11 @@ export function GenericToolCard({
   t,
 }: GenericToolCardProps) {
   const model = toolRowModel(toolName, block, cwd, home);
+  const meta = "kind" in block ? block.meta : undefined;
+  const BrowserIcon =
+    meta && typeof meta === "object" && "browserUse" in meta && meta.browserUse === true
+      ? SquareMousePointer
+      : Monitor;
   const autoReview =
     model.autoReviewDenial === null ? null : localizeAutoReviewDenial(model.autoReviewDenial, t);
   const terminal = terminalCardModel(block, cwd);
@@ -65,7 +71,13 @@ export function GenericToolCard({
       t={t}
       variant={model.variant}
       toolName={toolName}
-      icon={VARIANT_ICONS[model.variant]}
+      icon={
+        model.titleKey === "tool.title.browserUse" ? (
+          <BrowserIcon size={14} strokeWidth={1.7} />
+        ) : (
+          VARIANT_ICONS[model.variant]
+        )
+      }
       title={t(model.titleKey)}
       summary={model.summary}
       // Single-file tools never expose an args body — the path link is the only

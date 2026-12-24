@@ -28,6 +28,10 @@ export interface PersistedWatch extends ThreadWatchEntry {
   /** Recorded when the watched Thread stops, for client events. */
   harnessId?: string;
   refs?: string[];
+  /** Deliver as a direct 1:1 send rather than an automatic watch notification. */
+  directDelivery?: true;
+  /** Mark the delivered Turn as schedule-originated to prevent recursive schedule mutations. */
+  scheduleOriginated?: true;
   /** Mailbox message: watch the Turn that delivers it, notifying this Thread. */
   watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number; deadline?: number };
 }
@@ -46,6 +50,8 @@ const entrySchema = z.object({
   reason: optionalText,
   message: optionalText,
   from: optionalText,
+  dedupeKey: optionalText,
+  coalescedCount: z.number().int().positive().optional(),
 });
 export const watchEntry = (value: unknown) => entrySchema.parse(value) as ThreadWatchEntry;
 const watchSchema = entrySchema
@@ -61,6 +67,8 @@ const watchSchema = entrySchema
     title: optionalText,
     harnessId: optionalText,
     refs: z.array(z.string()).optional(),
+    directDelivery: z.literal(true).optional(),
+    scheduleOriginated: z.literal(true).optional(),
     watchAfterDelivery: z
       .object({ notifyThreadId: z.string(), timeoutMs: z.int(), deadline: z.number().optional() })
       .optional(),

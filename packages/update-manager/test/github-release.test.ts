@@ -6,7 +6,9 @@ import {
   expectedInstallerAssetName,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
+  fetchRecentGitHubReleases,
   parseLatestGitHubRelease,
+  parseRecentGitHubReleases,
   parseReleaseManifest,
   selectInstallerReleaseArtifact,
   type GitHubCliRunner,
@@ -366,5 +368,95 @@ describe("GitHub Release update discovery", () => {
       }),
     );
     expect(parsed.releaseNotes).toBeNull();
+  });
+
+  it("parses recent stable GitHub releases, strips GitHub-only blocks, ignores non-semver/draft/prerelease, and sorts descending", () => {
+    const entries = parseRecentGitHubReleases(
+      [
+        release({
+          tag_name: "v1.2.1",
+          html_url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.1",
+          published_at: "2026-12-20T00:00:00Z",
+          body: "Older notes",
+        }),
+        release({
+          tag_name: "v1.3.0-beta.1",
+          html_url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.3.0-beta.1",
+          prerelease: true,
+        }),
+        release({ tag_name: "v1.4.0", draft: true }),
+        release({ tag_name: "nightly-latest" }),
+        release({
+          tag_name: "v1.2.3",
+          html_url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+          published_at: "2026-12-23T00:00:00Z",
+          body: [
+            "<!-- codexhost:github-release-nav:start -->",
+            "[⬇️ 前往下载 / Download](#download)",
+            "<!-- codexhost:github-release-nav:end -->",
+            "",
+            "中文亮点",
+            "",
+            "---",
+            "",
+            "English highlights",
+            "",
+            "<!-- codexhost:github-release-download:start -->",
+            "## ⬇️ 下载 / Download",
+            "<!-- codexhost:github-release-download:end -->",
+          ].join("\n"),
+        }),
+        release({
+          tag_name: "v1.2.2",
+          html_url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.2",
+          published_at: "2026-12-22T00:00:00Z",
+          body: "Patch notes",
+        }),
+      ],
+      { limit: 2 },
+    );
+    expect(entries.map((entry) => entry.version)).toEqual(["1.2.3", "1.2.2"]);
+    expect(entries[0]?.publishedAt).toBe("2026-12-23T00:00:00Z");
+    expect(entries[0]?.releaseNotes).toBe("中文亮点\n\n---\n\nEnglish highlights");
+    expect(entries[0]?.releaseNotesUrl).toBe(
+      "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+    );
+  });
+
+  it("fetches recent GitHub releases with ETag conditional reuse on HTTP 304", async () => {
+    let observedEtag: string | null = null;
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([release({ published_at: "2026-12-23T00:00:00Z" })]), {
+          status: 200,
+          headers: { etag: 'W/"rel-1"' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag: 'W/"rel-1"' } }));
+
+    const first = await fetchRecentGitHubReleases({
+      fetch: fetchMock,
+      limit: 6,
+      onEtag: (etag) => {
+        observedEtag = etag;
+      },
+    });
+    expect(first).toHaveLength(1);
+    expect(observedEtag).toBe('W/"rel-1"');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "https://api.github.com/repos/BytePioneer-AI/codex-host/releases?per_page=12",
+    );
+
+    const second = await fetchRecentGitHubReleases({
+      fetch: fetchMock,
+      limit: 6,
+      etag: observedEtag,
+      cachedReleases: first,
+    });
+    expect(second).toEqual(first);
+    expect((fetchMock.mock.calls[1]?.[1]?.headers as Record<string, string>)["if-none-match"]).toBe(
+      'W/"rel-1"',
+    );
   });
 });

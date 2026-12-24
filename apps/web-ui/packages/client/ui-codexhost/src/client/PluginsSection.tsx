@@ -1,12 +1,5 @@
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent,
-} from "react";
+import { useId, useMemo, useState, useSyncExternalStore } from "react";
+import { SlidingTabs, type SlidingTabOption } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { PluginsIcon } from "./PluginsIcon.tsx";
 import { PanelCloseButton } from "./PanelCloseButton.tsx";
@@ -31,6 +24,8 @@ import {
   toExtensionLocale,
 } from "./web-extensions-helpers.ts";
 import css from "./PluginsSection.module.css";
+
+const CENTER_TAB_VALUE = "__center__";
 
 export interface PluginsSectionFace extends Pick<WebExtensionsFace, "locale" | "colorScheme"> {
   navigation: PluginsNavigation;
@@ -73,42 +68,35 @@ export function PluginsSection({
 
   const id = useId();
   const panelId = `${id}-panel`;
-  const tabId = (pageId?: string) =>
-    pageId === undefined ? `${id}-center` : `${id}-page-${pageId}`;
-  const selectedTabId = tabId(selectedPage?.id);
-  const activeTab = useRef<HTMLButtonElement>(null);
   const hasTabs = pages.length > 0;
-  useEffect(() => {
-    if (hasTabs) activeTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [hasTabs, selectedTabId]);
+  const activeTabValue = selectedPage?.id ?? CENTER_TAB_VALUE;
+  const activeTabLabel =
+    selectedPage === null
+      ? t("extensions.centerTab")
+      : extensionPageTitle(selectedPage.manifest, contentLocale);
 
-  const tabs = [null, ...pages];
-  const moveTab = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let next: number;
-    switch (event.key) {
-      case "ArrowLeft":
-        next = (index + tabs.length - 1) % tabs.length;
-        break;
-      case "ArrowRight":
-        next = (index + 1) % tabs.length;
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = tabs.length - 1;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.parentElement
-      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-      .item(next)
-      ?.focus({ preventScroll: true });
-    navigation.selectPage(tabs[next] ?? null);
-  };
+  const tabOptions = useMemo<readonly SlidingTabOption<string>[]>(
+    () => [
+      {
+        value: CENTER_TAB_VALUE,
+        label: t("extensions.centerTab"),
+        icon: <PluginsIcon size={16} updateAvailable={hasUpdates} />,
+        title: t("extensions.centerTab"),
+        controls: panelId,
+      },
+      ...pages.map((page) => {
+        const title = extensionPageTitle(page.manifest, contentLocale);
+        return {
+          value: page.id,
+          label: title,
+          icon: <ExtensionIcon src={extensionPageIconUrl(page)} size="sidebar" />,
+          title,
+          controls: panelId,
+        };
+      }),
+    ],
+    [contentLocale, hasUpdates, pages, panelId, t],
+  );
 
   return (
     <div
@@ -121,40 +109,24 @@ export function PluginsSection({
       <div className={css.head} data-window-drag>
         {hasTabs && (
           <div className={css.tabBar}>
-            <div className={css.tabList} role="tablist" aria-label={t("extensions.pageTabsLabel")}>
-              {tabs.map((page, index) => {
-                const selected = page?.id === selectedPage?.id;
-                const title =
-                  page === null
-                    ? t("extensions.centerTab")
-                    : extensionPageTitle(page.manifest, contentLocale);
-                return (
-                  <button
-                    key={tabId(page?.id)}
-                    id={tabId(page?.id)}
-                    ref={selected ? activeTab : undefined}
-                    type="button"
-                    className={css.tab}
-                    role="tab"
-                    aria-selected={selected}
-                    aria-controls={panelId}
-                    tabIndex={selected ? 0 : -1}
-                    title={title}
-                    onClick={() => navigation.selectPage(page)}
-                    onKeyDown={(event) => moveTab(event, index)}
-                  >
-                    <span className={css.tabIcon} aria-hidden="true">
-                      {page === null ? (
-                        <PluginsIcon size={16} updateAvailable={hasUpdates} />
-                      ) : (
-                        <ExtensionIcon src={extensionPageIconUrl(page)} size="sidebar" />
-                      )}
-                    </span>
-                    <span className={css.tabLabel}>{title}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <SlidingTabs
+              className={css.pageTabs}
+              variant="ghost"
+              size="md"
+              kind="tabs"
+              itemMaxWidth={240}
+              aria-label={t("extensions.pageTabsLabel")}
+              value={activeTabValue}
+              options={tabOptions}
+              onChange={(nextValue) => {
+                if (nextValue === CENTER_TAB_VALUE) {
+                  navigation.selectPage(null);
+                  return;
+                }
+                const target = pages.find((page) => page.id === nextValue) ?? null;
+                navigation.selectPage(target);
+              }}
+            />
             {onClose !== undefined && <PanelCloseButton label={t("close")} onClose={onClose} />}
           </div>
         )}
@@ -163,7 +135,7 @@ export function PluginsSection({
         className={css.panel}
         id={hasTabs ? panelId : undefined}
         role={hasTabs ? "tabpanel" : undefined}
-        aria-labelledby={hasTabs ? selectedTabId : undefined}
+        aria-label={hasTabs ? activeTabLabel : undefined}
         tabIndex={hasTabs ? 0 : undefined}
       >
         <WebExtensionsSection

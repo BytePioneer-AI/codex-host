@@ -3,8 +3,12 @@ import { threadTreeRowKeyPrefix } from "../thread-tree.ts";
 
 const rowSelector = "[data-row-key]";
 
+function hasNavigableAttributes(row: HTMLElement): boolean {
+  return !row.closest("[hidden], [inert]") && !row.matches(":disabled");
+}
+
 function isNavigableRow(row: HTMLElement): boolean {
-  if (row.closest("[hidden], [inert]") || row.matches(":disabled")) return false;
+  if (!hasNavigableAttributes(row)) return false;
   if (typeof row.checkVisibility === "function")
     return row.checkVisibility({ checkVisibilityCSS: true });
 
@@ -20,21 +24,45 @@ function isNavigableRow(row: HTMLElement): boolean {
 
 const pendingTabStopTrees = new WeakSet<HTMLElement>();
 
-function hasValidSidebarTabStop(tree: HTMLElement): boolean {
+function hasLikelySidebarTabStop(tree: HTMLElement): boolean {
   const current = tree.querySelector<HTMLElement>(`${rowSelector}[tabindex="0"]`);
-  return current !== null && isNavigableRow(current);
+  return current !== null && hasNavigableAttributes(current);
+}
+
+/**
+ * Assign an immediate fallback Tab entry using DOM attributes alone (no
+ * `checkVisibility` / `getComputedStyle` style recalc during mount/commit).
+ * The post-paint `syncSidebarTabStop` verifies CSS visibility afterwards.
+ */
+function seedSidebarTabStopWithoutStyleRecalc(tree: HTMLElement): void {
+  const rows = [...tree.querySelectorAll<HTMLElement>(rowSelector)];
+  const focused = document.activeElement?.closest<HTMLElement>(rowSelector);
+  const entry =
+    rows.find((row) => row === focused && hasNavigableAttributes(row)) ??
+    rows.find(
+      (row) => row.getAttribute("aria-selected") === "true" && hasNavigableAttributes(row),
+    ) ??
+    rows.find(hasNavigableAttributes);
+  for (const row of rows) {
+    const next = row === entry ? 0 : -1;
+    if (!row.hasAttribute("tabindex") || row.tabIndex !== next) row.tabIndex = next;
+  }
 }
 
 /**
  * Coalesce non-urgent tab-stop refreshes into a post-paint macrotask to avoid mid-frame style recalcs.
- * When the tree currently has no valid navigable tab stop (initial mount, search results mount,
- * or after the active entry row was removed), sync synchronously so Tab never skips the tree.
+ * When the tree currently has no DOM-eligible tab stop (initial mount, search results mount,
+ * or after the active entry row was removed), assign an attribute-only fallback immediately
+ * without calling `checkVisibility()`, then verify CSS visibility after paint.
  */
 export function scheduleSidebarTabStop(tree: HTMLElement | null): void {
   if (!tree) return;
-  if (typeof requestAnimationFrame !== "function" || !hasValidSidebarTabStop(tree)) {
+  if (typeof requestAnimationFrame !== "function") {
     syncSidebarTabStop(tree);
     return;
+  }
+  if (!hasLikelySidebarTabStop(tree)) {
+    seedSidebarTabStopWithoutStyleRecalc(tree);
   }
   if (pendingTabStopTrees.has(tree)) return;
   pendingTabStopTrees.add(tree);

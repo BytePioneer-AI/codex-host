@@ -256,6 +256,9 @@ it("status hides wav-only modes from legacy callers and exposes audioFormat only
   );
   for (const error of [
     new Error("private"),
+    new RpcError("host/disconnected", "private-disconnect", { requestNotSent: true }),
+    new RpcError("host/rejected", "private-lost", { hostCode: -32093 }),
+    new RpcError("host/resync", "private-resync", { hostCode: -32094 }),
     new RpcError("host/rejected", "private", { hostCode: -32601 }),
   ]) {
     registerVoiceStatus(rpc, {
@@ -263,10 +266,52 @@ it("status hides wav-only modes from legacy callers and exposes audioFormat only
         throw error;
       },
     });
+    // Legacy callers (omitting includeAudioFormat) keep receiving `{ available: false }`.
     assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
       ok: true,
       value: { available: false },
     });
+  }
+
+  // Current callers (includeAudioFormat: true) distinguish incompatible Hosts from transient errors.
+  for (const error of [
+    new RpcError("host/method-unavailable", "private-unsupported"),
+    new RpcError("host/rejected", "private-method", { hostCode: -32601 }),
+    new RpcError("host/rejected", "private-params", { hostCode: -32602 }),
+  ]) {
+    registerVoiceStatus(rpc, {
+      request: async () => {
+        throw error;
+      },
+    });
+    assert.deepEqual(
+      await rpc.dispatch("codexhost/voice/status", { args: { includeAudioFormat: true } }),
+      {
+        ok: true,
+        value: { available: false },
+      },
+    );
+  }
+
+  for (const error of [
+    new Error("private-secret-error"),
+    new RpcError("host/disconnected", "private-disconnect", { requestNotSent: true }),
+    new RpcError("host/rejected", "private-lost", { hostCode: -32093 }),
+    new RpcError("host/resync", "private-resync", { hostCode: -32094 }),
+  ]) {
+    registerVoiceStatus(rpc, {
+      request: async () => {
+        throw error;
+      },
+    });
+    const reply = await rpc.dispatch("codexhost/voice/status", {
+      args: { includeAudioFormat: true },
+    });
+    assert.equal(reply.ok, false);
+    if (!reply.ok) {
+      assert.equal(reply.error.code, "voice/unavailable");
+      assert.ok(!reply.error.message.includes("private"));
+    }
   }
 });
 

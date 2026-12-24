@@ -106,6 +106,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   openSkill,
   inspectCall,
   forkAt,
+  messageFork,
   handoffAt,
   bringToMain,
   loadTurnDiffs,
@@ -220,6 +221,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
             openSkill,
             inspectCall,
             forkAt,
+            messageFork,
             handoffAt,
             bringToMain,
             loadTurnDiffs,
@@ -240,6 +242,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       openSkill,
       inspectCall,
       forkAt,
+      messageFork,
       handoffAt,
       bringToMain,
       loadTurnDiffs,
@@ -267,6 +270,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-chat-anchor-key={flowKey}
       data-chat-flow-key={flowKey}
       data-chat-node-key={routedNode.key}
+      data-chat-seq={routedNode.anchorSeq}
       data-message-id={messageId}
       data-chat-group-part={groupPart}
       data-chat-flow-kind={routedNode.kind}

@@ -6,32 +6,38 @@ body {
   --dsw-shadow-lv1-blur: 0 4px 12px 0 rgba(15, 17, 21, 0.03);
   --dsw-shadow-lv2: 0 4px 12px 0 rgba(15, 17, 21, 0.04), 0 2px 6px 0 rgba(15, 17, 21, 0.04);
   --dsw-shadow-lv3:
-    0 0 1px 0 rgba(15, 17, 21, 0.16), 0 4px 12px 0 rgba(15, 17, 21, 0.05),
-    0 14px 34px -4px rgba(15, 17, 21, 0.11);
-  --dsw-control-shadow: 0 1px 2px 0 rgba(15, 17, 21, 0.08), 0 0 0 0.5px rgba(15, 17, 21, 0.04);
+    0 1px 3px 0 rgba(15, 17, 21, 0.08), 0 10px 26px -6px rgba(15, 17, 21, 0.14),
+    0 22px 52px -14px rgba(15, 17, 21, 0.19);
+  --dsw-control-shadow: 0 1px 2px 0 rgba(15, 17, 21, 0.07), 0 0 0 1px rgba(15, 17, 21, 0.03);
   --dsw-control-shadow-active:
-    0 0.5px 1px 0 rgba(15, 17, 21, 0.08), 0 0 0 0.5px rgba(15, 17, 21, 0.05);
-  /* Elevation：浮层/面板/面型按钮的描边+投影三件套。0.5px 发丝描边画在
-     box-shadow 里（组件配 border: 0，不占布局），叠极细顶缘内高光与两层柔和
-     漫反射投影；深色主题下通过更深的环境投影与微妙顶缘高光建立空间分离。
-     描边颜色经 --dsw-elevation-stroke-color 间接，组件可重绑（菜单面重绑
-     最浅的 l1、输入框重绑 l2，输入框的 workspace-trigger 态置 transparent
-     只保留柔光）。soft 供输入框：更大模糊、更低透明度的柔光。默认色只声明
-     在 body 上，让表面的重绑沿继承传给真正消费投影的后代。 */
+    0 0.5px 1px 0 rgba(15, 17, 21, 0.07), 0 0 0 1px rgba(15, 17, 21, 0.04);
+  /* Elevation：浮层/面板/面型按钮的描边+投影三件套。发丝描边画在 box-shadow
+     里（组件配 border: 0，不占布局），在 1x / 1.25x / 1.5x 屏回退为 1px 降透
+     描边、2x+ 屏使用 0.5px 发丝描边；叠加顶缘高光与多层漫反射投影，让白底浮层
+     具备清晰纵深。描边颜色经 --dsw-elevation-stroke-color 间接，组件可重绑。 */
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
   --dsw-elevation-highlight: inset 0 0 0 0 transparent;
   --dsw-elevation-panel-shadow:
-    0 2px 8px 0 rgba(13, 13, 13, 0.04), 0 0 1px 0 rgba(13, 13, 13, 0.04);
+    0 1px 2px 0 rgba(15, 17, 21, 0.06), 0 4px 14px -4px rgba(15, 17, 21, 0.09);
   --dsw-elevation-prominent-shadow:
-    0 6px 20px -4px rgba(13, 13, 13, 0.08), 0 2px 6px -1px rgba(13, 13, 13, 0.04);
+    0 1px 3px 0 rgba(15, 17, 21, 0.07), 0 8px 22px -6px rgba(15, 17, 21, 0.14),
+    0 20px 48px -14px rgba(15, 17, 21, 0.18);
   --dsw-elevation-soft-shadow:
     0 1px 3px 0 rgba(13, 13, 13, 0.03), 0 4px 16px -2px rgba(13, 13, 13, 0.045),
     0 0 12px 0 rgba(13, 13, 13, 0.025);
   --dsw-elevation-composer-shadow:
     0 2px 8px 0 rgba(0, 0, 0, 0.04), 0 4px 48px 4px rgba(0, 0, 0, 0.025);
-  /* Blocking masks dim the page; menu backgrounds retain their blur. */
+  --dsw-elevation-settings-card:
+    0 0 0 1px color-mix(in srgb, var(--dsw-alias-border-l2) 65%, transparent),
+    0 1px 2px rgb(0 0 0 / 4%);
+  --dsw-elevation-settings-control:
+    0 0 0 1px color-mix(in srgb, var(--dsw-alias-border-l3) 65%, transparent),
+    0 1px 1px rgb(0 0 0 / 4%);
+  --dsw-elevation-settings-control-hover:
+    0 0 0 1px rgba(13, 13, 13, 0.16), 0 1px 1px rgb(0 0 0 / 4%);
+  /* Blocking masks dim the page; translucent light menus pair with frosted blur. */
   --dsw-mask-blur: none;
-  --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
+  --dsw-menu-backdrop-filter: blur(24px) saturate(165%);
 }
 
 body[data-ds-dark-theme] [data-menu-material] {
@@ -44,7 +50,8 @@ body[data-ds-dark-theme] [data-menu-material] {
    （同 scrollbar.css 对 --dsh-scrollbar-thumb 的处理）。 */
 body,
 body * {
-  --dsw-elevation-stroke: 0 0 0 0.5px var(--dsw-elevation-stroke-color);
+  --dsw-elevation-stroke: 0 0 0 1px
+    color-mix(in srgb, var(--dsw-elevation-stroke-color) 65%, transparent);
   --dsw-elevation-composer-stroke: 0 0 0 1px var(--dsw-elevation-stroke-color);
   --dsw-elevation-panel:
     var(--dsw-elevation-stroke), var(--dsw-elevation-highlight), var(--dsw-elevation-panel-shadow);
@@ -59,7 +66,8 @@ body * {
 body[data-ds-dark-theme],
 body[data-ds-dark-theme] * {
   --dsw-elevation-stroke: 0 0 0 1px var(--dsw-elevation-stroke-color);
-  --dsw-elevation-composer-stroke: inset 0 0 0 0.5px var(--dsw-elevation-stroke-color);
+  --dsw-elevation-composer-stroke: inset 0 0 0 1px
+    color-mix(in srgb, var(--dsw-elevation-stroke-color) 65%, transparent);
 }
 
 body[data-ds-dark-theme] {
@@ -68,16 +76,55 @@ body[data-ds-dark-theme] {
   --dsw-shadow-lv1: 0 1px 2px 0 rgba(0, 0, 0, 0.16);
   --dsw-shadow-lv2: 0 3px 10px 0 rgba(0, 0, 0, 0.2);
   --dsw-shadow-lv3:
-    0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 8px 24px -4px rgba(0, 0, 0, 0.32),
-    0 2px 8px 0 rgba(0, 0, 0, 0.18);
+    0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 28px -4px rgba(0, 0, 0, 0.4),
+    0 2px 8px 0 rgba(0, 0, 0, 0.24);
   --dsw-control-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
   --dsw-control-shadow-active: 0 0.5px 1px 0 rgba(0, 0, 0, 0.18);
   --dsw-elevation-highlight: inset 0 0 0 0 transparent;
-  --dsw-elevation-panel-shadow: 0 3px 12px -2px rgba(0, 0, 0, 0.22);
+  --dsw-elevation-panel-shadow:
+    0 1px 3px 0 rgba(0, 0, 0, 0.24), 0 6px 18px -4px rgba(0, 0, 0, 0.32);
   --dsw-elevation-prominent-shadow:
-    0 8px 24px -4px rgba(0, 0, 0, 0.34), 0 2px 8px -1px rgba(0, 0, 0, 0.2);
+    0 2px 6px 0 rgba(0, 0, 0, 0.28), 0 12px 32px -6px rgba(0, 0, 0, 0.44),
+    0 24px 56px -14px rgba(0, 0, 0, 0.36);
   --dsw-elevation-soft-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.32);
   --dsw-elevation-composer-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.36);
+  --dsw-elevation-settings-card: 0 0 0 1px rgb(255 255 255 / 6.5%);
+  --dsw-elevation-settings-control: 0 0 0 1px rgb(255 255 255 / 6.5%);
+  --dsw-elevation-settings-control-hover: 0 0 0 1px rgb(255 255 255 / 12%);
+}
+
+@media (min-resolution: 2dppx) {
+  body {
+    --dsw-control-shadow: 0 1px 2px 0 rgba(15, 17, 21, 0.08), 0 0 0 0.5px rgba(15, 17, 21, 0.04);
+    --dsw-control-shadow-active:
+      0 0.5px 1px 0 rgba(15, 17, 21, 0.08), 0 0 0 0.5px rgba(15, 17, 21, 0.05);
+    --dsw-elevation-settings-card:
+      0 0 0 0.5px var(--dsw-alias-border-l2), 0 1px 2px rgb(0 0 0 / 4%);
+    --dsw-elevation-settings-control:
+      0 0 0 0.5px var(--dsw-alias-border-l3), 0 1px 1px rgb(0 0 0 / 4%);
+    --dsw-elevation-settings-control-hover:
+      0 0 0 0.5px rgba(13, 13, 13, 0.24), 0 1px 1px rgb(0 0 0 / 4%);
+  }
+
+  body,
+  body * {
+    --dsw-elevation-stroke: 0 0 0 0.5px var(--dsw-elevation-stroke-color);
+  }
+
+  body[data-ds-dark-theme],
+  body[data-ds-dark-theme] * {
+    --dsw-elevation-stroke: 0 0 0 1px var(--dsw-elevation-stroke-color);
+    --dsw-elevation-composer-stroke: inset 0 0 0 0.5px var(--dsw-elevation-stroke-color);
+  }
+
+  body[data-ds-dark-theme] {
+    --dsw-shadow-lv3:
+      0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 10px 28px -4px rgba(0, 0, 0, 0.4),
+      0 2px 8px 0 rgba(0, 0, 0, 0.24);
+    --dsw-elevation-settings-card: 0 0 0 0.5px rgb(255 255 255 / 10%);
+    --dsw-elevation-settings-control: 0 0 0 0.5px rgb(255 255 255 / 10%);
+    --dsw-elevation-settings-control-hover: 0 0 0 0.5px rgb(255 255 255 / 18%);
+  }
 }
 
 /* ---------- 字体 ---------- */

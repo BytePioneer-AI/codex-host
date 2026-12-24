@@ -13,6 +13,24 @@ export interface RemoteWorkspaceHost {
 export function remoteWorkspaceId(hostId: string, projectId: string | null): string {
   return remotePeerWorkspaceId(hostId, projectId);
 }
+export function remoteWorkspaceHostId(workspaceId: string): string | undefined {
+  if (!workspaceId.startsWith("remote-workspace:")) return undefined;
+  const payload = workspaceId.slice("remote-workspace:".length);
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0]
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    /* Non-base64url remote workspace IDs have no encoded hostId. */
+  }
+  return undefined;
+}
 export function remoteHostDisplayName(
   host: Pick<RemoteWorkspaceHost, "hostId" | "displayName">,
 ): string {
@@ -31,7 +49,8 @@ export function remoteWorkspaceGroups(
     hostId: string;
     threadId: string;
     cwd: string;
-    projectId?: string | undefined;
+    /** `null` marks an explicitly projectless Thread, which skips cwd-based grouping. */
+    projectId?: string | null | undefined;
   }>,
 ): WorkspaceView[] {
   const normalize = (path: string) => {
@@ -43,7 +62,7 @@ export function remoteWorkspaceGroups(
     hostId: string;
     threadId: string;
     cwd: string;
-    projectId?: string | undefined;
+    projectId?: string | null | undefined;
   };
   const rowsByHost = new Map<string, Row[]>();
   for (const row of threads) {
@@ -89,8 +108,8 @@ export function remoteWorkspaceGroups(
     for (const row of rowsByHost.get(host.hostId) ?? []) {
       let match =
         threadToProject.get(row.threadId) ??
-        (row.projectId !== undefined ? projectById.get(row.projectId) : undefined);
-      if (match === undefined && projectsByPathLen.length > 0) {
+        (typeof row.projectId === "string" ? projectById.get(row.projectId) : undefined);
+      if (match === undefined && row.projectId !== null && projectsByPathLen.length > 0) {
         const cwd = normalize(row.cwd);
         for (const candidate of projectsByPathLen) {
           if (cwd === candidate.root || cwd.startsWith(candidate.prefix)) {

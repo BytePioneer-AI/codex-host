@@ -17,11 +17,13 @@ import {
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
   harnessIdSchema,
+  type HarnessModelCatalog,
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   harnessPermissionModeIdSchema,
   harnessPermissionModeCatalogSchema,
   hostTurnIdSchema,
+  hostInteractionIdSchema,
 } from "@codexhost/shared-contracts";
 import {
   BrokeredHarnessAdapter,
@@ -484,6 +486,16 @@ describe("macOS Aqua Harness broker", () => {
     };
     const native = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("claude-code")), {
       inspectAccount: vi.fn(async () => account),
+      normalizeStoredThinkingOptionId: ((id, catalog, model) =>
+        model
+          ? Promise.resolve(
+              model.id === catalog.models[0]?.ref.id && id === "old"
+                ? catalog.thinkingOptions[0]?.id
+                : undefined,
+            )
+          : id === "old"
+            ? harnessThinkingOptionIdSchema.parse(" 高/@ ")
+            : undefined) satisfies NonNullable<HarnessAdapter["normalizeStoredThinkingOptionId"]>,
       normalizeStoredModelRef: ((ref, catalog) =>
         ref.id === "legacy-model" ? catalog.models[1]?.ref : undefined) satisfies NonNullable<
         HarnessAdapter["normalizeStoredModelRef"]
@@ -508,6 +520,14 @@ describe("macOS Aqua Harness broker", () => {
         native.catalog,
       ),
     ).resolves.toBeUndefined();
+    for (const id of ["old", "missing"]) {
+      for (const model of [undefined, native.catalog.models[0]?.ref]) {
+        const stored = harnessThinkingOptionIdSchema.parse(id);
+        expect(
+          await adapter.normalizeStoredThinkingOptionId(stored, native.catalog, model),
+        ).toEqual(await native.normalizeStoredThinkingOptionId(stored, native.catalog, model));
+      }
+    }
     await expect(adapter.inspectAccount()).resolves.toEqual(account);
     expect(native.inspectAccount).toHaveBeenCalledWith();
     await expect(adapter.inspectAccount({ refresh: true })).resolves.toEqual(account);
@@ -1156,117 +1176,212 @@ describe("macOS Aqua Harness broker", () => {
     await server.close();
   });
 
-  it("reopens once after a terminal authentication failure and restores selection", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
-    roots.push(root);
-    const descriptorPath = path.join(root, "broker-v1.json");
-    const socketPath =
-      process.platform === "win32"
-        ? `\\\\.\\pipe\\codexhost-harness-broker-${process.pid}-${randomUUID()}`
-        : path.join(root, "broker.sock");
-    const harnessId = harnessIdSchema.parse("claude-code");
-    const permissionModes = harnessPermissionModeCatalogSchema.parse({
-      modes: [
-        { id: "ask", label: "Ask", description: "Ask before native actions" },
-        { id: "bypass", label: "Bypass", description: "Use native bypass mode" },
-      ],
-      defaultModeId: "ask",
-    });
-    const fixture = new FakeHarnessAdapter(harnessId, undefined, true, true, null, permissionModes);
-    const nativeRef = {
-      harnessId,
-      nativeSessionId: "native-session-preserved",
-      formatVersion: 1 as const,
-    };
-    const sessions: FakeHarnessSession[] = [];
-    const open = vi.fn(async () => {
-      const session = new FakeHarnessSession(
+  it.each(["execute", "reopen", "silent", "switch", "reconnect", "active reconnect"])(
+    "restores selection after authentication failure with IDs normalized at %s",
+    async (phase) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
+      roots.push(root);
+      const descriptorPath = path.join(root, "broker-v1.json");
+      const socketPath =
+        process.platform === "win32"
+          ? `\\\\.\\pipe\\codexhost-harness-broker-${process.pid}-${randomUUID()}`
+          : path.join(root, "broker.sock");
+      const harnessId = harnessIdSchema.parse("claude-code");
+      const permissionModes = harnessPermissionModeCatalogSchema.parse({
+        modes: [
+          { id: "ask", label: "Ask", description: "Ask before native actions" },
+          { id: "bypass", label: "Bypass", description: "Use native bypass mode" },
+        ],
+        defaultModeId: "ask",
+      });
+      const fixture = new FakeHarnessAdapter(
         harnessId,
-        fixture.catalog,
         undefined,
-        nativeRef,
-        { turns: [] },
         true,
-        root,
         true,
-        undefined,
         null,
         permissionModes,
-        permissionModes.defaultModeId,
       );
-      sessions.push(session);
-      return { ok: true as const, value: session };
-    });
-    const native: HarnessAdapter = {
-      harnessId,
-      inspect: (input) => fixture.inspect(input),
-      open,
-      close: async () =>
-        Promise.all(sessions.map((session) => session.close())).then(() => undefined),
-    };
-    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
-    const adapter = new BrokeredHarnessAdapter({ descriptorPath });
-    const opened = await adapter.open({ kind: "create", cwd: root });
-    if (!opened.ok) throw new Error(opened.error.message);
-    const outputs = opened.value.outputs[Symbol.asyncIterator]();
-    const selectedModel = fixture.catalog.models[1];
-    const selectedThinking = fixture.catalog.thinkingOptions[1];
-    const selectedPermission = permissionModes.modes[1];
-    const firstNativeSession = sessions[0];
-    if (!selectedModel || !selectedThinking || !selectedPermission || !firstNativeSession) {
-      throw new Error("fixture selection is unavailable");
-    }
-    await opened.value.execute({ type: "model.select", model: selectedModel.ref });
-    await opened.value.execute({
-      type: "thinking.select",
-      thinkingOptionId: selectedThinking.id,
-    });
-    await opened.value.execute({
-      type: "permissionMode.select",
-      permissionModeId: selectedPermission.id,
-    });
-    const failedTurnId = hostTurnIdSchema.parse("broker-auth-failed-turn");
-    await opened.value.execute({
-      type: "turn.start",
-      turnId: failedTurnId,
-      input: [{ type: "text", text: "first turn sees expired OAuth" }],
-    });
-    firstNativeSession.failTurn({
-      code: "authenticationRequired",
-      message: "OAuth session expired and could not be refreshed",
-      retryable: true,
-    });
-    let observedAuthenticationTerminal = false;
-    for (let index = 0; index < 10 && !observedAuthenticationTerminal; index += 1) {
-      const next = await outputs.next();
-      observedAuthenticationTerminal =
-        !next.done &&
-        next.value.kind === "event" &&
-        next.value.event.type === "turn.completed" &&
-        next.value.event.turnId === failedTurnId &&
-        next.value.event.outcome.status === "failed" &&
-        next.value.event.outcome.error.code === "authenticationRequired";
-    }
-    expect(observedAuthenticationTerminal).toBe(true);
+      const nativeRef = {
+        harnessId,
+        nativeSessionId: "native-session-preserved",
+        formatVersion: 1 as const,
+      };
+      const sessions: FakeHarnessSession[] = [];
+      const open = vi.fn(async () => {
+        const legacy = (phase === "reopen" || phase.endsWith("reconnect")) && !sessions.length;
+        const catalog = structuredClone(fixture.catalog);
+        if (legacy) {
+          const old = harnessThinkingOptionIdSchema.parse("legacy-low");
+          catalog.thinkingOptions[1]!.id = old;
+          catalog.models[1]!.supportedThinkingOptionIds = [
+            harnessThinkingOptionIdSchema.parse("off"),
+            old,
+          ];
+        }
+        const session = new FakeHarnessSession(
+          harnessId,
+          catalog,
+          undefined,
+          nativeRef,
+          { turns: [] },
+          true,
+          root,
+          true,
+          undefined,
+          null,
+          permissionModes,
+          permissionModes.defaultModeId,
+        );
+        if (phase === "active reconnect" && !legacy) {
+          Object.assign(session, {
+            modelCatalog: () => ({
+              ...catalog,
+              thinkingOptionsScope: "activeModel",
+              defaultThinkingOptionId: session.state.effectiveThinkingOptionId,
+              thinkingOptions: session.state.availableThinkingOptions ?? [],
+              models: catalog.models.map(({ supportedThinkingOptionIds, ...model }) =>
+                model.ref.id === session.state.effectiveModel?.id
+                  ? { ...model, supportedThinkingOptionIds }
+                  : model,
+              ),
+            }),
+          });
+        }
+        // Only the first native session accepts the historical input. It confirms the current ID.
+        if (!sessions.length && (phase === "execute" || phase === "silent")) {
+          const execute = session.execute.bind(session);
+          Object.assign(session, {
+            execute: (command: HostCommand) =>
+              command.type === "thinking.select" && command.thinkingOptionId === "legacy-low"
+                ? phase === "silent"
+                  ? Promise.resolve({ ok: true, value: undefined })
+                  : execute({
+                      ...command,
+                      thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+                    })
+                : execute(command as never),
+          });
+        }
+        sessions.push(session);
+        return { ok: true as const, value: session };
+      });
+      const native: HarnessAdapter = {
+        harnessId,
+        inspect: (input) => fixture.inspect(input),
+        ...(phase !== "execute" && phase !== "silent"
+          ? {
+              normalizeStoredThinkingOptionId: (
+                id: string,
+                catalog: HarnessModelCatalog,
+                model?: { id: string },
+              ) =>
+                id === "legacy-low" &&
+                (phase !== "active reconnect" ||
+                  (catalog.thinkingOptionsScope === "activeModel" &&
+                    model?.id === fixture.catalog.models[1]?.ref.id &&
+                    catalog.thinkingOptions.some((option) => option.id === "low")))
+                  ? harnessThinkingOptionIdSchema.parse("low")
+                  : undefined,
+            }
+          : {}),
+        open,
+        close: async () =>
+          Promise.all(sessions.map((session) => session.close())).then(() => undefined),
+      };
+      let server = await startHarnessBrokerServer({
+        descriptorPath,
+        socketPath,
+        adapter: native,
+      });
+      const adapter = new BrokeredHarnessAdapter({ descriptorPath });
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const outputs = opened.value.outputs[Symbol.asyncIterator]();
+      const selectedModel = fixture.catalog.models[1];
+      const selectedThinking = fixture.catalog.thinkingOptions[1];
+      const selectedPermission = permissionModes.modes[1];
+      const firstNativeSession = sessions[0];
+      if (!selectedModel || !selectedThinking || !selectedPermission || !firstNativeSession) {
+        throw new Error("fixture selection is unavailable");
+      }
+      await opened.value.execute({
+        type: "permissionMode.select",
+        permissionModeId: selectedPermission.id,
+      });
+      await opened.value.execute({ type: "model.select", model: selectedModel.ref });
+      if (phase === "silent") {
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: selectedThinking.id,
+        });
+      }
+      if (phase === "switch") {
+        const { effectiveThinkingOptionId: _, ...state } = firstNativeSession.state;
+        firstNativeSession.emitEvent({
+          type: "session.state.changed",
+          state: { ...state, availableThinkingOptions: [] },
+        });
+      } else {
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-low"),
+        });
+      }
 
-    await expect(
-      opened.value.execute({
+      const failedTurnId = hostTurnIdSchema.parse("broker-auth-failed-turn");
+      await opened.value.execute({
         type: "turn.start",
-        turnId: hostTurnIdSchema.parse("broker-reopen-turn"),
-        input: [{ type: "text", text: "resume after login" }],
-      }),
-    ).resolves.toEqual({ ok: true, value: { turnId: "broker-reopen-turn" } });
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(sessions[1]?.state.nativeRef).toEqual(nativeRef);
-    expect(sessions[1]?.state.effectiveModel).toEqual(selectedModel.ref);
-    expect(sessions[1]?.state.effectiveThinkingOptionId).toBe(selectedThinking.id);
-    expect(sessions[1]?.state.effectivePermissionModeId).toBe(selectedPermission.id);
-    expect(opened.value.initialState.nativeRef).toEqual(nativeRef);
+        turnId: failedTurnId,
+        input: [{ type: "text", text: "first turn sees expired OAuth" }],
+      });
+      firstNativeSession.failTurn({
+        code: "authenticationRequired",
+        message: "OAuth session expired and could not be refreshed",
+        retryable: true,
+      });
+      let observedAuthenticationTerminal = false;
+      for (let index = 0; index < 10 && !observedAuthenticationTerminal; index += 1) {
+        const next = await outputs.next();
+        observedAuthenticationTerminal =
+          !next.done &&
+          next.value.kind === "event" &&
+          next.value.event.type === "turn.completed" &&
+          next.value.event.turnId === failedTurnId &&
+          next.value.event.outcome.status === "failed" &&
+          next.value.event.outcome.error.code === "authenticationRequired";
+      }
+      expect(observedAuthenticationTerminal).toBe(true);
+      if (phase.endsWith("reconnect")) {
+        await server.close();
+        server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+      }
 
-    await opened.value.close();
-    await adapter.close();
-    await server.close();
-  });
+      await expect(
+        opened.value.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse("broker-reopen-turn"),
+          input: [{ type: "text", text: "resume after login" }],
+        }),
+      ).resolves.toEqual({ ok: true, value: { turnId: "broker-reopen-turn" } });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(sessions[1]?.state.nativeRef).toEqual(nativeRef);
+      expect(sessions[1]?.state.effectiveModel).toEqual(selectedModel.ref);
+      if (phase !== "switch")
+        expect(sessions[1]?.state.effectiveThinkingOptionId).toBe(selectedThinking.id);
+      expect(sessions[1]?.state.effectivePermissionModeId).toBe(selectedPermission.id);
+      expect(opened.value.initialState.nativeRef).toEqual(nativeRef);
+      if (phase === "switch") {
+        expect(opened.value.initialState.effectiveThinkingOptionId).toBeUndefined();
+        expect(opened.value.initialState.availableThinkingOptions).toBeUndefined();
+      } else expect(opened.value.initialState.effectiveThinkingOptionId).toBe(selectedThinking.id);
+      expect(opened.value.initialState.effectiveModel).toEqual(selectedModel.ref);
+
+      await opened.value.close();
+      await adapter.close();
+      await server.close();
+    },
+  );
 
   it("reads live capabilities and forwards steer without treating a lost reply as rejection", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
@@ -1295,6 +1410,21 @@ describe("macOS Aqua Harness broker", () => {
         steer: true,
         confirmedSteer: "textAndImages",
       });
+      // A legacy capability read must stay distinct from one advertising receipt support.
+      delete session.capabilities.confirmedSteer;
+      Object.assign(session, {
+        readCapabilities: async (options?: { requireConfirmation?: true }) => ({
+          ...session.capabilities,
+          ...(options?.requireConfirmation ? { confirmedSteer: "textAndImages" } : {}),
+        }),
+      });
+      expect((await opened.value.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      await expect(
+        opened.value.readCapabilities?.({ requireConfirmation: true }),
+      ).resolves.toMatchObject({
+        confirmedSteer: "textAndImages",
+      });
+      expect((await opened.value.readCapabilities?.())?.confirmedSteer).toBeUndefined();
       const turnId = hostTurnIdSchema.parse("broker-steer-turn");
       await expect(
         opened.value.execute({
@@ -1308,6 +1438,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          requireConfirmation: true,
           imagePaths: ["/workspace/shot.png"],
         }),
       ).resolves.toEqual({ ok: true, value: { accepted: true } });
@@ -1316,6 +1447,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          requireConfirmation: true,
           imagePaths: ["/workspace/shot.png"],
         },
       ]);
@@ -1341,7 +1473,7 @@ describe("macOS Aqua Harness broker", () => {
     }
   });
 
-  it("delivers a Stop while a steer still waits for native consumption", async () => {
+  it.each(["ordinary", "confirmed"])("delivers Stop during a %s steer", async (mode) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
     roots.push(root);
     const descriptorPath = path.join(root, "broker-v1.json");
@@ -1353,6 +1485,7 @@ describe("macOS Aqua Harness broker", () => {
     native.supportsSteer = true;
     const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
     const adapter = new BrokeredHarnessAdapter({ descriptorPath });
+    const gate = deferred();
     try {
       const opened = await adapter.open({ kind: "create", cwd: root });
       if (!opened.ok) throw new Error(opened.error.message);
@@ -1365,7 +1498,8 @@ describe("macOS Aqua Harness broker", () => {
         input: [{ type: "text", text: "ping" }],
       });
 
-      const gate = Promise.withResolvers<undefined>();
+      const other = await adapter.open({ kind: "create", cwd: root });
+      if (!other.ok) throw new Error(other.error.message);
       vi.spyOn(session, "execute").mockImplementationOnce(async (command: HostCommand) => {
         if (command.type !== "turn.steer") throw new Error("expected steer");
         await gate.promise;
@@ -1374,13 +1508,64 @@ describe("macOS Aqua Harness broker", () => {
       let steerSettled = false;
       const steer = opened.value.execute({
         type: "turn.steer",
+        ...(mode === "confirmed" ? { requireConfirmation: true as const } : {}),
         turnId,
         input: [{ type: "text", text: "wait for the step boundary" }],
       });
-      void steer.finally(() => {
+      const markSettled = () => {
         steerSettled = true;
-      });
+      };
+      void steer.then(markSettled, markSettled);
       await vi.waitFor(() => expect(session.execute).toHaveBeenCalledTimes(1));
+
+      let queued: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      let answer: Promise<unknown> | undefined;
+      if (mode === "confirmed") {
+        // Reads on this Session must wait, without blocking another Session sharing the socket.
+        let firstSettled = false;
+        const first = opened.value.readCapabilities!().then(() => {
+          firstSettled = true;
+        });
+        let otherSettled = false;
+        const read = other.value.readCapabilities!().then(() => {
+          otherSettled = true;
+        });
+        await vi.waitFor(() => expect(otherSettled).toBe(true));
+        await read;
+        expect(firstSettled).toBe(false);
+        queued = Promise.allSettled([
+          first,
+          ...Array.from({ length: HARNESS_BROKER_MAX_PENDING_REQUESTS - 2 }, () =>
+            opened.value.readCapabilities!(),
+          ),
+        ]);
+
+        const answering = deferred();
+        vi.spyOn(native.sessions[1]!, "execute").mockImplementationOnce(
+          async (command: HostCommand) => {
+            if (command.type !== "interaction.respond") throw new Error("expected answer");
+            answering.resolve();
+            await gate.promise;
+            return { ok: true as const, value: { accepted: true as const } };
+          },
+        );
+        answer = other.value.execute({
+          type: "interaction.respond",
+          interactionId: hostInteractionIdSchema.parse("question"),
+          response: { type: "question", answers: {} },
+        });
+        await answering.promise;
+
+        // Admission failed locally. No frame was sent, so the Host can safely keep this queued.
+        await expect(
+          opened.value.execute({
+            type: "turn.steer",
+            turnId,
+            requireConfirmation: true,
+            input: [{ type: "text", text: "next correction" }],
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "unavailable" } });
+      }
 
       // The serial queue must not hold the Stop behind the waiting steer.
       await expect(opened.value.execute({ type: "turn.cancel", turnId })).resolves.toEqual({
@@ -1389,10 +1574,18 @@ describe("macOS Aqua Harness broker", () => {
       });
       expect(steerSettled).toBe(false);
 
-      gate.resolve(undefined);
+      gate.resolve();
       await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
+      if (queued) {
+        const results = await queued;
+        expect(results[0]?.status).toBe("fulfilled");
+        expect(results.filter((result) => result.status === "rejected")).toHaveLength(2);
+        await expect(answer).resolves.toMatchObject({ ok: true, value: { accepted: true } });
+      }
+      await other.value.close();
       await opened.value.close();
     } finally {
+      gate.resolve();
       await adapter.close();
       await server.close();
     }
@@ -1455,6 +1648,17 @@ describe("macOS Aqua Harness broker", () => {
         value: snapshot,
       });
       expect(open).not.toHaveBeenCalled();
+      await expect(adapter.open({ kind: "create", cwd: root })).resolves.toMatchObject({
+        ok: true,
+        value: { supportsIndependentSnapshotRead: true },
+      });
+      const session = Object.assign(new FakeHarnessSession(harnessId, native.catalog), {
+        supportsIndependentSnapshotRead: false,
+      });
+      open.mockResolvedValueOnce({ ok: true, value: session });
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.supportsIndependentSnapshotRead).toBe(false);
     } finally {
       await adapter.close();
       await server.close();

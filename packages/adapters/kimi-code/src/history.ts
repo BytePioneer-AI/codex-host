@@ -145,9 +145,17 @@ export async function locateKimiSession(
 
   const sessionDir = path.resolve(targetEntry.sessionDir);
   const normalizedKimiHome = path.resolve(kimiHome);
-  const relativeToHome = path.relative(normalizedKimiHome, sessionDir);
+  const normHome =
+    process.platform === "win32" ? normalizedKimiHome.toLowerCase() : normalizedKimiHome;
+  const normSessionDir = process.platform === "win32" ? sessionDir.toLowerCase() : sessionDir;
+  const relativeToHome = path.relative(normHome, normSessionDir);
 
-  if (relativeToHome.startsWith("..") || path.isAbsolute(relativeToHome)) {
+  if (
+    relativeToHome === "" ||
+    relativeToHome === ".." ||
+    relativeToHome.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relativeToHome)
+  ) {
     throw new Error(`Session directory ${sessionDir} is outside KIMI_CODE_HOME`);
   }
 
@@ -220,6 +228,19 @@ export interface KimiNativeTurnBuilder {
   fileHistoryCheckpoint: Map<string, { key: string; version: number; size?: number }>;
 }
 
+function parseTurnId(raw: unknown): number | undefined {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/u.test(trimmed)) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBuilder> {
   const turns = new Map<number, KimiNativeTurnBuilder>();
   let eventOrder = 0;
@@ -249,7 +270,7 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
     }
 
     if (typeof record.time === "number") {
-      const rawTurnId = typeof record.turnId === "number" ? record.turnId : undefined;
+      const rawTurnId = parseTurnId(record.turnId);
       const turn = rawTurnId === undefined ? undefined : turns.get(rawTurnId);
       if (turn) turn.lastSeenTimeMs = Math.max(turn.lastSeenTimeMs ?? 0, record.time);
     }
@@ -401,13 +422,7 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
       if (!event) continue;
 
       const eventType = event.type;
-      const rawTurnId = event.turnId;
-      const turnId =
-        typeof rawTurnId === "number"
-          ? rawTurnId
-          : typeof rawTurnId === "string"
-            ? Number.parseInt(rawTurnId, 10)
-            : (Array.from(turns.keys()).pop() ?? 0);
+      const turnId = parseTurnId(event.turnId) ?? Array.from(turns.keys()).pop() ?? 0;
       const turn = getOrCreateTurn(turnId);
 
       if (eventType === "content.part") {
@@ -779,6 +794,7 @@ export function extractKimiUsageFromWireLog(
   let outputTokens = 0;
   let cachedInputTokens = 0;
   let cacheWriteInputTokens = 0;
+  let lastPromptTokens: number | undefined = undefined;
   let contextUsedTokens: number | undefined = undefined;
   let hasUsage = false;
 
@@ -786,10 +802,16 @@ export function extractKimiUsageFromWireLog(
     const type = record.type;
     if (type === "usage.record" && typeof record.usage === "object" && record.usage !== null) {
       const u = record.usage as Record<string, unknown>;
-      if (typeof u.inputOther === "number") inputTokens += u.inputOther;
-      if (typeof u.output === "number") outputTokens += u.output;
-      if (typeof u.inputCacheRead === "number") cachedInputTokens += u.inputCacheRead;
-      if (typeof u.inputCacheCreation === "number") cacheWriteInputTokens += u.inputCacheCreation;
+      const recordInput = typeof u.inputOther === "number" ? u.inputOther : 0;
+      const recordOutput = typeof u.output === "number" ? u.output : 0;
+      const recordCacheRead = typeof u.inputCacheRead === "number" ? u.inputCacheRead : 0;
+      const recordCacheWrite = typeof u.inputCacheCreation === "number" ? u.inputCacheCreation : 0;
+      inputTokens += recordInput;
+      outputTokens += recordOutput;
+      cachedInputTokens += recordCacheRead;
+      cacheWriteInputTokens += recordCacheWrite;
+      const recordPromptTokens = recordInput + recordCacheRead + recordCacheWrite;
+      if (recordPromptTokens > 0) lastPromptTokens = recordPromptTokens;
       hasUsage = true;
     }
     if (
@@ -810,7 +832,7 @@ export function extractKimiUsageFromWireLog(
   const windowTokens =
     contextWindowTokens && contextWindowTokens > 0 ? contextWindowTokens : 200_000;
 
-  const effectiveUsedTokens = contextUsedTokens ?? (promptTokens > 0 ? promptTokens : undefined);
+  const effectiveUsedTokens = contextUsedTokens ?? lastPromptTokens;
   const contextUsagePercent =
     windowTokens && effectiveUsedTokens !== undefined && windowTokens > 0
       ? (effectiveUsedTokens / windowTokens) * 100

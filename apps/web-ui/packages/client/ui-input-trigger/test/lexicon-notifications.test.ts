@@ -171,4 +171,104 @@ describe("InputTriggerController lexicon notifications", () => {
       controller.dispose();
     }
   });
+
+  it("clears launcher search query on refresh drill without modifying the Composer draft", async () => {
+    let level: "root" | "model" | "thinking" = "root";
+    const queries: string[] = [];
+    const seenLaunchers: Array<string | undefined> = [];
+    const source: InputTriggerSource = {
+      trigger: "#",
+      name: "agents",
+      launcher: "command",
+      drillExclusive: true,
+      header: () =>
+        level === "root"
+          ? undefined
+          : level === "model"
+            ? [
+                { label: "Agents", value: "root" },
+                { label: "Claude Code", value: "model", current: true },
+              ]
+            : [
+                { label: "Agents", value: "root" },
+                { label: "Claude Code", value: "model" },
+                { label: "Opus 5.5", value: "thinking", current: true },
+              ],
+      candidates: async (_session, req) => {
+        queries.push(req.query);
+        const q = req.query.toLowerCase();
+        if (level === "root") {
+          return [
+            { name: "claude-code", label: "Claude Code", value: "claude-code", drill: true },
+          ].filter((item) => item.label.toLowerCase().includes(q));
+        }
+        if (level === "model") {
+          return [{ name: "opus", label: "Opus 5.5", value: "opus", drill: true }].filter((item) =>
+            item.label.toLowerCase().includes(q),
+          );
+        }
+        return [{ name: "high", label: "High", value: "high" }].filter((item) =>
+          item.label.toLowerCase().includes(q),
+        );
+      },
+      onPick: ({ action, candidate, launcher }) => {
+        seenLaunchers.push(launcher);
+        if (action === "drill") {
+          if (candidate.value === "claude-code") level = "model";
+          else if (candidate.value === "opus") level = "thinking";
+          return "refresh";
+        }
+        return "handled";
+      },
+    };
+    const owner: InputTriggerSource = {
+      trigger: "/",
+      name: "command",
+      candidates: async () => [],
+      onPick: () => "handled",
+    };
+
+    const { controller } = createController([owner, source]);
+    try {
+      controller.toggleSource("command", {
+        trigger: "/",
+        query: "",
+        quoted: false,
+        position: "leading",
+        span: { start: 0, end: 0, draftRev: 1 },
+      });
+      await Promise.resolve();
+
+      // Search "Claude" in the launcher, then drill into Claude Code.
+      controller.searchLauncher("Claude");
+      await Promise.resolve();
+      expect(controller.menu.getSnapshot().hit?.query).toBe("Claude");
+
+      controller.pick("agents", 0, "drill");
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(seenLaunchers).toEqual(["command"]);
+      expect(controller.menu.getSnapshot().hit?.query).toBe("");
+      expect(queries.at(-1)).toBe("");
+      const modelGroup = controller.menu.getSnapshot().groups.find((g) => g.source === "agents");
+      expect(modelGroup?.status).toBe("ready");
+      expect(modelGroup?.items.map((item) => item.label)).toEqual(["Opus 5.5"]);
+
+      // Search "Opus" in model level, then drill into Thinking level -> query clears again.
+      controller.searchLauncher("Opus");
+      await Promise.resolve();
+      controller.pick("agents", 0, "drill");
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(seenLaunchers).toEqual(["command", "command"]);
+      expect(controller.menu.getSnapshot().hit?.query).toBe("");
+      const thinkingGroup = controller.menu.getSnapshot().groups.find((g) => g.source === "agents");
+      expect(thinkingGroup?.status).toBe("ready");
+      expect(thinkingGroup?.items.map((item) => item.label)).toEqual(["High"]);
+    } finally {
+      controller.dispose();
+    }
+  });
 });

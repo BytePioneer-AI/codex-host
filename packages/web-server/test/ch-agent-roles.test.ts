@@ -49,10 +49,16 @@ function fixture(t: TestContext) {
   const host = new FakeChHost();
   const roles = new Map([
     [ROLE.slug, ROLE],
+    ["legacy", { ...ROLE, slug: "legacy", model: "native", thinkingOptionId: "old-high" }],
     ["fast-reviewer", { ...ROLE, slug: "fast-reviewer", model: "role-model~fast" }],
   ]);
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (
+      method === "codexhost/harness/selection/normalize" &&
+      params.thinkingOptionId === "old-high"
+    )
+      return { model: params.model, thinkingOptionId: "high" } as T;
     if (method === ROLES_GET_METHOD) {
       host.requests.push({ method, params });
       return { role: roles.get(String(params.slug)) ?? null } as T;
@@ -133,6 +139,51 @@ it("starts a Role draft from the Role's Harness and Model and sends roleSlug wit
   }>("session/list", {});
   const created = list.items.find((item) => item.sessionId.startsWith("canonical-"));
   assert.deepEqual(created?.projections.values.roleSnapshot, SNAPSHOT);
+});
+
+it("normalizes a historical Role Thinking ID before filtering the draft against its Model", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.host.inspection.catalog, {
+    models: [
+      { ref: { id: "native" }, label: "Native Model", supportedThinkingOptionIds: ["high"] },
+    ],
+    thinkingOptions: [{ id: "high", label: "High" }],
+  });
+  Object.assign(f.host.inspection.capabilities.configuration, { selectThinkingOption: true });
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+    roleSlug: "legacy",
+  });
+  const draft = await f.projections(sessionId);
+  assert.deepEqual((draft.modelSelection as { next: unknown }).next, {
+    provider: "fake",
+    model: "native",
+    reasoningEffort: "high",
+  });
+});
+
+it("keeps unresolved Role Thinking on rebind and permission changes until the owner confirms it", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.host.inspection.catalog, {
+    models: [{ ref: { id: "native" }, label: "Native", supportedThinkingOptionIds: ["low"] }],
+    thinkingOptions: [{ id: "low", label: "Low" }],
+    defaultThinkingOptionId: "low",
+  });
+  Object.assign(f.host.inspection.capabilities.configuration, { selectThinkingOption: true });
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", { cwd: f.root });
+  await f.call("session/selectModel", {
+    sessionId,
+    provider: "fake",
+    model: "native",
+    reasoningEffort: "unresolved",
+    roleSlug: "legacy",
+  });
+  await f.call("commands/execute", { agentId: sessionId, line: "/permission auto" });
+  assert.deepEqual(((await f.projections(sessionId)).modelSelection as { next: unknown }).next, {
+    provider: "fake",
+    model: "native",
+    reasoningEffort: "unresolved",
+  });
 });
 
 it("converts ~fast Role models into selection keys and serviceTier routes", async (t) => {

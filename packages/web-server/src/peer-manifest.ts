@@ -52,11 +52,23 @@ function mapFsError(error: unknown, fallback: string): PeerEndpointError {
   return new PeerEndpointError(400, fallback);
 }
 
+export const DEFAULT_PEER_CAPABILITIES = {
+  extensionUpdateTracking: true,
+  groupMemberSidebarVisibility: true,
+  groupSharedMemory: true,
+  groupLeaderMode: true,
+  groupSharedMemoryMaxBytes: true,
+  groupRoomAvatar: true,
+  schedules: true,
+  projectlessWorkspaces: true,
+} satisfies Partial<PeerEndpointOptions>;
+
 export interface PeerEndpointOptions {
   attachments?: boolean;
   groupAttachments?: boolean;
   workspaceFiles?: boolean;
   officePreview?: boolean;
+  terminals?: boolean;
   delegation?: boolean;
   peerPairing?: boolean;
   extensionUpdateTracking?: boolean;
@@ -65,7 +77,9 @@ export interface PeerEndpointOptions {
   groupLeaderMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
   groupRoomAvatar?: boolean;
+  schedules?: boolean;
   selfUpdate?: boolean;
+  projectlessWorkspaces?: boolean;
   portForward?: boolean;
   relayV2?: boolean;
   nodeId?: string | undefined;
@@ -94,6 +108,7 @@ export async function peerEndpoint(
       ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
+      ...(options?.terminals ? { terminals: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
       ...(options?.peerPairing ? { peerPairing: 1, sshPeerPairing: 1 } : {}),
       ...(options?.extensionUpdateTracking ? { extensionUpdateTracking: 1 } : {}),
@@ -102,7 +117,9 @@ export async function peerEndpoint(
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.groupRoomAvatar ? { groupRoomAvatar: 1 } : {}),
+      ...(options?.schedules ? { schedules: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
+      ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
       ...(options?.portForward ? { portForward: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };

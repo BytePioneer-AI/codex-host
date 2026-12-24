@@ -1,5 +1,6 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
+import { CommandId } from "@deepseek-ai/dsh-commands/brand";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
@@ -240,6 +241,40 @@ it("uses the current projection for a direct steer without a registered submissi
   expect(prompt).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ expectedTurnId: "current-turn" }),
     undefined,
+  );
+  await session.dispose();
+});
+
+it("retires only the matching typed command echo without a user message", async () => {
+  const { session: draft } = fixture(SessionId("draft-thread"));
+  const { session } = fixture();
+  const send = () => draft.beginSubmission({ mode: "queue", text: "/compress", attachments: [] });
+  const first = send();
+  const second = send();
+  session.eventSource.replace(
+    [
+      {
+        type: "event",
+        event: {
+          type: "command/run",
+          seq: SessionSeq(0),
+          time: 1,
+          data: {
+            commandId: CommandId("manual"),
+            name: "compress",
+            source: { kind: "user", rpcId: first.requestId },
+          },
+        },
+      },
+    ],
+    false,
+  );
+  draft.handoffSubmissions(session);
+  await draft.dispose();
+  await vi.waitFor(() =>
+    expect(session.getSnapshot().pendingSubmissions.map((s) => s.requestId)).toEqual([
+      second.requestId,
+    ]),
   );
   await session.dispose();
 });

@@ -9,7 +9,13 @@ export {
   subdirectoryNames,
   targetPath,
 } from "./environment.js";
-export { commandInvocation, type CommandInvocation } from "./invocation.js";
+export {
+  commandInvocation,
+  disclaimedMacosAppInvocation,
+  LAUNCHER_EXEC_DISCLAIMED_ENV,
+  LAUNCHER_EXECUTABLE_ENV,
+  type CommandInvocation,
+} from "./invocation.js";
 export { withNodeRuntimeOnPath } from "./node-runtime.js";
 export {
   harnessCandidates,

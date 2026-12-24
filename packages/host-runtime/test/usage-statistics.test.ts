@@ -561,7 +561,7 @@ describe("UsageStatistics", () => {
     expect(missing).not.toHaveBeenCalled();
   });
 
-  it("counts cache reads with unknown writes only for the cache hit rate", async () => {
+  it("sums cache reads and prices entries with missing cacheWriteInputTokens as zero cache write", async () => {
     const entries = [
       entry("read-only", {
         inputTokens: 1_000,
@@ -588,26 +588,47 @@ describe("UsageStatistics", () => {
     ]);
 
     const result = await settledGet(stats);
+    const expectedCostUsd =
+      ((1_000 - 900) * 1 + 900 * 0.1 + 1_000_000 * 2 + 500 * 1 + 1_000_000 * 2) / 1_000_000;
 
     expect(result.totals).toMatchObject({
       inputTokens: 1_750,
-      cachedInputTokens: 0,
+      cachedInputTokens: 900,
       cacheWriteInputTokens: 0,
-      cacheKnownInputTokens: 0,
+      cacheKnownInputTokens: 1_500,
       cacheHitCachedInputTokens: 900,
       cacheHitInputTokens: 1_500,
+      unpricedRequests: 1,
     });
+    expect(result.totals.costUsd).toBeCloseTo(expectedCostUsd, 10);
     expect(result.byHarness[0]).toMatchObject({
+      cachedInputTokens: 900,
+      cacheWriteInputTokens: 0,
+      cacheKnownInputTokens: 1_500,
       cacheHitCachedInputTokens: 900,
       cacheHitInputTokens: 1_500,
+      unpricedRequests: 1,
     });
+    expect(result.byHarness[0]?.costUsd).toBeCloseTo(expectedCostUsd, 10);
   });
 
-  it("does not treat unknown cache counts or cache prices as zero", () => {
+  it("prices missing cacheWriteInputTokens as zero while rejecting unknown cache reads or missing cacheRead price", () => {
     const price = { input: 1, output: 2 };
     expect(usageEntryCostUsd(price, entry("x", { cachedInputTokens: undefined }))).toBeNull();
     expect(usageEntryCostUsd(price, entry("x", { cachedInputTokens: 10 }))).toBeNull();
+    expect(
+      usageEntryCostUsd(
+        price,
+        entry("x", { cachedInputTokens: 10, cacheWriteInputTokens: undefined }),
+      ),
+    ).toBeNull();
     expect(usageEntryCostUsd(price, entry("x"))).toBe(3);
+    expect(
+      usageEntryCostUsd(
+        { input: 1, output: 2, cacheRead: 0.1 },
+        entry("x", { cachedInputTokens: 800_000, cacheWriteInputTokens: undefined }),
+      ),
+    ).toBeCloseTo(0.2 + 0.08 + 2, 10);
     expect(
       usageEntryCostUsd(
         { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 },
@@ -954,7 +975,7 @@ describe("UsageStatistics", () => {
     expect(storage.reads).toEqual(["one"]);
   });
 
-  it("removes caches older than the previous format and keeps the previous and newer ones", async () => {
+  it("removes caches older than the current format once ready and keeps current and newer ones", async () => {
     const root = path.join(directory, "usage-statistics");
     for (const name of ["v1", "v7", "v8", "v10"]) {
       await mkdir(path.join(root, name), { recursive: true });
@@ -966,7 +987,7 @@ describe("UsageStatistics", () => {
     const usage = statistics();
     usage.attach(() => [{ harness: "antigravity", capability: storage }]);
     await settledGet(usage);
-    expect((await readdir(root)).sort()).toEqual(["v10", "v8", "v9"]);
+    expect((await readdir(root)).sort()).toEqual(["v10", "v9"]);
   });
 
   it("rebuilds a deleted or broken cache from native storage", async () => {

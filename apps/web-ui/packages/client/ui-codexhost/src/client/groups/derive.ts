@@ -7,6 +7,7 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_KB,
@@ -22,6 +23,7 @@ import {
   deriveRoomDelegatedThreads,
   deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -36,6 +38,7 @@ export {
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -385,36 +388,6 @@ export function isRemoteGroupPeerOffline(
   return false;
 }
 
-/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
-export function remoteSessionHostIdOf(sessionId: string): string | undefined {
-  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
-    return undefined;
-  }
-  const encoded = sessionId.slice("web-remote:".length);
-  try {
-    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const binary = atob(padded);
-    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      parsed[0].length > 0 &&
-      parsed[0] !== "local" &&
-      parsed[0] !== "durable" &&
-      typeof parsed[1] === "string" &&
-      parsed[1].length > 0
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 interface FormerGroupSeat {
   readonly roomId: string;
   readonly memberId: string;
@@ -510,18 +483,29 @@ export function deriveSidebarGroupRooms(
           };
         }
         const resolvedHost = resolveMemberHost(member, room);
+        const isTransitiveRemote =
+          room.remote !== undefined &&
+          member.hostId !== undefined &&
+          member.hostId !== room.remote.hostId;
+        const memberHostId = isTransitiveRemote ? member.hostId! : remoteHostId;
+        const memberHostDisplayName = isTransitiveRemote
+          ? (member.remote?.displayName ?? remotePeerIdFromHostId(memberHostId) ?? memberHostId)
+          : resolvedHost.displayName;
+        const memberHostColor = isTransitiveRemote ? member.remote?.color : resolvedHost.color;
+        const memberHostState = isTransitiveRemote ? member.remote?.state : resolvedHost.state;
+        const memberOnline = isTransitiveRemote ? false : resolvedHost.online;
         return {
           memberId: member.memberId,
           threadId: member.threadId as SessionId,
           ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
           displayName: member.displayName,
-          openable: false,
+          openable: !isTransitiveRemote && resolvedHost.online,
           remote: {
-            hostId: remoteHostId,
-            displayName: resolvedHost.displayName,
-            ...(resolvedHost.state !== undefined ? { state: resolvedHost.state } : {}),
-            ...(resolvedHost.color !== undefined ? { color: resolvedHost.color } : {}),
-            online: resolvedHost.online,
+            hostId: memberHostId,
+            displayName: memberHostDisplayName,
+            ...(memberHostState !== undefined ? { state: memberHostState } : {}),
+            ...(memberHostColor !== undefined ? { color: memberHostColor } : {}),
+            online: memberOnline,
           },
         };
       }),
@@ -886,4 +870,43 @@ export function resolveGroupEditorWorktreeState(input: {
     return { canUseWorktree, noticeKind: "no-commits" };
   }
   return { canUseWorktree, noticeKind: "head-unresolved" };
+}
+
+function normalizeWorkspacePathKey(path: string): string {
+  const replaced = path.trim().replaceAll("\\", "/");
+  if (replaced === "") return "";
+  const stripped = replaced.replace(/\/+$/u, "");
+  const normalized = stripped === "" ? "/" : stripped;
+  return /^[A-Za-z]:/u.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Resolve a Group Chat room's workspace display label from registered workspaces
+ * (preserving custom display aliases on the matching host), falling back to the
+ * directory basename when no registered workspace matches `defaultCwd`.
+ */
+export function resolveGroupWorkspaceLabel(
+  defaultCwd: string,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  remoteHostId?: string | undefined,
+): string {
+  const normalizedCwd = normalizeWorkspacePathKey(defaultCwd);
+  if (normalizedCwd !== "" && workspacesSnapshot !== undefined) {
+    const targetHostId = remoteHostId ?? "";
+    for (const workspace of workspacesSnapshot.items) {
+      if ((workspace.remote?.hostId ?? "") !== targetHostId) continue;
+      if (workspace.path && normalizeWorkspacePathKey(workspace.path) === normalizedCwd) {
+        const title = workspace.title.trim();
+        if (title !== "") return title;
+      }
+    }
+  }
+  return workspaceTitleOf(defaultCwd) || defaultCwd;
+}
+
+export function resolveRoomWorkspaceLabel(
+  room: Pick<GroupRoom, "defaultCwd" | "remote">,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): string {
+  return resolveGroupWorkspaceLabel(room.defaultCwd, workspacesSnapshot, room.remote?.hostId);
 }

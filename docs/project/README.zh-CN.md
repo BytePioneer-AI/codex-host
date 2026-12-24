@@ -351,7 +351,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
       </picture>
     </td>
     <td width="50%" valign="top">
-      <p><strong>多 Agent 统一用量与费用</strong><br /><sub>跨各家 Harness 统计费用、Token、缓存命中率与日趋势，支持导出 CSV</sub></p>
+      <p><strong>多 Agent 统一用量与费用</strong><br /><sub>跨各家 Harness 统计费用、Token、缓存命中率与日趋势，支持热敏小票查看与 PNG 导出</sub></p>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-usage-zh-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-usage-zh-light.png" />

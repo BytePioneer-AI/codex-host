@@ -2,17 +2,20 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ListChecks } from "lucide-react";
+import { CalendarClock, ListChecks } from "lucide-react";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
+  stripGroupMentionLinks,
 } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
@@ -25,6 +28,8 @@ import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
+  IconCheckOutlineRegular,
+  IconCopyOutlineRegular,
   isInsideAnnotationMark,
   ResponseAnnotationChip,
   selectionAnswerClassName,
@@ -46,7 +51,10 @@ import {
 import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import type { FormattedGroupSystemNotice } from "./group-system-notice.ts";
+import type {
+  FormattedGroupSystemNotice,
+  InlineSteerReceiptSummary,
+} from "./group-system-notice.ts";
 import { formatMessageClock } from "./derive.ts";
 import type { GroupPreviewImageState } from "./GroupLinkMenu.tsx";
 import {
@@ -176,7 +184,16 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
       type="button"
       className={css.msgImageBtn}
       title={item.name}
-      onClick={() => onPreviewImage({ url, rpcSource: source, name: item.name })}
+      onClick={(event) =>
+        onPreviewImage({
+          url,
+          rpcSource: source,
+          name: item.name,
+          galleryKey: `group-att:${item.attachmentId}`,
+          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+          returnFocusTarget: event.currentTarget,
+        })
+      }
       onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
     >
       <img src={url} alt={item.name} className={css.msgImage} loading="lazy" onLoad={onImageLoad} />
@@ -203,6 +220,7 @@ export function formatGroupPrivateVisibilityLabel(
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly deliveryReceipt?: InlineSteerReceiptSummary | undefined;
   readonly privateVisibilityLabel?: string | undefined;
   readonly interactionAnswerMemberName?: string | undefined;
   readonly systemNotice?: FormattedGroupSystemNotice | undefined;
@@ -231,6 +249,7 @@ export interface GroupTimelineRowProps {
   readonly collapseCodeLabel: string;
   readonly onJumpThread: (threadId: string) => void;
   readonly onReply: (message: GroupMessage) => void;
+  readonly onCopyMessage?: ((text: string) => boolean | Promise<boolean> | void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;
   readonly onOpenFileLink: (path: string, options?: GroupOpenFileOptions) => void;
   readonly onOpenAttachmentContextMenu: (
@@ -245,6 +264,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  deliveryReceipt,
   privateVisibilityLabel,
   interactionAnswerMemberName,
   systemNotice,
@@ -273,6 +293,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   collapseCodeLabel,
   onJumpThread,
   onReply,
+  onCopyMessage,
   onOpenExternalLink,
   onOpenFileLink,
   onOpenAttachmentContextMenu,
@@ -305,6 +326,48 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       clampMultiClickSelection(answerRef.current, isInsideAnnotationMark);
     }
   }, []);
+  const [copiedSeq, setCopiedSeq] = useState<number | null>(null);
+  const copied = copiedSeq === msg.seq;
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+  const triggerCopy = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const targetSeq = msg.seq;
+      const run = async (): Promise<boolean> => {
+        if (onCopyMessage) {
+          const outcome = await onCopyMessage(text);
+          return outcome !== false;
+        }
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      };
+      void run().then((ok) => {
+        if (!ok || !mountedRef.current) return;
+        setCopiedSeq(targetSeq);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) setCopiedSeq((cur) => (cur === targetSeq ? null : cur));
+          copyTimerRef.current = null;
+        }, 1600);
+      });
+    },
+    [msg.seq, onCopyMessage],
+  );
   const avatarMember = useMemo(
     () =>
       memberVisual ?? {
@@ -357,6 +420,19 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   }
 
   const clock = formatMessageClock(msg.createdAt);
+  const receiptNodes =
+    deliveryReceipt && deliveryReceipt.parts.length > 0
+      ? deliveryReceipt.parts.map((part, idx) => (
+          <span
+            key={idx}
+            className={part.isError ? css.deliveryReceiptError : undefined}
+            data-group-steer-receipt={part.isError ? "error" : "ok"}
+          >
+            {clock || idx > 0 ? " · " : ""}
+            {part.text}
+          </span>
+        ))
+      : null;
   const replyQuoteNode =
     msg.replyToSeq !== undefined && replyToSender !== undefined ? (
       <div className={css.replyQuote}>
@@ -462,6 +538,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         data-group-msg-seq={msg.seq}
         data-group-msg-private={isPrivate ? "true" : undefined}
       >
+        {msg.schedule !== undefined && (
+          <div
+            className={clsx(css.scheduleBadge, css.scheduleBadgeUser)}
+            title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            data-group-msg-schedule={msg.schedule.id}
+          >
+            <CalendarClock size={11} strokeWidth={1.7} aria-hidden="true" />
+            <span className={css.scheduleBadgeText}>
+              {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            </span>
+          </div>
+        )}
         {isPrivate && (
           <div
             className={clsx(css.privateBadge, css.privateBadgeUser)}
@@ -523,7 +611,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                   type="button"
                   className={css.msgImageBtn}
                   title={item.name}
-                  onClick={() => onPreviewImage({ url, name: item.name })}
+                  onClick={(event) =>
+                    onPreviewImage({
+                      url,
+                      name: item.name,
+                      galleryKey: `group-att:${item.attachmentId}`,
+                      ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+                      returnFocusTarget: event.currentTarget,
+                    })
+                  }
                   onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
                 >
                   <img
@@ -610,7 +706,35 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </div>
           )
         )}
-        {clock && <div className={css.userMeta}>{clock}</div>}
+        {(clock || receiptNodes || (interactionAnswer === undefined && hasText)) && (
+          <div className={css.userMeta}>
+            {clock && <span>{clock}</span>}
+            {receiptNodes}
+            {interactionAnswer === undefined && hasText && (
+              <Tooltip
+                label={copied ? t("timeline.copied") : t("timeline.copy")}
+                side="bottom"
+                portal
+              >
+                <button
+                  type="button"
+                  className={css.msgActionBtn}
+                  aria-label={copied ? t("timeline.copied") : t("timeline.copy")}
+                  data-group-msg-copy=""
+                  onClick={() =>
+                    triggerCopy(stripGroupMentionLinks(userParsed?.body ?? msg.content))
+                  }
+                >
+                  {copied ? (
+                    <IconCheckOutlineRegular size={13} />
+                  ) : (
+                    <IconCopyOutlineRegular size={13} />
+                  )}
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -652,6 +776,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               <span className={css.remoteHostPillName}>{memberVisual?.hostDisplayName}</span>
             </span>
           )}
+          {msg.schedule !== undefined && (
+            <span
+              className={css.scheduleBadge}
+              title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+              data-group-msg-schedule={msg.schedule.id}
+            >
+              <CalendarClock size={11} strokeWidth={1.7} aria-hidden="true" />
+              <span className={css.scheduleBadgeText}>
+                {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+              </span>
+            </span>
+          )}
           {isPrivate && (
             <span
               className={css.privateBadge}
@@ -662,7 +798,12 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
             </span>
           )}
-          {clock && <span className={css.msgTime}>· {clock}</span>}
+          {(clock || receiptNodes) && (
+            <span className={css.msgTime}>
+              · {clock}
+              {receiptNodes}
+            </span>
+          )}
           {(msg.durationMs !== undefined || resolvedThreadId !== undefined) && (
             <span className={css.msgWorkMeta}>
               {msg.durationMs !== undefined && (
@@ -723,6 +864,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             onOpenExternalLink={onOpenExternalLink}
             onOpenFileLink={onOpenFileLink}
             onOpenContextMenu={onOpenContextMenu}
+            onJumpThread={onJumpThread}
           />
           {draftStore !== undefined && (
             <GroupResponseAnnotationMarks
@@ -735,6 +877,27 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           )}
         </div>
         <div className={css.agentFooter}>
+          {msg.content.trim().length > 0 && (
+            <Tooltip
+              label={copied ? t("timeline.copied") : t("timeline.copy")}
+              side="bottom"
+              portal
+            >
+              <button
+                type="button"
+                className={css.msgActionBtn}
+                aria-label={copied ? t("timeline.copied") : t("timeline.copy")}
+                data-group-msg-copy=""
+                onClick={() => triggerCopy(stripGroupMentionLinks(msg.content))}
+              >
+                {copied ? (
+                  <IconCheckOutlineRegular size={13} />
+                ) : (
+                  <IconCopyOutlineRegular size={13} />
+                )}
+              </button>
+            </Tooltip>
+          )}
           <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom" portal>
             <button
               type="button"

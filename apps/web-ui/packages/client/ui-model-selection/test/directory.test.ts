@@ -146,7 +146,34 @@ describe("ModelDirectory non-blank projection handling", () => {
     directory.dispose();
   });
 
-  it("drops stale role thinkingOptionId when the target model in the catalog has no reasoning efforts", () => {
+  it("retains a Role alias ahead of remembered and default Thinking until Host normalization", () => {
+    const group = {
+      id: "pi",
+      name: "Pi",
+      models: [
+        {
+          id: "m",
+          name: "Model",
+          reasoning: {
+            efforts: [
+              { id: "low", name: "Low" },
+              { id: "high", name: "High" },
+            ],
+            defaultEffort: "low",
+          },
+        },
+      ],
+    };
+    expect(
+      roleModelSelection({ harnessId: "pi", model: "m", thinkingOptionId: "legacy-high" }, group, {
+        provider: "pi",
+        model: "m",
+        reasoningEffort: "low",
+      }),
+    ).toEqual({ provider: "pi", model: "m", reasoningEffort: "legacy-high" });
+  });
+
+  it("defers external Role Thinking to the Host when the target model in the catalog has no reasoning efforts", () => {
     const group = {
       id: "antigravity",
       name: "Antigravity",
@@ -167,12 +194,14 @@ describe("ModelDirectory non-blank projection handling", () => {
     ).toEqual({
       provider: "antigravity",
       model: "orchestrator-neon",
+      reasoningEffort: "high",
     });
     expect(
       roleModelSelection({ harnessId: "antigravity", thinkingOptionId: "high" }, group),
     ).toEqual({
       provider: "antigravity",
       model: "orchestrator-neon",
+      reasoningEffort: "high",
     });
   });
 

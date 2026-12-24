@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
-use crate::{MAIN, Page, Shell, preview_window};
+use crate::{MAIN, Page, Shell, preview_window, session_window};
 
 const HIDDEN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -22,6 +22,7 @@ struct Blockers {
     notifications: bool,
     downloads: bool,
     preview: bool,
+    session_window: bool,
     sidebar: bool,
     memory_draft: bool,
     remote: bool,
@@ -52,6 +53,7 @@ impl IdleTimer {
             || blockers.notifications
             || blockers.downloads
             || blockers.preview
+            || blockers.session_window
             || blockers.sidebar
             || blockers.memory_draft
             || blockers.remote
@@ -110,6 +112,7 @@ fn expire(app: &AppHandle, generation: u64) {
     };
     let visible = window.is_visible().unwrap_or(true);
     let preview = preview_window::has_open_preview_windows(app);
+    let session = session_window::has_open_session_windows(app);
     {
         let mut view = shell.view.lock().unwrap();
         let view = &mut *view;
@@ -119,9 +122,14 @@ fn expire(app: &AppHandle, generation: u64) {
             notifications: shell.notifications.lock().unwrap().enabled(),
             downloads: shell.downloads.has_active_downloads(),
             preview,
+            session_window: session,
             sidebar: shell.sidebar_browser.has_active_tab(),
             memory_draft: view.memory_draft,
-            remote: view.active_origin.is_some(),
+            remote: view.active_origin.is_some()
+                || view
+                    .pending_switch
+                    .as_ref()
+                    .is_some_and(|pending| !pending.is_home),
         };
         match view.idle.expire(generation, &mut view.page, blockers) {
             Action::Cancel => return,
@@ -131,9 +139,10 @@ fn expire(app: &AppHandle, generation: u64) {
     }
     shell.sidebar_browser.close_all(app);
     #[cfg(target_os = "macos")]
-    let (observer, traffic_lights) = (
+    let (observer, traffic_lights, nav_failure) = (
         shell.occlusion_observer.lock().unwrap().take(),
         shell.traffic_lights_guard.lock().unwrap().take(),
+        shell.navigation_failure_guard.lock().unwrap().take(),
     );
     if let Err(error) = window.destroy() {
         eprintln!("CodexHost: could not destroy hidden desktop window: {error}");
@@ -141,6 +150,7 @@ fn expire(app: &AppHandle, generation: u64) {
         {
             *shell.occlusion_observer.lock().unwrap() = observer;
             *shell.traffic_lights_guard.lock().unwrap() = traffic_lights;
+            *shell.navigation_failure_guard.lock().unwrap() = nav_failure;
         }
         let mut view = shell.view.lock().unwrap();
         view.page = Page::Web;
@@ -175,6 +185,10 @@ mod tests {
             },
             Blockers {
                 preview: true,
+                ..Blockers::default()
+            },
+            Blockers {
+                session_window: true,
                 ..Blockers::default()
             },
             Blockers {

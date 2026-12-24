@@ -7,6 +7,7 @@
  * community rows, cross-mount snapshot caching, SWR catalog hydration, and non-blank fading icons.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ArrowUpDown, SlidersHorizontal, Upload } from "lucide-react";
 import {
   Button,
   IconCheckOutlineRegular,
@@ -208,83 +209,19 @@ export interface WebExtensionsFace {
 }
 
 function SlidersIcon(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <line x1="4" y1="6" x2="20" y2="6" />
-      <line x1="7" y1="12" x2="17" y2="12" />
-      <line x1="10" y1="18" x2="14" y2="18" />
-    </svg>
-  );
+  return <SlidersHorizontal size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function SortArrowsIcon(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="m7 15 3 3 3-3" />
-      <path d="M10 18V6" />
-      <path d="m17 9-3-3-3 3" />
-      <path d="M14 6v12" />
-    </svg>
-  );
+  return <ArrowUpDown size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function UploadArrowIcon(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <polyline points="17 8 12 3 7 8" />
-      <line x1="12" y1="3" x2="12" y2="15" />
-    </svg>
-  );
+  return <Upload size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function UpdateArrowIcon(): ReactNode {
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polyline points="17 11 12 6 7 11" />
-      <line x1="12" y1="6" x2="12" y2="18" />
-    </svg>
-  );
+  return <ArrowUp size={12} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 function MarketSkeleton(): ReactNode {
@@ -294,16 +231,18 @@ function MarketSkeleton(): ReactNode {
         <div className={`${css.skeletonBar} ${css.skeletonHeading}`} />
         <div className={css.featuredGrid}>
           {[0, 1, 2].map((i) => (
-            <div key={i} className={css.skeletonFeaturedCard}>
-              <div className={css.featuredTop}>
+            <div key={i} className={css.skeletonCard}>
+              <div className={css.cardHeader}>
                 <div className={css.skeletonIcon} />
-                <div className={css.skeletonBtn} />
-              </div>
-              <div className={css.skeletonFeaturedBody}>
                 <div className={`${css.skeletonBar} ${css.skeletonTitle}`} />
-                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+              </div>
+              <div className={css.skeletonBody}>
                 <div className={`${css.skeletonBar} ${css.skeletonDesc}`} />
                 <div className={`${css.skeletonBar} ${css.skeletonDescShort}`} />
+              </div>
+              <div className={css.cardFooter}>
+                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+                <div className={css.skeletonBtn} />
               </div>
             </div>
           ))}
@@ -312,13 +251,19 @@ function MarketSkeleton(): ReactNode {
       <div className={css.section}>
         <div className={`${css.skeletonBar} ${css.skeletonHeading}`} />
         <div className={css.rowGrid}>
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className={css.skeletonRow}>
-              <div className={css.skeletonIcon} />
-              <div className={css.skeletonRowLines}>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className={css.skeletonCard}>
+              <div className={css.cardHeader}>
+                <div className={css.skeletonIcon} />
                 <div className={`${css.skeletonBar} ${css.skeletonTitle}`} />
-                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+              </div>
+              <div className={css.skeletonBody}>
                 <div className={`${css.skeletonBar} ${css.skeletonDesc}`} />
+                <div className={`${css.skeletonBar} ${css.skeletonDescShort}`} />
+              </div>
+              <div className={css.cardFooter}>
+                <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+                <div className={css.skeletonBtn} />
               </div>
             </div>
           ))}
@@ -332,12 +277,18 @@ function InstalledSkeleton(): ReactNode {
   return (
     <div className={css.rowGrid} aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
-        <div key={i} className={css.skeletonRow}>
-          <div className={css.skeletonIcon} />
-          <div className={css.skeletonRowLines}>
+        <div key={i} className={css.skeletonCard}>
+          <div className={css.cardHeader}>
+            <div className={css.skeletonIcon} />
             <div className={`${css.skeletonBar} ${css.skeletonTitle}`} />
-            <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+          </div>
+          <div className={css.skeletonBody}>
             <div className={`${css.skeletonBar} ${css.skeletonDesc}`} />
+            <div className={`${css.skeletonBar} ${css.skeletonDescShort}`} />
+          </div>
+          <div className={css.cardFooter}>
+            <div className={`${css.skeletonBar} ${css.skeletonMeta}`} />
+            <div className={css.skeletonBtn} />
           </div>
         </div>
       ))}
@@ -1669,43 +1620,45 @@ export function WebExtensionsSection({
           ? "installed"
           : "installed-disabled";
 
+    const archived = isHostExtensionArchived(entry);
     const actionButton =
       installState === "available" ? (
-        <button
-          type="button"
-          className={css.quietInstallButton}
+        <Button
+          variant={archived ? "outline" : "tinted"}
+          size="sm"
+          className={css.cardActionBtn}
           data-action="install"
           disabled={controlsDisabled}
           aria-busy={isInstalling}
           onClick={() => handleInstallMarket(entry)}
         >
           {t(isInstalling ? "extensions.installing" : "extensions.install")}
-        </button>
+        </Button>
       ) : installState === "update" && validInstalled ? (
-        <button
-          type="button"
-          className={css.updateButton}
+        <Button
+          variant="tinted"
+          size="sm"
+          className={css.cardActionBtn}
           data-action="update"
           disabled={controlsDisabled}
           aria-busy={isUpdating}
+          icon={!isUpdating ? <UpdateArrowIcon /> : undefined}
           title={t("extensions.updateToVersion", { version: entry.version.replace(/^v/u, "") })}
           onClick={() => handleUpdate(validInstalled, entry)}
         >
-          {!isUpdating && <UpdateArrowIcon />}
-          <span>
-            {t(
-              isUpdating
-                ? "extensions.updating"
-                : isHostUpdateFailed
-                  ? "extensions.retryUpdate"
-                  : "extensions.update",
-            )}
-          </span>
-        </button>
+          {t(
+            isUpdating
+              ? "extensions.updating"
+              : isHostUpdateFailed
+                ? "extensions.retryUpdate"
+                : "extensions.update",
+          )}
+        </Button>
       ) : installState === "installed-disabled" ? (
-        <button
-          type="button"
-          className={css.installedDisabledButton}
+        <Button
+          variant="ghost"
+          size="sm"
+          className={css.cardActionBtn}
           data-action="installed-disabled"
           disabled={isEntryBusy || recovering}
           title={t("extensions.installedDisabledBadge")}
@@ -1717,13 +1670,15 @@ export function WebExtensionsSection({
         >
           <span className={css.installedOffDot} aria-hidden="true" />
           <span>{t("extensions.installedDisabledBadge")}</span>
-        </button>
+        </Button>
       ) : (
-        <button
-          type="button"
-          className={layout === "featured" ? css.featuredInstalledButton : css.installedButton}
+        <Button
+          variant="outline"
+          size="sm"
+          className={`${css.cardActionBtn} ${css.installedStateBtn}`}
           data-action="installed"
           disabled={isEntryBusy || recovering}
+          icon={<InstalledCheckIcon />}
           title={t("extensions.installedBadge")}
           aria-label={t("extensions.installedBadge")}
           onClick={() => {
@@ -1731,9 +1686,8 @@ export function WebExtensionsSection({
             setSelectedRef({ kind: "market", id: entry.id });
           }}
         >
-          <InstalledCheckIcon />
-          {layout !== "featured" && <span>{t("extensions.installedBadge")}</span>}
-        </button>
+          {t("extensions.installedBadge")}
+        </Button>
       );
 
     const marketStatusDot = isHostUpdateFailed
@@ -1908,28 +1862,27 @@ export function WebExtensionsSection({
                   version: catalogEntry.version.replace(/^v/u, ""),
                 }),
                 action: (
-                  <button
-                    type="button"
-                    className={css.inlineUpdateButton}
+                  <Button
+                    variant="tinted"
+                    size="sm"
+                    className={css.cardActionBtn}
                     data-action="update-extension"
                     disabled={controlsDisabled || !canInstall}
                     aria-busy={isUpdating}
+                    icon={!isUpdating ? <UpdateArrowIcon /> : undefined}
                     title={t("extensions.updateToVersion", {
                       version: catalogEntry.version.replace(/^v/u, ""),
                     })}
                     onClick={() => handleUpdate(validItem, catalogEntry)}
                   >
-                    {!isUpdating && <UpdateArrowIcon />}
-                    <span>
-                      {t(
-                        isUpdating
-                          ? "extensions.updating"
-                          : isHostUpdateFailed
-                            ? "extensions.retryUpdate"
-                            : "extensions.update",
-                      )}
-                    </span>
-                  </button>
+                    {t(
+                      isUpdating
+                        ? "extensions.updating"
+                        : isHostUpdateFailed
+                          ? "extensions.retryUpdate"
+                          : "extensions.update",
+                    )}
+                  </Button>
                 ),
               }
             : undefined
@@ -1940,16 +1893,17 @@ export function WebExtensionsSection({
         t={t}
         secondaryAction={
           canOpenPage && validItem ? (
-            <button
-              type="button"
-              className={css.openPageButton}
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.cardActionBtn}
               data-action="open-page"
               data-extension-id={validItem.id}
               disabled={controlsDisabled}
               onClick={() => handleOpenPage(validItem)}
             >
               {t("extensions.page.open")}
-            </button>
+            </Button>
           ) : undefined
         }
         actionControl={
@@ -1981,29 +1935,31 @@ export function WebExtensionsSection({
         <p className={css.subtitle}>{t("extensions.subtitle")}</p>
         {listView.kind !== "disabled" && (
           <div className={css.heroActions}>
-            <button
-              type="button"
-              className={css.createHeaderButton}
+            <Button
+              variant="tinted"
+              size="sm"
+              className={css.headerActionButton}
               data-action="open-create"
               disabled={recovering}
+              icon={<IconSparkleRegular size={13} />}
               onClick={() => setCreateOpen(true)}
             >
-              <IconSparkleRegular size={13} />
-              <span>{t("extensions.create.button")}</span>
-            </button>
-            <button
-              type="button"
-              className={css.importHeaderButton}
+              {t("extensions.create.button")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.headerActionButton}
               data-action="open-import"
               disabled={!canMutate || !canInstall || recovering || manualInstalling}
+              icon={<UploadArrowIcon />}
               onClick={() => {
                 setInstallError(null);
                 setInstallOpen(true);
               }}
             >
-              <UploadArrowIcon />
-              <span>{t("extensions.add")}</span>
-            </button>
+              {t("extensions.add")}
+            </Button>
           </div>
         )}
         {onClose !== undefined && (
@@ -2434,7 +2390,7 @@ export function WebExtensionsSection({
                   <p className={css.emptyDesc}>{t("extensions.emptyHint")}</p>
                 </div>
                 <div className={css.emptyActions}>
-                  <Button variant="primary" size="sm" onClick={() => setActiveView("all")}>
+                  <Button variant="tinted" size="sm" onClick={() => setActiveView("all")}>
                     {t("extensions.goToMarket")}
                   </Button>
                   <Button

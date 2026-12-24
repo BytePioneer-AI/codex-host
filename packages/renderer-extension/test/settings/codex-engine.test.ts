@@ -234,6 +234,9 @@ describe("Settings → Agents Codex engine row and inspector", () => {
       await vi.waitFor(() => {
         expect(mounted.root.textContent).toContain("随 Codex Desktop 更新");
       });
+      expect(
+        mounted.root.textContent?.split("随 Codex Desktop 更新，已禁用 npm 自动更新。").length,
+      ).toBe(2);
       expect(mounted.root.textContent).toContain("Codex Desktop 内置");
       const updateAll = mounted.root.querySelector<HTMLButtonElement>(
         '[data-connection-action="update-all"]',

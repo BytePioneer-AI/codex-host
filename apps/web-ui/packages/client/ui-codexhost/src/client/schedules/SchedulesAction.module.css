@@ -1,0 +1,19 @@
+.icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.dotWarn {
+  background: var(--dsw-alias-state-warn-primary);
+}

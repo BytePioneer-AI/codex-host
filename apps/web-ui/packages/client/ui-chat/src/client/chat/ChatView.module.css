@@ -142,6 +142,17 @@
   --dsh-chat-flow-gap: 12px;
 }
 
+/* Keep the vertical gap above assistant tail rows inside their hit box so
+   moving from the reply body to footer actions never crosses a dead margin. */
+.frame:not([data-chat-virtualized])
+  .column
+  > .flowItem:is([data-chat-flow-kind="turn-tail"], [data-chat-flow-kind="turn-max-tokens"]):not(
+    :first-child
+  ):not([hidden]):not(:empty):not([data-chat-empty]) {
+  margin-top: 0;
+  padding-top: var(--dsh-chat-flow-gap, 6px);
+}
+
 /* Settled-flow identity boundary. */
 .flowItem {
   min-width: 0;

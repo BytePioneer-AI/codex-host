@@ -5,24 +5,36 @@
 }
 
 .heading {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 8px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
   line-height: 20px;
-  letter-spacing: -0.006em;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) ease,
+    box-shadow var(--dsw-duration-fast) ease;
 }
 
-.heading:hover {
+.heading:not([data-row-key]):hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .heading[data-row-key][data-hovered="true"] {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .heading:focus-visible,
@@ -51,7 +63,9 @@
 
 .chevron {
   flex-shrink: 0;
-  transition: transform 140ms ease;
+  color: currentColor;
+  opacity: 0.78;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chevronCollapsed {
@@ -85,7 +99,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   /* Invisible actions should not truncate the heading in a narrow sidebar. */
-  .heading:not(:hover, :focus-within) .headingActions {
+  .heading:not(:hover, :focus-within, [data-hovered="true"]) .headingActions {
     max-width: 0;
     overflow: hidden;
   }
@@ -95,7 +109,7 @@
     pointer-events: none;
   }
 
-  .heading:is(:hover, :focus-within) .addButton {
+  .heading:is(:hover, :focus-within, [data-hovered="true"]) .addButton {
     opacity: 1;
     pointer-events: auto;
   }
@@ -169,12 +183,15 @@
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   --dsh-group-avatar-ring: var(--dsh-row-surface);
   position: relative;
+  isolation: isolate;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 7px;
   min-height: 30px;
   padding: 0 8px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
+  background-color: transparent;
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -186,10 +203,20 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.row:hover,
+.row:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4%,
+    var(--dsw-specific-sidebar-fill)
+  );
+}
+
 .row.menuOpen {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-hover);
-  --dsh-group-avatar-ring: color-mix(
+  background: var(--dsh-row-surface);
+}
+
+.row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible)) {
+  --dsh-row-surface: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 4%,
     var(--dsw-specific-sidebar-fill)
@@ -197,11 +224,15 @@
   background: var(--dsh-row-surface);
 }
 
+:global([role="tree"]:not([data-glide-active="true"]))
+  .row[data-row-key]:not(.selected):not(.menuOpen):is(:focus-visible, :has(:focus-visible)) {
+  background: var(--dsh-row-surface);
+}
+
 .row.selected {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
-  --dsh-group-avatar-ring: color-mix(
+  --dsh-row-surface: color-mix(
     in srgb,
-    var(--dsw-alias-label-primary) 7%,
+    var(--dsw-alias-label-primary) 6%,
     var(--dsw-specific-sidebar-fill)
   );
   background: var(--dsh-row-surface);
@@ -209,19 +240,42 @@
   font-weight: 500;
 }
 
-.row.selected:hover {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
-  --dsh-group-avatar-ring: color-mix(
+.row.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(
     in srgb,
-    var(--dsw-alias-label-primary) 7%,
+    var(--dsw-alias-label-primary) 8%,
     var(--dsw-specific-sidebar-fill)
   );
+}
+
+@media (hover: hover) {
+  .row[data-row-key][data-hovered="true"] {
+    --dsh-row-surface: color-mix(
+      in srgb,
+      var(--dsw-alias-label-primary) 4%,
+      var(--dsw-specific-sidebar-fill)
+    );
+  }
+
+  /* Fallback hover fill when the list's compositor glide capsule is inactive. */
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .row[data-row-key]:not(.selected):not(.menuOpen)[data-hovered="true"] {
+    background: var(--dsh-row-surface);
+  }
+
+  .row.selected[data-hovered="true"],
+  .row.selected:not([data-row-key]):hover {
+    --dsh-row-surface: color-mix(
+      in srgb,
+      var(--dsw-alias-label-primary) 8%,
+      var(--dsw-specific-sidebar-fill)
+    );
+  }
 }
 
 :global(body[data-codexhost-wallpaper]) .row {
   --dsh-row-surface: transparent;
   --dsh-group-avatar-ring: var(--dsw-alias-border-l2);
-  background: var(--dsh-row-surface);
 }
 
 :global(body[data-codexhost-wallpaper]) .row:is(:focus-visible, :has(:focus-visible), .menuOpen) {
@@ -238,19 +292,100 @@
 }
 
 @media (hover: hover) {
-  :global(body[data-codexhost-wallpaper]) .row:hover {
+  :global(body[data-codexhost-wallpaper]) .row[data-row-key][data-hovered="true"],
+  :global(body[data-codexhost-wallpaper]) .row:not([data-row-key]):hover {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
   }
 
-  :global(body[data-codexhost-wallpaper]) .row.selected:hover {
+  :global(body[data-codexhost-wallpaper]) .row.selected[data-hovered="true"],
+  :global(body[data-codexhost-wallpaper]) .row.selected:not([data-row-key]):hover {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }
 
 .avatarSlot {
+  position: relative;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+}
+
+.remoteHostGlobe {
+  --ch-peer-dot-color: #3b76cc;
+  position: absolute;
+  right: -4px;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--dsh-group-avatar-ring, var(--dsh-row-surface));
+  color: var(--ch-peer-dot-color);
+  pointer-events: none;
+}
+
+.remoteHostGlobe svg {
+  width: 9px;
+  height: 9px;
+}
+
+.remoteHostGlobe:is(
+  [data-state="disconnected"],
+  [data-state="offline"],
+  [data-state="auth-error"]
+) {
+  opacity: 0.6;
+}
+
+.remoteHostGlobe[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.remoteHostGlobe[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.remoteHostGlobe[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.remoteHostGlobe[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.remoteHostGlobe[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.remoteHostGlobe[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.remoteHostGlobe[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="cyan"] {
+  --ch-peer-dot-color: #63c5da;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="green"] {
+  --ch-peer-dot-color: #6ec4a7;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="amber"] {
+  --ch-peer-dot-color: #e0ae58;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="rose"] {
+  --ch-peer-dot-color: #e08298;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
+
+:global(body[data-codexhost-wallpaper]) .remoteHostGlobe {
+  background: var(--dsw-specific-sidebar-fill);
 }
 
 .title {
@@ -259,170 +394,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.remoteHostBadge {
-  --ch-peer-dot-color: #3b76cc;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  max-width: 72px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ch-peer-dot-color) 11%, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-/* Leave room for both the group title and the timestamp in a narrow Recent row. */
-.row[data-row-key^="recent-group:"] {
-  container: recent-group / inline-size;
-}
-
-@container recent-group (width < 280px) {
-  .remoteHostBadge {
-    padding: 0 3px;
-    background: transparent;
-  }
-
-  .remoteHostName {
-    display: none;
-  }
-}
-
-.remoteHostBadge[data-color="blue"] {
-  --ch-peer-dot-color: #3b76cc;
-}
-.remoteHostBadge[data-color="purple"] {
-  --ch-peer-dot-color: #7460cc;
-}
-.remoteHostBadge[data-color="cyan"] {
-  --ch-peer-dot-color: #0e8fa8;
-}
-.remoteHostBadge[data-color="green"] {
-  --ch-peer-dot-color: #2f8c70;
-}
-.remoteHostBadge[data-color="amber"] {
-  --ch-peer-dot-color: #c27803;
-}
-.remoteHostBadge[data-color="rose"] {
-  --ch-peer-dot-color: #c94a6a;
-}
-.remoteHostBadge[data-color="slate"] {
-  --ch-peer-dot-color: #64748b;
-}
-
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="blue"] {
-  --ch-peer-dot-color: #7bb0f8;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="purple"] {
-  --ch-peer-dot-color: #a899f2;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="cyan"] {
-  --ch-peer-dot-color: #4dd0e1;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="green"] {
-  --ch-peer-dot-color: #5fd0a8;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="slate"] {
-  --ch-peer-dot-color: #94a3b8;
-}
-
-.mixedHostBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: none;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-.mixedHostDot {
-  --ch-peer-dot-color: #3b76cc;
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--ch-peer-dot-color);
-}
-
-.mixedHostDot[data-color="blue"] {
-  --ch-peer-dot-color: #3b76cc;
-}
-.mixedHostDot[data-color="purple"] {
-  --ch-peer-dot-color: #7460cc;
-}
-.mixedHostDot[data-color="cyan"] {
-  --ch-peer-dot-color: #0e8fa8;
-}
-.mixedHostDot[data-color="green"] {
-  --ch-peer-dot-color: #2f8c70;
-}
-.mixedHostDot[data-color="amber"] {
-  --ch-peer-dot-color: #c27803;
-}
-.mixedHostDot[data-color="rose"] {
-  --ch-peer-dot-color: #c94a6a;
-}
-.mixedHostDot[data-color="slate"] {
-  --ch-peer-dot-color: #64748b;
-}
-
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="blue"] {
-  --ch-peer-dot-color: #7bb0f8;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="purple"] {
-  --ch-peer-dot-color: #a899f2;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="cyan"] {
-  --ch-peer-dot-color: #4dd0e1;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="green"] {
-  --ch-peer-dot-color: #5fd0a8;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="amber"] {
-  --ch-peer-dot-color: #e8b55d;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="rose"] {
-  --ch-peer-dot-color: #ee829d;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="slate"] {
-  --ch-peer-dot-color: #94a3b8;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="amber"] {
-  --ch-peer-dot-color: #e8b55d;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="rose"] {
-  --ch-peer-dot-color: #ee829d;
-}
-
-.remoteHostDot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--ch-peer-dot-color);
-}
-
-.remoteHostName {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
-  display: none;
 }
 
 .trailing {
@@ -434,19 +405,15 @@
   margin-inline-start: auto;
 }
 
-.trailingSlot {
-  display: grid;
+.rowActions {
+  flex: none;
+  display: inline-flex;
   align-items: center;
-  justify-items: end;
-  min-width: 22px;
-}
-
-.trailingSlot > * {
-  grid-area: 1 / 1;
+  gap: 2px;
 }
 
 .expandTrigger {
-  display: none;
+  display: grid;
   place-items: center;
   width: 22px;
   height: 22px;
@@ -457,12 +424,8 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
-    background 120ms ease,
-    color 120ms ease;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen, .expanded) .expandTrigger {
-  display: grid;
+    background var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease;
 }
 
 /* A sidebar extension can mount its own disclosure over the avatars. */
@@ -477,7 +440,7 @@
 
 .expandChevron {
   flex-shrink: 0;
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .expandChevronCollapsed {
@@ -490,6 +453,7 @@
   justify-content: flex-end;
   gap: 5px;
   min-width: 22px;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .statusCluster {
@@ -500,12 +464,6 @@
 
 .statusCluster [data-state="done"] {
   color: var(--dsw-alias-state-business-primary);
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
 }
 
 .memberCount {
@@ -526,20 +484,102 @@
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .menuTrigger {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
+  transition:
+    background var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease;
 }
 
 .menuTrigger:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rowActions {
+    position: absolute;
+    inset-inline-end: 8px;
+    top: 50%;
+    z-index: 1;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(-50%);
+    background: var(--dsh-row-surface);
+    border-radius: var(--dsw-radius-sm);
+    transition: none;
+  }
+
+  .rowActions::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 100%;
+    width: 12px;
+    background: linear-gradient(to right, transparent, var(--dsh-row-surface));
+    pointer-events: none;
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .metaCluster,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .metaCluster {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  :global(body[data-codexhost-wallpaper]) .rowActions {
+    background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 82%, transparent);
+  }
+
+  :global(body[data-codexhost-wallpaper])
+    .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  :global(body[data-codexhost-wallpaper])
+    .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  :global(body[data-codexhost-wallpaper])
+    [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+
+  :global(body[data-codexhost-wallpaper]) .rowActions::before {
+    display: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .rowActions {
+    transform: translateY(-50%) translateX(4px);
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    transform: translateY(-50%) translateX(0);
+    transition:
+      opacity var(--dsw-duration-fast) ease,
+      transform var(--dsw-duration-fast) var(--dsw-ease-out),
+      visibility 0s linear 0s;
+  }
 }
 
 .dangerItem {
@@ -560,22 +600,22 @@
     min-height: 44px;
   }
 
-  .remoteHostBadge {
-    padding: 0 3px;
-    background: transparent;
-  }
-
-  .remoteHostName {
-    display: none;
-  }
-
   .trailing {
     height: auto;
     min-height: 44px;
   }
 
-  .trailingSlot {
-    display: contents;
+  .rowActions {
+    position: static;
+    transform: none;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    background: transparent;
+  }
+
+  .rowActions::before {
+    display: none;
   }
 
   .expandTrigger,
@@ -583,21 +623,9 @@
     display: grid;
     width: 44px;
     height: 44px;
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
   }
 
   .metaCluster {
-    order: -1;
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-  }
-
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
-    display: inline-flex;
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
@@ -628,8 +656,17 @@
   min-height: 44px;
 }
 
-:global([data-phone-drawer]) .trailingSlot {
-  display: contents;
+:global([data-phone-drawer]) .rowActions {
+  position: static;
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  background: transparent;
+}
+
+:global([data-phone-drawer]) .rowActions::before {
+  display: none;
 }
 
 :global([data-phone-drawer]) .expandTrigger,
@@ -637,30 +674,21 @@
   display: grid;
   width: 44px;
   height: 44px;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
 }
 
 :global([data-phone-drawer]) .metaCluster {
-  order: -1;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-:global([data-phone-drawer])
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
-  :is(.metaCluster, .remoteHostBadge) {
-  display: inline-flex;
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .heading,
   .chevron,
-  .expandChevron {
+  .addButton,
+  .expandChevron,
+  .metaCluster,
+  .rowActions {
     animation: none;
     transition: none;
   }

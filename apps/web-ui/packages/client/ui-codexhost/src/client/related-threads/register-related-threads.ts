@@ -23,6 +23,7 @@ import {
   RELATED_THREAD_ADDRESS_PREFIX,
   RELATED_THREAD_TAB_ID,
   RELATED_THREAD_TAB_KIND,
+  SIDE_CHAT_TAB_KIND,
   relatedThreadAddress,
 } from "./related-threads-address.ts";
 import {
@@ -52,7 +53,10 @@ export interface RelatedThreadsController {
   readonly openSideChat: (parentSessionId: SessionId) => void;
   readonly openAside: (target: RelatedThreadTarget) => void;
   readonly showUnavailableNotice: (offline?: boolean) => void;
-  readonly openWhenParentReady: (target: RelatedThreadTarget, navigation: AbortSignal) => void;
+  readonly openWhenParentReady: (
+    target: RelatedThreadTarget,
+    navigation: AbortSignal,
+  ) => Promise<boolean>;
 }
 
 export function registerRelatedThreads(
@@ -119,13 +123,25 @@ export function registerRelatedThreads(
     "ui-codexhost: cancel pending related-thread navigation",
   );
 
-  const openWhenParentReady = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
-    waitForRelatedParent(
+  const openWhenParentReady = async (
+    target: RelatedThreadTarget,
+    navigation: AbortSignal,
+  ): Promise<boolean> => {
+    const opened = await waitForRelatedParent(
       target.parentId,
       ctx.sidebarRight.ready,
       AbortSignal.any([navigation, lifetime.signal]),
       () => openAside(target),
       () => showUnavailableNotice(false),
+    );
+    // A sidebar released during navigation can silently ignore openTabIn.
+    const sidebar = ctx.sidebarRight;
+    const kind = target.kind === "sidechat" ? SIDE_CHAT_TAB_KIND : RELATED_THREAD_TAB_KIND;
+    return (
+      opened &&
+      sidebar.ready?.getSnapshot() === target.parentId &&
+      sidebar.expanded.getSnapshot() &&
+      sidebar.activeTab.getSnapshot()?.kind === kind
     );
   };
 

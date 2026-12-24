@@ -13,18 +13,8 @@ struct HostListView: View {
         NavigationStack {
             Group {
                 if appState.hosts.isEmpty {
-                    ContentUnavailableView {
-                        Label(L10n.HostList.emptyTitle, systemImage: "desktopcomputer")
-                    } description: {
-                        Text(L10n.HostList.emptyDescription)
-                    } actions: {
-                        Button {
-                            appState.presentPairNewHost()
-                        } label: {
-                            Label(L10n.HostList.addComputer, systemImage: "qrcode.viewfinder")
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
+                    EmptyHostListView(appState: appState)
+                        .navigationBarTitleDisplayMode(.inline)
                 } else {
                     List {
                         ForEach(appState.hosts) { host in

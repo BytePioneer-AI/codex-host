@@ -444,6 +444,9 @@ final class PushNotificationManager: ObservableObject {
     // MARK: - Private
 
     private func markInitialPermissionPrompted() {
+        #if DEBUG
+        if LaunchPreview.current != nil { return }
+        #endif
         guard !hasPromptedInitialPermission else { return }
         hasPromptedInitialPermission = true
         UserDefaults.standard.set(true, forKey: Self.promptedInitialPermissionKey)
@@ -486,6 +489,10 @@ final class PushNotificationManager: ObservableObject {
         return payload.toJSONString() ?? #"{"action":"unregister","deviceId":""}"#
     }
 
+    var notificationsEnabled: Bool {
+        preferences.enabled && Self.isAuthorized(authorizationStatus)
+    }
+
     private static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
         status == .authorized || status == .provisional || status == .ephemeral
     }
@@ -499,12 +506,18 @@ final class PushNotificationManager: ObservableObject {
     }
 
     private func persistPreferences(_ prefs: MobileNotificationPreferences) {
+        #if DEBUG
+        if LaunchPreview.current != nil { return }
+        #endif
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.preferencesDefaultsKey)
         }
     }
 
     private static func loadOrCreateStableDeviceId() -> String {
+        #if DEBUG
+        if LaunchPreview.current != nil { return UUID().uuidString.lowercased() }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: deviceIdKeychainService,

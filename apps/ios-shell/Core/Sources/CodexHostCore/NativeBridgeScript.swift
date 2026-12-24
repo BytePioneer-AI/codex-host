@@ -96,6 +96,14 @@ public enum NativeBridgeScript {
                 hostId: hostId,
                 nextRelayUrl: nextRelayUrl
               });
+            },
+            notifySessionReady: function (hostId, relayUrl) {
+              if (typeof hostId !== "string") return;
+              postToNative({
+                action: "notifySessionReady",
+                hostId: hostId,
+                relayUrl: typeof relayUrl === "string" ? relayUrl : ""
+              });
             }
           });
 

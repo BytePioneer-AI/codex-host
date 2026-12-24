@@ -16,11 +16,34 @@ struct PendingNotificationClick: Equatable, Identifiable {
 
 @MainActor
 final class AppState: ObservableObject {
+    struct StagedRelayV2Pairing: Equatable, Sendable {
+        let id: UUID
+        let targetProfileID: UUID
+        let relayV2: RelayV2Profile
+        let token: String
+        let explicitCustomName: String?
+
+        init(
+            id: UUID = UUID(),
+            targetProfileID: UUID,
+            relayV2: RelayV2Profile,
+            token: String,
+            explicitCustomName: String? = nil
+        ) {
+            self.id = id
+            self.targetProfileID = targetProfileID
+            self.relayV2 = relayV2
+            self.token = token
+            self.explicitCustomName = explicitCustomName
+        }
+    }
+
     let store: KeychainHostStore
     let pushManager: PushNotificationManager
 
     @Published private(set) var hosts: [HostProfile] = []
     @Published private(set) var pairingRevision = 0
+    @Published var stagedRelayV2Pairing: StagedRelayV2Pairing?
     @Published var activeHostID: UUID? {
         didSet {
             pushManager.setActiveHost(activeHost)
@@ -55,10 +78,14 @@ final class AppState: ObservableObject {
     }
 
     func openHost(_ id: UUID) {
+        if stagedRelayV2Pairing?.targetProfileID != id {
+            stagedRelayV2Pairing = nil
+        }
         activeHostID = id
     }
 
     func closeSession() {
+        stagedRelayV2Pairing = nil
         activeHostID = nil
         reloadHosts()
     }
@@ -87,14 +114,60 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func savePairing(link: PairingLink, customName: String?) throws -> HostProfile {
-        let saved = try store.upsert(from: link, customName: customName)
+    func savePairing(
+        link: PairingLink,
+        customName: String?,
+        isUserEditedName: Bool = false
+    ) throws -> HostProfile {
+        if link.isRelayV2 {
+            let plan = try store.prepareOrUpsertRelayV2(
+                from: link,
+                customName: customName,
+                isUserEditedName: isUserEditedName
+            )
+            switch plan {
+            case .saveImmediately(let saved):
+                stagedRelayV2Pairing = nil
+                reloadHosts()
+                pairingRevision += 1
+                activeHostID = saved.id
+                isShowingPairSheet = false
+                repairHostID = nil
+                return saved
+            case .stageUntilVerified(let existingProfile, let relayV2, let token, let explicitCustomName):
+                stagedRelayV2Pairing = StagedRelayV2Pairing(
+                    targetProfileID: existingProfile.id,
+                    relayV2: relayV2,
+                    token: token,
+                    explicitCustomName: explicitCustomName
+                )
+                reloadHosts()
+                pairingRevision += 1
+                activeHostID = existingProfile.id
+                isShowingPairSheet = false
+                repairHostID = nil
+                return existingProfile
+            }
+        }
+        let saved = try store.upsert(
+            from: link,
+            customName: customName,
+            isUserEditedName: isUserEditedName
+        )
+        stagedRelayV2Pairing = nil
         reloadHosts()
         pairingRevision += 1
         activeHostID = saved.id
         isShowingPairSheet = false
         repairHostID = nil
         return saved
+    }
+
+    func handleStagedPairingCommitted(id: UUID) {
+        if stagedRelayV2Pairing?.id == id {
+            stagedRelayV2Pairing = nil
+        }
+        reloadHosts()
     }
 
     func renameHost(id: UUID, name: String) throws {

@@ -5688,6 +5688,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
 
     try {
       resetNodesCatalogCacheForTests();
+      globalThis.fetch = async () => ({ ok: false });
 
       // 1) Duplicate official cards for same hostId merge losslessly while self-hosted & pinned stay isolated.
       store.set(
@@ -5747,6 +5748,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.ok(mergedOfficial);
       assert.equal(mergedOfficial.relayUrl, "https://hk-1.n.chost.dev");
       assert.equal(mergedOfficial.key, keyBytes);
+      assert.deepEqual(mergedOfficial.fallbackKeys, ["old-key-1"]);
       assert.equal(mergedOfficial.label, "Studio Custom");
       assert.equal(mergedOfficial.customLabel, true);
       assert.equal(mergedOfficial.lastConnectedAt, 2000);
@@ -5929,6 +5931,390 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         totalBudgetMs: 4_000,
       });
       assert.equal(staggeredWinner, slowWinnerUrl);
+    } finally {
+      resetNodesCatalogCacheForTests();
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevFetch === undefined) delete globalThis.fetch;
+      else globalThis.fetch = prevFetch;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+      if (prevMobileSwitcher === undefined) delete globalThis.__codexhostMobileHostSwitcher;
+      else globalThis.__codexhostMobileHostSwitcher = prevMobileSwitcher;
+      if (prevGlobal === undefined) delete globalThis.__CODEXHOST_RELAY_V2__;
+      else globalThis.__CODEXHOST_RELAY_V2__ = prevGlobal;
+    }
+  });
+
+  it("stages different-key links until E2EE ready (P0-4), preserves distinct-key fallbacks (P0-5), isolates self-hosted pins (P0-6), and falls back to legacy ws.chost.dev (P1-5)", async () => {
+    const {
+      matchesHostIdentity,
+      prepareIncomingLinkProfile,
+      renameHost,
+      resolveFailoverCandidateUrls,
+      resolveLegacyFallbackCandidateUrls,
+      resetNodesCatalogCacheForTests,
+    } = await import("./boot.js");
+
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    const prevFetch = globalThis.fetch;
+    const prevDoc = globalThis.document;
+    const prevMobileSwitcher = globalThis.__codexhostMobileHostSwitcher;
+    const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
+
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    const fakeRoot = {
+      innerHTML: "",
+      onclick: null,
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      contains() {
+        return true;
+      },
+    };
+    globalThis.document = {
+      documentElement: { lang: "en" },
+      title: "",
+      getElementById(id) {
+        return id === "shell-root" ? fakeRoot : null;
+      },
+    };
+
+    const readyEvents = [];
+    globalThis.__codexhostMobileHostSwitcher = {
+      notifyOfficialRelayHint() {},
+      notifySessionReady(hostId, relayUrl) {
+        readyEvents.push({ hostId, relayUrl });
+      },
+    };
+
+    const hostId = "cccccccccccccccccccccccccc";
+    const goodKey = Buffer.from(Array.from({ length: 32 }, (_, i) => (i + 11) & 0xff)).toString(
+      "base64url",
+    );
+    const staleKey = Buffer.from(Array.from({ length: 32 }, (_, i) => (i + 22) & 0xff)).toString(
+      "base64url",
+    );
+    const rotatedKey = Buffer.from(Array.from({ length: 32 }, (_, i) => (i + 33) & 0xff)).toString(
+      "base64url",
+    );
+
+    try {
+      resetNodesCatalogCacheForTests();
+      globalThis.fetch = async () => ({ ok: false });
+
+      // --- P0-6: Self-hosted identity includes normalized relayUrl + pin ---
+      const pinA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+      const pinB = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+      const selfNoPin = {
+        hostId,
+        relayUrl: "https://relay.example.com/",
+        key: "k1",
+        pin: "",
+        label: "Self Unpinned",
+        customLabel: true,
+      };
+      const selfPinA = {
+        hostId,
+        relayUrl: "https://relay.example.com",
+        key: "k2",
+        pin: pinA,
+        label: "Self Pin A",
+        customLabel: true,
+      };
+      const selfPinB = {
+        hostId,
+        relayUrl: "https://relay.example.com",
+        key: "k3",
+        pin: pinB,
+        label: "Self Pin B",
+        customLabel: true,
+      };
+      assert.equal(matchesHostIdentity(selfNoPin, selfPinA), false);
+      assert.equal(matchesHostIdentity(selfPinA, selfPinB), false);
+      assert.equal(
+        matchesHostIdentity(selfNoPin, { hostId, relayUrl: "https://RELAY.EXAMPLE.COM", pin: "" }),
+        true,
+      );
+      assert.equal(
+        matchesHostIdentity(selfPinA, {
+          hostId,
+          relayUrl: "https://relay.example.com/",
+          pin: pinA,
+        }),
+        true,
+      );
+      prepareIncomingLinkProfile(selfNoPin);
+      prepareIncomingLinkProfile(selfPinA);
+      prepareIncomingLinkProfile(selfPinB);
+      assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 3);
+      renameHost(hostId, "https://relay.example.com", "Renamed Pin A", { pin: pinA });
+      const afterPinRename = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(afterPinRename.find((h) => h.pin === pinA)?.label, "Renamed Pin A");
+      assert.equal(afterPinRename.find((h) => h.pin === pinB)?.label, "Self Pin B");
+      assert.equal(afterPinRename.find((h) => !h.pin)?.label, "Self Unpinned");
+
+      // --- P0-4: Stale different-key link does NOT overwrite saved card before E2EE ready ---
+      store.clear();
+      store.set(
+        "codexhost.relayV2.hosts.v1",
+        JSON.stringify([
+          {
+            hostId,
+            relayUrl: "https://hk-1.n.chost.dev",
+            key: goodKey,
+            pin: "",
+            label: "My Studio Mac",
+            customLabel: true,
+            lastConnectedAt: 5000,
+            trustDomain: "official",
+          },
+        ]),
+      );
+
+      // Same-key incoming link merges safely without clobbering customLabel.
+      const sameKeyMerged = prepareIncomingLinkProfile({
+        hostId,
+        relayUrl: "https://sg-1.n.chost.dev",
+        key: goodKey,
+        pin: "",
+        label: "Default-Hostname",
+      });
+      assert.equal(Boolean(sameKeyMerged._stagedCredential), false);
+      assert.equal(sameKeyMerged.label, "My Studio Mac");
+      assert.equal(sameKeyMerged.customLabel, true);
+      assert.equal(sameKeyMerged.lastConnectedAt, 5000);
+
+      // Different-key stale link stages in memory and leaves localStorage untouched.
+      const stagedStale = prepareIncomingLinkProfile({
+        hostId,
+        relayUrl: "https://ws.chost.dev",
+        key: staleKey,
+        pin: "",
+        label: "Old Link Name",
+      });
+      assert.equal(stagedStale._stagedCredential, true);
+      assert.equal(stagedStale.label, "My Studio Mac");
+      const beforeHandshake = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(beforeHandshake[0].key, goodKey);
+      assert.equal(beforeHandshake[0].label, "My Studio Mac");
+
+      let acceptedPsk = goodKey;
+      class HandshakeWs {
+        constructor(url) {
+          this.url = url;
+          this.readyState = 1;
+          this.binaryType = "arraybuffer";
+          queueMicrotask(() => {
+            this.onopen?.({});
+            this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+          });
+        }
+        send(data) {
+          void acceptClientHandshake({
+            hostId,
+            psk: acceptedPsk,
+            clientHello: new Uint8Array(data),
+            meta: { protocol: 2, appVersion: "0.60.0", hostId, hostName: "Remote-Host" },
+          }).then(
+            ({ serverHello }) => {
+              this.onmessage?.({
+                data: serverHello.buffer.slice(
+                  serverHello.byteOffset,
+                  serverHello.byteOffset + serverHello.byteLength,
+                ),
+              });
+            },
+            () => {
+              this.readyState = 3;
+              this.onclose?.({ code: CLOSE_CODE_UNAUTHORIZED, reason: "bad psk" });
+            },
+          );
+        }
+        close(code = 1000, reason = "") {
+          this.readyState = 3;
+          this.onclose?.({ code, reason });
+        }
+      }
+
+      const app = new ShellApp({ WebSocketImpl: HandshakeWs });
+      app.connect(stagedStale);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(app.view.kind, "auth-error");
+      assert.ok(fakeRoot.innerHTML.includes("previously saved computer"));
+      const afterStaleFail = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(afterStaleFail[0].key, goodKey, "existing valid key must remain intact");
+      assert.equal(afterStaleFail[0].label, "My Studio Mac", "customLabel must remain intact");
+      app.session?.close();
+
+      // Valid rotated link commits atomically ONLY after E2EE ready, keeping customLabel.
+      acceptedPsk = rotatedKey;
+      const stagedRotated = prepareIncomingLinkProfile({
+        hostId,
+        relayUrl: "https://hk-1.n.chost.dev",
+        key: rotatedKey,
+        pin: "",
+        label: "Ignored Auto Name",
+      });
+      assert.equal(stagedRotated._stagedCredential, true);
+      readyEvents.length = 0;
+      app.connect(stagedRotated);
+      await new Promise((r) => setTimeout(r, 100));
+      const afterRotatedReady = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(afterRotatedReady[0].key, rotatedKey);
+      assert.equal(afterRotatedReady[0].label, "My Studio Mac");
+      assert.equal(afterRotatedReady[0].customLabel, true);
+      assert.equal(readyEvents.length, 1);
+      assert.equal(readyEvents[0].hostId, hostId);
+      app.session?.close();
+      app.session = null;
+
+      // --- P0-5: Distinct-key official duplicates auto-fallback and promote winning key on ready ---
+      store.clear();
+      store.set(
+        "codexhost.relayV2.hosts.v1",
+        JSON.stringify([
+          {
+            hostId,
+            relayUrl: "https://ws.chost.dev",
+            key: goodKey,
+            pin: "",
+            label: "Desk Mac",
+            customLabel: true,
+            lastConnectedAt: 1000,
+          },
+          {
+            hostId,
+            relayUrl: "https://hk-1.n.chost.dev",
+            key: staleKey,
+            pin: "",
+            label: `Host ${hostId.slice(0, 8)}`,
+            customLabel: false,
+            lastConnectedAt: 9000, // newer timestamp, but stale key!
+          },
+        ]),
+      );
+      acceptedPsk = goodKey;
+      const fallbackApp = new ShellApp({ WebSocketImpl: HandshakeWs });
+      const loadedCards = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(loadedCards.length, 2); // before loadSavedHosts runs
+      const listed = fallbackApp.listSavedHostsForBridge();
+      assert.equal(listed.length, 1);
+      const mergedCard = JSON.parse(store.get("codexhost.relayV2.hosts.v1"))[0];
+      assert.equal(mergedCard.key, staleKey);
+      assert.deepEqual(mergedCard.fallbackKeys, [goodKey]);
+
+      fallbackApp.connect(mergedCard);
+      await new Promise((r) => setTimeout(r, 150));
+      const promotedCard = JSON.parse(store.get("codexhost.relayV2.hosts.v1"))[0];
+      assert.equal(
+        promotedCard.key,
+        goodKey,
+        "valid fallbackKey must be promoted after E2EE ready",
+      );
+      assert.equal(promotedCard.fallbackKeys, undefined, "fallbackKeys cleared once verified");
+      assert.equal(promotedCard.label, "Desk Mac");
+      fallbackApp.session?.close();
+      fallbackApp.session = null;
+
+      // --- P1-5: New client on HK falls back to unhealthy legacy ws.chost.dev in final round ---
+      const legacyCatalog = [
+        { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+        { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+        {
+          id: "dead-1",
+          url: "https://dead-1.n.chost.dev",
+          tier: "official",
+          healthy: false,
+          legacyConnect: false,
+        },
+      ];
+      assert.deepEqual(resolveFailoverCandidateUrls("https://hk-1.n.chost.dev", legacyCatalog), [
+        "https://jp-1.n.chost.dev",
+      ]);
+      assert.deepEqual(
+        resolveLegacyFallbackCandidateUrls("https://hk-1.n.chost.dev", legacyCatalog),
+        ["https://ws.chost.dev"],
+      );
+
+      globalThis.fetch = async () => ({
+        ok: true,
+        json: async () => ({ version: 1, nodes: legacyCatalog }),
+      });
+      resetNodesCatalogCacheForTests();
+      const probedOrder = [];
+      class LegacyWsOnlyHost {
+        constructor(url) {
+          this.url = url;
+          this.readyState = 1;
+          this.binaryType = "arraybuffer";
+          probedOrder.push(url);
+          queueMicrotask(() => {
+            if (url.includes("ws.chost.dev")) {
+              this.onopen?.({});
+              this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+            } else {
+              this.readyState = 3;
+              this.onclose?.({ code: 4404, reason: "host_offline" });
+            }
+          });
+        }
+        send(data) {
+          void acceptClientHandshake({
+            hostId,
+            psk: goodKey,
+            clientHello: new Uint8Array(data),
+            meta: { protocol: 2, appVersion: "0.49.0", hostId },
+          }).then(({ serverHello }) => {
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+        }
+        close() {
+          this.readyState = 3;
+        }
+      }
+
+      const legacyApp = new ShellApp({ WebSocketImpl: LegacyWsOnlyHost });
+      legacyApp.render = () => {};
+      legacyApp.connect({
+        hostId,
+        relayUrl: "https://hk-1.n.chost.dev",
+        key: goodKey,
+        pin: "",
+        trustDomain: "official",
+        ephemeral: true,
+      });
+      await new Promise((r) => setTimeout(r, 140));
+      assert.ok(
+        probedOrder.some((u) => u.includes("jp-1.n.chost.dev")),
+        "expected healthy sibling jp-1 to be tried first",
+      );
+      assert.ok(
+        probedOrder.some((u) => u.includes("ws.chost.dev")),
+        "expected legacy ws.chost.dev fallback to be tried after healthy siblings failed",
+      );
+      assert.ok(
+        probedOrder.every((u) => !u.includes("dead-1.n.chost.dev")),
+        "nodes with legacyConnect:false must never be probed",
+      );
+      assert.equal(legacyApp.activeProfile.relayUrl, "https://ws.chost.dev");
+      legacyApp.session?.close();
+      legacyApp.session = null;
     } finally {
       resetNodesCatalogCacheForTests();
       if (prevStorage === undefined) delete globalThis.localStorage;

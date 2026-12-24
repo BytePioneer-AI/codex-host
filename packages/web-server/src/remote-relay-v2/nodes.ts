@@ -143,8 +143,13 @@ export function isKnownOfficialRelayV2Url(
   if (!normalized) return false;
   if (normalized === OFFICIAL_RELAY_V2_URL.toLowerCase()) return true;
   try {
-    const hostname = new URL(normalized).hostname.toLowerCase();
-    if (hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)) return true;
+    const parsed = new URL(normalized);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase().endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)
+    ) {
+      return true;
+    }
   } catch {
     return false;
   }
@@ -1258,29 +1263,32 @@ export function toWebRelayV2Nodes(
 
 /**
  * Resolves privacy-preserving official failover sibling node URLs for a failed Relay v2 URL:
- * - Recognizes official directory nodes (including retired `healthy: false` official nodes and
- *   built-in `ws.chost.dev`), and only returns healthy official siblings.
+ * - Recognizes official trust-domain URLs (`ws.chost.dev`, `https://*.n.chost.dev`, and official
+ *   directory nodes including retired or removed ones), and only returns healthy official siblings.
  * - Never re-injects `ws.chost.dev` when the catalog explicitly marks it `healthy: false`.
- * - Private/self-hosted URLs not in the official directory return `[]`.
+ * - Strictly excludes self-hosted URLs and any pinned configuration (`pin` set).
  */
 export function findSiblingRelayV2Nodes(
   failedRelayUrl: string,
   catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+  },
 ): string[] {
+  if (options?.pin?.trim() || options?.trustDomain === "self-hosted") return [];
   const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
     allowInsecureHttp: true,
   })?.toLowerCase();
   if (!normalizedFailed) return [];
 
-  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
-  const matched = catalog.find(
-    (node) => node.tier === "official" && node.url.toLowerCase() === normalizedFailed,
-  );
-  const isOfficialDefault = normalizedFailed === officialDefaultLower;
-  if (!matched && !isOfficialDefault) {
+  const isOfficial =
+    options?.trustDomain === "official" || isKnownOfficialRelayV2Url(normalizedFailed, catalog);
+  if (!isOfficial) {
     return [];
   }
 
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
   const siblings: string[] = [];
   const seen = new Set<string>([normalizedFailed]);
 

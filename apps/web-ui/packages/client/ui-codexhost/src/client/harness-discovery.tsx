@@ -186,8 +186,8 @@ export function registerHarnessDiscovery(ctx: Context): void {
   };
   const notify = (id: SessionId, text: string) => input(id)?.notify("error", text);
   const keyOf = (id: SessionId) => {
-    const blank = Boolean(ctx.sessions.list.getSnapshot().byId[id]?.blank);
-    return `${generation}\0${connectionStateOf(id) ?? ""}\0${harnessIdOf(id) ?? ""}\0${blank ? "1" : "0"}`;
+    const session = ctx.sessions.list.getSnapshot().byId[id];
+    return `${generation}\0${connectionStateOf(id) ?? ""}\0${harnessIdOf(id) ?? ""}\0${session?.blank ? `draft:${session.cwd ?? ""}` : "thread"}`;
   };
   const cache = new SessionCatalogCache<CommandSnapshot>({
     keyOf,

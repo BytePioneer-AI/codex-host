@@ -10487,21 +10487,19 @@ export class AppServerHost {
     );
   }
 
-  /**
-   * Official Codex Skills for a draft that has no Thread yet. The workspace comes
-   * from the draft, so nothing is started or resumed; without one the catalog is empty.
-   */
+  /** Query the owning Host without creating a Thread or assigning a workspace. */
   async #inspectOfficialDraftSkills(request: JsonRpcRequest, cwd?: string): Promise<void> {
-    let catalog = nativeDraftSkillCommands({ data: [] });
-    if (cwd) {
-      try {
-        const response = await this.#requestOfficial("skills/list", { cwds: [cwd] });
-        if (isRecord(response.error)) throw new Error(String(response.error.message));
-        catalog = nativeDraftSkillCommands(isRecord(response.result) ? response.result : {});
-      } catch (error) {
-        this.#diagnose(error);
-        catalog = { ...catalog, warnings: [`Codex Skills unavailable: ${errorMessage(error)}`] };
-      }
+    let catalog;
+    try {
+      const response = await this.#requestOfficial("skills/list", { cwds: [cwd ?? os.homedir()] });
+      if (isRecord(response.error)) throw new Error(String(response.error.message));
+      catalog = nativeDraftSkillCommands(isRecord(response.result) ? response.result : {}, !cwd);
+    } catch (error) {
+      this.#diagnose(error);
+      catalog = {
+        ...nativeDraftSkillCommands({ data: [] }),
+        warnings: [`Codex Skills unavailable: ${errorMessage(error)}`],
+      };
     }
     await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(catalog) }));
   }

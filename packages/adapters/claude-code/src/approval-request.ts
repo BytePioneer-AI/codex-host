@@ -1,4 +1,5 @@
 import type { CanUseTool, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
+import { redactMultilineSecrets } from "@codexhost/harness-adapter";
 import type { ClaudeApprovalRequest, ClaudeApprovalSuggestionScope } from "./transport.js";
 
 const APPROVAL_TITLE_MAX_LENGTH = 120;
@@ -16,6 +17,10 @@ function boundedDisplayText(value: unknown, maxLength: number): string | null {
   if (typeof value !== "string") return null;
   const text = value.trim();
   return text.length > 0 && text.length <= maxLength ? text : null;
+}
+
+function previewPrefix(text: string, maxLength: number): string {
+  return text.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/u, "");
 }
 
 const SESSION_PERMISSION_DESTINATIONS = new Set(["session", "cliArg"]);
@@ -84,19 +89,18 @@ export function parseApprovalRequest(
   options: Parameters<CanUseTool>[2],
   agentLabel?: string,
 ): ClaudeApprovalRequest | null {
+  const isShell = toolName === "Bash" || toolName === "PowerShell";
   const toolTitle = [options.title, options.displayName, options.description, toolName]
     .map((value) => boundedDisplayText(value, APPROVAL_TITLE_MAX_LENGTH))
     .find((value): value is string => value !== null);
   if (!toolTitle) return null;
+  const displayTitle = isShell ? redactMultilineSecrets(toolTitle).trim() || toolName : toolTitle;
   // Name the Workflow agent asking, since several agents may ask for the same tool at once.
-  const title = agentLabel
-    ? `${agentLabel}: ${toolTitle}`.slice(0, APPROVAL_TITLE_MAX_LENGTH)
-    : toolTitle;
-  // The SDK may send only a tool name for shell approvals. Use the actual command as the preview.
-  const command =
-    (toolName === "Bash" || toolName === "PowerShell") && typeof input.command === "string"
-      ? input.command.trim()
-      : "";
+  const title = previewPrefix(
+    agentLabel ? `${agentLabel}: ${displayTitle}` : displayTitle,
+    APPROVAL_TITLE_MAX_LENGTH,
+  );
+  const command = isShell && typeof input.command === "string" ? input.command.trim() : "";
   // A shell approval shares one preview limit between the command and the SDK description.
   let description = boundedDisplayText(
     options.description,
@@ -107,9 +111,13 @@ export function parseApprovalRequest(
       description && description !== command && description !== toolTitle
         ? `${command}\n\n${description}`
         : command;
-    if (description.length > APPROVAL_DESCRIPTION_MAX_LENGTH) {
-      description = `${description.slice(0, APPROVAL_DESCRIPTION_MAX_LENGTH - 1)}…`;
-    }
+  }
+  // Only a redacted display preview crosses the Adapter boundary; the pending input stays intact.
+  if (isShell && description) {
+    description = redactMultilineSecrets(description);
+  }
+  if (description && description.length > APPROVAL_DESCRIPTION_MAX_LENGTH) {
+    description = `${previewPrefix(description, APPROVAL_DESCRIPTION_MAX_LENGTH - 1)}…`;
   }
   const suggestedScope = permissionSuggestionScope(options.suggestions);
   return {

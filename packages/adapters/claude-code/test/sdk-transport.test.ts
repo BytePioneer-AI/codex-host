@@ -2304,7 +2304,7 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     },
     {
       shell: "PowerShell",
-      command: `Write-Output ${"x".repeat(600)}`,
+      command: `Write-Output ${"x".repeat(8200)}`,
       displayedCommand: `Write-Output ${"x".repeat(486)}…`,
     },
     {
@@ -2312,6 +2312,24 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       command: "ls",
       sdkDescription: "x".repeat(600),
       displayedCommand: `ls\n\n${"x".repeat(495)}…`,
+    },
+    {
+      shell: "Bash",
+      command: "ls",
+      sdkDescription: `${"x".repeat(494)}😀${"x".repeat(110)}`,
+      displayedCommand: `ls\n\n${"x".repeat(494)}…`,
+    },
+    {
+      shell: "Bash",
+      command:
+        "API_TOKEN=synthetic-credential curl https://example.test/?token=synthetic-url\nprintf done",
+      displayedCommand:
+        "API_TOKEN=[redacted] curl https://example.test/?token=[redacted]\nprintf done",
+    },
+    {
+      shell: "PowerShell",
+      command: "Invoke-Example -Token 'synthetic-token' -Password:'synthetic-password'",
+      displayedCommand: "Invoke-Example -Token [redacted] -Password:[redacted]",
     },
   ];
 

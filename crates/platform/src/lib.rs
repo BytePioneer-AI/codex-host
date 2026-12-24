@@ -82,6 +82,11 @@ pub use process_identity::{
     ProcessIdentity, ProcessIdentityExpectation, observe_expected_process_identity,
     observe_process_identity, process_identity, process_instance,
 };
+mod desktop_shell_runtime;
+pub use desktop_shell_runtime::{
+    DesktopShellRuntimeManifest, RUNTIME_CACHE_DIR_ENV, RUNTIME_INSTALL_LOCK_FILE,
+    RUNTIME_MANIFEST_RELATIVE, RUNTIME_READY_FILE, current_runtime_target, runtime_cache_root,
+};
 mod process_supervision;
 mod process_termination;
 mod proxy_environment;

@@ -239,6 +239,29 @@ it("restores an earlier completed request after a manual App turn without claimi
   expect(await dispatchBoundary(home, id, false)).toMatchObject({ afterStep: 7 });
 });
 
+it("ignores an unrelated browser subagent notice after the final reply", async () => {
+  const { save, bind, retry, index, home, file } = await createTurn();
+  await bind(false);
+  const sender = randomUUID();
+  index
+    .prepare(
+      "INSERT INTO conversation_summaries VALUES (?,'CASCADE_RUN_STATUS_IDLE',0,1,0,?,?,?,0,'[]',NULL)",
+    )
+    .run(sender, id, -1, "browser");
+  const notice = {
+    step_index: 6,
+    type: "SYSTEM_MESSAGE",
+    source: "SYSTEM",
+    status: "DONE",
+    content:
+      "[Message] timestamp=2026-12-24T09:56:30Z sender=" +
+      sender +
+      " priority=MESSAGE_PRIORITY_HIGH content=Browser subagent completed",
+  };
+  await save(call, doneA, doneB, final, notice);
+  expect(await retry()).toMatchObject(success);
+});
+
 it("recovers a missing Stop on a wrapped system prompt only for a matching native input", async () => {
   const { db, save, home, file, bind, retry } = await createTurn();
   await bind(false);

@@ -186,6 +186,7 @@ export type InputSlice = {
   inputStep: number;
   notices: ReadonlyMap<number, TurnNotice>;
   systemInput: boolean;
+  ignoredPeers?: ReadonlySet<string>;
 };
 
 // Stop and interrupt must both see the native inputs ahead of the transcript.
@@ -193,7 +194,7 @@ export type InputSlice = {
 export function ownsSlice(
   db: DatabaseSync,
   { conversationId, marker }: { conversationId: string; marker: string },
-  { inputStep, notices, systemInput }: InputSlice,
+  { inputStep, notices, systemInput, ignoredPeers }: InputSlice,
   through: number,
   strict = false,
 ) {
@@ -262,7 +263,7 @@ export function ownsSlice(
     }
     const event = systemMessage(row.payload);
     if (!event) return false;
-    if (event.peer) return false;
+    if (event.peer && !ignoredPeers?.has(event.sender ?? "")) return false;
   }
   return found && matched === notices.size;
 }
@@ -385,6 +386,7 @@ export async function executorConfirms(
     reminders: number[];
     terminal: unknown;
     last: number;
+    ignoredPeers?: ReadonlySet<string>;
   },
   reason: "cancelled" | "normal" | "failed",
 ): Promise<boolean> {

@@ -83,6 +83,34 @@ export function missingConversation(home: string, id: string) {
   return absent(join(home, ".gemini", "antigravity", "conversations", id + ".db"));
 }
 
+// Browser subagents are indexed as direct children of the root conversation.
+// This lets transcript scanning distinguish their completion notices from a
+// genuine agent continuation when the child has no matching native event in
+// the parent database.
+export async function knownChild(home: string, parent: string, child: string) {
+  const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
+  const info = await optionalLstat(path);
+  if (!info?.isFile() || relative(path, await realpath(path))) return false;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const columns = new Set(
+      db.prepare("PRAGMA table_info(conversation_summaries)").all().map((c) => c.name),
+    );
+    if (!columns.has("parent_conversation_id")) return false;
+    const killed = columns.has("killed") ? " AND coalesce(killed,0)=0" : "";
+    return !!db
+      .prepare(
+        "SELECT 1 FROM conversation_summaries WHERE conversation_id=? AND parent_conversation_id=?" +
+          killed +
+          " LIMIT 1",
+      )
+      .get(child, parent);
+  } finally {
+    db.close();
+  }
+}
+
 // Legacy transcript-only profiles have no independent native executor evidence.
 export async function transcriptOnly(home: string, id: string) {
   return (

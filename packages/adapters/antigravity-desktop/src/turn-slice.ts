@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { readStableFiles } from "@codexhost/harness-adapter/session-import";
 import { continuationNotice } from "./cancel.js";
 import { relocatedInput, withConversation } from "./native-acceptance.js";
-import { missingConversation } from "./native-activity.js";
+import { knownChild, missingConversation } from "./native-activity.js";
 import { confirmedTask } from "./native-messages.js";
 import { inputPrompt, peerHeader, promptBody, turnInput } from "./transcript-step.js";
 import { TranscriptTurn } from "./transcript-turn.js";
@@ -76,6 +76,7 @@ export async function scanTurn(home: string, path: string, pending: TurnBinding,
   let errors = 0;
   let replay = false;
   let message: string | undefined;
+  const ignoredPeers = new Set<string>();
   let boundary: {
     nextInput?: number;
     nextText?: string;
@@ -166,6 +167,16 @@ export async function scanTurn(home: string, path: string, pending: TurnBinding,
           turn.wake(index, notice);
           continue;
         }
+        // A transcript can contain a completion from a browser subagent after
+        // the parent has already produced its final reply. The child is listed
+        // in the Desktop summary, while its message has no parent executor
+        // event. Ignore that known child notice. Unknown peers remain a
+        // boundary so the existing safety checks keep their fail-closed rule.
+        const sender = peer?.match(/ sender=(\S+) /u)?.[1];
+        if (peer && sender && (await knownChild(home, id, sender))) {
+          ignoredPeers.add(sender);
+          continue;
+        }
         if (!peer && (step.type !== "USER_INPUT" || step.source !== "USER_EXPLICIT")) return;
         const nextText = manualText(step);
         if (recover && (!nextText || index !== turn.last + 1)) return;
@@ -181,7 +192,7 @@ export async function scanTurn(home: string, path: string, pending: TurnBinding,
     if (!turn || (replay && !message)) return;
     if (message) turn = new TranscriptTurn(id, turn.inputStep);
     const snapshot = await turn.snapshot(home);
-    return { turn, text, message, systemInput, ...snapshot, ...boundary };
+    return { turn, text, message, systemInput, ignoredPeers, ...snapshot, ...boundary };
   } finally {
     lines.close();
     stream.destroy();

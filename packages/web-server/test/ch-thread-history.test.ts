@@ -176,7 +176,7 @@ it("projects only native speech in order, with live and reopened history sharing
   const users = (view: ChThreadHistory) =>
     view.log.events.filter((event) => event.type === "user/message");
   await live.refresh();
-  assert.deepEqual(read(live).messages, []);
+  assert.equal(read(live), undefined);
   assert.deepEqual(users(live), []);
   materialized = true;
   entries.push(spokenRequest);
@@ -271,6 +271,54 @@ it("projects only native speech in order, with live and reopened history sharing
   );
   assert.equal(users(olderHost).length, 1);
 });
+
+for (const load of ["loadOlder", "prefetchOlder"] as const) {
+  it(`preserves published speech when ${load} cannot yet read the older timeline window`, async () => {
+    const host = new FakeChChannel();
+    const row = host.add("voice-pagination", "/project");
+    row.modelProvider = "openai";
+    row.turns = turns(6);
+    const speech = (id: string) => ({
+      type: "realtime",
+      item: { id, type: "transcriptSegment", realtimeSessionId: "call", role: "user", text: id },
+    });
+    const entries = row.turns.flatMap(({ id }) => [
+      { type: "turnStarted", turnId: id },
+      speech(id),
+      { type: "turnCompleted", turnId: id },
+    ]);
+    const request = host.request.bind(host);
+    let window: "tail" | "fault" | "complete" = "tail";
+    let failedRead = false;
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method !== "thread/timeline/list") return request<T>(method, params);
+      if (window === "fault") {
+        failedRead = true;
+        if (load === "loadOlder") throw new RpcError("host/rejected", "Timeline timed out.");
+      }
+      return { data: window === "complete" ? entries : entries.slice(3), nextCursor: null } as T;
+    };
+    const view = new ChThreadHistory(host, row, "codex", () => {});
+    const read = () =>
+      view.log.projections[WEB_REALTIME_TRANSCRIPT_PROJECTION] as WebRealtimeTranscriptProjection;
+    await view.refresh();
+    const before = structuredClone(read());
+    assert.equal(before.messages.length, 5);
+    window = "fault";
+    await view[load]();
+    assert.equal(failedRead, true);
+    assert.equal(view.thread.turns[0]?.id, "turn-0");
+    assert.ok(view.log.events.some((event) => JSON.stringify(event.data).includes("Question 0")));
+    assert.deepEqual(read(), before);
+    window = "complete";
+    await view.refresh();
+    assert.deepEqual(
+      read().messages.map(({ text }) => text),
+      row.turns.map(({ id }) => id),
+    );
+    assert.deepEqual(read().messages.slice(1), before.messages);
+  });
+}
 
 it("opens only the latest five full Turns, then pages backwards without renumbering the tail", async () => {
   const { host, row, view } = fixture();

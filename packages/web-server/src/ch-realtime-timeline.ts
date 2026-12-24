@@ -28,12 +28,14 @@ type Page = {
 export class ChRealtimeTimeline {
   private pages: Page[] = [];
   private unavailable = false;
+  private stale = false;
   private head: string | undefined;
   private pending = Promise.resolve();
 
   constructor(
     private readonly host: ChHostClient,
     private readonly threadId: string,
+    private readonly invalidate?: () => void,
   ) {}
 
   refresh(oldestTurnId: string | undefined, force = false): Promise<void> {
@@ -51,7 +53,11 @@ export class ChRealtimeTimeline {
       )
     )
       oldestTurnId = heldHead;
-    if (this.unavailable || (!force && this.pages.length && this.head === oldestTurnId)) return;
+    if (
+      this.unavailable ||
+      (!force && !this.stale && this.pages.length && this.head === oldestTurnId)
+    )
+      return;
     const pages: Page[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
@@ -71,11 +77,15 @@ export class ChRealtimeTimeline {
           else if (foundWindow && entry?.type === "turnCompleted") {
             this.pages = pages;
             this.head = oldestTurnId;
+            this.stale = false;
             return;
           }
         }
         cursor = page.nextCursor;
-        if (cursor && seenCursors.has(cursor)) return;
+        if (cursor && seenCursors.has(cursor)) {
+          this.markStale();
+          return;
+        }
         if (cursor) seenCursors.add(cursor);
       } while (cursor);
     } catch (error) {
@@ -88,11 +98,25 @@ export class ChRealtimeTimeline {
             error.message !== "thread/timeline/list is not supported yet"))
       ) {
         this.unavailable = true;
+      } else {
+        this.markStale();
       }
+      return;
+    }
+    if (!foundWindow) {
+      this.markStale();
       return;
     }
     this.pages = pages;
     this.head = oldestTurnId;
+    this.stale = false;
+  }
+
+  private markStale(): void {
+    if (this.stale) return;
+    this.stale = true;
+    // One follow-up read per failure streak, through the followed Thread scheduler.
+    this.invalidate?.();
   }
 
   project(
@@ -100,7 +124,7 @@ export class ChRealtimeTimeline {
     turns: readonly ChTurn[],
     turnBoundary: (id: string, type: Boundary["type"]) => number | undefined,
     itemSequence: (turnId: string, itemId: string) => number | undefined,
-  ): WebRealtimeTranscriptProjection {
+  ): WebRealtimeTranscriptProjection | undefined {
     type Message = WebRealtimeTranscriptProjection["messages"][number];
     const messages: Message[] = [];
     const fallback = (turnId: string, item: ChItem, afterSeq: number): Message | undefined => {
@@ -120,12 +144,13 @@ export class ChRealtimeTimeline {
       return { messages };
     }
 
+    if (this.stale || !this.pages.length) return undefined;
     const entries = this.pages.flatMap((page) => page.data);
     const oldestTurnId = turns[0]?.id;
     const start = entries.findIndex(
       (entry) => entry.type === "turnStarted" && entry.turnId === oldestTurnId,
     );
-    if (oldestTurnId !== undefined && start < 0) return { messages };
+    if (oldestTurnId !== undefined && start < 0) return undefined;
     let index = start;
     while (index > 0 && entries[index - 1]?.type !== "turnCompleted") index--;
 

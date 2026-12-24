@@ -47,8 +47,13 @@ export function registerRealtimeVoice(ctx: Context, realtimeVoice: RealtimeVoice
       const selected = Object.values(current).find(
         (row) => (row.retainedBy.mainView ?? 0) > 0 && !previous[row.id]?.retainedBy.mainView,
       );
-      previous = current;
       if (selected) realtimeVoice.selectSession(selected.id);
+      else if (!Object.values(current).some((row) => row.retainedBy.mainView)) {
+        const released = Object.values(previous).find((row) => row.retainedBy.mainView);
+        // Binding may already have moved the call away from the released draft.
+        if (released) realtimeVoice.stopSession(released.id);
+      }
+      previous = current;
     });
     window.addEventListener("pagehide", realtimeVoice.stop);
     return () => {

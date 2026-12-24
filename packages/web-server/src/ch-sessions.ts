@@ -1675,11 +1675,8 @@ export class ChSessions {
               ...(this.images ? { images: this.images } : {}),
               ...(this.files ? { files: this.files } : {}),
             }),
-          ...(this.attachments
-            ? {
-                prewarmImages: prewarmNewImages,
-              }
-            : {}),
+          ...(this.attachments ? { prewarmImages: prewarmNewImages } : {}),
+          retryRealtimeTranscript: () => this.realtime?.invalidate(id),
         },
       );
       view = history;

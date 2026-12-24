@@ -386,7 +386,8 @@ export class ChRealtime {
           trigger.turnCompleted ||
           trigger.statusChanged ||
           trigger.configChanged ||
-          trigger.goalChanged)
+          trigger.goalChanged ||
+          trigger.realtimeTranscriptChanged)
       ) {
         this.mergeTrigger(id, trigger);
       }

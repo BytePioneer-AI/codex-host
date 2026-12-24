@@ -159,6 +159,9 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。
   - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
   - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
+- `api.git` 为 Web 扩展提供类型化的只读 Git 查询接口（旧宿主可能省略，扩展应使用可选链检查）：
+  - **只读与能力声明**：`api.git.capabilities` 为冻结对象，声明 `readOnly: true`、允许的 6 个只读方法（`repos`、`status`、`branches`、`log`、`commitFiles`、`diff`），以及 `transports.ssh` 与 `transports.remotePeer` 的独立支持状态；不暴露写操作、凭据或任意命令入口，且返回结果统一强制 `canWrite: false`、`removable: false`。
+  - **会话路由与校验**：所有方法按 `sessionId` 路由到对应本机或远端主机（本机与远端存在同名路径时互不回落），并在客户端与服务端同时执行参数和响应的 Schema 校验、分页边界（`limit <= 200`、`skip <= 100000`）与扩展卸载时的 `AbortSignal` 自动中止；失败时抛出带结构化 `code`、`reason` 与 `transport` 的错误，可区分远端离线（`git/remote-offline`）、权限不足（`git/permission-denied`）、连接不支持（`git/remote-unsupported`）及非仓库目录（`git/not-repo` / `reason: "not-repo"`）。
 - **读取宿主菜单 / 列表 DOM 时须跳过 `aria-hidden="true"` 的装饰节点**：`SlidingListHighlight`（`apps/web-ui/packages/client/ui-primitives`）会在菜单/列表容器首位渲染一个 `<span aria-hidden="true">` 滑动高亮指示条，它不是可交互条目。需要解析宿主菜单结构的 Web 扩展（例如接管输入框的模型与推理等级菜单）应跳过 `aria-hidden="true"` 的子节点，再按语义选择器读取条目：模型列表中的 `[role="none"]` 只是行包装节点，既没有 `aria-checked` 也不绑定选择操作，选中状态与点击都必须落在它内部的 `[role="menuitemradio"]` 按钮上；把包装节点当条目读取或调用 `click()` 选不到模型。按 `children[i]` 固定下标取值、或要求容器内每个子节点都是条目的写法，在装饰节点出现后会直接失效。无法识别结构时应回退宿主原生界面，而不是阻断宿主菜单；宿主私有 DOM 不承诺跨版本兼容。
 
 ## 单实例 Node 后端（`backend`）

@@ -9,5 +9,6 @@ export {
   WebExtensionRpcError,
   type WebNativeExtensionRpcClient,
 } from "./rpc.ts";
+export { WebExtensionGitError } from "./git-readonly.ts";
 export { createWebExtensionApi, type ManagedWebExtensionResources } from "./api.ts";
 export { ExtensionContributionRegistry, resolveContributionTitle } from "./contributions.ts";

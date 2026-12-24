@@ -160,6 +160,7 @@ import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
+import { RemoteGitReadonly } from "./remote-git-readonly.ts";
 import {
   GROUP_ATTACHMENT_DOWNLOAD_PATH,
   GROUP_ATTACHMENT_IMAGE_PATH,
@@ -906,13 +907,16 @@ const roles = new WebRoles(chHost, events, {
   subscribe: (listener) => peerManager.onRolesChange(listener),
 });
 roles.register(rpc);
-new WebGit(
+const webGit = new WebGit(
   {
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
     ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   },
   { dataDir: data, worktreeStorage: chHost },
-).register(rpc);
+);
+webGit.register(rpc);
+const remoteGitReadonly = new RemoteGitReadonly(remoteSessions, webGit);
+remoteGitReadonly.register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),
   uploadGroupAttachment: (...args) => peerAttachments.uploadGroupAttachment(...args),
@@ -1234,6 +1238,7 @@ const server = createWebServer((request, response) => {
         images,
         rpc,
         workspaces,
+        webGit,
         dsh,
         searchCache: sharedWorkspaceSearchCache,
         resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,

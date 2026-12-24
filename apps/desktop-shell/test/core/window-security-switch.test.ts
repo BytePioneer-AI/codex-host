@@ -738,8 +738,7 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     // Simulate window.stop() cancel/timeout: both did-fail-load(-3) and loadURL ERR_ABORTED arrive
     h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", target, true);
     rejectLoad(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 }));
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(h.getPendingSwitch()).toBeNull();
     expect(h.getActiveOrigin()).toBeNull();
@@ -800,8 +799,7 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     // Late ERR_ABORTED from #1 (both did-fail-load and loadURL rejection) must NOT clear #2
     h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", target1, true);
     rejectors[0]!(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 }));
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(h.getPendingSwitch()).toEqual({
       origin: "https://peer-two.example.com/",
@@ -820,6 +818,60 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
 
     expect(h.getPendingSwitch()).toBeNull();
     expect(h.getActiveOrigin()).toBe("https://peer-two.example.com/");
+  });
+
+  it("ignores late did-fail-load(-3) from superseded same-origin retry after #2 navigation starts", async () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const retry1 = "https://same-peer.example.com/#token=attempt-1";
+    const retry2 = "https://same-peer.example.com/#token=attempt-2";
+    const rejectors: Array<(error: unknown) => void> = [];
+    const resolvers: Array<() => void> = [];
+    h.win.loadUrlImpl = () =>
+      new Promise<void>((resolve, reject) => {
+        resolvers.push(resolve);
+        rejectors.push(reject);
+      });
+
+    // Attempt #1 starts navigating to same-peer.example.com
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, retry1, "Workstation", "darwin");
+    h.win.webContents.emit("did-start-navigation", {}, retry1, false, true);
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://same-peer.example.com/",
+      isHome: false,
+      attemptId: 1,
+    });
+
+    // Attempt #2 retries the SAME origin and starts navigating BEFORE #1's abort arrives
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, retry2, "Workstation", "darwin");
+    h.win.webContents.emit("did-start-navigation", {}, retry2, false, true);
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://same-peer.example.com/",
+      isHome: false,
+      attemptId: 2,
+    });
+
+    // Late did-fail-load(-3) and loadURL rejection from #1 arrive AFTER #2 started navigating
+    h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", retry1, true);
+    rejectors[0]!(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Must NOT clear #2's pendingSwitch
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://same-peer.example.com/",
+      isHome: false,
+      attemptId: 2,
+    });
+
+    // Attempt #2 commits cleanly on did-navigate
+    h.win.webContents.url = retry2;
+    h.win.webContents.emit("did-navigate", {}, retry2, 200, "OK");
+    resolvers[1]!();
+    await Promise.resolve();
+
+    expect(h.getPendingSwitch()).toBeNull();
+    expect(h.getActiveOrigin()).toBe("https://same-peer.example.com/");
+    expect(h.win.webContents.sentEvents).toHaveLength(0);
   });
 
   it("commits activeOrigin only on did-navigate and clears it on return-home did-navigate", () => {

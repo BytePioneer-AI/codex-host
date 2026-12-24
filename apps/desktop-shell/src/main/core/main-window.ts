@@ -209,7 +209,6 @@ export class MainWindowController {
   private activeSwitchNavigation: {
     attemptId: number;
     url: string;
-    supersededSameOriginAborts: number;
   } | null = null;
 
   constructor(private readonly cb: MainWindowCallbacks) {}
@@ -417,13 +416,6 @@ export class MainWindowController {
       if (!isMainFrame || isInPlace) {
         return;
       }
-      if (
-        this.activeSwitchNavigation !== null &&
-        this.activeSwitchNavigation.supersededSameOriginAborts > 0 &&
-        isSameWebOrigin(url, this.activeSwitchNavigation.url)
-      ) {
-        this.activeSwitchNavigation.supersededSameOriginAborts = 0;
-      }
       const recovery = mainPageRecoveryUrl(
         this.cb.getPage(),
         this.cb.getHomeLogin(),
@@ -461,26 +453,13 @@ export class MainWindowController {
     });
 
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      if (!isMainFrame) {
+      if (!isMainFrame || errorCode === -3 /* ERR_ABORTED */) {
+        // Untracked -3 events cannot distinguish a superseded same-origin navigation from
+        // the current attempt; abort attribution is handled exclusively by the per-attempt
+        // `loadURL()` promise rejection in `navigate()`.
         return;
       }
       const failedUrl = validatedURL || null;
-      if (errorCode === -3 /* ERR_ABORTED */) {
-        const active = this.activeSwitchNavigation;
-        if (!active) {
-          return;
-        }
-        if (failedUrl && !isSameWebOrigin(failedUrl, active.url)) {
-          return;
-        }
-        if (active.supersededSameOriginAborts > 0) {
-          active.supersededSameOriginAborts -= 1;
-          return;
-        }
-        this.activeSwitchNavigation = null;
-        this.cb.onPendingSwitchAborted?.(active.attemptId, failedUrl);
-        return;
-      }
       const active = this.activeSwitchNavigation;
       const matchingAttemptId =
         active && (!failedUrl || isSameWebOrigin(failedUrl, active.url)) ? active.attemptId : null;
@@ -598,16 +577,10 @@ export class MainWindowController {
     if (!win) {
       return;
     }
-    const previous = this.activeSwitchNavigation;
     if (switchAttemptId !== null) {
-      const supersededSameOriginAborts =
-        previous !== null && isSameWebOrigin(previous.url, url)
-          ? previous.supersededSameOriginAborts + 1
-          : 0;
       this.activeSwitchNavigation = {
         attemptId: switchAttemptId,
         url,
-        supersededSameOriginAborts,
       };
     } else {
       this.activeSwitchNavigation = null;

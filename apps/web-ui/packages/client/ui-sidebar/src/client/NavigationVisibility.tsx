@@ -1,21 +1,40 @@
 /**
- * Per-browser choice of which global navigation rows (panel rows and primary
- * actions below New Session) stay in the sidebar. Hidden entries keep their
+ * Per-browser order and visibility of global navigation rows (panel rows and primary
+ * actions below New Session). Hidden entries keep their
  * registrations, so their pages stay reachable from other entry points (the
  * plugin center, Settings); only the sidebar row is dropped.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import { Menu } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { SidebarNavigationEntry } from "./contract/slots.ts";
+import type { SidebarNavigationEntry, SidebarPanelMetadata } from "./contract/slots.ts";
 import sidebarCss from "./SidebarRoot.module.css";
 
 /** localStorage key holding the JSON array of hidden entry ids. */
 export const HIDDEN_ENTRIES_STORAGE_KEY = "codexhost.sidebar.hiddenEntries";
 
-function readHiddenEntries(): readonly string[] {
+export const ENTRY_ORDER_STORAGE_KEY = "codexhost.sidebar.entryOrder";
+
+/** Unranked registrations follow saved entries in their original slot order. */
+export function orderedNavigation(
+  panels: readonly SidebarPanelMetadata[],
+  actions: readonly SidebarNavigationEntry[],
+  order: readonly string[],
+) {
+  const entries = [
+    ...panels.map((entry) => ({ ...entry, kind: "panel" as const })),
+    ...actions.map((entry) => ({ ...entry, kind: "action" as const })),
+  ];
+  if (order.length === 0) return entries;
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return entries.sort(
+    (a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length),
+  );
+}
+
+function readIds(key: string): readonly string[] {
   try {
-    const raw = window.localStorage.getItem(HIDDEN_ENTRIES_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     const parsed: unknown = raw === null ? [] : JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
   } catch {
@@ -23,9 +42,9 @@ function readHiddenEntries(): readonly string[] {
   }
 }
 
-function writeHiddenEntries(hidden: ReadonlySet<string>): void {
+function writeIds(key: string, ids: readonly string[]): void {
   try {
-    window.localStorage.setItem(HIDDEN_ENTRIES_STORAGE_KEY, JSON.stringify([...hidden]));
+    window.localStorage.setItem(key, JSON.stringify(ids));
   } catch {
     // Ignore storage errors in restricted environments.
   }
@@ -64,27 +83,39 @@ function focusTargetBeforeMenu(): HTMLElement | null {
 /** Shared reactive store backing sidebar filtering, Settings rows, and desktop context menu. */
 export interface NavigationVisibilityStore {
   readonly store: ObservableSnapshot<ReadonlySet<string>>;
+  readonly order: ObservableSnapshot<readonly string[]>;
+  setOrder: (ids: readonly string[]) => void;
   toggle: (id: string) => void;
   setVisible: (id: string, visible: boolean) => void;
   reset: () => void;
-  syncFromStorage: () => void;
+  syncFromStorage: (key: string | null) => void;
 }
 
 /**
- * Create the browser-local store for hidden sidebar navigation entry ids.
+ * Create the browser-local store for sidebar navigation preferences.
  * @returns reactive store and mutation helpers.
  */
 export function createNavigationVisibilityStore(): NavigationVisibilityStore {
-  const store = createSnapshotStore<ReadonlySet<string>>(new Set(readHiddenEntries()));
+  const store = createSnapshotStore<ReadonlySet<string>>(
+    new Set(readIds(HIDDEN_ENTRIES_STORAGE_KEY)),
+  );
+
+  const order = createSnapshotStore(readIds(ENTRY_ORDER_STORAGE_KEY));
+  const setOrder = (ids: readonly string[]): void => {
+    writeIds(ENTRY_ORDER_STORAGE_KEY, ids);
+    order.set(ids);
+  };
 
   const update = (next: Set<string>): void => {
     if (setsEqual(store.getSnapshot(), next)) return;
-    writeHiddenEntries(next);
+    writeIds(HIDDEN_ENTRIES_STORAGE_KEY, [...next]);
     store.set(next);
   };
 
   return {
     store,
+    order,
+    setOrder,
     toggle: (id) => {
       const next = new Set(store.getSnapshot());
       if (!next.delete(id)) next.add(id);
@@ -98,9 +129,13 @@ export function createNavigationVisibilityStore(): NavigationVisibilityStore {
     },
     reset: () => {
       update(new Set());
+      setOrder([]);
     },
-    syncFromStorage: () => {
-      const next = new Set(readHiddenEntries());
+    syncFromStorage: (key) => {
+      if (key === null || key === ENTRY_ORDER_STORAGE_KEY)
+        order.set(readIds(ENTRY_ORDER_STORAGE_KEY));
+      if (key !== null && key !== HIDDEN_ENTRIES_STORAGE_KEY) return;
+      const next = new Set(readIds(HIDDEN_ENTRIES_STORAGE_KEY));
       if (!setsEqual(store.getSnapshot(), next)) {
         store.set(next);
       }

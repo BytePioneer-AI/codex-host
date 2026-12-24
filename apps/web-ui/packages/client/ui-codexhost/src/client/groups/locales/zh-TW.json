@@ -772,6 +772,7 @@
   "timeline.replyingTo": "回覆 #{seq} {sender}",
   "timeline.runningMany": "{names} 正在執行…",
   "timeline.runningOne": "{name} 正在執行…",
+  "timeline.scheduleBadge": "排程 · {name}",
   "timeline.steerReceiptInserted": "已插話 {name}",
   "timeline.steerReceiptQueued": "已排隊 {name}",
   "timeline.steerReceiptUnconfirmed": "插話未確認（{name}）",

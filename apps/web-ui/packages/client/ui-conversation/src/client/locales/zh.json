@@ -220,8 +220,6 @@
   "hero.chooseWorkspace": "选择工作区",
   "hero.headline": "今天想做点什么？",
   "hero.noWorkspace": "不选择工作区",
-  "hero.preview": "Web",
-  "hero.previewDesktop": "CH Desktop",
   "hint.goal": "输入目标，智能体将持续执行",
   "hint.goal.active": "当前目标进行中。可输入 edit 修改 / pause 暂停 / resume 继续 / clear 清除",
   "hint.plan": "描述你的任务以生成计划",

@@ -1337,8 +1337,9 @@ export class RemoteRelay {
       serverVersionUpdated: (version) => {
         if (isCurrent() && node === undefined) {
           const trimmed = version.trim();
-          if (trimmed.length > 0) {
+          if (trimmed.length > 0 && this.v2CustomServerVersion !== trimmed) {
             this.v2CustomServerVersion = trimmed;
+            this.v2Options?.onStateChanged?.();
           }
         }
       },
@@ -1358,6 +1359,7 @@ export class RemoteRelay {
       ) => {
         if (!isCurrent()) return;
         this.clearV2OptimizeTimer();
+        this.v2CustomServerVersion = undefined;
         this.state = {
           status: "connecting",
           protocol: "v2",
@@ -1614,8 +1616,9 @@ export class RemoteRelay {
         if (!trimmed) return;
         if (this.pendingV2Migration === pending) {
           pending.serverVersion = trimmed;
-        } else if (isPromotedActive()) {
+        } else if (isPromotedActive() && this.v2CustomServerVersion !== trimmed) {
           this.v2CustomServerVersion = trimmed;
+          this.v2Options?.onStateChanged?.();
         }
       },
       quotaWarning: ({ retryAfterMs }) => {
@@ -1660,8 +1663,10 @@ export class RemoteRelay {
           ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
         };
         if (this.pendingV2Migration === pending) {
+          pending.serverVersion = undefined;
           pending.state = nextState;
         } else if (isPromotedActive()) {
+          this.v2CustomServerVersion = undefined;
           this.state = nextState;
         }
       },

@@ -463,6 +463,8 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     const binDir = path.join(root, "bin");
     const fakeSystemdDir = path.join(root, "run-systemd");
     const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeUpdaterService = path.join(root, "codexhost-relay-v2-updater.service");
+    const fakeUpdaterTimer = path.join(root, "codexhost-relay-v2-updater.timer");
     const fakeBinPath = path.join(root, "codexhost-relay-v2");
     const fakeDataDir = path.join(root, "data");
     const callLog = path.join(root, "calls.log");
@@ -502,6 +504,8 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
       `source "${INSTALL_SCRIPT}"
       parse_args --uninstall --data-dir "${fakeDataDir}"
       SERVICE_FILE="${fakeServiceFile}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
       BIN_PATH="${fakeBinPath}"
       SYSTEMD_DIR="${fakeSystemdDir}"
       init_colors
@@ -579,6 +583,8 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     const binDir = path.join(root, "bin");
     const fakeSystemdDir = path.join(root, "run-systemd");
     const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeUpdaterService = path.join(root, "codexhost-relay-v2-updater.service");
+    const fakeUpdaterTimer = path.join(root, "codexhost-relay-v2-updater.timer");
     const fakeBinPath = path.join(root, "codexhost-relay-v2");
     const fakeDataDir = path.join(root, "data");
 
@@ -634,6 +640,8 @@ esac
         `source "${INSTALL_SCRIPT}"
         parse_args --uninstall --data-dir "${fakeDataDir}"
         SERVICE_FILE="${fakeServiceFile}"
+        UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+        UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
         BIN_PATH="${fakeBinPath}"
         SYSTEMD_DIR="${fakeSystemdDir}"
         init_colors
@@ -657,6 +665,8 @@ esac
       `source "${INSTALL_SCRIPT}"
       parse_args --uninstall --data-dir "${fakeDataDir}"
       SERVICE_FILE="${fakeServiceFile}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
       BIN_PATH="${fakeBinPath}"
       SYSTEMD_DIR="${fakeSystemdDir}"
       init_colors
@@ -683,7 +693,18 @@ esac
     await mkdir(fakeSystemdDir, { recursive: true });
     await mkdir(fakeDataDir, { recursive: true });
     await writeFile(fakeServiceFile, "[Unit]\n", "utf8");
-    await writeFile(fakeBinPath, "binary", "utf8");
+    await writeFile(
+      fakeBinPath,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "self-update" && "\${2:-}" == "--help" ]]; then
+  echo "Usage of codexhost-relay-v2 self-update:"
+  exit 0
+fi
+exit 1
+`,
+      "utf8",
+    );
+    await chmodAsync(fakeBinPath, 0o755);
     await writeFile(fakeBakPath, "old-binary", "utf8");
     await writeFile(callLog, "", "utf8");
 
@@ -767,9 +788,40 @@ esac
         .status,
     ).toBe(0);
 
-    // 4. --uninstall stops/disables updater timer and deletes unit files + .bak
+    // 4. Legacy binary without self-update skips timer and removes stale updater unit files
+    const oldBinPath = path.join(root, "codexhost-relay-v2-old");
+    await writeFile(oldBinPath, "#!/usr/bin/env bash\necho 0.50.0\n", "utf8");
+    await chmodAsync(oldBinPath, 0o755);
     await writeFile(fakeUpdaterService, "[Unit]\n", "utf8");
     await writeFile(fakeUpdaterTimer, "[Timer]\n", "utf8");
+    await writeFile(callLog, "", "utf8");
+    const legacyRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args
+      BIN_PATH="${oldBinPath}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      DOCKERENV_FILE="${root}/nonexistent-dockerenv"
+      CONTAINERENV_FILE="${root}/nonexistent-containerenv"
+      CGROUP_FILE="${root}/nonexistent-cgroup"
+      container=""
+      configure_auto_update_timer
+      printf 'ACTIVE=%s\n' "$AUTO_UPDATE_ACTIVE"`,
+      { binDir },
+    );
+    expect(legacyRes.status, legacyRes.stderr).toBe(0);
+    expect(legacyRes.stdout.trim()).toBe("ACTIVE=0");
+    expect(legacyRes.stderr).toContain("does not support self-update");
+    expect(
+      runSnippet(`test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}"`, { binDir })
+        .status,
+    ).toBe(0);
+
+    // 5. --uninstall stops updater timer, updater service, then main service and deletes unit files + .bak + lock
+    const fakeLockPath = `${fakeBinPath}.update.lock`;
+    await writeFile(fakeUpdaterService, "[Unit]\n", "utf8");
+    await writeFile(fakeUpdaterTimer, "[Timer]\n", "utf8");
+    await writeFile(fakeLockPath, "", "utf8");
     await writeFile(callLog, "", "utf8");
     const uninstallRes = runSnippet(
       `source "${INSTALL_SCRIPT}"
@@ -785,13 +837,154 @@ esac
     );
     expect(uninstallRes.status, uninstallRes.stderr).toBe(0);
     const calls = (await readFile(callLog, "utf8")).trim().split("\n");
-    expect(calls).toContain("systemctl stop codexhost-relay-v2-updater.timer");
-    expect(calls).toContain("systemctl disable codexhost-relay-v2-updater.timer");
+    expect(calls).toEqual([
+      "systemctl stop codexhost-relay-v2-updater.timer",
+      "systemctl disable codexhost-relay-v2-updater.timer",
+      "systemctl stop codexhost-relay-v2-updater.service",
+      "systemctl stop codexhost-relay-v2",
+      "systemctl disable codexhost-relay-v2",
+      "systemctl daemon-reload",
+    ]);
     expect(
       runSnippet(
-        `test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}" && test ! -e "${fakeBakPath}"`,
+        `test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}" && test ! -e "${fakeBakPath}" && test ! -e "${fakeLockPath}"`,
         { binDir },
       ).status,
     ).toBe(0);
+  });
+
+  it("preserves existing ExecStart configuration (--domain, --proxy, port, data-dir) in --upgrade mode", async () => {
+    const root = await makeTempWorkspace();
+    const { binDir } = await createCurlStub(root, {
+      "GET https://relay.example.com:8443/v2/info": {
+        ok: true,
+        body: '{"protocol":2,"version":"0.60.0","features":["e2ee"]}',
+      },
+      "GET http://127.0.0.1:9090/v2/info": {
+        ok: true,
+        body: '{"protocol":2,"version":"0.60.0","features":["e2ee"]}',
+      },
+    });
+    const fakeSystemdDir = path.join(root, "run-systemd");
+    const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeUpdaterService = path.join(root, "codexhost-relay-v2-updater.service");
+    const fakeUpdaterTimer = path.join(root, "codexhost-relay-v2-updater.timer");
+    const fakeBinPath = path.join(root, "codexhost-relay-v2");
+    const callLog = path.join(root, "systemctl.log");
+
+    await mkdir(fakeSystemdDir, { recursive: true });
+    await writeFile(callLog, "", "utf8");
+    await writeFile(
+      fakeBinPath,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "self-update" && "\${2:-}" == "--help" ]]; then
+  echo "Usage of codexhost-relay-v2 self-update:"
+  exit 0
+fi
+exit 1
+`,
+      "utf8",
+    );
+    await chmodAsync(fakeBinPath, 0o755);
+
+    const systemctlStub = path.join(binDir, "systemctl");
+    await writeFile(
+      systemctlStub,
+      `#!/usr/bin/env bash\nprintf 'systemctl %s\\n' "$*" >> "${callLog}"\n`,
+      "utf8",
+    );
+    await chmodAsync(systemctlStub, 0o755);
+
+    // Domain mode with custom port and custom data-dir
+    const domainUnit = `[Unit]
+Description=CodexHost Relay v2
+
+[Service]
+ExecStart=${fakeBinPath} --listen :8443 --data-dir "/srv/custom relay" --tls-domain relay.example.com --acme-http-listen :80 --public-url https://relay.example.com:8443
+`;
+    await writeFile(fakeServiceFile, domainUnit, "utf8");
+
+    const upgradeDomain = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --upgrade
+      SERVICE_FILE="${fakeServiceFile}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      BIN_PATH="${fakeBinPath}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      DOCKERENV_FILE="${root}/nonexistent-dockerenv"
+      CONTAINERENV_FILE="${root}/nonexistent-containerenv"
+      CGROUP_FILE="${root}/nonexistent-cgroup"
+      container=""
+      RESOLVED_VERSION="0.60.0"
+      init_colors
+      upgrade_relay`,
+      { binDir },
+    );
+    expect(upgradeDomain.status, upgradeDomain.stderr).toBe(0);
+    expect(upgradeDomain.stdout).toContain("upgraded to v0.60.0 on :8443");
+    expect(upgradeDomain.stdout).toContain(`preserved ${fakeServiceFile}`);
+    expect(await readFile(fakeServiceFile, "utf8")).toBe(domainUnit);
+    const domainCalls = (await readFile(callLog, "utf8")).trim().split("\n");
+    expect(domainCalls).toContain("systemctl restart codexhost-relay-v2");
+    expect(domainCalls).toContain("systemctl enable --now codexhost-relay-v2-updater.timer");
+
+    // Proxy mode with custom loopback port and data-dir
+    const proxyUnit = `[Unit]
+Description=CodexHost Relay v2
+
+[Service]
+ExecStart=${fakeBinPath} --listen 127.0.0.1:9090 --data-dir /opt/relay-data --public-url https://proxy.example.com
+`;
+    await writeFile(fakeServiceFile, proxyUnit, "utf8");
+    await writeFile(callLog, "", "utf8");
+
+    const upgradeProxy = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --upgrade --no-auto-update
+      SERVICE_FILE="${fakeServiceFile}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      BIN_PATH="${fakeBinPath}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      DOCKERENV_FILE="${root}/nonexistent-dockerenv"
+      CONTAINERENV_FILE="${root}/nonexistent-containerenv"
+      CGROUP_FILE="${root}/nonexistent-cgroup"
+      container=""
+      RESOLVED_VERSION="0.60.0"
+      init_colors
+      upgrade_relay
+      printf 'DATA_DIR=%s|MODE=%s|PORT=%s|PUBLIC_URL=%s\\n' "$DATA_DIR" "$MODE" "$PORT" "$PUBLIC_URL"`,
+      { binDir },
+    );
+    expect(upgradeProxy.status, upgradeProxy.stderr).toBe(0);
+    expect(upgradeProxy.stdout).toContain(
+      "DATA_DIR=/opt/relay-data|MODE=proxy|PORT=9090|PUBLIC_URL=https://proxy.example.com",
+    );
+    expect(await readFile(fakeServiceFile, "utf8")).toBe(proxyUnit);
+    expect(
+      runSnippet(`test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}"`, { binDir })
+        .status,
+    ).toBe(0);
+
+    // Rejects --upgrade combined with fresh-install flags
+    const badArgs = runSnippet(
+      `source "${INSTALL_SCRIPT}"; parse_args --upgrade --domain relay.example.com`,
+      { binDir },
+    );
+    expect(badArgs.status).toBe(1);
+    expect(badArgs.stderr).toContain("--upgrade preserves the existing service configuration");
+
+    // Rejects --upgrade when existing service unit is missing
+    await rm(fakeServiceFile, { force: true });
+    const missingUnit = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --upgrade
+      SERVICE_FILE="${fakeServiceFile}"
+      parse_existing_service_config`,
+      { binDir },
+    );
+    expect(missingUnit.status).toBe(1);
+    expect(missingUnit.stderr).toContain("not found");
   });
 });

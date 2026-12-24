@@ -94,7 +94,7 @@ export function ExpandButton({
           }
         }}
       >
-        <IconPanelLeftOutlineRegular className={css.icon} />
+        <IconPanelLeftOutlineRegular size={18} className={css.icon} />
       </Button>
     </Tooltip>
   );

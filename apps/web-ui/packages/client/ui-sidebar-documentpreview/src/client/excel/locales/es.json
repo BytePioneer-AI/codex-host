@@ -1,0 +1,17 @@
+{
+  "charts": "gráficos",
+  "conditionalFormatting": "formato condicional",
+  "encoding": "No se pudo leer esta codificación de texto. Guarda el archivo como UTF-8 o UTF-16 con BOM y reintenta.",
+  "featureSeparator": ", ",
+  "formulaWarning": "Este libro contiene fórmulas. Los resultados mostrados pueden faltar o ser inexactos.",
+  "images": "imágenes",
+  "invalid": "No se pudo abrir esta hoja de cálculo. Revisa su formato, contenido o protección con contraseña.",
+  "language": "es",
+  "loading": "Renderizando documento...",
+  "retry": "Reintentar",
+  "shapes": "formas",
+  "timeout": "Se agotó el tiempo al abrir este libro. Prueba con un archivo más pequeño.",
+  "title": "Hoja de cálculo",
+  "tooLarge": "Este libro supera el límite de tamaño para vista previa.",
+  "unsupportedNotice": "Esta vista previa no admite {features} en este libro. Ábrelo en una aplicación del sistema para disfrutar de la experiencia completa."
+}

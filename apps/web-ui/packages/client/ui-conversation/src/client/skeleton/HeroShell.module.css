@@ -1,6 +1,6 @@
-/* NEW SESSION hero (figma Input_Bottom 75:8208): fish + title, workspace chip
-   above the shared InputBar card. The input itself is InputBar — only stack
-   geometry and the chip live here. */
+/* NEW SESSION hero (figma Input_Bottom 75:8208): centered title and workspace
+   chip above the shared InputBar card. The input itself is InputBar — only
+   stack geometry and the chip live here. */
 
 .root {
   display: flex;
@@ -23,12 +23,11 @@
   overflow: visible;
 }
 
-/* Codex Desktop centered blank-session hero: quiet monochrome mark stacked
-   above a clean 24px/32px tight-tracked headline with generous breathing room. */
+/* Codex Desktop centered blank-session hero: clean 24px/32px tight-tracked
+   headline with generous breathing room. */
 .headline {
   display: flex;
   flex-direction: column;
-  row-gap: 14px;
   align-items: center;
   justify-content: center;
   text-align: center;
@@ -37,96 +36,6 @@
   font-weight: 500;
   letter-spacing: var(--dsw-tracking-heading, -0.02em);
   color: var(--dsw-alias-label-primary);
-}
-
-.titleGroup {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  column-gap: 8px;
-  row-gap: 4px;
-  min-width: 0;
-}
-
-.previewBadge {
-  align-self: center;
-  padding: 1px 7px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0;
-  white-space: nowrap;
-}
-
-.previewBadgeDesktop {
-  display: none;
-}
-
-:global(html[data-codexhost-shell]) .previewBadgeWeb,
-:global(html[data-tauri-shell]) .previewBadgeWeb {
-  display: none;
-}
-
-:global(html[data-codexhost-shell]) .previewBadgeDesktop,
-:global(html[data-tauri-shell]) .previewBadgeDesktop {
-  display: inline;
-}
-
-:global([data-phone]) .fishHitbox,
-:global([data-phone]) .previewBadge {
-  display: none;
-}
-
-/* Keep hover detection on a stationary box while the mark moves within it;
-   hover rules target the hitbox so a slot-occupant mark swims too. */
-.fishHitbox {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-}
-
-/* The swim morph's curves poke slightly past the viewBox edges, so clipping
-   would slice the tail mid-wag. The hero mark stays in the same primary ink
-   as its headline. */
-.fish {
-  display: block;
-  overflow: visible;
-  transform-origin: 50% 60%;
-  color: var(--dsw-alias-label-secondary);
-  opacity: 0.78;
-}
-
-/* Hover swim: a slow continuous sway about the body center — the head
-   (left) lifts as the whale rises, then settles back with a small
-   counter-tilt, like treading water. Negative rotation = head up (the head
-   is the left half; origin 50% 60%). */
-@keyframes hero-fish-swim {
-  0%,
-  100% {
-    transform: none;
-  }
-
-  35% {
-    transform: rotate(-4deg) translate(-0.4px, -0.9px);
-  }
-
-  70% {
-    transform: rotate(1.6deg) translate(0.3px, 0.2px);
-  }
-}
-
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .fishHitbox:hover .fish {
-    animation: hero-fish-swim 1.6s ease-in-out infinite;
-  }
 }
 
 /* Workspace row sits 12px above the input card (figma y80 → y112). */

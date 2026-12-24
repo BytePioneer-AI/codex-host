@@ -361,6 +361,37 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 		return res, err
 	}
 
+	explicitBinaryPath := strings.TrimSpace(opts.BinaryPath) != ""
+	var binPath string
+	if !opts.CheckOnly || explicitBinaryPath {
+		binPath, err = resolveTargetBinaryPath(opts.BinaryPath)
+		if err != nil {
+			return res, err
+		}
+	}
+
+	if !opts.CheckOnly {
+		unlock, err := acquireSelfUpdateLock(binPath + ".update.lock")
+		if err != nil {
+			return res, err
+		}
+		defer unlock()
+	}
+
+	verifyVersion := opts.VerifyBinaryVersion
+	if verifyVersion == nil {
+		verifyVersion = defaultVerifyBinaryVersion
+	}
+
+	if strings.TrimSpace(opts.CurrentVersion) == "" && explicitBinaryPath {
+		targetVer, err := verifyVersion(ctx, binPath)
+		if err != nil {
+			return res, fmt.Errorf("read target binary version from %s: %w", binPath, err)
+		}
+		currentVer = strings.TrimSpace(targetVer)
+		res.CurrentVersion = currentVer
+	}
+
 	allowedHosts := opts.AllowedHosts
 	if len(allowedHosts) == 0 {
 		allowedHosts = DefaultSelfUpdateAllowedHosts
@@ -416,11 +447,6 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 		return res, fmt.Errorf("manifest asset %q size %d is outside allowed bounds [%d, %d]", assetName, asset.Size, minBytes, maxBytes)
 	}
 
-	binPath, err := resolveTargetBinaryPath(opts.BinaryPath)
-	if err != nil {
-		return res, err
-	}
-
 	downloadURLs, err := buildAssetDownloadURLs(manifest, asset, manifestSource, allowedHosts, opts.AllowInsecureHTTP)
 	if err != nil {
 		return res, err
@@ -437,10 +463,6 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 	}()
 	res.DownloadURL = usedURL
 
-	verifyVersion := opts.VerifyBinaryVersion
-	if verifyVersion == nil {
-		verifyVersion = defaultVerifyBinaryVersion
-	}
 	reportedVer, err := verifyVersion(ctx, tmpPath)
 	if err != nil {
 		return res, fmt.Errorf("downloaded binary --version self-check failed: %w", err)

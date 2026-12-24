@@ -21,7 +21,10 @@
     "@deepseek-ai/dsh-client-ui-slots": "*",
     "react": "^19.0.0",
     "clsx": "^2.0.0",
-    "@deepseek-ai/dsh-client-ui-primitives": "*"
+    "@deepseek-ai/dsh-client-ui-primitives": "*",
+    "@dnd-kit/core": "6.3.1",
+    "@dnd-kit/sortable": "10.0.0",
+    "@dnd-kit/utilities": "3.2.2"
   },
   "dsh": {
     "client": {

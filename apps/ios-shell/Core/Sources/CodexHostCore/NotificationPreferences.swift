@@ -110,7 +110,7 @@ public enum ApnsTokenFormatting {
 }
 
 public struct ApnsRegistrationPayload: Codable, Equatable, Hashable, Sendable {
-    public static let officialGatewayUrl = "https://app.chost.dev/v2/push/apns"
+    public static let officialGatewayUrl = "https://push.chost.dev/v2/push/apns"
 
     public enum Action: String, Codable, Equatable, Hashable, Sendable {
         case register

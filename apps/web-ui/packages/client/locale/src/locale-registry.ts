@@ -19,6 +19,13 @@ export const BUILT_IN_LOCALE_ENTRIES = [
   { id: "zh", label: "中文", bcp47: "zh-CN", fallback: "en" },
   { id: "zh-TW", label: "繁體中文", bcp47: "zh-TW", fallback: "zh" },
   { id: "en", label: "English", bcp47: "en" },
+  { id: "ja", label: "日本語", bcp47: "ja", fallback: "en" },
+  { id: "ko", label: "한국어", bcp47: "ko", fallback: "en" },
+  { id: "ru", label: "Русский", bcp47: "ru", fallback: "en" },
+  { id: "es", label: "Español", bcp47: "es", fallback: "en" },
+  { id: "pt-BR", label: "Português (Brasil)", bcp47: "pt-BR", fallback: "en" },
+  { id: "fr", label: "Français", bcp47: "fr", fallback: "en" },
+  { id: "de", label: "Deutsch", bcp47: "de", fallback: "en" },
 ] as const satisfies readonly BuiltInLocaleEntry[];
 
 /** Built-in locale identifiers shipped by the browser client. */

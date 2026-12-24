@@ -41,6 +41,7 @@ export interface RemoteRelayV2Options {
   allDrainingRetryMs?: number | undefined;
   optimizeIntervalMs?: number | undefined;
   optimizeCooldownMs?: number | undefined;
+  onStateChanged?: (() => void) | undefined;
 }
 
 export interface RelaySetConfiguration {

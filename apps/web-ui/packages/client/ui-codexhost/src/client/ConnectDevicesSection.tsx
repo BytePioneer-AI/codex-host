@@ -42,6 +42,7 @@ import {
 import { relayPreparing } from "./RelayControl.tsx";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
+import { subscribeRelayStateChanged } from "./relay-migration-events.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -228,6 +229,11 @@ function ShareThisComputerPanel({
     }, 2_000);
     return () => clearTimeout(timer);
   }, [adapter, relaySettling, view, restored]);
+  useEffect(() => {
+    return subscribeRelayStateChanged(() => {
+      void adapter.accessToken.get().then(restored, () => undefined);
+    });
+  }, [adapter, restored]);
   const refresh = async (): Promise<WebAccessState> => {
     const data = await adapter.accessToken.get();
     restored(data);
@@ -396,8 +402,9 @@ function ShareThisComputerPanel({
         onProbeRelayNodes={
           adapter.accessToken.probeRelayNodes !== undefined
             ? async () => {
-                await adapter.accessToken.probeRelayNodes?.();
-                await refresh();
+                const nodes = await adapter.accessToken.probeRelayNodes?.();
+                await refresh().catch(() => undefined);
+                return nodes;
               }
             : undefined
         }

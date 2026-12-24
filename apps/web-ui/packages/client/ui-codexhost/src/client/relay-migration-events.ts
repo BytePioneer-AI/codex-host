@@ -12,6 +12,7 @@ export interface RelayV2ReadyNotification extends RelayV2ReadyEvent {
 
 const progressListeners = new Set<(event: RelayV2MigrationProgressEvent) => void>();
 const readyListeners = new Set<(event: RelayV2ReadyNotification) => void>();
+const stateChangedListeners = new Set<() => void>();
 let lastReadyNotification: RelayV2ReadyNotification | null = null;
 
 export function dispatchRelayMigrationProgress(event: RelayV2MigrationProgressEvent): void {
@@ -50,6 +51,23 @@ export function subscribeRelayV2Ready(
   readyListeners.add(listener);
   return () => {
     readyListeners.delete(listener);
+  };
+}
+
+export function dispatchRelayStateChanged(): void {
+  for (const listener of [...stateChangedListeners]) {
+    try {
+      listener();
+    } catch {
+      // Ignore individual subscriber failures.
+    }
+  }
+}
+
+export function subscribeRelayStateChanged(listener: () => void): () => void {
+  stateChangedListeners.add(listener);
+  return () => {
+    stateChangedListeners.delete(listener);
   };
 }
 

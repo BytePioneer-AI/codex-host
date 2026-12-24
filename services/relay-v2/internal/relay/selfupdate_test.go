@@ -552,3 +552,139 @@ func TestSelfUpdateManifestFallbackAndVersionSelfCheckMismatch(t *testing.T) {
 		t.Fatalf("original binary must remain untouched when --version self-check fails")
 	}
 }
+
+func TestSelfUpdateReadsExplicitTargetBinaryVersion(t *testing.T) {
+	newPayload := makeFakeRelayScript("0.60.0")
+	var downloads int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				SchemaVersion: 1,
+				TagName:       "v0.60.0",
+				Version:       "0.60.0",
+				Assets: []ReleaseManifestAsset{
+					{
+						Name:   "codexhost-relay-v2-linux-amd64",
+						Size:   int64(len(newPayload)),
+						SHA256: sha256HexBytes(newPayload),
+						URL:    srv.URL + "/v0.60.0/codexhost-relay-v2-linux-amd64",
+					},
+				},
+			})
+		case "/v0.60.0/codexhost-relay-v2-linux-amd64":
+			downloads++
+			_, _ = w.Write(newPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	parsed, _ := url.Parse(srv.URL)
+
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "codexhost-relay-v2")
+	if err := os.WriteFile(binPath, makeFakeRelayScript("0.60.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origVersion := Version
+	Version = "0.53.0"
+	defer func() { Version = origVersion }()
+
+	res, err := RunSelfUpdate(context.Background(), SelfUpdateOptions{
+		ManifestURL:       srv.URL + "/latest.json",
+		BinaryPath:        binPath,
+		CheckOnly:         true,
+		AllowedHosts:      []string{parsed.Hostname()},
+		AllowInsecureHTTP: true,
+		GOOS:              "linux",
+		GOARCH:            "amd64",
+		IsContainer:       func() bool { return false },
+		IsSystemdActive:   func() bool { return true },
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.CurrentVersion != "0.60.0" || res.UpdateAvail || downloads != 0 {
+		t.Fatalf("expected target binary version 0.60.0 with no update, got res=%+v downloads=%d", res, downloads)
+	}
+
+	if err := os.WriteFile(binPath, makeFakeRelayScript("0.50.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Version = "0.99.0"
+
+	res, err = RunSelfUpdate(context.Background(), SelfUpdateOptions{
+		ManifestURL:       srv.URL + "/latest.json",
+		BinaryPath:        binPath,
+		NoRestart:         true,
+		AllowedHosts:      []string{parsed.Hostname()},
+		AllowInsecureHTTP: true,
+		MinBinaryBytes:    1,
+		GOOS:              "linux",
+		GOARCH:            "amd64",
+		IsContainer:       func() bool { return false },
+		IsSystemdActive:   func() bool { return true },
+	})
+	if err != nil {
+		t.Fatalf("expected upgrade of older explicit target binary, got: %v", err)
+	}
+	if !res.Updated || res.CurrentVersion != "0.50.0" || downloads != 1 {
+		t.Fatalf("expected updated=true from 0.50.0 with 1 download, got res=%+v downloads=%d", res, downloads)
+	}
+}
+
+func TestSelfUpdateRejectsConcurrentRunWithLock(t *testing.T) {
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "codexhost-relay-v2")
+	orig := makeFakeRelayScript("0.53.0")
+	if err := os.WriteFile(binPath, orig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	parsed, _ := url.Parse(srv.URL)
+
+	resolved, err := resolveTargetBinaryPath(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := acquireSelfUpdateLock(resolved + ".update.lock")
+	if err != nil {
+		t.Fatalf("failed to acquire test lock: %v", err)
+	}
+	defer unlock()
+
+	_, err = RunSelfUpdate(context.Background(), SelfUpdateOptions{
+		CurrentVersion:    "0.53.0",
+		ManifestURL:       srv.URL + "/latest.json",
+		BinaryPath:        binPath,
+		NoRestart:         true,
+		AllowedHosts:      []string{parsed.Hostname()},
+		AllowInsecureHTTP: true,
+		GOOS:              "linux",
+		GOARCH:            "amd64",
+		IsContainer:       func() bool { return false },
+		IsSystemdActive:   func() bool { return true },
+	})
+	if err == nil || !strings.Contains(err.Error(), "already in progress") {
+		t.Fatalf("expected lock contention error, got: %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("locked self-update must not hit network (hits=%d)", hits)
+	}
+	got, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, orig) {
+		t.Fatalf("original binary must remain untouched when lock is held")
+	}
+}

@@ -3275,9 +3275,13 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     const tokens = new AccessTokenStore(data);
 
     let capturedOpts: ConnectRelayV2Options | undefined;
+    let stateChanges = 0;
     const relay = new RemoteRelay(data, true, server, trust, undefined, {
       appVersion: "0.60.0",
       accessTokens: tokens,
+      onStateChanged: () => {
+        stateChanges += 1;
+      },
       connectV2: (opts): RelayV2ClientHandle => {
         capturedOpts = opts;
         return {
@@ -3297,18 +3301,88 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     });
     assert.ok(capturedOpts);
 
-    // Before connected, v2CustomServerVersion must not leak.
+    // Before connected, v2CustomServerVersion must not leak, and async version update notifies listeners.
     capturedOpts.serverVersionUpdated?.("0.53.0");
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(stateChanges, 1);
+
+    // Duplicate version does not emit redundant notifications.
+    capturedOpts.serverVersionUpdated?.("0.53.0");
+    assert.equal(stateChanges, 1);
 
     // Once connected, v2CustomServerVersion and appVersion are projected.
     capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
     assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
     assert.equal(relay.access.appVersion, "0.60.0");
 
+    // Reconnecting clears stale server version so a timed-out /v2/info after upgrade won't show old prompts.
+    capturedOpts.connecting("unreachable");
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+
+    // Fresh async /v2/info updates version and fires onStateChanged without blocking registration.
+    capturedOpts.serverVersionUpdated?.("0.54.0");
+    assert.equal(relay.access.v2CustomServerVersion, "0.54.0");
+    assert.equal(stateChanges, 2);
+
     // Closing clears live server version.
     relay.close();
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+  });
+
+  it("clears stale v2CustomServerVersion on reconnect and notifies onStateChanged for promoted migration connections", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    let stateChanges = 0;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      appVersion: "0.60.0",
+      accessTokens: tokens,
+      onStateChanged: () => {
+        stateChanges += 1;
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+          opts.serverVersionUpdated?.("0.53.0");
+        });
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    await relay.beginV2Migration({
+      kind: "self-hosted",
+      relayUrl: "https://relay.example.com",
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    relay.commitV2Migration();
+    assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
+    assert.equal(stateChanges, 0);
+
+    assert.ok(capturedOpts);
+    capturedOpts.connecting("unreachable");
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+
+    capturedOpts.serverVersionUpdated?.("0.55.0");
+    assert.equal(relay.access.v2CustomServerVersion, "0.55.0");
+    assert.equal(stateChanges, 1);
   });
 
   it("never projects v2CustomServerVersion in official Relay v2 mode", async (t) => {

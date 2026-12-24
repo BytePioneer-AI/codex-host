@@ -26,6 +26,7 @@ import type {
   WebAccessState,
   WebNetworkAccessUrl,
   WebRelayProtocol,
+  WebRelayV2Node,
 } from "@codexhost/shared-contracts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { QrCode } from "./QrCode.tsx";
@@ -100,7 +101,7 @@ export function ConnectionCard({
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
-  onProbeRelayNodes?: (() => Promise<void>) | undefined;
+  onProbeRelayNodes?: (() => Promise<WebRelayV2Node[] | void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   t: Translate;

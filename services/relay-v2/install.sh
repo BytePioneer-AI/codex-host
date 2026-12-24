@@ -28,6 +28,7 @@ DATA_DIR="/var/lib/codexhost-relay-v2"
 ACME_EMAIL=""
 AUTO_UPDATE=1
 AUTO_UPDATE_ACTIVE=0
+UPGRADE=0
 UNINSTALL=0
 TMP_BIN=""
 WORK_DIR=""
@@ -82,6 +83,7 @@ Options:
   --version <tag>         Release version tag to install (default: latest)
   --data-dir <dir>        Persistent data directory (default: /var/lib/codexhost-relay-v2)
   --no-auto-update        Disable the daily systemd auto-update timer (enabled by default)
+  --upgrade               Upgrade the binary while preserving the existing systemd service config
   --uninstall             Stop service and remove binary, unit files, data directory, and user
   -h, --help              Show this help message
 EOF
@@ -794,6 +796,10 @@ parse_args() {
         AUTO_UPDATE=0
         shift
         ;;
+      --upgrade)
+        UPGRADE=1
+        shift
+        ;;
       --uninstall)
         UNINSTALL=1
         shift
@@ -807,6 +813,17 @@ parse_args() {
         ;;
     esac
   done
+
+  if (( UPGRADE == 1 && UNINSTALL == 1 )); then
+    die "--upgrade and --uninstall cannot be used together"
+  fi
+
+  if (( UPGRADE == 1 )); then
+    if [[ -n "${DOMAIN}" || -n "${PROXY_TARGET}" || -n "${PORT}" || -n "${PUBLIC_URL}" || -n "${ACME_EMAIL}" || "${DATA_DIR}" != "/var/lib/codexhost-relay-v2" ]]; then
+      die "--upgrade preserves the existing service configuration; remove install flags (--domain, --proxy, --port, --public-url, --acme-email, --data-dir)"
+    fi
+    return 0
+  fi
 
   if [[ -n "${DOMAIN}" && -n "${PROXY_TARGET}" ]]; then
     die "--domain and --proxy cannot be used together"
@@ -950,6 +967,11 @@ uninstall_relay() {
   local has_systemd=0
   if is_systemd_active; then
     has_systemd=1
+    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
+      systemctl stop "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl disable "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl stop "${UPDATER_SERVICE_NAME}.service" 2>/dev/null || true
+    fi
     local stop_err=""
     if ! stop_err="$(systemctl stop "${SERVICE_NAME}" 2>&1)"; then
       local active_state=""
@@ -970,13 +992,9 @@ uninstall_relay() {
       esac
     fi
     systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
-    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
-      systemctl stop "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
-      systemctl disable "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
-    fi
   fi
 
-  rm -f "${SERVICE_FILE}" "${UPDATER_SERVICE_FILE}" "${UPDATER_TIMER_FILE}" "${BIN_PATH}" "${BIN_PATH}.bak"
+  rm -f "${SERVICE_FILE}" "${UPDATER_SERVICE_FILE}" "${UPDATER_TIMER_FILE}" "${BIN_PATH}" "${BIN_PATH}.bak" "${BIN_PATH}.update.lock"
   rm -rf "${DATA_DIR}"
 
   if (( has_systemd == 1 )); then
@@ -1055,16 +1073,36 @@ print_summary() {
   return 0
 }
 
+binary_supports_self_update() {
+  local bin="$1"
+  [[ -x "${bin}" ]] || return 1
+  if ! grep -qa 'codexhost-relay-v2 self-update' "${bin}" 2>/dev/null; then
+    return 1
+  fi
+  "${bin}" self-update --help >/dev/null 2>&1
+}
+
+disable_and_remove_auto_update_timer() {
+  if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
+    systemctl stop "${UPDATER_SERVICE_NAME}.timer" >/dev/null 2>&1 || true
+    systemctl disable "${UPDATER_SERVICE_NAME}.timer" >/dev/null 2>&1 || true
+    systemctl stop "${UPDATER_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    rm -f "${UPDATER_TIMER_FILE}" "${UPDATER_SERVICE_FILE}"
+  fi
+}
+
 configure_auto_update_timer() {
   AUTO_UPDATE_ACTIVE=0
   if is_container_env; then
     return 0
   fi
   if (( AUTO_UPDATE == 0 )); then
-    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
-      systemctl disable --now "${UPDATER_SERVICE_NAME}.timer" >/dev/null 2>&1 || true
-      rm -f "${UPDATER_TIMER_FILE}" "${UPDATER_SERVICE_FILE}"
-    fi
+    disable_and_remove_auto_update_timer
+    return 0
+  fi
+  if ! binary_supports_self_update "${BIN_PATH}"; then
+    warn "Installed binary does not support self-update; skipping daily auto-update timer."
+    disable_and_remove_auto_update_timer
     return 0
   fi
 
@@ -1093,6 +1131,189 @@ WantedBy=timers.target
 EOF
 
   AUTO_UPDATE_ACTIVE=1
+}
+
+parse_existing_service_config() {
+  if [[ ! -f "${SERVICE_FILE}" ]]; then
+    die "Existing service file ${SERVICE_FILE} not found. Run without --upgrade for a fresh installation."
+  fi
+  local exec_line=""
+  exec_line="$(grep -E '^[[:space:]]*ExecStart=' "${SERVICE_FILE}" | tail -n 1 | sed -E 's/^[[:space:]]*ExecStart=[[:space:]]*//' || true)"
+  if [[ -z "${exec_line}" ]]; then
+    die "Could not find ExecStart in ${SERVICE_FILE}."
+  fi
+
+  local tokens=()
+  local i=0 len=${#exec_line} cur="" quote="" ch next
+  while (( i < len )); do
+    ch="${exec_line:i:1}"
+    if [[ -n "${quote}" ]]; then
+      if [[ "${ch}" == "\\" && "${quote}" == '"' ]] && (( i + 1 < len )); then
+        next="${exec_line:i+1:1}"
+        cur+="${next}"
+        i=$(( i + 2 ))
+        continue
+      fi
+      if [[ "${ch}" == "${quote}" ]]; then
+        quote=""
+      else
+        cur+="${ch}"
+      fi
+    else
+      case "${ch}" in
+        "'"|'"')
+          quote="${ch}"
+          ;;
+        " "|$'\t')
+          if [[ -n "${cur}" ]]; then
+            tokens+=("${cur}")
+            cur=""
+          fi
+          ;;
+        *)
+          cur+="${ch}"
+          ;;
+      esac
+    fi
+    i=$(( i + 1 ))
+  done
+  if [[ -n "${cur}" ]]; then
+    tokens+=("${cur}")
+  fi
+
+  DOMAIN=""
+  LISTEN_ADDR=""
+  PORT=""
+  PUBLIC_URL=""
+  TLS_SELF_SIGNED=0
+  local idx=1
+  while (( idx < ${#tokens[@]} )); do
+    local tok="${tokens[$idx]}"
+    case "${tok}" in
+      --listen)
+        LISTEN_ADDR="${tokens[$(( idx + 1 ))]:-}"
+        idx=$(( idx + 2 ))
+        ;;
+      --listen=*)
+        LISTEN_ADDR="${tok#*=}"
+        idx=$(( idx + 1 ))
+        ;;
+      --data-dir)
+        DATA_DIR="${tokens[$(( idx + 1 ))]:-${DATA_DIR}}"
+        idx=$(( idx + 2 ))
+        ;;
+      --data-dir=*)
+        DATA_DIR="${tok#*=}"
+        idx=$(( idx + 1 ))
+        ;;
+      --tls-domain)
+        DOMAIN="${tokens[$(( idx + 1 ))]:-}"
+        idx=$(( idx + 2 ))
+        ;;
+      --tls-domain=*)
+        DOMAIN="${tok#*=}"
+        idx=$(( idx + 1 ))
+        ;;
+      --public-url)
+        PUBLIC_URL="${tokens[$(( idx + 1 ))]:-}"
+        idx=$(( idx + 2 ))
+        ;;
+      --public-url=*)
+        PUBLIC_URL="${tok#*=}"
+        idx=$(( idx + 1 ))
+        ;;
+      --tls-self-signed)
+        TLS_SELF_SIGNED=1
+        idx=$(( idx + 1 ))
+        ;;
+      --tls-self-signed=true|--tls-self-signed=1)
+        TLS_SELF_SIGNED=1
+        idx=$(( idx + 1 ))
+        ;;
+      *)
+        idx=$(( idx + 1 ))
+        ;;
+    esac
+  done
+
+  if [[ -n "${DOMAIN}" ]]; then
+    MODE="domain"
+    LISTEN_ADDR="${LISTEN_ADDR:-:443}"
+  elif (( TLS_SELF_SIGNED == 1 )); then
+    MODE="bare-ip"
+    LISTEN_ADDR="${LISTEN_ADDR:-:18443}"
+  else
+    MODE="proxy"
+    LISTEN_ADDR="${LISTEN_ADDR:-127.0.0.1:8080}"
+  fi
+  PORT="${LISTEN_ADDR##*:}"
+}
+
+print_upgrade_summary() {
+  local has_systemd="$1"
+  local display_ver="${LIVE_VERSION:-${RESOLVED_VERSION}}"
+  display_ver="v${display_ver#v}"
+
+  printf '\n'
+  if (( has_systemd == 1 && HEALTH_OK == 0 )); then
+    printf '%s✗%s %sRelay v2 failed health check on %s%s\n\n' "${C_RED}" "${C_RESET}" "${C_BOLD}" "${LISTEN_ADDR}" "${C_RESET}"
+    printf '  Status: systemctl status %s --no-pager\n' "${SERVICE_NAME}"
+    printf '  Logs:   journalctl -u %s -n 30 --no-pager\n' "${SERVICE_NAME}"
+    return 1
+  fi
+
+  if (( has_systemd == 1 )); then
+    if [[ -n "${HEALTH_DETAIL}" ]]; then
+      printf '%s✓%s %sRelay v2 upgraded to %s on %s%s %s(%s)%s\n' \
+        "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${LISTEN_ADDR}" "${C_RESET}" \
+        "${C_DIM}" "${HEALTH_DETAIL}" "${C_RESET}"
+    else
+      printf '%s✓%s %sRelay v2 upgraded to %s on %s%s\n' \
+        "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${LISTEN_ADDR}" "${C_RESET}"
+    fi
+    printf '  %sConfig:    preserved %s%s\n' "${C_DIM}" "${SERVICE_FILE}" "${C_RESET}"
+    if (( AUTO_UPDATE_ACTIVE == 1 )); then
+      printf '  %sUpdates:   daily 03:00-05:00 (disable: systemctl disable --now %s.timer)%s\n' \
+        "${C_DIM}" "${UPDATER_SERVICE_NAME}" "${C_RESET}"
+    fi
+  else
+    printf '%s✓%s %sRelay v2 upgraded to %s%s\n' "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${C_RESET}"
+  fi
+  return 0
+}
+
+upgrade_relay() {
+  local has_systemd=0
+  if is_systemd_active; then
+    has_systemd=1
+  fi
+
+  parse_existing_service_config
+
+  if (( has_systemd == 1 )); then
+    printf '[2/3] Configuring auto-update timer...'
+    configure_auto_update_timer
+    systemctl daemon-reload
+    systemctl restart "${SERVICE_NAME}"
+    if (( AUTO_UPDATE_ACTIVE == 1 )); then
+      systemctl enable --now "${UPDATER_SERVICE_NAME}.timer" >/dev/null 2>&1 || systemctl enable --now "${UPDATER_SERVICE_NAME}.timer"
+    fi
+    printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
+
+    printf '[3/3] Verifying health...'
+    if verify_local_health; then
+      printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
+    else
+      printf ' %s✗%s\n' "${C_RED}" "${C_RESET}"
+    fi
+  else
+    printf '[2/3] Configuring auto-update timer... %sskipped (no systemd)%s\n' "${C_DIM}" "${C_RESET}"
+    printf '[3/3] Verifying health... %sskipped%s\n' "${C_DIM}" "${C_RESET}"
+  fi
+
+  if ! print_upgrade_summary "${has_systemd}"; then
+    exit 1
+  fi
 }
 
 main() {
@@ -1136,6 +1357,10 @@ main() {
     die "curl is required. Install curl and retry."
   fi
 
+  if (( UPGRADE == 1 && ! -f "${SERVICE_FILE}" )); then
+    die "Existing service file ${SERVICE_FILE} not found. Run without --upgrade for a fresh installation."
+  fi
+
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codexhost-relay-v2.XXXXXX")"
   ASSET_NAME="${BIN_NAME}-linux-${arch}"
 
@@ -1156,6 +1381,11 @@ main() {
   chmod 0755 "${TMP_BIN}"
   mv -f "${TMP_BIN}" "${BIN_PATH}"
   TMP_BIN=""
+
+  if (( UPGRADE == 1 )); then
+    upgrade_relay
+    return 0
+  fi
 
   # Detect public IPv4 in bare-ip mode when --public-url is not overridden
   if [[ "${MODE}" == "bare-ip" && -z "${PUBLIC_URL}" ]]; then

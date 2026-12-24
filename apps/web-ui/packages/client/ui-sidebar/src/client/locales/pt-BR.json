@@ -1,0 +1,13 @@
+{
+  "history.back": "Voltar",
+  "history.forward": "Avançar",
+  "panels.customizeHeading": "Exibir na barra lateral",
+  "panels.label": "Painéis globais",
+  "panels.settings.description": "Escolha quais entradas globais permanecem visíveis na barra lateral. Restaure itens ocultos aqui ou clicando com o botão direito no topo da barra lateral.",
+  "panels.settings.reset": "Restaurar padrões",
+  "panels.settings.title": "Entradas de navegação da barra lateral",
+  "session.new": "Nova sessão",
+  "session.new.label": "Nova sessão",
+  "toggle.collapse": "Recolher barra lateral",
+  "toggle.open": "Abrir barra lateral"
+}

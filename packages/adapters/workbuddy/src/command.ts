@@ -429,6 +429,10 @@ export function workBuddyInvocation(
           : {}),
         ...(productConfigPath ? { [WORKBUDDY_PRODUCT_CONFIG_PATH_ENV]: productConfigPath } : {}),
         ...(liteOnly ? { CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1" } : {}),
+        // The bundled CLI generates its `ai-title` only for a TTY or when this flag is set.
+        // ACP runs on pipes, so without the flag (which WorkBuddy Desktop passes to the same
+        // CLI) sessions never get a generated title and report the first prompt as the title.
+        CODEBUDDY_INCLUDE_TOPIC_MESSAGE: "1",
         ...(serve
           ? {
               CODEBUDDY_GATEWAY_AUTH: "password",

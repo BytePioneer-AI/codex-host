@@ -180,6 +180,7 @@
   "connectDevices.relay.v2NodesRetest": "重新测速",
   "connectDevices.relay.v2NodesTitle": "官方节点 · 自动优选",
   "connectDevices.relay.v2Off": "跨网访问，无需配置。",
+  "connectDevices.relay.v2OffDetail": "端到端加密，自动优选全球节点。",
   "connectDevices.relay.v2Upgrade.cta": "一键升级到 v2",
   "connectDevices.relay.v2Upgrade.description": "端到端零信任加密、首屏极速秒开、切后台毫秒级无感恢复，支持多台电脑一键切换。",
   "connectDevices.relay.v2Upgrade.peersOfflineOnly": "{offline} 台离线远程电脑将跳过并保留原有配置。",

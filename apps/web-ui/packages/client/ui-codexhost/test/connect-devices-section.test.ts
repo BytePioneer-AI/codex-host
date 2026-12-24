@@ -456,6 +456,7 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     expect(en["connectDevices.relay.v2NodeCurrent"]).toBe("Active");
     expect(zh["connectDevices.relay.v2NodeCurrent"]).toBe("当前");
 
+    const onChange = vi.fn();
     // Disabled official Relay v2 with no cached nodes -> auto-prefetches and shows 3-card skeleton first.
     act(() => {
       root!.render(
@@ -463,7 +464,7 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
           kind: "official",
           protocol: "v2",
           busy: false,
-          onChange: () => {},
+          onChange,
           onRefresh: () => {},
           onProbeNodes,
           relay: {
@@ -484,13 +485,27 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     expect(container.querySelector("[data-relay-v2-nodes-skeleton]")).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Resolving prefetch immediately renders the flat 3-node card grid and fetches 24h health history.
+    // Resolving prefetch immediately renders the flat 3-node card grid below the top enable bar.
     await act(async () => {
       resolvePrefetch(initialThreeNodes);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
+
+    const offBar = container.querySelector("[data-relay-v2-off-bar]");
+    const nodesRoot = container.querySelector("[data-relay-v2-nodes]");
+    expect(offBar).not.toBeNull();
+    expect(nodesRoot).not.toBeNull();
+    expect(
+      Boolean(offBar!.compareDocumentPosition(nodesRoot!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    const enableBtn = offBar!.querySelector("[data-relay-v2-enable]") as HTMLButtonElement;
+    expect(enableBtn).not.toBeNull();
+    act(() => {
+      enableBtn.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(true, { kind: "official", protocol: "v2" });
 
     const grid = container.querySelector("[data-relay-v2-nodes-grid]");
     expect(grid).not.toBeNull();

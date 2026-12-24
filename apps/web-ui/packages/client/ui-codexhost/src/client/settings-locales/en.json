@@ -180,6 +180,7 @@
   "connectDevices.relay.v2NodesRetest": "Re-test",
   "connectDevices.relay.v2NodesTitle": "Official nodes · Auto",
   "connectDevices.relay.v2Off": "Connect across networks with no setup.",
+  "connectDevices.relay.v2OffDetail": "End-to-end encrypted across official nodes.",
   "connectDevices.relay.v2Upgrade.cta": "Upgrade to v2",
   "connectDevices.relay.v2Upgrade.description": "True end-to-end encryption, ultra-fast loads, millisecond background resume, and one-click multi-computer switching.",
   "connectDevices.relay.v2Upgrade.peersOfflineOnly": "{offline} offline remote peer(s) will be skipped with saved config intact.",

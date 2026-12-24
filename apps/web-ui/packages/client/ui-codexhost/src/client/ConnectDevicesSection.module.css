@@ -574,6 +574,34 @@
 
 /* ==================== Relay Control, Multi-Node & Modals ==================== */
 
+.v2OfficialOffBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  min-width: 0;
+}
+.v2OfficialOffBar:has(+ [data-relay-v2-nodes]) {
+  padding-bottom: 12px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+.v2OfficialOffCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.v2OfficialOffTitle {
+  margin: 0;
+  font: var(--dsw-font-xs-strong-13);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.v2OfficialEnableBtn {
+  flex: none;
+}
 .compactDisclosureRow {
   height: auto;
   min-height: 26px;
@@ -788,6 +816,15 @@
   .routeAddress {
     flex-basis: 100%;
     margin-left: 0;
+  }
+  .v2OfficialOffBar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .v2OfficialEnableBtn {
+    width: 100%;
+    justify-content: center;
   }
 }
 

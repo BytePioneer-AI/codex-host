@@ -1,25 +1,18 @@
-/** Locale-owned HTML implementation name and iframe status text. */
-export const zh = {
-  title: "HTML",
-  frame: "HTML 文档预览",
-  loading: "文档渲染中...",
-  failed: "无法预览这份 HTML 文档",
-} satisfies Record<string, string>;
+import type {} from "@deepseek-ai/dsh-client-ui-slots";
+import type en from "./locales/en.json";
 
-/** HTML renderer dictionary keys. */
-export type HtmlPreviewKey = keyof typeof zh;
-
-/** English dictionary with the same keys as the Chinese dictionary. */
-export const en = {
-  title: "HTML",
-  frame: "HTML document preview",
-  loading: "Rendering document...",
-  failed: "This HTML document could not be previewed.",
-} satisfies Record<HtmlPreviewKey, string>;
+export type HtmlPreviewKey = keyof typeof en;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
-    /** HTML preview selection and status text. */
     documentHtml: HtmlPreviewKey;
   }
 }
+
+// @i18n-loaders-start dir="./locales" export="loaders"
+export const loaders = {
+  en: () => import("./locales/en.json").then((m) => m.default),
+  zh: () => import("./locales/zh.json").then((m) => m.default),
+  "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
+} as const;
+// @i18n-loaders-end

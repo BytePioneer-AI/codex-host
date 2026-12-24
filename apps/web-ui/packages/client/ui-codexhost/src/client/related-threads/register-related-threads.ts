@@ -27,10 +27,9 @@ import {
   relatedThreadAddress,
 } from "./related-threads-address.ts";
 import {
-  en,
   RELATED_THREADS_LOCALE_NS,
-  zh,
   type RelatedThreadsLocaleKey,
+  loaders as localeLoaders,
 } from "./related-threads-locales.ts";
 import { waitForRelatedParent } from "./related-threads-deeplink.ts";
 import { RelatedThreadsStore } from "./related-threads-store.ts";
@@ -70,7 +69,7 @@ export function registerRelatedThreads(
 
   if (ownsStore) {
     ctx.effect(
-      () => ctx.locale.register(RELATED_THREADS_LOCALE_NS, { zh, en }),
+      () => ctx.locale.registerLazy(RELATED_THREADS_LOCALE_NS, localeLoaders),
       "ui-codexhost: related-threads dictionaries",
     );
     ctx.effect(() => () => store.dispose(), "ui-codexhost: related-threads store");

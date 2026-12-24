@@ -1,0 +1,13 @@
+{
+  "history.back": "后退",
+  "history.forward": "前进",
+  "panels.customizeHeading": "在侧边栏显示",
+  "panels.label": "全局面板",
+  "panels.settings.description": "选择在侧边栏展示的全局入口，可随时在此或右键侧边栏顶部恢复。",
+  "panels.settings.reset": "重置默认",
+  "panels.settings.title": "侧边栏导航入口",
+  "session.new": "新会话",
+  "session.new.label": "新建会话",
+  "toggle.collapse": "收起侧边栏",
+  "toggle.open": "打开侧边栏"
+}

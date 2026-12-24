@@ -2085,6 +2085,8 @@ describe("GroupStore leader selection queue", () => {
     const ctx: Record<string, unknown> = {
       locale: {
         register: () => () => {},
+        registerLazy: () => () => {},
+        registerTieredLazy: () => () => {},
         bind: () => (key: string) => key,
         subscribe: noopSub,
         getSnapshot: () => "zh",

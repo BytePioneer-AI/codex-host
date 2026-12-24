@@ -1,4 +1,11 @@
-/** Layout command labels. */
-export const zh = { toggle: "展开／收起左侧栏" };
-/** English labels for the same layout commands. */
-export const en: Record<keyof typeof zh, string> = { toggle: "Toggle left sidebar" };
+import type en from "./shortcut-locales/en.json";
+
+export type LayoutShortcutLocaleKey = keyof typeof en;
+
+// @i18n-loaders-start dir="./shortcut-locales" export="loaders"
+export const loaders = {
+  en: () => import("./shortcut-locales/en.json").then((m) => m.default),
+  zh: () => import("./shortcut-locales/zh.json").then((m) => m.default),
+  "zh-TW": () => import("./shortcut-locales/zh-TW.json").then((m) => m.default),
+} as const;
+// @i18n-loaders-end

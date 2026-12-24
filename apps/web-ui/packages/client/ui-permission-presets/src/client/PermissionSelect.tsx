@@ -12,8 +12,16 @@ import {
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { NativePermissionMode } from "./native.ts";
-import { accessEn, PERMISSION_ACCESS_NS, type PermissionAccessKey } from "./locales.ts";
+import { PERMISSION_ACCESS_NS, type PermissionAccessKey } from "./locales.ts";
 import css from "./PermissionSelect.module.css";
+
+const CODEX_ACCESS_KEYS: ReadonlySet<string> = new Set([
+  "codex.:read-only",
+  "codex.:workspace",
+  "codex.:codexhost-approve-for-me",
+  "codex.:codexhost-approve-for-me.description",
+  "codex.:danger-full-access",
+]);
 
 /** Shield with an exclamation mark: the trigger glyph of a dangerous mode. */
 const ShieldAlertIcon = () => (
@@ -65,11 +73,11 @@ export function PermissionSelect({ locked, select, useProjection, t }: Permissio
   const modes = native.catalog.modes.map((mode) => {
     const key = `codex.${mode.id}` as PermissionAccessKey;
     const descriptionKey = `${key}.description` as PermissionAccessKey;
-    return native.harnessId === "codex" && Object.hasOwn(accessEn, key)
+    return native.harnessId === "codex" && CODEX_ACCESS_KEYS.has(key)
       ? {
           ...mode,
           label: t(key),
-          ...(Object.hasOwn(accessEn, descriptionKey) ? { description: t(descriptionKey) } : {}),
+          ...(CODEX_ACCESS_KEYS.has(descriptionKey) ? { description: t(descriptionKey) } : {}),
         }
       : mode;
   });

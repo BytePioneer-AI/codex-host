@@ -27,7 +27,7 @@ import {
   type NavigationVisibilityRowInjected,
 } from "./NavigationVisibilityRow.tsx";
 import { SidebarRoot } from "./SidebarRoot.tsx";
-import { en, zh, type SidebarKey } from "./locales.ts";
+import { type SidebarKey, loaders as localeLoaders } from "./locales.ts";
 
 export type {
   SidebarBrandMarkOwnerProps,
@@ -69,7 +69,7 @@ export const inject = ["slots", "layout", "uiWorkspace", "locale", "shortcuts"];
  */
 export function apply(ctx: ClientContext): void {
   const workspaceNavigation = ctx.get("uiWorkspace") as unknown as WorkspaceNavigation;
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-sidebar: dictionaries");
   // Both navigation lists mirror their slot registrations as id/order/label
   // snapshots: panel rows render from it, and the visibility menu lists both.
   const mirrorEntries = <T extends SidebarNavigationEntry>(

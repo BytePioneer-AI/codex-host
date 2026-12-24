@@ -14,7 +14,7 @@ import {
   type GroupSchedulesBinding,
 } from "./GroupScheduleButton.tsx";
 import { LazySchedulesPage } from "./LazySchedulesPage.tsx";
-import { en as schedulesEn, SCHEDULES_NS, zh as schedulesZh } from "./locales.ts";
+import { SCHEDULES_NS, loaders as localeLoaders } from "./locales.ts";
 import { ScheduleOverlays, type ScheduleOverlaysFace } from "./ScheduleOverlays.tsx";
 import {
   SCHEDULES_PANEL_ID,
@@ -38,7 +38,7 @@ export interface SchedulesRegistration {
 
 export function registerSchedules(ctx: ClientContext): SchedulesRegistration {
   ctx.effect(
-    () => ctx.locale.register(SCHEDULES_NS, { zh: schedulesZh, en: schedulesEn }),
+    () => ctx.locale.registerLazy(SCHEDULES_NS, localeLoaders),
     "ui-codexhost: schedules dictionaries",
   );
 

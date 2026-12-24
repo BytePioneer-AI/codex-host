@@ -10,7 +10,7 @@ import type {
   GroupPendingDeliveryItem,
   GroupQueuedMessage,
 } from "../src/client/groups/message-queue.ts";
-import { en as groupsEn } from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

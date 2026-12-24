@@ -1,23 +1,18 @@
-/** Locale-owned code renderer name and CodeBlock controls. */
 import type {} from "@deepseek-ai/dsh-client-ui-slots";
+import type en from "./locales/en.json";
+
+export type DocumentCodeKey = keyof typeof en;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
-    /** Code document implementation name and copy controls. */
-    sidebarCodePreview: keyof typeof zh;
+    documentCode: DocumentCodeKey;
   }
 }
 
-/** Simplified Chinese dictionary and key source. */
-export const zh = {
-  title: "代码",
-  copy: "复制",
-  copied: "已复制",
-};
-
-/** English dictionary with the same keys. */
-export const en = {
-  title: "Code",
-  copy: "Copy",
-  copied: "Copied",
-} satisfies Record<keyof typeof zh, string>;
+// @i18n-loaders-start dir="./locales" export="loaders"
+export const loaders = {
+  en: () => import("./locales/en.json").then((m) => m.default),
+  zh: () => import("./locales/zh.json").then((m) => m.default),
+  "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
+} as const;
+// @i18n-loaders-end

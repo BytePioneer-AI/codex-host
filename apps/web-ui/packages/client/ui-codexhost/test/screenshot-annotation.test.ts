@@ -7,7 +7,7 @@ import {
   type DesktopScreenshotDisplay,
 } from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshot } from "../src/client/desktop-screenshot.ts";
-import { en, zh } from "../src/client/locales.ts";
+import { en, zh } from "./locale-test-dicts.ts";
 import {
   canvasExportDimensions,
   clampImagePoint,

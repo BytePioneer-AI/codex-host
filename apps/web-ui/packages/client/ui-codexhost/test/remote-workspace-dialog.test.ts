@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { remotePeersApi } from "../src/client/api.ts";
-import { en, type ImportLocaleKey } from "../src/client/locales.ts";
+import { en, type ImportLocaleKey } from "./locale-test-dicts.ts";
 import {
   RemoteWorkspaceDialog,
   RemoteWorkspaceDialogController,

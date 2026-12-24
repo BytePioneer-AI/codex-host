@@ -8,7 +8,7 @@ import {
   resolveRemotePeerUpgradeDisplay,
   upgradePhaseLabel,
 } from "../src/client/RemotePeersPanel.tsx";
-import { en, zh } from "../src/client/locales.ts";
+import { en, zh } from "./locale-test-dicts.ts";
 import {
   buildRelayV2AccessLink,
   decodeCompactRelayV2Fragment,

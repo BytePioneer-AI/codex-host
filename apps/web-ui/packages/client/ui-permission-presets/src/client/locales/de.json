@@ -1,0 +1,14 @@
+{
+  "confirm.acknowledge": "Ich verstehe die Risiken und möchte fortfahren",
+  "confirm.cancel": "Abbrechen",
+  "confirm.description": "Mit Vollzugriff reduzieren neue Sessions Bestätigungsschritte und führen mehr Aktionen direkt aus, einschließlich sensibler Vorgänge, Dateiänderungen oder externer Befehle. Nur verwenden, wenn Sie nachfolgenden Aufgaben vertrauen.",
+  "confirm.enable": "Vollzugriff aktivieren",
+  "confirm.title": "Vollzugriff aktivieren?",
+  "description": "Standard-Berechtigungsmodus für neue Sessions wählen",
+  "loading": "Wird geladen",
+  "preset.fullAccess": "Vollzugriff",
+  "preset.readOnly": "Nur lesen",
+  "preset.workspaceWrite": "Workspace-Schreibzugriff",
+  "title": "Berechtigungen",
+  "unavailable": "Nicht verfügbar"
+}

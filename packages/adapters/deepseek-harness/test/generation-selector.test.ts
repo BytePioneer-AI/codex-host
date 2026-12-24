@@ -1,5 +1,5 @@
 import { type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -17,6 +17,7 @@ import {
   type DeepSeekGenerationProbeError,
   type DeepSeekGenerationProbeDependencies,
 } from "../src/generation-selector.js";
+import { DEEPSEEK_MINIMUM_VERSION } from "../src/profiles/profile.js";
 import { deepSeekProcessInvocation } from "../src/executable.js";
 
 const temporaryDirectories: string[] = [];
@@ -90,9 +91,20 @@ afterEach(() => {
 });
 
 describe("DeepSeek executable generation probe", () => {
-  it("includes the live-tested 0.3.0-rc.4 release in the verified list", () => {
+  it("includes the live-tested 0.3.0-rc.5 release in the verified list", () => {
     expect(DEEPSEEK_VERIFIED_VERSIONS).toContain("0.3.0-rc.4");
-    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.3.0-rc.4");
+    expect(DEEPSEEK_VERIFIED_VERSIONS.at(-1)).toBe("0.3.0-rc.5");
+    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.3.0-rc.5");
+  });
+
+  it("keeps both plugin notices in sync with the minimum and newest verified versions", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+    for (const text of [manifest.notice.en, manifest.notice["zh-CN"]]) {
+      expect(text).toContain(DEEPSEEK_MINIMUM_VERSION);
+      expect(text).toContain(DEEPSEEK_NEWEST_VERIFIED_VERSION);
+      expect(text).toContain("V4");
+      expect(text).not.toContain("0.2.1-rc.1");
+    }
   });
 
   it("matches an exact Modern authentication fingerprint split across body chunks", async () => {
@@ -221,6 +233,7 @@ describe("DeepSeek executable generation probe", () => {
     ["0.3.0-rc.2", "modern", "0.3.0-rc.2"],
     ["0.3.0-rc.3", "modern", "0.3.0-rc.3"],
     ["0.3.0-rc.4", "modern", "0.3.0-rc.4"],
+    ["0.3.0-rc.5", "modern", "0.3.0-rc.5"],
     ["0.2.0-rc.2\n", "modern", "0.2.0-rc.2"],
     ["0.2.0-rc.2\r\n", "modern", "0.2.0-rc.2"],
     ["0.1.7-rc.1\n", "modern", "0.1.7-rc.1"],
@@ -279,12 +292,8 @@ describe("DeepSeek executable generation probe", () => {
     expect(failure).toMatchObject({ code: "unsupported", retryable: false, cleanupFailed: false });
     expect((failure as Error).message).toBe(
       `当前 DeepSeek Harness 版本 ${output} 低于最低版本 0.1.7-rc.1，不受支持。` +
-        "codexhost 支持的 DSH 版本为 0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 和 0.3.0-rc.4；" +
-        "高于 0.3.0-rc.4 的版本可以尝试连接，但适配度可能有限。" +
         "请运行 `npm install -g @deepseek-ai/dsh@latest` 升级，然后重新运行连接诊断。\n" +
         `DeepSeek Harness ${output} is older than the minimum version 0.1.7-rc.1 and is not supported. ` +
-        "Supported DSH versions are 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1, 0.3.0-rc.2, 0.3.0-rc.3 and 0.3.0-rc.4; " +
-        "versions newer than 0.3.0-rc.4 can be tried, but compatibility may be limited. " +
         "Run `npm install -g @deepseek-ai/dsh@latest` to upgrade, then run connection diagnostics again.",
     );
   });

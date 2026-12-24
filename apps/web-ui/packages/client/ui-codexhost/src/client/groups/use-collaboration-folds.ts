@@ -10,10 +10,12 @@ import {
   groupCollaborationFoldState,
   observeUserTimelineScroll,
   readInViewMessageIds,
+  readTopInViewAnchor,
   resolveHiddenSavedFoldAnchorId,
   resolveNewlyFoldedVisibleIds,
   type CollaborationFold,
   type CollaborationFoldView,
+  type TopInViewAnchor,
 } from "./collaboration-folds.ts";
 import type { GroupStore } from "./store.ts";
 
@@ -28,6 +30,7 @@ interface HistoryWindowSnapshot {
   readonly foldLeaderId: string | undefined;
   readonly readVisiblePendingIds: () => readonly string[];
   readonly readVisibleUnfoldedIds: () => readonly string[];
+  readonly readTopAnchor: () => TopInViewAnchor | null;
 }
 
 export interface CollaborationFoldsHandle {
@@ -43,6 +46,7 @@ export interface CollaborationFoldsHandle {
   readonly toggleFold: (fold: CollaborationFold) => void;
   readonly prevHistoryRef: { current: HistoryWindowSnapshot | null };
   readonly pendingFoldFocusIdRef: { current: string | null };
+  readonly pendingLeaderAnchorRef: { current: TopInViewAnchor | null };
 }
 
 export function useCollaborationFolds({
@@ -80,6 +84,7 @@ export function useCollaborationFolds({
 
   const seededViewKeyRef = useRef<string | null>(null);
   const pendingFoldFocusIdRef = useRef<string | null>(null);
+  const pendingLeaderAnchorRef = useRef<TopInViewAnchor | null>(null);
   const prevHistoryRef = useRef<HistoryWindowSnapshot | null>(null);
   const isRestoringView = seededViewKeyRef.current !== viewKey;
   const storedExpandedIds = groupCollaborationFoldState.getExpanded(room.roomId);
@@ -96,12 +101,18 @@ export function useCollaborationFolds({
   const earliestSeq = conversationMessages[0]?.seq;
   const newlyFoldedVisibleIds = useMemo(() => {
     const prev = prevHistoryRef.current;
-    if (prev?.viewKey !== viewKey || foldLeaderId === undefined) {
+    if (prev?.viewKey !== viewKey) {
+      return [];
+    }
+    const leaderChanged = prev.foldLeaderId !== foldLeaderId;
+    if (leaderChanged) {
+      pendingLeaderAnchorRef.current = prev.readTopAnchor();
+    }
+    if (foldLeaderId === undefined) {
       return [];
     }
     const historyPrepended =
       earliestSeq !== undefined && prev.earliestSeq !== undefined && earliestSeq < prev.earliestSeq;
-    const leaderChanged = prev.foldLeaderId !== foldLeaderId;
     if (!historyPrepended && !leaderChanged) {
       return [];
     }
@@ -221,6 +232,7 @@ export function useCollaborationFolds({
     toggleFold,
     prevHistoryRef,
     pendingFoldFocusIdRef,
+    pendingLeaderAnchorRef,
   };
 }
 
@@ -259,6 +271,7 @@ export function useCollaborationFoldScrollEffects(
     toggleFold,
     prevHistoryRef,
     pendingFoldFocusIdRef,
+    pendingLeaderAnchorRef,
   } = handle;
 
   const followingTailRef = useRef(scroll.followingTail);
@@ -266,7 +279,24 @@ export function useCollaborationFoldScrollEffects(
 
   useEffect(() => {
     pendingFoldFocusIdRef.current = null;
-  }, [roomId, pendingFoldFocusIdRef]);
+    pendingLeaderAnchorRef.current = null;
+  }, [roomId, pendingFoldFocusIdRef, pendingLeaderAnchorRef]);
+
+  // Restore the reader's messageId anchor after a folding leader change (e.g. enabling/disabling
+  // lightweight mode), since `#fold-open` row key transitions bypass TanStack's key-based offset hold.
+  // Keep existing cached row measurements intact so untouched rows above the anchor retain exact heights.
+  useLayoutEffect(() => {
+    const anchor = pendingLeaderAnchorRef.current;
+    if (anchor === null) return;
+    pendingLeaderAnchorRef.current = null;
+    if (followingTailRef.current) return;
+    const idx = displayMessages.findIndex((msg) => msg.messageId === anchor.messageId);
+    if (idx < 0) return;
+    const measurement = scroll.virtualizer.getMeasurements?.()[idx];
+    if (measurement !== undefined) {
+      scroll.scrollToNavigationTop(measurement.start + anchor.offsetInRow);
+    }
+  }, [foldLeaderId, displayMessages, scroll, pendingLeaderAnchorRef]);
 
   useLayoutEffect(() => {
     const pendingIds = collectVisiblePendingTriggerIds(
@@ -298,6 +328,10 @@ export function useCollaborationFoldScrollEffects(
               scroll.virtualizer,
               groupStore.getScrollState(roomId)?.anchorKey,
             ),
+      readTopAnchor: () =>
+        followingTailRef.current
+          ? null
+          : readTopInViewAnchor(displayMessages, scroll.scrollRef.current, scroll.virtualizer),
     };
   }, [
     viewKey,

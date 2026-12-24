@@ -10,6 +10,7 @@ import {
   foldingLeaderId,
   foldSenderNames,
   observeUserTimelineScroll,
+  readTopInViewAnchor,
   resolveHiddenSavedFoldAnchorId,
   resolveNewlyFoldedVisibleIds,
 } from "../src/client/groups/collaboration-folds.ts";
@@ -437,5 +438,21 @@ describe("collaboration folds", () => {
     expect(
       resolveNewlyFoldedVisibleIds(["m3", "m4"], leaderSwap, "leadB", swapBySeq, new Set()),
     ).toEqual(["m3", "m4"]);
+
+    // Capturing the topmost messageId anchor preserves reading offset across row-key transitions.
+    const fakeScrollEl = { scrollTop: 265 } as unknown as HTMLElement;
+    const fakeVirtualizer = {
+      getVirtualItems: () => [],
+      getMeasurements: () => [
+        { index: 0, start: 0, end: 120 },
+        { index: 1, start: 120, end: 240 },
+        { index: 2, start: 240, end: 360 },
+      ],
+    };
+    expect(readTopInViewAnchor(TEAMWORK, fakeScrollEl, fakeVirtualizer)).toEqual({
+      messageId: "m3",
+      offsetInRow: 25,
+    });
+    expect(readTopInViewAnchor(TEAMWORK, null, fakeVirtualizer)).toBeNull();
   });
 });

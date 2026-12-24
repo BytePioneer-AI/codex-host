@@ -664,13 +664,27 @@ fn build_windows_shortcut_script(
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn windows_stable_working_directory() -> Option<PathBuf> {
+fn windows_stable_working_directory() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("codexhost"))
         .or_else(startup_record::data_directory)
         .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn leave_npm_platform_working_directory() {
+    let Ok(cwd) = env::current_dir() else {
+        return;
+    };
+    if !codexhost_platform::is_npm_platform_package_path(&cwd) {
+        return;
+    }
+    if let Some(dir) = windows_stable_working_directory() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = env::set_current_dir(&dir);
+    }
 }
 
 #[cfg(target_os = "windows")]

@@ -80,6 +80,8 @@ class MockBrowserWindow implements ManagedBrowserWindowLike {
   readonly windowListeners = new Map<"moved" | "close" | "closed", Array<() => void>>();
   readonly ignoreCalls: Array<{ ignore: boolean; options?: { forward?: boolean } }> = [];
   loadedUrls: string[] = [];
+  loadUrlImpl: ((url: string) => Promise<void>) | null = null;
+  loadUrlCallCount = 0;
   currentUrl = "";
   osPid: number;
   shownInactiveCount = 0;
@@ -130,6 +132,11 @@ class MockBrowserWindow implements ManagedBrowserWindowLike {
   }
 
   async loadURL(url: string): Promise<void> {
+    this.loadUrlCallCount += 1;
+    if (this.loadUrlImpl) {
+      await this.loadUrlImpl(url);
+      return;
+    }
     this.loadedUrls.push(url);
     this.currentUrl = url;
   }
@@ -953,6 +960,164 @@ describe("createExtensionWindowManager and preload bridge", () => {
       expect(winA.loadedUrls).toHaveLength(loadsBeforeLateCrash);
       expect(diagnostics.at(-1)?.action).toBe("ignored-closed");
     } finally {
+      manager.closeAll();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles extension auto-recover and retry loadURL failures with CSP error fallback, whitelisted logs, ERR_ABORTED/destroyed guards, and no error-page recursion", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "extwin-load-fail-"));
+    const posPath = path.join(dir, "pos.json");
+    const mock = createMockElectron();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const makeLoadError = (code = "ERR_CONNECTION_REFUSED", errno = -102) => {
+      const secretUrl = "https://user:pass@host.example.com:8443/secret-token/foo?token=xyz";
+      const err = new Error(
+        `${code} (${errno}) loading '${secretUrl}' at /Users/alice/private/doc.pdf`,
+      ) as Error & { code: string; errno: number; url: string };
+      err.code = code;
+      err.errno = errno;
+      err.url = secretUrl;
+      err.stack = `Error: ${err.message}\n    at rejectAndCleanup (/Users/alice/private/doc.pdf:1:1)`;
+      return err;
+    };
+
+    const manager = createExtensionWindowManager({
+      platform: "darwin",
+      env: {},
+      preloadPath: "/abs/extension-window-preload.cjs",
+      electron: mock.electron,
+      getLocale: () => "zh-CN",
+      onRenderProcessGone: () => {},
+    });
+
+    const targetUrl = "http://127.0.0.1:43230/secret-token/widget?token=xyz";
+
+    try {
+      await manager.open({
+        windowId: "ext-fail",
+        url: targetUrl,
+        width: 240,
+        height: 280,
+        positionPath: posPath,
+      });
+      const win = mock.createdWindows[0]!;
+      errorSpy.mockClear();
+
+      // 1) Auto-recovery loadURL fails -> falls back to CSP error card & logs whitelisted origin only
+      let failNext = true;
+      win.loadUrlImpl = async (url) => {
+        if (failNext) {
+          failNext = false;
+          throw makeLoadError("ERR_CONNECTION_REFUSED", -102);
+        }
+        win.loadedUrls.push(url);
+        win.currentUrl = url;
+      };
+      win.emitRenderProcessGone({ reason: "oom", exitCode: 137 });
+
+      await vi.waitFor(() => {
+        expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+      });
+      const cardHtml = decodeURIComponent(
+        win.loadedUrls.at(-1)!.slice("data:text/html;charset=utf-8,".length),
+      );
+      expect(cardHtml).toContain("default-src 'none'");
+      expect(cardHtml).toContain(CRASH_RETRY_SENTINEL_URL);
+      expect(cardHtml).not.toContain("<script");
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0]).toEqual([
+        "CodexHost: recovery navigation failed (windowType=extension, action=auto-recover, code=ERR_CONNECTION_REFUSED, errno=-102, origin=http://127.0.0.1:43230)",
+      ]);
+
+      // 2) Manual Retry fails once -> falls back to error card and preserves targetUrl, then Retry #2 succeeds
+      errorSpy.mockClear();
+      const loadsBeforeRetry1 = win.loadedUrls.length;
+      failNext = true;
+      let prevented = false;
+      win.navListeners.get("will-navigate")![0]!(
+        { preventDefault: () => (prevented = true) },
+        CRASH_RETRY_SENTINEL_URL,
+      );
+      expect(prevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(win.loadedUrls.length).toBe(loadsBeforeRetry1 + 1);
+        expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        "CodexHost: recovery navigation failed (windowType=extension, action=retry, code=ERR_CONNECTION_REFUSED, errno=-102, origin=http://127.0.0.1:43230)",
+      );
+
+      win.loadUrlImpl = null;
+      prevented = false;
+      win.navListeners.get("will-navigate")![0]!(
+        { preventDefault: () => (prevented = true) },
+        CRASH_RETRY_SENTINEL_URL,
+      );
+      expect(prevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(win.loadedUrls.at(-1)).toBe(targetUrl);
+      });
+
+      // 3) ERR_ABORTED (-3) superseded by newer navigation does NOT overwrite with error card
+      const loadsBeforeAbort = win.loadedUrls.length;
+      let rejectStale!: (err: unknown) => void;
+      win.loadUrlImpl = () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStale = reject;
+        });
+      win.emitRenderProcessGone({ reason: "crashed", exitCode: 11 });
+      win.navListeners.get("will-navigate")![0]!(
+        { preventDefault: () => {} },
+        `${targetUrl}#newer`,
+      );
+      rejectStale(Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(win.loadedUrls.length).toBe(loadsBeforeAbort);
+
+      // 4) Error card loadURL failing itself logs once with origin=data:<redacted> and NEVER recurses
+      errorSpy.mockClear();
+      let step = 0;
+      win.loadUrlImpl = async () => {
+        step += 1;
+        if (step === 1) throw makeLoadError("ERR_CONNECTION_REFUSED", -102);
+        throw makeLoadError("ERR_FAILED", -2);
+      };
+      const callsBefore = win.loadUrlCallCount;
+      win.emitRenderProcessGone({ reason: "crashed", exitCode: 11 });
+      await vi.waitFor(() => {
+        expect(errorSpy).toHaveBeenCalledTimes(2);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(win.loadUrlCallCount).toBe(callsBefore + 2);
+      for (const call of errorSpy.mock.calls) {
+        expect(call).toHaveLength(1);
+        const line = String(call[0]);
+        expect(line).not.toContain("user:pass");
+        expect(line).not.toContain("secret-token");
+        expect(line).not.toContain("token=xyz");
+        expect(line).not.toContain("/Users/alice/private/doc.pdf");
+        expect(line).not.toContain("rejectAndCleanup");
+      }
+      expect(errorSpy.mock.calls[1]?.[0]).toBe(
+        "CodexHost: recovery navigation failed (windowType=extension, action=load-error-page, code=ERR_FAILED, errno=-2, origin=data:<redacted>)",
+      );
+
+      // 5) Destroyed window ignores late loadURL rejection
+      let rejectAfterDestroy!: (err: unknown) => void;
+      win.loadUrlImpl = () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectAfterDestroy = reject;
+        });
+      win.emitRenderProcessGone({ reason: "crashed", exitCode: 11 });
+      const callsBeforeDestroy = win.loadUrlCallCount;
+      win.destroy();
+      rejectAfterDestroy(makeLoadError("ERR_CONNECTION_REFUSED", -102));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(win.loadUrlCallCount).toBe(callsBeforeDestroy);
+    } finally {
+      errorSpy.mockRestore();
       manager.closeAll();
       await rm(dir, { recursive: true, force: true });
     }

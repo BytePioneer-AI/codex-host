@@ -51,7 +51,11 @@ import {
   ensureWebReady,
   type WebReadinessEvent,
 } from "./readiness.js";
-import { WebContentRecovery, type RenderProcessGoneInfo } from "./recovery.js";
+import {
+  WebContentRecovery,
+  formatCrashLoopErrorMessage,
+  type RenderProcessGoneInfo,
+} from "./recovery.js";
 import {
   LOADING_PATH,
   ONBOARDING_PATH,
@@ -338,6 +342,8 @@ export class ShellApplication {
         this.handleHostSwitchFailed(url, reason, attemptId ?? null),
       onPendingSwitchAborted: (attemptId, abortedUrl) =>
         this.handleHostSwitchAborted(attemptId, abortedUrl),
+      onRecoveryNavigationFailed: (failingUrl, recoveryReason) =>
+        this.handleMainRecoveryNavigationFailed(failingUrl, recoveryReason),
       onRenderProcessGone: (details) => this.handleRenderProcessGone(details),
       onVisibilityStateChanged: () => this.memoryDiagnostics?.syncActiveState(),
       onCloseRequested: () => this.setMainVisible(false),
@@ -802,9 +808,13 @@ export class ShellApplication {
     return next;
   }
 
-  private navigateMain(url: string, switchAttemptId: number | null = null): void {
+  private navigateMain(
+    url: string,
+    switchAttemptId: number | null = null,
+    options?: { recoveryReason?: string },
+  ): void {
     this.hostRouteFallback = null;
-    this.mainWindow.navigate(url, switchAttemptId);
+    this.mainWindow.navigate(url, switchAttemptId, options);
   }
 
   private navigateLoading(status: ShellStatus): void {
@@ -848,7 +858,7 @@ export class ShellApplication {
         target = applyHostRoute(target, this.pendingRoute);
         this.pendingRoute = null;
       }
-      this.navigateMain(target);
+      this.navigateMain(target, null, { recoveryReason: "load-failed" });
       return;
     }
 
@@ -1040,7 +1050,7 @@ export class ShellApplication {
       });
       if (details.reason !== "clean-exit") {
         console.error(
-          `CodexHost: main window render-process-gone (reason=${sanitizeDiagnosticToken(details.reason)}, exitCode=${details.exitCode}, pid=${details.pid ?? "unknown"}, action=${action}, url=${sanitizeDiagnosticUrl(currentUrl ?? "")})`,
+          `CodexHost: main window render-process-gone (reason=${sanitizeDiagnosticToken(details.reason)}, exitCode=${details.exitCode}, pid=${details.pid ?? "unknown"}, action=${sanitizeDiagnosticToken(action)}, url=${sanitizeDiagnosticUrl(currentUrl ?? "")})`,
         );
       }
     };
@@ -1078,12 +1088,15 @@ export class ShellApplication {
         return;
       case "reload_current_web":
         if (!this.mainWindow.reload()) {
-          if (this.homeLogin) this.navigateMain(this.homeLogin);
-          else this.beginWeb(true);
+          if (this.homeLogin) {
+            this.navigateMain(this.homeLogin, null, { recoveryReason: details.reason });
+          } else {
+            this.beginWeb(true);
+          }
         }
         return;
       case "navigate_web_login":
-        this.navigateMain(action.url);
+        this.navigateMain(action.url, null, { recoveryReason: details.reason });
         return;
       case "restart_web":
         this.beginWeb(true);
@@ -1099,6 +1112,18 @@ export class ShellApplication {
         this.navigateLoading("error");
         return;
     }
+  }
+
+  private handleMainRecoveryNavigationFailed(failingUrl: string, recoveryReason: string): void {
+    if (this.launcher.isStopping() || failingUrl.startsWith("codexhost-app://")) {
+      return;
+    }
+    this.page = {
+      kind: "loading",
+      status: "error",
+      message: formatCrashLoopErrorMessage(recoveryReason, app.getLocale() || "en"),
+    };
+    this.navigateLoading("error");
   }
 
   private hasActiveSamplingWindows(): boolean {

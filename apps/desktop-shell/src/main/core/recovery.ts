@@ -50,6 +50,19 @@ export type RecoveryAction =
   | { type: "reload_onboarding" }
   | { type: "trip_circuit_breaker"; message: string };
 
+const ABORTED_MESSAGE_PREFIX = /^\s*ERR_ABORTED(?:\s*\(-3\))?(?:\s|$)/u;
+
+export function isAbortedLoadError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const record = error as { code?: unknown; errno?: unknown; message?: unknown };
+  if (record.code === "ERR_ABORTED" || record.errno === -3) {
+    return true;
+  }
+  return typeof record.message === "string" && ABORTED_MESSAGE_PREFIX.test(record.message);
+}
+
 export function isOomTerminationReason(reason: string | null | undefined): boolean {
   return reason === "oom" || reason === "memory-eviction";
 }

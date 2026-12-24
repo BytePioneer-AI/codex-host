@@ -312,6 +312,10 @@ import {
 } from "../../src/main/core/recovery.js";
 import { SessionWindowManager } from "../../src/main/core/session-window.js";
 import {
+  extractSafeNavigationErrorCode,
+  formatRecoveryNavigationErrorLine,
+  logRecoveryNavigationError,
+  sanitizeDiagnosticUrl,
   startupLogPath,
   type RenderProcessGoneDiagnosticInput,
 } from "../../src/main/core/startup-log.js";
@@ -532,7 +536,7 @@ describe("main window render-process-gone and app child-process-gone", () => {
       exitCode: 137,
       pid: mainWin.webContents.osPid,
       action: "trip_circuit_breaker",
-      url: `http://127.0.0.1:${port}/`,
+      url: `http://127.0.0.1:${port}`,
     });
 
     const childCrashes = entries.filter((e) => e.kind === "child-process-gone");
@@ -701,5 +705,457 @@ describe("SessionWindowManager and PreviewWindowManager crash recovery", () => {
     expect(diagnostics.at(-1)?.action).toBe("ignored-closed");
 
     mgr.closeAll();
+  });
+});
+
+function createRealisticElectronLoadError(
+  code = "ERR_CONNECTION_REFUSED",
+  errno = -102,
+): Error & { code: string; errno: number; url: string } {
+  const secretUrl = "https://user:pass@host.example.com:8443/secret-token/foo?token=xyz";
+  const err = new Error(
+    `${code} (${errno}) loading '${secretUrl}' while reading /Users/alice/private/doc.pdf`,
+  ) as Error & { code: string; errno: number; url: string };
+  err.code = code;
+  err.errno = errno;
+  err.url = secretUrl;
+  err.stack =
+    `Error: ${err.message}\n` +
+    `    at rejectAndCleanup (/Users/alice/private/doc.pdf:42:9)\n` +
+    `    at loadURL (${secretUrl}:1:1)`;
+  return err;
+}
+
+function assertConsoleErrorWhitelisted(spy: ReturnType<typeof vi.spyOn>): void {
+  expect(spy).toHaveBeenCalled();
+  for (const call of spy.mock.calls) {
+    expect(call).toHaveLength(1);
+    expect(typeof call[0]).toBe("string");
+    const line = String(call[0]);
+    expect(line).not.toContain("user:pass");
+    expect(line).not.toContain("pass@");
+    expect(line).not.toContain("secret-token");
+    expect(line).not.toContain("token=xyz");
+    expect(line).not.toContain("/Users/alice/private/doc.pdf");
+    expect(line).not.toContain("rejectAndCleanup");
+    expect(line).not.toContain("at loadURL");
+  }
+}
+
+describe("P0-03: whitelisted recovery error logging and strict sanitizeDiagnosticUrl", () => {
+  it("strips credentials, arbitrary paths, queries, and private file paths from diagnostic URLs", () => {
+    expect(
+      sanitizeDiagnosticUrl("https://user:pass@host.example.com:8443/secret-token/foo?token=xyz"),
+    ).toBe("https://host.example.com:8443");
+    expect(
+      sanitizeDiagnosticUrl("http://127.0.0.1:4400/api/file?path=/Users/alice/private/doc.pdf"),
+    ).toBe("http://127.0.0.1:4400");
+    expect(sanitizeDiagnosticUrl("file:///Users/alice/private/doc.pdf")).toBe("file://<redacted>");
+    expect(sanitizeDiagnosticUrl("data:text/html;charset=utf-8,<h1>secret</h1>")).toBe(
+      "data:<redacted>",
+    );
+    expect(sanitizeDiagnosticUrl("about:blank")).toBe("about:blank");
+    expect(sanitizeDiagnosticUrl("about:srcdoc?token=xyz")).toBe("about:<redacted>");
+    expect(sanitizeDiagnosticUrl("codexhost-app://localhost/loading.html?status=error")).toBe(
+      "codexhost-app://localhost/loading.html",
+    );
+    expect(sanitizeDiagnosticUrl("codexhost-app://localhost/secret-token/foo")).toBe(
+      "codexhost-app://localhost",
+    );
+  });
+
+  it("extracts whitelisted error codes and never leaks message, stack, credentials, or paths", () => {
+    const err = createRealisticElectronLoadError();
+    expect(extractSafeNavigationErrorCode(err)).toEqual({
+      code: "ERR_CONNECTION_REFUSED",
+      errno: -102,
+    });
+    expect(
+      extractSafeNavigationErrorCode(
+        new Error(
+          "ERR_NAME_NOT_RESOLVED (-105) loading 'https://user:pass@host/secret-token/foo?token=xyz'",
+        ),
+      ),
+    ).toEqual({
+      code: "ERR_NAME_NOT_RESOLVED",
+      errno: -105,
+    });
+    expect(
+      extractSafeNavigationErrorCode({
+        code: "https://user:pass@host/secret-token",
+        message: "raw /Users/alice/private/doc.pdf",
+      }),
+    ).toEqual({
+      code: "UNKNOWN_ERROR",
+      errno: null,
+    });
+
+    const line = formatRecoveryNavigationErrorLine({
+      windowType: "session",
+      action: "retry",
+      error: err,
+      url: "https://user:pass@host.example.com:8443/secret-token/foo?token=xyz",
+    });
+    expect(line).toBe(
+      "CodexHost: recovery navigation failed (windowType=session, action=retry, code=ERR_CONNECTION_REFUSED, errno=-102, origin=https://host.example.com:8443)",
+    );
+
+    const errorSpy = vi.mocked(console.error);
+    errorSpy.mockClear();
+    logRecoveryNavigationError({
+      windowType: "preview",
+      action: "auto-recover",
+      error: err,
+      url: "file:///Users/alice/private/doc.pdf",
+    });
+    assertConsoleErrorWhitelisted(errorSpy);
+    expect(errorSpy).toHaveBeenCalledWith(
+      "CodexHost: recovery navigation failed (windowType=preview, action=auto-recover, code=ERR_CONNECTION_REFUSED, errno=-102, origin=file://<redacted>)",
+    );
+  });
+});
+
+describe("P1-10: recovery and retry loadURL failure fallback without blank screens", () => {
+  it("falls back to CSP error page on session auto-recover and retry failures, preserves retry target, ignores ERR_ABORTED/destroyed, and avoids error-page recursion", async () => {
+    const errorSpy = vi.mocked(console.error);
+    errorSpy.mockClear();
+    const homeLogin = "http://127.0.0.1:4400/?token=home-secret";
+    const remoteOrigin = "https://remote-peer.example.com/";
+    const expectedTarget = "https://remote-peer.example.com/?session=s-recover";
+
+    const mgr = new SessionWindowManager({
+      preloadPath: "/preload/main-preload.cjs",
+      userAgent: "CodexHostShell/0.57.0",
+      platform: "darwin",
+      getLocale: () => "zh-CN",
+      getHomeLogin: () => homeLogin,
+      getZoomFactor: () => 1,
+      openPreviewWindow: vi.fn(),
+      onShortcutRelease: vi.fn(),
+      onRenderProcessGone: vi.fn(),
+    });
+
+    mgr.open(remoteOrigin, "/?session=s-recover", "Recover");
+    const win = mockEnv.windows[0]!;
+
+    // 1) Auto-recovery loadURL fails (non-ERR_ABORTED) when reload throws -> shows CSP error page & preserves retry target
+    win.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    win.loadURL.mockImplementationOnce(async () => {
+      throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+    });
+    win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
+
+    await vi.waitFor(() => {
+      expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+    });
+    const autoErrorHtml = decodeURIComponent(
+      win.loadedUrls.at(-1)!.slice("data:text/html;charset=utf-8,".length),
+    );
+    expect(autoErrorHtml).toContain("default-src 'none'");
+    expect(autoErrorHtml).toContain(CRASH_RETRY_SENTINEL_URL);
+    expect(autoErrorHtml).not.toContain("<script");
+    assertConsoleErrorWhitelisted(errorSpy);
+    expect(errorSpy.mock.calls.at(-1)?.[0]).toContain(
+      "windowType=session, action=auto-recover, code=ERR_CONNECTION_REFUSED, errno=-102, origin=https://remote-peer.example.com",
+    );
+
+    // 2) Manual Retry fails once -> falls back to CSP error page again and STILL preserves retry target
+    const loadsBeforeRetry1 = win.loadedUrls.length;
+    win.loadURL.mockImplementationOnce(async () => {
+      throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+    });
+    const retryEvent1 = { preventDefault: vi.fn() };
+    win.webContents.emit("will-navigate", retryEvent1, CRASH_RETRY_SENTINEL_URL);
+    expect(retryEvent1.preventDefault).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(() => {
+      expect(win.loadedUrls.length).toBe(loadsBeforeRetry1 + 1);
+      expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+    });
+    assertConsoleErrorWhitelisted(errorSpy);
+    expect(errorSpy.mock.calls.at(-1)?.[0]).toContain("windowType=session, action=retry");
+
+    // 3) Second manual Retry succeeds and restores the original remote session URL
+    const retryEvent2 = { preventDefault: vi.fn() };
+    win.webContents.emit("will-navigate", retryEvent2, CRASH_RETRY_SENTINEL_URL);
+    expect(retryEvent2.preventDefault).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(win.loadedUrls.at(-1)).toBe(expectedTarget);
+    });
+
+    // 4) Superseded navigation / ERR_ABORTED (-3) must NOT overwrite the newer navigation with error page
+    let rejectStale!: (err: unknown) => void;
+    win.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    win.loadURL.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStale = reject;
+        }),
+    );
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    // Newer allowed navigation supersedes the recovery attempt
+    const newNavEvent = { preventDefault: vi.fn() };
+    win.webContents.emit(
+      "will-navigate",
+      newNavEvent,
+      "https://remote-peer.example.com/?session=newer",
+    );
+    const loadsBeforeAbort = win.loadedUrls.length;
+    rejectStale(Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(win.loadedUrls.length).toBe(loadsBeforeAbort);
+
+    // 5) Error page loadURL failing itself logs whitelisted error once and NEVER recurses
+    errorSpy.mockClear();
+    win.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    win.loadURL
+      .mockImplementationOnce(async () => {
+        throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+      })
+      .mockImplementationOnce(async () => {
+        throw createRealisticElectronLoadError("ERR_FAILED", -2);
+      });
+    const loadCallsBefore = win.loadURL.mock.calls.length;
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    await vi.waitFor(() => {
+      expect(errorSpy.mock.calls.length).toBe(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(win.loadURL.mock.calls.length).toBe(loadCallsBefore + 2);
+    assertConsoleErrorWhitelisted(errorSpy);
+    expect(errorSpy.mock.calls[1]?.[0]).toContain(
+      "windowType=session, action=load-error-page, code=ERR_FAILED, errno=-2, origin=data:<redacted>",
+    );
+
+    // 6) Destroyed window ignores late loadURL failure without attempting error page load
+    let rejectAfterDestroy!: (err: unknown) => void;
+    win.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    win.loadURL.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectAfterDestroy = reject;
+        }),
+    );
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    const loadCallsBeforeDestroy = win.loadURL.mock.calls.length;
+    win.destroy();
+    rejectAfterDestroy(createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(win.loadURL.mock.calls.length).toBe(loadCallsBeforeDestroy);
+
+    mgr.closeAll();
+  });
+
+  it("falls back to CSP error page on preview auto-recover and retry failures, handles ERR_ABORTED/destroyed, and avoids error-page recursion", async () => {
+    const errorSpy = vi.mocked(console.error);
+    errorSpy.mockClear();
+    const homeLogin = "http://127.0.0.1:4400/?token=preview-secret";
+    const mediaUrl = "http://127.0.0.1:4400/api/file?path=/Users/alice/private/doc.pdf";
+
+    const mgr = new PreviewWindowManager({
+      userAgent: "CodexHostShell/0.57.0",
+      getLocale: () => "en-US",
+      onRenderProcessGone: vi.fn(),
+    });
+
+    expect(mgr.open(mediaUrl, homeLogin)).toBe(true);
+    const win = mockEnv.windows[0]!;
+
+    // 1) Auto-recovery loadURL fails -> shows zero-JS CSP error page & preserves retry target
+    win.loadURL.mockImplementationOnce(async () => {
+      throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+    });
+    win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
+
+    await vi.waitFor(() => {
+      expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+    });
+    assertConsoleErrorWhitelisted(errorSpy);
+    expect(errorSpy.mock.calls.at(-1)?.[0]).toContain(
+      "windowType=preview, action=auto-recover, code=ERR_CONNECTION_REFUSED, errno=-102, origin=http://127.0.0.1:4400",
+    );
+
+    // 2) Manual Retry fails once -> stays on CSP error page, then second Retry succeeds
+    const loadsBeforeRetry1 = win.loadedUrls.length;
+    win.loadURL.mockImplementationOnce(async () => {
+      throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+    });
+    const retry1 = { preventDefault: vi.fn() };
+    win.webContents.emit("will-navigate", retry1, CRASH_RETRY_SENTINEL_URL);
+    await vi.waitFor(() => {
+      expect(win.loadedUrls.length).toBe(loadsBeforeRetry1 + 1);
+      expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+    });
+    assertConsoleErrorWhitelisted(errorSpy);
+
+    const retry2 = { preventDefault: vi.fn() };
+    win.webContents.emit("will-navigate", retry2, CRASH_RETRY_SENTINEL_URL);
+    await vi.waitFor(() => {
+      expect(win.loadedUrls.at(-1)).toBe(mediaUrl);
+    });
+
+    // 3) ERR_ABORTED (-3) is ignored without showing error page
+    const loadsBeforeAbort = win.loadedUrls.length;
+    win.loadURL.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 });
+    });
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(win.loadedUrls.length).toBe(loadsBeforeAbort);
+
+    // 4) Error page loadURL failing itself logs whitelisted error once and does not recurse
+    errorSpy.mockClear();
+    win.loadURL
+      .mockImplementationOnce(async () => {
+        throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+      })
+      .mockImplementationOnce(async () => {
+        throw createRealisticElectronLoadError("ERR_FAILED", -2);
+      });
+    const loadCallsBefore = win.loadURL.mock.calls.length;
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    await vi.waitFor(() => {
+      expect(errorSpy.mock.calls.length).toBe(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(win.loadURL.mock.calls.length).toBe(loadCallsBefore + 2);
+    assertConsoleErrorWhitelisted(errorSpy);
+    expect(errorSpy.mock.calls[1]?.[0]).toContain(
+      "windowType=preview, action=load-error-page, code=ERR_FAILED, errno=-2, origin=data:<redacted>",
+    );
+
+    // 5) Destroyed window ignores late rejection
+    let rejectLate!: (err: unknown) => void;
+    win.loadURL.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectLate = reject;
+        }),
+    );
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    const callsBeforeDestroy = win.loadURL.mock.calls.length;
+    win.destroy();
+    rejectLate(createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(win.loadURL.mock.calls.length).toBe(callsBeforeDestroy);
+
+    mgr.closeAll();
+  });
+
+  it("falls back to loading error page on main window auto-recover loadURL failure, sanitizes logs, and never recurses if error page fails", async () => {
+    const errorSpy = vi.mocked(console.error);
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    const port = await startLoopbackServer();
+    const loginUrl = `http://127.0.0.1:${port}/?token=xyz`;
+    fs.writeFileSync(
+      path.join(dataDir, WEB_READY_FILE),
+      JSON.stringify({
+        pid: process.pid,
+        started_at_micros: 1234567890123456,
+        web_pid: process.pid,
+        version: "0.57.0",
+        loginUrl,
+      }),
+    );
+
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => {
+      expect(mainWin.loadedUrls).toContain(loginUrl);
+    });
+
+    // ERR_ABORTED (-3) during auto-recover must NOT overwrite main window with error page
+    const loadsBeforeMainAbort = mainWin.loadedUrls.length;
+    mainWin.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    mainWin.loadURL.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 });
+    });
+    mainWin.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(mainWin.loadedUrls.length).toBe(loadsBeforeMainAbort);
+
+    // Force reload() to throw so main recovery takes navigateMain(homeLogin, null, { recoveryReason })
+    errorSpy.mockClear();
+    mainWin.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    mainWin.loadURL.mockImplementationOnce(async () => {
+      throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+    });
+    mainWin.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
+
+    await vi.waitFor(() => {
+      expect(mainWin.loadedUrls.at(-1)).toContain("codexhost-app://localhost/loading.html");
+      expect(mainWin.loadedUrls.at(-1)).toContain("status=error");
+    });
+
+    const navErrorCalls = errorSpy.mock.calls.filter((call) =>
+      String(call[0]).includes("recovery navigation failed"),
+    );
+    expect(navErrorCalls).toHaveLength(1);
+    expect(navErrorCalls[0]).toHaveLength(1);
+    const navLine = String(navErrorCalls[0]![0]);
+    expect(navLine).toContain(
+      `windowType=main, action=auto-recover, code=ERR_CONNECTION_REFUSED, errno=-102, origin=http://127.0.0.1:${port}`,
+    );
+    expect(navLine).not.toContain("secret-token");
+    expect(navLine).not.toContain("token=xyz");
+    expect(navLine).not.toContain("user:pass");
+    expect(navLine).not.toContain("/Users/alice/private/doc.pdf");
+
+    // Manual Retry via IPC recovers back to loginUrl, and if loading the embedded error page itself rejects, it logs once and NEVER recurses
+    errorSpy.mockClear();
+    const retryHandler = mockEnv.ipcHandlers.get(`${IPC_CMD_PREFIX}retry`)!;
+    await retryHandler(
+      {
+        sender: mainWin.webContents,
+        senderFrame: { url: "codexhost-app://localhost/loading.html?status=error" },
+      },
+      {},
+    );
+    await vi.waitFor(() => {
+      expect(mainWin.loadedUrls.at(-1)).toBe(loginUrl);
+    });
+
+    mainWin.webContents.reload.mockImplementationOnce(() => {
+      throw new Error("reload unavailable");
+    });
+    mainWin.loadURL
+      .mockImplementationOnce(async () => {
+        throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
+      })
+      .mockImplementationOnce(async () => {
+        throw createRealisticElectronLoadError("ERR_FAILED", -2);
+      });
+    const loadCallsBefore = mainWin.loadURL.mock.calls.length;
+    mainWin.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+
+    await vi.waitFor(() => {
+      expect(mainWin.loadURL.mock.calls.length).toBe(loadCallsBefore + 2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(mainWin.loadURL.mock.calls.length).toBe(loadCallsBefore + 2);
+    const allLines = errorSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(allLines).not.toContain("user:pass");
+    expect(allLines).not.toContain("secret-token");
+    expect(allLines).not.toContain("token=xyz");
+    expect(allLines).not.toContain("/Users/alice/private/doc.pdf");
   });
 });

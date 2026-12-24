@@ -110,6 +110,7 @@ describe("Host usage notifications before Desktop's method filter", () => {
         expect(f.manager.sendRequest).toHaveBeenCalledTimes(2);
         expect(f.manager.sendRequest).toHaveBeenCalledWith("codexhost/thread/usage/inspect", {
           threadId: "thread",
+          includeSubagents: true,
         });
       } finally {
         unsubscribe?.();

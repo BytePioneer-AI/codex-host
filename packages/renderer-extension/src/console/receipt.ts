@@ -507,7 +507,11 @@ export function buildSessionRunReceipt(input: SessionReceiptBuildInput): RunRece
   }
   const rawTotalCost = cost(session);
   const totalValue =
-    isSubagentIncomplete && !allUnpriced(session) && !rawTotalCost.startsWith("≥")
+    isSubagentIncomplete &&
+    !isUnmetered &&
+    !allUnpriced(session) &&
+    rawTotalCost !== "—" &&
+    !rawTotalCost.startsWith("≥")
       ? `≥${rawTotalCost}`
       : rawTotalCost;
 

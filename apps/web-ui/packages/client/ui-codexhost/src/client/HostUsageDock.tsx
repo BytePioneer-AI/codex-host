@@ -269,7 +269,7 @@ function usageGroups(
       });
     if (
       tokenSource.cachedInputTokens !== undefined ||
-      tokenSource.cacheWriteInputTokens !== undefined
+      (tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0)
     )
       tokens.push({
         label:
@@ -279,7 +279,9 @@ function usageGroups(
         value:
           tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0
             ? `${tokenSource.cachedInputTokens === undefined ? "—" : tokenCount(tokenSource.cachedInputTokens)} / ${tokenCount(tokenSource.cacheWriteInputTokens)}`
-            : tokenCount(tokenSource.cachedInputTokens ?? 0),
+            : tokenSource.cachedInputTokens === undefined
+              ? "—"
+              : tokenCount(tokenSource.cachedInputTokens),
       });
     if (tokenSource.totalTokens !== undefined)
       tokens.push({ label: t("usage.tokens.total"), value: tokenCount(tokenSource.totalTokens) });

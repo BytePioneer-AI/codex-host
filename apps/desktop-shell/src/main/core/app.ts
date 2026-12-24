@@ -1086,15 +1086,15 @@ export class ShellApplication {
     switch (action.type) {
       case "ignore":
         return;
-      case "reload_current_web":
-        if (!this.mainWindow.reload()) {
-          if (this.homeLogin) {
-            this.navigateMain(this.homeLogin, null, { recoveryReason: details.reason });
-          } else {
-            this.beginWeb(true);
-          }
+      case "reload_current_web": {
+        const target = currentUrl || this.homeLogin;
+        if (target) {
+          this.navigateMain(target, null, { recoveryReason: details.reason });
+        } else {
+          this.beginWeb(true);
         }
         return;
+      }
       case "navigate_web_login":
         this.navigateMain(action.url, null, { recoveryReason: details.reason });
         return;

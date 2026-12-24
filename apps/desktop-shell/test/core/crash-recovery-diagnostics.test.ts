@@ -478,15 +478,19 @@ describe("main window render-process-gone and app child-process-gone", () => {
     });
 
     // clean-exit does not reload or consume recovery budget
+    mainWin.loadURL.mockClear();
     mainWin.webContents.reload.mockClear();
     mainWin.webContents.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
+    expect(mainWin.loadURL).not.toHaveBeenCalled();
     expect(mainWin.webContents.reload).not.toHaveBeenCalled();
 
-    // 3 OOM crashes auto-reload; 4th trips into loading error page with localized OOM copy
+    // 3 OOM crashes auto-recover via controlled loadURL; 4th trips into loading error page with localized OOM copy
     for (let i = 0; i < 3; i += 1) {
       mainWin.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
     }
-    expect(mainWin.webContents.reload).toHaveBeenCalledTimes(3);
+    expect(mainWin.loadURL).toHaveBeenCalledTimes(3);
+    expect(mainWin.loadURL).toHaveBeenLastCalledWith(loginUrl);
+    expect(mainWin.webContents.reload).not.toHaveBeenCalled();
 
     mainWin.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
     expect(mainWin.loadedUrls.at(-1)).toContain("codexhost-app://localhost/loading.html");
@@ -588,12 +592,18 @@ describe("SessionWindowManager and PreviewWindowManager crash recovery", () => {
     const remoteWin = mockEnv.windows[0]!;
     const homeWin = mockEnv.windows[1]!;
 
-    // 3 crashes on remote session window reload ONLY remote session (never homeLogin)
+    // 3 crashes on remote session window recover ONLY remote session via controlled loadURL (never homeLogin)
+    remoteWin.loadURL.mockClear();
+    homeWin.loadURL.mockClear();
     for (let i = 0; i < 3; i += 1) {
       nowMs += 1_000;
       remoteWin.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
     }
-    expect(remoteWin.webContents.reload).toHaveBeenCalledTimes(3);
+    expect(remoteWin.loadURL).toHaveBeenCalledTimes(3);
+    expect(remoteWin.loadURL).toHaveBeenLastCalledWith(
+      "https://remote-peer.example.com/?session=remote-1",
+    );
+    expect(remoteWin.webContents.reload).not.toHaveBeenCalled();
     expect(remoteWin.loadedUrls).not.toContain(homeLogin);
 
     // 4th crash trips remoteWin's breaker into static OOM error page
@@ -601,9 +611,10 @@ describe("SessionWindowManager and PreviewWindowManager crash recovery", () => {
     remoteWin.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
     expect(remoteWin.loadedUrls.at(-1)!.startsWith("data:text/html;charset=utf-8,")).toBe(true);
 
-    // homeWin's independent breaker still recovers cleanly
+    // homeWin's independent breaker still recovers cleanly via controlled loadURL
     homeWin.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
-    expect(homeWin.webContents.reload).toHaveBeenCalledTimes(1);
+    expect(homeWin.loadURL).toHaveBeenCalledTimes(1);
+    expect(homeWin.webContents.reload).not.toHaveBeenCalled();
 
     // Clicking Retry on remoteWin resets breaker and navigates back to remote session URL
     const retryEvent = { preventDefault: vi.fn() };
@@ -613,9 +624,11 @@ describe("SessionWindowManager and PreviewWindowManager crash recovery", () => {
 
     // Closing homeWin prevents any late render-process-gone from reloading it
     homeWin.emit("close");
+    homeWin.loadURL.mockClear();
     homeWin.webContents.reload.mockClear();
     const loadsBeforeCloseCrash = homeWin.loadedUrls.length;
     homeWin.webContents.emit("render-process-gone", {}, { reason: "killed", exitCode: 9 });
+    expect(homeWin.loadURL).not.toHaveBeenCalled();
     expect(homeWin.webContents.reload).not.toHaveBeenCalled();
     expect(homeWin.loadedUrls).toHaveLength(loadsBeforeCloseCrash);
     expect(diagnostics.at(-1)).toMatchObject({
@@ -838,14 +851,12 @@ describe("P1-10: recovery and retry loadURL failure fallback without blank scree
     mgr.open(remoteOrigin, "/?session=s-recover", "Recover");
     const win = mockEnv.windows[0]!;
 
-    // 1) Auto-recovery loadURL fails (non-ERR_ABORTED) when reload throws -> shows CSP error page & preserves retry target
-    win.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
+    // 1) Auto-recovery loadURL fails asynchronously on a valid current URL -> shows CSP error page & preserves retry target
     win.loadURL.mockImplementationOnce(async () => {
       throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
     });
     win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
+    expect(win.webContents.reload).not.toHaveBeenCalled();
 
     await vi.waitFor(() => {
       expect(win.loadedUrls.at(-1)?.startsWith("data:text/html;charset=utf-8,")).toBe(true);
@@ -887,9 +898,6 @@ describe("P1-10: recovery and retry loadURL failure fallback without blank scree
 
     // 4) Superseded navigation / ERR_ABORTED (-3) must NOT overwrite the newer navigation with error page
     let rejectStale!: (err: unknown) => void;
-    win.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
     win.loadURL.mockImplementationOnce(
       () =>
         new Promise<void>((_resolve, reject) => {
@@ -911,9 +919,6 @@ describe("P1-10: recovery and retry loadURL failure fallback without blank scree
 
     // 5) Error page loadURL failing itself logs whitelisted error once and NEVER recurses
     errorSpy.mockClear();
-    win.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
     win.loadURL
       .mockImplementationOnce(async () => {
         throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
@@ -935,9 +940,6 @@ describe("P1-10: recovery and retry loadURL failure fallback without blank scree
 
     // 6) Destroyed window ignores late loadURL failure without attempting error page load
     let rejectAfterDestroy!: (err: unknown) => void;
-    win.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
     win.loadURL.mockImplementationOnce(
       () =>
         new Promise<void>((_resolve, reject) => {
@@ -1079,27 +1081,24 @@ describe("P1-10: recovery and retry loadURL failure fallback without blank scree
       expect(mainWin.loadedUrls).toContain(loginUrl);
     });
 
-    // ERR_ABORTED (-3) during auto-recover must NOT overwrite main window with error page
+    // ERR_ABORTED (-3) during auto-recover on valid current URL must NOT overwrite main window with error page
     const loadsBeforeMainAbort = mainWin.loadedUrls.length;
-    mainWin.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
     mainWin.loadURL.mockImplementationOnce(async () => {
       throw Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 });
     });
     mainWin.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+    expect(mainWin.webContents.reload).not.toHaveBeenCalled();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(mainWin.loadedUrls.length).toBe(loadsBeforeMainAbort);
 
-    // Force reload() to throw so main recovery takes navigateMain(homeLogin, null, { recoveryReason })
+    // Valid current URL auto-recovery goes directly through navigateMain(currentUrl, null, { recoveryReason })
+    // and falls back to loading error page on async loadURL failure
     errorSpy.mockClear();
-    mainWin.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
     mainWin.loadURL.mockImplementationOnce(async () => {
       throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);
     });
     mainWin.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 137 });
+    expect(mainWin.webContents.reload).not.toHaveBeenCalled();
 
     await vi.waitFor(() => {
       expect(mainWin.loadedUrls.at(-1)).toContain("codexhost-app://localhost/loading.html");
@@ -1134,9 +1133,6 @@ describe("P1-10: recovery and retry loadURL failure fallback without blank scree
       expect(mainWin.loadedUrls.at(-1)).toBe(loginUrl);
     });
 
-    mainWin.webContents.reload.mockImplementationOnce(() => {
-      throw new Error("reload unavailable");
-    });
     mainWin.loadURL
       .mockImplementationOnce(async () => {
         throw createRealisticElectronLoadError("ERR_CONNECTION_REFUSED", -102);

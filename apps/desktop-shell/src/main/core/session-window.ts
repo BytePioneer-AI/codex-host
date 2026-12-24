@@ -479,13 +479,8 @@ export class SessionWindowManager {
       const homeLogin = this.options.getHomeLogin();
       if (currentUrl && isValidSessionRecoveryUrl(currentUrl, homeLogin, entry.originUrl)) {
         reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "reload");
-        try {
-          entry.navigationGeneration += 1;
-          wc.reload();
-          return;
-        } catch {
-          // Fall through to explicit loadURL below if reload throws.
-        }
+        navigateRecoveryTarget(currentUrl, "auto-recover", info.reason);
+        return;
       }
 
       if (recoveryUrl) {

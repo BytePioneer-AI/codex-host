@@ -96,7 +96,7 @@ import { DelegationControlError } from "./delegation-types.js";
 import {
   applyGroupRoomOptionalSettings,
   initialGroupRoomOptionalSettings,
-  lightweightRecipientMemberIds,
+  resolveGroupPostTargetsAndRecipients,
 } from "./group-room-settings.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
@@ -3817,13 +3817,6 @@ export class GroupRoomHost {
     const named = isPrivateAgentReply
       ? new Set<string>()
       : new Set([...parsed.memberIds, ...(input.targetMemberIds ?? [])]);
-    const addressedNamed = isPrivateAgentReply
-      ? new Set<string>()
-      : new Set([
-          ...parsed.memberIds,
-          ...(parsed.inactiveMemberIds ?? []),
-          ...(input.targetMemberIds ?? []),
-        ]);
     const mentioned = isPrivateAgentReply
       ? []
       : active.filter((m) => mentionAll || named.has(m.memberId));
@@ -3867,44 +3860,28 @@ export class GroupRoomHost {
       : isPrivateAgentReply && sender
         ? [sender.memberId]
         : undefined;
-    let targets = isPrivateAgentReply ? [] : isPrivateUserMessage ? privateTargets : mentioned;
-    if (
-      !isPrivateAgentReply &&
-      sender &&
-      room.leaderMemberId !== undefined &&
-      sender.memberId !== room.leaderMemberId
-    ) {
-      // In leader mode, non-leader members may only auto-wake the group leader (no peer-to-peer relays).
-      targets = targets.filter((m) => m.memberId === room.leaderMemberId);
-    }
-    if (!isAgentSender && !isPrivateUserMessage && !hasExplicitTarget) {
-      targets =
-        input.replyToSeq !== undefined && input.replyWake === false
-          ? []
-          : replyTargetMember !== undefined
-            ? [replyTargetMember]
-            : room.unmentionedMemberId !== undefined
-              ? active.filter((m) => m.memberId === room.unmentionedMemberId)
-              : room.unmentionedPolicy === "all"
-                ? active
-                : room.unmentionedPolicy === "last_speaker"
-                  ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-                  : [];
-    }
-    const recipientMemberIds = lightweightRecipientMemberIds({
+    const routing = resolveGroupPostTargetsAndRecipients({
       room,
+      active,
+      mentioned,
+      privateTargets,
       senderMemberId: sender?.memberId,
       isAgentSender,
       isPrivateUserMessage,
       isPrivateAgentReply,
-      privateTargetIds: privateTargets.map((m) => m.memberId),
       mentionAll,
-      namedMemberIds: addressedNamed,
+      addressedMemberIds: [
+        ...parsed.memberIds,
+        ...(parsed.inactiveMemberIds ?? []),
+        ...(input.targetMemberIds ?? []),
+      ],
       hasExplicitTarget,
       replyToSeq: input.replyToSeq,
       replyWake: input.replyWake,
-      replyTargetMemberId: replyTargetMember?.memberId,
+      replyTargetMember,
     });
+    let targets = routing.targets;
+    const { recipientMemberIds } = routing;
     if (isAgentSender && !isPrivateAgentReply) {
       if (hasGroupNoReplyDirective(content)) {
         targets = [];

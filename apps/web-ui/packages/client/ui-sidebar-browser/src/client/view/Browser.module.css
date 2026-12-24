@@ -321,7 +321,7 @@
   box-sizing: border-box;
   align-items: center;
   gap: 12px;
-  width: min(100%, 300px);
+  width: min(100%, 336px);
   padding: 12px 14px;
   color: var(--dsw-alias-label-primary);
   text-align: left;

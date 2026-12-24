@@ -535,7 +535,7 @@
   box-sizing: border-box;
   align-items: flex-start;
   gap: 10px;
-  width: min(100%, 336px);
+  width: min(100%, 368px);
   min-width: 0;
   padding: 10px 12px;
   background: var(--dsw-alias-bg-layer-1);

@@ -25,6 +25,7 @@ import {
   DisclosureRow,
   IconChevronDownOutlineRegular,
   ImageLightboxGalleryProvider,
+  isEditableScrollTarget,
   locateResponseAnnotation,
   SelectionActions,
   writeClipboard,
@@ -46,6 +47,7 @@ import {
   foldingLeaderId,
   foldSenderNames,
   groupCollaborationFoldState,
+  observeUserTimelineScroll,
   resolveHiddenSavedFoldAnchorId,
   type CollaborationFold,
 } from "./collaboration-folds.ts";
@@ -909,6 +911,16 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     };
   }, [room.roomId]);
+
+  // Clear a pending tail-return mark once the user actively scrolls away after opening a fold;
+  // programmatic scroll writes (fold hold or room restore) leave the mark intact.
+  useEffect(() => {
+    const scrollEl = scroll.scrollRef.current;
+    if (scrollEl === null) return;
+    return observeUserTimelineScroll(scrollEl, isEditableScrollTarget, () => {
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
+    });
+  }, [room.roomId, scroll.scrollRef]);
 
   // Representation-scoped row keys remount a fold header when toggled; restore focus for keyboard
   // users without scrolling the viewport away from the new position.

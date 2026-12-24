@@ -2295,7 +2295,95 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     },
   );
 
-  it("resolves independent Edit and Bash callbacks with exact one-shot SDK results", async () => {
+  const shellApprovalCases = [
+    { shell: "Bash", command: "printf hello", displayedCommand: "printf hello" },
+    {
+      shell: "PowerShell",
+      command: "Remove-Item -LiteralPath ./example.tmp\nWrite-Output done",
+      displayedCommand: "Remove-Item -LiteralPath ./example.tmp\nWrite-Output done",
+    },
+    {
+      shell: "PowerShell",
+      command: `Write-Output ${"x".repeat(8200)}`,
+      displayedCommand: `Write-Output ${"x".repeat(486)}…`,
+    },
+    {
+      shell: "Bash",
+      command: "ls",
+      sdkDescription: "x".repeat(600),
+      displayedCommand: `ls\n\n${"x".repeat(495)}…`,
+    },
+    {
+      shell: "Bash",
+      command: "ls",
+      sdkDescription: `${"x".repeat(494)}😀${"x".repeat(110)}`,
+      displayedCommand: `ls\n\n${"x".repeat(494)}…`,
+    },
+    {
+      shell: "Bash",
+      command:
+        "API_TOKEN=synthetic-credential curl https://example.test/?token=synthetic-url\nprintf done",
+      displayedCommand:
+        "API_TOKEN=[redacted] curl https://example.test/?token=[redacted]\nprintf done",
+    },
+    {
+      shell: "PowerShell",
+      command: "Invoke-Example -Token 'synthetic-token' -Password:'synthetic-password'",
+      displayedCommand: "Invoke-Example -Token [redacted] -Password:[redacted]",
+    },
+    {
+      shell: "Bash",
+      command:
+        "curl https://example.test/?x=one;printf done && curl https://example.test/?x=two&printf again",
+      displayedCommand:
+        "curl https://example.test/?x=[redacted];printf done && curl https://example.test/?x=[redacted]&printf again",
+    },
+    {
+      shell: "Bash",
+      command: "curl 'https://example.test/?x=one;y=two&z=three';printf done",
+      displayedCommand: "curl 'https://example.test/?x=[redacted]&z=[redacted]';printf done",
+    },
+    {
+      shell: "Bash",
+      command: "example-cli --token 'prefix''synthetic-secret' --password \\\n  synthetic-password",
+      displayedCommand: "example-cli --token [redacted] --password \\\n  [redacted]",
+    },
+    {
+      shell: "PowerShell",
+      command:
+        "Invoke-Example -Token 'prefix''synthetic-secret' -Password `\r\n  synthetic-password",
+      displayedCommand: "Invoke-Example -Token [redacted] -Password `\n  [redacted]",
+    },
+    {
+      shell: "PowerShell",
+      command:
+        "$env:API_TOKEN = 'synthetic-token'; $env:API_KEY= 'synthetic-key'; Write-Output done",
+      displayedCommand: "$env:API_TOKEN = [redacted]; $env:API_KEY= [redacted]; Write-Output done",
+    },
+    {
+      shell: "Bash",
+      command: "curl -u 'demo:synthetic-password' -Udemo:synthetic-proxy https://example.test/",
+      sdkDescription: "Use the -auth option before running",
+      displayedCommand:
+        "curl -u [redacted] -U[redacted] https://example.test/\n\nUse the -auth option before running",
+    },
+    {
+      shell: "Bash",
+      command: "curl -u demo:synthetic-password https://example.test/",
+      sdkTitle: "Run curl -u demo:synthetic-password https://example.test/",
+      displayedTitle: "Run curl -u [redacted] https://example.test/",
+      sdkDescription: "curl -u demo:synthetic-password https://example.test/",
+      displayedCommand: "curl -u [redacted] https://example.test/",
+    },
+    {
+      shell: "Bash",
+      command: "example-cli Bearer synthetic-token; printf done",
+      displayedCommand: "example-cli Bearer [redacted]; printf done",
+    },
+  ];
+
+  it.each(shellApprovalCases)("$shell approvals show the command", async (example) => {
+    const { shell, command, sdkTitle, sdkDescription, displayedTitle, displayedCommand } = example;
     const value = fixture();
     await value.transport.start();
     const canUseTool = options(value).canUseTool;
@@ -2323,14 +2411,15 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
         },
       ],
     });
-    const bashPermission = canUseTool(
-      "Bash",
-      { command: "synthetic-command" },
+    const shellPermission = canUseTool(
+      shell,
+      { command },
       {
         signal: new AbortController().signal,
         toolUseID: "native-bash-tool",
         requestId: "native-bash-control",
-        displayName: "Run command",
+        title: sdkTitle ?? shell,
+        ...(sdkDescription ? { description: sdkDescription } : {}),
       },
     );
 
@@ -2350,7 +2439,8 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       {
         type: "approval",
         requestId: "claude-approval-2",
-        title: "Run command",
+        title: displayedTitle ?? shell,
+        description: displayedCommand,
       },
     ]);
     const exposed = JSON.stringify(requests);
@@ -2380,13 +2470,13 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     await value.transport.respondToInteraction({
       type: "approval",
       requestId: "claude-approval-2",
-      decision: "deny",
+      decision: "allowOnce",
     });
-    await expect(bashPermission).resolves.toEqual({
-      behavior: "deny",
-      message: "User denied the Tool request",
+    await expect(shellPermission).resolves.toEqual({
+      behavior: "allow",
+      updatedInput: { command },
       toolUseID: "native-bash-tool",
-      decisionClassification: "user_reject",
+      decisionClassification: "user_temporary",
     });
     await value.transport.respondToInteraction({
       type: "approval",
@@ -3903,7 +3993,7 @@ describe("ClaudeSdkTransport Workflow agent Interactions", () => {
         type: "approval",
         requestId: "claude-approval-1",
         title: "count:a.txt: Bash",
-        description: "Count lines",
+        description: "wc -l a.txt\n\nCount lines",
       },
       agentScoped: true,
     });
@@ -3971,7 +4061,12 @@ describe("ClaudeSdkTransport Workflow agent Interactions", () => {
       },
       {
         type: "interaction.requested",
-        request: { type: "approval", requestId: "claude-approval-2", title: "Bash" },
+        request: {
+          type: "approval",
+          requestId: "claude-approval-2",
+          title: "Bash",
+          description: "ls",
+        },
         agentScoped: true,
       },
     ]);

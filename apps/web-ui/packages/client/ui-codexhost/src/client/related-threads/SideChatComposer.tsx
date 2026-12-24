@@ -507,10 +507,13 @@ export function SideChatComposer({
       ? INHERIT_MODEL_ID
       : undefined;
 
+  const lockedGroupName = visibleGroups.find((group) => group.id === lockedHarnessId)?.name;
   const triggerLabel =
     selectedModel?.label ??
-    (mode === "reply" && currentModelLabel?.trim()
-      ? currentModelLabel.trim()
+    (mode === "reply"
+      ? currentModelLabel?.trim() ||
+        lockedGroupName ||
+        (catalogLoading ? t("sidechat.composer.modelLoading") : "")
       : t("sidechat.composer.modelInherit"));
 
   const canSend =

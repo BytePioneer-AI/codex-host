@@ -79,10 +79,14 @@ const WINDOW_HIDDEN_MARK = "data-codexhost-window-hidden";
  */
 export function installWindowDragRecall(options: WindowDragRecallOptions): () => void {
   const doc = options.document;
-  const view = doc.defaultView as { __CODEXHOST_NATIVE_SHELL__?: unknown } | null | undefined;
+  const view = doc.defaultView as
+    | { __CODEXHOST_ELECTRON_SHELL__?: unknown; __CODEXHOST_NATIVE_SHELL__?: unknown }
+    | null
+    | undefined;
+  const isElectronShell =
+    view?.__CODEXHOST_ELECTRON_SHELL__ === true || view?.__CODEXHOST_NATIVE_SHELL__ === true;
   const isLegacyTauriShell =
-    doc.documentElement.hasAttribute("data-tauri-shell") &&
-    view?.__CODEXHOST_NATIVE_SHELL__ !== true;
+    doc.documentElement.hasAttribute("data-tauri-shell") && !isElectronShell;
   if (doc.documentElement.dataset.platform !== "darwin" || isLegacyTauriShell) {
     return () => {};
   }

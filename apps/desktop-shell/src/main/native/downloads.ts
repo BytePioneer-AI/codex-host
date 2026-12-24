@@ -352,6 +352,13 @@ export function isDownloadUrlPermitted(documentOrigin: string, downloadUrl: stri
   } catch {
     return false;
   }
+  if (
+    (origin.protocol !== "http:" && origin.protocol !== "https:") ||
+    origin.username !== "" ||
+    origin.password !== ""
+  ) {
+    return false;
+  }
   if (target.username !== "" || target.password !== "") return false;
   switch (target.protocol) {
     case "http:":
@@ -409,7 +416,8 @@ export interface DownloadController extends NativeDownloadController {
    */
   attachSessionFallback(
     session: Session,
-    resolveDocumentOrigin: (webContents: WebContents | undefined) => string | null,
+    resolveDocumentOrigin: (webContents?: WebContents) => string | null,
+    isMainHomeWeb?: (webContents?: WebContents) => boolean,
   ): () => void;
 }
 
@@ -424,6 +432,7 @@ export function createDownloadController(
   let commitQueue: Promise<unknown> = Promise.resolve();
   let fallbackSeq = 1;
   let fallbackInflight = 0;
+  const reservedFallbackPaths = new Set<string>();
 
   const emit = (event: NativeDownloadEvent) => {
     deps.onEvent?.(event);
@@ -691,19 +700,31 @@ export function createDownloadController(
       return active.size > 0 || fallbackInflight > 0;
     },
 
-    attachSessionFallback(session, resolveDocumentOrigin) {
+    attachSessionFallback(session, resolveDocumentOrigin, isMainHomeWeb) {
+      const allocateFallbackPath = (dir: string, name: string): string => {
+        for (let counter = 0; counter < MAX_COMMIT_ATTEMPTS; counter += 1) {
+          const candidate = path.join(dir, candidateFileName(name, counter));
+          if (!existsSync(candidate) && !reservedFallbackPaths.has(candidate)) {
+            return candidate;
+          }
+        }
+        throw new Error("Could not allocate a non-conflicting download filename");
+      };
+
       const onWillDownload = (
         event: { preventDefault(): void },
         item: DownloadItem,
         webContents: WebContents | undefined,
       ) => {
-        const origin = resolveDocumentOrigin(webContents);
+        const rawOrigin = resolveDocumentOrigin(webContents);
+        const origin = typeof rawOrigin === "string" ? rawOrigin.trim() : "";
         const url = item.getURL();
         if (!origin || !isDownloadUrlPermitted(origin, url)) {
           // Never log the URL: it can carry tokens.
           event.preventDefault();
           return;
         }
+        const emitLocalUiEvents = isMainHomeWeb ? Boolean(isMainHomeWeb(webContents)) : true;
         let target: string;
         try {
           const dir = deps.getDownloadsDir();
@@ -712,15 +733,18 @@ export function createDownloadController(
             sanitizeFileName(item.getFilename()) ??
             sanitizeFileName(decodeUrlBasename(new URL(url).pathname.split("/").pop() ?? "")) ??
             "download";
-          target = uniqueDownloadPath(dir, name);
+          target = allocateFallbackPath(dir, name);
         } catch {
           event.preventDefault();
           return;
         }
+        reservedFallbackPaths.add(target);
         item.setSavePath(target);
         fallbackInflight += 1;
         item.once("done", (_doneEvent, state) => {
+          reservedFallbackPaths.delete(target);
           fallbackInflight = Math.max(0, fallbackInflight - 1);
+          if (!emitLocalUiEvents) return;
           const id = `webview-download-${fallbackSeq++}`;
           const savedPath = item.getSavePath() || target;
           const fileName = path.basename(savedPath);

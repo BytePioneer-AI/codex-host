@@ -1,11 +1,13 @@
 import { EventEmitter } from "node:events";
 
+import type { MenuItemConstructorOptions } from "electron";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SidebarBrowserEvent } from "../../src/shared/contracts.js";
 import {
   MAX_SIDEBAR_VIEWS,
   SIDEBAR_BROWSER_PARTITION,
+  buildSidebarContextMenuTemplate,
   classifySidebarNavigation,
   computeSidebarViewBounds,
   createSidebarBrowserController,
@@ -146,6 +148,13 @@ class FakeWebContents extends EventEmitter {
     this.url = url;
   });
   readonly reload = vi.fn();
+  readonly undo = vi.fn();
+  readonly redo = vi.fn();
+  readonly cut = vi.fn();
+  readonly copy = vi.fn();
+  readonly paste = vi.fn();
+  readonly selectAll = vi.fn();
+  readonly copyImageAt = vi.fn();
   readonly close = vi.fn(() => {
     this.destroyed = true;
   });
@@ -167,29 +176,46 @@ class FakeView {
   constructor(readonly options: unknown) {}
 }
 
-function setup() {
+function setup(options: { platform?: NodeJS.Platform; locale?: string; hostZoom?: number } = {}) {
   const views: FakeView[] = [];
   const events: SidebarBrowserEvent[] = [];
+  const poppedMenus: MenuItemConstructorOptions[][] = [];
+  const clipboardWrites: string[] = [];
+  const openedExternal: string[] = [];
   const host = {
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
     getContentSize: () => [1200, 800],
     isDestroyed: () => false,
+    webContents: {
+      getZoomFactor: () => options.hostZoom ?? 1,
+    },
   };
   let clock = 0;
   const controller = createSidebarBrowserController(
     { getHomeOrigin: () => HOME, emitToMainRenderer: () => {} },
     {
       getMainWindow: () => host as never,
-      createView: (options) => {
-        const view = new FakeView(options);
+      createView: (viewOptions) => {
+        const view = new FakeView(viewOptions);
         views.push(view);
         return view as never;
       },
       emit: (event) => events.push(event),
       now: () => ++clock,
+      platform: options.platform ?? "darwin",
+      locale: options.locale ?? "zh-CN",
+      buildContextMenu: (template) => ({
+        popup: () => {
+          poppedMenus.push(template);
+        },
+      }),
+      writeClipboardText: (text) => clipboardWrites.push(text),
+      openExternal: (url) => {
+        openedExternal.push(url);
+      },
     },
   );
-  return { controller, views, events, host };
+  return { controller, views, events, host, poppedMenus, clipboardWrites, openedExternal };
 }
 
 const VISIBLE = {
@@ -350,5 +376,190 @@ describe("sidebar browser controller", () => {
       { getMainWindow: () => null, createView: () => new FakeView({}) as never },
     );
     await expect(controller.ensure("tab-1", VISIBLE)).rejects.toThrow(/unavailable/);
+  });
+
+  it("tracks hasActiveTab() and inherits the main window initial zoom factor", async () => {
+    const { controller, views } = setup({ hostZoom: 1.25 });
+    expect(controller.hasActiveTab()).toBe(false);
+    await controller.ensure("tab-1", { x: 100, y: 20, width: 200, height: 100, visible: true });
+    expect(controller.hasActiveTab()).toBe(true);
+    expect(views[0]!.setBounds).toHaveBeenLastCalledWith({
+      x: 125,
+      y: 25,
+      width: 250,
+      height: 125,
+    });
+    await controller.close("tab-1");
+    expect(controller.hasActiveTab()).toBe(false);
+  });
+
+  it("pops localized context menus with edit, selection, link, image, and navigation actions", async () => {
+    const { controller, views, events, poppedMenus, clipboardWrites, openedExternal } = setup({
+      locale: "zh-CN",
+    });
+    await controller.ensure("tab-1", VISIBLE, "https://github.com");
+    const contents = views[0]!.webContents;
+    contents.history.back = true;
+    contents.history.forward = false;
+
+    contents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: true,
+        editFlags: {
+          canUndo: true,
+          canRedo: false,
+          canCut: true,
+          canCopy: true,
+          canPaste: true,
+          canSelectAll: true,
+        },
+        selectionText: "hello",
+        linkURL: "https://example.com/docs",
+        mediaType: "image",
+        srcURL: "https://example.com/logo.png",
+        x: 42,
+        y: 84,
+      },
+    );
+
+    expect(poppedMenus).toHaveLength(1);
+    const items = poppedMenus[0]!;
+    const find = (id: string) => items.find((item) => item.id === id);
+
+    expect(find("undo")).toMatchObject({ label: "撤销", enabled: true });
+    expect(find("redo")).toMatchObject({ label: "重做", enabled: false });
+    expect(find("cut")).toMatchObject({ label: "剪切", enabled: true });
+    expect(find("copy")).toMatchObject({ label: "复制", enabled: true });
+    expect(find("paste")).toMatchObject({ label: "粘贴", enabled: true });
+    expect(find("select-all")).toMatchObject({ label: "全选", enabled: true });
+    expect(find("back")).toMatchObject({ label: "后退", enabled: true });
+    expect(find("forward")).toMatchObject({ label: "前进", enabled: false });
+    expect(find("reload")).toMatchObject({ label: "重新加载" });
+
+    find("copy-link")!.click!({} as never, undefined, {} as never);
+    find("open-link-sidebar")!.click!({} as never, undefined, {} as never);
+    find("open-link-external")!.click!({} as never, undefined, {} as never);
+    find("copy-image")!.click!({} as never, undefined, {} as never);
+    find("copy-image-url")!.click!({} as never, undefined, {} as never);
+    find("back")!.click!({} as never, undefined, {} as never);
+    find("reload")!.click!({} as never, undefined, {} as never);
+
+    expect(clipboardWrites).toEqual(["https://example.com/docs", "https://example.com/logo.png"]);
+    expect(events).toEqual([{ tabId: "tab-1", kind: "openTab", url: "https://example.com/docs" }]);
+    expect(openedExternal).toEqual(["https://example.com/docs"]);
+    expect(contents.copyImageAt).toHaveBeenCalledWith(42, 84);
+    expect(contents.navigationHistory.goBack).toHaveBeenCalledTimes(1);
+    expect(contents.reload).toHaveBeenCalledTimes(1);
+
+    // Non-editable selection in English locale + CodexHost home link disables open-in-sidebar
+    const enTemplate = buildSidebarContextMenuTemplate({
+      locale: "en-US",
+      params: {
+        isEditable: false,
+        editFlags: {
+          canUndo: false,
+          canRedo: false,
+          canCut: false,
+          canCopy: true,
+          canPaste: false,
+          canDelete: false,
+          canSelectAll: false,
+          canEditRichly: false,
+        },
+        selectionText: "selected text",
+        linkURL: "http://localhost:4455/internal",
+        mediaType: "none",
+        srcURL: "",
+        x: 0,
+        y: 0,
+      },
+      canGoBack: false,
+      canGoForward: true,
+      homeOrigin: HOME,
+      actions: {
+        undo: vi.fn(),
+        redo: vi.fn(),
+        cut: vi.fn(),
+        copy: vi.fn(),
+        paste: vi.fn(),
+        selectAll: vi.fn(),
+        copyImageAt: vi.fn(),
+        copyText: vi.fn(),
+        openInSidebarTab: vi.fn(),
+        openExternal: vi.fn(),
+        goBack: vi.fn(),
+        goForward: vi.fn(),
+        reload: vi.fn(),
+      },
+    });
+    expect(enTemplate.find((item) => item.id === "copy")).toMatchObject({
+      label: "Copy",
+      enabled: true,
+    });
+    expect(enTemplate.find((item) => item.id === "open-link-sidebar")?.enabled).toBe(false);
+    expect(enTemplate.find((item) => item.id === "reload")?.label).toBe("Reload");
+  });
+
+  it("handles F5, Ctrl+R, and Alt+Left/Right on non-macOS without hijacking main shortcuts", async () => {
+    const winSetup = setup({ platform: "win32" });
+    await winSetup.controller.ensure("tab-1", VISIBLE, "https://github.com");
+    const contents = winSetup.views[0]!.webContents;
+    contents.history.back = true;
+    contents.history.forward = true;
+
+    const fireKey = (input: Record<string, unknown>) => {
+      const event = { preventDefault: vi.fn() };
+      contents.emit("before-input-event", event, {
+        type: "keyDown",
+        alt: false,
+        control: false,
+        meta: false,
+        shift: false,
+        isComposing: false,
+        key: "",
+        code: "",
+        ...input,
+      });
+      return event;
+    };
+
+    expect(fireKey({ key: "F5", code: "F5" }).preventDefault).toHaveBeenCalledTimes(1);
+    expect(fireKey({ key: "r", code: "KeyR", control: true }).preventDefault).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(contents.reload).toHaveBeenCalledTimes(2);
+
+    expect(
+      fireKey({ key: "ArrowLeft", code: "ArrowLeft", alt: true }).preventDefault,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      fireKey({ key: "ArrowRight", code: "ArrowRight", alt: true }).preventDefault,
+    ).toHaveBeenCalledTimes(1);
+    expect(contents.navigationHistory.goBack).toHaveBeenCalledTimes(1);
+    expect(contents.navigationHistory.goForward).toHaveBeenCalledTimes(1);
+
+    // Main window shortcut passes through untouched
+    expect(
+      fireKey({ key: "n", code: "KeyN", control: true }).preventDefault,
+    ).not.toHaveBeenCalled();
+
+    // macOS does not attach Windows reload interceptor
+    const macSetup = setup({ platform: "darwin" });
+    await macSetup.controller.ensure("tab-1", VISIBLE, "https://github.com");
+    const macEvent = { preventDefault: vi.fn() };
+    macSetup.views[0]!.webContents.emit("before-input-event", macEvent, {
+      type: "keyDown",
+      key: "F5",
+      code: "F5",
+      alt: false,
+      control: false,
+      meta: false,
+      shift: false,
+      isComposing: false,
+    });
+    expect(macEvent.preventDefault).not.toHaveBeenCalled();
+    expect(macSetup.views[0]!.webContents.reload).not.toHaveBeenCalled();
   });
 });

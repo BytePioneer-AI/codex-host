@@ -10,6 +10,10 @@
 
 import type {
   BrowserWindow,
+  ContextMenuParams,
+  Input,
+  Menu as ElectronMenu,
+  MenuItemConstructorOptions,
   Rectangle,
   Session,
   WebContentsView,
@@ -203,11 +207,172 @@ export function parseSidebarNavAction(raw: unknown): SidebarBrowserNavAction {
   throw new Error(`Unsupported sidebar browser action: ${String(raw)}`);
 }
 
+export interface SidebarContextMenuActions {
+  undo(): void;
+  redo(): void;
+  cut(): void;
+  copy(): void;
+  paste(): void;
+  selectAll(): void;
+  copyImageAt(x: number, y: number): void;
+  copyText(text: string): void;
+  openInSidebarTab(url: string): void;
+  openExternal(url: string): void;
+  goBack(): void;
+  goForward(): void;
+  reload(): void;
+}
+
+export interface BuildSidebarContextMenuOptions {
+  locale: string;
+  params: Pick<
+    ContextMenuParams,
+    "isEditable" | "editFlags" | "selectionText" | "linkURL" | "mediaType" | "srcURL" | "x" | "y"
+  >;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  homeOrigin: string | null | undefined;
+  actions: SidebarContextMenuActions;
+}
+
+function parseHttpHref(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.trim().length === 0) return null;
+  const parsed = parseUrl(raw.trim());
+  if (!parsed || !isHttpUrl(parsed) || parsed.hostname === "") return null;
+  return parsed.href;
+}
+
+export function buildSidebarContextMenuTemplate(
+  options: BuildSidebarContextMenuOptions,
+): MenuItemConstructorOptions[] {
+  const { params, canGoBack, canGoForward, homeOrigin, actions } = options;
+  const zh = options.locale.toLowerCase().startsWith("zh");
+  const label = (zhText: string, enText: string) => (zh ? zhText : enText);
+  const sections: MenuItemConstructorOptions[][] = [];
+  const flags = params.editFlags;
+
+  if (params.isEditable) {
+    sections.push([
+      {
+        id: "undo",
+        label: label("撤销", "Undo"),
+        enabled: Boolean(flags?.canUndo),
+        click: actions.undo,
+      },
+      {
+        id: "redo",
+        label: label("重做", "Redo"),
+        enabled: Boolean(flags?.canRedo),
+        click: actions.redo,
+      },
+      { type: "separator" },
+      {
+        id: "cut",
+        label: label("剪切", "Cut"),
+        enabled: Boolean(flags?.canCut),
+        click: actions.cut,
+      },
+      {
+        id: "copy",
+        label: label("复制", "Copy"),
+        enabled: Boolean(flags?.canCopy),
+        click: actions.copy,
+      },
+      {
+        id: "paste",
+        label: label("粘贴", "Paste"),
+        enabled: Boolean(flags?.canPaste),
+        click: actions.paste,
+      },
+      {
+        id: "select-all",
+        label: label("全选", "Select All"),
+        enabled: Boolean(flags?.canSelectAll),
+        click: actions.selectAll,
+      },
+    ]);
+  } else if (typeof params.selectionText === "string" && params.selectionText.trim().length > 0) {
+    sections.push([
+      {
+        id: "copy",
+        label: label("复制", "Copy"),
+        enabled: flags?.canCopy !== false,
+        click: actions.copy,
+      },
+    ]);
+  }
+
+  const linkHref = parseHttpHref(params.linkURL);
+  if (linkHref) {
+    const sidebarAllowed = classifySidebarNavigation(linkHref, homeOrigin, true) === "allow";
+    sections.push([
+      {
+        id: "copy-link",
+        label: label("复制链接地址", "Copy Link Address"),
+        click: () => actions.copyText(linkHref),
+      },
+      {
+        id: "open-link-sidebar",
+        label: label("在侧边栏新标签打开", "Open Link in New Sidebar Tab"),
+        enabled: sidebarAllowed,
+        click: () => actions.openInSidebarTab(linkHref),
+      },
+      {
+        id: "open-link-external",
+        label: label("在外部浏览器打开", "Open Link in Browser"),
+        click: () => actions.openExternal(linkHref),
+      },
+    ]);
+  }
+
+  if (params.mediaType === "image") {
+    const srcUrl = typeof params.srcURL === "string" ? params.srcURL.trim() : "";
+    sections.push([
+      {
+        id: "copy-image",
+        label: label("复制图片", "Copy Image"),
+        click: () => actions.copyImageAt(params.x, params.y),
+      },
+      {
+        id: "copy-image-url",
+        label: label("复制图片地址", "Copy Image Address"),
+        enabled: srcUrl.length > 0,
+        click: () => {
+          if (srcUrl.length > 0) actions.copyText(srcUrl);
+        },
+      },
+    ]);
+  }
+
+  sections.push([
+    { id: "back", label: label("后退", "Back"), enabled: canGoBack, click: actions.goBack },
+    {
+      id: "forward",
+      label: label("前进", "Forward"),
+      enabled: canGoForward,
+      click: actions.goForward,
+    },
+    { id: "reload", label: label("重新加载", "Reload"), click: actions.reload },
+  ]);
+
+  const template: MenuItemConstructorOptions[] = [];
+  for (let index = 0; index < sections.length; index += 1) {
+    if (index > 0) template.push({ type: "separator" });
+    template.push(...sections[index]!);
+  }
+  return template;
+}
+
 export interface SidebarBrowserDeps {
   getMainWindow(): BrowserWindow | null;
   createView?(options: WebContentsViewConstructorOptions): WebContentsView;
   emit?(event: SidebarBrowserEvent): void;
   now?(): number;
+  platform?: NodeJS.Platform;
+  locale?: string;
+  buildContextMenu?(template: MenuItemConstructorOptions[]): Pick<ElectronMenu, "popup">;
+  writeClipboardText?(text: string): void;
+  openExternal?(url: string): Promise<void> | void;
 }
 
 export interface SidebarBrowserController extends NativeSidebarController {
@@ -240,8 +405,10 @@ export function createSidebarBrowserController(
   deps: SidebarBrowserDeps,
 ): SidebarBrowserController {
   const tabs = new Map<string, TabRecord>();
-  let fallbackZoomFactor = 1;
+  let explicitZoomFactor: number | null = null;
   const now = deps.now ?? Date.now;
+  const platform = deps.platform ?? process.platform;
+  const locale = deps.locale ?? "en";
   const emit =
     deps.emit ??
     ((event: SidebarBrowserEvent) => ctx.emitToMainRenderer(SIDEBAR_BROWSER_EVENT_CHANNEL, event));
@@ -252,6 +419,35 @@ export function createSidebarBrowserController(
       const { WebContentsView: View } = require("electron") as typeof import("electron");
       return new View(options);
     });
+  const buildContextMenu =
+    deps.buildContextMenu ??
+    ((template: MenuItemConstructorOptions[]) => {
+      const { Menu } = require("electron") as typeof import("electron");
+      return Menu.buildFromTemplate(template);
+    });
+  const writeClipboardText =
+    deps.writeClipboardText ??
+    ((text: string) => {
+      const { clipboard } = require("electron") as typeof import("electron");
+      clipboard.writeText(text);
+    });
+  const openExternal =
+    deps.openExternal ??
+    ((url: string) => {
+      const { shell } = require("electron") as typeof import("electron");
+      return shell.openExternal(url);
+    });
+
+  const resolveFallbackZoomFactor = (host: BrowserWindow): number => {
+    if (explicitZoomFactor !== null) return explicitZoomFactor;
+    try {
+      const hostZoom = host.webContents?.getZoomFactor?.();
+      if (typeof hostZoom === "number" && Number.isFinite(hostZoom) && hostZoom > 0) {
+        return hostZoom;
+      }
+    } catch {}
+    return 1;
+  };
 
   const isAlive = (record: TabRecord) =>
     !record.view.webContents.isDestroyed() && !record.host.isDestroyed();
@@ -272,7 +468,12 @@ export function createSidebarBrowserController(
     if (record.host.isDestroyed()) return;
     const [contentWidth = 0, contentHeight = 0] = record.host.getContentSize();
     const rect = bounds.visible
-      ? computeSidebarViewBounds(bounds, contentWidth, contentHeight, fallbackZoomFactor)
+      ? computeSidebarViewBounds(
+          bounds,
+          contentWidth,
+          contentHeight,
+          resolveFallbackZoomFactor(record.host),
+        )
       : null;
     if (!rect) {
       record.view.setVisible(false);
@@ -352,6 +553,100 @@ export function createSidebarBrowserController(
         });
       },
     );
+    webContents.on("context-menu", (_event, params) => {
+      if (!current() || webContents.isDestroyed() || record.host.isDestroyed()) return;
+      const history = webContents.navigationHistory;
+      const runIfAlive = (fn: () => void) => {
+        if (current() && !webContents.isDestroyed()) fn();
+      };
+      const template = buildSidebarContextMenuTemplate({
+        locale,
+        params,
+        canGoBack: history.canGoBack(),
+        canGoForward: history.canGoForward(),
+        homeOrigin: ctx.getHomeOrigin(),
+        actions: {
+          undo: () => runIfAlive(() => webContents.undo()),
+          redo: () => runIfAlive(() => webContents.redo()),
+          cut: () => runIfAlive(() => webContents.cut()),
+          copy: () => runIfAlive(() => webContents.copy()),
+          paste: () => runIfAlive(() => webContents.paste()),
+          selectAll: () => runIfAlive(() => webContents.selectAll()),
+          copyImageAt: (x, y) => runIfAlive(() => webContents.copyImageAt(x, y)),
+          copyText: (text) => writeClipboardText(text),
+          openInSidebarTab: (url) => {
+            if (
+              current() &&
+              classifySidebarNavigation(url, ctx.getHomeOrigin(), true) === "allow"
+            ) {
+              emit({ tabId, kind: "openTab", url });
+            }
+          },
+          openExternal: (url) => {
+            void Promise.resolve(openExternal(url)).catch(() => {});
+          },
+          goBack: () =>
+            runIfAlive(() => {
+              if (webContents.navigationHistory.canGoBack()) {
+                webContents.navigationHistory.goBack();
+              }
+            }),
+          goForward: () =>
+            runIfAlive(() => {
+              if (webContents.navigationHistory.canGoForward()) {
+                webContents.navigationHistory.goForward();
+              }
+            }),
+          reload: () => runIfAlive(() => webContents.reload()),
+        },
+      });
+      const menu = buildContextMenu(template);
+      if (!record.host.isDestroyed()) {
+        menu.popup({ window: record.host });
+      }
+    });
+    if (platform !== "darwin") {
+      webContents.on("before-input-event", (event, input: Input) => {
+        if (
+          !current() ||
+          webContents.isDestroyed() ||
+          input.type !== "keyDown" ||
+          input.isComposing
+        ) {
+          return;
+        }
+        const isF5 =
+          (input.key === "F5" || input.code === "F5") &&
+          !input.alt &&
+          !input.meta &&
+          !input.control &&
+          !input.shift;
+        const isCtrlR =
+          input.control &&
+          !input.alt &&
+          !input.meta &&
+          !input.shift &&
+          (input.key.toLowerCase() === "r" || input.code === "KeyR");
+        if (isF5 || isCtrlR) {
+          event.preventDefault();
+          webContents.reload();
+          return;
+        }
+        if (input.alt && !input.control && !input.meta && !input.shift) {
+          if (input.key === "ArrowLeft" || input.code === "ArrowLeft") {
+            event.preventDefault();
+            if (webContents.navigationHistory.canGoBack()) {
+              webContents.navigationHistory.goBack();
+            }
+          } else if (input.key === "ArrowRight" || input.code === "ArrowRight") {
+            event.preventDefault();
+            if (webContents.navigationHistory.canGoForward()) {
+              webContents.navigationHistory.goForward();
+            }
+          }
+        }
+      });
+    }
     webContents.on("render-process-gone", () => {
       if (!current()) return;
       tabs.delete(tabId);
@@ -469,7 +764,7 @@ export function createSidebarBrowserController(
     },
 
     setZoomFactor(factor) {
-      if (Number.isFinite(factor) && factor > 0) fallbackZoomFactor = factor;
+      if (Number.isFinite(factor) && factor > 0) explicitZoomFactor = factor;
     },
 
     hasActiveTab() {

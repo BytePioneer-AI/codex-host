@@ -476,42 +476,48 @@ describe("installWindowDragRecall", () => {
     dispose();
   });
 
-  it("installs the drag recall observer inside the Electron CodexHost shell on macOS", () => {
-    const originalMO = globalThis.MutationObserver;
-    let scheduled = 0;
-    let disconnected = false;
-    globalThis.MutationObserver = class {
-      observe() {}
-      disconnect() {
-        disconnected = true;
+  it.each([
+    ["__CODEXHOST_ELECTRON_SHELL__", { __CODEXHOST_ELECTRON_SHELL__: true }],
+    ["legacy __CODEXHOST_NATIVE_SHELL__", { __CODEXHOST_NATIVE_SHELL__: true }],
+  ])(
+    "installs the drag recall observer inside the Electron CodexHost shell on macOS (%s)",
+    (_label, defaultView) => {
+      const originalMO = globalThis.MutationObserver;
+      let scheduled = 0;
+      let disconnected = false;
+      globalThis.MutationObserver = class {
+        observe() {}
+        disconnect() {
+          disconnected = true;
+        }
+      } as unknown as typeof MutationObserver;
+      try {
+        const doc = {
+          defaultView,
+          documentElement: {
+            dataset: { platform: "darwin" },
+            hasAttribute: (name: string) =>
+              name === "data-codexhost-shell" || name === "data-tauri-shell",
+          },
+          body: {
+            removeAttribute: () => {},
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        } as unknown as Document;
+        const dispose = installWindowDragRecall({
+          document: doc,
+          scheduleFrame: () => {
+            scheduled += 1;
+            return () => {};
+          },
+        });
+        expect(scheduled).toBe(1);
+        dispose();
+        expect(disconnected).toBe(true);
+      } finally {
+        globalThis.MutationObserver = originalMO;
       }
-    } as unknown as typeof MutationObserver;
-    try {
-      const doc = {
-        defaultView: { __CODEXHOST_NATIVE_SHELL__: true },
-        documentElement: {
-          dataset: { platform: "darwin" },
-          hasAttribute: (name: string) =>
-            name === "data-codexhost-shell" || name === "data-tauri-shell",
-        },
-        body: {
-          removeAttribute: () => {},
-        },
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      } as unknown as Document;
-      const dispose = installWindowDragRecall({
-        document: doc,
-        scheduleFrame: () => {
-          scheduled += 1;
-          return () => {};
-        },
-      });
-      expect(scheduled).toBe(1);
-      dispose();
-      expect(disconnected).toBe(true);
-    } finally {
-      globalThis.MutationObserver = originalMO;
-    }
-  });
+    },
+  );
 });

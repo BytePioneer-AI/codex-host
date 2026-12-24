@@ -279,7 +279,7 @@ export interface TrayMenuDeps {
 export interface TrayAndMenuController extends NativeTrayAndMenuController {
   readonly shortcutSuppressed: boolean;
   readonly badgeCount: number;
-  /** Installs (or rebuilds) the macOS application menu; no-op elsewhere. */
+  /** Installs (or rebuilds) the macOS application menu, or clears the default menu elsewhere. */
   installApplicationMenu(): void;
   /**
    * Re-applies the Windows taskbar overlay after showing the main window from
@@ -396,7 +396,11 @@ export function createTrayAndMenuController(
   };
 
   const installApplicationMenu = () => {
-    if (!isMac) return;
+    if (!isMac) {
+      electron.Menu.setApplicationMenu(null);
+      appMenuInstalled = true;
+      return;
+    }
     const template = buildAppMenuTemplate(
       deps.locale,
       { suppressAccelerators: recording.suppressed },
@@ -505,7 +509,7 @@ export function createTrayAndMenuController(
     updateTrayMenu() {
       trayMenu = electron.Menu.buildFromTemplate(buildTrayMenuTemplate(deps.locale, dispatchTray));
       if (tray && !tray.isDestroyed() && platform === "linux") tray.setContextMenu(trayMenu);
-      if (appMenuInstalled) installApplicationMenu();
+      if (appMenuInstalled && isMac) installApplicationMenu();
     },
 
     setBadgeCount(count) {

@@ -59,7 +59,7 @@ function fakeImage() {
 }
 
 function setup(platform: NodeJS.Platform) {
-  const appMenus: MenuItemConstructorOptions[][] = [];
+  const appMenus: Array<MenuItemConstructorOptions[] | null> = [];
   const popups: unknown[] = [];
   const trays: Array<EventEmitter & Record<string, ReturnType<typeof vi.fn>>> = [];
   const overlay = vi.fn();
@@ -83,8 +83,8 @@ function setup(platform: NodeJS.Platform) {
         template,
         popup: (options: unknown) => popups.push(options),
       }),
-      setApplicationMenu: (menu: { template: MenuItemConstructorOptions[] }) =>
-        appMenus.push(menu.template),
+      setApplicationMenu: (menu: { template: MenuItemConstructorOptions[] } | null) =>
+        appMenus.push(menu ? menu.template : null),
     },
     nativeImage: {
       createFromPath: () => fakeImage(),
@@ -200,10 +200,12 @@ describe("tray and menu controller", () => {
     expect(dock.setBadge).toHaveBeenLastCalledWith("");
   });
 
-  it("applies Windows overlay and tray badges", () => {
+  it("clears the default application menu on Windows/Linux and applies Windows overlay and tray badges", () => {
     const { controller, trays, overlay, appMenus } = setup("win32");
     controller.ensureTray();
-    expect(appMenus).toHaveLength(0);
+    expect(appMenus).toEqual([null]);
+    controller.updateTrayMenu();
+    expect(appMenus).toEqual([null]);
     controller.setBadgeCount(7);
     expect(overlay).toHaveBeenLastCalledWith(
       expect.objectContaining({ size: { width: 32, height: 32, scaleFactor: 1 } }),
@@ -215,6 +217,10 @@ describe("tray and menu controller", () => {
     controller.setBadgeCount(0);
     expect(overlay).toHaveBeenLastCalledWith(null, "");
     expect(trays[0]!.setToolTip).toHaveBeenLastCalledWith("CodexHost");
+
+    const linux = setup("linux");
+    linux.controller.ensureTray();
+    expect(linux.appMenus).toEqual([null]);
   });
 
   it("pops the page menu at zoom-scaled coordinates", () => {

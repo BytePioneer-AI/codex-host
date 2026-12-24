@@ -15,9 +15,15 @@ export const EXTENSION_WINDOW_IPC = Object.freeze({
   dragEnd: "extension_window_drag_end",
 });
 
+export const EXTENSION_POSITION_VERSION = 2;
+
 export interface WindowPosition {
   x: number;
   y: number;
+}
+
+export interface SavedWindowPosition extends WindowPosition {
+  version?: number;
 }
 
 export interface DisplayBounds {
@@ -318,14 +324,44 @@ export function isOnScreen(
   });
 }
 
+function convertLegacyHiDpiPosition(
+  saved: WindowPosition,
+  size: { width: number; height: number },
+  screens: readonly DisplayBounds[],
+): WindowPosition | null {
+  for (const screen of screens) {
+    const scale =
+      typeof screen.scaleFactor === "number" &&
+      Number.isFinite(screen.scaleFactor) &&
+      screen.scaleFactor > 1
+        ? screen.scaleFactor
+        : 1;
+    if (scale <= 1) continue;
+    const logical: WindowPosition = {
+      x: Math.round(saved.x / scale),
+      y: Math.round(saved.y / scale),
+    };
+    if (isOnScreen(logical, size, [screen])) {
+      return logical;
+    }
+  }
+  return null;
+}
+
 export function resolveInitialPosition(
-  saved: WindowPosition | null | undefined,
+  saved: SavedWindowPosition | null | undefined,
   size: { width: number; height: number },
   screens: readonly DisplayBounds[],
   primary?: DisplayBounds | null,
 ): WindowPosition | null {
-  if (saved && isOnScreen(saved, size, screens)) {
-    return { x: Math.round(saved.x), y: Math.round(saved.y) };
+  if (saved) {
+    if (saved.version === undefined) {
+      const migrated = convertLegacyHiDpiPosition(saved, size, screens);
+      if (migrated) return migrated;
+    }
+    if (isOnScreen(saved, size, screens)) {
+      return { x: Math.round(saved.x), y: Math.round(saved.y) };
+    }
   }
   const monitor = primary ?? screens[0];
   if (!monitor) return null;
@@ -337,7 +373,7 @@ export function resolveInitialPosition(
   };
 }
 
-function readSavedPosition(positionPath: string): WindowPosition | null {
+function readSavedPosition(positionPath: string): SavedWindowPosition | null {
   try {
     const raw: unknown = JSON.parse(fs.readFileSync(positionPath, "utf8"));
     if (!raw || typeof raw !== "object") return null;
@@ -350,7 +386,15 @@ function readSavedPosition(positionPath: string): WindowPosition | null {
     ) {
       return null;
     }
-    return { x: Math.round(record.x), y: Math.round(record.y) };
+    const version =
+      typeof record.version === "number" && Number.isInteger(record.version)
+        ? record.version
+        : undefined;
+    return {
+      ...(version !== undefined ? { version } : {}),
+      x: Math.round(record.x),
+      y: Math.round(record.y),
+    };
   } catch {
     return null;
   }
@@ -362,7 +406,11 @@ function writePositionAtomic(positionPath: string, position: WindowPosition): vo
     const temporaryPath = `${positionPath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(
       temporaryPath,
-      JSON.stringify({ x: Math.round(position.x), y: Math.round(position.y) }),
+      JSON.stringify({
+        version: EXTENSION_POSITION_VERSION,
+        x: Math.round(position.x),
+        y: Math.round(position.y),
+      }),
       "utf8",
     );
     fs.renameSync(temporaryPath, positionPath);
@@ -652,7 +700,7 @@ export function createExtensionWindowManager(
         maximizable: false,
         minimizable: false,
         closable: false,
-        focusable: false,
+        focusable: true,
         show: false,
         webPreferences: {
           preload: preloadPath,

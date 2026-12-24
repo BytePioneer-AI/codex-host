@@ -445,7 +445,7 @@ describe("platform packagers", () => {
     expect(installer).toContain("UninstalledAll=%1 was successfully removed");
     expect(installer).toContain("Tailscale Serve configuration is still retained");
     expect(installer).toContain("tailscale serve --https=443 --set-path=/ off");
-    // Conditionally removes HKCU AppUserModelId\com.codexhost.shell on uninstall only if IconUri belongs to {app} or is empty.
+    // Conditionally removes HKCU AppUserModelId\com.codexhost.shell on uninstall only if a non-empty IconUri belongs to {app}.
     expect(codeSection).toContain(
       "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
     );
@@ -455,6 +455,8 @@ describe("platform packagers", () => {
       "RegQueryStringValue(HKEY_CURRENT_USER, AumidSubKey, 'IconUri', IconUri)",
     );
     expect(codeSection).toContain("AppPrefix := AddBackslash(ExpandConstant('{app}'));");
+    expect(codeSection).toContain("if (NormalizedIconUri <> '') and");
+    expect(codeSection).not.toContain("(NormalizedIconUri = '') or");
     expect(codeSection).toContain(
       "CompareText(Copy(NormalizedIconUri, 1, Length(AppPrefix)), AppPrefix) = 0",
     );

@@ -103,12 +103,12 @@ begin
   end else
     NormalizedIconUri := '';
   AppPrefix := AddBackslash(ExpandConstant('{app}'));
-  if (NormalizedIconUri = '') or
+  if (NormalizedIconUri <> '') and
      (CompareText(Copy(NormalizedIconUri, 1, Length(AppPrefix)), AppPrefix) = 0) then begin
     if RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, AumidSubKey) then
       Log('Removed HKCU\' + AumidSubKey)
     else
       Log('Could not remove HKCU\' + AumidSubKey);
   end else
-    Log('Retained HKCU\' + AumidSubKey + ' because IconUri points outside this installation: ' + IconUri);
+    Log('Retained HKCU\' + AumidSubKey + ' because IconUri is missing or points outside this installation: ' + IconUri);
 end;

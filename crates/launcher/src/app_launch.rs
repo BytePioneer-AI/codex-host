@@ -135,42 +135,54 @@ fn choose_surface(
 fn launch_shell_with_repair_and_fallback(
     resolved: ResolvedShell,
     onboarding: bool,
-    mut spawn_shell: impl FnMut(&ShellLaunch, bool) -> Result<(), Box<dyn Error>>,
+    mut spawn_shell: impl FnMut(&ShellLaunch, bool, bool) -> Result<(), Box<dyn Error>>,
     repair_runtime: impl FnOnce() -> Result<Option<ShellLaunch>, Box<dyn Error>>,
     open_web_fallback: impl FnOnce() -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
-    let first_error = match spawn_shell(&resolved.launch, onboarding) {
+    let first_error = match spawn_shell(&resolved.launch, onboarding, resolved.from_cache) {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
-    if onboarding {
-        return Err(first_error);
-    }
     if resolved.from_cache {
         eprintln!(
             "codexhost: cached desktop shell failed to start ({first_error}); attempting a one-time runtime repair"
         );
         match repair_runtime() {
-            Ok(Some(repaired)) => match spawn_shell(&repaired, false) {
+            Ok(Some(repaired)) => match spawn_shell(&repaired, onboarding, true) {
                 Ok(()) => return Ok(()),
                 Err(second_error) => {
+                    if onboarding {
+                        return Err(second_error);
+                    }
                     eprintln!(
                         "codexhost: the desktop shell still failed to start after repair ({second_error}); opening Web in the browser instead"
                     );
                 }
             },
             Ok(None) => {
+                if onboarding {
+                    return Err(first_error);
+                }
                 eprintln!(
                     "codexhost: the desktop shell failed to start ({first_error}); opening Web in the browser instead"
                 );
             }
             Err(repair_error) => {
+                if onboarding {
+                    return Err(format!(
+                        "cached desktop shell failed to start ({first_error}) and runtime repair failed ({repair_error})"
+                    )
+                    .into());
+                }
                 eprintln!(
                     "codexhost: could not repair the desktop runtime ({repair_error}); opening Web in the browser instead"
                 );
             }
         }
     } else {
+        if onboarding {
+            return Err(first_error);
+        }
         eprintln!(
             "codexhost: the desktop shell failed to start ({first_error}); opening Web in the browser instead"
         );
@@ -203,7 +215,13 @@ fn open_app(installed: &InstalledResources, onboarding: bool) -> Result<(), Box<
     launch_shell_with_repair_and_fallback(
         shell,
         onboarding,
-        |launch, is_onboarding| desktop_shell::spawn(launch, &data, is_onboarding),
+        |launch, is_onboarding, observe_cached| {
+            if observe_cached {
+                desktop_shell::spawn_cached(launch, &data, is_onboarding)
+            } else {
+                desktop_shell::spawn(launch, &data, is_onboarding)
+            }
+        },
         || runtime_delivery::repair_desktop_shell(installed, &data),
         || open_for_launch(&crate::default_launch_options(), true),
     )
@@ -360,8 +378,9 @@ mod tests {
                 from_cache: true,
             },
             false,
-            |launch, onboarding| {
+            |launch, onboarding, observe_cached| {
                 assert!(!onboarding);
+                assert!(observe_cached);
                 let count = attempts.get() + 1;
                 attempts.set(count);
                 if count == 1 {
@@ -395,7 +414,7 @@ mod tests {
                 from_cache: true,
             },
             false,
-            |_, _| Err("damaged binary".into()),
+            |_, _, _| Err("damaged binary".into()),
             || {
                 repairs.set(repairs.get() + 1);
                 Err("network offline".into())
@@ -418,7 +437,7 @@ mod tests {
                 from_cache: true,
             },
             false,
-            |_, _| {
+            |_, _, _| {
                 attempts.set(attempts.get() + 1);
                 Err("still failing".into())
             },
@@ -441,7 +460,10 @@ mod tests {
                 from_cache: false,
             },
             false,
-            |_, _| Err("spawn error".into()),
+            |_, _, observe_cached| {
+                assert!(!observe_cached);
+                Err("spawn error".into())
+            },
             || {
                 repairs.set(repairs.get() + 1);
                 Ok(None)
@@ -455,22 +477,185 @@ mod tests {
         assert_eq!(repairs.get(), 0);
         assert_eq!(fallbacks.get(), 1);
 
-        // 5. Onboarding spawn failure propagates error without repair or Web fallback
-        let err = launch_shell_with_repair_and_fallback(
+        // 5. Onboarding with damaged cached shell repairs once and succeeds without Web fallback
+        let onboarding_attempts = Cell::new(0);
+        let onboarding_repairs = Cell::new(0);
+        launch_shell_with_repair_and_fallback(
             ResolvedShell {
-                launch: cached_shell,
+                launch: cached_shell.clone(),
                 from_cache: true,
             },
             true,
-            |_, onboarding| {
+            |launch, onboarding, observe_cached| {
                 assert!(onboarding);
+                assert!(observe_cached);
+                let count = onboarding_attempts.get() + 1;
+                onboarding_attempts.set(count);
+                if count == 1 {
+                    assert_eq!(launch, &cached_shell);
+                    Err("damaged onboarding cache".into())
+                } else {
+                    assert_eq!(launch, &repaired_shell);
+                    Ok(())
+                }
+            },
+            || {
+                onboarding_repairs.set(onboarding_repairs.get() + 1);
+                Ok(Some(repaired_shell.clone()))
+            },
+            || panic!("onboarding must not silently fall back to Web"),
+        )
+        .unwrap();
+        assert_eq!(onboarding_attempts.get(), 2);
+        assert_eq!(onboarding_repairs.get(), 1);
+
+        // 6. Onboarding with damaged cached shell that still fails after repair returns error without Web fallback
+        let err = launch_shell_with_repair_and_fallback(
+            ResolvedShell {
+                launch: cached_shell.clone(),
+                from_cache: true,
+            },
+            true,
+            |_, onboarding, _| {
+                assert!(onboarding);
+                Err("onboarding still failing".into())
+            },
+            || Ok(Some(repaired_shell)),
+            || panic!("onboarding must not silently fall back to Web"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("onboarding still failing"));
+
+        // 7. Non-cached onboarding failure skips repair and propagates error without Web fallback
+        let err = launch_shell_with_repair_and_fallback(
+            ResolvedShell {
+                launch: cached_shell,
+                from_cache: false,
+            },
+            true,
+            |_, onboarding, observe_cached| {
+                assert!(onboarding);
+                assert!(!observe_cached);
                 Err("onboarding spawn error".into())
             },
-            || panic!("onboarding must not silently repair"),
+            || panic!("non-cached onboarding must not repair"),
             || panic!("onboarding must not silently fall back to Web"),
         )
         .unwrap_err();
         assert!(err.to_string().contains("onboarding spawn error"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_shell_real_early_exit_drives_repair_and_single_instance_handoff_skips_repair() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = std::env::temp_dir().join(format!(
+            "codexhost-app-launch-early-exit-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+
+        let write_script = |name: &str, body: &str| {
+            let path = data.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            ShellLaunch::bundled(path)
+        };
+
+        let crashing_cached = write_script("cached-crash.sh", "exit 23");
+        let crashing_repaired = write_script("repaired-crash.sh", "exit 24");
+        let handoff_cached = write_script("cached-handoff.sh", "exit 0");
+
+        // Real non-zero early exit observed by `spawn_cached` drives one repair + Web fallback.
+        let repairs = Cell::new(0);
+        let fallbacks = Cell::new(0);
+        launch_shell_with_repair_and_fallback(
+            ResolvedShell {
+                launch: crashing_cached.clone(),
+                from_cache: true,
+            },
+            false,
+            |launch, is_onboarding, observe_cached| {
+                assert!(observe_cached);
+                desktop_shell::spawn_cached(launch, &data, is_onboarding)
+            },
+            || {
+                repairs.set(repairs.get() + 1);
+                Ok(Some(crashing_repaired.clone()))
+            },
+            || {
+                fallbacks.set(fallbacks.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(repairs.get(), 1);
+        assert_eq!(fallbacks.get(), 1);
+
+        // Onboarding with real crashing cached shell repairs once and returns Err (never falls back to Web).
+        let onboarding_repairs = Cell::new(0);
+        let err = launch_shell_with_repair_and_fallback(
+            ResolvedShell {
+                launch: crashing_cached,
+                from_cache: true,
+            },
+            true,
+            |launch, is_onboarding, observe_cached| {
+                assert!(observe_cached);
+                desktop_shell::spawn_cached(launch, &data, is_onboarding)
+            },
+            || {
+                onboarding_repairs.set(onboarding_repairs.get() + 1);
+                Ok(Some(crashing_repaired))
+            },
+            || panic!("onboarding must not fall back to Web"),
+        )
+        .unwrap_err();
+        assert_eq!(onboarding_repairs.get(), 1);
+        assert!(err.to_string().contains("exited immediately"));
+
+        // Normal single-instance handoff (live ready record + exit 0) succeeds without repair or fallback.
+        let current = codexhost_platform::process_snapshot(std::process::id()).unwrap();
+        fs::write(
+            data.join("desktop-shell-ready.json"),
+            serde_json::json!({
+                "pid": current.id,
+                "started_at_micros": current.started_at_micros,
+                "executable": current.executable,
+                "version": env!("CARGO_PKG_VERSION"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let handoff_repairs = Cell::new(0);
+        let handoff_fallbacks = Cell::new(0);
+        launch_shell_with_repair_and_fallback(
+            ResolvedShell {
+                launch: handoff_cached,
+                from_cache: true,
+            },
+            false,
+            |launch, is_onboarding, observe_cached| {
+                assert!(observe_cached);
+                desktop_shell::spawn_cached(launch, &data, is_onboarding)
+            },
+            || {
+                handoff_repairs.set(handoff_repairs.get() + 1);
+                Ok(None)
+            },
+            || {
+                handoff_fallbacks.set(handoff_fallbacks.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(handoff_repairs.get(), 0);
+        assert_eq!(handoff_fallbacks.get(), 0);
+
+        fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

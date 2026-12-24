@@ -454,25 +454,7 @@ async function computeFileSha256(filePath) {
   return hash.digest("hex");
 }
 
-/**
- * Verifies a downloaded Electron runtime archive against both its accompanying manifest
- * and the repository's pinned `electron-runtime-config.json` integrity values.
- */
-export async function verifyElectronRuntimeArchive({
-  manifestPath,
-  archivePath,
-  targetOrKey,
-  config = loadElectronRuntimeConfig(),
-  requirePinned = false,
-  allowUnpinned = process.env[ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV] === "1",
-}) {
-  const rawManifest = JSON.parse(await readFile(path.resolve(manifestPath), "utf8"));
-  const { manifest, pinned } = verifyElectronRuntimeAgainstPinnedConfig(rawManifest, targetOrKey, {
-    config,
-    requirePinned,
-    allowUnpinned,
-  });
-
+async function verifyArchiveMatchesManifest(archivePath, manifest) {
   const resolvedArchive = path.resolve(archivePath);
   const archiveStats = await stat(resolvedArchive);
   const actualSha256 = await computeFileSha256(resolvedArchive);
@@ -486,8 +468,123 @@ export async function verifyElectronRuntimeArchive({
       `Electron runtime archive sha256 mismatch for '${manifest.target}': manifest expects ${manifest.sha256}, archive has ${actualSha256}`,
     );
   }
+  return { size: archiveStats.size, sha256: actualSha256 };
+}
 
-  return { manifest, pinned, size: archiveStats.size, sha256: actualSha256 };
+/**
+ * Self-verifies a newly built Electron runtime skeleton archive against its
+ * accompanying manifest before publishing a revision. Checks manifest structure,
+ * target metadata, expected versions, and real archive size/sha256 without
+ * comparing against previously pinned digests in `electron-runtime-config.json`.
+ */
+export async function verifyBuiltElectronRuntimeArchive(options) {
+  const {
+    manifestPath,
+    archivePath,
+    targetOrKey,
+    expectedRuntimeVersion,
+    expectedElectronVersion,
+    config = loadElectronRuntimeConfig(),
+  } = options;
+  const entry = requireElectronRuntimeTarget(targetOrKey, config);
+  const rawManifest = JSON.parse(await readFile(path.resolve(manifestPath), "utf8"));
+  const manifest = validateDesktopShellRuntimeManifest(rawManifest, entry.key);
+
+  if (Object.hasOwn(options, "expectedRuntimeVersion")) {
+    if (typeof expectedRuntimeVersion !== "string" || expectedRuntimeVersion.trim() === "") {
+      throw new Error("expectedRuntimeVersion must be a non-empty string");
+    }
+    if (manifest.runtimeVersion !== expectedRuntimeVersion) {
+      throw new Error(
+        `Electron runtime version mismatch for '${entry.key}': expected '${expectedRuntimeVersion}', manifest has '${manifest.runtimeVersion}'`,
+      );
+    }
+  }
+  if (Object.hasOwn(options, "expectedElectronVersion")) {
+    if (typeof expectedElectronVersion !== "string" || expectedElectronVersion.trim() === "") {
+      throw new Error("expectedElectronVersion must be a non-empty string");
+    }
+    if (manifest.electronVersion !== expectedElectronVersion) {
+      throw new Error(
+        `Electron runtime electronVersion mismatch for '${entry.key}': expected '${expectedElectronVersion}', manifest has '${manifest.electronVersion}'`,
+      );
+    }
+  }
+  if (manifest.archiveFormat !== entry.archiveFormat) {
+    throw new Error(
+      `Electron runtime archiveFormat mismatch for '${entry.key}': expected '${entry.archiveFormat}', manifest has '${manifest.archiveFormat}'`,
+    );
+  }
+  if (manifest.executableRelativePath !== entry.executableRelativePath) {
+    throw new Error(
+      `Electron runtime executableRelativePath mismatch for '${entry.key}': expected '${entry.executableRelativePath}', manifest has '${manifest.executableRelativePath}'`,
+    );
+  }
+  const expectedAssetName =
+    manifest.runtimeVersion === config.runtimeVersion
+      ? entry.assetName
+      : `codexhost-electron-runtime-${manifest.runtimeVersion}-${entry.key}.${entry.archiveFormat}`;
+  if (manifest.assetName !== expectedAssetName) {
+    throw new Error(
+      `Electron runtime assetName mismatch for '${entry.key}': expected '${expectedAssetName}', manifest has '${manifest.assetName}'`,
+    );
+  }
+  if (manifest.sha256 === PLACEHOLDER_SHA256) {
+    throw new Error(`Electron runtime manifest for '${entry.key}' has placeholder sha256`);
+  }
+
+  const { size, sha256 } = await verifyArchiveMatchesManifest(archivePath, manifest);
+  return { manifest, size, sha256 };
+}
+
+/**
+ * Verifies a downloaded Electron runtime archive against both its accompanying manifest
+ * and (by default) the repository's pinned `electron-runtime-config.json` integrity values.
+ */
+export async function verifyElectronRuntimeArchive(options) {
+  const {
+    manifestPath,
+    archivePath,
+    targetOrKey,
+    config = loadElectronRuntimeConfig(),
+    checkPinnedConfig = true,
+    expectedRuntimeVersion,
+    expectedElectronVersion,
+    requirePinned = false,
+    allowUnpinned = process.env[ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV] === "1",
+  } = options;
+
+  if (!checkPinnedConfig) {
+    const builtOptions = { manifestPath, archivePath, targetOrKey, config };
+    if (Object.hasOwn(options, "expectedRuntimeVersion")) {
+      builtOptions.expectedRuntimeVersion = expectedRuntimeVersion;
+    }
+    if (Object.hasOwn(options, "expectedElectronVersion")) {
+      builtOptions.expectedElectronVersion = expectedElectronVersion;
+    }
+    return verifyBuiltElectronRuntimeArchive(builtOptions);
+  }
+
+  const rawManifest = JSON.parse(await readFile(path.resolve(manifestPath), "utf8"));
+  const { manifest, pinned } = verifyElectronRuntimeAgainstPinnedConfig(rawManifest, targetOrKey, {
+    config,
+    requirePinned,
+    allowUnpinned,
+  });
+
+  if (Object.hasOwn(options, "expectedRuntimeVersion")) {
+    if (typeof expectedRuntimeVersion !== "string" || expectedRuntimeVersion.trim() === "") {
+      throw new Error("expectedRuntimeVersion must be a non-empty string");
+    }
+    if (manifest.runtimeVersion !== expectedRuntimeVersion) {
+      throw new Error(
+        `Electron runtime version mismatch for '${manifest.target}': expected '${expectedRuntimeVersion}', manifest has '${manifest.runtimeVersion}'`,
+      );
+    }
+  }
+
+  const { size, sha256 } = await verifyArchiveMatchesManifest(archivePath, manifest);
+  return { manifest, pinned, size, sha256 };
 }
 
 /**

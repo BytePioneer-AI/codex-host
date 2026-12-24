@@ -235,6 +235,10 @@ describe("workflow and form contracts", () => {
     expect(runtimeWorkflow).not.toContain("gh release upload");
     expect(runtimeWorkflow).toContain('if gh release view "$RELEASE_TAG"');
     expect(runtimeWorkflow).toContain("Published Electron runtime skeletons are immutable");
+    expect(runtimeWorkflow).toContain("verifyBuiltElectronRuntimeArchive");
+    expect(runtimeWorkflow).toContain("expectedRuntimeVersion: process.env.RUNTIME_VERSION");
+    expect(runtimeWorkflow).not.toContain("verifyElectronRuntimeArchive");
+    expect(runtimeWorkflow).not.toContain("allowUnpinned: true");
     expect(runtimeWorkflow).toContain("formatElectronRuntimeConfigPinSnippet");
 
     // P1-8: Formal macOS skeleton release forbids ad-hoc fallback and skip_notarize, and runs full verification.

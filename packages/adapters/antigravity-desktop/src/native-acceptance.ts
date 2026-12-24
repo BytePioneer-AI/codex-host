@@ -4,7 +4,8 @@ import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import type { DatabaseSync } from "node:sqlite";
 import { isId, transcriptPath } from "./paths.js";
-import { matchesInput, turnInput } from "./transcript-step.js";
+import { inputPrompt, matchesInput, samePrompt } from "./transcript-step.js";
+import { nativePrompt } from "./native-messages.js";
 
 type Boundary = { afterStep?: number; executorBoundary?: number };
 type Request = Boundary & {
@@ -63,21 +64,27 @@ export async function relocatedInput(
     executorBoundary < -1 ||
     typeof index !== "number" ||
     !Number.isSafeInteger(index) ||
-    index <= afterStep ||
-    turnInput(step, id, marker) !== "request"
+    index <= afterStep
   )
     return false;
+  const prompt = inputPrompt(step, marker);
+  if (!prompt) return false;
   return withConversation(home, id, (db) => {
     const rows = db
       .prepare(
-        "SELECT idx, step_type FROM steps WHERE step_type IN (14,101) AND instr(step_payload, ?) > 0 " +
+        "SELECT idx, step_type, CASE WHEN length(step_payload)<=1048576 THEN step_payload END AS payload " +
+          "FROM steps WHERE step_type IN (14,101) AND instr(step_payload, ?) > 0 " +
           "AND EXISTS (SELECT 1 FROM executor_metadata WHERE idx > ?) LIMIT 2",
       )
       .all(Buffer.from(marker), executorBoundary);
     return (
       rows.length === 1 &&
       rows[0]?.idx === index &&
-      rows[0].step_type === (step.type === "USER_INPUT" ? 14 : 101)
+      rows[0].step_type === (step.type === "USER_INPUT" ? 14 : 101) &&
+      samePrompt(
+        nativePrompt(rows[0].payload, marker, rows[0].step_type === 101)?.text,
+        prompt.text,
+      )
     );
   });
 }

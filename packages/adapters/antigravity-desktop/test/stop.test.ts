@@ -876,6 +876,14 @@ it("requires a matching top-level App event and a fully idle answer", async () =
   await stop({ conversationId: "../invalid", rootConversationId: "../invalid" });
   await stop({ fullyIdle: false });
   await stop({ lastUserInput: `[codexhost:${randomUUID()}]` });
+  await stop({ lastUserInput: "example\n" + input.content + "\nmore" });
+  await stop({
+    lastUserInput:
+      "<USER_REQUEST>\nnext\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n" +
+      marker +
+      "\n</ADDITIONAL_METADATA>",
+  });
+  await stop({ lastUserInput: "[Message] sender=other content=quote\n" + marker });
   expect(await readdir(completed)).toEqual([]);
 });
 

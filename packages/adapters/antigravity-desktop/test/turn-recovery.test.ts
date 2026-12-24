@@ -279,7 +279,14 @@ it("refuses a quoted marker in a native explicit input before offering control o
   await bind(true);
   await save(call, doneA, doneB, final);
   const put = db.prepare("UPDATE steps SET step_payload=? WHERE idx=1");
-  for (const body of ["look " + marker, prompt + "\nmore", prompt + "\n" + marker]) {
+  for (const body of [
+    "look " + marker,
+    prompt + "\nmore",
+    prompt + "\n" + marker,
+    "<USER_REQUEST>\n" +
+      prompt +
+      "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>log</ADDITIONAL_METADATA>",
+  ]) {
     put.run(field(19, field(2, body)));
     db.exec("UPDATE executor_metadata SET data=X'1805' WHERE idx=1");
     expect.soft(await activeInputStep(home, receipt)).toBeUndefined();
@@ -291,7 +298,7 @@ it("refuses a quoted marker in a native explicit input before offering control o
 });
 
 it("recovers a clipped prefix only if the unique marker, prompt, step and executor all match", async () => {
-  const { db, save, file, bind, retry } = await createTurn();
+  const { db, home, save, file, bind, retry } = await createTurn();
   await bind(false);
   await save(call, doneA, doneB, final);
   await writeFile(file, (await readFile(file, "utf8")).split("\n").slice(1).join("\n"));
@@ -299,6 +306,19 @@ it("recovers a clipped prefix only if the unique marker, prompt, step and execut
   expect(await retry()).toBeUndefined();
   db.exec("UPDATE executor_metadata SET data=X'08041805' WHERE idx=1");
   expect(await retry()).toMatchObject(success);
+  expect(await snapshotHistory(home, id, "align")).toMatchObject([success]);
+  const put = db.prepare("UPDATE steps SET step_type=?, step_payload=? WHERE idx=1");
+  for (const [kind, data] of [
+    [14, field(19, field(2, prompt + "\nquoted"))],
+    [101, message("example\n" + marker, "system")],
+    [101, field(114, field(1, prompt))],
+    [14, field(19, field(2, "different\n" + marker))],
+  ] as const) {
+    put.run(kind, data);
+    await expect
+      .soft(snapshotHistory(home, id, "align"), String(kind))
+      .rejects.toMatchObject({ code: "sessionBusy" });
+  }
 });
 
 it("recognizes a missing failure Hook only for a native terminal error with explicit error evidence", async () => {

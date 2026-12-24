@@ -12,7 +12,6 @@ import {
   sessionImportTitle,
 } from "@codexhost/harness-adapter/session-import";
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
-import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { missingConversation, nativeActivity, running } from "./native-activity.js";
@@ -28,10 +27,11 @@ import { TurnUsage } from "./turn-usage.js";
 import { toolNames } from "./tool-calls.js";
 import {
   finalPlanner,
-  matchesInput,
+  markedPrompt,
   peerHeader,
   promptBody,
   requestMarkerId,
+  samePrompt,
   sdkReminder,
   taskNotification,
   taskUpdate,
@@ -42,7 +42,7 @@ import {
   continuationNotice,
   peerAfterAnswer,
 } from "./cancel.js";
-import { systemMessage } from "./native-messages.js";
+import { nativePrompt, systemMessage, userText } from "./native-messages.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -363,16 +363,13 @@ function busy() {
   return failure("sessionBusy");
 }
 
+type FirstInput = { index: number; system: boolean; text: string; requestId: string | undefined };
+
 // Step numbers can restart. A nonzero first step may also mean that only
 // setup was clipped. Check the first native input, including Sidecar prompts
 // delivered as system messages, before treating a suffix as complete.
-async function sparsePrefix(
-  home: string,
-  id: string,
-  first: DesktopTurn,
-  index: number,
-  inputs: number,
-) {
+async function sparsePrefix(home: string, id: string, first: FirstInput, inputs: number) {
+  const { index, system, text, requestId } = first;
   return withConversation(home, id, (db) => {
     const rows = db
       .prepare(
@@ -393,17 +390,14 @@ async function sparsePrefix(
       if (row.step_type === 101) {
         const body = systemMessage(row.payload)?.message;
         if (!body) return false;
-        const key = requestMarkerId(Buffer.from(body).toString("utf8"));
-        if (key) return row.idx === index && first.requestId === key;
-        continue;
+        if (!requestMarkerId(Buffer.from(body).toString("utf8"))) continue;
       }
-      if (row.idx !== index) return false;
-      if (isId(first.requestId))
-        return Buffer.from(row.payload).includes("[codexhost:" + first.requestId + "]");
-      if (first.requestId !== "step-" + index) return false;
-      const input = metadataFields(row.payload, [19], true)?.get(19);
-      const text = input && metadataFields(input, [2], true)?.get(2);
-      return !!text && Buffer.from(text).toString("utf8").trim() === first.text.trim();
+      if (row.idx !== index || row.step_type !== (system ? 101 : 14)) return false;
+      if (!requestId) return !system && samePrompt(userText(row.payload), text);
+      return samePrompt(
+        nativePrompt(row.payload, "[codexhost:" + requestId + "]", system)?.text,
+        text,
+      );
     }
     return false;
   });
@@ -429,7 +423,7 @@ async function readHistory(
     let tail: ReplyTail | undefined;
     const restore: ReplyRestore[] = [];
     let inputStep = -1;
-    let firstInput = -1;
+    let firstInput: FirstInput | undefined;
     let hiddenPeer = false;
     let pending: "input" | "active" | undefined;
     let afterLines = 0;
@@ -522,12 +516,8 @@ async function readHistory(
         }
         if (system || user) {
           const content = promptBody(raw, system);
-          // Desktop can trim the blank line before the marker or leave it alone.
-          const marker = /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
-          const key =
-            marker && isId(marker[1]) && matchesInput(s, "[codexhost:" + marker[1] + "]")
-              ? marker[1]
-              : undefined;
+          const prompt = markedPrompt(content, system);
+          const key = prompt?.requestId;
           // Use the receipt already loaded by the caller throughout this read.
           // A later file read must not let an unverified log overwrite it.
           const saved = key ? receipts?.get(key) : undefined;
@@ -620,7 +610,9 @@ async function readHistory(
           events = new TranscriptTurn(id, s.step_index);
           hiddenPeer = false;
           inputStep = s.step_index;
-          if (!turns.length) firstInput = inputStep;
+          let text = prompt?.text ?? content;
+          // Compare against the App log before replacing expanded Skill text with the saved prompt.
+          if (!turns.length) firstInput = { index: inputStep, system, text, requestId: key };
           // A clipped prefix may contain an earlier occurrence of any restarted index.
           // A leading planner can fill the apparent step span without its original input.
           if (mode === "align" && firstStep > 0 && segmentStart > 0 && !key) throw busy();
@@ -628,7 +620,6 @@ async function readHistory(
           const base = key ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;
           occurrences.set(base, count);
-          let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
           // An App input can reuse the step after a revert. Never bind its key
@@ -716,7 +707,7 @@ async function readHistory(
           count > earlierSteps + turnSteps.size && turns[0]?.requestId.startsWith("step-");
         if (
           (clipped || (sparse && !(await missingConversation(home, id)))) &&
-          !(await sparsePrefix(home, id, turns[0]!, firstInput, inputs))
+          (!firstInput || !(await sparsePrefix(home, id, firstInput, inputs)))
         )
           throw busy();
       }

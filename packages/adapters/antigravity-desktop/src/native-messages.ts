@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { metadataFields } from "./desktop-fields.js";
-import { matchesInput, taskUpdate, type TaskUpdate } from "./transcript-step.js";
+import { markedPrompt, taskUpdate, type TaskUpdate } from "./transcript-step.js";
 
 export function systemMessage(payload: Uint8Array) {
   const system = metadataFields(payload, [114], true)?.get(114);
@@ -32,19 +32,16 @@ export function userText(payload: Uint8Array) {
 // marker in the prompt itself, never in tool output or adjacent metadata.
 export function nativePrompt(payload: unknown, marker: string, system: boolean) {
   if (!(payload instanceof Uint8Array)) return;
+  let content: string | undefined;
   if (system) {
     const event = systemMessage(payload);
     if (!event?.prompt || !event.message) return;
-    const content = Buffer.from(event.message).toString("utf8");
-    if (matchesInput({ type: "SYSTEM_MESSAGE", source: "SYSTEM", content }, marker)) return content;
-    return;
+    content = Buffer.from(event.message).toString("utf8");
+  } else {
+    const raw = Buffer.from(payload).toString("utf8");
+    content = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/u.test(raw) ? userText(payload) : raw;
   }
-  const raw = Buffer.from(payload).toString("utf8");
-  const content = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/u.test(raw)
-    ? userText(payload)
-    : raw;
-  if (matchesInput({ type: "USER_INPUT", source: "USER_EXPLICIT", content }, marker))
-    return content;
+  if (content) return markedPrompt(content, system, marker);
 }
 
 // Match the native event type and the same header as the transcript.

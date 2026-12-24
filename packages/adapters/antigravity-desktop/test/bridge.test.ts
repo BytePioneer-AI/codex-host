@@ -556,11 +556,19 @@ it("continues after a client disconnect before Stop and a Sidecar restart betwee
   const first = await connect(home, home);
   await first.ping();
   const signal = AbortSignal.timeout(2500);
-  const receipt = await first.start({ cwd: home, text: "First" }, signal);
+  const text =
+    "Explain this log\n<USER_REQUEST>hi</USER_REQUEST>\n<ADDITIONAL_METADATA>example</ADDITIONAL_METADATA>";
+  const receipt = await first.start({ cwd: home, text }, signal);
   expect(receipt.conversationId).toBe(app);
   const next = await connect(home, home);
   const follow = { conversationId: app, cwd: home, text: "Next" };
   await expect(next.start(follow, signal)).rejects.toMatchObject({ code: "sessionBusy" });
+  const sent = prompts[0];
+  expect(sent).toBe(text + "\n\n[codexhost:" + receipt.requestId + "]");
+  prompts[0] =
+    "<USER_REQUEST>\n" +
+    sent +
+    "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>outer</ADDITIONAL_METADATA>";
   await finish();
   await expect(
     readFile(join(dataRoot(home), "pending", receipt.requestId + ".json")),
@@ -576,9 +584,9 @@ it("continues after a client disconnect before Stop and a Sidecar restart betwee
   ]);
   await finish();
   expect(await next.wait(second.requestId, signal)).toMatchObject({ reply: "answer 1" });
-  expect((await next.history(app, home)).map((t) => [t.text, t.reply])).toEqual([
-    ["First", "answer 0"],
-    ["Next", "answer 1"],
+  expect(await next.history(app, home)).toMatchObject([
+    { requestId: receipt.requestId, text, reply: "answer 0" },
+    { requestId: second.requestId, text: "Next", reply: "answer 1" },
   ]);
 });
 
@@ -1392,6 +1400,11 @@ it("recovers a dispatched follow-up after prefix clipping only with matching nat
     await save({ ...user, content: content + "\nquoted" });
     await expect(recover()).rejects.toThrow(/unconfirmed/iu);
     await save(user);
+    for (const quote of ["example\n" + content + "\nend of quote", "quoted\n" + content]) {
+      input.run(Buffer.from(quote));
+      await expect(recover()).rejects.toThrow(/unconfirmed/iu);
+    }
+    input.run(Buffer.from(content));
     const accepted = await recover();
     expect(await client.wait(accepted.requestId, signal)).toMatchObject({
       status: "succeeded",

@@ -97,46 +97,127 @@ export function pendingStep(step: Step) {
 
 // Source code and command output can quote the prefix. Only a complete
 // request ID on its own line establishes a potential input boundary.
+// Check complete request IDs only at line boundaries.
 export function requestMarkerId(text: string) {
   for (const match of text.matchAll(/^[ \t]*\[codexhost:([a-f0-9-]+)\][ \t]*$/gmu))
     if (isId(match[1])) return match[1];
 }
 
-export function hasMarker(text: string, marker: string) {
-  return (
-    text.split("[codexhost:").length === 2 &&
-    text.split(/\r?\n/u).some((line) => line.trim() === marker)
-  );
+// Only transcript records have an outer wrapper. Native prompt fields already
+// contain the user's original text, which may itself be a complete transcript.
+const systemStart =
+  /^(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n(?:[ \t]*\r?\n)*)?<SYSTEM_MESSAGE>(?:\r?\n)?/u;
+const userStart = /^<USER_REQUEST>(?:\r?\n)?/u;
+const manualStart = /^(?:[^<>\n]*\n)+<USER_REQUEST>\r?\n/u;
+
+function beforeSpace(text: string, end: number) {
+  while (end && /\s/u.test(text[end - 1]!)) end--;
+  return end;
 }
 
-// Only the start of a native system body can contain a message envelope.
-// A prompt may paste the exact same line as an example further down.
-function messageHeader(text: string) {
-  const body = text.startsWith("The following is a <SYSTEM_MESSAGE>")
-    ? (text.split(/\r?\n<SYSTEM_MESSAGE>\r?\n/u, 2)[1] ?? text)
-    : text.replace(/^<SYSTEM_MESSAGE>\r?\n?/u, "");
+// Read only the trailing fields, from right to left. Their values can quote
+// whole transcripts. The prompt itself may contain any number of unpaired tags.
+function promptEnd(text: string, start: number, closing: string) {
+  let end = beforeSpace(text, text.length);
+  let depth = 0;
+  let boundary = -1;
+  while (end > start) {
+    if (!depth && text.endsWith(closing, end)) return end;
+    const tag = text.lastIndexOf("<", end - 1);
+    if (tag < start) break;
+    if (
+      text.startsWith("</ADDITIONAL_METADATA>", tag) ||
+      text.startsWith("</USER_SETTINGS_CHANGE>", tag)
+    ) {
+      if (!depth && text.indexOf(">", tag) + 1 !== end) return -1;
+      depth++;
+    } else if (!depth) return -1;
+    else if (
+      text.startsWith("<ADDITIONAL_METADATA>", tag) ||
+      text.startsWith("<USER_SETTINGS_CHANGE>", tag)
+    ) {
+      depth--;
+      // Fallback for a literal closing tag in a metadata value.
+      if (depth && text.endsWith(closing, beforeSpace(text, tag)))
+        boundary = beforeSpace(text, tag);
+    }
+    end = beforeSpace(text, tag);
+  }
+  return boundary;
+}
+
+function unfinishedFields(fields: string) {
+  if (!/^\s*<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>/u.test(fields)) return false;
+  let depth = 0;
+  for (const [, slash] of fields.matchAll(/<(\/?)(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>/gu))
+    depth = slash ? Math.max(depth - 1, 0) : depth + 1;
+  return depth > 0;
+}
+
+export function promptBody(text: string, system: boolean) {
+  const opening =
+    text.match(system ? systemStart : userStart) ??
+    (!system && !text.includes("[codexhost:") ? text.match(manualStart) : null);
+  if (!opening) return text;
+  const start = opening[0].length;
+  const close = system ? "</SYSTEM_MESSAGE>" : "</USER_REQUEST>";
+  const end = promptEnd(text, start, close) - close.length;
+  if (end < start) {
+    // Raw input can itself be a complete example followed by the real marker.
+    // A marker inside a still-open trailer is not a prompt.
+    const tail = text.lastIndexOf(close);
+    if (tail >= start && unfinishedFields(text.slice(tail + close.length))) return "";
+    return text;
+  }
+  // A single inline tag pair without a marker may just be manual App text.
+  if (!opening[0].endsWith("\n") && !text.includes("[codexhost:") && !system) return text;
+  const body = text.slice(start, end);
+  return body.endsWith("\n") ? body.slice(0, body.endsWith("\r\n") ? -2 : -1) : body;
+}
+// Check native message headers only at the start of the decoded body.
+function envelope(body: string) {
   return /^\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=(\S+) )?content=/u.exec(body);
 }
-
-// Only the prompt body can contain the trailing request marker. Desktop
-// appends its own metadata after the wrapper and regenerates it on replay.
-export function promptBody(text: string, system: boolean) {
-  const wrapper = system
-    ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
-    : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
-  return wrapper.exec(text)?.[1] ?? text;
+function messageHeader(text: string) {
+  return envelope(promptBody(text, true));
 }
 
-export function matchesInput(step: Step, marker: string) {
+// SQLite stores raw prompt text. Decode a transcript wrapper exactly once,
+// then check the same final line in both representations and Stop callbacks.
+export function markedPrompt(body: string, system: boolean, expected?: string) {
+  const marker = body.indexOf("[codexhost:");
+  if (marker === -1 || marker !== body.lastIndexOf("[codexhost:") || (system && envelope(body)))
+    return;
+  const match = body.match(/(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u);
+  if (
+    match &&
+    isId(match[1]) &&
+    (expected === undefined || expected === "[codexhost:" + match[1] + "]")
+  )
+    return { requestId: match[1], text: body.slice(0, match.index) };
+}
+
+export function inputPrompt(step: Step, marker?: string) {
   const system = step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM";
   if (
     (!system && (step.type !== "USER_INPUT" || step.source !== "USER_EXPLICIT")) ||
     typeof step.content !== "string" ||
-    !hasMarker(step.content, marker)
+    !step.content.includes(marker ?? "[codexhost:")
   )
-    return false;
-  const body = promptBody(step.content, system);
-  return (!system || !messageHeader(body)) && body.trimEnd().endsWith(marker);
+    return;
+  return markedPrompt(promptBody(step.content, system), system, marker);
+}
+
+export function matchesInput(step: Step, marker: string) {
+  return !!inputPrompt(step, marker);
+}
+
+// Desktop may normalize line endings and trim whitespace around the prompt.
+export function samePrompt(native: string | undefined, logged: string) {
+  return (
+    native !== undefined &&
+    native.trim().replaceAll("\r\n", "\n") === logged.trim().replaceAll("\r\n", "\n")
+  );
 }
 
 // Desktop marks injected Hook reminders as SDK steps. They can precede

@@ -11,7 +11,7 @@ import { result } from "./receipt.js";
 import { missedStop } from "./native-recovery.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
 import { readTurn } from "./turn-slice.js";
-import { hasMarker } from "./transcript-step.js";
+import { markedPrompt, promptBody } from "./transcript-step.js";
 import { backgroundStopPath, backgroundOutcome, interruptBackground } from "./background-cancel.js";
 import { liveInvocation, matchesQuestion, type QuestionTarget } from "./native-questions.js";
 import type { HubCall } from "./desktop-hub.js";
@@ -146,12 +146,19 @@ async function findPending(
   const root = dataRoot(home);
   const dir = join(root, "pending");
   const marked = typeof input === "string" && input.includes("[codexhost:");
+  let requestId: string | undefined;
+  if (marked) {
+    // The Hook has no step type. Keep native message envelopes out of raw inputs.
+    const system = !input.startsWith("<USER_REQUEST>");
+    requestId = markedPrompt(promptBody(input, system), system)?.requestId;
+    if (!requestId) return;
+  }
   const files = await readdir(dir).catch(() => []);
   for (const name of files) {
     const id = name.slice(0, -5);
     if (!name.endsWith(".json") || !isId(id)) continue;
     const path = join(dir, name);
-    if (marked && !hasMarker(input, "[codexhost:" + id + "]")) continue;
+    if (requestId && id !== requestId) continue;
     const event = { home, conversationId, marked };
     let pending = await binding(path, id, event);
     if (!pending || pending.submittedAt > received) continue;

@@ -232,6 +232,14 @@ it("restores only public content from the matching marked answer without rewriti
     reply: full.content,
   });
   expect(JSON.parse(await readFile(saved, "utf8")).reply).toBe(clipped);
+  // A compact transcript may omit the newline after the final marker.
+  const compact = {
+    ...input,
+    content: input.content.replace("\n</USER_REQUEST>", "</USER_REQUEST>"),
+  };
+  await log(transcript, compact, notice, visible);
+  await log(complete, compact, notice, full);
+  expect((await result(root, receipt, "example"))?.reply).toBe(full.content);
 });
 
 it.each([

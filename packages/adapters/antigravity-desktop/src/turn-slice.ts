@@ -7,7 +7,7 @@ import { continuationNotice } from "./cancel.js";
 import { relocatedInput, withConversation } from "./native-acceptance.js";
 import { missingConversation } from "./native-activity.js";
 import { confirmedTask } from "./native-messages.js";
-import { hasMarker, peerHeader, promptBody, turnInput } from "./transcript-step.js";
+import { inputPrompt, peerHeader, promptBody, turnInput } from "./transcript-step.js";
 import { TranscriptTurn } from "./transcript-turn.js";
 
 type Step = Record<string, unknown>;
@@ -23,12 +23,6 @@ export type TurnBinding = {
 const restart =
   "[Notice] All your subagents and background tasks have been stopped due to server restart.";
 
-export function prompt(text: string, marker: string) {
-  const raw = text.trim();
-  if (hasMarker(raw, marker) && raw.endsWith(marker))
-    return raw.slice(0, -marker.length).trim() || undefined;
-}
-
 export function restartPrompt(step: Step, marker: string) {
   if (
     step.type !== "USER_INPUT" ||
@@ -38,7 +32,7 @@ export function restartPrompt(step: Step, marker: string) {
     typeof step.content !== "string"
   )
     return;
-  return prompt(promptBody(step.content, false), marker);
+  return inputPrompt(step, marker)?.text.trim() || undefined;
 }
 
 export function restartError(step: Step) {
@@ -119,7 +113,7 @@ export async function scanTurn(home: string, path: string, pending: TurnBinding,
         }
         systemInput = step.type === "SYSTEM_MESSAGE";
         if (step.status === "DONE" && !step.error && typeof step.content === "string")
-          text = prompt(promptBody(step.content, systemInput), marker);
+          text = inputPrompt(step, marker)?.text.trim() || undefined;
         if (recover && (!text || index !== (afterStep < 0 ? position - 1 : afterStep + 1))) return;
         turn = new TranscriptTurn(id, index);
         continue;
@@ -129,9 +123,7 @@ export async function scanTurn(home: string, path: string, pending: TurnBinding,
         if (replay) {
           const header = peerHeader(step);
           if (index !== turn.inputStep + 1 || !header?.includes(" sender=system ")) return;
-          const content = String(step.content);
-          const wrapped = /<SYSTEM_MESSAGE>\r?\n([\s\S]*?)\r?\n<\/SYSTEM_MESSAGE>/u.exec(content);
-          message = (wrapped?.[1] ?? content).trim();
+          message = promptBody(String(step.content), true).trim();
           if (!message.startsWith(header + restart)) return;
           continue;
         }

@@ -10,8 +10,8 @@ import type { TranscriptTurn } from "./transcript-turn.js";
 import { isId, transcriptPath } from "./paths.js";
 import { realpath } from "node:fs/promises";
 import { relative } from "node:path";
-import { promptBody, taskNotice } from "./transcript-step.js";
-import { scanTurn, restartError, prompt, type TurnBinding } from "./turn-slice.js";
+import { samePrompt, taskNotice } from "./transcript-step.js";
+import { scanTurn, restartError, type TurnBinding } from "./turn-slice.js";
 
 async function idleTail(home: string, id: string) {
   const activity = await nativeActivity(home, id);
@@ -88,24 +88,19 @@ function terminalExecutor(
   return nextInput === undefined && end?.lastStep === last ? end : undefined;
 }
 
-function nativeInput(db: DatabaseSync, idx: number, systemMarker?: string) {
+function nativeInput(db: DatabaseSync, idx: number, marker?: string, system = false) {
   const row = db
     .prepare(
       "SELECT metadata,step_payload FROM steps WHERE idx=? AND step_type=? AND status=3 AND length(metadata)<=1048576 AND length(step_payload)<=1048576",
     )
-    .get(idx, systemMarker ? 101 : 14);
+    .get(idx, system ? 101 : 14);
   if (
     !(row?.metadata instanceof Uint8Array) ||
-    metadataFields(row.metadata, [3])?.get(3) !== (systemMarker ? 5 : 4) ||
+    metadataFields(row.metadata, [3])?.get(3) !== (system ? 5 : 4) ||
     !(row.step_payload instanceof Uint8Array)
   )
     return;
-  if (systemMarker) {
-    const content = nativePrompt(row.step_payload, systemMarker, true);
-    if (content) return promptBody(content, true).trim();
-    return;
-  }
-  return userText(row.step_payload)?.trim();
+  return marker ? nativePrompt(row.step_payload, marker, system)?.text : userText(row.step_payload);
 }
 
 // Recovery checks the same request slice as Stop. Without a Hook, require
@@ -164,15 +159,14 @@ export async function missedStop(home: string, pending: TurnBinding) {
       if (
         unique.length !== 1 ||
         unique[0]?.idx !== input ||
-        prompt(nativeInput(db, input, log.systemInput ? marker : undefined) ?? "", marker) !==
-          log.text
+        !samePrompt(nativeInput(db, input, marker, log.systemInput), log.text ?? "")
       )
         return;
       if (nextInput !== undefined) {
         // Both stores must put the same manually entered prompt immediately
         // after the old executor. Never search past a missing or reused input.
         if (
-          nativeInput(db, nextInput) !== log.nextText ||
+          !samePrompt(nativeInput(db, nextInput), log.nextText ?? "") ||
           db.prepare("SELECT 1 FROM steps WHERE idx>? AND step_type=14 LIMIT 1").get(nextInput)
         )
           return;

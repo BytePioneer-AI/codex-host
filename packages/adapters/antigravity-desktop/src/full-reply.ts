@@ -13,7 +13,7 @@ import {
   noTools,
   peerHeader,
   turnInput,
-  requestMarkerId,
+  inputPrompt,
 } from "./transcript-step.js";
 import { continuationNotice, executorConfirms } from "./cancel.js";
 import { TranscriptTurn } from "./transcript-turn.js";
@@ -225,13 +225,8 @@ async function answers(home: string, path: string, id: string, wanted: ReadonlyS
         const step: Step = JSON.parse(line);
         const i = step.step_index;
         if (typeof i !== "number" || !Number.isSafeInteger(i) || i < 0) return;
-        const key =
-          (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") &&
-          typeof step.content === "string"
-            ? requestMarkerId(step.content)
-            : undefined;
-        const message = turnInput(step, id, "[codexhost:" + key + "]");
-        if (message === "request" || step.type === "USER_INPUT") {
+        const key = inputPrompt(step)?.requestId;
+        if (key || step.type === "USER_INPUT") {
           finish();
           const base = key ?? "step-" + i;
           if (!wanted.has(base)) continue;
@@ -241,7 +236,6 @@ async function answers(home: string, path: string, id: string, wanted: ReadonlyS
           }
           seen.add(base);
           if (!key && !manual(step, base)) continue;
-          if (key && message !== "request") continue;
           const events = new TranscriptTurn(id, i);
           active = {
             key: base,
@@ -252,7 +246,8 @@ async function answers(home: string, path: string, id: string, wanted: ReadonlyS
           continue;
         }
         if (!active) continue;
-        const { events, tail } = active;
+        const { events, tail, key: activeKey } = active;
+        const message = turnInput(step, id, "[codexhost:" + activeKey + "]");
         if (message === "reminder") {
           events.reminder(i);
           continue;
@@ -265,6 +260,7 @@ async function answers(home: string, path: string, id: string, wanted: ReadonlyS
           else events.wake(i, notice);
           continue;
         }
+        if (message === "request") continue;
         if (message ? events.wake(i, message) : events.observe(step)) tail.push(step);
       }
       finish();

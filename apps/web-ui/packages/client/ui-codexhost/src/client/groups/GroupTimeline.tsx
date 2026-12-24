@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { MessagesSquare } from "lucide-react";
+import { MessageMultiple02Icon } from "@hugeicons/core-free-icons";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupAttachment,
@@ -28,6 +28,7 @@ import {
   isEditableScrollTarget,
   locateResponseAnnotation,
   SelectionActions,
+  UiIcon,
   writeClipboard,
   type ImageLightboxGalleryContextValue,
   type SelectionAnnotationDraft,
@@ -1177,7 +1178,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join("、");
     return (
       <DisclosureRow
-        icon={<MessagesSquare size={14} />}
+        icon={<UiIcon icon={MessageMultiple02Icon} size={14} />}
         title={t(
           names.length > MAX_FOLD_SENDER_NAMES ? "timeline.fold.titleMore" : "timeline.fold.title",
           {

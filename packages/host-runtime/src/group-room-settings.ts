@@ -1,5 +1,6 @@
 import {
   GROUP_MEMORY_MAX_BYTES,
+  type GroupMember,
   type GroupRoom,
   type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
@@ -38,62 +39,113 @@ export function initialGroupRoomOptionalSettings(
   };
 }
 
-export interface LightweightRecipientInput {
-  readonly room: Pick<
-    GroupRoom,
-    | "lightweightMode"
-    | "leaderMemberId"
-    | "unmentionedMemberId"
-    | "unmentionedPolicy"
-    | "lastSpeakerMemberId"
-    | "members"
-  >;
+type RoutingRoomSlice = Pick<
+  GroupRoom,
+  | "lightweightMode"
+  | "leaderMemberId"
+  | "unmentionedMemberId"
+  | "unmentionedPolicy"
+  | "lastSpeakerMemberId"
+  | "members"
+>;
+
+function selectRoutedMembers<T extends Pick<GroupMember, "memberId">>(
+  candidates: readonly T[],
+  room: RoutingRoomSlice,
+  input: {
+    readonly senderMemberId: string | undefined;
+    readonly isAgentSender: boolean;
+    readonly mentionAll: boolean;
+    readonly namedMemberIds: ReadonlySet<string>;
+    readonly hasExplicitTarget: boolean;
+    readonly replyToSeq: number | undefined;
+    readonly replyWake: boolean | undefined;
+    readonly replyTargetMemberId: string | undefined;
+  },
+): T[] {
+  let routed = candidates.filter((m) => input.mentionAll || input.namedMemberIds.has(m.memberId));
+  if (
+    input.senderMemberId !== undefined &&
+    room.leaderMemberId !== undefined &&
+    input.senderMemberId !== room.leaderMemberId
+  ) {
+    // In leader mode, non-leader members may only auto-wake the group leader (no peer-to-peer relays).
+    routed = routed.filter((m) => m.memberId === room.leaderMemberId);
+  }
+  if (!input.isAgentSender && !input.hasExplicitTarget) {
+    routed =
+      input.replyToSeq !== undefined && input.replyWake === false
+        ? []
+        : input.replyTargetMemberId !== undefined
+          ? candidates.filter((m) => m.memberId === input.replyTargetMemberId)
+          : room.unmentionedMemberId !== undefined
+            ? candidates.filter((m) => m.memberId === room.unmentionedMemberId)
+            : room.unmentionedPolicy === "all"
+              ? [...candidates]
+              : room.unmentionedPolicy === "last_speaker"
+                ? candidates.filter((m) => m.memberId === room.lastSpeakerMemberId)
+                : [];
+  }
+  return routed;
+}
+
+export interface GroupPostRoutingInput {
+  readonly room: RoutingRoomSlice;
+  readonly active: readonly GroupMember[];
+  readonly mentioned: readonly GroupMember[];
+  readonly privateTargets: readonly GroupMember[];
   readonly senderMemberId: string | undefined;
   readonly isAgentSender: boolean;
   readonly isPrivateUserMessage: boolean;
   readonly isPrivateAgentReply: boolean;
-  readonly privateTargetIds: readonly string[];
   readonly mentionAll: boolean;
-  readonly namedMemberIds: ReadonlySet<string>;
+  readonly addressedMemberIds: readonly string[];
   readonly hasExplicitTarget: boolean;
   readonly replyToSeq: number | undefined;
   readonly replyWake: boolean | undefined;
-  readonly replyTargetMemberId: string | undefined;
+  readonly replyTargetMember: GroupMember | undefined;
 }
 
 /**
- * Captured before active-only wake and delivery filters: a muted, blocked, or silenced member
- * addressed by mention or default room routing still receives the message in context once later
- * woken (without waking while muted).
+ * Resolve both active wake targets and lightweight-room `recipientMemberIds` in one place:
+ * wake targets remain strictly active-only, while `recipientMemberIds` captures non-removed
+ * addressed members (including muted ones) so they retain context once later woken.
  */
-export function lightweightRecipientMemberIds(
-  input: LightweightRecipientInput,
-): string[] | undefined {
+export function resolveGroupPostTargetsAndRecipients(input: GroupPostRoutingInput): {
+  targets: GroupMember[];
+  recipientMemberIds: string[] | undefined;
+} {
   const { room } = input;
-  if (room.lightweightMode !== true || room.leaderMemberId === undefined) return undefined;
-  if (input.isPrivateAgentReply) return [];
-  if (input.isPrivateUserMessage) return [...input.privateTargetIds];
-
+  const isLightweight = room.lightweightMode === true && room.leaderMemberId !== undefined;
+  if (input.isPrivateAgentReply) {
+    return { targets: [], recipientMemberIds: isLightweight ? [] : undefined };
+  }
+  if (input.isPrivateUserMessage) {
+    return {
+      targets: [...input.privateTargets],
+      recipientMemberIds: isLightweight ? input.privateTargets.map((m) => m.memberId) : undefined,
+    };
+  }
+  const shared = {
+    senderMemberId: input.senderMemberId,
+    isAgentSender: input.isAgentSender,
+    mentionAll: input.mentionAll,
+    hasExplicitTarget: input.hasExplicitTarget,
+    replyToSeq: input.replyToSeq,
+    replyWake: input.replyWake,
+    replyTargetMemberId: input.replyTargetMember?.memberId,
+  };
+  const targets = selectRoutedMembers(input.active, room, {
+    ...shared,
+    namedMemberIds: new Set(input.mentioned.map((m) => m.memberId)),
+  });
+  if (!isLightweight) return { targets, recipientMemberIds: undefined };
   const present = room.members.filter(
     (m) => m.status !== "removed" && m.memberId !== input.senderMemberId,
   );
-  let addressed = present.filter((m) => input.mentionAll || input.namedMemberIds.has(m.memberId));
-  if (input.senderMemberId !== undefined && input.senderMemberId !== room.leaderMemberId) {
-    addressed = addressed.filter((m) => m.memberId === room.leaderMemberId);
-  }
-  if (!input.isAgentSender && !input.hasExplicitTarget) {
-    addressed =
-      input.replyToSeq !== undefined && input.replyWake === false
-        ? []
-        : input.replyTargetMemberId !== undefined
-          ? present.filter((m) => m.memberId === input.replyTargetMemberId)
-          : room.unmentionedMemberId !== undefined
-            ? present.filter((m) => m.memberId === room.unmentionedMemberId)
-            : room.unmentionedPolicy === "all"
-              ? present
-              : room.unmentionedPolicy === "last_speaker"
-                ? present.filter((m) => m.memberId === room.lastSpeakerMemberId)
-                : [];
-  }
-  return addressed.map((m) => m.memberId);
+  const addressed = selectRoutedMembers(present, room, {
+    ...shared,
+    namedMemberIds: new Set(input.addressedMemberIds),
+  });
+  return { targets, recipientMemberIds: addressed.map((m) => m.memberId) };
 }

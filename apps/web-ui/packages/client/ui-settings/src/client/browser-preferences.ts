@@ -12,6 +12,7 @@ const NAMESPACES = new Set([
   "ui-conversation",
   "ui-settings",
   "ui-workspace",
+  "ui-hero-recent",
 ]);
 
 export function isBrowserPreference(namespace: string): boolean {

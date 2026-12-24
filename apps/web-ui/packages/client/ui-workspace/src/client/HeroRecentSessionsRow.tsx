@@ -7,12 +7,12 @@ import type {
   PropsLocale,
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
-import type { WorkspacePreferences } from "./workspace-preferences.ts";
+import type { HeroRecentPreferences } from "./workspace-preferences.ts";
 
 type HeroRecentSessionsRowProps = PropsRuntime<"settings.general.item"> &
   PropsLocale<"workspace"> &
   InjectFace<{
-    hooks: { preference: HostObservable<ConfigFormSnapshot<WorkspacePreferences>> };
+    hooks: { preference: HostObservable<ConfigFormSnapshot<HeroRecentPreferences>> };
     setEnabled: (enabled: boolean) => Promise<boolean>;
   }>;
 

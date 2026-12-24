@@ -240,7 +240,6 @@ async function createHarness(options: HarnessOptions) {
   const openingStore = createSnapshotStore<SessionOpeningState>({ state: "idle" });
 
   const initialValue: WorkspacePreferences = {
-    showHeroRecentSessions: true,
     showRecentVisits: true,
     tabIdleTimeoutMinutes: 60,
     threadTreeCollapseStyle: "summary",

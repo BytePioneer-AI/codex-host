@@ -30,7 +30,7 @@ function HeroRelativeTime({
  * Returns `null` when there are no eligible historical Sessions.
  */
 export function HeroRecentSessions(props: HeroRecentSessionsProps) {
-  const enabled = props.useWorkspacePreferences(
+  const enabled = props.useHeroRecentPreferences(
     (snapshot) => snapshot.value?.showHeroRecentSessions ?? true,
   );
   return enabled ? <HeroRecentSessionsList {...props} /> : null;

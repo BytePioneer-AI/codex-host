@@ -41,7 +41,11 @@
 import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
-import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
+import type {
+  HeroRecentPreferences,
+  WorkspacePreferences,
+  ThreadTreeCollapseStyle,
+} from "../workspace-preferences.ts";
 import type {
   HostObservable,
   InjectFace,
@@ -818,7 +822,7 @@ export type WorkspacePickerProps = PropsRuntime<"conversation.hero.workspace"> &
 
 /** Visibility preference and navigation for the Hero resume strip. */
 export type HeroRecentSessionsInjected = {
-  hooks: { workspacePreferences: HostObservable<ConfigFormSnapshot<WorkspacePreferences>> };
+  hooks: { heroRecentPreferences: HostObservable<ConfigFormSnapshot<HeroRecentPreferences>> };
   openSession: (id: SessionId) => void;
 };
 

@@ -12,18 +12,15 @@ import { ThreadTreeStyleRow } from "./ThreadTreeStyleRow.tsx";
 
 export type ThreadTreeCollapseStyle = "summary" | "ring";
 export interface WorkspacePreferences extends RecentNavigationSettings {
-  showHeroRecentSessions: boolean;
   threadTreeCollapseStyle: ThreadTreeCollapseStyle;
 }
 export const WORKSPACE_PREFERENCES_NAMESPACE = "ui-workspace";
 export const workspacePreferenceDefaults: WorkspacePreferences = {
   ...recentNavigationDefaults,
-  showHeroRecentSessions: true,
   threadTreeCollapseStyle: "summary",
 };
 export const workspacePreferenceSchema = z.object({
   ...recentNavigationFields,
-  showHeroRecentSessions: z.boolean().default(true),
   threadTreeCollapseStyle: z.union(["summary", "ring"]).default("summary"),
 });
 
@@ -54,6 +51,20 @@ export function registerWorkspacePreferences(ctx: Context): ConfigForm<Workspace
       },
       ThreadTreeStyleRow,
     ),
+  );
+  return preference;
+}
+
+export interface HeroRecentPreferences {
+  showHeroRecentSessions: boolean;
+}
+
+// Keep the visibility choice independent of concurrent tree and navigation edits in other tabs.
+export function registerHeroRecentPreferences(ctx: Context): ConfigForm<HeroRecentPreferences> {
+  const preference = ctx.configForms.registerBrowser<HeroRecentPreferences>(
+    "ui-hero-recent",
+    z.object({ showHeroRecentSessions: z.boolean().default(true) }).toJSON(),
+    { showHeroRecentSessions: true },
   );
   ctx.slots.inject("settings.general.item", () =>
     ctx.slots.register(

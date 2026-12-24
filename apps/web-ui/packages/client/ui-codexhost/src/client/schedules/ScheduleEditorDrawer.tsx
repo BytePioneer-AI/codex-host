@@ -6,6 +6,7 @@
  * - Desktop right-side drawer & <=720px mobile BottomSheet parity with CJK IME guards
  */
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -69,10 +70,14 @@ import {
 import type { SchedulesLocaleKey } from "./locales.ts";
 import { ScheduleTimeInput } from "./ScheduleTimeInput.tsx";
 import type { ScheduleEditorRequest, SchedulesStore } from "./store.ts";
+import { buildScheduleThreadOptions } from "./thread-options.ts";
 import css from "./ScheduleEditorDrawer.module.css";
 
 const MOBILE_QUERY = "(max-width: 720px)";
 const DRAWER_EXIT_MS = 200;
+const MAX_VISIBLE_PICKER_OPTIONS = 50;
+const EMPTY_THREAD_OPTIONS: readonly SelectFieldOption<string>[] = [];
+const NOOP_UNSUBSCRIBE = (): void => {};
 const INTERVAL_PRESETS = [5, 15, 30, 60, 180] as const;
 const CRON_PRESETS = ["0 9 * * 1-5", "0 9 * * *", "*/30 * * * *"] as const;
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
@@ -308,8 +313,38 @@ function buildTriggerFromDraft(
   }
 }
 
-export function ScheduleEditorDrawer({
+export function ScheduleEditorDrawer(props: ScheduleEditorDrawerProps): ReactNode {
+  const open = props.request !== null;
+  const { mounted, leaving } = usePresenceExit(open, DRAWER_EXIT_MS);
+  const lastRequestRef = useRef<ScheduleEditorRequest | null>(props.request);
+  if (props.request !== null) {
+    lastRequestRef.current = props.request;
+  }
+  const activeRequest = props.request ?? lastRequestRef.current;
+
+  if (!mounted || activeRequest === null) return null;
+
+  return (
+    <ScheduleEditorDrawerContent
+      {...props}
+      open={open}
+      activeRequest={activeRequest}
+      leaving={leaving}
+    />
+  );
+}
+
+interface ScheduleEditorDrawerContentProps extends ScheduleEditorDrawerProps {
+  readonly open: boolean;
+  readonly activeRequest: ScheduleEditorRequest;
+  readonly leaving: boolean;
+}
+
+function ScheduleEditorDrawerContent({
   request,
+  open,
+  activeRequest,
+  leaving,
   schedulesStore,
   sessionsList,
   workspacesList,
@@ -320,8 +355,7 @@ export function ScheduleEditorDrawer({
   onSaved,
   onClose,
   t,
-}: ScheduleEditorDrawerProps): ReactNode {
-  const open = request !== null;
+}: ScheduleEditorDrawerContentProps): ReactNode {
   const formId = useId();
   const isMobile = useIsMobileViewport();
   const portalContainer = usePortalContainer();
@@ -329,29 +363,37 @@ export function ScheduleEditorDrawer({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
-  const { mounted, leaving } = usePresenceExit(open && !isMobile, DRAWER_EXIT_MS);
   const ime = useImeGuard(request);
 
-  const sessions = useSyncExternalStore(
-    (listener) => sessionsList.subscribe(listener),
-    () => sessionsList.getSnapshot(),
+  const subscribeWorkspaces = useCallback(
+    (listener: () => void) => workspacesList.subscribe(listener),
+    [workspacesList],
   );
-  const workspaces = useSyncExternalStore(
-    (listener) => workspacesList.subscribe(listener),
-    () => workspacesList.getSnapshot(),
+  const getWorkspacesSnapshot = useCallback(() => workspacesList.getSnapshot(), [workspacesList]);
+  const subscribeRoles = useCallback(
+    (listener: () => void) => rolesStore.subscribe(listener),
+    [rolesStore],
   );
-  const rolesState = useSyncExternalStore(
-    (listener) => rolesStore.subscribe(listener),
-    () => rolesStore.getSnapshot(),
+  const getRolesSnapshot = useCallback(() => rolesStore.getSnapshot(), [rolesStore]);
+  const subscribeCatalog = useCallback(
+    (listener: () => void) => harnessCatalog.subscribe(listener),
+    [harnessCatalog],
   );
-  const catalogState = useSyncExternalStore(
-    (listener) => harnessCatalog.subscribe(listener),
-    () => harnessCatalog.getSnapshot(),
+  const getCatalogSnapshot = useCallback(() => harnessCatalog.getSnapshot(), [harnessCatalog]);
+  const subscribeGroups = useCallback(
+    (listener: () => void) =>
+      groupStore ? groupStore.store.subscribe(listener) : NOOP_UNSUBSCRIBE,
+    [groupStore],
   );
-  const groupState = useSyncExternalStore(
-    (listener) => (groupStore ? groupStore.store.subscribe(listener) : () => {}),
+  const getGroupsSnapshot = useCallback(
     () => (groupStore ? groupStore.store.getSnapshot() : null),
+    [groupStore],
   );
+
+  const workspaces = useSyncExternalStore(subscribeWorkspaces, getWorkspacesSnapshot);
+  const rolesState = useSyncExternalStore(subscribeRoles, getRolesSnapshot);
+  const catalogState = useSyncExternalStore(subscribeCatalog, getCatalogSnapshot);
+  const groupState = useSyncExternalStore(subscribeGroups, getGroupsSnapshot);
 
   const localWorkspaces = useMemo(
     () =>
@@ -366,10 +408,20 @@ export function ScheduleEditorDrawer({
   const rooms: readonly GroupRoom[] = groupState?.rooms ?? [];
   const firstRoomId = rooms[0]?.roomId ?? "";
 
-  const [lastRequest, setLastRequest] = useState<ScheduleEditorRequest | null>(request);
   const [draft, setDraft] = useState<FormDraft>(() =>
-    createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId),
+    createInitialDraft(activeRequest, defaultCwd, defaultHarnessId, firstRoomId),
   );
+  const needsSessions = draft.targetKind === "thread";
+  const subscribeSessions = useCallback(
+    (listener: () => void) =>
+      open && needsSessions ? sessionsList.subscribe(listener) : NOOP_UNSUBSCRIBE,
+    [open, needsSessions, sessionsList],
+  );
+  const getSessionsSnapshot = useCallback(
+    () => (needsSessions ? sessionsList.getSnapshot() : null),
+    [needsSessions, sessionsList],
+  );
+  const sessions = useSyncExternalStore(subscribeSessions, getSessionsSnapshot);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const submittingRef = useRef(false);
@@ -396,7 +448,6 @@ export function ScheduleEditorDrawer({
       defaultHarnessId: harnessDefault,
       firstRoomId: roomDefault,
     } = defaultsRef.current;
-    setLastRequest(request);
     setDraft(createInitialDraft(request, cwdDefault, harnessDefault, roomDefault));
     setErrorToast(null);
     setAdvancedOpen(
@@ -421,40 +472,34 @@ export function ScheduleEditorDrawer({
 
   useModalLayer(drawerRef, open && !isMobile, onClose);
 
-  const activeRequest = request ?? lastRequest;
-  const isEdit = activeRequest?.mode === "edit";
+  const isEdit = activeRequest.mode === "edit";
 
-  // Build selectable thread options (excluding blank & subagent sessions)
+  const selectedThreadTitleSnapshot =
+    activeRequest.mode === "edit" && activeRequest.schedule.target.kind === "thread"
+      ? activeRequest.schedule.target.threadTitleSnapshot
+      : activeRequest.mode === "create" && activeRequest.presetTarget?.kind === "thread"
+        ? activeRequest.presetTarget.threadTitleSnapshot
+        : undefined;
+
   const threadOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
-    const list = Object.values(sessions.byId)
-      .filter((item) => !item.blank && item.origin !== "subagent")
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    const options: SelectFieldOption<string>[] = [];
-    for (const item of list) {
-      const title = item.displayTitle?.trim() || item.title?.trim() || t("target.untitledThread");
-      const folder = item.cwd ? workspaceTitleOf(item.cwd) || item.cwd : undefined;
-      const remoteName = item.projectionValues?.remoteHost?.displayName;
-      const description = [remoteName, folder].filter(Boolean).join(" · ") || undefined;
-      options.push({
-        value: String(item.id),
-        label: title,
-        ...(description ? { description } : {}),
-      });
-    }
-    if (draft.threadId && !options.some((opt) => opt.value === draft.threadId)) {
-      const snapshotTitle =
-        activeRequest?.mode === "edit" && activeRequest.schedule.target.kind === "thread"
-          ? activeRequest.schedule.target.threadTitleSnapshot
-          : activeRequest?.mode === "create" && activeRequest.presetTarget?.kind === "thread"
-            ? activeRequest.presetTarget.threadTitleSnapshot
-            : undefined;
-      options.unshift({
-        value: draft.threadId,
-        label: snapshotTitle || draft.threadId,
-      });
-    }
-    return options;
-  }, [sessions.byId, draft.threadId, activeRequest, t]);
+    if (!needsSessions || sessions === null) return EMPTY_THREAD_OPTIONS;
+    return buildScheduleThreadOptions({
+      sessionsById: sessions.byId,
+      archivedSessionIds: workspaces.archivedSessionIds,
+      rooms,
+      selectedThreadId: draft.threadId,
+      selectedThreadTitleSnapshot,
+      untitledLabel: t("target.untitledThread"),
+    });
+  }, [
+    needsSessions,
+    sessions,
+    workspaces.archivedSessionIds,
+    rooms,
+    draft.threadId,
+    selectedThreadTitleSnapshot,
+    t,
+  ]);
 
   const roleOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const base: SelectFieldOption<string>[] = [
@@ -674,7 +719,8 @@ export function ScheduleEditorDrawer({
         showErrorToast(t("editor.validation.threadRequired"));
         return;
       }
-      const matched = sessions.byId[draft.threadId as keyof typeof sessions.byId];
+      const matched =
+        sessionsList.getSnapshot().byId[draft.threadId as keyof SessionListState["byId"]];
       const titleSnap = matched?.displayTitle?.trim() || matched?.title?.trim();
       target = {
         kind: "thread",
@@ -883,6 +929,10 @@ export function ScheduleEditorDrawer({
               value={draft.threadId}
               options={threadOptions}
               searchable
+              maxVisibleOptions={MAX_VISIBLE_PICKER_OPTIONS}
+              overflowHint={({ shown, total }) =>
+                t("editor.selectOverflowHint", { shown: String(shown), total: String(total) })
+              }
               searchPlaceholder={t("editor.threadPlaceholder")}
               searchEmptyMessage={t("editor.threadEmpty")}
               placeholder={
@@ -1278,6 +1328,10 @@ export function ScheduleEditorDrawer({
                 value={draft.timezone}
                 options={timezoneOptions}
                 searchable
+                maxVisibleOptions={MAX_VISIBLE_PICKER_OPTIONS}
+                overflowHint={({ shown, total }) =>
+                  t("editor.selectOverflowHint", { shown: String(shown), total: String(total) })
+                }
                 searchPlaceholder={draft.timezone}
                 ariaLabel={t("editor.timezoneLabel")}
                 onChange={(value) => setDraft((prev) => ({ ...prev, timezone: value }))}
@@ -1354,8 +1408,6 @@ export function ScheduleEditorDrawer({
       </>
     );
   }
-
-  if (!mounted || !activeRequest) return null;
 
   return (
     <>

@@ -300,8 +300,9 @@ const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
  * directly (e.g. from a host-owned trigger button) instead of measuring the
  * Menu's own wrapper span. Required when the wrapper isn't itself laid out at
  * the trigger (render-prop anchors, effect-positioned proxies — measuring the
- * wrapper there races the host's layout effects). Called on open, each animation
- * frame, and scroll/resize; return null to skip placement for that frame.
+ * wrapper there races the host's layout effects). Called on open, callback
+ * updates, scroll, resize, and menu/anchor resize; return null to skip
+ * placement for that pass.
  * @param props.focusReturnTarget - external trigger for a portal menu without an in-place anchor.
  * @param props.footer - rows pinned below the scrolling items area, separated
  * by a hairline; they stay visible while the items above scroll.
@@ -468,16 +469,19 @@ export function Menu({
   });
 
   // Portal mode: fixed-position the list from the anchor rect before paint;
-  // track the anchor while open (capture-phase scroll catches nested panes).
+  // track the anchor while open on scroll (capture phase catches nested panes),
+  // window resize, and ResizeObserver changes, coalesced into one rAF per turn.
   // getAnchorRect trumps measuring the wrapper span: a child layout effect
   // runs before the parent's, so a wrapper the host positions in its own
   // effect measures stale here — the host callback owns the truth instead.
+  const placeRef = useRef<(() => boolean) | null>(null);
   useLayoutEffect(() => {
     if (!open || !anchoredPortal) {
+      placeRef.current = null;
       if (fixedPlacementRef.current !== null) setFixedPlacement(null);
       return;
     }
-    const place = () => {
+    const place = (): boolean => {
       let r: DOMRect | null;
       const anchorRect = getAnchorRectRef.current;
       if (anchorRect !== undefined) {
@@ -486,7 +490,7 @@ export function Menu({
         /* v8 ignore next 2 -- the ref is attached before the layout effect runs and the listeners die with it. */
         r = rootRef.current?.getBoundingClientRect() ?? null;
       }
-      if (r === null) return;
+      if (r === null) return false;
       const MARGIN = 12;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
@@ -526,32 +530,62 @@ export function Menu({
 
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
       if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 
       setFixedPlacement((current) =>
         current?.style.left === x && current.style.top === y && current.side === resolvedSide
           ? current
           : { style: { left: x, top: y }, side: resolvedSide },
       );
+      return true;
     };
+    placeRef.current = place;
+
+    let frame: number | null = null;
+    const schedulePlace = (): void => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        place();
+      });
+    };
+
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && listRef.current?.contains(event.target)) return;
+      schedulePlace();
+    };
+
     // First run measures the hidden pre-render (same commit as `open`), so
     // end/top alignment and clamping use real dimensions before anything
-    // paints — no visible jump from a zero-size first guess.
-    place();
-    // Dragging or transforming an ancestor moves the anchor without a scroll or resize event.
-    const track = () => {
-      place();
-      frame = requestAnimationFrame(track);
-    };
-    let frame = requestAnimationFrame(track);
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
+    // paints — no visible jump from a zero-size first guess. If `getAnchorRect`
+    // defers until a parent effect commits, retry once on the next frame.
+    if (!place()) {
+      schedulePlace();
+    }
+
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", schedulePlace);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(schedulePlace);
+      if (listRef.current !== null) observer.observe(listRef.current);
+      if (!hasAnchorRect && rootRef.current !== null) observer.observe(rootRef.current);
+    }
+
     return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
+      placeRef.current = null;
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", schedulePlace);
     };
   }, [open, anchoredPortal, align, side, hasAnchorRect]);
+
+  useLayoutEffect(() => {
+    if (!open || !anchoredPortal || getAnchorRect === undefined) return;
+    placeRef.current?.();
+  }, [open, anchoredPortal, getAnchorRect]);
 
   // Opening remembers where the keyboard was, so closing can hand it back to
   // that control — an anchor wrapping several (a split button) cannot be asked

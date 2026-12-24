@@ -14,7 +14,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Check, ChevronDown, ChevronRight, Filter, Plus, Settings } from "lucide-react";
+import {
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  FilterIcon,
+  Settings02Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Checkbox,
   MenuSurface,
@@ -25,6 +32,7 @@ import {
   useDismissOnOutsidePointer,
   usePhoneSidebar,
   usePresenceExit,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -191,7 +199,7 @@ function HostScopeWorkspacesEditor({
 }
 
 function FilterFunnelIcon() {
-  return <Filter size={13} strokeWidth={1.7} aria-hidden="true" />;
+  return <UiIcon icon={FilterIcon} size={13} />;
 }
 
 export function HostScopeTabBar({ workspaces, state, onChange, t }: HostScopeFilterProps) {
@@ -485,12 +493,7 @@ export function HostScopeFilter({
             />
           )}
           <span className={css.triggerLabel}>{triggerLabel}</span>
-          <ChevronDown
-            size={12}
-            strokeWidth={1.7}
-            className={css.triggerChevron}
-            aria-hidden="true"
-          />
+          <UiIcon icon={ArrowDown01Icon} size={12} className={css.triggerChevron} />
         </button>
       )}
 
@@ -553,9 +556,7 @@ export function HostScopeFilter({
                   >
                     <span className={css.hostName}>{t("hostScope.allHosts")}</span>
                     <span className={css.checkSlot}>
-                      {effective.selectedHost === "all" && (
-                        <Check size={14} strokeWidth={1.7} aria-hidden="true" />
-                      )}
+                      {effective.selectedHost === "all" && <UiIcon icon={Tick02Icon} size={14} />}
                     </span>
                   </button>
 
@@ -640,7 +641,7 @@ export function HostScopeFilter({
                               <span className={css.hostStatusTag}>{t("host.connecting")}</span>
                             )}
                             <span className={css.checkSlot}>
-                              {selected && <Check size={14} strokeWidth={1.7} aria-hidden="true" />}
+                              {selected && <UiIcon icon={Tick02Icon} size={14} />}
                             </span>
                           </button>
 
@@ -666,11 +667,10 @@ export function HostScopeFilter({
                                 {`${shownCount}/${host.workspaceCount}`}
                               </span>
                             )}
-                            <ChevronRight
+                            <UiIcon
+                              icon={ArrowRight01Icon}
                               size={12}
-                              strokeWidth={1.7}
                               className={clsx(css.expandChevron, expanded && css.expandChevronOpen)}
-                              aria-hidden="true"
                             />
                           </button>
                         </HostScopeSortableRow>
@@ -690,12 +690,7 @@ export function HostScopeFilter({
                     className={css.footerAction}
                     onClick={handleOpenAddRemoteWorkspace}
                   >
-                    <Plus
-                      size={14}
-                      strokeWidth={1.7}
-                      className={css.footerIcon}
-                      aria-hidden="true"
-                    />
+                    <UiIcon icon={Add01Icon} size={14} className={css.footerIcon} />
                     <span className={css.footerActionLabel}>
                       {t("hostScope.action.addWorkspaceOnHost", {
                         host: hostDisplayLabel(selectedOnlineRemoteHost, t),
@@ -709,12 +704,7 @@ export function HostScopeFilter({
                   className={css.footerAction}
                   onClick={handleOpenRemotePeersSettings}
                 >
-                  <Settings
-                    size={14}
-                    strokeWidth={1.7}
-                    className={css.footerIcon}
-                    aria-hidden="true"
-                  />
+                  <UiIcon icon={Settings02Icon} size={14} className={css.footerIcon} />
                   <span className={css.footerActionLabel}>
                     {t("hostScope.action.manageRemoteHosts")}
                   </span>

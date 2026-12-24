@@ -26,6 +26,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   RELATED_THREADS_CHANGED_EVENT,
   WATCH_SETS_CHANGED_EVENT,
+  WEB_RELAY_STATE_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AgentRole,
@@ -161,6 +162,7 @@ import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import {
   dispatchRelayMigrationProgress,
+  dispatchRelayStateChanged,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
@@ -212,7 +214,7 @@ import {
 import type { PluginsSectionFace } from "./PluginsSection.tsx";
 import { LazyPluginsSection } from "./LazyPluginsSection.tsx";
 import { PluginsAction, type PluginsActionFace } from "./PluginsIcon.tsx";
-import { hostUpdateBadge } from "./update-badge-store.ts";
+import { hostUpdateBadge, selfHostedRelayUpdateBadge } from "./update-badge-store.ts";
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/appearance.ts";
 import { watchAuthentication } from "./auth-watch.ts";
@@ -223,7 +225,6 @@ import {
   resubmitNotifications,
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
-import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import {
   acknowledgeShellBadge,
   isMainViewCoveredByPanel,
@@ -278,7 +279,6 @@ import {
   LazyNotificationsRow,
   LazyOpsPreferencesRow,
   LazyProjectlessWorkspaceRow,
-  LazyPwaInstallRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
   LazyWallpaperRow,
@@ -481,21 +481,6 @@ export function apply(ctx: ClientContext): void {
       LazyDocumentDownloadAction,
     ),
   );
-  const installation = ctx.get("pwaInstall");
-  if (installation !== undefined && !isNativeShell()) {
-    ctx.slots.inject("settings.general.item", () =>
-      ctx.slots.register(
-        {
-          name: "settings.general.item",
-          id: "codexhost.pwa-install",
-          order: 90,
-          locale: NS,
-          inject: (): PwaInstallFace => ({ installation }),
-        },
-        LazyPwaInstallRow,
-      ),
-    );
-  }
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>
@@ -2074,6 +2059,13 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
+      ctx.remote.$on(WEB_RELAY_STATE_CHANGED_EVENT, () => {
+        dispatchRelayStateChanged();
+      }),
+    "ui-codexhost: relay state changed notification",
+  );
+  ctx.effect(
+    () =>
       ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload) => {
         const parsed = parseSshAuthPromptEvent(payload);
         if (parsed !== null) {
@@ -2245,6 +2237,7 @@ export function apply(ctx: ClientContext): void {
         order: 20,
         group: "connectivity",
         icon: "remote",
+        badge: selfHostedRelayUpdateBadge,
         label: () => t("remoteAccess"),
         locale: NS,
       },

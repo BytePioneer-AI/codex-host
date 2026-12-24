@@ -1,0 +1,13 @@
+{
+  "allowOnce": "Einmal erlauben",
+  "categoryFiles": "Dateien bearbeiten",
+  "categoryPermission": "Berechtigung anfordern",
+  "categoryTerminal": "Terminal",
+  "collapse": "Einklappen",
+  "detail.aria": "Freigabedetails",
+  "escalation": "Ausführung von {toolName} erlauben?",
+  "expand": "Ausklappen",
+  "moreOptions": "Freigabeoptionen",
+  "reject": "Ablehnen",
+  "waiting": "Wartet auf Freigabe"
+}

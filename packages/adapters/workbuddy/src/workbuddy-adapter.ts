@@ -60,8 +60,14 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
           platform === "win32" ||
           tierFallback(listed) ||
           (distribution === "global" && matchesKnownModel),
-        extend: async (catalog, listed) =>
-          mergeWorkBuddyProductModels(catalog, await supplement(listed), listed),
+        extend: async (catalog, listed, options) =>
+          mergeWorkBuddyProductModels(
+            catalog,
+            await supplement(listed),
+            listed,
+            baseProfile.contextWindowVariant,
+            options,
+          ),
         includes: async (id, listed, env) =>
           (await supplement(listed, env)).some((model) => model.id === id),
       },

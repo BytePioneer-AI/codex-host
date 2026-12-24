@@ -5,8 +5,8 @@
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Undo2 } from "lucide-react";
-import { Button, Tooltip, usePortalContainer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Undo02Icon } from "@hugeicons/core-free-icons";
+import { Button, Tooltip, usePortalContainer, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ChatViewInjected,
   ChatViewSlotProps,
@@ -405,7 +405,7 @@ export function MessageRewindControl({
           data-open={isOpen || undefined}
           onClick={disabled ? undefined : () => rewind.open(seq)}
         >
-          <Undo2 strokeWidth={1.7} aria-hidden="true" />
+          <UiIcon icon={Undo02Icon} />
         </button>
       </Tooltip>
       {popover}

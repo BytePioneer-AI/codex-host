@@ -4,11 +4,19 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Check, ChevronDown, Copy, ExternalLink, Globe, Info } from "lucide-react";
+import {
+  ArrowDown01Icon,
+  Copy01Icon,
+  Globe02Icon,
+  InformationCircleIcon,
+  LinkSquare02Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   Modal,
@@ -20,6 +28,7 @@ import {
   relativeTime,
   settingsControlStyles,
   type SlidingTabOption,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState } from "@codexhost/shared-contracts";
@@ -31,9 +40,11 @@ import {
   webConnectDevicesHostAdapter,
   type ConnectDevicesHostAdapter,
 } from "./connect-devices-host-adapter.ts";
-import { relayPreparing } from "./RelayControl.tsx";
+import { isSelfHostedRelayOutdated, relayPreparing } from "./RelayControl.tsx";
+import { setSelfHostedRelayUpdateAvailable } from "./update-badge-store.ts";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
+import { subscribeRelayStateChanged } from "./relay-migration-events.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -147,7 +158,27 @@ function ShareThisComputerPanel({
   const [tokenCopied, setTokenCopied] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const helpPanelId = useId();
-  const restored = useCallback((data: WebAccessState) => setView({ kind: "ready", data }), []);
+  const requestSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+  const restored = useCallback((data: WebAccessState) => {
+    appliedSeqRef.current = ++requestSeqRef.current;
+    setView({ kind: "ready", data });
+  }, []);
+  const applyIfLatest = useCallback((seq: number, data: WebAccessState) => {
+    if (seq > appliedSeqRef.current) {
+      appliedSeqRef.current = seq;
+      setView({ kind: "ready", data });
+    }
+  }, []);
+  const readLatest = useCallback(() => {
+    const seq = ++requestSeqRef.current;
+    void adapter.accessToken.get().then(
+      (data) => {
+        applyIfLatest(seq, data);
+      },
+      () => undefined,
+    );
+  }, [adapter, applyIfLatest]);
   const restart = useDirectRestart(restored, t("connectDevices.restartTimeout"));
   const working = busy || restart.target !== null;
 
@@ -159,6 +190,7 @@ function ShareThisComputerPanel({
 
   useEffect(() => {
     const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
     void adapter
       .readAuthStatus(controller.signal)
       .then((status) => {
@@ -167,10 +199,11 @@ function ShareThisComputerPanel({
       .catch(() => undefined);
     void adapter.accessToken.get().then(
       (data) => {
-        if (!controller.signal.aborted) setView({ kind: "ready", data });
+        if (!controller.signal.aborted) applyIfLatest(seq, data);
       },
       (cause: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq <= appliedSeqRef.current) return;
+        if (seq !== requestSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
           onWebNotRunning?.();
           return;
@@ -179,11 +212,24 @@ function ShareThisComputerPanel({
       },
     );
     return () => {
+      appliedSeqRef.current = ++requestSeqRef.current;
       controller.abort();
     };
-  }, [adapter, onWebNotRunning]);
+  }, [adapter, applyIfLatest, onWebNotRunning]);
   const relayState = view.kind === "ready" ? view.data.relay?.state : undefined;
   const relaySettling = relayState !== undefined && relayPreparing(relayState);
+  useEffect(() => {
+    if (view.kind !== "ready") return;
+    const relay = view.data.relay;
+    const outdated =
+      relay !== undefined &&
+      relay.enabled &&
+      relay.kind === "self-hosted" &&
+      relay.protocol === "v2" &&
+      relay.state.status === "connected" &&
+      isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.v2LatestVersion) !== null;
+    setSelfHostedRelayUpdateAvailable(outdated);
+  }, [view]);
   const connectedLegacyRelayV1 =
     view.kind === "ready" &&
     view.data.relay?.enabled === true &&
@@ -216,13 +262,19 @@ function ShareThisComputerPanel({
     if (!relaySettling) return;
     // Registration and the first certificate finish in the background; follow them until they settle.
     const timer = setTimeout(() => {
-      void adapter.accessToken.get().then(restored, () => undefined);
+      readLatest();
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [adapter, relaySettling, view, restored]);
+  }, [relaySettling, view, readLatest]);
+  useEffect(() => {
+    return subscribeRelayStateChanged(() => {
+      readLatest();
+    });
+  }, [readLatest]);
   const refresh = async (): Promise<WebAccessState> => {
+    const seq = ++requestSeqRef.current;
     const data = await adapter.accessToken.get();
-    restored(data);
+    applyIfLatest(seq, data);
     return data;
   };
   const run = async (action: () => Promise<void>): Promise<void> => {
@@ -388,8 +440,9 @@ function ShareThisComputerPanel({
         onProbeRelayNodes={
           adapter.accessToken.probeRelayNodes !== undefined
             ? async () => {
-                await adapter.accessToken.probeRelayNodes?.();
-                await refresh();
+                const nodes = await adapter.accessToken.probeRelayNodes?.();
+                await refresh().catch(() => undefined);
+                return nodes;
               }
             : undefined
         }
@@ -441,9 +494,9 @@ function ShareThisComputerPanel({
                   aria-hidden="true"
                 >
                   {tokenCopied ? (
-                    <Check size={14} strokeWidth={1.7} />
+                    <UiIcon icon={Tick02Icon} size={14} />
                   ) : (
-                    <Copy size={14} strokeWidth={1.7} />
+                    <UiIcon icon={Copy01Icon} size={14} />
                   )}
                 </span>
                 <span>{t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}</span>
@@ -524,9 +577,9 @@ function ShareThisComputerPanel({
               aria-label={t("connectDevices.help")}
               onClick={() => setHelpOpen((open) => !open)}
             >
-              <ChevronDown
+              <UiIcon
+                icon={ArrowDown01Icon}
                 size={15}
-                strokeWidth={1.7}
                 className={
                   helpOpen ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
                 }
@@ -711,7 +764,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
         <span>
           {t(openingBrowser ? "connectDevices.openingInBrowser" : "connectDevices.openInBrowser")}
         </span>
-        <ExternalLink size={13} strokeWidth={1.7} />
+        <UiIcon icon={LinkSquare02Icon} size={13} />
       </Button>
     ) : undefined;
 
@@ -732,7 +785,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
           <SettingsGroup aria-label={t("connectDevices.webNotRunningTitle")}>
             <div className={css.webStoppedBody} data-connect-web-not-running="">
               <div className={css.webStoppedIcon} aria-hidden="true">
-                <Globe size={20} strokeWidth={1.7} />
+                <UiIcon icon={Globe02Icon} size={20} />
               </div>
               <div className={css.webStoppedCopy}>
                 <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
@@ -769,7 +822,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                           : "connectDevices.openInBrowser",
                       )}
                     </span>
-                    <ExternalLink size={13} strokeWidth={1.7} />
+                    <UiIcon icon={LinkSquare02Icon} size={13} />
                   </Button>
                 )}
               </div>
@@ -819,7 +872,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               >
                 {adapter.host === "desktop" && (
                   <p className={css.callout} role="note" data-desktop-peers-scope-hint="">
-                    <Info size={14} strokeWidth={1.7} aria-hidden="true" />
+                    <UiIcon icon={InformationCircleIcon} size={14} />
                     <span>{t("connectDevices.desktopPeersScopeHint")}</span>
                   </p>
                 )}

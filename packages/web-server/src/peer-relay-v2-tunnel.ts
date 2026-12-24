@@ -65,6 +65,7 @@ import {
   classifyUnexpectedRelayHttpResponse,
   CLOSE_OFFLINE,
   CLOSE_UNAUTHORIZED,
+  createDelayedFallbackPrefetch,
   DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS,
   DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS,
   isSendableWsCloseCode,
@@ -73,6 +74,7 @@ import {
   RelayV2KeepaliveController,
   resolveDialAttemptTimeoutMs,
   resolvePeerRelayV2DialTransports,
+  resolvePrimaryDialTimeoutMs,
   sanitizeLocalHeaders,
   toHttpPolicyUrl,
 } from "./peer-relay-v2-dial.ts";
@@ -595,9 +597,20 @@ export class PeerRelayV2Tunnel {
     let primaryReportedOffline = false;
     let primaryFailoverEligible = true;
     const roundStartedAt = Date.now();
+    const primaryTimeoutMs = resolvePrimaryDialTimeoutMs(
+      this.handshakeTimeoutMs,
+      this.failoverBudgetMs,
+      hasFallbackResolver,
+    );
+    const fallbackPrefetch = createDelayedFallbackPrefetch(
+      this.options.resolveFallbackRelayUrls,
+      this.activeRelayUrl,
+      primaryTimeoutMs,
+    );
     try {
       await this.dialRelayWithTransports(this.activeRelayUrl, {
         deferDropOnOffline: hasFallbackResolver,
+        timeoutMs: primaryTimeoutMs,
         onOfflineClose: () => {
           primaryReportedOffline = true;
         },
@@ -605,6 +618,7 @@ export class PeerRelayV2Tunnel {
           primaryFailoverEligible = eligible;
         },
       });
+      fallbackPrefetch.cancel();
       return;
     } catch (primaryErr) {
       if (
@@ -614,6 +628,7 @@ export class PeerRelayV2Tunnel {
         primaryErr instanceof PeerHostPolicyError ||
         !this.options.resolveFallbackRelayUrls
       ) {
+        fallbackPrefetch.cancel();
         if (primaryReportedOffline) {
           this.clearResumeState();
           this.failActiveStreams(
@@ -626,6 +641,7 @@ export class PeerRelayV2Tunnel {
       const deadline = roundStartedAt + this.failoverBudgetMs;
       const remainingBeforeResolve = deadline - Date.now();
       if (remainingBeforeResolve <= 100) {
+        fallbackPrefetch.cancel();
         if (primaryReportedOffline) {
           this.clearResumeState();
           this.failActiveStreams(
@@ -635,29 +651,7 @@ export class PeerRelayV2Tunnel {
         throw primaryErr;
       }
 
-      let candidates: readonly string[];
-      try {
-        let resolveTimer: NodeJS.Timeout | undefined;
-        try {
-          candidates = await Promise.race([
-            this.options.resolveFallbackRelayUrls(this.activeRelayUrl),
-            new Promise<readonly string[]>((resolve) => {
-              resolveTimer = setTimeout(() => resolve([]), Math.min(3_000, remainingBeforeResolve));
-              resolveTimer.unref();
-            }),
-          ]);
-        } finally {
-          if (resolveTimer !== undefined) clearTimeout(resolveTimer);
-        }
-      } catch {
-        if (primaryReportedOffline) {
-          this.clearResumeState();
-          this.failActiveStreams(
-            primaryErr instanceof Error ? primaryErr.message : "Remote peer is offline on Relay v2",
-          );
-        }
-        throw primaryErr;
-      }
+      const candidates = await fallbackPrefetch.resolveWithin(remainingBeforeResolve);
 
       for (const candidateUrl of candidates) {
         if (this.closed || this.authRejected) break;

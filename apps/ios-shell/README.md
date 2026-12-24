@@ -1,6 +1,17 @@
 # codexhost iOS
 
-A lightweight SwiftUI + `WKWebView` iOS shell (iOS 17.0+) for switching between paired codexhost computers via TestFlight. It loads each computer's live Web UI rather than bundling static frontend assets, uses zero third-party Swift dependencies, and isolates each paired computer in its own persistent `WKWebsiteDataStore`.
+<p>
+  <a href="https://testflight.apple.com/join/9MjUuuSy"><img src="https://img.shields.io/badge/TestFlight-public%20beta-0d9488?style=flat-square&labelColor=262a30" alt="TestFlight public beta" /></a>
+  <img src="https://img.shields.io/badge/platform-iOS%2017%2B%20%7C%20iPadOS-444c56?style=flat-square&labelColor=262a30" alt="iOS 17+ and iPadOS" />
+</p>
+
+A lightweight SwiftUI + `WKWebView` iOS shell (iOS 17.0+, with native iOS 26 Liquid Glass header controls) for switching between paired codexhost computers via TestFlight. It loads each computer's live Web UI rather than bundling static frontend assets, uses zero third-party Swift dependencies, and isolates each paired computer in its own persistent `WKWebsiteDataStore`.
+
+## Install
+
+- **Join Public Beta**: [**Install via TestFlight**](https://testflight.apple.com/join/9MjUuuSy) (install Apple's TestFlight app from the App Store first)
+- **Requirements**: iOS 17.0+ (iOS 26+ enables native Liquid Glass header controls) and [CodexHost](https://github.com/BytePioneer-AI/codex-host/releases/latest) running on your computer (macOS, Windows, or Linux)
+- **Pair in seconds**: Open **Settings → Remote Access** on your computer and scan the QR code from CodexHost iOS (supports LAN, Tailscale, and end-to-end encrypted Relay v2)
 
 ## Architecture
 

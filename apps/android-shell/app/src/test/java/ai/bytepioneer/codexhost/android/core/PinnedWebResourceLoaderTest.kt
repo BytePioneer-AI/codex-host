@@ -1,5 +1,6 @@
 package ai.bytepioneer.codexhost.android.core
 
+import ai.bytepioneer.codexhost.android.PinnedWebResourceInterceptor
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
@@ -415,9 +416,86 @@ class PinnedWebResourceLoaderTest {
         }
     }
 
+    @Test fun `preserves If-Range while stripping hop-by-hop and 304 conditional headers and avoids comma-joining Set-Cookie`() {
+        val certBundle = createSelfSignedCert(cn = "127.0.0.1")
+        val pin = SpkiPinVerifier.computePin(certBundle.certificate)
+
+        val filtered = PinnedWebResourceInterceptor.filterConditionalHeaders(
+            mapOf(
+                "Range" to "bytes=0-15",
+                "If-Range" to "\"etag-v1\"",
+                "If-None-Match" to "\"etag-v1\"",
+                "If-Modified-Since" to "Wed, 21 Oct 2026 07:28:00 GMT",
+                "If-Match" to "\"etag-v1\"",
+                "If-Unmodified-Since" to "Wed, 21 Oct 2026 07:28:00 GMT",
+                "Accept" to "*/*",
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "Range" to "bytes=0-15",
+                "If-Range" to "\"etag-v1\"",
+                "Accept" to "*/*",
+            ),
+            filtered,
+        )
+
+        MockWebServer().use { server ->
+            server.useHttps(certBundle.sslContext.socketFactory, false)
+            server.start(InetAddress.getLoopbackAddress(), 0)
+
+            val origin = Origin.parse("https://127.0.0.1:${server.port}")!!
+            val loader = PinnedWebResourceLoader(origin, pin)
+            try {
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(206)
+                        .addHeader("Content-Type", "application/octet-stream")
+                        .addHeader("Content-Range", "bytes 0-3/8")
+                        .addHeader("Set-Cookie", "sid=alpha; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/")
+                        .addHeader("Set-Cookie", "pref=dark; Expires=Thu, 22 Oct 2026 07:28:00 GMT; Path=/")
+                        .addHeader("Vary", "Accept-Encoding")
+                        .addHeader("Vary", "Range")
+                        .setBody("abcd"),
+                )
+
+                val result = loader.load(
+                    rawUrl = "https://127.0.0.1:${server.port}/asset.bin",
+                    method = "GET",
+                    requestHeaders = mapOf(
+                        "Range" to "bytes=0-3",
+                        "If-Range" to "\"etag-v1\"",
+                        "Connection" to "keep-alive",
+                        "Upgrade" to "h2c",
+                        "Transfer-Encoding" to "chunked",
+                    ),
+                ) as PinnedResourceResult.Success
+                result.use { res ->
+                    assertEquals(206, res.statusCode)
+                    assertEquals("Partial Content", res.reasonPhrase)
+                    assertEquals("abcd", res.body!!.bufferedReader(Charsets.UTF_8).readText())
+                    assertEquals("Accept-Encoding, Range", res.headers.headerValue("Vary"))
+                    val setCookie = res.headers.headerValue("Set-Cookie")
+                    assertEquals(
+                        "sid=alpha; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/",
+                        setCookie,
+                    )
+                    assertFalse(setCookie!!.contains("pref=dark"))
+                }
+
+                val recorded = server.takeRequest()
+                assertEquals("bytes=0-3", recorded.getHeader("Range"))
+                assertEquals("\"etag-v1\"", recorded.getHeader("If-Range"))
+                assertNull(recorded.getHeader("Upgrade"))
+                assertNull(recorded.getHeader("Transfer-Encoding"))
+            } finally {
+                loader.destroy()
+            }
+        }
+    }
+
     private fun Map<String, String>.headerValue(name: String): String? =
         entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
-
     private data class SelfSignedCertBundle(
         val keyPair: KeyPair,
         val certificate: X509Certificate,

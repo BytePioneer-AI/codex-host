@@ -19,12 +19,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Check, ChevronDown, Clock } from "lucide-react";
+import { ArrowDown01Icon, Clock01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import {
   MenuSurface,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
   usePortalContainer,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { useImeGuard } from "../groups/ime-guard.ts";
 import css from "./ScheduleTimeInput.module.css";
@@ -282,7 +283,7 @@ export function ScheduleTimeInput({
   return (
     <div ref={anchorRef} className={clsx(css.root, className)}>
       <div className={clsx(css.box, open && css.boxOpen, disabled && css.boxDisabled)}>
-        <Clock size={14} strokeWidth={1.7} className={css.leadingIcon} aria-hidden="true" />
+        <UiIcon icon={Clock01Icon} size={14} className={css.leadingIcon} />
         <input
           ref={inputRef}
           id={inputId}
@@ -336,11 +337,10 @@ export function ScheduleTimeInput({
             }
           }}
         >
-          <ChevronDown
+          <UiIcon
+            icon={ArrowDown01Icon}
             size={14}
-            strokeWidth={1.7}
             className={clsx(css.chevron, open && css.chevronOpen)}
-            aria-hidden="true"
           />
         </button>
       </div>
@@ -388,14 +388,7 @@ export function ScheduleTimeInput({
                     }}
                   >
                     <span className={css.optionText}>{label}</span>
-                    {selected && (
-                      <Check
-                        size={14}
-                        strokeWidth={1.7}
-                        className={css.checkIcon}
-                        aria-hidden="true"
-                      />
-                    )}
+                    {selected && <UiIcon icon={Tick02Icon} size={14} className={css.checkIcon} />}
                   </button>
                 );
               })}

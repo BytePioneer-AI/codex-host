@@ -9,14 +9,19 @@
 
 :global([data-phone-toolbar]) .controls {
   gap: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 :global([data-phone-toolbar]) .harnessSeat {
   order: -2;
+  flex: none;
 }
 
 :global([data-phone-toolbar]) .harnessSeat .trigger {
-  width: 36px;
+  width: 30px;
+  min-width: 30px;
   padding: 0;
 }
 

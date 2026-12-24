@@ -15,6 +15,7 @@ import { RpcError } from "./transport.ts";
 
 export const DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS = 5_000;
 export const DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS = 300;
+export const DEFAULT_FAILOVER_PRIMARY_PREFETCH_DELAY_MS = 1_500;
 export const SUBSTANTIVE_INBOUND_FRAME_BYTES = 1024;
 
 export function resolveDialAttemptTimeoutMs(
@@ -24,6 +25,77 @@ export function resolveDialAttemptTimeoutMs(
 ): number {
   const remainingMs = totalTimeoutMs - (Date.now() - startedAt);
   return Math.max(100, Math.floor(remainingMs / Math.max(1, remainingAttempts)));
+}
+
+/**
+ * Cap the primary dial timeout when sibling failover is configured so a blackholed primary node
+ * leaves at least half of the failover budget for sibling node attempts.
+ */
+export function resolvePrimaryDialTimeoutMs(
+  handshakeTimeoutMs: number,
+  failoverBudgetMs: number,
+  hasFallbackResolver: boolean,
+): number {
+  if (!hasFallbackResolver) return handshakeTimeoutMs;
+  return Math.max(100, Math.min(handshakeTimeoutMs, Math.floor(failoverBudgetMs / 2)));
+}
+
+export function createDelayedFallbackPrefetch(
+  resolveFallbackRelayUrls: ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined,
+  failedRelayUrl: string,
+  primaryTimeoutMs: number,
+): {
+  cancel: () => void;
+  resolveWithin: (maxWaitMs: number) => Promise<readonly string[]>;
+} {
+  let prefetchPromise: Promise<readonly string[]> | undefined;
+  const startFetch = (): Promise<readonly string[]> => {
+    if (!resolveFallbackRelayUrls) return Promise.resolve([]);
+    if (!prefetchPromise) {
+      prefetchPromise = Promise.resolve()
+        .then(() => resolveFallbackRelayUrls(failedRelayUrl))
+        .catch(() => []);
+    }
+    return prefetchPromise;
+  };
+  let delayTimer: NodeJS.Timeout | undefined;
+  if (resolveFallbackRelayUrls) {
+    const prefetchDelayMs = Math.min(
+      DEFAULT_FAILOVER_PRIMARY_PREFETCH_DELAY_MS,
+      Math.max(50, Math.floor(primaryTimeoutMs / 2)),
+    );
+    delayTimer = setTimeout(() => {
+      delayTimer = undefined;
+      void startFetch();
+    }, prefetchDelayMs);
+    delayTimer.unref();
+  }
+  return {
+    cancel: () => {
+      if (delayTimer !== undefined) {
+        clearTimeout(delayTimer);
+        delayTimer = undefined;
+      }
+    },
+    resolveWithin: async (maxWaitMs: number) => {
+      if (delayTimer !== undefined) {
+        clearTimeout(delayTimer);
+        delayTimer = undefined;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([
+          startFetch(),
+          new Promise<readonly string[]>((resolve) => {
+            timer = setTimeout(() => resolve([]), Math.max(50, Math.min(3_000, maxWaitMs)));
+            timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    },
+  };
 }
 
 export const CLOSE_UNAUTHORIZED = 4401;

@@ -1,6 +1,5 @@
 /** Target-neutral Conversation slot declarations and composed component props. */
 import type { ReactNode, RefObject } from "react";
-import type { LexicalEditor } from "lexical";
 import type { FileAttachmentRef, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionSnapshot } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { FileUploadReceiptId } from "@deepseek-ai/dsh-client-file-upload/client";
@@ -26,7 +25,12 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type { ComposerBlock } from "./composer-blocks.ts";
 import type { DraftAttachmentId, InputActions, InputNotice, InputState } from "./input.ts";
-import type { ComposerKeyboard, DraftSnapshot, EditSelection } from "./draft-editor.ts";
+import type {
+  ComposerKeyboard,
+  DraftEditorHandle,
+  DraftSnapshot,
+  EditSelection,
+} from "./draft-editor.ts";
 import type { createConversationStore } from "../stores.ts";
 import type { BusyEnterBehavior } from "./composer-submission.ts";
 import type { ConversationSnapshot } from "./snapshot.ts";
@@ -308,12 +312,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: EmptyWorkspaceOwnerProps;
     };
-    /** Brand mark shown before the blank-session headline. */
-    "conversation.hero.brand.mark": {
-      kind: "single";
-      scope: "root";
-      owner: HeroBrandMarkOwnerProps;
-    };
     /** Agent-preset control staged for a New Session. */
     "conversation.hero.agentPreset": {
       kind: "single";
@@ -412,7 +410,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
         "conversation.composer": { kind: "chain"; scope: "session" };
         "conversation.composer.bar": { kind: "single"; scope: "session-maybe" };
         "conversation.input.dock": { kind: "list"; scope: "session" };
-        "conversation.hero.brand.mark": { kind: "single"; scope: "root" };
         "conversation.hero.workspace": { kind: "single"; scope: "root" };
         "conversation.hero.agentPreset": { kind: "single"; scope: "session-maybe" };
         "conversation.hero.recent": { kind: "single"; scope: "root" };
@@ -544,14 +541,14 @@ export type SessionCreationView =
 
 /** Plain-text editor face bound to InputBar while a New Session is being created. */
 export interface PendingDraftFace {
-  readonly editor: LexicalEditor;
+  readonly editor: DraftEditorHandle;
   paste(text: string): void;
 }
 
 /** Business callbacks injected into the resident Conversation shell. */
 export interface ConversationInjected {
   /** Borrowed current Composer editor for the package-owned native reference drop target. */
-  referenceEditor: LexicalEditor | undefined;
+  referenceEditor: DraftEditorHandle | undefined;
   /** Connect a blank Session; null explicitly selects no project on a supporting Host. */
   selectWorkspace: (workspaceId: WorkspaceId | null) => Promise<void>;
   /** Retry a failed New Session creation without clearing the pending draft. */
@@ -737,14 +734,6 @@ export interface ComposerChainProps {
   session: SessionSnapshot | undefined;
   /** Effective business-owned interaction awaiting the user in this Session. */
   pendingInteraction: SessionPendingInteraction | undefined;
-}
-
-/** Presentation props supplied to the blank-session brand mark. */
-export interface HeroBrandMarkOwnerProps {
-  /** Requested square edge in pixels. */
-  size: number;
-  /** Host class preserving the surrounding mark geometry. */
-  className?: string | undefined;
 }
 
 /** Owner share of floating overlays anchored to the main Conversation root. */

@@ -40,13 +40,15 @@ var (
 
 // NodeEntry describes a single Relay v2 node advertised in /v2/nodes.json.
 type NodeEntry struct {
-	ID      string `json:"id"`
-	URL     string `json:"url"`
-	Region  string `json:"region,omitempty"`
-	Label   string `json:"label,omitempty"`
-	Tier    string `json:"tier"`
-	Weight  int    `json:"weight"`
-	Healthy bool   `json:"healthy"`
+	ID              string `json:"id"`
+	URL             string `json:"url"`
+	Region          string `json:"region,omitempty"`
+	Label           string `json:"label,omitempty"`
+	Tier            string `json:"tier"`
+	Weight          int    `json:"weight"`
+	Healthy         bool   `json:"healthy"`
+	PrimaryEligible *bool  `json:"primaryEligible,omitempty"`
+	LegacyConnect   *bool  `json:"legacyConnect,omitempty"`
 }
 
 // PinnedNodeEntry describes a bare-IP, high-port, SPKI-pinned Relay v2 node
@@ -71,14 +73,16 @@ type NodesDocument struct {
 }
 
 type rawNodeEntry struct {
-	ID      string `json:"id"`
-	URL     string `json:"url"`
-	Pin     string `json:"pin,omitempty"`
-	Region  string `json:"region,omitempty"`
-	Label   string `json:"label,omitempty"`
-	Tier    string `json:"tier,omitempty"`
-	Weight  *int   `json:"weight,omitempty"`
-	Healthy *bool  `json:"healthy,omitempty"`
+	ID              string `json:"id"`
+	URL             string `json:"url"`
+	Pin             string `json:"pin,omitempty"`
+	Region          string `json:"region,omitempty"`
+	Label           string `json:"label,omitempty"`
+	Tier            string `json:"tier,omitempty"`
+	Weight          *int   `json:"weight,omitempty"`
+	Healthy         *bool  `json:"healthy,omitempty"`
+	PrimaryEligible *bool  `json:"primaryEligible,omitempty"`
+	LegacyConnect   *bool  `json:"legacyConnect,omitempty"`
 }
 
 type rawPinnedNodeEntry struct {
@@ -148,6 +152,24 @@ func (c *NodeCatalog) Configured() bool {
 	return c != nil && c.path != ""
 }
 
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	b := *v
+	return &b
+}
+
+func cloneNodeEntries(src []NodeEntry) []NodeEntry {
+	out := make([]NodeEntry, len(src))
+	for i, n := range src {
+		n.PrimaryEligible = cloneBoolPtr(n.PrimaryEligible)
+		n.LegacyConnect = cloneBoolPtr(n.LegacyConnect)
+		out[i] = n
+	}
+	return out
+}
+
 // Document returns a defensive copy of the current NodesDocument.
 func (c *NodeCatalog) Document() NodesDocument {
 	if c == nil {
@@ -163,9 +185,7 @@ func (c *NodeCatalog) Document() NodesDocument {
 	doc := c.snap.doc
 	c.mu.RUnlock()
 
-	nodesCopy := make([]NodeEntry, len(doc.Nodes))
-	copy(nodesCopy, doc.Nodes)
-	doc.Nodes = nodesCopy
+	doc.Nodes = cloneNodeEntries(doc.Nodes)
 	if len(doc.PinnedNodes) > 0 {
 		pinnedCopy := make([]PinnedNodeEntry, len(doc.PinnedNodes))
 		copy(pinnedCopy, doc.PinnedNodes)
@@ -190,8 +210,7 @@ func (c *NodeCatalog) ReplaceCatalog(nodes []NodeEntry, pinnedNodes *[]PinnedNod
 		return NodesDocument{}, ErrNodesFileNotConfigured
 	}
 
-	nodesCopy := make([]NodeEntry, len(nodes))
-	copy(nodesCopy, nodes)
+	nodesCopy := cloneNodeEntries(nodes)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -242,9 +261,7 @@ func (c *NodeCatalog) ReplaceCatalog(nodes []NodeEntry, pinnedNodes *[]PinnedNod
 	}
 	c.lastCheck = now
 
-	outNodes := make([]NodeEntry, len(doc.Nodes))
-	copy(outNodes, doc.Nodes)
-	doc.Nodes = outNodes
+	doc.Nodes = cloneNodeEntries(doc.Nodes)
 	if len(doc.PinnedNodes) > 0 {
 		outPinned := make([]PinnedNodeEntry, len(doc.PinnedNodes))
 		copy(outPinned, doc.PinnedNodes)
@@ -412,13 +429,15 @@ func normalizeNodeEntries(rawNodes []rawNodeEntry) ([]NodeEntry, error) {
 		}
 
 		nodes = append(nodes, NodeEntry{
-			ID:      id,
-			URL:     normalizedURL,
-			Region:  strings.TrimSpace(item.Region),
-			Label:   strings.TrimSpace(item.Label),
-			Tier:    tier,
-			Weight:  weight,
-			Healthy: healthy,
+			ID:              id,
+			URL:             normalizedURL,
+			Region:          strings.TrimSpace(item.Region),
+			Label:           strings.TrimSpace(item.Label),
+			Tier:            tier,
+			Weight:          weight,
+			Healthy:         healthy,
+			PrimaryEligible: cloneBoolPtr(item.PrimaryEligible),
+			LegacyConnect:   cloneBoolPtr(item.LegacyConnect),
 		})
 	}
 	return nodes, nil

@@ -1,5 +1,6 @@
 package ai.bytepioneer.codexhost.android
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
@@ -8,7 +9,9 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.AuthorizedFetchJson
+import ai.bytepioneer.codexhost.android.core.CachedOfficialCatalog
 import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
+import ai.bytepioneer.codexhost.android.core.OfficialCatalogStore
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.RelayBridgeCommand
 import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
@@ -41,7 +44,33 @@ import okio.Buffer
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
+internal class SharedPreferencesOfficialCatalogStore(context: Context) : OfficialCatalogStore {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun load(): CachedOfficialCatalog? {
+        val body = prefs.getString(KEY_BODY, null) ?: return null
+        val savedAt = prefs.getLong(KEY_SAVED_AT, 0L)
+        if (body.isEmpty() || savedAt <= 0L) return null
+        return CachedOfficialCatalog(bodyText = body, savedAtMillis = savedAt)
+    }
+
+    override fun save(bodyText: String, savedAtMillis: Long) {
+        if (bodyText.length > RelayTransportPolicy.MAX_PERSISTED_CATALOG_BYTES) return
+        prefs.edit()
+            .putString(KEY_BODY, bodyText)
+            .putLong(KEY_SAVED_AT, savedAtMillis)
+            .apply()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "codexhost_official_relay_catalog_v1"
+        const val KEY_BODY = "body"
+        const val KEY_SAVED_AT = "saved_at_ms"
+    }
+}
+
 internal class NativeRelayTransportBridge(
+    context: Context,
     private val entryOrigin: Origin,
     pairedRelayOrigin: Origin?,
     pairedRelayPin: String?,
@@ -115,6 +144,7 @@ internal class NativeRelayTransportBridge(
         entryOrigin = entryOrigin,
         pairedRelayOrigin = pairedRelayOrigin,
         pairedRelayPin = pairedRelayPin,
+        catalogStore = SharedPreferencesOfficialCatalogStore(context),
     )
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dispatcher = Dispatcher()
@@ -125,6 +155,9 @@ internal class NativeRelayTransportBridge(
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
+        // Bound the HTTP upgrade even if close() is queued. OkHttp clears the call
+        // timeout when it hands the connection to the WebSocket.
+        .callTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
     private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()

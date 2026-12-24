@@ -2,9 +2,9 @@
 import { useEffect, useState } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { ExternalLink } from "lucide-react";
+import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { MenuItemButton, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import { MenuItemButton, Toast, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -45,7 +45,7 @@ function OpenInNewWindowMenuItem({
   if (!canOpenSessionInNewWindow(session)) return null;
   return (
     <MenuItemButton
-      icon={<ExternalLink size={14} strokeWidth={1.7} aria-hidden="true" />}
+      icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
       onSelect={() => {
         setMenuOpen(false);
         openInNewWindow(sessionId, session?.title, (message) =>

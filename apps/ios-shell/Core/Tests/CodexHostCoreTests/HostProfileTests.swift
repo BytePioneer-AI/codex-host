@@ -101,7 +101,7 @@ struct HostProfileTests {
         #expect(!selfHostedProfile.matches(linkWs))
         #expect(selfHostedProfile.displayAddress == "relay.example.com · aaaaaaaa…")
 
-        // Deduplicates historical official duplicates while preserving self-hosted & pinned.
+        // P0-5: Same-key official duplicates merge losslessly; distinct-key duplicates are NEVER dropped.
         let olderOfficial = HostProfile(
             id: UUID(),
             name: "Custom Studio",
@@ -116,16 +116,96 @@ struct HostProfileTests {
             lastOpenedAt: Date(timeIntervalSince1970: 2_000),
             relayV2: linkHk.relayV2
         )
-        let deduped = HostProfile.deduplicateOfficialProfiles([
+        let sameKeyTokens: [UUID: String] = [
+            olderOfficial.id: "same-secret",
+            newerOfficialDefaultName.id: "same-secret",
+            selfHostedProfile.id: "self-secret",
+        ]
+        let dedupedSameKey = HostProfile.deduplicateOfficialProfiles([
             olderOfficial,
             newerOfficialDefaultName,
             selfHostedProfile,
-        ])
-        #expect(deduped.profiles.count == 2)
-        #expect(deduped.removedIds == [olderOfficial.id])
-        #expect(deduped.profiles[0].id == newerOfficialDefaultName.id)
-        #expect(deduped.profiles[0].name == "Custom Studio")
-        #expect(deduped.profiles[0].relayV2?.relayUrl == "https://hk-1.n.chost.dev")
+        ]) { id in sameKeyTokens[id] }
+        #expect(dedupedSameKey.profiles.count == 2)
+        #expect(dedupedSameKey.removedIds == [olderOfficial.id])
+        #expect(dedupedSameKey.profiles[0].id == newerOfficialDefaultName.id)
+        #expect(dedupedSameKey.profiles[0].name == "Custom Studio")
+        #expect(dedupedSameKey.profiles[0].relayV2?.relayUrl == "https://hk-1.n.chost.dev")
+
+        let distinctKeyTokens: [UUID: String] = [
+            olderOfficial.id: "secret-old",
+            newerOfficialDefaultName.id: "secret-new",
+            selfHostedProfile.id: "self-secret",
+        ]
+        let dedupedDistinct = HostProfile.deduplicateOfficialProfiles([
+            olderOfficial,
+            newerOfficialDefaultName,
+            selfHostedProfile,
+        ]) { id in distinctKeyTokens[id] }
+        #expect(dedupedDistinct.profiles.count == 3)
+        #expect(dedupedDistinct.removedIds.isEmpty)
+
+        // UI display folding collapses distinct-key official entries into one card without removing them.
+        let folded = HostProfile.foldOfficialProfilesForDisplay([
+            olderOfficial,
+            newerOfficialDefaultName,
+            selfHostedProfile,
+        ]) { id in distinctKeyTokens[id] }
+        #expect(folded.count == 2)
+        #expect(folded[0].id == newerOfficialDefaultName.id)
+        #expect(folded[0].name == "Custom Studio")
+
+        // P1-9: Deleting a folded official card targets the entire official group while isolating self-hosted.
+        let groupIds = Set(
+            HostProfile.idsMatchingLogicalIdentity(
+                in: [olderOfficial, newerOfficialDefaultName, selfHostedProfile],
+                targetId: newerOfficialDefaultName.id
+            )
+        )
+        #expect(groupIds == Set([olderOfficial.id, newerOfficialDefaultName.id]))
+        #expect(
+            HostProfile.idsMatchingLogicalIdentity(
+                in: [olderOfficial, newerOfficialDefaultName, selfHostedProfile],
+                targetId: selfHostedProfile.id
+            ) == [selfHostedProfile.id]
+        )
+
+        // P0-C: Multiple self-hosted profiles sharing (origin, relayUrl, hostId) with distinct keys
+        // remain isolated per profile ID so deleting one never removes a preserved backup key.
+        let selfHostedRotated = HostProfile(
+            id: UUID(),
+            name: "Self Hosted Rotated",
+            origin: linkSelfHosted.origin.address,
+            lastOpenedAt: Date(timeIntervalSince1970: 3_000),
+            relayV2: linkSelfHosted.relayV2
+        )
+        #expect(
+            HostProfile.idsMatchingLogicalIdentity(
+                in: [selfHostedProfile, selfHostedRotated],
+                targetId: selfHostedRotated.id
+            ) == [selfHostedRotated.id]
+        )
+        #expect(
+            HostProfile.idsMatchingLogicalIdentity(
+                in: [selfHostedProfile, selfHostedRotated],
+                targetId: selfHostedProfile.id
+            ) == [selfHostedProfile.id]
+        )
+    }
+
+    @Test func nativeBridgeScriptExposesStagedAttemptIdAndClearHook() throws {
+        let origin = try #require(Origin.parse("https://app.chost.dev"))
+        let script = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: "Studio Mac",
+            allowedOrigins: [origin],
+            observeAuthStatus401: false,
+            enableNativeRelayTransport: true,
+            stagedAttemptId: "attempt-uuid-123"
+        )
+        #expect(script.contains("getStagedAttemptId"))
+        #expect(script.contains("clearStagedAttempt"))
+        #expect(script.contains("attempt-uuid-123"))
+        #expect(script.contains("payload.attemptId = attemptId"))
     }
 
     @Test func officialRelayHintValidationEnforcesTrustBoundaries() throws {

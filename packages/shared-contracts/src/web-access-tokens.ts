@@ -213,6 +213,9 @@ export const webAccessStateSchema = z
         v2OfficialWebEntryUrl: z.string().optional(),
         v2CustomUrl: z.string().optional(),
         v2CustomPin: z.string().optional(),
+        v2CustomServerVersion: z.string().optional(),
+        v2CustomRemoteSelfUpdateSupported: z.boolean().optional(),
+        v2LatestVersion: z.string().optional(),
         v2AccessKeyConfigured: z.boolean().optional(),
         v2Nodes: z.array(webRelayV2NodeSchema).optional(),
         quotaUntil: z.string().optional(),
@@ -224,3 +227,13 @@ export const webAccessStateSchema = z
 
 export type WebNetworkAccessUrl = z.infer<typeof webNetworkAccessUrlSchema>;
 export type WebAccessState = z.infer<typeof webAccessStateSchema>;
+
+export const webRelaySelfUpdateResultSchema = z
+  .object({
+    status: z.enum(["updating", "up-to-date"]),
+    currentVersion: z.string().optional(),
+    targetVersion: z.string().optional(),
+  })
+  .strict();
+
+export type WebRelaySelfUpdateResult = z.infer<typeof webRelaySelfUpdateResultSchema>;

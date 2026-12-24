@@ -763,7 +763,7 @@ export class Session implements SessionFace {
           if (pending.beforeSeq >= before) return;
         }
       } catch (error) {
-        if (!isRemoteFailure(error)) {
+        if (!isRemoteFailure(error) && !(error instanceof Error && error.name === "AbortError")) {
           console.error("[session-controller] loadThrough failed:", error);
         }
       } finally {
@@ -1000,7 +1000,7 @@ export class Session implements SessionFace {
     } catch (error) {
       if (generation !== this.openGeneration || this.events !== events) return;
       const failure = toRemoteOpenFailure(error, "Failed to open session history.");
-      if (!isRemoteFailure(error)) {
+      if (!isRemoteFailure(error) && !(error instanceof Error && error.name === "AbortError")) {
         console.error(`[session-controller] session open failed (${this.sessionId}):`, error);
       }
       this.events = undefined;
@@ -1482,7 +1482,7 @@ export class Session implements SessionFace {
   private failEventStream(events: SessionEventStream, generation: number, error: unknown): void {
     if (generation !== this.openGeneration || this.events !== events) return;
     const failure = toRemoteOpenFailure(error, "Session event stream failed.");
-    if (!isRemoteFailure(error)) {
+    if (!isRemoteFailure(error) && !(error instanceof Error && error.name === "AbortError")) {
       console.error(`[session-controller] session stream failed (${this.sessionId}):`, error);
     }
     this.openGeneration++;

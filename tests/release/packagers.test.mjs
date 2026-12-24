@@ -60,7 +60,10 @@ describe("platform packagers", () => {
     expect(source).toContain("CFBundleIconFile");
     expect(source).toContain("codexhost.icns");
     expect(source).toContain("NSMicrophoneUsageDescription");
-    expect(createMacosShellInfoPlist("0.26.1")).toContain("NSMicrophoneUsageDescription");
+    expect(source).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
+    const shellPlist = createMacosShellInfoPlist("0.26.1");
+    expect(shellPlist).toContain("NSMicrophoneUsageDescription");
+    expect(shellPlist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     expect(source).toContain("create-dmg");
     expect(source).toContain("--window-size 800 400");
     expect(source).toContain("--window-pos 200 120");

@@ -411,7 +411,7 @@ fn macos_shortcut_info_plist(version: &str, has_icon: bool) -> String {
   <key>CFBundleVersion</key>
   <string>{escaped_version}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
+  <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
@@ -482,14 +482,25 @@ fn is_managed_macos_shortcut(bundle: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn find_macos_icon_source(executable: &Path) -> Option<PathBuf> {
+    let package_root = env::var_os(NPM_PACKAGE_ROOT_ENV).map(PathBuf::from);
+    find_macos_icon_source_with_package_root(executable, package_root.as_deref())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn find_macos_icon_source_with_package_root(
+    executable: &Path,
+    package_root: Option<&Path>,
+) -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(package_root) = env::var_os(NPM_PACKAGE_ROOT_ENV) {
-        let root = PathBuf::from(package_root);
+    if let Some(root) = package_root {
+        candidates.push(root.join("app/desktop-shell/icons/AppIcon.icns"));
         candidates.push(root.join("libexec/CodexHost.app/Contents/Resources/AppIcon.icns"));
     }
     if let Some(parent) = executable.parent().and_then(Path::parent) {
+        candidates.push(parent.join("app/desktop-shell/icons/AppIcon.icns"));
         candidates.push(parent.join("libexec/CodexHost.app/Contents/Resources/AppIcon.icns"));
         candidates.push(parent.join("Resources/codexhost.icns"));
+        candidates.push(parent.join("Resources/app/desktop-shell/icons/AppIcon.icns"));
         candidates.push(parent.join("Helpers/CodexHost.app/Contents/Resources/AppIcon.icns"));
     }
     candidates.into_iter().find(|candidate| candidate.is_file())
@@ -804,6 +815,7 @@ mod tests {
         let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("com.codexhost.npm-shortcut"));
         assert!(plist.contains("<string>codexhost.icns</string>"));
+        assert!(plist.contains("<key>LSMinimumSystemVersion</key>\n  <string>13.0</string>"));
         assert!(bundle.join("Contents/Resources/codexhost.icns").is_file());
         let script = fs::read_to_string(bundle.join("Contents/MacOS/codexhost")).unwrap();
         assert!(script.contains("CODEXHOST_NO_SHORTCUT_PROMPT=1"));
@@ -839,6 +851,59 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("unmanaged app bundle"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_macos_icon_source_supports_electron_npm_and_installer_layouts() {
+        let dir = env::temp_dir().join(format!("codexhost-shortcut-icon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Electron npm package layout: app/desktop-shell/icons/AppIcon.icns
+        let npm_root = dir.join("npm-pkg");
+        let npm_exe = npm_root.join("bin/codexhost");
+        let npm_icon = npm_root.join("app/desktop-shell/icons/AppIcon.icns");
+        fs::create_dir_all(npm_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(npm_icon.parent().unwrap()).unwrap();
+        fs::write(&npm_exe, b"bin").unwrap();
+        fs::write(&npm_icon, b"icns").unwrap();
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&npm_exe, Some(&npm_root)),
+            Some(npm_icon.clone())
+        );
+        // Also resolves from executable parent when NPM_PACKAGE_ROOT_ENV is absent.
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&npm_exe, None),
+            Some(npm_icon)
+        );
+
+        // macOS installer bundle fallback: Helpers/CodexHost.app/Contents/Resources/AppIcon.icns
+        let app_contents = dir.join("codexhost.app/Contents");
+        let app_exe = app_contents.join("MacOS/codexhost");
+        let helper_icon =
+            app_contents.join("Helpers/CodexHost.app/Contents/Resources/AppIcon.icns");
+        fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(helper_icon.parent().unwrap()).unwrap();
+        fs::write(&app_exe, b"bin").unwrap();
+        fs::write(&helper_icon, b"icns").unwrap();
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&app_exe, None),
+            Some(helper_icon)
+        );
+
+        // Legacy Tauri/payload layout fallback still works when Electron icon is absent.
+        let legacy_root = dir.join("legacy-pkg");
+        let legacy_exe = legacy_root.join("bin/codexhost");
+        let legacy_icon = legacy_root.join("libexec/CodexHost.app/Contents/Resources/AppIcon.icns");
+        fs::create_dir_all(legacy_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy_icon.parent().unwrap()).unwrap();
+        fs::write(&legacy_exe, b"bin").unwrap();
+        fs::write(&legacy_icon, b"icns").unwrap();
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&legacy_exe, Some(&legacy_root)),
+            Some(legacy_icon)
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }

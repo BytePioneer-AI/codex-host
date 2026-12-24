@@ -14,12 +14,14 @@ import {
   IconLinkOutlineRegular,
   IconRefreshOutlineRegular,
   IconSparkleRegular,
+  StateDot,
   Tooltip,
   IconRightUpOutlineRegular,
   SHIELD_OUTLINE_PATH,
   ICON_REGULAR_STROKE,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import type {
   InjectFace,
   PropsLocale,
@@ -27,7 +29,7 @@ import type {
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type { BrowserInjected } from "../browser/BrowserController.ts";
-import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
+import { emptyBrowserFrame, type BrowserHostUnavailableState } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
 import {
@@ -44,6 +46,48 @@ import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
 
 const EMPTY_FRAME = emptyBrowserFrame();
+
+function formatUnavailableNotice(
+  t: TranslateNS<"sidebarBrowser">,
+  unavailable: BrowserHostUnavailableState,
+): string {
+  const host = unavailable.hostName;
+  switch (unavailable.reason) {
+    case "peer-unsupported":
+      return host === undefined
+        ? t("remoteHost.unsupportedUnknown")
+        : t("remoteHost.unsupported", { host });
+    case "peer-offline":
+      return host === undefined
+        ? t("remoteHost.offlineUnknown")
+        : t("remoteHost.offline", { host });
+    case "peer-disabled":
+      return host === undefined
+        ? t("remoteHost.disabledUnknown")
+        : t("remoteHost.disabled", { host });
+    case "peer-disconnected":
+      return host === undefined
+        ? t("remoteHost.disconnectedUnknown")
+        : t("remoteHost.disconnected", { host });
+    case "peer-auth-failed":
+      return host === undefined
+        ? t("remoteHost.authFailedUnknown")
+        : t("remoteHost.authFailed", { host });
+    case "peer-busy":
+      return host === undefined ? t("remoteHost.busyUnknown") : t("remoteHost.busy", { host });
+    case "unsupported-host":
+      return t("remoteHost.unsupportedHost");
+    case "peer-connect-failed":
+      if (unavailable.autoRetrying === false) {
+        return host === undefined
+          ? t("remoteHost.connectFailedManualUnknown")
+          : t("remoteHost.connectFailedManual", { host });
+      }
+      return host === undefined
+        ? t("remoteHost.connectFailedUnknown")
+        : t("remoteHost.connectFailed", { host });
+  }
+}
 
 function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): ReactNode {
   return (
@@ -208,6 +252,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const isFullscreen = sidebar.fullscreen;
   const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
   const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
+  const unavailable = frame.unavailable;
+  const unavailableText =
+    unavailable === undefined ? undefined : formatUnavailableNotice(t, unavailable);
+  const showCenteredUnavailable =
+    restoreTarget === undefined &&
+    unavailableText !== undefined &&
+    (target === undefined || frame.address !== "observed");
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
@@ -290,7 +341,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             className={css.tool}
             aria-label={t("reload")}
             aria-keyshortcuts={tab.refreshShortcut?.aria}
-            disabled={target === undefined || mountEpoch === 0}
+            disabled={(target === undefined && unavailable === undefined) || mountEpoch === 0}
             onClick={() => {
               reload(tab.id);
             }}
@@ -445,14 +496,25 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               ? t("forward.local", {
                   remotePort: String(frame.portForward.remotePort),
                 })
-              : frame.portForward.remapped
-                ? t("forward.remapped", {
-                    remotePort: String(frame.portForward.remotePort),
-                    localPort: String(frame.portForward.localPort),
-                  })
-                : t("forward.active", {
-                    localPort: String(frame.portForward.localPort),
-                  })}
+              : frame.portForward.hostName !== undefined
+                ? frame.portForward.remapped
+                  ? t("forward.remoteRemapped", {
+                      host: frame.portForward.hostName,
+                      remotePort: String(frame.portForward.remotePort),
+                      localPort: String(frame.portForward.localPort),
+                    })
+                  : t("forward.remoteActive", {
+                      host: frame.portForward.hostName,
+                      localPort: String(frame.portForward.localPort),
+                    })
+                : frame.portForward.remapped
+                  ? t("forward.remapped", {
+                      remotePort: String(frame.portForward.remotePort),
+                      localPort: String(frame.portForward.localPort),
+                    })
+                  : t("forward.active", {
+                      localPort: String(frame.portForward.localPort),
+                    })}
           </span>
           {frame.portForward.canSwitchToStream !== false && (
             <button
@@ -467,7 +529,36 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           )}
         </div>
       )}
-      {error !== undefined && (
+      {frame.portForward === undefined && frame.remoteHost !== undefined && (
+        <div className={css.remoteHostNotice} role="status">
+          <StateDot
+            state={unavailable === undefined ? "done" : unavailable.retriable ? "warning" : "error"}
+            size={8}
+            className={css.remoteHostDot}
+          />
+          <span className={css.remoteHostText}>
+            {t(unavailable === undefined ? "remoteHost.running" : "remoteHost.target", {
+              host: frame.remoteHost.hostName,
+            })}
+          </span>
+        </div>
+      )}
+      {unavailableText !== undefined && !showCenteredUnavailable && (
+        <div className={css.unavailableBanner} role="alert">
+          <span className={css.unavailableText}>{unavailableText}</span>
+          <button
+            type="button"
+            className={css.unavailableRetry}
+            disabled={mountEpoch === 0}
+            onClick={() => {
+              reload(tab.id);
+            }}
+          >
+            {t("remoteHost.retry")}
+          </button>
+        </div>
+      )}
+      {error !== undefined && unavailable === undefined && (
         <div className={css.failure} role="status">
           {error.disconnected === true
             ? t("load.disconnected")
@@ -535,7 +626,23 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             </Button>
           </section>
         )}
+        {showCenteredUnavailable && (
+          <section className={css.unavailableState} role="alert">
+            <p className={css.unavailableStateText}>{unavailableText}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={mountEpoch === 0}
+              onClick={() => {
+                reload(tab.id);
+              }}
+            >
+              {t("remoteHost.retry")}
+            </Button>
+          </section>
+        )}
         {restoreTarget === undefined &&
+          unavailable === undefined &&
           !(
             attachOnlyParam.current &&
             (target !== undefined ||

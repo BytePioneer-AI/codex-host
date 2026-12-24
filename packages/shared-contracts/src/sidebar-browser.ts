@@ -19,8 +19,12 @@ export const SIDEBAR_BROWSER_COLLAB_LIST_METHOD = "codexhost/sidebar-browser/col
 export const SIDEBAR_BROWSER_CONTROL_METHOD = "codexhost/sidebar-browser/control";
 /** Query parameter naming the tab a connection attaches to. */
 export const SIDEBAR_BROWSER_TAB_PARAM = "tab";
+/** Query parameter naming the session owning the sidebar browser tab. */
+export const SIDEBAR_BROWSER_SESSION_PARAM = "session";
 export const SIDEBAR_BROWSER_MAX_URL_LENGTH = 16 * 1024;
-const MAX_TAB_KEY_LENGTH = 256;
+const MAX_TAB_KEY_LENGTH = 512;
+const MAX_HOST_NAME_LENGTH = 256;
+const MAX_HOST_ID_LENGTH = 256;
 const MAX_TEXT_LENGTH = 64 * 1024;
 const MAX_VIEWPORT = 4096;
 export const SIDEBAR_BROWSER_MAX_SELECT_OPTIONS = 2000;
@@ -355,6 +359,33 @@ export type SidebarBrowserDownloadEventHandler = (
   event: SidebarBrowserRemoteDownloadLifecycleEvent,
 ) => void | Promise<void>;
 
+export type SidebarBrowserHostUnavailableReason =
+  | "peer-offline"
+  | "peer-disabled"
+  | "peer-unsupported"
+  | "peer-auth-failed"
+  | "unsupported-host"
+  | "peer-busy"
+  | "peer-disconnected"
+  | "peer-connect-failed";
+
+export interface SidebarBrowserHostMessage {
+  readonly type: "host";
+  readonly scope: "local" | "remote-peer";
+  readonly hostId?: string;
+  readonly hostName?: string;
+  /** False when Hub-level WebRTC direct transport must not be bound for this tab. */
+  readonly directAllowed?: boolean;
+}
+
+export interface SidebarBrowserUnavailableMessage {
+  readonly type: "unavailable";
+  readonly reason: SidebarBrowserHostUnavailableReason;
+  readonly hostId?: string;
+  readonly hostName?: string;
+  readonly retriable: boolean;
+}
+
 export type SidebarBrowserServerMessage =
   | SidebarBrowserState
   /** Replaces the touch hit areas; applies only to frames of this viewport/geometry generation. */
@@ -372,7 +403,9 @@ export type SidebarBrowserServerMessage =
   | { readonly type: "open"; readonly url: string }
   | SidebarBrowserTransport
   | SidebarBrowserControlState
-  | SidebarBrowserDownloadEvent;
+  | SidebarBrowserDownloadEvent
+  | SidebarBrowserHostMessage
+  | SidebarBrowserUnavailableMessage;
 
 export type SidebarBrowserTransport =
   | { readonly type: "transport"; readonly binding: number; readonly via: "socket" }
@@ -407,10 +440,12 @@ export type SidebarBrowserForwardResponse =
       readonly remotePort: number;
       readonly remapped: boolean;
       readonly scope?: SidebarBrowserForwardScope;
+      readonly hostName?: string;
     }
   | {
       readonly mode: "stream";
       readonly reason: SidebarBrowserForwardFallbackReason;
+      readonly hostName?: string;
     };
 
 const FORWARD_FALLBACK_REASONS: readonly SidebarBrowserForwardFallbackReason[] = [
@@ -422,7 +457,26 @@ const FORWARD_FALLBACK_REASONS: readonly SidebarBrowserForwardFallbackReason[] =
   "forward-failed",
 ];
 
+const HOST_UNAVAILABLE_REASONS: readonly SidebarBrowserHostUnavailableReason[] = [
+  "peer-offline",
+  "peer-disabled",
+  "peer-unsupported",
+  "peer-auth-failed",
+  "unsupported-host",
+  "peer-busy",
+  "peer-disconnected",
+  "peer-connect-failed",
+];
+
 const MAX_SESSION_ID_LENGTH = 2048;
+
+/** True when `sessionId` addresses a remote session rather than a local Hub session. */
+export function isSidebarBrowserRemoteSessionId(sessionId: string | null | undefined): boolean {
+  return (
+    typeof sessionId === "string" &&
+    (sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:"))
+  );
+}
 
 export function parseSidebarBrowserForwardRequest(
   value: unknown,
@@ -440,11 +494,19 @@ export function parseSidebarBrowserForwardResponse(
 ): SidebarBrowserForwardResponse | undefined {
   const body = record(value);
   if (!body) return undefined;
+  const hostName = body.hostName;
+  const validHostName =
+    hostName === undefined || (text(hostName, MAX_HOST_NAME_LENGTH) && hostName.trim() !== "");
+  if (!validHostName) return undefined;
   if (body.mode === "stream") {
     const reason = body.reason;
     return typeof reason === "string" &&
       (FORWARD_FALLBACK_REASONS as readonly string[]).includes(reason)
-      ? { mode: "stream", reason: reason as SidebarBrowserForwardFallbackReason }
+      ? {
+          mode: "stream",
+          reason: reason as SidebarBrowserForwardFallbackReason,
+          ...(hostName === undefined ? {} : { hostName }),
+        }
       : undefined;
   }
   if (body.mode === "forwarded") {
@@ -466,10 +528,62 @@ export function parseSidebarBrowserForwardResponse(
           remotePort,
           remapped,
           ...(scope === undefined ? {} : { scope }),
+          ...(hostName === undefined ? {} : { hostName }),
         }
       : undefined;
   }
   return undefined;
+}
+
+export function parseSidebarBrowserHostMessage(
+  value: unknown,
+): SidebarBrowserHostMessage | undefined {
+  const message = record(value);
+  if (message?.type !== "host") return undefined;
+  const { scope, hostId, hostName, directAllowed } = message;
+  if (scope !== "local" && scope !== "remote-peer") return undefined;
+  if (hostId !== undefined && (!text(hostId, MAX_HOST_ID_LENGTH) || hostId.trim() === "")) {
+    return undefined;
+  }
+  if (hostName !== undefined && (!text(hostName, MAX_HOST_NAME_LENGTH) || hostName.trim() === "")) {
+    return undefined;
+  }
+  if (directAllowed !== undefined && typeof directAllowed !== "boolean") return undefined;
+  return {
+    type: "host",
+    scope,
+    ...(hostId === undefined ? {} : { hostId }),
+    ...(hostName === undefined ? {} : { hostName }),
+    ...(directAllowed === undefined ? {} : { directAllowed }),
+  };
+}
+
+export function parseSidebarBrowserUnavailableMessage(
+  value: unknown,
+): SidebarBrowserUnavailableMessage | undefined {
+  const message = record(value);
+  if (message?.type !== "unavailable") return undefined;
+  const { reason, hostId, hostName, retriable } = message;
+  if (
+    typeof reason !== "string" ||
+    !(HOST_UNAVAILABLE_REASONS as readonly string[]).includes(reason)
+  ) {
+    return undefined;
+  }
+  if (typeof retriable !== "boolean") return undefined;
+  if (hostId !== undefined && (!text(hostId, MAX_HOST_ID_LENGTH) || hostId.trim() === "")) {
+    return undefined;
+  }
+  if (hostName !== undefined && (!text(hostName, MAX_HOST_NAME_LENGTH) || hostName.trim() === "")) {
+    return undefined;
+  }
+  return {
+    type: "unavailable",
+    reason: reason as SidebarBrowserHostUnavailableReason,
+    ...(hostId === undefined ? {} : { hostId }),
+    ...(hostName === undefined ? {} : { hostName }),
+    retriable,
+  };
 }
 
 export type SidebarBrowserFrameFormat = "jpeg" | "png";

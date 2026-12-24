@@ -8,6 +8,7 @@ import { DEFAULT_PEER_CAPABILITIES, peerEndpoint, PeerEndpointError } from "./pe
 import { servePeerPairing } from "./peer-pairing-http.ts";
 import { collectPeerShareOrigins } from "./peer-pairing.ts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
+import { isPeerSidebarBrowserEnabled } from "./peer-sidebar-browser-server.ts";
 import {
   isPeerTerminalsEnabled,
   servePeerTerminalsRpc,
@@ -180,6 +181,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         ...DEFAULT_PEER_CAPABILITIES,
         selfUpdate: Boolean(deps.chHost.realtime),
         portForward: deps.hasAuth,
+        sidebarBrowser: isPeerSidebarBrowserEnabled(deps.hasAuth),
         hostname: deps.localHostname?.(),
         nodeId: peerManager.selfNodeId(),
         peerNodes: peerManager.peerNodes(),

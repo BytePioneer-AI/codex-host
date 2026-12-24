@@ -154,6 +154,10 @@ export interface NativeIframeSpec {
 export interface RemotePresentationCallbacks {
   /** Fired when the displayed canvas geometry or proportional shrink scale changes. */
   readonly onStreamMetrics?: (metrics: BrowserStreamMetrics | undefined) => void;
+  /** Fired when mounted into a viewport host. */
+  readonly onMount?: () => void;
+  /** Fired when unmounted from a viewport host. */
+  readonly onUnmount?: () => void;
 }
 
 /** Owns the canvas (stream mode) or native iframe (local port-forward mode); the frame owns the connection. */
@@ -185,7 +189,7 @@ export class RemotePresentation implements BrowserPresentation {
   /**
    * @param send - forwards viewer state and input to the connection.
    * @param inputLabel - accessible name of the keyboard focus target.
-   * @param callbacks - optional user-interaction and proportional-scale hooks.
+   * @param callbacks - optional user-interaction, proportional-scale, and mount/unmount hooks.
    */
   constructor(
     private readonly send: (message: ViewerMessage) => void,
@@ -210,11 +214,13 @@ export class RemotePresentation implements BrowserPresentation {
     } else {
       this.streamCleanup = this.mountStream(host);
     }
+    this.callbacks?.onMount?.();
     return () => {
       if (this.mountedHost !== host) return;
       this.mountedHost = undefined;
       this.teardownIframe();
       this.teardownStream();
+      this.callbacks?.onUnmount?.();
     };
   }
 

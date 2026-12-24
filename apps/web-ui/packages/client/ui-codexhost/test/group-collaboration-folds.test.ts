@@ -197,6 +197,13 @@ describe("collaboration folds", () => {
     uiState.markResumeFollow("room-c", ["m12"]);
     uiState.clearResumeFollow("room-c");
     expect(uiState.consumeResumeFollow("room-c", ["m12"])).toBe(false);
+
+    // Merging a restored anchor preserves existing expansions and handles an existing empty cache.
+    uiState.setExpanded("room-c", new Set());
+    expect(uiState.mergeExpanded("room-c", "m3")).toBe(true);
+    expect(uiState.mergeExpanded("room-c", "m3")).toBe(false);
+    expect(uiState.mergeExpanded("room-c", "m9")).toBe(true);
+    expect([...(uiState.getExpanded("room-c") ?? [])]).toEqual(["m3", "m9"]);
   });
 
   it("uses representation-scoped virtualizer keys so collapsed rows ignore stale message heights", () => {

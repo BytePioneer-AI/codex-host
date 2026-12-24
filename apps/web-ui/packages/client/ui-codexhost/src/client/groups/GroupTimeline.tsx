@@ -271,27 +271,26 @@ export const GroupTimeline = memo(function GroupTimeline({
     return () => mql.removeEventListener("change", onChange);
   }, []);
   const seededViewKeyRef = useRef<string | null>(null);
+  const pendingFoldFocusIdRef = useRef<string | null>(null);
   const isRestoringView = seededViewKeyRef.current !== viewKey;
   const storedExpandedIds = groupCollaborationFoldState.getExpanded(room.roomId);
   // A sender filter is an explicit request for those messages, so it shows them unfolded.
   const foldLeaderId = isFilterActive ? undefined : foldingLeaderId(room);
   const savedScrollForSeed =
-    isRestoringView && storedExpandedIds === undefined && !isFilterActive
-      ? groupStore.getScrollState(room.roomId)
-      : undefined;
+    isRestoringView && !isFilterActive ? groupStore.getScrollState(room.roomId) : undefined;
   const savedFoldAnchorId = resolveHiddenSavedFoldAnchorId(
     savedScrollForSeed,
     conversationMessages,
     foldLeaderId,
     messageBySeq,
   );
-  const seededExpandedIds = useMemo(
-    () => (savedFoldAnchorId === undefined ? EMPTY_EXPANDED_IDS : new Set([savedFoldAnchorId])),
-    [savedFoldAnchorId],
-  );
-  const expandedMessageIds = storedExpandedIds ?? seededExpandedIds;
-  // Seed fold expansion only during initial restoration of a room view so later incoming messages
-  // never re-read saved scroll anchors and open a fold the user kept collapsed.
+  const expandedMessageIds = useMemo(() => {
+    const base = storedExpandedIds ?? EMPTY_EXPANDED_IDS;
+    if (savedFoldAnchorId === undefined || base.has(savedFoldAnchorId)) return base;
+    return new Set([...base, savedFoldAnchorId]);
+  }, [storedExpandedIds, savedFoldAnchorId]);
+  // Merge any hidden restored reading anchor into the room's expansion cache once during initial
+  // restoration so later incoming messages never re-read saved anchors and open collapsed folds.
   useLayoutEffect(() => {
     if (seededViewKeyRef.current === viewKey) return;
     if (
@@ -302,19 +301,13 @@ export const GroupTimeline = memo(function GroupTimeline({
       return;
     }
     seededViewKeyRef.current = viewKey;
-    if (storedExpandedIds !== undefined || savedFoldAnchorId === undefined) return;
-    if (!groupCollaborationFoldState.hasExpanded(room.roomId)) {
-      groupCollaborationFoldState.setExpanded(room.roomId, new Set([savedFoldAnchorId]));
+    if (
+      savedFoldAnchorId !== undefined &&
+      groupCollaborationFoldState.mergeExpanded(room.roomId, savedFoldAnchorId)
+    ) {
       setFoldStateVersion((v) => v + 1);
     }
-  }, [
-    viewKey,
-    room.roomId,
-    storedExpandedIds,
-    savedFoldAnchorId,
-    savedScrollForSeed,
-    messages.length,
-  ]);
+  }, [viewKey, room.roomId, savedFoldAnchorId, savedScrollForSeed, messages.length]);
   const folds = useMemo(
     () => foldCollaboration(conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds),
     [conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds],
@@ -322,9 +315,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const displayMessages = folds.rows;
   const toggleFold = useCallback(
     (fold: CollaborationFold) => {
-      const next = new Set(
-        groupCollaborationFoldState.getExpanded(room.roomId) ?? seededExpandedIds,
-      );
+      const next = new Set(expandedMessageIds);
       for (const msg of fold.messages) {
         if (fold.expanded) next.delete(msg.messageId);
         else next.add(msg.messageId);
@@ -332,7 +323,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       groupCollaborationFoldState.setExpanded(room.roomId, next);
       setFoldStateVersion((v) => v + 1);
     },
-    [room.roomId, seededExpandedIds],
+    [room.roomId, expandedMessageIds],
   );
   const collapsedFoldRowPx = isCoarsePointer ? COLLAPSED_FOLD_ROW_COARSE_PX : COLLAPSED_FOLD_ROW_PX;
   const fixedRowSize = useCallback(
@@ -910,6 +901,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   useEffect(() => {
     pendingRevealRef.current = null;
+    pendingFoldFocusIdRef.current = null;
     return () => {
       if (revealHoverTimerRef.current !== null) {
         window.clearTimeout(revealHoverTimerRef.current);
@@ -917,6 +909,21 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     };
   }, [room.roomId]);
+
+  // Representation-scoped row keys remount a fold header when toggled; restore focus for keyboard
+  // users without scrolling the viewport away from the new position.
+  useLayoutEffect(() => {
+    const targetRowId = pendingFoldFocusIdRef.current;
+    if (targetRowId === null) return;
+    pendingFoldFocusIdRef.current = null;
+    const innerEl = scroll.innerRef.current;
+    if (innerEl === null) return;
+    for (const row of innerEl.querySelectorAll<HTMLElement>("[data-collaboration-fold-row-id]")) {
+      if (row.getAttribute("data-collaboration-fold-row-id") !== targetRowId) continue;
+      row.querySelector<HTMLElement>("[data-disclosure-row]")?.focus({ preventScroll: true });
+      break;
+    }
+  }, [displayMessages, folds.foldByRowId, scroll.innerRef]);
 
   useEffect(() => {
     if (
@@ -1119,6 +1126,18 @@ export const GroupTimeline = memo(function GroupTimeline({
   // Opening a fold while following the tail would push its header out of view, so hold the reading
   // position until that fold closes again.
   const handleFoldToggle = (fold: CollaborationFold): void => {
+    const foldHeaderId = fold.messages[0]?.messageId;
+    const activeEl = typeof document === "undefined" ? null : document.activeElement;
+    const focusedFoldRow =
+      activeEl instanceof HTMLElement
+        ? activeEl.closest<HTMLElement>("[data-collaboration-fold-row-id]")
+        : null;
+    if (
+      foldHeaderId !== undefined &&
+      focusedFoldRow?.getAttribute("data-collaboration-fold-row-id") === foldHeaderId
+    ) {
+      pendingFoldFocusIdRef.current = foldHeaderId;
+    }
     const scrollTop = scroll.scrollRef.current?.scrollTop;
     const foldIds = fold.messages.map((msg) => msg.messageId);
     if (!fold.expanded) {
@@ -1261,6 +1280,9 @@ export const GroupTimeline = memo(function GroupTimeline({
                     <div
                       key={virtualItem.key}
                       data-index={virtualItem.index}
+                      data-collaboration-fold-row-id={
+                        fold !== undefined ? msg.messageId : undefined
+                      }
                       ref={scroll.virtualizer.measureElement}
                       className={css.virtualRow}
                       style={

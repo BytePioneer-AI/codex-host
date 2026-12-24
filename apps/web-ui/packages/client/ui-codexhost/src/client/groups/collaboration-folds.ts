@@ -219,6 +219,21 @@ export class CollaborationFoldUiState {
     });
   }
 
+  /** Merge a restored anchor ID into the room's expansion set; returns true when modified. */
+  mergeExpanded(roomId: string, messageId: string): boolean {
+    const existing = this.rooms.get(roomId);
+    if (existing?.expanded.has(messageId) === true) return false;
+    const next = new Set(existing?.expanded);
+    next.add(messageId);
+    this.touch(roomId, {
+      expanded: next,
+      ...(existing?.resumeFollowIds !== undefined
+        ? { resumeFollowIds: existing.resumeFollowIds }
+        : {}),
+    });
+    return true;
+  }
+
   markResumeFollow(roomId: string, foldMessageIds: readonly string[]): void {
     const existing = this.rooms.get(roomId);
     this.touch(roomId, {

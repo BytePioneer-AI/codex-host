@@ -1,5 +1,17 @@
 import { z } from "zod";
 
+export const webAccessRouteKindSchema = z.enum([
+  "public",
+  "relay",
+  "self-hosted-relay",
+  "tailscale-funnel",
+  "tailscale-https",
+  "tailscale",
+  "lan",
+  "virtual",
+]);
+export type WebAccessRouteKind = z.infer<typeof webAccessRouteKindSchema>;
+
 export const webNetworkAccessUrlSchema = z
   .object({
     /**
@@ -195,6 +207,8 @@ export const webAccessStateSchema = z
     lastUsedAt: z.number().nullable(),
     /** Addresses for other devices; empty when Web listens only on this computer. */
     networkUrls: z.array(webNetworkAccessUrlSchema),
+    /** Routes with at least one live authenticated remote connection right now. */
+    activeRoutes: z.array(webAccessRouteKindSchema).optional(),
     /** Preview addresses for managed direct access; not usable until present in networkUrls. */
     directCandidates: z.array(webNetworkAccessUrlSchema).optional(),
     tailscale: webTailscaleStateSchema,

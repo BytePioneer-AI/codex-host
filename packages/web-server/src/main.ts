@@ -102,6 +102,7 @@ import {
 } from "./peer-terminals-http.ts";
 import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
+import { ActiveAccessRoutes, classifyRemoteAccessRoute } from "./active-access-routes.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
 import {
@@ -965,6 +966,7 @@ const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
+const activeAccessRoutes = new ActiveAccessRoutes();
 async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
   const host = listenHost;
@@ -999,6 +1001,7 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
         ...serve,
         ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
       ],
+      activeRoutes: activeAccessRoutes.activeRoutes(),
       ...(background
         ? {
             directCandidates: networkAccessUrls(
@@ -1614,10 +1617,14 @@ server.on("upgrade", (request, socket, head) => {
       : upgradeCredential === LOCAL_CREDENTIAL && isLocalConnection(request);
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
-    wss.handleUpgrade(request, socket, head, (ws) =>
-      streams.attach(ws, trust.isRelay(request), upgradeLocal),
-    );
+    const activeRoute = classifyRemoteAccessRoute(request, trust, relay.access.kind);
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      if (activeRoute !== null) activeAccessRoutes.track(activeRoute, ws);
+      streams.attach(ws, trust.isRelay(request), upgradeLocal);
+    });
   } else if (path === PEER_TERMINALS_MUX_PATH) {
+    const activeRoute = classifyRemoteAccessRoute(request, trust, relay.access.kind);
+    if (activeRoute !== null) activeAccessRoutes.track(activeRoute, socket);
     upgradePeerTerminalsMux(request, socket, head, upgradeCredential, wss, {
       ...(dsh ? { dsh } : {}),
       resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,

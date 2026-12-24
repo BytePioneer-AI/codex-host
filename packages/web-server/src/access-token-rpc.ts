@@ -25,7 +25,7 @@ export function registerAccessTokenRpc(
     access(): Promise<
       Pick<
         WebAccessState,
-        "networkUrls" | "directCandidates" | "tailscale" | "background" | "relay"
+        "networkUrls" | "activeRoutes" | "directCandidates" | "tailscale" | "background" | "relay"
       >
     >;
     onTailscaleState?: (state: WebTailscaleState) => void;

@@ -524,7 +524,7 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     expect(usCard?.textContent).toContain("已满");
     expect(usCard?.textContent).toContain("—");
     expect(usCard?.textContent).not.toContain("不可用");
-    expect(usCard?.querySelector('[data-relay-v2-health-bar="us-1"]')).toBeNull();
+    expect(usCard?.querySelector('[data-relay-v2-health-bar="us-1"]')?.children.length).toBe(24);
 
     const hkCard = grid!.querySelector('[data-relay-v2-node-row="hk-1"]');
     expect(hkCard?.querySelector("[data-badge-tone]")?.getAttribute("data-badge-tone")).toBe(

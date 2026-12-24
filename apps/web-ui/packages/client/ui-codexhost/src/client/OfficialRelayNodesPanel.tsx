@@ -348,9 +348,9 @@ export function OfficialRelayNodesPanel({
               : nodeStatus === "busy"
                 ? t("connectDevices.relay.v2NodeStatusBusy")
                 : t("connectDevices.relay.v2NodeStatusUnavailable");
-          const buckets = !isAtCapacity ? healthHistory.get(node.id.toLowerCase()) : undefined;
+          const buckets = healthHistory.get(node.id.toLowerCase());
           const rttLabel =
-            !isAtCapacity && node.rttMs !== undefined
+            node.rttMs !== undefined
               ? t("connectDevices.relay.v2NodeRtt", { ms: Math.round(node.rttMs) })
               : "—";
 

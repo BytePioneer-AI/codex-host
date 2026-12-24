@@ -78,6 +78,7 @@ async function postSubscription(
   threadId: string,
   action: "subscribe" | "unsubscribe",
   signal?: AbortSignal,
+  consumerId = activeConsumerId(),
 ): Promise<boolean> {
   try {
     const response = await fetch("api/ch/v1/rpc", {
@@ -86,7 +87,7 @@ async function postSubscription(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         method: COMPOSER_SUGGESTION_METHOD,
-        params: { threadId, consumerId: activeConsumerId(), action },
+        params: { threadId, consumerId, action },
       }),
       ...(signal === undefined ? {} : { signal }),
     });
@@ -99,8 +100,16 @@ async function postSubscription(
 
 async function subscribeThread(threadId: string, signal?: AbortSignal): Promise<void> {
   const feedId = feedConsumerId;
-  const ok = await postSubscription(threadId, "subscribe", signal);
-  if (feedConsumerId !== feedId) return;
+  const feedController = feedAbort;
+  const consumerId = activeConsumerId();
+  const ok = await postSubscription(threadId, "subscribe", signal, consumerId);
+  const feedValid = feedConsumerId === feedId && feedAbort === feedController;
+  if (!feedValid || !ok || !activeThreads.has(threadId)) {
+    // A late subscribe can register after its feed was aborted and the gateway sent release;
+    // undo that consumer's registration so it cannot trigger generations after the feed closed.
+    void postSubscription(threadId, "unsubscribe", undefined, consumerId);
+  }
+  if (!feedValid) return;
   if (ok) {
     feedBackoffMs = 1_000;
     return;
@@ -180,7 +189,9 @@ export function composerSuggestionFor(threadId: string): ComposerSuggestion | un
   return suggestions.get(threadId);
 }
 
+/** Caches a suggestion only for a Thread this window is subscribed to. */
 export function setComposerSuggestion(suggestion: ComposerSuggestion): void {
+  if (!activeThreads.has(suggestion.threadId)) return;
   suggestions.set(suggestion.threadId, suggestion);
   notify();
 }
@@ -203,6 +214,7 @@ export async function updateComposerSuggestionSubscription(
 ): Promise<void> {
   if (action === "unsubscribe") {
     activeThreads.delete(threadId);
+    clearComposerSuggestion(threadId);
     if (activeThreads.size === 0) closeFeed();
     void postSubscription(threadId, "unsubscribe", signal);
     return;

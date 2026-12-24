@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  composerSuggestionFor,
   resetComposerSuggestionStreamForTest,
+  setComposerSuggestion,
   updateComposerSuggestionSubscription,
 } from "../src/client/composer-suggestions.ts";
 
@@ -10,7 +12,10 @@ interface FetchCall {
   readonly body?: { method: string; params: Record<string, unknown> };
 }
 
-function streamFetch(options?: { subscribeOk?: (index: number) => boolean }): {
+function streamFetch(options?: {
+  subscribeOk?: (index: number) => boolean;
+  subscribeDelay?: (index: number) => Promise<void> | undefined;
+}): {
   calls: FetchCall[];
   streams: Array<ReadableStreamDefaultController<Uint8Array>>;
   fetch: typeof fetch;
@@ -32,10 +37,11 @@ function streamFetch(options?: { subscribeOk?: (index: number) => boolean }): {
       streams.push(controller);
       return { ok: true, body } as Response;
     }
-    const ok =
-      rawBody?.params?.action === "subscribe"
-        ? (options?.subscribeOk?.(++subscribeCount) ?? true)
-        : true;
+    const isSubscribe = rawBody?.params?.action === "subscribe";
+    const subscribeIndex = isSubscribe ? ++subscribeCount : 0;
+    const ok = isSubscribe ? (options?.subscribeOk?.(subscribeIndex) ?? true) : true;
+    const delay = isSubscribe ? options?.subscribeDelay?.(subscribeIndex) : undefined;
+    if (delay !== undefined) await delay;
     return { ok, body: null } as Response;
   }) as unknown as typeof fetch;
   return { calls, streams, fetch: fetchMock };
@@ -125,7 +131,15 @@ it("aborts the feed and retries after a failed subscribe RPC", async () => {
   await updateComposerSuggestionSubscription("thread-retry", "subscribe");
   await flush();
   const firstFeed = mock.calls.find((call) => call.url.startsWith("api/ch/v1/events"));
+  const firstConsumerId = new URL(`http://local/${firstFeed?.url}`).searchParams.get("consumerId");
   expect(firstFeed?.init?.signal?.aborted).toBe(true);
+  const unsubscribeRpcs = mock.calls.filter((call) => call.body?.params?.action === "unsubscribe");
+  expect(unsubscribeRpcs).toHaveLength(1);
+  expect(unsubscribeRpcs[0]?.body?.params).toMatchObject({
+    threadId: "thread-retry",
+    consumerId: firstConsumerId,
+    action: "unsubscribe",
+  });
 
   await vi.advanceTimersByTimeAsync(1_001);
   await flush();
@@ -226,4 +240,113 @@ it("aborts the feed immediately when the last Thread leaves even if unsubscribe 
   await vi.advanceTimersByTimeAsync(20_000);
   expect(calls.filter((call) => call.url.startsWith("api/ch/v1/events"))).toHaveLength(1);
   expect(streamController).toBeDefined();
+});
+
+it("compensates a subscribe that completes after its feed was replaced", async () => {
+  vi.useFakeTimers();
+  let releaseSubscribe!: () => void;
+  const mock = streamFetch({
+    subscribeDelay: (index) =>
+      index === 1
+        ? new Promise<void>((resolve) => {
+            releaseSubscribe = resolve;
+          })
+        : undefined,
+  });
+  vi.stubGlobal("fetch", mock.fetch);
+
+  await updateComposerSuggestionSubscription("thread-late", "subscribe");
+  await flush();
+  mock.streams[0]?.close();
+  await flush();
+  await vi.advanceTimersByTimeAsync(1_001);
+  await flush();
+
+  const feeds = mock.calls.filter((call) => call.url.startsWith("api/ch/v1/events"));
+  expect(feeds).toHaveLength(2);
+  const firstConsumerId = new URL(`http://local/${feeds[0]?.url}`).searchParams.get("consumerId");
+  const secondConsumerId = new URL(`http://local/${feeds[1]?.url}`).searchParams.get("consumerId");
+  expect(firstConsumerId).toBeTruthy();
+  expect(secondConsumerId).toBeTruthy();
+  expect(secondConsumerId).not.toBe(firstConsumerId);
+  const subscribeRpcs = mock.calls.filter((call) => call.body?.params?.action === "subscribe");
+  expect(subscribeRpcs.map((call) => call.body?.params?.consumerId)).toEqual([
+    firstConsumerId,
+    secondConsumerId,
+  ]);
+
+  releaseSubscribe();
+  await flush();
+  const unsubscribeRpcs = mock.calls.filter((call) => call.body?.params?.action === "unsubscribe");
+  expect(unsubscribeRpcs).toHaveLength(1);
+  expect(unsubscribeRpcs[0]?.body?.params).toMatchObject({
+    threadId: "thread-late",
+    consumerId: firstConsumerId,
+    action: "unsubscribe",
+  });
+  expect(feeds[1]?.init?.signal?.aborted).toBe(false);
+
+  await updateComposerSuggestionSubscription("thread-late", "unsubscribe");
+  expect(mock.calls.at(-1)?.body?.params).toMatchObject({
+    threadId: "thread-late",
+    consumerId: secondConsumerId,
+    action: "unsubscribe",
+  });
+  expect(feeds[1]?.init?.signal?.aborted).toBe(true);
+});
+
+it("compensates a subscribe that completes after the last Thread unsubscribed", async () => {
+  vi.useFakeTimers();
+  let releaseSubscribe!: () => void;
+  const mock = streamFetch({
+    subscribeDelay: (index) =>
+      index === 1
+        ? new Promise<void>((resolve) => {
+            releaseSubscribe = resolve;
+          })
+        : undefined,
+  });
+  vi.stubGlobal("fetch", mock.fetch);
+
+  await updateComposerSuggestionSubscription("thread-last-late", "subscribe");
+  await flush();
+  const feed = mock.calls.find((call) => call.url.startsWith("api/ch/v1/events"));
+  const consumerId = new URL(`http://local/${feed?.url}`).searchParams.get("consumerId");
+  expect(consumerId).toBeTruthy();
+  expect(feed?.init?.signal?.aborted).toBe(false);
+
+  await updateComposerSuggestionSubscription("thread-last-late", "unsubscribe");
+  expect(feed?.init?.signal?.aborted).toBe(true);
+  releaseSubscribe();
+  await flush();
+  const unsubscribeRpcs = mock.calls.filter((call) => call.body?.params?.action === "unsubscribe");
+  expect(unsubscribeRpcs).toHaveLength(2);
+  for (const call of unsubscribeRpcs) {
+    expect(call.body?.params).toMatchObject({
+      threadId: "thread-last-late",
+      consumerId,
+      action: "unsubscribe",
+    });
+  }
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(mock.calls.filter((call) => call.url.startsWith("api/ch/v1/events"))).toHaveLength(1);
+});
+
+it("caches suggestions only for subscribed Threads and clears them on unsubscribe", async () => {
+  const mock = streamFetch();
+  vi.stubGlobal("fetch", mock.fetch);
+
+  setComposerSuggestion({ threadId: "thread-b", sourceTurnId: "turn-1", text: "next b" });
+  expect(composerSuggestionFor("thread-b")).toBeUndefined();
+
+  await updateComposerSuggestionSubscription("thread-a", "subscribe");
+  await flush();
+  const suggestion = { threadId: "thread-a", sourceTurnId: "turn-1", text: "next a" };
+  setComposerSuggestion(suggestion);
+  expect(composerSuggestionFor("thread-a")).toEqual(suggestion);
+  setComposerSuggestion({ threadId: "thread-b", sourceTurnId: "turn-2", text: "next b" });
+  expect(composerSuggestionFor("thread-b")).toBeUndefined();
+
+  await updateComposerSuggestionSubscription("thread-a", "unsubscribe");
+  expect(composerSuggestionFor("thread-a")).toBeUndefined();
 });

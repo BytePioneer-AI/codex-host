@@ -5,6 +5,7 @@ import {
   collaborationFoldRowKey,
   CollaborationFoldUiState,
   collectVisiblePendingTriggerIds,
+  collectVisibleUnfoldedIds,
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
@@ -389,5 +390,53 @@ describe("collaboration folds", () => {
     expect(
       resolveNewlyFoldedVisibleIds(["m83"], withEarlier, undefined, withEarlierBySeq, new Set()),
     ).toEqual([]);
+  });
+
+  it("protects in-view interior messages when lightweight mode turns on or the folding leader changes", () => {
+    const bySeq = new Map(TEAMWORK.map((m) => [m.seq, m]));
+    const plain = foldCollaboration(TEAMWORK, undefined, bySeq, new Set());
+    const unfoldedPlain = collectVisibleUnfoldedIds(plain.rows, plain.foldByRowId);
+    expect([...unfoldedPlain]).toEqual(["m1", "m2", "m3", "m4", "m5"]);
+
+    // Reading an interior collaboration message (m3) while lightweight mode enables protects it.
+    const protectedInterior = resolveNewlyFoldedVisibleIds(
+      ["m2", "m3"],
+      TEAMWORK,
+      "lead",
+      bySeq,
+      new Set(),
+      { hiddenOnly: true },
+    );
+    expect(protectedInterior).toEqual(["m3"]);
+    expect(fold(TEAMWORK, [...protectedInterior]).seqs).toEqual([1, 2, 3, 4, 5]);
+
+    // Viewing only the foreground or collapsed fold header row (m1, m2) does not force-open the fold.
+    expect(
+      resolveNewlyFoldedVisibleIds(["m1", "m2", "m5"], TEAMWORK, "lead", bySeq, new Set(), {
+        hiddenOnly: true,
+      }),
+    ).toEqual([]);
+
+    // Collapsed fold headers are excluded from unfolded candidates when switching leaders.
+    const underLead = foldCollaboration(TEAMWORK, "lead", bySeq, new Set());
+    expect([...collectVisibleUnfoldedIds(underLead.rows, underLead.foldByRowId)]).toEqual([
+      "m1",
+      "m5",
+    ]);
+
+    // Switching the folding leader protects a previously foreground message (m5) that becomes hidden.
+    const leaderSwap = [
+      user(1),
+      agent(2, "leadB", { mentionedMemberIds: ["lead"], triggerSeq: 1 }),
+      agent(3, "lead", { triggerSeq: 2 }),
+      agent(4, "amy", { triggerSeq: 3 }),
+      agent(5, "leadB", { triggerSeq: 4 }),
+    ];
+    const swapBySeq = new Map(leaderSwap.map((m) => [m.seq, m]));
+    expect(
+      resolveNewlyFoldedVisibleIds(["m3", "m4"], leaderSwap, "leadB", swapBySeq, new Set(), {
+        hiddenOnly: true,
+      }),
+    ).toEqual(["m3", "m4"]);
   });
 });

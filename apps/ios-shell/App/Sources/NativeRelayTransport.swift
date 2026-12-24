@@ -59,6 +59,10 @@ final class NativeRelayTransport: @unchecked Sendable {
 
     // MARK: - Public Bridge Commands
 
+    func currentCachedNodes() -> [RelayCatalogNode] {
+        queue.sync { policy.cachedNodes }
+    }
+
     func handleFetchJson(
         id: String,
         url: String,

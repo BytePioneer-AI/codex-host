@@ -88,6 +88,14 @@ public enum NativeBridgeScript {
                 payload.themeSource = themeSource;
               }
               postToNative(payload);
+            },
+            notifyOfficialRelayHint: function (hostId, nextRelayUrl) {
+              if (typeof hostId !== "string" || typeof nextRelayUrl !== "string") return;
+              postToNative({
+                action: "notifyOfficialRelayHint",
+                hostId: hostId,
+                nextRelayUrl: nextRelayUrl
+              });
             }
           });
 

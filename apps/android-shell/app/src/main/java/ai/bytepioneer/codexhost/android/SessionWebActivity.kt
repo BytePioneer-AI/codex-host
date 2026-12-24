@@ -115,6 +115,55 @@ internal class SessionWebActivity : NativeActivity() {
                 )?.let(::applyWebChromeTheme)
             }
         }
+
+        @JavascriptInterface
+        fun notifyOfficialRelayHint(hostId: String?, nextRelayUrl: String?) {
+            if (hostId.isNullOrBlank() || nextRelayUrl.isNullOrBlank()) return
+            runOnUiThread {
+                if (isFinishing || isDestroyed || failed || revoked || web !== ownerWebView) return@runOnUiThread
+                handleOfficialRelayHint(hostId, nextRelayUrl)
+            }
+        }
+    }
+
+    private fun handleOfficialRelayHint(reportedHostId: String, nextRelayUrl: String) {
+        if (failed || revoked) return
+        val selected = origin ?: return
+        val currentV2 = activeRelayV2 ?: return
+        val cachedNodes = relayTransportBridge?.currentOfficialNodes().orEmpty()
+        val validatedUrl = RelayTransportPolicy.validateOfficialRelayHint(
+            entryOrigin = selected,
+            currentRelayV2 = currentV2,
+            reportedHostId = reportedHostId,
+            nextRelayUrl = nextRelayUrl,
+            cachedNodes = cachedNodes,
+        ) ?: return
+        if (currentV2.relayUrl != validatedUrl) {
+            val updatedV2 = currentV2.copy(relayUrl = validatedUrl, pin = null)
+            activeRelayV2 = updatedV2
+            activeRelayOrigin = Origin.parse(validatedUrl)
+        }
+        val targetProfileId = id
+        val targetHostId = currentV2.hostId
+        lifecycleScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.updateOfficialRelayHint(targetProfileId, targetHostId, validatedUrl)
+                }.getOrDefault(false)
+            }
+            if (
+                updated &&
+                !isFinishing &&
+                !isDestroyed &&
+                !failed &&
+                !revoked &&
+                id == targetProfileId &&
+                activeRelayV2?.hostId == targetHostId &&
+                activeRelayV2?.relayUrl == validatedUrl
+            ) {
+                TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
+            }
+        }
     }
 
     private inner class AndroidHapticsBridge(
@@ -1373,7 +1422,10 @@ internal class SessionWebActivity : NativeActivity() {
                             }
                         }
                         BrowserBoundary.initialize(uiExecutor)
-                        BrowserBoundary.deleteProfileData(applicationContext, profile.id)
+                        val deleteIds = withContext(Dispatchers.IO) { store.deletionIds(profile.id) }
+                        for (targetId in deleteIds) {
+                            BrowserBoundary.deleteProfileData(applicationContext, targetId)
+                        }
                         store.delete(profile.id)
                         val remaining = store.list()
                         if (deletingCurrent) {

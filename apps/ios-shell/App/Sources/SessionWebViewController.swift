@@ -994,6 +994,31 @@ final class SessionWebViewController: UIViewController {
         }
     }
 
+    private func handleNotifyOfficialRelayHint(hostId reportedHostId: String, nextRelayUrl: String) {
+        guard !failed, !revoked, let selectedOrigin, let currentV2 = activeRelayV2 else { return }
+        let cachedNodes = relayTransport?.currentCachedNodes() ?? []
+        guard let validatedUrl = RelayTransportPolicy.validateOfficialRelayHint(
+            entryOrigin: selectedOrigin,
+            currentRelayV2: currentV2,
+            reportedHostId: reportedHostId,
+            nextRelayUrl: nextRelayUrl,
+            cachedNodes: cachedNodes
+        ) else {
+            return
+        }
+        if currentV2.relayUrl != validatedUrl {
+            let updatedV2 = RelayV2Profile(
+                relayUrl: validatedUrl,
+                hostId: currentV2.hostId,
+                entryPath: currentV2.entryPath,
+                pin: nil
+            )
+            activeRelayV2 = updatedV2
+            activeRelayOrigin = updatedV2.relayOrigin
+        }
+        try? store.updateOfficialRelayHint(id: hostID, hostId: currentV2.hostId, nextRelayUrl: validatedUrl)
+    }
+
     @objc private func handleOpenSwitcherTap() {
         onOpenHostSwitcher?()
     }
@@ -1105,6 +1130,10 @@ extension SessionWebViewController: WKScriptMessageHandler {
             handleVoiceRecorderStop(body: body, webView: webView)
         case "voiceRecorderCancel":
             handleVoiceRecorderCancel(body: body, webView: webView)
+        case "notifyOfficialRelayHint":
+            guard let reportedHostId = body["hostId"] as? String,
+                  let nextRelayUrl = body["nextRelayUrl"] as? String else { return }
+            handleNotifyOfficialRelayHint(hostId: reportedHostId, nextRelayUrl: nextRelayUrl)
         default:
             break
         }

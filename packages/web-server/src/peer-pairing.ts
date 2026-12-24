@@ -6,6 +6,7 @@ import {
   isSshPeerRecord,
   normalizeRelayV2ShareOrigin,
   parsePeerUrl,
+  sameRelayV2Identity,
 } from "./peer-host-store.ts";
 import {
   formatRelayV2AccessUrl,
@@ -75,9 +76,7 @@ function matchesShareOrigin(
       const normalized = normalizeRelayV2ShareOrigin(requested, { allowLoopback });
       if (
         normalized?.relayV2 !== undefined &&
-        formatRelayV2PeerOrigin(normalized.relayV2) ===
-          formatRelayV2PeerOrigin(advertised.relayV2) &&
-        normalized.relayV2.pin === advertised.relayV2.pin
+        sameRelayV2Identity(normalized.relayV2, advertised.relayV2)
       ) {
         return true;
       }

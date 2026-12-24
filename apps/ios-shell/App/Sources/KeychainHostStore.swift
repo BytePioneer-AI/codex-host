@@ -51,7 +51,10 @@ public final class KeychainHostStore: @unchecked Sendable {
     public func list() -> [HostProfile] {
         lock.lock()
         defer { lock.unlock() }
-        return sortProfiles(loadProfilesLocked())
+        let deduped = HostProfile.deduplicateOfficialProfiles(loadProfilesLocked()) { id in
+            token(for: id) != nil
+        }.profiles
+        return sortProfiles(deduped)
     }
 
     public func get(id: UUID) -> HostProfile? {
@@ -82,12 +85,42 @@ public final class KeychainHostStore: @unchecked Sendable {
         let clampedName = String(resolvedName.prefix(PairingLink.maxHostNameLength))
 
         let savedProfile: HostProfile
-        if let index = profiles.firstIndex(where: { $0.matches(link) }) {
-            var updated = profiles[index].updating(with: link)
+        var redundantDuplicateIds: [UUID] = []
+        let matchingIndices = profiles.indices.filter { profiles[$0].matches(link) }
+        if !matchingIndices.isEmpty {
+            let bestIndex = matchingIndices.max { lhsIdx, rhsIdx in
+                let lhs = profiles[lhsIdx]
+                let rhs = profiles[rhsIdx]
+                let lhsToken = token(for: lhs.id) != nil
+                let rhsToken = token(for: rhs.id) != nil
+                if lhsToken != rhsToken { return !lhsToken && rhsToken }
+                switch (lhs.lastOpenedAt, rhs.lastOpenedAt) {
+                case (let l?, let r?):
+                    if l != r { return l < r }
+                case (nil, _?):
+                    return true
+                case (_?, nil):
+                    return false
+                case (nil, nil):
+                    break
+                }
+                let lhsDefault = HostProfile.isDefaultRelayV2DisplayName(lhs.name)
+                let rhsDefault = HostProfile.isDefaultRelayV2DisplayName(rhs.name)
+                if lhsDefault != rhsDefault { return lhsDefault && !rhsDefault }
+                return false
+            }!
+            var updated = profiles[bestIndex].updating(with: link)
+            updated.lastOpenedAt = matchingIndices.compactMap { profiles[$0].lastOpenedAt }.max()
             if let trimmedName, !trimmedName.isEmpty {
                 updated.name = clampedName
+            } else if HostProfile.isDefaultRelayV2DisplayName(updated.name),
+                      let customIdx = matchingIndices.first(where: { !HostProfile.isDefaultRelayV2DisplayName(profiles[$0].name) }) {
+                updated.name = profiles[customIdx].name
             }
-            profiles[index] = updated
+            profiles[bestIndex] = updated
+            redundantDuplicateIds = matchingIndices.filter { $0 != bestIndex }.map { profiles[$0].id }
+            let removeSet = Set(matchingIndices.filter { $0 != bestIndex })
+            profiles = profiles.enumerated().compactMap { removeSet.contains($0.offset) ? nil : $0.element }
             savedProfile = updated
         } else {
             let created = HostProfile(
@@ -103,7 +136,39 @@ public final class KeychainHostStore: @unchecked Sendable {
 
         try saveTokenLocked(link.token, for: savedProfile.id)
         try persistProfilesLocked(profiles)
+        for dupId in redundantDuplicateIds {
+            try? clearToken(for: dupId)
+        }
         return savedProfile
+    }
+
+    @discardableResult
+    public func updateOfficialRelayHint(id: UUID, hostId: String, nextRelayUrl: String) throws -> HostProfile? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var profiles = loadProfilesLocked()
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+        var profile = profiles[index]
+        guard profile.isUnpinnedOfficialRelayV2,
+              let currentV2 = profile.relayV2,
+              currentV2.hostId == hostId else {
+            return nil
+        }
+        if currentV2.relayUrl == nextRelayUrl {
+            return profile
+        }
+        profile.relayV2 = RelayV2Profile(
+            relayUrl: nextRelayUrl,
+            hostId: currentV2.hostId,
+            entryPath: currentV2.entryPath,
+            pin: nil
+        )
+        profiles[index] = profile
+        try persistProfilesLocked(profiles)
+        return profile
     }
 
     @discardableResult
@@ -152,16 +217,38 @@ public final class KeychainHostStore: @unchecked Sendable {
     }
 
     public func delete(id: UUID) async throws {
-        try await WKWebsiteDataStore.remove(forIdentifier: id)
-        try clearToken(for: id)
-        try removeProfileMetadata(id: id)
+        let targetIds = deletionIds(for: id)
+        for targetId in targetIds {
+            try await WKWebsiteDataStore.remove(forIdentifier: targetId)
+            try clearToken(for: targetId)
+        }
+        try removeProfileMetadata(ids: Set(targetIds))
     }
 
-    private func removeProfileMetadata(id: UUID) throws {
+    private func deletionIds(for id: UUID) -> [UUID] {
+        lock.lock()
+        defer { lock.unlock() }
+        let profiles = loadProfilesLocked()
+        guard let target = profiles.first(where: { $0.id == id }),
+              target.isUnpinnedOfficialRelayV2,
+              let targetHostId = target.relayV2?.hostId else {
+            return [id]
+        }
+        let grouped = profiles
+            .filter {
+                $0.isUnpinnedOfficialRelayV2 &&
+                    $0.origin == target.origin &&
+                    $0.relayV2?.hostId == targetHostId
+            }
+            .map(\.id)
+        return grouped.contains(id) ? grouped : grouped + [id]
+    }
+
+    private func removeProfileMetadata(ids: Set<UUID>) throws {
         lock.lock()
         defer { lock.unlock() }
         var profiles = loadProfilesLocked()
-        profiles.removeAll { $0.id == id }
+        profiles.removeAll { ids.contains($0.id) }
         try persistProfilesLocked(profiles)
     }
 

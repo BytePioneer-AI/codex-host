@@ -103,4 +103,15 @@ internal object TaskNotifications {
             DirectNotificationService.start(context, target)
         }
     }
+
+    fun refresh(context: Context, id: String) {
+        val target = NotificationPolicy.target(
+            current?.takeIf { it == id },
+            enabled(context),
+            NotificationManagerCompat.from(context).areNotificationsEnabled(),
+        ) ?: return
+        if (DirectNotificationService.listening == target && !needsConfirmation(context) && !isInvalid(target)) {
+            DirectNotificationService.start(context, target)
+        }
+    }
 }

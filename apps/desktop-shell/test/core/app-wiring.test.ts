@@ -228,6 +228,26 @@ const mockEnv = vi.hoisted(() => {
   const sidebarCloseAllSpy = vi.fn(() => {
     sidebarHasActiveTab = false;
   });
+  const cookieImportListSourcesSpy = vi.fn(async () => ({
+    platform: "darwin" as const,
+    sources: [],
+  }));
+  const cookieImportListSitesSpy = vi.fn(async () => ({
+    browserId: "chrome" as const,
+    profileId: "Default",
+    sites: [],
+    skippedGoogleCount: 0,
+  }));
+  const cookieImportRunSpy = vi.fn(async () => ({
+    status: "imported" as const,
+    importedSites: ["github.com"],
+    importedCookieCount: 2,
+    skippedCookieCount: 0,
+    failedSites: [],
+  }));
+  const cookieImportCancelSpy = vi.fn(async () => {});
+  const cookieImportListImportedSpy = vi.fn(async () => []);
+  const cookieImportRemoveImportedSiteSpy = vi.fn(async () => []);
   const downloadStartSpy = vi.fn(async () => {});
   const notificationGetStateSpy = vi.fn(async () => ({
     enabled: initialNotificationState.enabled,
@@ -250,6 +270,14 @@ const mockEnv = vi.hoisted(() => {
           closeAll: sidebarCloseAllSpy,
           setZoomFactor: vi.fn(),
           hasActiveTab: () => sidebarHasActiveTab,
+        },
+        cookieImport: {
+          listSources: cookieImportListSourcesSpy,
+          listSites: cookieImportListSitesSpy,
+          importSites: cookieImportRunSpy,
+          cancel: cookieImportCancelSpy,
+          listImported: cookieImportListImportedSpy,
+          removeImportedSite: cookieImportRemoveImportedSiteSpy,
         },
         downloads: {
           start: downloadStartSpy,
@@ -320,6 +348,12 @@ const mockEnv = vi.hoisted(() => {
     sidebarEnsureSpy,
     sidebarCloseSpy,
     sidebarCloseAllSpy,
+    cookieImportListSourcesSpy,
+    cookieImportListSitesSpy,
+    cookieImportRunSpy,
+    cookieImportCancelSpy,
+    cookieImportListImportedSpy,
+    cookieImportRemoveImportedSiteSpy,
     downloadStartSpy,
     notificationGetStateSpy,
     getCapturedNativeHost: () => capturedNativeHost,
@@ -358,6 +392,12 @@ const mockEnv = vi.hoisted(() => {
       sidebarEnsureSpy.mockClear();
       sidebarCloseSpy.mockClear();
       sidebarCloseAllSpy.mockClear();
+      cookieImportListSourcesSpy.mockClear();
+      cookieImportListSitesSpy.mockClear();
+      cookieImportRunSpy.mockClear();
+      cookieImportCancelSpy.mockClear();
+      cookieImportListImportedSpy.mockClear();
+      cookieImportRemoveImportedSiteSpy.mockClear();
       downloadStartSpy.mockClear();
       notificationGetStateSpy.mockClear();
       capturedNativeHost = null;
@@ -859,5 +899,90 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
         url: "https://example.com",
       }),
     ).rejects.toThrow();
+  });
+
+  it("routes sidebar_browser_import_* IPC commands on home_web only, validates params, and cancels on cleanup", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    const port = await startDummyLoopbackServer();
+    const loginUrl = writeLiveWebReadyFile(dataDir, port, "cookie-tok");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => {
+      expect(mainWin.loadedUrls).toContain(loginUrl);
+    });
+
+    await invokeIpc("sidebar_browser_import_list_sources", mainWin.webContents, `${homeOrigin}/`);
+    expect(mockEnv.cookieImportListSourcesSpy).toHaveBeenCalledTimes(1);
+
+    await invokeIpc("sidebar_browser_import_list_sites", mainWin.webContents, `${homeOrigin}/`, {
+      browserId: "chrome",
+      profileId: "Default",
+    });
+    expect(mockEnv.cookieImportListSitesSpy).toHaveBeenCalledWith("chrome", "Default");
+
+    await invokeIpc("sidebar_browser_import_run", mainWin.webContents, `${homeOrigin}/`, {
+      browserId: "chrome",
+      profileId: "Default",
+      sites: ["GitHub.com", "github.com", ""],
+    });
+    expect(mockEnv.cookieImportRunSpy).toHaveBeenCalledWith("chrome", "Default", ["github.com"]);
+
+    await invokeIpc("sidebar_browser_import_cancel", mainWin.webContents, `${homeOrigin}/`);
+    expect(mockEnv.cookieImportCancelSpy).toHaveBeenCalledTimes(1);
+
+    await invokeIpc("sidebar_browser_import_manage", mainWin.webContents, `${homeOrigin}/`, {
+      action: "list",
+    });
+    expect(mockEnv.cookieImportListImportedSpy).toHaveBeenCalledTimes(1);
+
+    await invokeIpc("sidebar_browser_import_manage", mainWin.webContents, `${homeOrigin}/`, {
+      action: "remove",
+      site: "github.com",
+    });
+    expect(mockEnv.cookieImportRemoveImportedSiteSpy).toHaveBeenCalledWith("github.com");
+
+    // Parameter validation rejects invalid browserId, path-traversal profileId, and invalid manage action
+    await expect(
+      invokeIpc("sidebar_browser_import_list_sites", mainWin.webContents, `${homeOrigin}/`, {
+        browserId: "opera",
+        profileId: "Default",
+      }),
+    ).rejects.toThrow(/Unsupported browser id/);
+    await expect(
+      invokeIpc("sidebar_browser_import_list_sites", mainWin.webContents, `${homeOrigin}/`, {
+        browserId: "chrome",
+        profileId: "../secret",
+      }),
+    ).rejects.toThrow(/Invalid browser profile id/);
+    await expect(
+      invokeIpc("sidebar_browser_import_manage", mainWin.webContents, `${homeOrigin}/`, {
+        action: "wipe",
+      }),
+    ).rejects.toThrow(/Unsupported cookie import manage action/);
+
+    // Remote Peer active_web is rejected for cookie import commands
+    const remoteUrl = "https://remote-peer.example.com/";
+    await invokeIpc("host_switch_navigate", mainWin.webContents, `${homeOrigin}/`, {
+      url: remoteUrl,
+    });
+    mainWin.webContents.url = remoteUrl;
+    mainWin.webContents.emit("did-navigate", {}, remoteUrl, 200, "OK");
+    await expect(
+      invokeIpc("sidebar_browser_import_list_sources", mainWin.webContents, remoteUrl),
+    ).rejects.toThrow(/not authorized/);
+
+    // cleanupSync cancels any active import
+    mockEnv.cookieImportCancelSpy.mockClear();
+    (application as unknown as { cleanupSync(): void }).cleanupSync();
+    expect(mockEnv.cookieImportCancelSpy).toHaveBeenCalledTimes(1);
   });
 });

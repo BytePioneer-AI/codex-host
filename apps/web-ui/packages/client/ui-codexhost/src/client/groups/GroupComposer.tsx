@@ -57,6 +57,11 @@ import {
   type GroupDraftAnnotation,
   type GroupPendingAttachment,
 } from "./composer-drafts.ts";
+import {
+  shouldBlockSendingKeyDown,
+  useGroupComposerFocus,
+  type GroupComposerSendFocusSource,
+} from "./composer-focus.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
@@ -367,8 +372,16 @@ export const GroupComposer = memo(function GroupComposer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionKeyboardNav, setMentionKeyboardNav] = useState(true);
   const mentionPopoverRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imeGuard = useImeGuard(room.roomId);
+  const composerFocus = useGroupComposerFocus({
+    roomId: room.roomId,
+    text,
+    replyTarget: effectiveReplyTarget,
+    hasExternalDraftStore,
+    replyFocusRequest,
+    imeGuard,
+  });
+  const { composerBoxRef, sendBtnRef, textareaRef, syncTextareaHeight } = composerFocus;
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draftStoreRef = useRef(activeDraftStore);
@@ -393,9 +406,6 @@ export const GroupComposer = memo(function GroupComposer({
   const onClearReplyRef = useRef(onClearReply);
   onClearReplyRef.current = onClearReply;
   const prevRoomIdRef = useRef(room.roomId);
-  const lastHandledReplySeqRef = useRef(0);
-  const textareaHeightDirtyRef = useRef(false);
-  const pendingReplyFocusRef = useRef(false);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -440,9 +450,6 @@ export const GroupComposer = memo(function GroupComposer({
     if (prevRoomIdRef.current === room.roomId) return;
     draftStoreRef.current.flushPersistence();
     prevRoomIdRef.current = room.roomId;
-    pendingReplyFocusRef.current = false;
-    if (textareaRef.current) textareaRef.current.style.height = "";
-    textareaHeightDirtyRef.current = false;
     setDragging(false);
     setPrivateMode(false);
     setReplyWake(true);
@@ -516,76 +523,10 @@ export const GroupComposer = memo(function GroupComposer({
     replyTargetActiveMember !== undefined && effectiveReply.source !== "explicit";
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
-  const scheduleReplyFocus = (): void => {
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el && !imeGuard.isActiveComposition()) {
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      }
-    });
-  };
-
-  const syncTextareaHeight = (
-    el: HTMLTextAreaElement,
-    currentText: string,
-    allowShrink: boolean,
-  ): void => {
-    if (currentText === "" && !textareaHeightDirtyRef.current) return;
-    if (currentText === "") {
-      textareaHeightDirtyRef.current = false;
-      el.style.height = "";
-      return;
-    }
-    textareaHeightDirtyRef.current = true;
-    if (allowShrink) {
-      el.style.height = "auto";
-      el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
-      return;
-    }
-    const nextHeight = Math.min(168, Math.max(36, el.scrollHeight));
-    if (nextHeight > el.clientHeight) {
-      el.style.height = `${nextHeight}px`;
-    }
-  };
-
   const replyTargetSeq = effectiveReplyTarget?.seq ?? null;
   useEffect(() => {
     setReplyWake(true);
   }, [replyTargetSeq]);
-
-  // Focus the composer when user clicks Reply without mutating the draft text.
-  // Reply wake is controlled explicitly via the quote bar toggle instead of auto-inserting `@member`.
-  useEffect(() => {
-    if (effectiveReplyTarget === null) {
-      pendingReplyFocusRef.current = false;
-      return;
-    }
-    if (hasExternalDraftStore) {
-      if (
-        replyFocusRequest === null ||
-        replyFocusRequest.roomId !== room.roomId ||
-        replyFocusRequest.seq === lastHandledReplySeqRef.current
-      ) {
-        return;
-      }
-      lastHandledReplySeqRef.current = replyFocusRequest.seq;
-    }
-    if (imeGuard.isActiveComposition()) {
-      pendingReplyFocusRef.current = true;
-      return;
-    }
-    pendingReplyFocusRef.current = false;
-    scheduleReplyFocus();
-  }, [effectiveReplyTarget, hasExternalDraftStore, replyFocusRequest, room.roomId, imeGuard]);
-
-  // Auto-resize textarea height cleanly without forcing layout on an empty mount or collapsing
-  // `height: auto` mid-composition.
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    syncTextareaHeight(el, text, !imeGuard.isActiveComposition());
-  }, [text, imeGuard]);
 
   const isSteerMention = mentionMatch !== null && mentionMatch.query.startsWith("!");
 
@@ -752,6 +693,10 @@ export const GroupComposer = memo(function GroupComposer({
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
+      event.preventDefault();
+      return;
+    }
     const pastedFiles: File[] = [];
     for (const item of Array.from(event.clipboardData.items)) {
       if (item.kind === "file") {
@@ -878,7 +823,11 @@ export const GroupComposer = memo(function GroupComposer({
   const primaryDisabled = showStopAll ? stoppingAll : !canSend;
 
   const handleSend = useCallback(
-    async (explicitRoomId?: string, explicitMembers?: readonly GroupMember[]): Promise<void> => {
+    async (
+      explicitRoomId?: string,
+      explicitMembers?: readonly GroupMember[],
+      focusSource: GroupComposerSendFocusSource = "programmatic",
+    ): Promise<void> => {
       const targetRoomId = explicitRoomId ?? activeRoomRef.current;
       const targetMembers = explicitMembers ?? roomRef.current.members;
       const store = draftStoreRef.current;
@@ -945,9 +894,18 @@ export const GroupComposer = memo(function GroupComposer({
               bodyContent,
             )
           : bodyContent;
-      if (!store.beginSend(targetRoomId)) return;
+      const sendFocus =
+        mountedRef.current && activeRoomRef.current === targetRoomId
+          ? composerFocus.captureSendGuard(focusSource)
+          : null;
+      if (!store.beginSend(targetRoomId)) {
+        sendFocus?.dispose();
+        return;
+      }
+      if (sendFocus !== null) composerFocus.activateSendGuard(sendFocus);
       if (mountedRef.current && activeRoomRef.current === targetRoomId) {
         setLocalError(null);
+        setMentionMatch(null);
       }
       try {
         await onSendRef.current({
@@ -977,9 +935,16 @@ export const GroupComposer = memo(function GroupComposer({
           targetRoomId,
           translateRef.current("composer.postFailed", { message: msg }),
         );
+      } finally {
+        if (sendFocus !== null) {
+          composerFocus.finishSendGuard(
+            sendFocus,
+            mountedRef.current && activeRoomRef.current === targetRoomId,
+          );
+        }
       }
     },
-    [],
+    [composerFocus],
   );
 
   const voiceActions = useMemo<VoiceComposerActions>(() => {
@@ -1035,6 +1000,10 @@ export const GroupComposer = memo(function GroupComposer({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (imeGuard.isComposing(event)) return;
+    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
+      if (shouldBlockSendingKeyDown(event)) event.preventDefault();
+      return;
+    }
 
     if (event.key === "Enter") {
       if (event.shiftKey) return;
@@ -1061,7 +1030,7 @@ export const GroupComposer = memo(function GroupComposer({
       }
       if (sendShortcut || mentionCandidates.length === 0) {
         event.preventDefault();
-        if (!event.repeat) void handleSend();
+        if (!event.repeat) void handleSend(undefined, undefined, "enter");
         return;
       }
     }
@@ -1498,6 +1467,7 @@ export const GroupComposer = memo(function GroupComposer({
         {queueDock}
 
         <div
+          ref={composerBoxRef}
           className={clsx(
             css.composerBox,
             dragging && css.composerBoxDragging,
@@ -1689,9 +1659,11 @@ export const GroupComposer = memo(function GroupComposer({
             className={css.textarea}
             placeholder={t("composer.placeholder")}
             value={text}
-            disabled={sending}
+            readOnly={sending}
+            aria-disabled={sending || undefined}
             onPaste={handlePaste}
             onChange={(e) => {
+              if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return;
               const nextVal = e.target.value;
               const nextSpans = reconcileMentionSpans(draft.text, nextVal, draft.spans);
               updateDraft({ text: nextVal, spans: nextSpans }, { clearError: true });
@@ -1707,6 +1679,7 @@ export const GroupComposer = memo(function GroupComposer({
               }
             }}
             onClick={(e) => {
+              if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return;
               const target = e.currentTarget;
               setMentionMatch(
                 detectActiveMention(
@@ -1719,10 +1692,12 @@ export const GroupComposer = memo(function GroupComposer({
             onCompositionStart={imeGuard.onCompositionStart}
             onCompositionEnd={(e) => {
               imeGuard.onCompositionEnd();
+              if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
+                composerFocus.cancelPendingReplyFocus();
+                return;
+              }
               const target = e.currentTarget;
               const committedVal = target.value;
-              const shouldFocusReply = pendingReplyFocusRef.current;
-              pendingReplyFocusRef.current = false;
               const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
               if (committedVal !== draft.text) {
                 updateDraft({ text: committedVal, spans: nextSpans });
@@ -1735,13 +1710,11 @@ export const GroupComposer = memo(function GroupComposer({
                 ),
               );
               syncTextareaHeight(target, committedVal, true);
-              if (shouldFocusReply) {
-                scheduleReplyFocus();
-              }
+              composerFocus.flushPendingReplyFocus();
             }}
             onBlur={() => {
               imeGuard.onBlur();
-              pendingReplyFocusRef.current = false;
+              composerFocus.cancelPendingReplyFocus();
             }}
             onKeyDown={handleKeyDown}
           />
@@ -1964,6 +1937,7 @@ export const GroupComposer = memo(function GroupComposer({
                 disabled={voiceLive ? voiceSendDisabled : primaryDisabled}
               >
                 <button
+                  ref={sendBtnRef}
                   type="button"
                   className={css.sendBtn}
                   aria-label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
@@ -1972,6 +1946,12 @@ export const GroupComposer = memo(function GroupComposer({
                   data-group-composer-action={
                     voiceLive ? "voice-send" : showStopAll ? "stop" : "send"
                   }
+                  onMouseDown={(event) => {
+                    composerFocus.handleSendButtonMouseDown(event, {
+                      showStopAll: !voiceLive && showStopAll,
+                      disabled: voiceLive ? voiceSendDisabled : primaryDisabled,
+                    });
+                  }}
                   onClick={() => {
                     const liveVoiceAction = resolveVoicePrimaryAction(voice, voiceKey);
                     if (liveVoiceAction !== undefined) {
@@ -1986,7 +1966,7 @@ export const GroupComposer = memo(function GroupComposer({
                     if (showStopAll) {
                       onStopAll?.();
                     } else {
-                      void handleSend();
+                      void handleSend(undefined, undefined, "button");
                     }
                   }}
                 >

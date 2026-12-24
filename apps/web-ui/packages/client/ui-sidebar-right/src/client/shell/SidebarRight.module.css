@@ -511,7 +511,7 @@
 }
 
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
-   shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
+   shared with the kit's split control beside it: a 28px circular button. */
 .iconButton {
   display: inline-flex;
   flex: 0 0 auto;
@@ -519,7 +519,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  padding: 6px;
+  padding: 0;
   color: var(--dsw-alias-label-secondary);
   line-height: 1;
   background: transparent;
@@ -553,6 +553,11 @@
 /* The expand button's glyph, so collapse and expand share one affordance. */
 .collapseGlyph {
   transform: scaleX(-1);
+}
+
+.iconButton .collapseGlyph {
+  width: 18px;
+  height: 18px;
 }
 
 .panelBody {

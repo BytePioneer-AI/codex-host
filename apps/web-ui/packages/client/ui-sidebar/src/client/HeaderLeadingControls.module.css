@@ -79,8 +79,8 @@
 }
 
 :global([data-phone]) .sidebarIcon {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
 }
 
 :global([data-ds-dark-theme] [data-phone]) .sidebarButton {

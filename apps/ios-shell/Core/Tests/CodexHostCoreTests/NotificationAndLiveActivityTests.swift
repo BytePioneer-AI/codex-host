@@ -221,7 +221,7 @@ struct NotificationAndLiveActivityTests {
         #expect(registerPayload.pushToStartToken == "11223344")
         #expect(registerPayload.activityToken == "55667788")
         #expect(registerPayload.environment == .production)
-        #expect(registerPayload.gatewayUrl == "https://app.chost.dev/v2/push/apns")
+        #expect(registerPayload.gatewayUrl == "https://push.chost.dev/v2/push/apns")
 
         let jsonString = try #require(registerPayload.toJSONString())
         let jsonObject = try #require(
@@ -233,7 +233,7 @@ struct NotificationAndLiveActivityTests {
         #expect(jsonObject["pushToStartToken"] as? String == "11223344")
         #expect(jsonObject["activityToken"] as? String == "55667788")
         #expect(jsonObject["environment"] as? String == "production")
-        #expect(jsonObject["gatewayUrl"] as? String == "https://app.chost.dev/v2/push/apns")
+        #expect(jsonObject["gatewayUrl"] as? String == "https://push.chost.dev/v2/push/apns")
 
         // Clearing activityToken preserves explicit empty string in JSON.
         let clearedActivity = ApnsRegistrationPayload.build(

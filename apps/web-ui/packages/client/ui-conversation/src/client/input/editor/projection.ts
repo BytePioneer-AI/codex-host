@@ -1,256 +1,184 @@
-/**
- * Composer editor projections: one EditorState, three pure text views.
- * detectText feeds trigger detection and TokenSpan coordinates (every chip
- * counts as one U+FFFC — the opaque-reference invariant); clipboardText
- * feeds persistence, the InputState draft, and submit-plane decisions
- * (chips expand to their clipboard projection); the model form is not a
- * text view here — submit serializes chip nodes through their owner codec.
- * All $-functions must run inside `editor.read()` / `editor.update()`.
- */
-import type { ElementNode, LexicalEditor, LexicalNode, NodeKey, Point } from "lexical";
-import {
-  $getRoot,
-  $getSelection,
-  $isElementNode,
-  $isLineBreakNode,
-  $isRangeSelection,
-  $isTextNode,
-} from "lexical";
-import type { Occurrence } from "../../contract/draft-editor.ts";
-import { $isReferenceChipNode } from "./chip-node.tsx";
+import type { Node as PMNode } from "prosemirror-model";
+import type { EditorState } from "prosemirror-state";
+import type {
+  DraftEditorHandle,
+  EditSelection,
+  Occurrence,
+  ReferenceInsert,
+} from "../../contract/draft-editor.ts";
+import { serializeDocToMarkdown } from "./markdown-codec.ts";
+import { hasRichMarkdown } from "./schema.ts";
 
-/** The detect-projection stand-in for one chip (object replacement character). */
-export const ATOMIC_CHAR = "￼";
-
-/** One leaf (or gap) of the composer document in projection coordinates. */
-export interface ComposerSegment {
-  /** text/linebreak carry a node; chip is atomic; gap is the newline between block elements. */
-  readonly kind: "text" | "chip" | "linebreak" | "gap";
-  /** The backing node; null only for gap. */
-  readonly node: LexicalNode | null;
-  readonly detectStart: number;
-  readonly detectLength: number;
-  readonly clipboardStart: number;
-  readonly clipboardLength: number;
-  /** gap only: the block elements this newline separates. */
-  readonly gapBetween?: { readonly before: NodeKey; readonly after: NodeKey };
-}
-
-/** One walk's product: segments plus the indexes point mapping needs. */
-export interface ComposerLayout {
-  readonly segments: readonly ComposerSegment[];
-  readonly detectLength: number;
-  readonly detectText: string;
-  readonly clipboardText: string;
-  /** Leaf node key → its segment (text/chip/linebreak). */
-  readonly byKey: ReadonlyMap<NodeKey, ComposerSegment>;
-  /** Element key → ordered child keys (root and every block element). */
-  readonly children: ReadonlyMap<NodeKey, readonly NodeKey[]>;
-  /** Element key → detect bounds of its content (gaps excluded). */
-  readonly bounds: ReadonlyMap<NodeKey, { readonly start: number; readonly end: number }>;
-}
-
-/**
- * Walk the composer document once, producing every projection segment in
- * document order. Blocks (paragraphs) contribute a one-newline gap between
- * one another in both text projections.
- * @returns the layout for this EditorState.
- */
-export function $composerLayout(): ComposerLayout {
-  const segments: ComposerSegment[] = [];
-  const byKey = new Map<NodeKey, ComposerSegment>();
-  const children = new Map<NodeKey, readonly NodeKey[]>();
-  const bounds = new Map<NodeKey, { start: number; end: number }>();
-  let detect = "";
-  let clipboard = "";
-
-  const pushLeaf = (
-    kind: "text" | "chip" | "linebreak",
-    node: LexicalNode,
-    detectPiece: string,
-    clipboardPiece: string,
-  ): void => {
-    const segment: ComposerSegment = {
-      kind,
-      node,
-      detectStart: detect.length,
-      detectLength: detectPiece.length,
-      clipboardStart: clipboard.length,
-      clipboardLength: clipboardPiece.length,
-    };
-    segments.push(segment);
-    byKey.set(node.getKey(), segment);
-    detect += detectPiece;
-    clipboard += clipboardPiece;
-  };
-
-  const walkElement = (element: ElementNode): void => {
-    const start = detect.length;
-    const kids = element.getChildren();
-    children.set(
-      element.getKey(),
-      kids.map((kid) => kid.getKey()),
-    );
-    for (const kid of kids) {
-      if ($isReferenceChipNode(kid)) {
-        pushLeaf("chip", kid, ATOMIC_CHAR, kid.getTextContent());
-      } else if ($isTextNode(kid)) {
-        const text = kid.getTextContent();
-        pushLeaf("text", kid, text, text);
-      } else if ($isLineBreakNode(kid)) {
-        pushLeaf("linebreak", kid, "\n", "\n");
-      } else if ($isElementNode(kid)) {
-        /* v8 ignore next 4 -- plain-text composition nests no block elements today; the walk stays total for imported states. */
-        walkElement(kid);
-      }
-      // Unknown inline decorators contribute nothing: this composer registers
-      // no other decorator type, so the arm is unreachable by construction.
-    }
-    bounds.set(element.getKey(), { start, end: detect.length });
-  };
-
-  const root = $getRoot();
-  const blocks = root.getChildren();
-  children.set(
-    root.getKey(),
-    blocks.map((block) => block.getKey()),
-  );
-  const rootStart = detect.length;
-  blocks.forEach((block, index) => {
-    const previous = blocks[index - 1];
-    if (index > 0 && previous !== undefined) {
-      segments.push({
-        kind: "gap",
-        node: null,
-        detectStart: detect.length,
-        detectLength: 1,
-        clipboardStart: clipboard.length,
-        clipboardLength: 1,
-        gapBetween: { before: previous.getKey(), after: block.getKey() },
-      });
-      detect += "\n";
-      clipboard += "\n";
-    }
-    if ($isElementNode(block)) walkElement(block);
-  });
-  bounds.set(root.getKey(), { start: rootStart, end: detect.length });
-
-  return {
-    segments,
-    detectLength: detect.length,
-    detectText: detect,
-    clipboardText: clipboard,
-    byKey,
-    children,
-    bounds,
-  };
-}
-
-/**
- * Fold one clipboard-projection offset to its detect-projection twin.
- * Offsets inside a chip's clipboard expansion snap to the chip's trailing
- * edge; callers only pass boundaries that were once a document end (submit
- * snapshots), which never split a chip.
- * @param layout - the current walk product.
- * @param clipboardOffset - offset into the clipboard projection.
- * @returns the detect offset covering the same document position.
- */
-export function detectOffsetOfClipboardOffset(
-  layout: ComposerLayout,
-  clipboardOffset: number,
-): number {
-  for (const segment of layout.segments) {
-    const end = segment.clipboardStart + segment.clipboardLength;
-    if (clipboardOffset > end) continue;
-    if (clipboardOffset === end) return segment.detectStart + segment.detectLength;
-    if (segment.kind === "chip") return segment.detectStart + segment.detectLength;
-    return segment.detectStart + (clipboardOffset - segment.clipboardStart);
-  }
-  return layout.detectLength;
-}
-
-/** The published projection product consumed by the shell every update. */
 export interface EditorProjection {
-  /** Trigger/TokenSpan coordinate text (chip = one U+FFFC). */
   readonly detectText: string;
-  /** Persistence/InputState draft text (chip = clipboardText). */
   readonly clipboardText: string;
-  /** InputState-compatible occurrence view (clipboardText coordinates). */
   readonly occurrences: readonly Occurrence[];
-  /** Range selection in detect coordinates (ordered); null while absent or non-range. */
-  readonly selection: { readonly start: number; readonly end: number } | null;
-  /** Collapsed caret in detect coordinates; null while the selection is absent or ranged. */
+  readonly selection: EditSelection | null;
   readonly caret: number | null;
 }
 
-/**
- * Fold one selection point to a detect offset.
- * @param layout - the current walk product.
- * @param point - selection anchor/focus point.
- * @returns detect offset, or null when the point references an unknown node.
- */
-export function $detectOffsetOfPoint(layout: ComposerLayout, point: Point): number | null {
-  if (point.type === "text") {
-    const segment = layout.byKey.get(point.key);
-    return segment === undefined
-      ? null
-      : segment.detectStart + Math.min(point.offset, segment.detectLength);
-  }
-  const kids = layout.children.get(point.key);
-  const elementBounds = layout.bounds.get(point.key);
-  if (kids === undefined || elementBounds === undefined) return null;
-  if (point.offset >= kids.length) return elementBounds.end;
-  const childKey = kids[point.offset];
-  if (childKey === undefined) return elementBounds.end;
-  const childSegment = layout.byKey.get(childKey);
-  if (childSegment !== undefined) return childSegment.detectStart;
-  const childBounds = layout.bounds.get(childKey);
-  return childBounds === undefined ? null : childBounds.start;
+export type ChipAttrs = ReferenceInsert & { occurrenceId: number; invalid: boolean };
+
+export interface LeafBlockVisit {
+  readonly node: PMNode;
+  readonly pos: number;
+  readonly contentStart: number;
+  readonly contentEnd: number;
+  readonly detectStart: number;
+  readonly detectEnd: number;
+  readonly index: number;
 }
 
 /**
- * Project the composer document and its caret.
- * @param idOf - stable occurrence-id assignment per chip NodeKey (the shell
- * owns the map so ids survive across projections of the same node).
- * @returns the three-view projection product.
+ * Walk every leaf block (textblock or atom block such as horizontal_rule) in
+ * document order, pairing ProseMirror positions with detect-text UTF-16 ranges.
+ * Inside a textblock every inline child's PM nodeSize equals its detect length.
  */
-export function $projectComposer(idOf: (key: NodeKey) => number): EditorProjection {
-  const layout = $composerLayout();
-  const occurrences: Occurrence[] = [];
-  for (const segment of layout.segments) {
-    if (segment.kind !== "chip" || !$isReferenceChipNode(segment.node)) continue;
-    const chip = segment.node;
-    occurrences.push({
-      occurrenceId: idOf(chip.getKey()),
-      source: chip.getSource(),
-      ref: chip.getReference(),
-      offset: segment.clipboardStart,
-      length: segment.clipboardLength,
-      label: chip.getLabel(),
-      ...(chip.getAppearance() === undefined ? {} : { appearance: chip.getAppearance() }),
-      clipboardText: chip.getTextContent(),
-      ...(chip.isInvalid() ? { invalid: true } : {}),
-    });
-  }
-  const selection = $getSelection();
-  let range: { start: number; end: number } | null = null;
-  if ($isRangeSelection(selection)) {
-    const anchor = $detectOffsetOfPoint(layout, selection.anchor);
-    const focus = $detectOffsetOfPoint(layout, selection.focus);
-    if (anchor !== null && focus !== null) {
-      range = { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
+export function forEachLeafBlock(
+  doc: PMNode,
+  visit: (entry: LeafBlockVisit) => boolean | void,
+): void {
+  let index = 0;
+  let detectOffset = 0;
+  let stopped = false;
+
+  doc.descendants((node, pos) => {
+    if (stopped) return false;
+    if (node.isTextblock) {
+      if (index > 0) detectOffset += 1;
+      const detectStart = detectOffset;
+      const size = node.content.size;
+      const detectEnd = detectStart + size;
+      detectOffset = detectEnd;
+      const keepGoing = visit({
+        node,
+        pos,
+        contentStart: pos + 1,
+        contentEnd: pos + 1 + size,
+        detectStart,
+        detectEnd,
+        index,
+      });
+      index += 1;
+      if (keepGoing === false) stopped = true;
+      return false;
     }
-  }
+    if (node.isBlock && node.isLeaf) {
+      if (index > 0) detectOffset += 1;
+      const detectStart = detectOffset;
+      const keepGoing = visit({
+        node,
+        pos,
+        contentStart: pos,
+        contentEnd: pos,
+        detectStart,
+        detectEnd: detectStart,
+        index,
+      });
+      index += 1;
+      if (keepGoing === false) stopped = true;
+      return false;
+    }
+    return true;
+  });
+}
+
+function detectOffsetAtPos(doc: PMNode, targetPos: number, detectLength: number): number {
+  let result: number | null = null;
+  let lastDetectEnd = 0;
+
+  forEachLeafBlock(doc, ({ node, pos, contentStart, contentEnd, detectStart, detectEnd }) => {
+    if (node.isTextblock) {
+      if (targetPos < contentStart) {
+        result = targetPos <= pos ? lastDetectEnd : detectStart;
+        return false;
+      }
+      if (targetPos <= contentEnd) {
+        result = detectStart + (targetPos - contentStart);
+        return false;
+      }
+      lastDetectEnd = detectEnd;
+      return;
+    }
+    if (targetPos <= pos + node.nodeSize) {
+      result = detectStart;
+      return false;
+    }
+    lastDetectEnd = detectEnd;
+  });
+
+  return result ?? detectLength;
+}
+
+export function projectComposer({ doc, selection }: EditorState): EditorProjection {
+  let detectText = "";
+  const rich = hasRichMarkdown(doc);
+  let plainClipboard = "";
+  const plainOccurrences: Occurrence[] = [];
+
+  forEachLeafBlock(doc, ({ node, index }) => {
+    if (index > 0) {
+      detectText += "\n";
+      if (!rich) plainClipboard += "\n";
+    }
+    if (!node.isTextblock) return;
+    node.forEach((child) => {
+      if (child.type.name === "reference_chip") {
+        const chip = child.attrs as ChipAttrs;
+        if (!rich) {
+          plainOccurrences.push({
+            source: chip.source,
+            ref: chip.ref,
+            label: chip.label,
+            occurrenceId: chip.occurrenceId,
+            offset: plainClipboard.length,
+            length: chip.clipboardText.length,
+            clipboardText: chip.clipboardText,
+            ...(chip.appearance == null ? {} : { appearance: chip.appearance }),
+            ...(chip.invalid ? { invalid: true } : {}),
+          });
+          plainClipboard += chip.clipboardText;
+        }
+        detectText += "\uFFFC";
+      } else {
+        const text = child.text ?? "\n";
+        detectText += text;
+        if (!rich) plainClipboard += text;
+      }
+    });
+  });
+
+  const serialized = rich ? serializeDocToMarkdown(doc) : null;
+  const clipboardText = serialized ? serialized.text : plainClipboard;
+  const occurrences = serialized ? serialized.occurrences : plainOccurrences;
+
+  const { $from, $to } = selection;
+  const start = detectOffsetAtPos(doc, $from.pos, detectText.length);
+  const end = detectOffsetAtPos(doc, $to.pos, detectText.length);
+
   return {
-    detectText: layout.detectText,
-    clipboardText: layout.clipboardText,
+    detectText,
+    clipboardText,
     occurrences,
-    selection: range,
-    caret: range !== null && range.start === range.end ? range.start : null,
+    selection: { start, end },
+    caret: selection.empty ? start : null,
   };
 }
 
-/** Read the editor's current `detectText` projection (aligned with `TokenSpan` offsets). */
-export function readEditorDetectText(editor: LexicalEditor): string {
-  return editor.getEditorState().read(() => $composerLayout().detectText);
+/** Snap a cut inside the clipboard expansion of a chip to its trailing edge. */
+export function detectOffsetOfClipboardOffset(
+  projection: EditorProjection,
+  offset: number,
+): number {
+  let extra = 0;
+  for (const chip of projection.occurrences) {
+    if (offset <= chip.offset) break;
+    if (offset < chip.offset + chip.length) return chip.offset - extra + 1;
+    extra += chip.length - 1;
+  }
+  return Math.min(offset - extra, projection.detectText.length);
+}
+
+export function readEditorDetectText(editor: DraftEditorHandle): string {
+  return editor.detectText;
 }

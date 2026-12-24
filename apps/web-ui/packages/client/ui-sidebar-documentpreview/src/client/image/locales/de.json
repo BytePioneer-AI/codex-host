@@ -1,0 +1,13 @@
+{
+  "failed": "Dieses Bild konnte nicht angezeigt werden.",
+  "loading": "Bild wird geladen...",
+  "preview": "Bildvorschau: {name}",
+  "title": "Bild",
+  "unsupported": "Die Bildvorschau erfordert den vollständigen Dateiinhalt.",
+  "zoomControls": "Zoomsteuerung",
+  "zoomFitWidth": "An Breite anpassen",
+  "zoomIn": "Vergrößern",
+  "zoomMenu": "Zoomstufe wählen",
+  "zoomOut": "Verkleinern",
+  "zoomValue": "{percent}%"
+}

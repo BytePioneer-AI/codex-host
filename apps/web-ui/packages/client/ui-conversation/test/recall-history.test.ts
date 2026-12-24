@@ -4,7 +4,6 @@ import type {
   SessionEventSource,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
-import { UNDO_COMMAND } from "lexical";
 import { describe, expect, it } from "vitest";
 import { SessionInputShell } from "../src/client/input/facade.ts";
 
@@ -116,7 +115,7 @@ describe("SessionInputShell.recallHistory", () => {
       expect(shell.recallHistory("older")).toBe(true);
       expect(shell.snapshot.draft).toBe("prompt two");
 
-      shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
+      expect(shell.editor.undo()).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(shell.snapshot.draft).toBe("");
     } finally {

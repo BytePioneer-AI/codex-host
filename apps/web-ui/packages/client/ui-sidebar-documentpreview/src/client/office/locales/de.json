@@ -1,0 +1,18 @@
+{
+  "busy": "Office-Vorschau ist ausgelastet. Bitte gleich erneut versuchen.",
+  "changed": "Die Datei wurde beim Lesen geändert. Vorschau neu öffnen.",
+  "closeDetails": "Schriftdetails schließen",
+  "downloading": "Office-Vorschaukomponente wird heruntergeladen. Die Vorschau erscheint automatisch.",
+  "failed": "Office-Konvertierung ergab kein gültiges PDF. Datei prüfen und erneut versuchen.",
+  "invalid": "Diese Office-Datei kann nicht angezeigt werden. Sie ist möglicherweise beschädigt, passwortgeschützt oder hat eine falsche Erweiterung.",
+  "loading": "Dokument wird gerendert...",
+  "missingFontsCount": "Schriften: {count}",
+  "missingFontsDescription": "Diese Schriftarten sind für die Vorschau nicht verfügbar. Text und Layout können vom Originaldokument abweichen.",
+  "missingFontsTitle": "Fehlende Schriftarten",
+  "retry": "Erneut versuchen",
+  "timeout": "Zeitüberschreitung bei Office-Konvertierung. Erneut versuchen.",
+  "title": "Office-Dokument",
+  "tooLarge": "Die Office-Datei oder das konvertierte PDF überschreitet das Größenlimit der Vorschau. Dateigröße reduzieren oder Vorschaukonfiguration anpassen.",
+  "unavailable": "Die Office-Vorschaukomponente ist nicht verfügbar oder konnte nicht geladen werden. Netzwerk auf dem Computer, auf dem Web läuft, prüfen und erneut versuchen.",
+  "viewMissingFonts": "Fehlende Schriftarten: {count}. Klicken zum Anzeigen."
+}

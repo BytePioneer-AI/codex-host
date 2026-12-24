@@ -1,0 +1,18 @@
+{
+  "busy": "La vista previa de Office está ocupada. Reintenta en unos momentos.",
+  "changed": "El archivo cambió mientras se leía. Vuelve a abrir la vista previa.",
+  "closeDetails": "Cerrar detalles de fuentes",
+  "downloading": "Descargando el componente de vista previa de Office. La vista previa aparecerá automáticamente.",
+  "failed": "La conversión de Office no generó un PDF válido. Verifica el archivo e intenta de nuevo.",
+  "invalid": "No se puede previsualizar este archivo de Office. Puede estar dañado, protegido con contraseña o tener una extensión incorrecta.",
+  "loading": "Renderizando documento…",
+  "missingFontsCount": "Fuentes: {count}",
+  "missingFontsDescription": "Estas fuentes no están disponibles para esta vista previa. El texto y el diseño pueden diferir del documento original.",
+  "missingFontsTitle": "Fuentes faltantes",
+  "retry": "Reintentar",
+  "timeout": "La conversión de Office agotó el tiempo de espera. Reintenta.",
+  "title": "Documento de Office",
+  "tooLarge": "El archivo de Office o el PDF convertido supera el límite de tamaño. Reduce el archivo o ajusta la configuración de vista previa.",
+  "unavailable": "El componente de vista previa de Office no está disponible o falló su descarga. Verifica la red en el equipo donde se ejecuta Web y reintenta.",
+  "viewMissingFonts": "Fuentes faltantes: {count}. Haz clic para ver."
+}

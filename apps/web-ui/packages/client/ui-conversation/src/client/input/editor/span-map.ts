@@ -1,131 +1,66 @@
-/**
- * Detect-coordinate span application: the one place that maps a TokenSpan's
- * numeric [start, end) back onto Lexical points and applies an edit there.
- * Every slash/input-* event (begin-command, insert-reference, insert-text,
- * consume-token) lands through here; revision CAS stays with the caller —
- * this module only maps and edits. All functions
- * must run inside `editor.update()`.
- */
-import type { LexicalNode, RangeSelection } from "lexical";
-import { $createRangeSelection, $getRoot, $setSelection } from "lexical";
-import type { ComposerLayout } from "./projection.ts";
-import { $composerLayout } from "./projection.ts";
+import { Fragment, type Node } from "prosemirror-model";
+import { TextSelection, type Transaction } from "prosemirror-state";
+import type { EditSelection } from "../../contract/draft-editor.ts";
+import { forEachLeafBlock } from "./projection.ts";
+import { composerSchema as schema } from "./schema.ts";
 
-/** Half-open [start, end) range in detect coordinates (TokenSpan's plane). */
-export interface DetectSpan {
-  readonly start: number;
-  readonly end: number;
+/** Only a chip may introduce a placeholder in the detect projection. */
+const REFERENCE_PLACEHOLDER_RE = /[\uE100-\uE11D\uFFFC]/gu;
+
+export function cleanText(text: string): string {
+  return text.replace(REFERENCE_PLACEHOLDER_RE, "").replace(/\r\n?/gu, "\n");
 }
 
-/** One resolved selection point (set() argument triple). */
-interface ResolvedPoint {
-  readonly key: string;
-  readonly offset: number;
-  readonly type: "text" | "element";
+export function inlineText(text: string): Node[] {
+  const nodes: Node[] = [];
+  cleanText(text)
+    .split("\n")
+    .forEach((line, index) => {
+      if (index) nodes.push(schema.node("hard_break"));
+      if (line) nodes.push(schema.text(line));
+    });
+  return nodes;
 }
 
-/**
- * Resolve one detect offset to a selection point. Ownership rule: the first
- * segment whose half-open [start, end) contains the offset resolves it; the
- * document end falls to the last block. Atomic segments (chip, linebreak)
- * resolve to element points beside them, so a span can only ever address a
- * chip as a whole; a gap offset is the end of the block before it.
- * @param layout - current walk product.
- * @param offset - detect offset in [0, detectLength].
- * @returns the point, or null when the offset is out of bounds.
- */
-function resolvePoint(layout: ComposerLayout, offset: number): ResolvedPoint | null {
-  if (offset < 0 || offset > layout.detectLength) return null;
-  for (const segment of layout.segments) {
-    if (offset >= segment.detectStart + segment.detectLength) continue;
-    if (segment.kind === "text" && segment.node !== null) {
-      return { key: segment.node.getKey(), offset: offset - segment.detectStart, type: "text" };
+function position(doc: Node, offset: number): number | null {
+  if (!Number.isInteger(offset) || offset < 0) return null;
+  let found: number | null = null;
+  forEachLeafBlock(doc, ({ node, contentStart, detectStart, detectEnd }) => {
+    if (offset < detectStart) return false;
+    if (offset <= detectEnd) {
+      if (node.isTextblock) found = contentStart + (offset - detectStart);
+      return false;
     }
-    if (segment.kind === "gap" && segment.gapBetween !== undefined) {
-      const before = segment.gapBetween.before;
-      return { key: before, offset: layout.children.get(before)?.length ?? 0, type: "element" };
-    }
-    // Atomic leaf (chip / linebreak): the element point on its leading side.
-    /* v8 ignore next -- non-gap segments always carry their node. */
-    if (segment.node === null) return null;
-    const element = segment.node.getParent();
-    /* v8 ignore next -- a walked leaf always has a parent element. */
-    if (element === null) return null;
-    return { key: element.getKey(), offset: segment.node.getIndexWithinParent(), type: "element" };
-  }
-  // offset === detectLength: the end of the last block (or the empty root).
-  const blocks = $getRoot().getChildren();
-  const last = blocks[blocks.length - 1];
-  if (last === undefined) return { key: $getRoot().getKey(), offset: 0, type: "element" };
-  return {
-    key: last.getKey(),
-    offset: layout.children.get(last.getKey())?.length ?? 0,
-    type: "element",
-  };
+    return;
+  });
+  return found;
 }
 
-/**
- * Build and apply a live RangeSelection over one detect span.
- * @param layout - current walk product.
- * @param span - detect span.
- * @returns the applied selection, or null when either endpoint fails to map.
- */
-function selectSpan(layout: ComposerLayout, span: DetectSpan): RangeSelection | null {
-  if (span.start < 0 || span.start > span.end || span.end > layout.detectLength) return null;
-  const anchor = resolvePoint(layout, span.start);
-  const focus = resolvePoint(layout, span.end);
-  /* v8 ignore next -- bounds were checked above; resolvePoint only fails out of bounds. */
-  if (anchor === null || focus === null) return null;
-  const selection = $createRangeSelection();
-  selection.anchor.set(anchor.key, anchor.offset, anchor.type);
-  selection.focus.set(focus.key, focus.offset, focus.type);
-  $setSelection(selection);
-  return selection;
-}
-
-/**
- * Select one detect span (collapsed spans place the caret). Exposed for the
- * shell's caret placement and tests; the replace helpers below build on it.
- * @param span - detect span to select.
- * @returns whether both endpoints mapped.
- */
-export function $selectDetectSpan(span: DetectSpan): boolean {
-  return selectSpan($composerLayout(), span) !== null;
-}
-
-/**
- * Replace one detect span with plain text (empty text deletes the span).
- * The caret lands after the insertion.
- * @param span - detect span to replace.
- * @param text - replacement text.
- * @returns whether the span mapped and the edit applied.
- */
-export function $replaceDetectSpanWithText(span: DetectSpan, text: string): boolean {
-  const selection = selectSpan($composerLayout(), span);
-  if (selection === null) return false;
-  if (text === "") {
-    if (!selection.isCollapsed()) selection.removeText();
-  } else {
-    const normalized = text.replace(/\r\n?/gu, "\n");
-    if (normalized.includes("\n")) selection.insertRawText(normalized);
-    else selection.insertText(normalized);
-  }
-  return true;
-}
-
-/**
- * Replace one detect span with nodes (chip insertion path). The caret lands
- * after the last inserted node.
- * @param span - detect span to replace.
- * @param nodes - replacement nodes in order.
- * @returns whether the span mapped and the edit applied.
- */
 export function $replaceDetectSpanWithNodes(
-  span: DetectSpan,
-  nodes: readonly LexicalNode[],
-): boolean {
-  const selection = selectSpan($composerLayout(), span);
-  if (selection === null) return false;
-  selection.insertNodes([...nodes]);
-  return true;
+  tr: Transaction,
+  span: EditSelection,
+  nodes: readonly Node[],
+): Transaction | null {
+  const from = position(tr.doc, span.start);
+  const to = position(tr.doc, span.end);
+  if (from === null || to === null || from > to) return null;
+  const content = Fragment.fromArray(nodes);
+  tr.replaceWith(from, to, content);
+  return tr.setSelection(TextSelection.create(tr.doc, from + content.size));
+}
+
+export function $replaceDetectSpanWithText(
+  tr: Transaction,
+  span: EditSelection,
+  text: string,
+): Transaction | null {
+  const from = position(tr.doc, span.start);
+  const to = position(tr.doc, span.end);
+  if (from === null || to === null || from > to) return null;
+  const clean = cleanText(text);
+  const inCodeBlock = tr.doc.resolve(from).parent.type.spec.code === true;
+  const nodes = inCodeBlock ? (clean ? [schema.text(clean)] : []) : inlineText(clean);
+  const content = Fragment.fromArray(nodes);
+  tr.replaceWith(from, to, content);
+  return tr.setSelection(TextSelection.create(tr.doc, from + content.size));
 }

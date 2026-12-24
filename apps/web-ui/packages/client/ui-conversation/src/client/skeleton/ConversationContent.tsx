@@ -99,7 +99,6 @@ export function ConversationContent(props: ConversationContentProps) {
     renderSlotChain,
     selectWorkspace,
     retrySessionCreation,
-    referenceEditor,
     t,
     useFactorySlot,
   } = props;
@@ -406,7 +405,7 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && css.composerHero)}>
-      {hero && <HeroShell t={t} renderSlot={renderSlot} />}
+      {hero && <HeroShell t={t} />}
       <ConversationInputDock session={session} useInput={useInput} renderSlot={renderSlot} />
       {inputBar}
       {hero && props.variant === "main" && renderSlot("conversation.hero.recent", {})}
@@ -465,7 +464,7 @@ export function ConversationContent(props: ConversationContentProps) {
         key={sessionId}
         container={null}
         containerRef={bodyRef}
-        editor={referenceEditor}
+        editor={props.referenceEditor}
         useSessions={useSessions}
         t={t}
         suppressed={splitContext.splitDropActive}

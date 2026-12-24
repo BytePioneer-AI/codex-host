@@ -377,14 +377,59 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     }
   });
 
-  it("hides multi-node UI for single-node catalogs and renders two-layer read-only status with on-demand 24h health history", async () => {
-    const onProbeNodes = vi.fn().mockResolvedValue(undefined);
+  it("auto-prefetches official nodes when disabled, uses neutral capacity status, highlights active node when connected, and supports re-testing", async () => {
+    const initialThreeNodes = [
+      {
+        id: "us-1",
+        url: "https://ws.chost.dev",
+        region: "us-west",
+        label: "US West",
+        tier: "official" as const,
+        healthy: false,
+        status: "unavailable" as const,
+      },
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        region: "hk",
+        label: "Hong Kong",
+        tier: "official" as const,
+        healthy: true,
+        accepting: true,
+        status: "healthy" as const,
+        rttMs: 42,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        region: "jp",
+        label: "Japan",
+        tier: "official" as const,
+        healthy: true,
+        accepting: false,
+        status: "busy" as const,
+        rttMs: 119,
+      },
+    ];
+    let resolvePrefetch!: (nodes: typeof initialThreeNodes) => void;
+    const onProbeNodes = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<typeof initialThreeNodes>((resolve) => {
+            resolvePrefetch = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        initialThreeNodes.map((n) => (n.id === "hk-1" ? { ...n, rttMs: 36 } : n)),
+      );
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
         nodes: {
+          "us-1": { buckets: [...Array(22).fill("ok"), "degraded", "down"] },
           "hk-1": { buckets: Array(24).fill("ok") },
-          "us-1": { buckets: [...Array(22).fill("ok"), "degraded", "ok"] },
+          "jp-1": { buckets: [...Array(22).fill("ok"), "degraded", "ok"] },
         },
       }),
     });
@@ -403,7 +448,164 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       );
     }) as Parameters<typeof RelayControl>[0]["t"];
 
-    // Single-node catalog -> renders nothing extra.
+    // Verify neutral "At capacity" / "已满" copy in both locales.
+    expect(en["connectDevices.relay.v2NodeStatusUnavailable"]).toBe("At capacity");
+    expect(zh["connectDevices.relay.v2NodeStatusUnavailable"]).toBe("已满");
+    expect(en["connectDevices.relay.v2NodeStatusHealthy"]).toBe("Ready");
+    expect(zh["connectDevices.relay.v2NodeStatusHealthy"]).toBe("可用");
+    expect(en["connectDevices.relay.v2NodeCurrent"]).toBe("Active");
+    expect(zh["connectDevices.relay.v2NodeCurrent"]).toBe("当前");
+
+    // Disabled official Relay v2 with no cached nodes -> auto-prefetches and shows 3-card skeleton first.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: { status: "off" },
+            enabled: false,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+          },
+          t,
+        }),
+      );
+    });
+
+    expect(onProbeNodes).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-relay-v2-nodes-skeleton]")).not.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Resolving prefetch immediately renders the flat 3-node card grid and fetches 24h health history.
+    await act(async () => {
+      resolvePrefetch(initialThreeNodes);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const grid = container.querySelector("[data-relay-v2-nodes-grid]");
+    expect(grid).not.toBeNull();
+    expect(container.querySelector("[data-relay-v2-nodes-skeleton]")).toBeNull();
+    expect(container.querySelector("select")).toBeNull();
+    expect(container.querySelector("input[type='checkbox']")).toBeNull();
+    expect(container.textContent).toContain("官方节点 · 自动优选");
+    expect(container.textContent).toContain("3 节点");
+
+    const usCard = grid!.querySelector('[data-relay-v2-node-row="us-1"]');
+    expect(usCard?.getAttribute("data-node-status")).toBe("unavailable");
+    expect(usCard?.querySelector("[data-badge-tone]")?.getAttribute("data-badge-tone")).toBe(
+      "capacity",
+    );
+    expect(usCard?.textContent).toContain("US West");
+    expect(usCard?.textContent).toContain("已满");
+    expect(usCard?.textContent).toContain("—");
+    expect(usCard?.textContent).not.toContain("不可用");
+    expect(usCard?.querySelector('[data-relay-v2-health-bar="us-1"]')).toBeNull();
+
+    const hkCard = grid!.querySelector('[data-relay-v2-node-row="hk-1"]');
+    expect(hkCard?.querySelector("[data-badge-tone]")?.getAttribute("data-badge-tone")).toBe(
+      "healthy",
+    );
+    expect(hkCard?.textContent).toContain("可用");
+    expect(hkCard?.textContent).toContain("42 ms");
+    expect(hkCard?.querySelector('[data-relay-v2-health-bar="hk-1"]')?.children.length).toBe(24);
+
+    const jpCard = grid!.querySelector('[data-relay-v2-node-row="jp-1"]');
+    expect(jpCard?.querySelector("[data-badge-tone]")?.getAttribute("data-badge-tone")).toBe(
+      "busy",
+    );
+    expect(jpCard?.textContent).toContain("繁忙");
+    expect(jpCard?.textContent).toContain("119 ms");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://ext-stats.chost.dev/v1/relay/health.json",
+    );
+
+    // Clicking Re-test triggers onProbeNodes and updates cached latencies in place.
+    const retestBtn = container.querySelector("[data-relay-v2-retest]") as HTMLButtonElement;
+    expect(retestBtn).not.toBeNull();
+    await act(async () => {
+      retestBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onProbeNodes).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-relay-v2-node-row="hk-1"]')?.textContent).toContain(
+      "36 ms",
+    );
+
+    // Connected official Relay v2 highlights the active node in place with "active" badge tone.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: {
+              status: "connected",
+              protocol: "v2",
+              url: "https://app.chost.dev/#v=2&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              relayUrl: "https://hk-1.n.chost.dev",
+              nodeId: "hk-1",
+              nodeLabel: "Hong Kong",
+            },
+            enabled: true,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: initialThreeNodes,
+          },
+          t,
+        }),
+      );
+    });
+
+    const activeHkCard = container.querySelector('[data-relay-v2-node-row="hk-1"]');
+    expect(activeHkCard?.getAttribute("data-current")).toBe("true");
+    expect(activeHkCard?.querySelector("[data-badge-tone]")?.getAttribute("data-badge-tone")).toBe(
+      "active",
+    );
+    expect(activeHkCard?.textContent).toContain("当前");
+
+    // Health parser tolerates array/object shapes and pads short histories cleanly.
+    const parsed = parseRelayHealthHistory({
+      nodes: [{ id: "sg-1", buckets: ["ok", "down", "bad-val"] }],
+    });
+    expect(parsed.get("sg-1")?.length).toBe(24);
+    expect(parsed.get("sg-1")?.slice(-3)).toEqual(["ok", "down", "unknown"]);
+  });
+
+  it("hides multi-node UI for single-node catalogs and preserves self-hosted privacy isolation", () => {
+    const onProbeNodes = vi.fn().mockResolvedValue([]);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string) => zh[key as keyof typeof zh] ?? key) as Parameters<
+      typeof RelayControl
+    >[0]["t"];
+
+    // Single-node catalog renders nothing extra and never fetches health history.
     act(() => {
       root!.render(
         createElement(RelayControl, {
@@ -425,7 +627,7 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
               {
                 id: "us-1",
                 url: "https://ws.chost.dev",
-                label: "美西",
+                label: "US West",
                 tier: "official",
                 healthy: true,
                 status: "healthy",
@@ -438,9 +640,10 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       );
     });
     expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
+    expect(onProbeNodes).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Multi-node official catalog -> Layer 1 summary shown, no select/checkbox, no health fetch before expand.
+    // Configured self-hosted relay must never auto-prefetch official nodes or health history.
     act(() => {
       root!.render(
         createElement(RelayControl, {
@@ -451,98 +654,22 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
           onRefresh: () => {},
           onProbeNodes,
           relay: {
-            state: {
-              status: "connected",
-              protocol: "v2",
-              url: "https://app.chost.dev/#v=2&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
-              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
-              relayUrl: "https://hk-1.n.chost.dev",
-              nodeId: "hk-1",
-              nodeLabel: "香港",
-            },
-            enabled: true,
-            kind: "official",
+            state: { status: "off" },
+            enabled: false,
+            kind: "self-hosted",
             protocol: "v2",
             officialHost: "relay.chost.dev",
             v2OfficialUrl: "https://ws.chost.dev",
             v2OfficialWebEntryUrl: "https://app.chost.dev",
-            v2Nodes: [
-              {
-                id: "hk-1",
-                url: "https://hk-1.n.chost.dev",
-                region: "hk",
-                label: "香港",
-                tier: "official",
-                healthy: true,
-                accepting: true,
-                status: "healthy",
-                rttMs: 42,
-              },
-              {
-                id: "us-1",
-                url: "https://ws.chost.dev",
-                region: "us-west",
-                label: "美西",
-                tier: "official",
-                healthy: true,
-                accepting: false,
-                status: "busy",
-                rttMs: 158,
-              },
-            ],
+            v2CustomUrl: "https://relay.example.com",
           },
           t,
         }),
       );
     });
-
-    const summaryBtn = container.querySelector(
-      "[data-relay-v2-nodes-summary]",
-    ) as HTMLButtonElement;
-    expect(summaryBtn).not.toBeNull();
-    expect(summaryBtn.textContent).toContain("自动优选 · 香港 42 ms · 共 2 个节点");
-    expect(container.querySelector("[data-relay-v2-nodes-panel]")).toBeNull();
-    expect(container.querySelector("select")).toBeNull();
-    expect(container.querySelector("input[type='checkbox']")).toBeNull();
+    expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
+    expect(onProbeNodes).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-
-    // Expand Layer 2 -> triggers on-demand 24h health fetch and renders read-only rows + Re-test button.
-    await act(async () => {
-      summaryBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
-      "https://ext-stats.chost.dev/v1/relay/health.json",
-    );
-    const panel = container.querySelector("[data-relay-v2-nodes-panel]");
-    expect(panel).not.toBeNull();
-    expect(
-      panel!.querySelector('[data-relay-v2-node-row="hk-1"]')?.getAttribute("data-current"),
-    ).toBe("true");
-    expect(panel!.querySelector('[data-relay-v2-health-bar="hk-1"]')?.children.length).toBe(24);
-    expect(panel!.textContent).toContain("香港");
-    expect(panel!.textContent).toContain("42 ms");
-    expect(panel!.textContent).toContain("美西");
-    expect(panel!.textContent).toContain("繁忙");
-    expect(panel!.textContent).toContain("系统自动选择最优节点，故障时自动切换。");
-
-    const retestBtn = panel!.querySelector("[data-relay-v2-retest]") as HTMLButtonElement;
-    expect(retestBtn).not.toBeNull();
-    await act(async () => {
-      retestBtn.click();
-      await Promise.resolve();
-    });
-    expect(onProbeNodes).toHaveBeenCalledTimes(1);
-
-    // Health parser tolerates array/object shapes and pads short histories cleanly.
-    const parsed = parseRelayHealthHistory({
-      nodes: [{ id: "sg-1", buckets: ["ok", "down", "bad-val"] }],
-    });
-    expect(parsed.get("sg-1")?.length).toBe(24);
-    expect(parsed.get("sg-1")?.slice(-3)).toEqual(["ok", "down", "unknown"]);
   });
 
   it("defaults both Official and Self-Hosted cards to Relay v2 when relay is disabled even with saved legacy v1 fields", () => {

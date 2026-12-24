@@ -103,9 +103,9 @@ export function projectRelayAccess(params: {
           ...(saved.relayV2Url ? { v2CustomUrl: saved.relayV2Url } : {}),
           ...(saved.relayV2Pin ? { v2CustomPin: saved.relayV2Pin } : {}),
           ...(saved.relayV2AccessKey ? { v2AccessKeyConfigured: true } : {}),
-          ...(v2Nodes ? { v2Nodes } : {}),
         }
       : {}),
+    ...(v2Nodes ? { v2Nodes } : {}),
     ...(quotaUntil ? { quotaUntil } : {}),
   };
 }

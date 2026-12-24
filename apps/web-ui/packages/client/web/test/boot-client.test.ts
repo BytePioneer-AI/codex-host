@@ -204,11 +204,16 @@ describe("LocaleRuntime.registerLazy", () => {
     }
   });
 
-  it("maps ja-JP, ko-KR, and ru-RU browser tags to ja, ko, and ru and falls back to en on missing keys", async () => {
+  it("maps browser tags to built-in international locales and falls back to en on missing keys", async () => {
     for (const [tag, expectedId, sampleText] of [
       ["ja-JP", "ja", "こんにちは"],
       ["ko-KR", "ko", "안녕하세요"],
       ["ru-RU", "ru", "Привет"],
+      ["es-MX", "es", "Hola"],
+      ["pt-BR", "pt-BR", "Olá"],
+      ["pt-PT", "pt-BR", "Olá"],
+      ["fr-CA", "fr", "Bonjour"],
+      ["de-DE", "de", "Hallo"],
     ] as const) {
       const ctx = new Context();
       const locale = new LocaleRuntime(ctx, undefined, { languages: [tag], preference: null });

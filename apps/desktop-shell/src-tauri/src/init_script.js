@@ -229,6 +229,7 @@ function __codexhostDesktopShellInit(config) {
         navigate: (url, homeMeta) =>
           invoke("host_switch_navigate", {
             url: String(url ?? ""),
+            homeNodeId: typeof homeMeta?.homeNodeId === "string" ? homeMeta.homeNodeId : null,
             homeName:
               typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
                 ? homeMeta.homeName.trim()

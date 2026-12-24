@@ -120,6 +120,7 @@ impl Page {
 
 #[derive(Clone, Debug, Default)]
 struct HomeComputerMeta {
+    node_id: Option<String>,
     name: Option<String>,
     platform: Option<String>,
 }
@@ -128,6 +129,8 @@ struct HomeComputerMeta {
 #[serde(rename_all = "camelCase")]
 struct HostSwitchStatePayload {
     is_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_node_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     home_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2062,6 +2065,7 @@ fn host_switch_state(
     let home_origin = home_login.origin().ascii_serialization();
     Ok(HostSwitchStatePayload {
         is_remote,
+        home_node_id: view.home_meta.as_ref().and_then(|m| m.node_id.clone()),
         home_name: view.home_meta.as_ref().and_then(|m| m.name.clone()),
         home_platform: view.home_meta.as_ref().and_then(|m| m.platform.clone()),
         home_origin: (home_origin != "null").then_some(home_origin),
@@ -2074,6 +2078,7 @@ fn host_switch_navigate(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
     url: String,
+    home_node_id: Option<String>,
     home_name: Option<String>,
     home_platform: Option<String>,
 ) -> Result<(), String> {
@@ -2096,14 +2101,13 @@ fn host_switch_navigate(
             if is_same_web_origin(&current_url, &home_login) {
                 let next_name = sanitize_home_meta_field(home_name, 120);
                 let next_platform = sanitize_home_meta_field(home_platform, 64);
-                if next_name.is_some() || next_platform.is_some() {
-                    let meta = view.home_meta.get_or_insert_with(HomeComputerMeta::default);
-                    if next_name.is_some() {
-                        meta.name = next_name;
-                    }
-                    if next_platform.is_some() {
-                        meta.platform = next_platform;
-                    }
+                let meta = view.home_meta.get_or_insert_with(HomeComputerMeta::default);
+                meta.node_id = sanitize_home_meta_field(home_node_id, 64);
+                if next_name.is_some() {
+                    meta.name = next_name;
+                }
+                if next_platform.is_some() {
+                    meta.platform = next_platform;
                 }
             }
             view.pending_switch = Some(PendingHostSwitch {

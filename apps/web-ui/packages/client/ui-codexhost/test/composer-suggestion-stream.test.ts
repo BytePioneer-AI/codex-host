@@ -109,3 +109,36 @@ it("reopens an interrupted feed and resubscribes active Threads", async () => {
   const feeds = mock.calls.filter((call) => call.url.startsWith("api/ch/v1/events"));
   expect(feeds.at(-1)?.init?.signal?.aborted).toBe(true);
 });
+
+it("aborts the feed immediately when the last Thread leaves even if unsubscribe hangs", async () => {
+  vi.useFakeTimers();
+  const calls: FetchCall[] = [];
+  let streamController!: ReadableStreamDefaultController<Uint8Array>;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const rawBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    calls.push({ url, init, body: rawBody });
+    if (init?.method === "GET") {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      });
+      return { ok: true, body } as Response;
+    }
+    if (rawBody?.params?.action === "unsubscribe") return new Promise<Response>(() => undefined);
+    return { ok: true, body: null } as Response;
+  }) as unknown as typeof fetch;
+  vi.stubGlobal("fetch", fetchMock);
+
+  await updateComposerSuggestionSubscription("thread-last", "subscribe");
+  await flush();
+  const feedSignal = calls.find((call) => call.url.startsWith("api/ch/v1/events"))?.init?.signal;
+  expect(feedSignal?.aborted).toBe(false);
+
+  void updateComposerSuggestionSubscription("thread-last", "unsubscribe");
+  expect(feedSignal?.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(calls.filter((call) => call.url.startsWith("api/ch/v1/events"))).toHaveLength(1);
+  expect(streamController).toBeDefined();
+});

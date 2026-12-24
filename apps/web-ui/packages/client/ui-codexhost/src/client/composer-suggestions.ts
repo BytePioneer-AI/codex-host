@@ -180,8 +180,8 @@ export async function updateComposerSuggestionSubscription(
 ): Promise<void> {
   if (action === "unsubscribe") {
     activeThreads.delete(threadId);
-    await postSubscription(threadId, "unsubscribe", signal);
     if (activeThreads.size === 0) closeFeed();
+    void postSubscription(threadId, "unsubscribe", signal);
     return;
   }
   if (activeThreads.has(threadId)) return;

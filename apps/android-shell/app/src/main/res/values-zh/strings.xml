@@ -59,6 +59,7 @@
     <string name="host_rejected">电脑未返回有效的 codexhost 登录响应。</string>
     <string name="storage_error">无法读取或更新安全存储中的电脑列表。</string>
     <string name="webview_unsupported">请更新或启用 Android 系统 WebView，以打开受保护的会话。</string>
+    <string name="webview_pinned_relay_unsupported">请更新 Android 系统 WebView，以连接使用自签证书的自建中继服务。</string>
     <string name="cookie_error">无法保存会话 Cookie，请重试。</string>
     <string name="session_connecting">正在连接…</string>
     <string name="connecting_subtitle">正在建立安全隔离会话，请稍候…</string>

@@ -21,7 +21,6 @@ import android.webkit.ClientCertRequest
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
-import android.webkit.ServiceWorkerClient
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -320,6 +319,7 @@ internal class SessionWebActivity : NativeActivity() {
     private var relayTransportBridge: NativeRelayTransportBridge? = null
     private var voiceRecorderBridge: NativeVoiceRecorderBridge? = null
     private var pinnedResourceLoader: PinnedWebResourceLoader? = null
+    private var pinnedServiceWorkerProfileId: String? = null
     private var pinnedServiceWorkerOwner: Any? = null
     private var wentToBackground = false
     private lateinit var id: String
@@ -681,6 +681,9 @@ internal class SessionWebActivity : NativeActivity() {
                 if (relayV2 != null && relayOrigin == null) {
                     return@launch showError(R.string.storage_error, false)
                 }
+                if (resolvePinnedRelayPin(relayV2, relayOrigin) != null && !BrowserBoundary.supportsPinnedRelayTransport()) {
+                    return@launch showError(R.string.webview_pinned_relay_unsupported, false)
+                }
                 if (!selected.secure && relayV2 == null) {
                     TaskNotifications.httpNetworks.remember(id, connectivity?.activeNetwork)
                 }
@@ -733,7 +736,7 @@ internal class SessionWebActivity : NativeActivity() {
                     networkConfigured = true
                 }
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
-                val browser = web ?: createWebView(selected, relayV2, relayOrigin)
+                val browser = web ?: createWebView(selected, relayV2, relayOrigin) ?: return@launch
                 val targetUrl = relayV2?.buildUrl(selected, key = token, name = stored.profile.name)
                     ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
                         selected,
@@ -750,12 +753,18 @@ internal class SessionWebActivity : NativeActivity() {
         }
     }
 
+    private fun resolvePinnedRelayPin(relayV2: RelayV2Profile?, relayOrigin: Origin?): String? =
+        relayV2?.pin?.takeIf {
+            SpkiPinVerifier.isValidPin(it) && SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)
+        }
+
     @SuppressLint("SetJavaScriptEnabled") // Only the paired codexhost origin can run inside this WebView.
     private fun createWebView(
         selected: Origin,
         relayV2: RelayV2Profile?,
         relayOrigin: Origin?,
-    ): WebView = WebView(this).also { view ->
+    ): WebView? {
+        val view = WebView(this)
         web = view
         val themeGeneration = chromeThemeState.beginSession()
         view.setBackgroundColor(ContextCompat.getColor(this, R.color.canvas_bg))
@@ -790,13 +799,7 @@ internal class SessionWebActivity : NativeActivity() {
             view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.MOBILE_HOST_SWITCHER_BRIDGE_NAME)
         }
         view.addJavascriptInterface(AndroidHapticsBridge(view), NativeBridgeScript.HAPTICS_NATIVE_BRIDGE_NAME)
-        val pinnedPin = if (relayV2 != null) {
-            relayV2.pin?.takeIf {
-                SpkiPinVerifier.isValidPin(it) && SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)
-            }
-        } else {
-            null
-        }
+        val pinnedPin = resolvePinnedRelayPin(relayV2, relayOrigin)
         if (RelayTransportPolicy.shouldExposeBridge(selected, relayV2 != null)) {
             val bridge = NativeRelayTransportBridge(
                 entryOrigin = selected,
@@ -806,15 +809,25 @@ internal class SessionWebActivity : NativeActivity() {
             if (bridge.install(view) { web === view && !failed }) {
                 relayTransportBridge = bridge
                 if (relayV2 != null && relayOrigin != null && pinnedPin != null) {
-                    BrowserBoundary.installPinnedRelayWebSocketShim(
+                    val shimInstalled = BrowserBoundary.installPinnedRelayWebSocketShim(
                         view = view,
                         entryOrigin = selected,
-                        relayOrigin = relayOrigin,
+                        relayUrl = relayV2.relayUrl,
                         pin = pinnedPin,
                     )
+                    if (!shimInstalled) {
+                        closeWebView()
+                        showError(R.string.webview_pinned_relay_unsupported, false)
+                        return null
+                    }
                 }
             } else {
                 bridge.destroy()
+                if (pinnedPin != null) {
+                    closeWebView()
+                    showError(R.string.webview_pinned_relay_unsupported, false)
+                    return null
+                }
             }
         }
         val voiceBridge = NativeVoiceRecorderBridge(
@@ -879,17 +892,16 @@ internal class SessionWebActivity : NativeActivity() {
                 },
             )
             val swOwner = Any()
+            val swProfileId = id
+            pinnedServiceWorkerProfileId = swProfileId
             pinnedServiceWorkerOwner = swOwner
             BrowserBoundary.installPinnedServiceWorkerClient(
+                profileId = swProfileId,
                 session = swOwner,
-                profileId = id,
-                client = object : ServiceWorkerClient() {
-                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
-                        blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
-                        return interceptor.intercept(request, isServiceWorker = true)
-                    }
-                },
-            )
+            ) { request ->
+                blockForeignRequest(request, selected, extraSubresourceOrigins)
+                    ?: interceptor.intercept(request, isServiceWorker = true)
+            }
             interceptor
         }
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration, pinnedInterceptor)
@@ -951,6 +963,7 @@ internal class SessionWebActivity : NativeActivity() {
         }
         pane.addView(view, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         view.isVisible = false
+        return view
     }
 
     private fun scheduleFallbackPillIfUnmounted() {
@@ -1506,8 +1519,13 @@ internal class SessionWebActivity : NativeActivity() {
         clientCertJob?.cancel()
         clientCertJob = null
         committedRelayPath = null
-        pinnedServiceWorkerOwner?.let { BrowserBoundary.clearPinnedServiceWorkerClient(it) }
+        val swOwner = pinnedServiceWorkerOwner
+        val swProfileId = pinnedServiceWorkerProfileId
         pinnedServiceWorkerOwner = null
+        pinnedServiceWorkerProfileId = null
+        if (swOwner != null && swProfileId != null) {
+            BrowserBoundary.clearPinnedServiceWorkerClient(swProfileId, swOwner)
+        }
         pinnedResourceLoader?.destroy()
         pinnedResourceLoader = null
         relayTransportBridge?.destroy()

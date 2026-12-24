@@ -327,43 +327,58 @@ class RelayTransportPolicyTest {
         assertTrue(mobileScript.contains("notification"))
     }
 
-    @Test fun `pinned relay websocket shim script scopes strictly to pinned wss v2 endpoints`() {
-        val shim = NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay, validPinA)
-        assertTrue(shim.contains("if (window.top !== window) return;"))
-        assertTrue(shim.contains("\"203.0.113.10:18443\""))
-        assertTrue(shim.contains("\"$validPinA\""))
-        assertTrue(shim.contains("parsed.protocol !== \"wss:\""))
-        assertTrue(shim.contains("parsed.host.toLowerCase() !== EXPECTED_HOST"))
-        assertTrue(shim.contains("parsed.pathname.indexOf(\"/v2/\") !== 0"))
-        assertTrue(shim.contains("bridge.openWebSocket"))
-        assertTrue(shim.contains("bridge.subscribeWebSocket"))
-        assertTrue(shim.contains("bridge.sendWebSocketText"))
-        assertTrue(shim.contains("bridge.sendWebSocketBinary"))
-        assertTrue(shim.contains("bridge.closeWebSocket"))
-        assertTrue(shim.contains("new NativeWebSocket(url"))
-        assertTrue(shim.contains("\"arraybuffer\""))
-        assertTrue(shim.contains("\"blob\""))
+    @Test fun `pinned relay websocket shim script scopes strictly to pinned wss v2 endpoints including reverse proxy base paths`() {
+        val rootShim = NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay.address, validPinA)
+        assertTrue(rootShim.contains("if (window.top !== window) return;"))
+        assertTrue(rootShim.contains("var EXPECTED_HOST = \"203.0.113.10:18443\";"))
+        assertTrue(rootShim.contains("var EXPECTED_BASE_PATH = \"\";"))
+        assertTrue(rootShim.contains("var EXPECTED_PIN = \"$validPinA\";"))
+        assertTrue(rootShim.contains("parsed.protocol !== \"wss:\""))
+        assertTrue(rootShim.contains("parsed.host.toLowerCase() !== EXPECTED_HOST"))
+        assertTrue(rootShim.contains("parsed.pathname.indexOf(EXPECTED_BASE_PATH + \"/v2/\") !== 0"))
+        assertTrue(rootShim.contains("bridge.openWebSocket"))
+        assertTrue(rootShim.contains("bridge.subscribeWebSocket"))
+        assertTrue(rootShim.contains("bridge.sendWebSocketText"))
+        assertTrue(rootShim.contains("bridge.sendWebSocketBinary"))
+        assertTrue(rootShim.contains("bridge.closeWebSocket"))
+        assertTrue(rootShim.contains("new NativeWebSocket(url"))
+        assertTrue(rootShim.contains("\"arraybuffer\""))
+        assertTrue(rootShim.contains("\"blob\""))
 
-        // Official origins, cleartext HTTP, and invalid pins must be rejected.
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(officialRelay, validPinA)
-            }.isFailure,
+        // Reverse-proxy base path strips trailing slashes and strips implicit :443.
+        val subpathShim = NativeBridgeScript.pinnedRelayWebSocketShimScript("https://203.0.113.10:443/relay/", validPinA)
+        assertTrue(subpathShim.contains("var EXPECTED_HOST = \"203.0.113.10\";"))
+        assertTrue(subpathShim.contains("var EXPECTED_BASE_PATH = \"/relay\";"))
+
+        // Explicit port + nested subpath + IPv6 host normalization.
+        val ipv6Shim = NativeBridgeScript.pinnedRelayWebSocketShimScript(
+            "https://[2001:0DB8::1]:18443/proxy/relay/",
+            validPinB,
         )
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(Origin.parse("https://hk1.n.chost.dev")!!, validPinA)
-            }.isFailure,
+        assertTrue(ipv6Shim.contains("var EXPECTED_HOST = \"[2001:db8::1]:18443\";"))
+        assertTrue(ipv6Shim.contains("var EXPECTED_BASE_PATH = \"/proxy/relay\";"))
+
+        val ipv6DefaultPortShim = NativeBridgeScript.pinnedRelayWebSocketShimScript(
+            "https://[2001:0DB8::1]:443/",
+            validPinB,
         )
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(Origin.parse("http://203.0.113.10:18443")!!, validPinA)
-            }.isFailure,
-        )
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay, "bad-pin")
-            }.isFailure,
-        )
+        assertTrue(ipv6DefaultPortShim.contains("var EXPECTED_HOST = \"[2001:db8::1]\";"))
+        assertTrue(ipv6DefaultPortShim.contains("var EXPECTED_BASE_PATH = \"\";"))
+
+        // Official origins, cleartext HTTP, query/fragment/userinfo, and invalid pins must be rejected.
+        listOf(
+            officialRelay.address to validPinA,
+            "https://hk1.n.chost.dev" to validPinA,
+            "http://203.0.113.10:18443" to validPinA,
+            "https://203.0.113.10:18443/relay?a=1" to validPinA,
+            "https://203.0.113.10:18443/relay#frag" to validPinA,
+            "https://user@203.0.113.10:18443/relay" to validPinA,
+            pinnedSelfRelay.address to "bad-pin",
+        ).forEach { (url, pin) ->
+            assertTrue(
+                "Expected rejection for $url",
+                runCatching { NativeBridgeScript.pinnedRelayWebSocketShimScript(url, pin) }.isFailure,
+            )
+        }
     }
 }

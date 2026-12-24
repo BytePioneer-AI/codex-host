@@ -25,7 +25,6 @@ import {
   DisclosureRow,
   IconChevronDownOutlineRegular,
   ImageLightboxGalleryProvider,
-  isEditableScrollTarget,
   locateResponseAnnotation,
   SelectionActions,
   UiIcon,
@@ -42,16 +41,11 @@ import {
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import { foldSenderNames, type CollaborationFold } from "./collaboration-folds.ts";
 import {
-  collaborationFoldRowKey,
-  foldCollaboration,
-  foldingLeaderId,
-  foldSenderNames,
-  groupCollaborationFoldState,
-  observeUserTimelineScroll,
-  resolveHiddenSavedFoldAnchorId,
-  type CollaborationFold,
-} from "./collaboration-folds.ts";
+  useCollaborationFolds,
+  useCollaborationFoldScrollEffects,
+} from "./use-collaboration-folds.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -160,10 +154,6 @@ export interface GroupTimelineProps {
 
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
 /** Header (24px on fine pointers, 44px on coarse pointers) plus the 20px row gap. */
-const COLLAPSED_FOLD_ROW_PX = 44;
-const COLLAPSED_FOLD_ROW_COARSE_PX = 64;
-const COARSE_POINTER_QUERY = "(pointer: coarse)";
-const EMPTY_EXPANDED_IDS: ReadonlySet<string> = new Set();
 const MAX_FOLD_SENDER_NAMES = 3;
 
 /** Delay the loading label by 200ms so fast local pages finish silently without flicker. */
@@ -258,86 +248,16 @@ export const GroupTimeline = memo(function GroupTimeline({
     });
   }, [filteredMessages, t]);
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
-  const [, setFoldStateVersion] = useState(0);
-  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(
-    () =>
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia(COARSE_POINTER_QUERY).matches,
-  );
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia(COARSE_POINTER_QUERY);
-    const onChange = (): void => setIsCoarsePointer(mql.matches);
-    onChange();
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
-  const seededViewKeyRef = useRef<string | null>(null);
-  const pendingFoldFocusIdRef = useRef<string | null>(null);
-  const isRestoringView = seededViewKeyRef.current !== viewKey;
-  const storedExpandedIds = groupCollaborationFoldState.getExpanded(room.roomId);
-  // A sender filter is an explicit request for those messages, so it shows them unfolded.
-  const foldLeaderId = isFilterActive ? undefined : foldingLeaderId(room);
-  const savedScrollForSeed =
-    isRestoringView && !isFilterActive ? groupStore.getScrollState(room.roomId) : undefined;
-  const savedFoldAnchorId = resolveHiddenSavedFoldAnchorId(
-    savedScrollForSeed,
+  const foldCtrl = useCollaborationFolds({
+    room,
+    viewKey,
+    isFilterActive,
+    messagesLength: messages.length,
     conversationMessages,
-    foldLeaderId,
     messageBySeq,
-  );
-  const expandedMessageIds = useMemo(() => {
-    const base = storedExpandedIds ?? EMPTY_EXPANDED_IDS;
-    if (savedFoldAnchorId === undefined || base.has(savedFoldAnchorId)) return base;
-    return new Set([...base, savedFoldAnchorId]);
-  }, [storedExpandedIds, savedFoldAnchorId]);
-  // Merge any hidden restored reading anchor into the room's expansion cache once during initial
-  // restoration so later incoming messages never re-read saved anchors and open collapsed folds.
-  useLayoutEffect(() => {
-    if (seededViewKeyRef.current === viewKey) return;
-    if (
-      savedScrollForSeed !== undefined &&
-      savedScrollForSeed.followingTail !== true &&
-      messages.length === 0
-    ) {
-      return;
-    }
-    seededViewKeyRef.current = viewKey;
-    if (
-      savedFoldAnchorId !== undefined &&
-      groupCollaborationFoldState.mergeExpanded(room.roomId, savedFoldAnchorId)
-    ) {
-      setFoldStateVersion((v) => v + 1);
-    }
-  }, [viewKey, room.roomId, savedFoldAnchorId, savedScrollForSeed, messages.length]);
-  const folds = useMemo(
-    () => foldCollaboration(conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds),
-    [conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds],
-  );
-  const displayMessages = folds.rows;
-  const toggleFold = useCallback(
-    (fold: CollaborationFold) => {
-      const next = new Set(expandedMessageIds);
-      for (const msg of fold.messages) {
-        if (fold.expanded) next.delete(msg.messageId);
-        else next.add(msg.messageId);
-      }
-      groupCollaborationFoldState.setExpanded(room.roomId, next);
-      setFoldStateVersion((v) => v + 1);
-    },
-    [room.roomId, expandedMessageIds],
-  );
-  const collapsedFoldRowPx = isCoarsePointer ? COLLAPSED_FOLD_ROW_COARSE_PX : COLLAPSED_FOLD_ROW_PX;
-  const fixedRowSize = useCallback(
-    (msg: GroupMessage) =>
-      folds.foldByRowId.get(msg.messageId)?.expanded === false ? collapsedFoldRowPx : undefined,
-    [folds.foldByRowId, collapsedFoldRowPx],
-  );
-  const rowKey = useCallback(
-    (msg: GroupMessage) => collaborationFoldRowKey(msg, folds.foldByRowId, isCoarsePointer),
-    [folds.foldByRowId, isCoarsePointer],
-  );
+    groupStore,
+  });
+  const { folds, displayMessages, fixedRowSize, rowKey, toggleFold } = foldCtrl;
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -359,6 +279,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     onLoadEarlier,
     onFollowingTailChange,
   });
+  const handleFoldToggle = useCollaborationFoldScrollEffects(foldCtrl, scroll, groupStore);
 
   const showToast = useCallback(
     (text: string) => {
@@ -904,7 +825,6 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   useEffect(() => {
     pendingRevealRef.current = null;
-    pendingFoldFocusIdRef.current = null;
     return () => {
       if (revealHoverTimerRef.current !== null) {
         window.clearTimeout(revealHoverTimerRef.current);
@@ -912,31 +832,6 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     };
   }, [room.roomId]);
-
-  // Clear a pending tail-return mark once the user actively scrolls away after opening a fold;
-  // programmatic scroll writes (fold hold or room restore) leave the mark intact.
-  useEffect(() => {
-    const scrollEl = scroll.scrollRef.current;
-    if (scrollEl === null) return;
-    return observeUserTimelineScroll(scrollEl, isEditableScrollTarget, () => {
-      groupCollaborationFoldState.clearResumeFollow(room.roomId);
-    });
-  }, [room.roomId, scroll.scrollRef]);
-
-  // Representation-scoped row keys remount a fold header when toggled; restore focus for keyboard
-  // users without scrolling the viewport away from the new position.
-  useLayoutEffect(() => {
-    const targetRowId = pendingFoldFocusIdRef.current;
-    if (targetRowId === null) return;
-    pendingFoldFocusIdRef.current = null;
-    const innerEl = scroll.innerRef.current;
-    if (innerEl === null) return;
-    for (const row of innerEl.querySelectorAll<HTMLElement>("[data-collaboration-fold-row-id]")) {
-      if (row.getAttribute("data-collaboration-fold-row-id") !== targetRowId) continue;
-      row.querySelector<HTMLElement>("[data-disclosure-row]")?.focus({ preventScroll: true });
-      break;
-    }
-  }, [displayMessages, folds.foldByRowId, scroll.innerRef]);
 
   useEffect(() => {
     if (
@@ -1134,37 +1029,6 @@ export const GroupTimeline = memo(function GroupTimeline({
         t={t}
       />
     );
-  };
-
-  // Opening a fold while following the tail would push its header out of view, so hold the reading
-  // position until that fold closes again.
-  const handleFoldToggle = (fold: CollaborationFold): void => {
-    const foldHeaderId = fold.messages[0]?.messageId;
-    const activeEl = typeof document === "undefined" ? null : document.activeElement;
-    const focusedFoldRow =
-      activeEl instanceof HTMLElement
-        ? activeEl.closest<HTMLElement>("[data-collaboration-fold-row-id]")
-        : null;
-    if (
-      foldHeaderId !== undefined &&
-      focusedFoldRow?.getAttribute("data-collaboration-fold-row-id") === foldHeaderId
-    ) {
-      pendingFoldFocusIdRef.current = foldHeaderId;
-    }
-    const scrollTop = scroll.scrollRef.current?.scrollTop;
-    const foldIds = fold.messages.map((msg) => msg.messageId);
-    if (!fold.expanded) {
-      if (scroll.followingTail && scrollTop !== undefined) {
-        scroll.scrollToNavigationTop(scrollTop);
-        groupCollaborationFoldState.markResumeFollow(room.roomId, foldIds);
-      } else {
-        // Opening another fold while browsing history supersedes any earlier tail-return mark.
-        groupCollaborationFoldState.clearResumeFollow(room.roomId);
-      }
-    } else if (groupCollaborationFoldState.consumeResumeFollow(room.roomId, foldIds)) {
-      scroll.returnToBottom();
-    }
-    toggleFold(fold);
   };
 
   const renderFoldHeader = (fold: CollaborationFold): ReactNode => {

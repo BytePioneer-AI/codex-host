@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { app, dialog, shell, type BrowserWindow, type WebContents } from "electron";
 
 import {
+  IPC_MEMORY_DIAG_REQUEST,
   SHELL_BUNDLE_ID,
   type ExtensionWindowManager,
   type NativeDownloadController,
@@ -41,6 +42,7 @@ import {
   createGeometryAdapter,
   isRemoteHostNavigationActive,
 } from "./main-window.js";
+import { MemoryDiagnosticsSampler } from "./memory-diagnostics.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
 import {
@@ -49,7 +51,7 @@ import {
   ensureWebReady,
   type WebReadinessEvent,
 } from "./readiness.js";
-import { WebContentRecovery } from "./recovery.js";
+import { WebContentRecovery, type RenderProcessGoneInfo } from "./recovery.js";
 import {
   LOADING_PATH,
   ONBOARDING_PATH,
@@ -68,6 +70,13 @@ import {
   resolvePackageVersion,
   resolvePreloadPath,
 } from "./shell-paths.js";
+import {
+  recordChildProcessGoneDiagnostic,
+  recordMemoryDiagnosticEvent,
+  recordRenderProcessGoneDiagnostic,
+  sanitizeDiagnosticToken,
+  sanitizeDiagnosticUrl,
+} from "./startup-log.js";
 import {
   createFallbackDownloadController,
   createFallbackExtensionWindowManager,
@@ -128,6 +137,7 @@ export class ShellApplication {
   private mainWindow!: MainWindowController;
   private previewWindows!: PreviewWindowManager;
   private sessionWindows!: SessionWindowManager;
+  private memoryDiagnostics: MemoryDiagnosticsSampler | null = null;
   private instanceServer: InstanceServer | null = null;
   private readyFile: ShellReadyFile | null = null;
   private watcher: WebReadinessWatcher | null = null;
@@ -244,6 +254,10 @@ export class ShellApplication {
       this.cleanupSync();
     });
 
+    app.on("child-process-gone", (_event, details) => {
+      this.handleChildProcessGone(details);
+    });
+
     await app.whenReady();
     await this.initializeAfterReady();
   }
@@ -260,8 +274,22 @@ export class ShellApplication {
     this.previewWindows = new PreviewWindowManager({
       userAgent: this.userAgent,
       getLocale: () => app.getLocale() || "en",
-      onWindowOpened: () => this.applyMacActivationPolicy("regular"),
-      onWindowClosed: (label) => this.syncMacDockAfterSecondaryClose(label),
+      onWindowOpened: () => {
+        this.applyMacActivationPolicy("regular");
+        this.memoryDiagnostics?.syncActiveState();
+      },
+      onWindowClosed: (label) => {
+        this.syncMacDockAfterSecondaryClose(label);
+        this.memoryDiagnostics?.syncActiveState();
+      },
+      onRenderProcessGone: (event) => {
+        recordRenderProcessGoneDiagnostic(this.canonicalDataDir, event);
+        if (event.reason !== "clean-exit") {
+          console.error(
+            `CodexHost: preview window render-process-gone (reason=${sanitizeDiagnosticToken(event.reason)}, exitCode=${event.exitCode}, pid=${event.pid ?? "unknown"}, action=${sanitizeDiagnosticToken(event.action)}, url=${sanitizeDiagnosticUrl(event.url ?? "")})`,
+          );
+        }
+      },
     });
 
     this.sessionWindows = new SessionWindowManager({
@@ -273,8 +301,22 @@ export class ShellApplication {
       getZoomFactor: () => this.zoom.getFactor(),
       openPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
       onShortcutRelease: (label) => this.trayAndMenu.setShortcutRecording(label, false),
-      onWindowOpened: () => this.applyMacActivationPolicy("regular"),
-      onWindowClosed: (label) => this.syncMacDockAfterSecondaryClose(label),
+      onWindowOpened: () => {
+        this.applyMacActivationPolicy("regular");
+        this.memoryDiagnostics?.syncActiveState();
+      },
+      onWindowClosed: (label) => {
+        this.syncMacDockAfterSecondaryClose(label);
+        this.memoryDiagnostics?.syncActiveState();
+      },
+      onRenderProcessGone: (event) => {
+        recordRenderProcessGoneDiagnostic(this.canonicalDataDir, event);
+        if (event.reason !== "clean-exit") {
+          console.error(
+            `CodexHost: session window render-process-gone (reason=${sanitizeDiagnosticToken(event.reason)}, exitCode=${event.exitCode}, pid=${event.pid ?? "unknown"}, action=${sanitizeDiagnosticToken(event.action)}, url=${sanitizeDiagnosticUrl(event.url ?? "")})`,
+          );
+        }
+      },
     });
 
     this.mainWindow = new MainWindowController({
@@ -296,10 +338,37 @@ export class ShellApplication {
         this.handleHostSwitchFailed(url, reason, attemptId ?? null),
       onPendingSwitchAborted: (attemptId, abortedUrl) =>
         this.handleHostSwitchAborted(attemptId, abortedUrl),
-      onRenderProcessGone: () => this.handleRenderProcessGone(),
+      onRenderProcessGone: (details) => this.handleRenderProcessGone(details),
+      onVisibilityStateChanged: () => this.memoryDiagnostics?.syncActiveState(),
       onCloseRequested: () => this.setMainVisible(false),
       onDestroyed: () => this.handleMainDestroyed(),
       onOpenPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
+    });
+
+    this.memoryDiagnostics = new MemoryDiagnosticsSampler({
+      getAppMetrics: () => (typeof app.getAppMetrics === "function" ? app.getAppMetrics() : []),
+      collectWindowPids: () => ({
+        mainPid: this.mainWindow.getRendererPid(),
+        sessionPids: this.sessionWindows.getRendererPids(),
+        previewPids: this.previewWindows.getRendererPids(),
+        extensionPids: this.extensionWindows.getRendererPids?.() ?? [],
+        sidebarPids: this.mainWindow.getSidebarRendererPids(),
+      }),
+      hasActiveWindows: () => this.hasActiveSamplingWindows(),
+      isStopping: () => this.launcher.isStopping() || this.cleaningUp,
+      requestMainRendererSample: () => this.requestMainRendererMemorySample(),
+      onSnapshot: (snapshot) => {
+        recordMemoryDiagnosticEvent(this.canonicalDataDir, {
+          kind: "memory-snapshot",
+          ...snapshot,
+        });
+      },
+      onRendererPrivateFootprint: (sample) => {
+        recordMemoryDiagnosticEvent(this.canonicalDataDir, {
+          kind: "memory-renderer-private",
+          ...sample,
+        });
+      },
     });
 
     this.disposeIpc = registerShellIpcHandlers(
@@ -367,6 +436,9 @@ export class ShellApplication {
         navigateMain: (url) => this.navigateMain(url),
         setMainVisible: (visible) => this.setMainVisible(visible),
         applyZoom: (caller, nextPercent) => this.applyZoom(caller, nextPercent),
+        recordMainRendererMemorySample: (sample, rendererPid) => {
+          this.memoryDiagnostics?.recordRendererMemorySample(sample, rendererPid);
+        },
       }),
     );
 
@@ -450,6 +522,7 @@ export class ShellApplication {
     // Unpublish the ready file before invoking `codexhost stop` so the launcher can stop
     // background services and return its result instead of terminating this shell early.
     this.readyFile?.removeIfOwned();
+    this.memoryDiagnostics?.stop();
     this.hibernate.cancel();
     this.watcher?.stop();
     const mainWin = this.mainWindow?.getWindow();
@@ -679,12 +752,14 @@ export class ShellApplication {
       this.trayAndMenu.syncBadgeAfterWindowShow?.(wasVisible);
       this.windowState.setShown(true);
       this.mainWindow.syncVisibilityExplicit(false);
+      this.memoryDiagnostics?.syncActiveState();
     } else {
       this.windowState.capture(createGeometryAdapter(win));
       this.windowState.flush();
       this.windowState.setShown(false);
       win.hide();
       this.mainWindow.syncVisibilityExplicit(true);
+      this.memoryDiagnostics?.syncActiveState();
       if (!this.previewWindows.hasOpenWindows() && !this.sessionWindows.hasOpenWindows()) {
         this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
       }
@@ -922,15 +997,82 @@ export class ShellApplication {
     }
   }
 
-  private handleRenderProcessGone(): void {
-    if (this.launcher.isStopping() || this.page.kind === "hibernated") return;
+  private handleChildProcessGone(
+    details:
+      | { type?: string; reason?: string; exitCode?: number; serviceName?: string; name?: string }
+      | null
+      | undefined,
+  ): void {
+    const type = sanitizeDiagnosticToken(details?.type) || "Unknown";
+    const reason = sanitizeDiagnosticToken(details?.reason) || "unknown";
+    const exitCode =
+      typeof details?.exitCode === "number" && Number.isFinite(details.exitCode)
+        ? Math.trunc(details.exitCode)
+        : -1;
+    const rawService = details?.serviceName || details?.name || null;
+    const serviceName = rawService ? sanitizeDiagnosticToken(rawService) || null : null;
+
+    recordChildProcessGoneDiagnostic(this.canonicalDataDir, {
+      type,
+      reason,
+      exitCode,
+      serviceName,
+    });
+
+    if (reason !== "clean-exit") {
+      console.error(
+        `CodexHost: child-process-gone (type=${type}, reason=${reason}, exitCode=${exitCode}, serviceName=${serviceName ?? "none"})`,
+      );
+    }
+  }
+
+  private handleRenderProcessGone(details: RenderProcessGoneInfo): void {
+    const currentUrl = this.mainWindow.getCurrentUrl();
+    const win = this.mainWindow.getWindow();
+    const recordMainCrash = (action: string) => {
+      recordRenderProcessGoneDiagnostic(this.canonicalDataDir, {
+        windowKind: "main",
+        reason: details.reason,
+        exitCode: details.exitCode,
+        pid: details.pid,
+        url: currentUrl,
+        action,
+      });
+      if (details.reason !== "clean-exit") {
+        console.error(
+          `CodexHost: main window render-process-gone (reason=${sanitizeDiagnosticToken(details.reason)}, exitCode=${details.exitCode}, pid=${details.pid ?? "unknown"}, action=${action}, url=${sanitizeDiagnosticUrl(currentUrl ?? "")})`,
+        );
+      }
+    };
+
+    if (
+      this.launcher.isStopping() ||
+      this.page.kind === "hibernated" ||
+      this.page.kind === "dormant" ||
+      !win ||
+      win.isDestroyed()
+    ) {
+      recordMainCrash("ignored-inactive");
+      return;
+    }
+    if (details.reason === "clean-exit") {
+      recordMainCrash("ignored-clean-exit");
+      return;
+    }
+
     const action = this.recovery.decide(
       this.page,
       this.homeLogin,
       this.activeOrigin,
-      this.mainWindow.getCurrentUrl(),
+      currentUrl,
       Date.now(),
+      {
+        reason: details.reason,
+        locale: app.getLocale() || "en",
+      },
     );
+    recordMainCrash(action.type);
+
     switch (action.type) {
       case "ignore":
         return;
@@ -959,12 +1101,44 @@ export class ShellApplication {
     }
   }
 
+  private hasActiveSamplingWindows(): boolean {
+    const mainWin = this.mainWindow?.getWindow();
+    const mainActive = Boolean(
+      mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized(),
+    );
+    return (
+      mainActive ||
+      (this.sessionWindows?.hasOpenWindows() ?? false) ||
+      (this.previewWindows?.hasOpenWindows() ?? false) ||
+      (this.extensionWindows?.hasOpenWindows?.() ?? false)
+    );
+  }
+
+  private requestMainRendererMemorySample(): void {
+    if (process.platform !== "darwin") {
+      return;
+    }
+    const win = this.mainWindow?.getWindow();
+    if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) {
+      return;
+    }
+    if (!this.isMainHomeWebContents(win.webContents)) {
+      return;
+    }
+    try {
+      win.webContents.send(IPC_MEMORY_DIAG_REQUEST);
+    } catch {
+      // Ignore closed webContents.
+    }
+  }
+
   private handleMainDestroyed(): void {
     this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
     this.memoryDraft = false;
     this.pendingSwitch = null;
+    this.memoryDiagnostics?.syncActiveState();
     const wake = this.wakeAfterDestroy;
     this.wakeAfterDestroy = null;
     if (wake === "onboarding") setImmediate(() => this.showOnboarding());
@@ -989,6 +1163,7 @@ export class ShellApplication {
     if (this.cleaningUp) return;
     this.cleaningUp = true;
     this.launcher.beginStop();
+    this.memoryDiagnostics?.dispose();
     this.hibernate.cancel();
     this.watcher?.stop();
     this.disposeIpc?.();

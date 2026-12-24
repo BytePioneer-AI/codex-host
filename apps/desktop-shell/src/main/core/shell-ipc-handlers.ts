@@ -18,7 +18,7 @@ import type { LauncherBridge } from "./launcher-bridge.js";
 import type { MainWindowController } from "./main-window.js";
 import type { ProcessIdentityProvider } from "./process-identity.js";
 import { displayWebUrl, ensureWebReady, readLiveWebReadyOptional } from "./readiness.js";
-import type { WebContentRecovery } from "./recovery.js";
+import { safeGetOsProcessId, type WebContentRecovery } from "./recovery.js";
 import {
   APP_ORIGIN,
   LOADING_PATH,
@@ -88,6 +88,7 @@ export interface ShellIpcBindingState {
   navigateMain(url: string): void;
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
+  recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
 
 export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandlers {
@@ -140,6 +141,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
         loading: LOADING_PATH,
         isWindows: process.platform === "win32",
         isMacos: process.platform === "darwin",
+        isMainWindow: isMain,
         supportsNativeDownloads: isMain ? ctx.supportsNativeDownloads : false,
         supportsSidebarBrowser: isMain ? ctx.supportsSidebarBrowser : false,
         sidebarBrowserVersion: ctx.sidebarBrowserVersion,
@@ -382,6 +384,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     startupDiagnosticReport: (diagnostic: unknown) => {
       recordStartupDiagnostic(ctx.canonicalDataDir, normalizeDiagnosticInput(diagnostic));
+    },
+
+    memoryDiagnosticReport: (caller: IpcCallerInfo, sample: unknown) => {
+      ctx.recordMainRendererMemorySample?.(sample, safeGetOsProcessId(caller.window.webContents));
     },
 
     windowSetMemoryDraft: (active: boolean) => {

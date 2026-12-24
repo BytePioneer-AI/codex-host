@@ -10,6 +10,11 @@ import {
 } from "../../shared/contracts.js";
 import { attachNativeContextMenu } from "./context-menu.js";
 import {
+  normalizeRenderProcessGoneDetails,
+  safeGetOsProcessId,
+  type RenderProcessGoneInfo,
+} from "./recovery.js";
+import {
   allowNavigation,
   classifyNewWindow,
   isLiveWebDocument,
@@ -228,7 +233,8 @@ export interface MainWindowCallbacks {
     attemptId?: number | null,
   ) => void;
   onPendingSwitchAborted?: (attemptId: number, abortedUrl: string | null) => void;
-  onRenderProcessGone: () => void;
+  onRenderProcessGone: (details: RenderProcessGoneInfo) => void;
+  onVisibilityStateChanged?: () => void;
   onCloseRequested: () => void;
   onDestroyed: () => void;
   onOpenPreviewWindow: (url: string, loginUrl: string | null) => void;
@@ -245,6 +251,7 @@ export class MainWindowController {
     attemptId: number;
     url: string;
   } | null = null;
+  private lastRendererPid: number | null = null;
 
   constructor(private readonly cb: MainWindowCallbacks) {}
 
@@ -258,6 +265,55 @@ export class MainWindowController {
   getWebContentsId(): number | null {
     const win = this.getWindow();
     return win ? win.webContents.id : null;
+  }
+
+  getRendererPid(): number | null {
+    const win = this.getWindow();
+    if (!win) {
+      return null;
+    }
+    const pid = safeGetOsProcessId(win.webContents);
+    if (pid !== null) {
+      this.lastRendererPid = pid;
+    }
+    return pid;
+  }
+
+  getSidebarRendererPids(): number[] {
+    const win = this.getWindow();
+    if (!win) {
+      return [];
+    }
+    const contentView = (
+      win as unknown as {
+        contentView?: {
+          children?: ReadonlyArray<{
+            webContents?: {
+              id?: number;
+              getOSProcessId?: () => number;
+              isDestroyed?: () => boolean;
+            };
+          }>;
+        };
+      }
+    ).contentView;
+    const children = contentView?.children;
+    if (!Array.isArray(children) || children.length === 0) {
+      return [];
+    }
+    const mainWcId = win.webContents.id;
+    const pids = new Set<number>();
+    for (const child of children) {
+      const childWc = child?.webContents;
+      if (!childWc || childWc.id === mainWcId) {
+        continue;
+      }
+      const pid = safeGetOsProcessId(childWc);
+      if (pid !== null) {
+        pids.add(pid);
+      }
+    }
+    return [...pids];
   }
 
   getCurrentUrl(): string | null {
@@ -392,6 +448,7 @@ export class MainWindowController {
 
     this.win = win;
     const wc = win.webContents;
+    this.lastRendererPid = safeGetOsProcessId(wc);
     wc.setUserAgent(this.cb.userAgent);
     wc.setZoomFactor(this.cb.getZoomFactor());
 
@@ -469,6 +526,7 @@ export class MainWindowController {
     });
 
     wc.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
+      this.lastRendererPid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
       if (!isMainFrame || isInPlace) {
         return;
       }
@@ -484,6 +542,7 @@ export class MainWindowController {
     });
 
     wc.on("did-navigate", (_event, url) => {
+      this.lastRendererPid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
       if (
         this.activeSwitchNavigation !== null &&
         isLiveWebDocument(url, this.activeSwitchNavigation.url)
@@ -503,6 +562,7 @@ export class MainWindowController {
     });
 
     wc.on("did-finish-load", () => {
+      this.lastRendererPid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
       if (!win.isDestroyed()) {
         wc.setZoomFactor(this.cb.getZoomFactor());
       }
@@ -556,8 +616,9 @@ export class MainWindowController {
       return { action: "deny" };
     });
 
-    wc.on("render-process-gone", () => {
-      this.cb.onRenderProcessGone();
+    wc.on("render-process-gone", (_event, details) => {
+      const pid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
+      this.cb.onRenderProcessGone(normalizeRenderProcessGoneDetails(details, pid));
     });
 
     win.on("close", (event) => {
@@ -584,10 +645,12 @@ export class MainWindowController {
 
     win.on("minimize", () => {
       this.scheduleVisibilityRefresh();
+      this.cb.onVisibilityStateChanged?.();
     });
 
     win.on("restore", () => {
       this.refreshVisibility();
+      this.cb.onVisibilityStateChanged?.();
     });
 
     win.on("focus", () => {
@@ -611,6 +674,7 @@ export class MainWindowController {
       this.pendingWindowMode = null;
       this.clearReconcileTimers();
       this.activeSwitchNavigation = null;
+      this.lastRendererPid = null;
       if (this.win === win) {
         this.win = null;
       }
@@ -705,6 +769,7 @@ export class MainWindowController {
     this.pendingWindowMode = null;
     this.clearReconcileTimers();
     this.activeSwitchNavigation = null;
+    this.lastRendererPid = null;
     if (win && !win.isDestroyed()) {
       win.destroy();
     }

@@ -392,39 +392,40 @@ describe("collaboration folds", () => {
     ).toEqual([]);
   });
 
-  it("protects in-view interior messages when lightweight mode turns on or the folding leader changes", () => {
+  it("protects in-view unfolded messages (including newly collapsed fold leaders) when lightweight mode turns on or leader changes", () => {
     const bySeq = new Map(TEAMWORK.map((m) => [m.seq, m]));
     const plain = foldCollaboration(TEAMWORK, undefined, bySeq, new Set());
     const unfoldedPlain = collectVisibleUnfoldedIds(plain.rows, plain.foldByRowId);
     expect([...unfoldedPlain]).toEqual(["m1", "m2", "m3", "m4", "m5"]);
 
-    // Reading an interior collaboration message (m3) while lightweight mode enables protects it.
+    // Reading the first message of a newly collapsed fold (m2) or an interior message (m3) keeps its body visible.
+    const protectedLead = resolveNewlyFoldedVisibleIds(["m2"], TEAMWORK, "lead", bySeq, new Set());
+    expect(protectedLead).toEqual(["m2"]);
+    expect(fold(TEAMWORK, [...protectedLead]).seqs).toEqual([1, 2, 3, 4, 5]);
+
     const protectedInterior = resolveNewlyFoldedVisibleIds(
       ["m2", "m3"],
       TEAMWORK,
       "lead",
       bySeq,
       new Set(),
-      { hiddenOnly: true },
     );
-    expect(protectedInterior).toEqual(["m3"]);
-    expect(fold(TEAMWORK, [...protectedInterior]).seqs).toEqual([1, 2, 3, 4, 5]);
+    expect(protectedInterior).toEqual(["m2", "m3"]);
 
-    // Viewing only the foreground or collapsed fold header row (m1, m2) does not force-open the fold.
+    // Viewing only foreground messages (m1, m5) does not force-open the fold.
+    expect(resolveNewlyFoldedVisibleIds(["m1", "m5"], TEAMWORK, "lead", bySeq, new Set())).toEqual(
+      [],
+    );
+
+    // Previously collapsed summary rows are excluded from unfolded candidates when switching leaders.
+    const underLead = foldCollaboration(TEAMWORK, "lead", bySeq, new Set());
+    const unfoldedUnderLead = collectVisibleUnfoldedIds(underLead.rows, underLead.foldByRowId);
+    expect([...unfoldedUnderLead]).toEqual(["m1", "m5"]);
     expect(
-      resolveNewlyFoldedVisibleIds(["m1", "m2", "m5"], TEAMWORK, "lead", bySeq, new Set(), {
-        hiddenOnly: true,
-      }),
+      resolveNewlyFoldedVisibleIds([...unfoldedUnderLead], TEAMWORK, "lead", bySeq, new Set()),
     ).toEqual([]);
 
-    // Collapsed fold headers are excluded from unfolded candidates when switching leaders.
-    const underLead = foldCollaboration(TEAMWORK, "lead", bySeq, new Set());
-    expect([...collectVisibleUnfoldedIds(underLead.rows, underLead.foldByRowId)]).toEqual([
-      "m1",
-      "m5",
-    ]);
-
-    // Switching the folding leader protects a previously foreground message (m5) that becomes hidden.
+    // Switching the folding leader protects a previously foreground message (m3, m4) that becomes folded.
     const leaderSwap = [
       user(1),
       agent(2, "leadB", { mentionedMemberIds: ["lead"], triggerSeq: 1 }),
@@ -434,9 +435,7 @@ describe("collaboration folds", () => {
     ];
     const swapBySeq = new Map(leaderSwap.map((m) => [m.seq, m]));
     expect(
-      resolveNewlyFoldedVisibleIds(["m3", "m4"], leaderSwap, "leadB", swapBySeq, new Set(), {
-        hiddenOnly: true,
-      }),
+      resolveNewlyFoldedVisibleIds(["m3", "m4"], leaderSwap, "leadB", swapBySeq, new Set()),
     ).toEqual(["m3", "m4"]);
   });
 });

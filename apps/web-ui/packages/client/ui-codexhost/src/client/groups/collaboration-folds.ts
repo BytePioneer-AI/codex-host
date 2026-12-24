@@ -215,10 +215,11 @@ export function collectVisibleUnfoldedIds(
 }
 
 /**
- * Given previously visible message IDs (for example those inside the current viewport before
- * prepending older history or changing the effective folding leader), return any IDs that would
- * now collapse into a fold. Pass `hiddenOnly: true` to protect only interior messages that would
- * disappear from the rendered row list (preserving collapsed fold headers).
+ * Given previously visible unfolded message IDs (for example those inside the current viewport
+ * before prepending older history or changing the effective folding leader), return any IDs that
+ * would now collapse into a fold (including a newly collapsed fold's first message, whose body
+ * would otherwise disappear behind a summary row). Already-collapsed summary rows are excluded by
+ * `collectVisibleUnfoldedIds` before reaching this helper.
  */
 export function resolveNewlyFoldedVisibleIds(
   visibleCandidateIds: readonly string[],
@@ -226,18 +227,13 @@ export function resolveNewlyFoldedVisibleIds(
   leaderMemberId: string | undefined,
   messageBySeq: ReadonlyMap<number, GroupMessage>,
   expandedIds: ReadonlySet<string>,
-  options?: { readonly hiddenOnly?: boolean | undefined },
 ): readonly string[] {
   if (leaderMemberId === undefined || visibleCandidateIds.length === 0) return [];
   const next = foldCollaboration(messages, leaderMemberId, messageBySeq, expandedIds);
-  const hiddenOnly = options?.hiddenOnly === true;
   const collapsedIds = new Set<string>();
   for (const fold of next.foldByRowId.values()) {
     if (fold.expanded) continue;
-    const start = hiddenOnly ? 1 : 0;
-    for (let i = start; i < fold.messages.length; i += 1) {
-      collapsedIds.add(fold.messages[i]!.messageId);
-    }
+    for (const msg of fold.messages) collapsedIds.add(msg.messageId);
   }
   if (collapsedIds.size === 0) return [];
   const protectedIds: string[] = [];

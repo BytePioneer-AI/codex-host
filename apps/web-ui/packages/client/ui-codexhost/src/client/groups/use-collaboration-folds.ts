@@ -134,7 +134,6 @@ export function useCollaborationFolds({
           foldLeaderId,
           messageBySeq,
           baseExpanded,
-          { hiddenOnly: true },
         ),
       );
     }

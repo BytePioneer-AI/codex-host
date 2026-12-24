@@ -50,7 +50,6 @@ import {
   Mic01Icon,
   MoreHorizontalIcon,
   NoteEditIcon,
-  PanelLeftIcon,
   PauseCircleIcon,
   PencilEdit02Icon,
   PinIcon,
@@ -63,6 +62,7 @@ import {
   Share01Icon,
   Share02Icon,
   Shield01Icon,
+  SidebarLeftIcon,
   SlidersHorizontalIcon,
   SourceCodeIcon,
   SparklesIcon,
@@ -99,8 +99,8 @@ const medium = (icon: UiIconData, defaults?: Omit<CreateUiIconDefaults, "strokeW
 
 /* ==================== Sidebar, Workspaces & Sessions ==================== */
 
-export const IconPanelLeftOutlineRegular = regular(PanelLeftIcon);
-export const IconPanelLeftOutlineMedium = medium(PanelLeftIcon);
+export const IconPanelLeftOutlineRegular = regular(SidebarLeftIcon);
+export const IconPanelLeftOutlineMedium = medium(SidebarLeftIcon);
 
 export const IconNewChatOutlineRegular = regular(PencilEdit02Icon);
 export const IconNewChatOutlineMedium = medium(PencilEdit02Icon);

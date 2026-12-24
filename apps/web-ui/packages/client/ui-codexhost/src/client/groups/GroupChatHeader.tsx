@@ -995,7 +995,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   data-group-mobile-workspace-btn=""
                   onClick={onOpenWorkspaceFiles ?? onToggleWorkspaceSidebar}
                 >
-                  <IconPanelLeftOutlineRegular size={17} className={css.workspaceSidebarIcon} />
+                  <IconPanelLeftOutlineRegular size={18} className={css.workspaceSidebarIcon} />
                 </button>
               )}
 
@@ -1510,7 +1510,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     data-group-workspace-btn
                     onClick={onToggleWorkspaceSidebar}
                   >
-                    <IconPanelLeftOutlineRegular size={16} className={css.workspaceSidebarIcon} />
+                    <IconPanelLeftOutlineRegular size={18} className={css.workspaceSidebarIcon} />
                   </button>
                 </Tooltip>
               )}

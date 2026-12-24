@@ -454,7 +454,7 @@ function PanelChrome({
             actions.toggleExpanded(sessionId);
           }}
         >
-          <IconPanelLeftOutlineRegular className={css.collapseGlyph} />
+          <IconPanelLeftOutlineRegular size={18} className={css.collapseGlyph} />
         </button>
       </Tooltip>
     </>

@@ -125,6 +125,9 @@ internal class NativeRelayTransportBridge(
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
+        // Bound the HTTP upgrade even if close() is queued. OkHttp clears the call
+        // timeout when it hands the connection to the WebSocket.
+        .callTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
     private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()

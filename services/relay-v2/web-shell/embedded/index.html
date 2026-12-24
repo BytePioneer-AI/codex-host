@@ -1424,10 +1424,12 @@ const armHandshakeTimeout = () => {
 if (this._handshakeTimer) clearTimeout(this._handshakeTimer);
 this._handshakeTimer = setTimeout(() => {
 if (this._ws === ws && phase !== "ready") {
+const reason = "handshake timeout";
 try {
-ws.close(CLOSE_CODE_TIMEOUT, "handshake timeout");
+ws.close(CLOSE_CODE_TIMEOUT, reason);
 } catch {
 }
+handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
 }
 }, HANDSHAKE_TIMEOUT_MS);
 };
@@ -1708,7 +1710,7 @@ handleRecvError(err);
 };
 ws.onerror = () => {
 };
-ws.onclose = (event) => {
+const handleSocketClose = (event) => {
 if (this._ws !== ws) return;
 if (this._handshakeTimer) {
 clearTimeout(this._handshakeTimer);
@@ -1801,6 +1803,7 @@ nodeFailoverEligible: isNodeMonthlyQuota,
 return;
 }
 const preUpgradeFailure = !opened;
+const handshakeTimedOut = phase !== "ready" && event.code === CLOSE_CODE_TIMEOUT;
 this._scheduleReconnect(backoff, "reconnecting", {
 code: event.code,
 reason: closeReason || "disconnected",
@@ -1808,9 +1811,10 @@ closeReason,
 retryInMs: backoff,
 resumable: preserve,
 preUpgradeFailure,
-nodeFailoverEligible: !preserve || preUpgradeFailure,
+nodeFailoverEligible: !preserve || preUpgradeFailure || handshakeTimedOut,
 });
 };
+ws.onclose = handleSocketClose;
 if (prePairedWs) {
 this._setState("handshaking", {
 pairedCdnBaseUrl: this.pairedCdnBaseUrl,
@@ -10479,6 +10483,14 @@ session.start();
 }
 async _onSessionState(session, ev) {
 if (this.session !== session) return;
+if (
+ev.state === "ready" ||
+ev.state === "auth-error" ||
+(ev.state === "error" && ev.nodeFailoverEligible !== true)
+) {
+this._connectSeq += 1;
+this._nodeDiscoveryInFlight = false;
+}
 if (ev.state === "connecting") {
 this._stopCountdown();
 if (!this.appMounted) {
@@ -10740,13 +10752,16 @@ if (profile.pin || profile.trustDomain === "self-hosted") return;
 if (profile.trustDomain !== "official" && !isOfficialRelayUrl(profile.relayUrl)) {
 return;
 }
+const connectSeq = this._connectSeq;
+const isCurrent = () =>
+this.session === session && this._connectSeq === connectSeq && !session._closedByUser;
 this._nodeDiscoveryInFlight = true;
 this._lastNodeDiscoveryAt = now;
 try {
 const bridge = getNativeRelayTransport();
 const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
 const catalog = catalogResult.nodes;
-if (this.session !== session || session.state === "ready") return;
+if (!isCurrent()) return;
 const currentSessionUrl = session.relayUrl || profile.relayUrl;
 const currentSessionPin = session.pin || "";
 const currentSessionWsImpl = session._WebSocket;
@@ -10770,7 +10785,7 @@ totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
 keepWinnerSocket: true,
 });
 if (pinnedWinner) {
-if (this.session !== session || session.state === "ready") {
+if (!isCurrent()) {
 try {
 pinnedWinner.ws.close(1000, "cancelled");
 } catch {
@@ -10797,7 +10812,7 @@ return;
 }
 }
 }
-if (this.session !== session || session.state === "ready") return;
+if (!isCurrent()) return;
 const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
 pin: profile.pin || "",
 trustDomain: profile.trustDomain || "",
@@ -10831,7 +10846,7 @@ hostId: profile.hostId,
 WebSocketImpl: publicWsImpl,
 keepWinnerSocket: true,
 });
-if (!winner || this.session !== session || session.state === "ready") {
+if (!winner || !isCurrent()) {
 if (winner?.ws) {
 try {
 winner.ws.close(1000, "cancelled");
@@ -10864,7 +10879,7 @@ WebSocketImpl: publicWsImpl,
 pin: "",
 });
 } finally {
-if (this.session === session) this._nodeDiscoveryInFlight = false;
+if (isCurrent()) this._nodeDiscoveryInFlight = false;
 }
 }
 _startCountdown(ms) {

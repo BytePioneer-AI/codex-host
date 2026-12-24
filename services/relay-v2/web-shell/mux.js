@@ -613,11 +613,15 @@ export class RelayV2MuxSession {
       if (this._handshakeTimer) clearTimeout(this._handshakeTimer);
       this._handshakeTimer = setTimeout(() => {
         if (this._ws === ws && phase !== "ready") {
+          const reason = "handshake timeout";
           try {
-            ws.close(CLOSE_CODE_TIMEOUT, "handshake timeout");
+            ws.close(CLOSE_CODE_TIMEOUT, reason);
           } catch {
-            // ignore
+            // The transport may already be gone.
           }
+          // A stalled upgrade can queue close() without ever firing onclose. End this
+          // attempt now. The socket identity check also ignores late close callbacks.
+          handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
         }
       }, HANDSHAKE_TIMEOUT_MS);
     };
@@ -922,7 +926,7 @@ export class RelayV2MuxSession {
       // Actual transition happens in onclose.
     };
 
-    ws.onclose = (event) => {
+    const handleSocketClose = (event) => {
       if (this._ws !== ws) return;
       if (this._handshakeTimer) {
         clearTimeout(this._handshakeTimer);
@@ -1024,6 +1028,7 @@ export class RelayV2MuxSession {
         return;
       }
       const preUpgradeFailure = !opened;
+      const handshakeTimedOut = phase !== "ready" && event.code === CLOSE_CODE_TIMEOUT;
       this._scheduleReconnect(backoff, "reconnecting", {
         code: event.code,
         reason: closeReason || "disconnected",
@@ -1031,9 +1036,10 @@ export class RelayV2MuxSession {
         retryInMs: backoff,
         resumable: preserve,
         preUpgradeFailure,
-        nodeFailoverEligible: !preserve || preUpgradeFailure,
+        nodeFailoverEligible: !preserve || preUpgradeFailure || handshakeTimedOut,
       });
     };
+    ws.onclose = handleSocketClose;
 
     if (prePairedWs) {
       this._setState("handshaking", {

@@ -6891,6 +6891,17 @@ export class ShellApp {
   async _onSessionState(session, ev) {
     if (this.session !== session) return;
 
+    // A retry on the original relay can finish while discovery is still probing.
+    // Invalidate the outstanding catalog check and probes on success or refusal.
+    if (
+      ev.state === "ready" ||
+      ev.state === "auth-error" ||
+      (ev.state === "error" && ev.nodeFailoverEligible !== true)
+    ) {
+      this._connectSeq += 1;
+      this._nodeDiscoveryInFlight = false;
+    }
+
     if (ev.state === "connecting") {
       this._stopCountdown();
       if (!this.appMounted) {
@@ -7175,13 +7186,16 @@ export class ShellApp {
       return;
     }
 
+    const connectSeq = this._connectSeq;
+    const isCurrent = () =>
+      this.session === session && this._connectSeq === connectSeq && !session._closedByUser;
     this._nodeDiscoveryInFlight = true;
     this._lastNodeDiscoveryAt = now;
     try {
       const bridge = getNativeRelayTransport();
       const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
       const catalog = catalogResult.nodes;
-      if (this.session !== session || session.state === "ready") return;
+      if (!isCurrent()) return;
 
       const currentSessionUrl = session.relayUrl || profile.relayUrl;
       const currentSessionPin = session.pin || "";
@@ -7208,7 +7222,7 @@ export class ShellApp {
             keepWinnerSocket: true,
           });
           if (pinnedWinner) {
-            if (this.session !== session || session.state === "ready") {
+            if (!isCurrent()) {
               try {
                 pinnedWinner.ws.close(1000, "cancelled");
               } catch {
@@ -7237,7 +7251,7 @@ export class ShellApp {
         }
       }
 
-      if (this.session !== session || session.state === "ready") return;
+      if (!isCurrent()) return;
       const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
         pin: profile.pin || "",
         trustDomain: profile.trustDomain || "",
@@ -7274,7 +7288,7 @@ export class ShellApp {
         WebSocketImpl: publicWsImpl,
         keepWinnerSocket: true,
       });
-      if (!winner || this.session !== session || session.state === "ready") {
+      if (!winner || !isCurrent()) {
         if (winner?.ws) {
           try {
             winner.ws.close(1000, "cancelled");
@@ -7311,7 +7325,7 @@ export class ShellApp {
         pin: "",
       });
     } finally {
-      if (this.session === session) this._nodeDiscoveryInFlight = false;
+      if (isCurrent()) this._nodeDiscoveryInFlight = false;
     }
   }
 

@@ -6,7 +6,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { CalendarClock, Clock, History, Pencil, Play, Plus } from "lucide-react";
+import {
+  Add01Icon,
+  Clock01Icon,
+  Clock02Icon,
+  Clock04Icon,
+  PencilEdit01Icon,
+  PlayIcon,
+} from "@hugeicons/core-free-icons";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   BottomSheet,
@@ -18,6 +25,7 @@ import {
   useAnchoredPosition,
   useDismissOnOutsidePointer,
   usePortalContainer,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ScheduleRecord, ScheduleTarget } from "@codexhost/shared-contracts/schedules";
 import { formatScheduleTimestamp, formatTriggerSummary } from "./format.ts";
@@ -165,7 +173,7 @@ export function ScheduleQuickPopover({
         <p className={css.emptyText}>{t("quick.unsupported")}</p>
       ) : schedules.length === 0 ? (
         <div className={css.emptyBox}>
-          <Clock size={18} strokeWidth={1.7} className={css.emptyIcon} aria-hidden="true" />
+          <UiIcon icon={Clock01Icon} size={18} className={css.emptyIcon} />
           <p className={css.emptyText}>{emptyText}</p>
         </div>
       ) : (
@@ -205,7 +213,7 @@ export function ScheduleQuickPopover({
                       aria-label={t("card.runNow")}
                       onClick={() => handleRunNow(schedule)}
                     >
-                      <Play size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <UiIcon icon={PlayIcon} size={13} />
                     </button>
                   </Tooltip>
                   <Tooltip label={t("card.runs")} side="top" portal>
@@ -218,7 +226,7 @@ export function ScheduleQuickPopover({
                         schedulesStore.openRunsDrawer(schedule.id);
                       }}
                     >
-                      <History size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <UiIcon icon={Clock02Icon} size={13} />
                     </button>
                   </Tooltip>
                   <Tooltip label={t("card.edit")} side="top" portal>
@@ -231,7 +239,7 @@ export function ScheduleQuickPopover({
                         schedulesStore.openEditEditor(schedule);
                       }}
                     >
-                      <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <UiIcon icon={PencilEdit01Icon} size={13} />
                     </button>
                   </Tooltip>
                   <Switch
@@ -250,7 +258,7 @@ export function ScheduleQuickPopover({
       <div className={css.footer}>
         {state.status !== "unsupported" && (
           <Button variant="outline" size="sm" className={css.createBtn} onClick={handleCreate}>
-            <Plus size={13} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={Add01Icon} size={13} />
             <span>{newLabel}</span>
           </Button>
         )}
@@ -281,11 +289,7 @@ export function ScheduleQuickPopover({
           }}
         >
           <span className={css.iconWrap}>
-            <CalendarClock
-              size={variant === "group-header" ? 14 : 15}
-              strokeWidth={1.7}
-              aria-hidden="true"
-            />
+            <UiIcon icon={Clock04Icon} size={variant === "group-header" ? 14 : 15} />
             {hasAutoPaused && <span className={css.warnDot} aria-hidden="true" />}
           </span>
           {variant === "group-header" && (

@@ -8,16 +8,16 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  ArrowUpRight,
-  CheckCircle2,
-  Clock,
-  PauseCircle,
-  Play,
-  RefreshCw,
-  SkipForward,
-  X,
-  XCircle,
-} from "lucide-react";
+  ArrowUpRight01Icon,
+  Cancel01Icon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  Clock01Icon,
+  NextIcon,
+  PauseCircleIcon,
+  PlayIcon,
+  RefreshIcon,
+} from "@hugeicons/core-free-icons";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   BottomSheet,
@@ -28,6 +28,7 @@ import {
   useModalLayer,
   usePortalContainer,
   usePresenceExit,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ScheduleRecord,
@@ -85,20 +86,20 @@ function RunStatusIcon({ status }: { readonly status: ScheduleRunStatus }): Reac
   switch (status) {
     case "completed":
     case "completed_silent":
-      return <CheckCircle2 size={14} strokeWidth={1.7} aria-hidden="true" />;
+      return <UiIcon icon={CheckmarkCircle02Icon} size={14} />;
     case "failed":
     case "interrupted":
-      return <XCircle size={14} strokeWidth={1.7} aria-hidden="true" />;
+      return <UiIcon icon={CancelCircleIcon} size={14} />;
     case "running":
-      return <Play size={13} strokeWidth={1.7} aria-hidden="true" />;
+      return <UiIcon icon={PlayIcon} size={13} />;
     case "queued":
-      return <Clock size={14} strokeWidth={1.7} aria-hidden="true" />;
+      return <UiIcon icon={Clock01Icon} size={14} />;
     case "skipped_missed":
     case "skipped_busy":
     case "skipped_target_gone":
-      return <SkipForward size={14} strokeWidth={1.7} aria-hidden="true" />;
+      return <UiIcon icon={NextIcon} size={14} />;
     default:
-      return <PauseCircle size={14} strokeWidth={1.7} aria-hidden="true" />;
+      return <UiIcon icon={PauseCircleIcon} size={14} />;
   }
 }
 
@@ -194,7 +195,7 @@ export function ScheduleRunsDrawer({
     if (runs.length === 0) {
       return (
         <div className={css.stateBox}>
-          <Clock size={22} strokeWidth={1.7} className={css.emptyIcon} aria-hidden="true" />
+          <UiIcon icon={Clock01Icon} size={22} className={css.emptyIcon} />
           <p className={css.stateText}>{t("runs.empty")}</p>
         </div>
       );
@@ -247,7 +248,7 @@ export function ScheduleRunsDrawer({
                   {clickable && (
                     <span className={css.jumpHint}>
                       <span>{jumpLabel}</span>
-                      <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <UiIcon icon={ArrowUpRight01Icon} size={13} />
                     </span>
                   )}
                 </div>
@@ -325,11 +326,10 @@ export function ScheduleRunsDrawer({
                   void schedulesStore.loadRuns(activeSchedule.id).catch(() => undefined);
                 }}
               >
-                <RefreshCw
+                <UiIcon
+                  icon={RefreshIcon}
                   size={15}
-                  strokeWidth={1.7}
                   className={refreshing ? css.spinning : undefined}
-                  aria-hidden="true"
                 />
               </Button>
             </div>
@@ -373,11 +373,10 @@ export function ScheduleRunsDrawer({
                 void schedulesStore.loadRuns(activeSchedule.id).catch(() => undefined);
               }}
             >
-              <RefreshCw
+              <UiIcon
+                icon={RefreshIcon}
                 size={15}
-                strokeWidth={1.7}
                 className={refreshing ? css.spinning : undefined}
-                aria-hidden="true"
               />
             </button>
             <button
@@ -386,7 +385,7 @@ export function ScheduleRunsDrawer({
               aria-label={t("runs.close")}
               onClick={onClose}
             >
-              <X size={16} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={Cancel01Icon} size={16} />
             </button>
           </div>
         </header>

@@ -16,7 +16,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { Bell, BellOff } from "lucide-react";
+import { Notification01Icon, NotificationOff01Icon } from "@hugeicons/core-free-icons";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -44,6 +44,7 @@ import {
   usePresenceExit,
   type MenuEntry,
   type ResponseAnnotationTrayItem,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canUploadGroupAttachments,
@@ -1545,16 +1546,14 @@ export const GroupComposer = memo(function GroupComposer({
                       disabled={sending}
                       onClick={() => setReplyWake((prev) => !prev)}
                     >
-                      {replyWake ? (
-                        <Bell size={11} className={css.replyWakeIcon} aria-hidden="true" />
-                      ) : (
-                        <BellOff size={11} className={css.replyWakeIcon} aria-hidden="true" />
-                      )}
+                      <UiIcon
+                        icon={replyWake ? Notification01Icon : NotificationOff01Icon}
+                        size={11}
+                        className={css.replyWakeIcon}
+                      />
                       <span className={css.replyWakeLabel}>
                         {replyWake
-                          ? t("composer.replyWakeOn", {
-                              name: replyTargetActiveMember.displayName,
-                            })
+                          ? t("composer.replyWakeOn", { name: replyTargetActiveMember.displayName })
                           : t("composer.replyWakeOff")}
                       </span>
                     </button>

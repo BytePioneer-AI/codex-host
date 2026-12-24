@@ -5,8 +5,8 @@
  * isolation) and renders a compact 3-column adaptive card grid with soft status badges.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Globe, RefreshCw } from "lucide-react";
-import { Button, Skeleton } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Globe02Icon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { Button, Skeleton, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   WebAccessState,
@@ -186,7 +186,9 @@ export function OfficialRelayNodesPanel({
   const adapter = useConnectDevicesAdapter();
   const propOfficialNodes = filterOfficialNodes(relay.v2Nodes);
   const canQueryOfficialDirectory = !blocked && relay.kind !== "self-hosted";
-  const [cachedNodes, setCachedNodes] = useState<WebRelayV2Node[] | undefined>(undefined);
+  const [cachedSnapshot, setCachedSnapshot] = useState<
+    { readonly seq: number; readonly nodes: WebRelayV2Node[] } | undefined
+  >(undefined);
   const [autoProbing, setAutoProbing] = useState(false);
   const [probingNodes, setProbingNodes] = useState(false);
   const [healthHistory, setHealthHistory] = useState<
@@ -194,6 +196,26 @@ export function OfficialRelayNodesPanel({
   >(() => getFreshCachedHealthHistory() ?? new Map());
   const autoProbedRef = useRef(false);
   const mountedRef = useRef(true);
+  const onProbeNodesRef = useRef(onProbeNodes);
+  const onRefreshRef = useRef(onRefresh);
+  const snapshotSeqRef = useRef(relay.v2Nodes !== undefined ? 1 : 0);
+  const lastPropNodesRef = useRef<readonly WebRelayV2Node[] | undefined>(relay.v2Nodes);
+  const lastPropSeqRef = useRef(relay.v2Nodes !== undefined ? 1 : 0);
+
+  if (relay.v2Nodes !== undefined) {
+    if (lastPropSeqRef.current === 0 || relay.v2Nodes !== lastPropNodesRef.current) {
+      snapshotSeqRef.current += 1;
+      lastPropSeqRef.current = snapshotSeqRef.current;
+      lastPropNodesRef.current = relay.v2Nodes;
+    }
+  } else if (lastPropNodesRef.current !== undefined) {
+    lastPropNodesRef.current = undefined;
+  }
+
+  useEffect(() => {
+    onProbeNodesRef.current = onProbeNodes;
+    onRefreshRef.current = onRefresh;
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -205,8 +227,13 @@ export function OfficialRelayNodesPanel({
   const propMissingRtt = propOfficialNodes.some(
     (node) => resolveNodeStatus(node) !== "unavailable" && node.rttMs === undefined,
   );
+  const cachedNodes =
+    cachedSnapshot !== undefined && cachedSnapshot.nodes.length > 0
+      ? cachedSnapshot.nodes
+      : undefined;
+  const cachedIsNewer = cachedNodes !== undefined && cachedSnapshot!.seq > lastPropSeqRef.current;
   const officialNodes =
-    propOfficialNodes.length > 0 && (!propMissingRtt || cachedNodes === undefined)
+    propOfficialNodes.length > 0 && (!propMissingRtt || cachedNodes === undefined) && !cachedIsNewer
       ? propOfficialNodes
       : (cachedNodes ?? propOfficialNodes);
   const showCluster = officialNodes.length >= 2;
@@ -217,18 +244,20 @@ export function OfficialRelayNodesPanel({
     if (!canQueryOfficialDirectory || !needsInitialProbe || autoProbedRef.current) {
       return;
     }
-    const probeRunner = onProbeNodes
-      ? () => onProbeNodes()
+    const probeCallback = onProbeNodesRef.current;
+    const probeRunner = probeCallback
+      ? () => probeCallback()
       : adapter.accessToken.probeRelayNodes
         ? () =>
             adapter.accessToken.probeRelayNodes!().then((nodes) => {
-              onRefresh();
+              onRefreshRef.current();
               return nodes;
             })
         : undefined;
     if (!probeRunner) return;
 
     autoProbedRef.current = true;
+    const probeSeq = (snapshotSeqRef.current += 1);
     let cancelled = false;
     setAutoProbing(true);
 
@@ -236,14 +265,17 @@ export function OfficialRelayNodesPanel({
       .then((result) => {
         if (cancelled || !mountedRef.current) return;
         if (Array.isArray(result)) {
-          setCachedNodes(filterOfficialNodes(result));
+          const nextNodes = filterOfficialNodes(result);
+          setCachedSnapshot((prev) =>
+            prev !== undefined && prev.seq > probeSeq ? prev : { seq: probeSeq, nodes: nextNodes },
+          );
         }
       })
       .catch(() => {
         // Silently hide node showcase when directory probe fails.
       })
       .finally(() => {
-        if (!cancelled && mountedRef.current) {
+        if (mountedRef.current) {
           setAutoProbing(false);
         }
       });
@@ -251,7 +283,7 @@ export function OfficialRelayNodesPanel({
     return () => {
       cancelled = true;
     };
-  }, [adapter, canQueryOfficialDirectory, needsInitialProbe, onProbeNodes, onRefresh]);
+  }, [adapter, canQueryOfficialDirectory, needsInitialProbe]);
 
   // Fetch optional 24-bucket health history silently when multi-node cards are displayed
   // (deduplicated and cached for 5 minutes to avoid redundant requests across settings visits).
@@ -285,6 +317,7 @@ export function OfficialRelayNodesPanel({
   const handleRetestNodes = (): void => {
     if (probingNodes || autoProbing || busy) return;
     setProbingNodes(true);
+    const probeSeq = (snapshotSeqRef.current += 1);
     const runProbe = onProbeNodes
       ? onProbeNodes()
       : adapter.accessToken.probeRelayNodes
@@ -297,7 +330,10 @@ export function OfficialRelayNodesPanel({
       .then((result) => {
         if (!mountedRef.current) return;
         if (Array.isArray(result)) {
-          setCachedNodes(filterOfficialNodes(result));
+          const nextNodes = filterOfficialNodes(result);
+          setCachedSnapshot((prev) =>
+            prev !== undefined && prev.seq > probeSeq ? prev : { seq: probeSeq, nodes: nextNodes },
+          );
         }
       })
       .catch(() => undefined)
@@ -318,7 +354,7 @@ export function OfficialRelayNodesPanel({
       >
         <div className={css.header}>
           <div className={css.headerTitle}>
-            <Globe size={13} strokeWidth={1.7} className={css.headerIcon} aria-hidden="true" />
+            <UiIcon icon={Globe02Icon} size={13} className={css.headerIcon} />
             <span className={css.headerLabel}>{t("connectDevices.relay.v2NodesTitle")}</span>
           </div>
           <Skeleton width={70} height={22} radius="var(--dsw-radius-sm)" />
@@ -347,7 +383,7 @@ export function OfficialRelayNodesPanel({
     <div className={css.root} data-relay-v2-nodes="">
       <div className={css.header} title={t("connectDevices.relay.v2NodesAutoNote")}>
         <div className={css.headerTitle}>
-          <Globe size={13} strokeWidth={1.7} className={css.headerIcon} aria-hidden="true" />
+          <UiIcon icon={Globe02Icon} size={13} className={css.headerIcon} />
           <span className={css.headerLabel}>{t("connectDevices.relay.v2NodesTitle")}</span>
           <span className={css.countPill}>
             {t("connectDevices.relay.v2NodesCount", { count: officialNodes.length })}
@@ -363,11 +399,10 @@ export function OfficialRelayNodesPanel({
           data-relay-v2-retest=""
           onClick={handleRetestNodes}
         >
-          <RefreshCw
+          <UiIcon
+            icon={RefreshIcon}
             size={12}
-            strokeWidth={1.7}
             className={probingNodes || autoProbing ? css.spin : undefined}
-            aria-hidden="true"
           />
           <span>{t("connectDevices.relay.v2NodesRetest")}</span>
         </Button>

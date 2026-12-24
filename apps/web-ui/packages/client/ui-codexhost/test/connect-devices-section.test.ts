@@ -644,6 +644,218 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     expect(parsed.get("sg-1")?.slice(-3)).toEqual(["ok", "down", "unknown"]);
   });
 
+  it("does not cancel an in-flight auto-probe when parent callbacks change and clears loading state", async () => {
+    const probedNodes = [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        label: "Hong Kong",
+        tier: "official" as const,
+        healthy: true,
+        status: "healthy" as const,
+        rttMs: 42,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        label: "Japan",
+        tier: "official" as const,
+        healthy: true,
+        status: "healthy" as const,
+        rttMs: 88,
+      },
+    ];
+    let resolveProbe!: (nodes: typeof probedNodes) => void;
+    const firstProbe = vi.fn(
+      () =>
+        new Promise<typeof probedNodes>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const secondProbe = vi.fn().mockResolvedValue([]);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string, vars?: Record<string, unknown>) => {
+      const template = zh[key as keyof typeof zh] ?? key;
+      if (!vars) return template;
+      return Object.entries(vars).reduce(
+        (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+        template,
+      );
+    }) as Parameters<typeof RelayControl>[0]["t"];
+
+    const baseRelay = {
+      state: { status: "off" as const },
+      enabled: false,
+      kind: "official" as const,
+      protocol: "v2" as const,
+      officialHost: "relay.chost.dev",
+      v2OfficialUrl: "https://ws.chost.dev",
+      v2OfficialWebEntryUrl: "https://app.chost.dev",
+    };
+
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes: firstProbe,
+          relay: baseRelay,
+          t,
+        }),
+      );
+    });
+
+    expect(firstProbe).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-relay-v2-nodes-skeleton]")).not.toBeNull();
+
+    // Parent re-renders with new inline callbacks while the initial probe is still pending.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes: secondProbe,
+          relay: { ...baseRelay },
+          t,
+        }),
+      );
+    });
+
+    expect(secondProbe).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveProbe(probedNodes);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector("[data-relay-v2-nodes-skeleton]")).toBeNull();
+    expect(container.querySelector("[data-relay-v2-nodes-grid]")).not.toBeNull();
+    expect(container.querySelector("[data-relay-v2-retest]")?.getAttribute("aria-busy")).toBe(
+      "false",
+    );
+    expect(container.querySelector('[data-relay-v2-node-row="hk-1"]')?.textContent).toContain(
+      "42 ms",
+    );
+  });
+
+  it("prefers newer manual re-test results over stale complete props until a newer refresh snapshot arrives", async () => {
+    const initialPropNodes = [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        label: "Hong Kong",
+        tier: "official" as const,
+        healthy: true,
+        status: "healthy" as const,
+        rttMs: 42,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        label: "Japan",
+        tier: "official" as const,
+        healthy: true,
+        status: "healthy" as const,
+        rttMs: 119,
+      },
+    ];
+    const retestNodes = initialPropNodes.map((n) => (n.id === "hk-1" ? { ...n, rttMs: 36 } : n));
+    const refreshedNodes = [
+      { ...initialPropNodes[0]!, rttMs: 55 },
+      { ...initialPropNodes[1]!, status: "busy" as const, rttMs: 132 },
+    ];
+    const onProbeNodes = vi.fn().mockResolvedValueOnce(retestNodes);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string, vars?: Record<string, unknown>) => {
+      const template = zh[key as keyof typeof zh] ?? key;
+      if (!vars) return template;
+      return Object.entries(vars).reduce(
+        (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+        template,
+      );
+    }) as Parameters<typeof RelayControl>[0]["t"];
+
+    const baseRelay = {
+      state: { status: "off" as const },
+      enabled: false,
+      kind: "official" as const,
+      protocol: "v2" as const,
+      officialHost: "relay.chost.dev",
+      v2OfficialUrl: "https://ws.chost.dev",
+      v2OfficialWebEntryUrl: "https://app.chost.dev",
+    };
+
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: { ...baseRelay, v2Nodes: initialPropNodes },
+          t,
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-relay-v2-node-row="hk-1"]')?.textContent).toContain(
+      "42 ms",
+    );
+
+    const retestBtn = container.querySelector("[data-relay-v2-retest]") as HTMLButtonElement;
+    await act(async () => {
+      retestBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Even while propOfficialNodes still carries the old complete RTT snapshot (e.g. refresh failed),
+    // the newer manual re-test result wins.
+    expect(container.querySelector('[data-relay-v2-node-row="hk-1"]')?.textContent).toContain(
+      "36 ms",
+    );
+
+    // Once a subsequent refresh delivers a newer v2Nodes snapshot, catalog and status updates apply.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: { ...baseRelay, v2Nodes: refreshedNodes },
+          t,
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-relay-v2-node-row="hk-1"]')?.textContent).toContain(
+      "55 ms",
+    );
+    expect(
+      container.querySelector('[data-relay-v2-node-row="jp-1"]')?.getAttribute("data-node-status"),
+    ).toBe("busy");
+  });
+
   it("hides multi-node UI for single-node catalogs and preserves self-hosted privacy isolation", () => {
     const onProbeNodes = vi.fn().mockResolvedValue([]);
     const fetchMock = vi.fn();

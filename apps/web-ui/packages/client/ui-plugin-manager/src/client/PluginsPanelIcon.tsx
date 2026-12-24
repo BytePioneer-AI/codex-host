@@ -1,7 +1,8 @@
 /** The sidebar's Plugins entry icon; the sidebar owns the button, label, and selected state around it. */
 
 import type { ReactNode } from "react";
-import { Blocks } from "lucide-react";
+import { PuzzleIcon } from "@hugeicons/core-free-icons";
+import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 
@@ -11,5 +12,5 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
  * @returns the icon element.
  */
 export function PluginsPanelIcon({ size }: PropsRuntime<"sidebar.panellist">): ReactNode {
-  return <Blocks size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />;
+  return <UiIcon icon={PuzzleIcon} size={size <= 16 ? 16 : 17} />;
 }

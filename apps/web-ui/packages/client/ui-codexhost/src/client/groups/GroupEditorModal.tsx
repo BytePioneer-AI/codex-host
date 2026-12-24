@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Users } from "lucide-react";
+import { UserMultiple02Icon } from "@hugeicons/core-free-icons";
 import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
 import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -51,6 +51,7 @@ import {
   Switch,
   Tooltip,
   type SlidingTabOption,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -2730,12 +2731,7 @@ function GroupEditorModalContent({
                   </div>
                   {existingMembers.length === 0 && selected.length === 0 ? (
                     <div className={css.rosterEmpty}>
-                      <Users
-                        size={28}
-                        strokeWidth={1.7}
-                        className={css.rosterEmptyIcon}
-                        aria-hidden="true"
-                      />
+                      <UiIcon icon={UserMultiple02Icon} size={28} className={css.rosterEmptyIcon} />
                       <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
                     </div>
                   ) : existingMembers.length > 0 ? (

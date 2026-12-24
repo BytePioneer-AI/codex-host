@@ -1,0 +1,17 @@
+{
+  "failed": "No se puede mostrar el PDF: {message}",
+  "loading": "Renderizando documento…",
+  "pageImage": "Página {page} del PDF",
+  "password": "Este PDF requiere contraseña; no se admite la vista previa de archivos protegidos.",
+  "rendering": "Renderizando página…",
+  "retry": "Reintentar",
+  "title": "PDF",
+  "unsupported": "La vista previa de PDF requiere el contenido completo del archivo.",
+  "workerFailed": "El proceso de renderizado de PDF no pudo continuar. Reintenta.",
+  "zoomControls": "Controles de zoom",
+  "zoomFitWidth": "Ajustar al ancho",
+  "zoomIn": "Acercar",
+  "zoomMenu": "Elegir zoom",
+  "zoomOut": "Alejar",
+  "zoomValue": "{percent}%"
+}

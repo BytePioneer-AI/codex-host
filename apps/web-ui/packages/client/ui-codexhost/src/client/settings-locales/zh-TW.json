@@ -598,6 +598,8 @@
   "notifications.mobile.needsAttention": "等待處理",
   "notifications.mobile.running": "執行中",
   "notifications.mobile.runningCount": "{count} 個任務執行中",
+  "notifications.muteChildren": "靜音子對話通知",
+  "notifications.muteChildrenDescription": "這也會一併靜音來自子對話的核准請求與提問。",
   "notifications.needs-install": "在 iPhone / iPad 上，請先把 CodexHost 新增到主螢幕（分享 → 新增到主螢幕），再在那裡開啟通知。",
   "notifications.off": "一輪結束或 Agent 需要你時，在這臺裝置上收到通知。",
   "notifications.on": "一輪結束、需要核准或回答問題時，會通知這臺裝置。",

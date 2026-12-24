@@ -1,0 +1,14 @@
+{
+  "confirm.acknowledge": "위험을 이해했으며 계속 진행합니다",
+  "confirm.cancel": "취소",
+  "confirm.description": "전체 액세스를 사용하면 새 Session에서 확인 단계를 줄이고 민감한 작업, 파일 변경 또는 외부 명령을 포함한 더 많은 작업을 직접 수행할 수 있습니다. 후속 작업을 신뢰하는 경우에만 사용하세요.",
+  "confirm.enable": "전체 액세스 활성화",
+  "confirm.title": "전체 액세스를 활성화할까요?",
+  "description": "새 Session의 기본 권한 모드를 선택하세요",
+  "loading": "불러오는 중",
+  "preset.fullAccess": "전체 액세스",
+  "preset.readOnly": "읽기 전용",
+  "preset.workspaceWrite": "워크스페이스 쓰기",
+  "title": "권한",
+  "unavailable": "사용 불가"
+}

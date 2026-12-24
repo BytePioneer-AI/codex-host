@@ -1,6 +1,15 @@
 import { useSyncExternalStore } from "react";
-import { AudioLines, LoaderCircle, Mic, MicOff, RotateCw, Volume2, VolumeX, X } from "lucide-react";
-import { Button, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  AudioLinesIcon,
+  Cancel01Icon,
+  LoaderCircleIcon,
+  Mic01Icon,
+  MicOff01Icon,
+  RotateCwIcon,
+  VolumeHighIcon,
+  VolumeOffIcon,
+} from "@hugeicons/core-free-icons";
+import { Button, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { LazyVoiceInput } from "../voice-input-loader.ts";
@@ -102,22 +111,22 @@ export function RealtimeVoiceControls({
           ? "realtimeVoice.connecting"
           : "realtimeVoice.start",
   );
-  const Icon =
+  const actionIcon =
     phase === "stopFailed"
-      ? RotateCw
+      ? RotateCwIcon
       : phase === "ending"
-        ? LoaderCircle
+        ? LoaderCircleIcon
         : connecting
-          ? X
-          : AudioLines;
+          ? Cancel01Icon
+          : AudioLinesIcon;
   const microphoneLabel = t(
     microphoneMuted ? "realtimeVoice.unmuteMicrophone" : "realtimeVoice.muteMicrophone",
   );
   const speakerLabel = t(
     speakerMuted ? "realtimeVoice.unmuteSpeaker" : "realtimeVoice.muteSpeaker",
   );
-  const MicIcon = microphoneMuted ? MicOff : Mic;
-  const SpeakerIcon = speakerMuted ? VolumeX : Volume2;
+  const micIcon = microphoneMuted ? MicOff01Icon : Mic01Icon;
+  const speakerIcon = speakerMuted ? VolumeOffIcon : VolumeHighIcon;
   return (
     <div
       className={css.controls}
@@ -126,7 +135,7 @@ export function RealtimeVoiceControls({
     >
       {connecting && (
         <span className={css.indicator} aria-hidden="true">
-          <LoaderCircle className={css.spinner} size={16} strokeWidth={1.7} />
+          <UiIcon icon={LoaderCircleIcon} className={css.spinner} size={16} />
         </span>
       )}
       {connected ? (
@@ -149,7 +158,7 @@ export function RealtimeVoiceControls({
             disabled={phase === "ending" || (phase === "idle" && startDisabled)}
             onClick={() => toggleRealtimeVoice(sessionId)}
           >
-            <Icon size={16} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={actionIcon} size={16} />
           </Button>
         </Tooltip>
       )}
@@ -164,7 +173,7 @@ export function RealtimeVoiceControls({
               aria-pressed={speakerMuted}
               onClick={() => realtimeVoice.toggleSpeaker(sessionId)}
             >
-              <SpeakerIcon size={16} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={speakerIcon} size={16} />
             </Button>
           </Tooltip>
           <Tooltip portal side="top" label={microphoneLabel}>
@@ -176,7 +185,7 @@ export function RealtimeVoiceControls({
               aria-pressed={microphoneMuted}
               onClick={() => realtimeVoice.toggleMicrophone(sessionId)}
             >
-              <MicIcon size={16} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={micIcon} size={16} />
             </Button>
           </Tooltip>
         </>
@@ -209,7 +218,7 @@ export function RealtimeVoiceEndAction({
           aria-label={label}
           onClick={() => realtimeVoice.stopSession(sessionId)}
         >
-          <X size={16} strokeWidth={1.7} aria-hidden="true" />
+          <UiIcon icon={Cancel01Icon} size={16} />
         </button>
       </Tooltip>
     </>

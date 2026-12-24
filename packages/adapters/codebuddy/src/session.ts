@@ -613,6 +613,10 @@ export class CodeBuddySession implements HarnessSession {
       this.profile,
       this.#configurationRequest(),
       this.environment,
+      (intermediate) => {
+        this.#assertClient(generation);
+        this.#apply(intermediate);
+      },
     );
     this.#assertClient(generation);
     this.#apply(confirmed);

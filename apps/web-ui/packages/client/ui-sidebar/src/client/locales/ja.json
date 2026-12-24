@@ -1,0 +1,13 @@
+{
+  "history.back": "戻る",
+  "history.forward": "進む",
+  "panels.customizeHeading": "サイドバーに表示",
+  "panels.label": "グローバルパネル",
+  "panels.settings.description": "サイドバーに常時表示するグローバル項目を選択します。非表示にした項目はここ、またはサイドバー上部のナビゲーション領域を右クリックして復元できます。",
+  "panels.settings.reset": "デフォルトに戻す",
+  "panels.settings.title": "サイドバーのナビゲーション項目",
+  "session.new": "新しいセッション",
+  "session.new.label": "新しいセッション",
+  "toggle.collapse": "サイドバーを折りたたむ",
+  "toggle.open": "サイドバーを開く"
+}

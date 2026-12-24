@@ -1,11 +1,12 @@
 /** Collapsible Android APK and iOS Safari Home Screen guidance for mobile access. */
 import { useId, useState, type ReactNode } from "react";
-import { ChevronDown, Download, ExternalLink } from "lucide-react";
+import { ArrowDown01Icon, Download04Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   SettingsRow,
   Tag,
   settingsControlStyles,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { QrCode } from "./QrCode.tsx";
@@ -38,9 +39,9 @@ export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] 
           aria-label={t("connectDevices.mobile.title")}
           onClick={() => setOpen((prev) => !prev)}
         >
-          <ChevronDown
+          <UiIcon
+            icon={ArrowDown01Icon}
             size={15}
-            strokeWidth={1.7}
             className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
           />
         </Button>
@@ -65,9 +66,9 @@ export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] 
                     target="_blank"
                     rel="noreferrer"
                   >
-                    <Download size={14} strokeWidth={1.7} />
+                    <UiIcon icon={Download04Icon} size={14} />
                     <span>{t("connectDevices.mobile.androidDownload")}</span>
-                    <ExternalLink size={13} strokeWidth={1.7} />
+                    <UiIcon icon={LinkSquare02Icon} size={13} />
                   </a>
                   <Button
                     variant="outline"
@@ -83,9 +84,9 @@ export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] 
                           : "connectDevices.mobile.showDownloadQr",
                       )}
                     </span>
-                    <ChevronDown
+                    <UiIcon
+                      icon={ArrowDown01Icon}
                       size={14}
-                      strokeWidth={1.7}
                       className={
                         apkQrOpen
                           ? settingsControlStyles.chevronOpen

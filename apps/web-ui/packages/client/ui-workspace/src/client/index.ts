@@ -538,25 +538,47 @@ export function apply(ctx: Context): void {
       });
     },
   });
-  // One Host write archives the whole delegation tree; descendants left alone are counted.
+  // A Host without the tree cascade answers `session/archive-invalid` and takes the per-Session loop.
   const runArchive = async (
     sessionId: SessionId,
-    includeChildren: boolean,
+    children: readonly SessionId[],
     stopActivity = false,
   ): Promise<void> => {
-    const result = await uiWorkspace.archiveSession(sessionId, {
-      stopActivity,
-      ...(includeChildren ? { scope: "tree" as const } : {}),
-    });
+    let failedChildren = 0;
+    try {
+      const result = await uiWorkspace.archiveSession(sessionId, {
+        stopActivity,
+        ...(children.length ? { scope: "tree" as const } : {}),
+      });
+      failedChildren = result.failedSessionIds?.length ?? 0;
+    } catch (reason) {
+      if (
+        !(reason instanceof Error) ||
+        reason.name !== "WorkspaceArchiveError" ||
+        (reason as WorkspaceArchiveError).rpcError.code !== "session/archive-invalid"
+      )
+        throw reason;
+      await uiWorkspace.archiveSession(sessionId, { stopActivity });
+      for (const child of children) {
+        if (workspaces.list.getSnapshot().archivedSessionIds.includes(child)) continue;
+        try {
+          const list = sessions.list.getSnapshot();
+          if (list.byId[child]?.running || runningSubagentsInThreadSubtree(list, child, []).length)
+            throw new Error("Child Session is active");
+          await uiWorkspace.archiveSession(child);
+        } catch {
+          failedChildren++;
+        }
+      }
+    }
     const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
-    const failedChildren = result.failedSessionIds?.length ?? 0;
     notify(
       archived
         ? { kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren }
         : { kind: "deleted", ...(failedChildren > 0 ? { failedChildren } : {}) },
     );
   };
-  const requestArchive = (sessionId: SessionId, includeChildren: boolean): void => {
+  const requestArchive = (sessionId: SessionId, children: readonly SessionId[]): void => {
     const list = sessions.list.getSnapshot();
     const summary = list.byId[sessionId];
     const displayTitle = summary?.displayTitle ?? sessionId;
@@ -565,16 +587,16 @@ export function apply(ctx: Context): void {
       archiveRequest.set({
         sessionId,
         displayTitle,
-        includeChildren,
+        children,
         activity: subagents.length ? [{ kind: "subagent", items: subagents }] : [],
         ...(summary?.running ? { runningThreads: [{ id: sessionId, title: displayTitle }] } : {}),
       });
       return;
     }
-    void runArchive(sessionId, includeChildren).catch((reason: unknown) => {
+    void runArchive(sessionId, children).catch((reason: unknown) => {
       const activity = activeSessionRefusal(reason);
       if (activity !== undefined) {
-        archiveRequest.set({ sessionId, displayTitle, activity, includeChildren });
+        archiveRequest.set({ sessionId, displayTitle, activity, children });
       } else {
         notify({
           kind: "archiveFailed",
@@ -589,7 +611,7 @@ export function apply(ctx: Context): void {
       const list = sessions.list.getSnapshot();
       const children = archiveCandidates(list, sessionId, archivedSet.getSnapshot());
       if (!children.length) {
-        requestArchive(sessionId, false);
+        requestArchive(sessionId, []);
         return;
       }
       archiveChildrenRequest.set({
@@ -615,7 +637,10 @@ export function apply(ctx: Context): void {
     choose(request, includeChildren) {
       if (archiveChildrenRequest.getSnapshot() !== request) return;
       archiveChildrenRequest.set(null);
-      requestArchive(request.sessionId, includeChildren);
+      requestArchive(
+        request.sessionId,
+        includeChildren ? request.children.map(({ id }) => id) : [],
+      );
     },
   });
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
@@ -623,8 +648,7 @@ export function apply(ctx: Context): void {
     settleSessionArchive: () => {
       archiveRequest.set(null);
     },
-    stopAndArchiveSession: (sessionId, includeChildren = false) =>
-      runArchive(sessionId, includeChildren, true),
+    stopAndArchiveSession: (sessionId, children = []) => runArchive(sessionId, children, true),
   });
   const deleteInjected = (): DeleteSessionInjected => ({
     requestSessionDelete: (sessionId) => {

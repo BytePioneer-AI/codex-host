@@ -4672,6 +4672,12 @@ export class ChSessions {
                 "The requested archive state was not confirmed.",
               );
           } else {
+            // Fork children the catalog has discovered join the delegation tree.
+            const extraParents: Record<string, string> = {};
+            for (const row of this.rows.values()) {
+              const parent = this.archiveForkParent(row);
+              if (parent && parent !== row.id) extraParents[row.id] = parent;
+            }
             try {
               await this.tree.archive(
                 id,
@@ -4690,6 +4696,7 @@ export class ChSessions {
                   }
                   await this.setArchived(member, archived);
                 },
+                extraParents,
               );
             } catch (error) {
               if (

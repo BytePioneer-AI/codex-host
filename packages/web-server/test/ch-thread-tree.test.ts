@@ -587,6 +587,27 @@ it("leaves a loaded running descendant out of a Workspace tree archive", async (
   );
 });
 
+it("archives discovered unpinned Fork children with a Workspace tree archive", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  nativeCodex(host);
+  for (const id of ["root", "native-fork", "native-fork-child", "native-pinned-fork"]) add(id);
+  add("native-fork").forkedFromId = "root";
+  add("native-pinned-fork").forkedFromId = "root";
+  host.parents = { "native-fork-child": "native-fork" };
+  host.pinnedIds = ["native-pinned-fork"];
+  await list();
+  const result = await call<{ archivedSessionIds: string[]; failedSessionIds?: string[] }>(
+    "workspace/archiveSession",
+    { sessionId: "root", scope: "tree" },
+  );
+  assert.deepEqual(result.archivedSessionIds, ["native-fork", "native-fork-child", "root"]);
+  assert.equal(result.failedSessionIds, undefined);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "native-fork", "native-fork-child"],
+  );
+});
+
 it("refreshes the catalog once per cascade rather than once per descendant", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   add("root");

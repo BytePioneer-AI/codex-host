@@ -64,6 +64,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       readonly sessionId: SessionId;
       readonly beforeSessionId?: SessionId;
     };
+    /** The request names an archive scope this backend does not serve; nothing was written. */
+    "session/archive-invalid": {};
     /** The verb needs an interaction the composed backend does not serve. */
     "directory-picker/unavailable": { readonly capability: string };
     /** The target is not fully qualified, or the backend cannot list it. */

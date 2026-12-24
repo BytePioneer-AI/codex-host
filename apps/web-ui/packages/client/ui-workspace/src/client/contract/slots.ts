@@ -651,8 +651,7 @@ export interface SessionArchiveConfirmRequest {
   activity: readonly SessionActivity[];
   /** Running display-tree members, including the selected parent when active. */
   runningThreads?: readonly { id: string; title: string }[];
-  /** Whether confirming also archives the delegation tree. */
-  includeChildren?: boolean;
+  children?: readonly SessionId[];
 }
 
 /**
@@ -671,7 +670,7 @@ export interface SessionArchiveConfirmInjected {
    * the archive set is durable (the stops settle in the background) and
    * raises the stopped-and-archived notice.
    */
-  stopAndArchiveSession: (sessionId: SessionId, includeChildren?: boolean) => Promise<void>;
+  stopAndArchiveSession: (sessionId: SessionId, children?: readonly SessionId[]) => Promise<void>;
 }
 
 /** Clipboard action uses list metadata only. */

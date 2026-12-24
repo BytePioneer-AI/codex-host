@@ -70,6 +70,45 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
     expect(model.getSnapshot().pinnedSessionIds).toEqual(["child"]);
   });
+
+  it("waits for a pending write with other options instead of borrowing its result", async () => {
+    type Reply = {
+      ok: true;
+      value: { archivedSessionIds: string[]; failedSessionIds?: string[] };
+    };
+    const calls: string[] = [];
+    let release = (_reply: Reply) => {};
+    const archiveSession = vi.fn((request: { scope: string }): Promise<Reply> => {
+      calls.push(request.scope);
+      return request.scope === "single"
+        ? new Promise<Reply>((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve({
+            ok: true,
+            value: { archivedSessionIds: ["root", "child"], failedSessionIds: ["grandchild"] },
+          });
+    });
+    const model = new ClientWorkspaceModel(createRemoteStub({ archiveSession }));
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: ["child"] });
+
+    const single = model.archiveSession(session("root"));
+    await Promise.resolve(); // The single write has reached the remote and is parked there.
+    const tree = model.archiveSession(session("root"), { scope: "tree" });
+    expect(calls).toEqual(["single"]);
+
+    release({ ok: true, value: { archivedSessionIds: ["root"] } });
+    const [first, second] = await Promise.all([single, tree]);
+
+    expect(calls).toEqual(["single", "tree"]);
+    expect(first).toEqual({ ok: true, value: { archivedSessionIds: ["root"] } });
+    expect(second).toEqual({
+      ok: true,
+      value: { archivedSessionIds: ["root", "child"], failedSessionIds: ["grandchild"] },
+    });
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root", "child"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
 });
 
 describe("ClientWorkspaceModel removedIds lifecycle", () => {

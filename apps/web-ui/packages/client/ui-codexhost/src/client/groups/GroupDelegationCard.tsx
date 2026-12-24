@@ -1,7 +1,6 @@
 import { useId, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import type { WatchSetMemberState } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconChevronDownOutlineRegular,
@@ -46,8 +45,11 @@ function cardDotState(tone: GroupDelegationCardTone): StateDotState {
   }
 }
 
-function itemDotState(state: WatchSetMemberState): StateDotState {
-  switch (state) {
+function itemDotState(
+  item: Pick<GroupDelegationCardItem, "state" | "staleNeedsInput">,
+): StateDotState {
+  if (item.state === "needsInput" && item.staleNeedsInput === true) return "idle";
+  switch (item.state) {
     case "running":
       return "ongoing";
     case "pending":
@@ -66,8 +68,9 @@ function itemDotState(state: WatchSetMemberState): StateDotState {
   }
 }
 
-function itemTagTone(state: WatchSetMemberState): TagTone {
-  switch (state) {
+function itemTagTone(item: Pick<GroupDelegationCardItem, "state" | "staleNeedsInput">): TagTone {
+  if (item.state === "needsInput" && item.staleNeedsInput === true) return "neutral";
+  switch (item.state) {
     case "running":
       return "info";
     case "completed":
@@ -93,7 +96,11 @@ function itemStatusLabel(
 ): string {
   switch (item.state) {
     case "needsInput":
-      return t("delegation.state.needsInput");
+      return t(
+        item.staleNeedsInput === true
+          ? "delegation.state.needsInputResolved"
+          : "delegation.state.needsInput",
+      );
     case "running":
       return t("delegation.state.running");
     case "pending":
@@ -232,10 +239,7 @@ export function GroupDelegationCard({
                   onClick={handleRowClick}
                 >
                   <span className={css.itemDot}>
-                    <StateDot
-                      state={itemDotState(item.state)}
-                      size={item.state === "running" ? 13 : 8}
-                    />
+                    <StateDot state={itemDotState(item)} size={item.state === "running" ? 13 : 8} />
                   </span>
                   {item.roleSnapshot !== undefined && (
                     <RoleAvatar
@@ -249,7 +253,7 @@ export function GroupDelegationCard({
                   <span className={css.itemTitle} title={item.title}>
                     {item.title}
                   </span>
-                  <Tag tone={itemTagTone(item.state)} className={css.itemTag}>
+                  <Tag tone={itemTagTone(item)} className={css.itemTag}>
                     {itemStatusLabel(item, card.reportedToLeader, t)}
                   </Tag>
                   {itemDuration !== undefined && (

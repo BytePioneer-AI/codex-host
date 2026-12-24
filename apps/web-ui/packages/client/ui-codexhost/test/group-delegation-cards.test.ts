@@ -9,7 +9,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildGroupDelegationCards,
   formatDelegationDuration,
+  pruneStandaloneDelegationAnchors,
   resolveWatchSetMemberSessionId,
+  syncStandaloneDelegationAnchors,
+  type StandaloneDelegationAnchorState,
 } from "../src/client/groups/group-delegation-cards.ts";
 import { isMemberHostOffline, remoteSessionHostIdOf } from "../src/client/groups/derive.ts";
 import type { GroupDelegatedThreadItem } from "../src/client/groups/subsessions.ts";
@@ -521,23 +524,83 @@ describe("group delegation cards", () => {
       "delegated:t-follow",
     ]);
 
-    // 3. Frozen standalone anchors prevent a later non-active `updatedAt` bump from dragging a
-    // completed standalone card to the timeline tail.
-    const frozenAnchors = new Map([["t-standalone", Date.parse("2026-12-24T06:01:30.000Z")]]);
-    const bumpedStandalone = buildGroupDelegationCards({
+    // 3. Turn-aware standalone anchors freeze across non-active `updatedAt` bumps within the same
+    // turn, yet refresh when a previously completed standalone thread starts a new active turn.
+    const anchorState = new Map<string, StandaloneDelegationAnchorState>();
+    const firstTurnDone = [
+      subItem("t-standalone", {
+        status: "completed",
+        updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+      }),
+    ];
+    let anchors = syncStandaloneDelegationAnchors(anchorState, firstTurnDone);
+    const firstPlaced = buildGroupDelegationCards({
       room: ROOM,
       watchSets: [],
-      delegatedItems: [
-        subItem("t-standalone", {
-          status: "completed",
-          updatedAt: Date.parse("2026-12-24T06:08:00.000Z"),
-        }),
-      ],
+      delegatedItems: firstTurnDone,
       timelineRows: rows,
-      standaloneAnchorAtByThreadId: frozenAnchors,
+      standaloneAnchorAtByThreadId: anchors,
     });
-    expect(bumpedStandalone.trailingCards).toHaveLength(0);
-    expect(bumpedStandalone.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+    pruneStandaloneDelegationAnchors(anchorState, firstPlaced.cards);
+    expect(firstPlaced.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+      "delegated:t-standalone",
+    ]);
+
+    // Non-active `updatedAt` bump while still completed keeps the card anchored after m1.
+    const bumpedSameTurn = [
+      subItem("t-standalone", {
+        status: "completed",
+        updatedAt: Date.parse("2026-12-24T06:08:00.000Z"),
+      }),
+    ];
+    anchors = syncStandaloneDelegationAnchors(anchorState, bumpedSameTurn);
+    const bumpedPlaced = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [],
+      delegatedItems: bumpedSameTurn,
+      timelineRows: rows,
+      standaloneAnchorAtByThreadId: anchors,
+    });
+    expect(bumpedPlaced.trailingCards).toHaveLength(0);
+    expect(bumpedPlaced.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+      "delegated:t-standalone",
+    ]);
+
+    // Reusing the completed thread for a new turn (`running` at 06:06 -> `completed` at 06:07)
+    // refreshes its anchor so the settled follow-up anchors after m3 (06:05) rather than m1.
+    const secondTurnRunning = [
+      subItem("t-standalone", {
+        status: "running",
+        updatedAt: Date.parse("2026-12-24T06:06:00.000Z"),
+      }),
+    ];
+    anchors = syncStandaloneDelegationAnchors(anchorState, secondTurnRunning);
+    const runningPlaced = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [],
+      delegatedItems: secondTurnRunning,
+      timelineRows: rows,
+      standaloneAnchorAtByThreadId: anchors,
+    });
+    expect(runningPlaced.trailingCards.map((c) => c.id)).toEqual(["delegated:t-standalone"]);
+
+    const rowsWithFollowUp = [...rows, msg(4, "2026-12-24T06:08:00.000Z")];
+    const secondTurnDone = [
+      subItem("t-standalone", {
+        status: "completed",
+        updatedAt: Date.parse("2026-12-24T06:07:00.000Z"),
+      }),
+    ];
+    anchors = syncStandaloneDelegationAnchors(anchorState, secondTurnDone);
+    const secondPlaced = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [],
+      delegatedItems: secondTurnDone,
+      timelineRows: rowsWithFollowUp,
+      standaloneAnchorAtByThreadId: anchors,
+    });
+    expect(secondPlaced.trailingCards).toHaveLength(0);
+    expect(secondPlaced.byAfterMessageId.get("m3")?.map((c) => c.id)).toEqual([
       "delegated:t-standalone",
     ]);
   });

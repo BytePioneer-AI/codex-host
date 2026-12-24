@@ -53,8 +53,11 @@ import {
 } from "./use-collaboration-folds.ts";
 import {
   buildGroupDelegationCards,
+  pruneStandaloneDelegationAnchors,
+  syncStandaloneDelegationAnchors,
   type GroupDelegationCard as DelegationCardModel,
   type GroupDelegationCardItem,
+  type StandaloneDelegationAnchorState,
 } from "./group-delegation-cards.ts";
 import { GroupDelegationCard } from "./GroupDelegationCard.tsx";
 import type { GroupDelegatedThreadItem } from "./subsessions.ts";
@@ -280,10 +283,12 @@ export const GroupTimeline = memo(function GroupTimeline({
     groupStore,
   });
   const { folds, displayMessages, rowKey, toggleFold } = foldCtrl;
-  // Freeze first-observed anchor timestamps for active standalone delegated cards per room so later
-  // non-active `updatedAt` bumps never drag settled historical cards back to the timeline tail,
-  // while clearing entries for threads no longer shown as standalone (so future reused turns start fresh).
-  const standaloneAnchorsRef = useRef<{ roomId: string; map: Map<string, number> }>({
+  // Track per-thread anchor timestamps across standalone delegation turn boundaries: freeze within
+  // a turn (and after it settles) while refreshing when a terminal thread starts a new active turn.
+  const standaloneAnchorsRef = useRef<{
+    roomId: string;
+    map: Map<string, StandaloneDelegationAnchorState>;
+  }>({
     roomId: room.roomId,
     map: new Map(),
   });
@@ -299,32 +304,20 @@ export const GroupTimeline = memo(function GroupTimeline({
         timelineRows: displayMessages,
       });
     }
-    const anchorMap = standaloneAnchorsRef.current.map;
+    const anchorStateMap = standaloneAnchorsRef.current.map;
+    const standaloneAnchorAtByThreadId = syncStandaloneDelegationAnchors(
+      anchorStateMap,
+      delegatedItems,
+    );
     const placement = buildGroupDelegationCards({
       room,
       watchSets,
       delegatedItems,
       timelineRows: displayMessages,
-      standaloneAnchorAtByThreadId: anchorMap,
+      standaloneAnchorAtByThreadId,
       nowMs: delegationNowMs,
     });
-    const activeStandaloneIds = new Set<string>();
-    const updatedById = new Map(
-      delegatedItems.map((item) => [String(item.threadId), item.updatedAt]),
-    );
-    for (const card of placement.cards) {
-      if (card.source !== "delegated") continue;
-      for (const item of card.items) {
-        activeStandaloneIds.add(item.threadId);
-        if (!anchorMap.has(item.threadId)) {
-          const ts = updatedById.get(item.threadId);
-          if (ts !== undefined) anchorMap.set(item.threadId, ts);
-        }
-      }
-    }
-    for (const key of anchorMap.keys()) {
-      if (!activeStandaloneIds.has(key)) anchorMap.delete(key);
-    }
+    pruneStandaloneDelegationAnchors(anchorStateMap, placement.cards);
     return placement;
   }, [isFilterActive, room, watchSets, delegatedItems, displayMessages, delegationNowMs]);
   const [delegationExpandedOverrides, setDelegationExpandedOverrides] = useState<

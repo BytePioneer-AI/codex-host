@@ -250,6 +250,56 @@ function summarizeCard(
   };
 }
 
+export interface StandaloneDelegationAnchorState {
+  readonly anchorAt: number;
+  readonly wasTerminal: boolean;
+}
+
+/**
+ * Maintain per-thread anchor timestamps for standalone delegated cards across turn boundaries:
+ * - While a turn is active or stays terminal, freeze `anchorAt` so non-active `updatedAt` bumps
+ *   never drag settled cards to the tail.
+ * - When a previously terminal thread enters a new active turn (`running` or `needsYou`), refresh
+ *   `anchorAt` so the new turn anchors after the newer request once it settles.
+ */
+export function syncStandaloneDelegationAnchors(
+  stateMap: Map<string, StandaloneDelegationAnchorState>,
+  delegatedItems: readonly Pick<GroupDelegatedThreadItem, "threadId" | "status" | "updatedAt">[],
+): ReadonlyMap<string, number> {
+  const anchors = new Map<string, number>();
+  for (const item of delegatedItems) {
+    const id = String(item.threadId);
+    const isTerminal = item.status === "completed" || item.status === "failed";
+    const prev = stateMap.get(id);
+    let next: StandaloneDelegationAnchorState;
+    if (prev === undefined || (prev.wasTerminal && !isTerminal)) {
+      next = { anchorAt: item.updatedAt, wasTerminal: isTerminal };
+    } else if (prev.wasTerminal !== isTerminal) {
+      next = { anchorAt: prev.anchorAt, wasTerminal: isTerminal };
+    } else {
+      next = prev;
+    }
+    stateMap.set(id, next);
+    anchors.set(id, next.anchorAt);
+  }
+  return anchors;
+}
+
+/** Prune cached standalone anchors for threads no longer surfaced as standalone cards. */
+export function pruneStandaloneDelegationAnchors(
+  stateMap: Map<string, StandaloneDelegationAnchorState>,
+  cards: readonly Pick<GroupDelegationCard, "source" | "items">[],
+): void {
+  const activeStandaloneIds = new Set<string>();
+  for (const card of cards) {
+    if (card.source !== "delegated") continue;
+    for (const item of card.items) activeStandaloneIds.add(item.threadId);
+  }
+  for (const key of stateMap.keys()) {
+    if (!activeStandaloneIds.has(key)) stateMap.delete(key);
+  }
+}
+
 export interface BuildGroupDelegationCardsInput {
   readonly room: Pick<GroupRoom, "lightweightMode" | "leaderMemberId" | "members" | "remote">;
   readonly watchSets: readonly WatchSetProgress[];

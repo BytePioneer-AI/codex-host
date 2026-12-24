@@ -79,6 +79,7 @@
   "delegation.state.failed": "Failed",
   "delegation.state.interrupted": "Interrupted",
   "delegation.state.needsInput": "Needs you",
+  "delegation.state.needsInputResolved": "Input answered",
   "delegation.state.pending": "Queued",
   "delegation.state.reported": "Reported",
   "delegation.state.running": "Running",

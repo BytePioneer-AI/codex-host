@@ -79,6 +79,7 @@
   "delegation.state.failed": "失敗",
   "delegation.state.interrupted": "已中斷",
   "delegation.state.needsInput": "等你處理",
+  "delegation.state.needsInputResolved": "曾需輸入",
   "delegation.state.pending": "排隊中",
   "delegation.state.reported": "已彙報領隊",
   "delegation.state.running": "執行中",

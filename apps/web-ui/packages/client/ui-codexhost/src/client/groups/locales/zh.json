@@ -79,6 +79,7 @@
   "delegation.state.failed": "失败",
   "delegation.state.interrupted": "已中断",
   "delegation.state.needsInput": "等你处理",
+  "delegation.state.needsInputResolved": "曾需输入",
   "delegation.state.pending": "排队中",
   "delegation.state.reported": "已回报领队",
   "delegation.state.running": "运行中",

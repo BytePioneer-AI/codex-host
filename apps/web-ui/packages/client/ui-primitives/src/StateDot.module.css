@@ -96,10 +96,27 @@
   border-color: var(--dsw-alias-state-warn-primary);
 }
 
+.spinner[data-dsh-offscreen="true"] {
+  animation: none;
+  will-change: auto;
+}
+
+:global(html[data-ds-reduced-motion]) .spinner {
+  animation: none;
+  will-change: auto;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+:global(html[data-ds-reduced-motion]) .dot::after,
+:global(html[data-ds-reduced-motion]) .step {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;
     will-change: auto;
+    color: var(--dsw-alias-state-business-primary);
   }
 
   .dot::after,

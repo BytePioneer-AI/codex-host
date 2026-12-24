@@ -2,6 +2,7 @@
 import { createContext, memo, useContext, type ReactNode } from "react";
 import clsx from "clsx";
 import css from "./TextShimmer.module.css";
+import { observeOffscreenAnimation } from "./offscreen-animation.ts";
 
 const DecorativeCopy = createContext<boolean | undefined>(undefined);
 
@@ -47,7 +48,11 @@ export const TextShimmer = memo(function TextShimmer({
   if (decorative !== undefined) return <TextContent className={className}>{children}</TextContent>;
   const content = typeof children === "string" ? <TextContent>{children}</TextContent> : children;
   return (
-    <span className={clsx(css.root, className)} data-shimmer={active || undefined}>
+    <span
+      ref={active ? observeOffscreenAnimation : undefined}
+      className={clsx(css.root, className)}
+      data-shimmer={active || undefined}
+    >
       <DecorativeCopy.Provider value={false}>
         <span className={clsx(css.content, contentClassName)}>{content}</span>
       </DecorativeCopy.Provider>

@@ -2,6 +2,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import clsx from "clsx";
 import css from "./Skeleton.module.css";
+import { observeOffscreenAnimation } from "./offscreen-animation.ts";
 
 export interface SkeletonProps {
   /** Block width (number in px or CSS length). */
@@ -25,5 +26,12 @@ export function Skeleton({ width, height, radius, className }: SkeletonProps): R
     ...(radius !== undefined ? { borderRadius: toCssLength(radius) } : {}),
   };
 
-  return <span aria-hidden="true" className={clsx(css.root, className)} style={style} />;
+  return (
+    <span
+      ref={observeOffscreenAnimation}
+      aria-hidden="true"
+      className={clsx(css.root, className)}
+      style={style}
+    />
+  );
 }

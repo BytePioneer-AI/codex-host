@@ -229,3 +229,7 @@ html[data-codexhost-window-hidden] {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
+
+html[data-ds-reduced-motion] {
+  scroll-behavior: auto !important;
+}

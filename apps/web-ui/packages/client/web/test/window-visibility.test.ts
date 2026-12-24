@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  REDUCED_MOTION_ATTRIBUTE,
   SHELL_WINDOW_HIDDEN_EVENT,
   WINDOW_HIDDEN_ATTRIBUTE,
   WINDOW_HIDDEN_GATE_STYLE_ID,
@@ -453,6 +454,47 @@ describe("installWindowVisibilityGate", () => {
       globalThis.Node = originalNode;
       globalThis.Element = originalElement;
     }
+  });
+
+  it("emits targeted reduced-motion animation overrides without universal selectors or stripping backdrop-filter", () => {
+    const fakeDoc: WindowVisibilityDocument = {
+      hidden: false,
+      documentElement: {
+        setAttribute: () => {},
+        removeAttribute: () => {},
+        hasAttribute: (name) => name === REDUCED_MOTION_ATTRIBUTE,
+      },
+      styleSheets: [
+        {
+          cssRules: [
+            {
+              type: 1,
+              selectorText: ".spinner",
+              style: {
+                animation: "spin 1s linear infinite",
+                getPropertyValue: (prop: string) => (prop === "animation-name" ? "spin" : ""),
+              },
+            },
+            {
+              type: 1,
+              selectorText: ".frosted",
+              style: {
+                animation: "",
+                getPropertyValue: (prop: string) =>
+                  prop === "backdrop-filter" ? "blur(12px)" : "",
+              },
+            },
+          ],
+        } as unknown as CSSStyleSheet,
+      ],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    const { cssText } = collectDynamicEffectGateCss(fakeDoc);
+    expect(cssText).toContain(`html[${REDUCED_MOTION_ATTRIBUTE}] .spinner`);
+    expect(cssText).toContain("animation:none!important");
+    expect(cssText).not.toContain(`html[${REDUCED_MOTION_ATTRIBUTE}] .frosted`);
   });
 });
 

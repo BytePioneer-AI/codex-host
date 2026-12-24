@@ -14,14 +14,19 @@ import {
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT,
   MONO_FONT_VARIABLE,
   normalizeAccentColor,
   normalizeFontName,
+  normalizeReducedMotion,
+  REDUCED_MOTION_ATTRIBUTE,
+  REDUCED_MOTION_SOURCE_ATTRIBUTE,
   resolveAccentColorTokens,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
   type AccentColorPreference,
+  type ReducedMotionPreference,
   type ThemePreference,
 } from "./theme-settings.ts";
 
@@ -48,13 +53,25 @@ function bootThemeBodyScript(
   uiFont: string,
   codeFont: string,
   accentColor: AccentColorPreference,
+  reducedMotion: ReducedMotionPreference,
 ): string {
   const normalizedUiFont = normalizeFontName(uiFont);
   const normalizedCodeFont = normalizeFontName(codeFont);
   const normalizedAccent = normalizeAccentColor(accentColor);
+  const normalizedReducedMotion = normalizeReducedMotion(reducedMotion);
   const uiStack = buildUiFontFamilyStack(normalizedUiFont);
   const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
-  const extraLines: string[] = [];
+  const extraLines: string[] = [
+    `  let reducedMotion = ${safeScriptJson(normalizedReducedMotion)}`,
+    `  try {`,
+    `    const savedTheme = JSON.parse(localStorage.getItem('codexhost.web.preferences.v1:ui-theme') || 'null')`,
+    `    const savedReduced = savedTheme && typeof savedTheme === 'object' && savedTheme.user && typeof savedTheme.user === 'object' ? savedTheme.user.reducedMotion : undefined`,
+    `    if (savedReduced === 'reduce' || savedReduced === 'system') reducedMotion = savedReduced`,
+    `  } catch {}`,
+    `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_SOURCE_ATTRIBUTE)}, reducedMotion)`,
+    `  const reduceMotion = reducedMotion === 'reduce' || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches)`,
+    `  document.documentElement.toggleAttribute(${safeScriptJson(REDUCED_MOTION_ATTRIBUTE)}, reduceMotion)`,
+  ];
   if (uiStack !== undefined) {
     extraLines.push(
       `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,
@@ -108,13 +125,14 @@ export function bootThemeInjections(
   uiFont: string = DEFAULT_UI_FONT,
   codeFont: string = DEFAULT_CODE_FONT,
   accentColor: AccentColorPreference = DEFAULT_ACCENT_COLOR,
+  reducedMotion: ReducedMotionPreference = DEFAULT_REDUCED_MOTION,
 ): IndexInjection[] {
   return [
     { kind: "style", text: bootThemeStyle(preference) },
     {
       kind: "script",
       placement: "body",
-      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont, accentColor),
+      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont, accentColor, reducedMotion),
     },
   ];
 }

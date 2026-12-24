@@ -9,20 +9,25 @@ import {
   buildUiFontFamilyStack,
   DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT_STACK,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT_STACK,
   FONT_NAME_MAX_LENGTH,
   getAccentSwatchColor,
+  isReducedMotionPreference,
   normalizeAccentColor,
   normalizeFontName,
+  normalizeReducedMotion,
   parseAccentColorInput,
   parseFontNameInput,
+  REDUCED_MOTION_ATTRIBUTE,
+  REDUCED_MOTION_SOURCE_ATTRIBUTE,
   resolveAccentColorTokens,
   serializeCssFontName,
   ThemeSettingsSchema,
 } from "../src/theme-settings.ts";
 
 describe("ui-theme font settings", () => {
-  it("preserves legacy theme documents without font or accent fields", () => {
+  it("preserves legacy theme documents without font, accent, or reducedMotion fields", () => {
     const legacy = ThemeSettingsSchema({ preference: "dark", fontSize: 16 });
     expect(legacy).toEqual({
       preference: "dark",
@@ -30,6 +35,7 @@ describe("ui-theme font settings", () => {
       uiFont: "",
       codeFont: "",
       accentColor: DEFAULT_ACCENT_COLOR,
+      reducedMotion: DEFAULT_REDUCED_MOTION,
     });
   });
 
@@ -93,6 +99,7 @@ describe("ui-theme font settings", () => {
         uiFont: "Inter",
         codeFont: "Fira Code",
         accentColor: "purple",
+        reducedMotion: "reduce",
       }),
     ).toEqual({
       preference: "light",
@@ -100,6 +107,7 @@ describe("ui-theme font settings", () => {
       uiFont: "Inter",
       codeFont: "Fira Code",
       accentColor: "purple",
+      reducedMotion: "reduce",
     });
     expect(rehydrated({ preference: "dark" })).toEqual({
       preference: "dark",
@@ -107,7 +115,27 @@ describe("ui-theme font settings", () => {
       uiFont: "",
       codeFont: "",
       accentColor: "default",
+      reducedMotion: "system",
     });
+  });
+
+  it("validates reducedMotion preferences and emits boot attributes", () => {
+    expect(isReducedMotionPreference("system")).toBe(true);
+    expect(isReducedMotionPreference("reduce")).toBe(true);
+    expect(isReducedMotionPreference("invalid")).toBe(false);
+    expect(normalizeReducedMotion("reduce")).toBe("reduce");
+    expect(normalizeReducedMotion("other")).toBe("system");
+    expect(() => ThemeSettingsSchema({ reducedMotion: "invalid" as never })).toThrow();
+
+    const systemBoot = bootThemeInjections("dark", 15)[1]?.text ?? "";
+    expect(systemBoot).toContain(REDUCED_MOTION_SOURCE_ATTRIBUTE);
+    expect(systemBoot).toContain(REDUCED_MOTION_ATTRIBUTE);
+    expect(systemBoot).toContain("prefers-reduced-motion: reduce");
+    expect(systemBoot).toContain("codexhost.web.preferences.v1:ui-theme");
+
+    const forcedBoot = bootThemeInjections("dark", 15, "", "", "default", "reduce")[1]?.text ?? "";
+    expect(forcedBoot).toContain('let reducedMotion = "reduce"');
+    expect(forcedBoot).toContain("reducedMotion === 'reduce'");
   });
 
   it("validates accent color presets and custom hex values", () => {

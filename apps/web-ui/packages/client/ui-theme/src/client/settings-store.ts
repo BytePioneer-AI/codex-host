@@ -8,8 +8,10 @@ import {
   DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT,
   type AccentColorPreference,
+  type ReducedMotionPreference,
   type ThemePreference,
 } from "../theme-settings.ts";
 
@@ -143,6 +145,43 @@ export function createAccentColorRowStore(): EngineStoreHandle<
       sync: (d, accentColor: AccentColorPreference, revision: number) => {
         if (revision <= d.revision) return;
         d.accentColor = accentColor;
+        d.revision = revision;
+      },
+    },
+  });
+}
+
+/** Store state mirrored from the theme snapshot's reduced-motion preference. */
+export interface ReducedMotionRowState {
+  /** Persisted reduced-motion preference (`system` or `reduce`). */
+  reducedMotion: ReducedMotionPreference;
+  /** Service revision; -1 until first sync so revision 0 lands as a change. */
+  revision: number;
+}
+
+/** Declared action shape giving the exported factory a stable return type. */
+type ReducedMotionRowActions = {
+  sync: (
+    draft: ReducedMotionRowState,
+    reducedMotion: ReducedMotionPreference,
+    revision: number,
+  ) => void;
+};
+
+/**
+ * Declares the reduced-motion row state and write surface.
+ * @returns the store handle.
+ */
+export function createReducedMotionRowStore(): EngineStoreHandle<
+  ReducedMotionRowState,
+  ReducedMotionRowActions
+> {
+  return defineStore({
+    init: (): ReducedMotionRowState => ({ reducedMotion: DEFAULT_REDUCED_MOTION, revision: -1 }),
+    actions: {
+      sync: (d, reducedMotion: ReducedMotionPreference, revision: number) => {
+        if (revision <= d.revision) return;
+        d.reducedMotion = reducedMotion;
         d.revision = revision;
       },
     },

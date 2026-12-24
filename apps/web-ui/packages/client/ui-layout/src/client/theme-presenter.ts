@@ -25,6 +25,12 @@ export const DARK_ATTRIBUTE = "data-ds-dark-theme";
  */
 export const THEME_SOURCE_ATTRIBUTE = "data-ds-theme-source";
 
+/** Root attribute set when in-app or OS reduced motion is active. */
+export const REDUCED_MOTION_ATTRIBUTE = "data-ds-reduced-motion";
+
+/** Root attribute recording the persisted reduced-motion source (`system` | `reduce`). */
+export const REDUCED_MOTION_SOURCE_ATTRIBUTE = "data-ds-reduced-motion-source";
+
 /** Body variable carrying the user's content font size in px. */
 export const CONTENT_FONT_SIZE_VARIABLE = "--dsh-content-font-size";
 
@@ -91,6 +97,12 @@ export class ThemePresenter {
     } else {
       delete root.dataset.dshAccentColor;
     }
+    root.setAttribute(REDUCED_MOTION_SOURCE_ATTRIBUTE, snapshot.reducedMotion);
+    if (snapshot.resolvedReducedMotion) {
+      root.setAttribute(REDUCED_MOTION_ATTRIBUTE, "");
+    } else {
+      root.removeAttribute(REDUCED_MOTION_ATTRIBUTE);
+    }
     const body = document.body;
     if (scheme === "dark") body.setAttribute(DARK_ATTRIBUTE, "");
     else body.removeAttribute(DARK_ATTRIBUTE);
@@ -127,6 +139,8 @@ export class ThemePresenter {
     delete root.dataset.dshUiFont;
     delete root.dataset.dshCodeFont;
     delete root.dataset.dshAccentColor;
+    root.removeAttribute(REDUCED_MOTION_SOURCE_ATTRIBUTE);
+    root.removeAttribute(REDUCED_MOTION_ATTRIBUTE);
     const body = document.body;
     body.removeAttribute(DARK_ATTRIBUTE);
     body.style.removeProperty(CONTENT_FONT_SIZE_VARIABLE);

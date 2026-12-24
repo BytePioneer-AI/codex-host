@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import css from "./StateDot.module.css";
 import { IconCheckOutlineRegular } from "./icons/index.tsx";
+import { observeOffscreenAnimation } from "./offscreen-animation.ts";
 
 /**
  * State semantic: green done / amber user-attention / tertiary-grey loading /
@@ -23,6 +24,9 @@ function syncSpinner(element: SVGSVGElement | null): (() => void) | void {
     pinSpinner(element);
   };
   element.addEventListener("animationstart", onAnimationStart);
+  const stopOffscreen = observeOffscreenAnimation(element, (visible) => {
+    if (visible && element.isConnected) pinSpinner(element);
+  });
   // Defer initial getAnimations() to the next animation frame so mounting a spinner
   // never forces synchronous style recalc + layout mid-React-commit.
   if (typeof requestAnimationFrame === "function") {
@@ -34,6 +38,7 @@ function syncSpinner(element: SVGSVGElement | null): (() => void) | void {
     pinSpinner(element);
   }
   return () => {
+    stopOffscreen?.();
     if (frameId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(frameId);
     }

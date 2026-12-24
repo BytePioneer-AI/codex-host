@@ -9,6 +9,9 @@
 /** Root `<html>` attribute that pauses CSS animations in `base.css`. */
 export const WINDOW_HIDDEN_ATTRIBUTE = "data-codexhost-window-hidden";
 
+/** Root `<html>` attribute set by the in-app Reduce Motion setting. */
+export const REDUCED_MOTION_ATTRIBUTE = "data-ds-reduced-motion";
+
 /** CustomEvent dispatched on `window` by the desktop shell when its hidden state changes. */
 export const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 
@@ -19,6 +22,7 @@ export const WINDOW_HIDDEN_GATE_STYLE_ID = "codexhost-window-hidden-gate";
 export interface WindowVisibilityRootElement {
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
+  hasAttribute?(name: string): boolean;
 }
 
 /** Minimal style element surface managed by the dynamic visibility gate. */
@@ -104,7 +108,7 @@ function splitSelectorList(text: string): string[] {
   return out;
 }
 
-function scopeHiddenSelector(raw: string): string | null {
+function scopeRootSelector(raw: string, rootAttribute: string): string | null {
   if (
     raw === "" ||
     raw.includes("*") ||
@@ -114,7 +118,7 @@ function scopeHiddenSelector(raw: string): string | null {
   ) {
     return null;
   }
-  const rootPrefix = `html[${WINDOW_HIDDEN_ATTRIBUTE}]`;
+  const rootPrefix = `html[${rootAttribute}]`;
   if (raw.startsWith("html")) {
     if (!/^html(?:$|[\s.:\[])/u.test(raw)) return null;
     return `${rootPrefix}${raw.slice(4)}`;
@@ -193,6 +197,9 @@ export function collectDynamicEffectGateCss(doc: WindowVisibilityDocument): {
   const animSelectors = new Set<string>([
     `html[${WINDOW_HIDDEN_ATTRIBUTE}] [style*="animation" i]`,
   ]);
+  const reducedMotionAnimSelectors = new Set<string>([
+    `html[${REDUCED_MOTION_ATTRIBUTE}] [style*="animation" i]`,
+  ]);
   const blurSelectors = new Set<string>([
     `html[${WINDOW_HIDDEN_ATTRIBUTE}] [style*="backdrop-filter" i]`,
   ]);
@@ -217,10 +224,15 @@ export function collectDynamicEffectGateCss(doc: WindowVisibilityDocument): {
         const hasBlur = blur !== "" && !CSS_INERT_VALUES.has(blur.trim().toLowerCase());
         if (hasAnim || hasBlur) {
           for (const part of splitSelectorList(rule.selectorText)) {
-            const scoped = scopeHiddenSelector(part);
-            if (scoped === null) continue;
-            if (hasAnim) animSelectors.add(scoped);
-            if (hasBlur) blurSelectors.add(scoped);
+            const scopedHidden = scopeRootSelector(part, WINDOW_HIDDEN_ATTRIBUTE);
+            if (scopedHidden !== null) {
+              if (hasAnim) animSelectors.add(scopedHidden);
+              if (hasBlur) blurSelectors.add(scopedHidden);
+            }
+            if (hasAnim) {
+              const scopedReduced = scopeRootSelector(part, REDUCED_MOTION_ATTRIBUTE);
+              if (scopedReduced !== null) reducedMotionAnimSelectors.add(scopedReduced);
+            }
           }
         }
       } else if ("styleSheet" in rule) {
@@ -258,6 +270,9 @@ export function collectDynamicEffectGateCss(doc: WindowVisibilityDocument): {
   if (animSelectors.size > 0) {
     blocks.push(`${[...animSelectors].join(",\n")}{animation-play-state:paused!important}`);
   }
+  if (reducedMotionAnimSelectors.size > 0) {
+    blocks.push(`${[...reducedMotionAnimSelectors].join(",\n")}{animation:none!important}`);
+  }
   if (blurSelectors.size > 0) {
     blocks.push(
       `${[...blurSelectors].join(",\n")}{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}`,
@@ -292,9 +307,13 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
   let lastGateSignature: string | null = null;
   let gateStyleEl: WindowVisibilityStyleElement | null = null;
   let headObserver: MutationObserver | null = null;
+  let rootObserver: MutationObserver | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   const pendingLinkLoads = new Map<HTMLLinkElement, () => void>();
   const pausedAnimations = new Set<Animation>();
+
+  const isReducedMotion = (): boolean =>
+    doc.documentElement?.hasAttribute?.(REDUCED_MOTION_ATTRIBUTE) === true;
 
   const isStyleElConnected = (el: WindowVisibilityStyleElement | null): boolean =>
     el !== null && el.isConnected !== false;
@@ -372,12 +391,12 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
   };
 
   const scheduleHiddenRefresh = (): void => {
-    if (lastHidden !== true || refreshTimer !== null) return;
+    if ((lastHidden !== true && !isReducedMotion()) || refreshTimer !== null) return;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
-      if (lastHidden !== true) return;
+      if (lastHidden !== true && !isReducedMotion()) return;
       ensureDynamicGateStyle();
-      pauseLiveAnimations();
+      if (lastHidden === true) pauseLiveAnimations();
     }, 0);
   };
 
@@ -449,18 +468,36 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
     const root = doc.documentElement;
     if (root === null) return;
     const hidden = shellHidden || doc.hidden;
-    if (hidden) {
+    const reduced = isReducedMotion();
+    if (hidden || reduced) {
       ensureDynamicGateStyle();
-      root.setAttribute(WINDOW_HIDDEN_ATTRIBUTE, "");
-      if (lastHidden !== true) pauseLiveAnimations();
       startHeadObserver();
     } else {
       stopHeadObserver();
+    }
+    if (hidden) {
+      root.setAttribute(WINDOW_HIDDEN_ATTRIBUTE, "");
+      if (lastHidden !== true) pauseLiveAnimations();
+    } else {
       root.removeAttribute(WINDOW_HIDDEN_ATTRIBUTE);
       if (lastHidden === true) resumeLiveAnimations();
     }
     lastHidden = hidden;
   };
+
+  if (
+    typeof MutationObserver === "function" &&
+    typeof Node !== "undefined" &&
+    doc.documentElement instanceof Node
+  ) {
+    rootObserver = new MutationObserver(() => {
+      sync();
+    });
+    rootObserver.observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: [REDUCED_MOTION_ATTRIBUTE],
+    });
+  }
 
   const onVisibilityChange = (): void => {
     sync();
@@ -478,6 +515,8 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
   sync();
 
   return () => {
+    rootObserver?.disconnect();
+    rootObserver = null;
     stopHeadObserver();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     win?.removeEventListener(SHELL_WINDOW_HIDDEN_EVENT, onShellHiddenChange);

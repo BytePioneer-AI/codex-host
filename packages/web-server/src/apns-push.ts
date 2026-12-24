@@ -27,7 +27,7 @@ import {
 
 export { ApnsLiveActivityTracker, type LiveActivityContentState, type LiveActivityInteractionSync };
 
-export const DEFAULT_APNS_GATEWAY_URL = "https://app.chost.dev/v2/push/apns";
+export const DEFAULT_APNS_GATEWAY_URL = "https://push.chost.dev/v2/push/apns";
 const DEFAULT_APNS_GATEWAY_ORIGIN = new URL(DEFAULT_APNS_GATEWAY_URL).origin;
 const DEVICES_FILE = "apns-devices.json";
 const GATEWAY_CONFIG_FILE = "apns-gateway.json";

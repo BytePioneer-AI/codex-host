@@ -120,6 +120,7 @@ export interface RendererNativeInferenceRoute {
 
 export function createRendererNativeInferenceRoute(
   onChange: () => void,
+  composer?: Element,
 ): RendererNativeInferenceRoute {
   let route: Route | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -134,6 +135,27 @@ export function createRendererNativeInferenceRoute(
     clearTimer();
     route = null;
   };
+  const doc = composer?.ownerDocument;
+  const Observer = doc?.defaultView?.IntersectionObserver;
+  // Desktop keeps background tabs mounted. Wait for the first intersection
+  // before issuing any RPCs, even for a Composer first discovered in a hidden tab.
+  let intersecting = !Observer;
+  let active = intersecting && !doc?.hidden;
+  const syncVisibility = (): void => {
+    const next = intersecting && !doc?.hidden;
+    if (disposed || active === next) return;
+    active = next;
+    if (!active) invalidate();
+    onChange();
+  };
+  const observer =
+    Observer &&
+    new Observer((entries) => {
+      intersecting = entries.at(-1)?.isIntersecting === true;
+      syncVisibility();
+    });
+  if (composer) observer?.observe(composer);
+  doc?.addEventListener("visibilitychange", syncVisibility);
   const check = (current: Route): void => {
     const generation = ++requestGeneration;
     clearTimer();
@@ -187,7 +209,7 @@ export function createRendererNativeInferenceRoute(
   };
   return {
     update(client, threadId, eligible, draft = null) {
-      if (disposed || !eligible || !client) {
+      if (disposed || !active || !eligible || !client) {
         invalidate();
         return false;
       }
@@ -221,6 +243,8 @@ export function createRendererNativeInferenceRoute(
     },
     dispose() {
       disposed = true;
+      observer?.disconnect();
+      doc?.removeEventListener("visibilitychange", syncVisibility);
       invalidate();
     },
   };

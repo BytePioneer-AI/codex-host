@@ -4501,8 +4501,8 @@ export function installRendererBindingProbe(
     void refreshHarnessAvailabilityForHost(hostId);
   }
 
-  const refreshHarnessAvailability = async (refresh = false, reconcile = true): Promise<void> => {
-    if (reconcile) reconcileHarnessAvailabilityHost();
+  const refreshHarnessAvailability = async (refresh = false): Promise<void> => {
+    reconcileHarnessAvailabilityHost();
     const hostIds = new Set(["local", activeAvailabilityHostId]);
     for (const mounted of mountedByComposer.values()) {
       if (mounted.hostId && mounted.hostId !== "durable") hostIds.add(mounted.hostId);
@@ -4797,7 +4797,7 @@ export function installRendererBindingProbe(
         if (!disposed && mountedByComposer.get(composer) === mounted && composer.isConnected) {
           renderMounted(mounted);
         }
-      }),
+      }, composer),
       modelTarget,
       modelView: inherited?.modelView ?? { status: "idle" },
       permissionModeView: inherited?.permissionModeView ?? { status: "idle" },
@@ -4952,27 +4952,21 @@ export function installRendererBindingProbe(
           if (mountedByComposer.has(composer)) mountedSetChanged = true;
         }
       }
-      const localState = hostHarnessAvailabilityState("local");
-      if (
-        localState.directoryClient !== modelClientForHost("local") ||
-        (!localState.plugins && !localState.directoryError) ||
-        Object.values(localState.availability).includes("checking")
-      ) {
-        void refreshHarnessAvailabilityForHost("local");
-      }
       const steadyScan =
         !mountedSetChanged && adapterStatus.state === "ready" && mountedByComposer.size > 0;
       reconcileHarnessAvailabilityHost(false, steadyScan);
-      if (
-        [...mountedByComposer.values()].some(
-          (mounted) =>
-            (mounted.hostId !== null &&
-              !hostHarnessAvailabilityState(mounted.hostId).plugins &&
-              !hostHarnessAvailabilityState(mounted.hostId).directoryError) ||
-            Object.values(composerAvailability(mounted)).includes("checking"),
-        )
-      ) {
-        void refreshHarnessAvailability(false, false);
+      // A reconnect can replace a stock client without changing the draft's Host ID.
+      const hosts = new Set(["local", ...Array.from(mountedByComposer.values(), (m) => m.hostId)]);
+      for (const hostId of hosts) {
+        if (!hostId) continue;
+        const state = hostHarnessAvailabilityState(hostId);
+        if (
+          state.directoryClient !== modelClientForHost(hostId) ||
+          (!state.plugins && !state.directoryError) ||
+          Object.values(state.availability).includes("checking")
+        ) {
+          void refreshHarnessAvailabilityForHost(hostId);
+        }
       }
       pendingReplacements.clear();
       questions?.refreshContext();

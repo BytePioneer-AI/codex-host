@@ -226,6 +226,7 @@ export function BrowserSelectStep({
                     {t(unavailableMessageKey(source.unavailableReason))}
                   </span>
                 </div>
+                <span className={`${css.radioRing} ${css.radioRingDisabled}`} aria-hidden="true" />
               </div>
             );
           }
@@ -406,9 +407,6 @@ export interface SiteSelectStepProps {
   readonly onSearchKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   readonly selectedSites: ReadonlySet<string>;
   readonly onToggleSite: (site: string, checked: boolean) => void;
-  readonly onSelectAllRecent: () => void;
-  readonly onClearSelection: () => void;
-  readonly allRecentSelected: boolean;
   readonly orderedGroups: OrderedCookieSiteGroups;
   readonly showOlderBody: boolean;
   readonly onToggleOlder: () => void;
@@ -428,9 +426,6 @@ export function SiteSelectStep({
   onSearchKeyDown,
   selectedSites,
   onToggleSite,
-  onSelectAllRecent,
-  onClearSelection,
-  allRecentSelected,
   orderedGroups,
   showOlderBody,
   onToggleOlder,
@@ -516,24 +511,6 @@ export function SiteSelectStep({
                 <div className={css.sectionTitleGroup}>
                   <span className={css.sectionTitle}>{t("cookieImport.step2.recentTitle")}</span>
                   <span className={css.sectionHint}>{t("cookieImport.step2.recentHint")}</span>
-                </div>
-                <div className={css.sectionActions}>
-                  <button
-                    type="button"
-                    className={css.sectionActionBtn}
-                    disabled={allRecentSelected}
-                    onClick={onSelectAllRecent}
-                  >
-                    {t("cookieImport.step2.selectAll")}
-                  </button>
-                  <button
-                    type="button"
-                    className={css.sectionActionBtn}
-                    disabled={selectedSites.size === 0}
-                    onClick={onClearSelection}
-                  >
-                    {t("cookieImport.step2.clearAll")}
-                  </button>
                 </div>
               </div>
               {recentRows.map((item) => (

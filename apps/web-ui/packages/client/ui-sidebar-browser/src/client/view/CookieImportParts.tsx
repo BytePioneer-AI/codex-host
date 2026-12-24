@@ -163,24 +163,26 @@ export function WizardStepIndicator({
 }: WizardStepIndicatorProps): ReactNode {
   return (
     <ol className={css.stepList} aria-label={t("cookieImport.steps.label")}>
-      {WIZARD_STEPS.map(({ step, labelKey }, index) => {
+      {WIZARD_STEPS.map(({ step, labelKey }) => {
         const state = step < currentStep ? "done" : step === currentStep ? "current" : "upcoming";
         const clickable = step === 1 && currentStep === 2 && canJumpToStep1;
         const inner = (
           <>
-            <span
-              className={[
-                css.stepBadge,
-                state === "done"
-                  ? css.stepBadgeDone
-                  : state === "current"
-                    ? css.stepBadgeCurrent
-                    : css.stepBadgeUpcoming,
-              ].join(" ")}
-              aria-hidden="true"
-            >
-              {state === "done" ? <Check size={10} strokeWidth={2.4} /> : step}
-            </span>
+            {state === "done" ? (
+              <span className={css.stepDoneCheck} aria-hidden="true">
+                <Check size={13} strokeWidth={2.2} />
+              </span>
+            ) : (
+              <span
+                className={[
+                  css.stepBadge,
+                  state === "current" ? css.stepBadgeCurrent : css.stepBadgeUpcoming,
+                ].join(" ")}
+                aria-hidden="true"
+              >
+                {step}
+              </span>
+            )}
             <span
               className={[
                 css.stepLabel,
@@ -201,7 +203,6 @@ export function WizardStepIndicator({
             className={css.stepItem}
             aria-current={state === "current" ? "step" : undefined}
           >
-            {index > 0 && <span className={css.stepDivider} aria-hidden="true" />}
             {clickable ? (
               <button type="button" className={css.stepButton} onClick={onJumpToStep1}>
                 {inner}

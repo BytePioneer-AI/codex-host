@@ -179,7 +179,7 @@ export function BrowserEmptySignInOffer({
   if (preferred !== undefined && preferred.available && preferred.profiles.length > 0) {
     const browser = shortBrowserLabel(preferred.label);
     const title = t("cookieImport.emptyOffer.title", { browser });
-    const description = t("cookieImport.emptyOffer.description");
+    const description = t("cookieImport.emptyOffer.description", { browser });
     return (
       <div className={css.emptyOfferWrap}>
         <button
@@ -190,7 +190,7 @@ export function BrowserEmptySignInOffer({
           }}
         >
           <span className={css.offerIconSlot} aria-hidden="true">
-            <BrowserIcon iconDataUrl={preferred.iconDataUrl} size={20} fallback="key" />
+            <BrowserIcon iconDataUrl={preferred.iconDataUrl} size={22} fallback="key" />
           </span>
           <span className={css.offerCopy}>
             <span className={css.offerTitle} title={title}>

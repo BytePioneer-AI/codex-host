@@ -1,8 +1,13 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import type { SidebarCookieBrowserId } from "../../../shared/contracts.js";
+
+const execFileAsync = promisify(execFile);
 
 export interface BrowserIconResolverEnv {
   readonly platform: NodeJS.Platform;
@@ -20,6 +25,7 @@ export interface BrowserIconNativeImageLike {
 export interface BrowserIconResolverDeps {
   readonly env?: Partial<BrowserIconResolverEnv>;
   readonly existsSync?: (candidatePath: string) => boolean;
+  readonly extractMacosBundleIcon?: (appBundlePath: string) => Promise<string | undefined>;
   readonly getFileIcon?: (
     filePath: string,
     options: { size: "small" | "normal" | "large" },
@@ -27,6 +33,99 @@ export interface BrowserIconResolverDeps {
 }
 
 const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
+const FALLBACK_MACOS_ICON_NAMES = ["app.icns", "AppIcon.icns", "firefox.icns", "Icon.icns"];
+const MACOS_ICON_CMD_TIMEOUT_MS = 3000;
+
+async function readMacosBundleIconFileName(appBundlePath: string): Promise<string | undefined> {
+  const plistPath = path.join(appBundlePath, "Contents", "Info.plist");
+  if (!fs.existsSync(plistPath)) {
+    return undefined;
+  }
+  for (const key of ["CFBundleIconFile", "CFBundleIconName"]) {
+    try {
+      const { stdout } = await execFileAsync(
+        "/usr/bin/plutil",
+        ["-extract", key, "raw", "-o", "-", plistPath],
+        { encoding: "utf8", timeout: MACOS_ICON_CMD_TIMEOUT_MS },
+      );
+      const trimmed = stdout.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    } catch {
+      // Key not present or plist unreadable; try next key.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts a crisp 64x64 Retina PNG data URL from a macOS `.app` bundle's `.icns`
+ * resource using built-in `/usr/bin/plutil` and `/usr/bin/sips`.
+ * Electron's `app.getFileIcon()` returns a generic placeholder icon for `.app`
+ * directories on macOS, whereas converting the bundle's `.icns` preserves the
+ * real colorful application icon.
+ */
+export async function defaultExtractMacosBundleIcon(
+  appBundlePath: string,
+): Promise<string | undefined> {
+  const resourcesDir = path.join(appBundlePath, "Contents", "Resources");
+  if (!fs.existsSync(resourcesDir)) {
+    return undefined;
+  }
+
+  const candidateNames: string[] = [];
+  const plistIcon = await readMacosBundleIconFileName(appBundlePath);
+  if (plistIcon) {
+    candidateNames.push(plistIcon.endsWith(".icns") ? plistIcon : `${plistIcon}.icns`);
+  }
+  for (const fallback of FALLBACK_MACOS_ICON_NAMES) {
+    if (!candidateNames.includes(fallback)) {
+      candidateNames.push(fallback);
+    }
+  }
+
+  let icnsPath: string | null = null;
+  for (const name of candidateNames) {
+    const candidate = path.join(resourcesDir, name);
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        icnsPath = candidate;
+        break;
+      }
+    } catch {
+      // Continue trying fallback icon filenames.
+    }
+  }
+  if (!icnsPath) {
+    return undefined;
+  }
+
+  const tmpPng = path.join(
+    os.tmpdir(),
+    `codexhost-bicon-${process.pid}-${crypto.randomBytes(6).toString("hex")}.png`,
+  );
+  try {
+    await execFileAsync(
+      "/usr/bin/sips",
+      ["-s", "format", "png", "-z", "64", "64", icnsPath, "--out", tmpPng],
+      { timeout: MACOS_ICON_CMD_TIMEOUT_MS },
+    );
+    const pngBytes = fs.readFileSync(tmpPng);
+    if (pngBytes.length > 0) {
+      return `${PNG_DATA_URL_PREFIX}${pngBytes.toString("base64")}`;
+    }
+  } catch {
+    // Fall back to Electron getFileIcon if sips fails.
+  } finally {
+    try {
+      fs.unlinkSync(tmpPng);
+    } catch {
+      // Best-effort temp cleanup.
+    }
+  }
+  return undefined;
+}
 
 function defaultBrowserIconResolverEnv(): BrowserIconResolverEnv {
   return {
@@ -205,6 +304,7 @@ export async function resolveBrowserIconDataUrl(
 ): Promise<string | undefined> {
   const exists = deps.existsSync ?? fs.existsSync;
   const getFileIcon = deps.getFileIcon ?? defaultGetFileIcon;
+  const platform = deps.env?.platform ?? process.platform;
   const candidates = getBrowserAppCandidatePaths(browserId, deps.env);
 
   let foundPath: string | null = null;
@@ -220,6 +320,27 @@ export async function resolveBrowserIconDataUrl(
   }
   if (!foundPath) {
     return undefined;
+  }
+
+  if (platform === "darwin" && foundPath.endsWith(".app") && deps.getFileIcon === undefined) {
+    const extractMacos = deps.extractMacosBundleIcon ?? defaultExtractMacosBundleIcon;
+    try {
+      const macosIcon = await extractMacos(foundPath);
+      if (typeof macosIcon === "string" && macosIcon.startsWith(PNG_DATA_URL_PREFIX)) {
+        return macosIcon;
+      }
+    } catch {
+      // Fall through to Electron getFileIcon.
+    }
+  } else if (platform === "darwin" && deps.extractMacosBundleIcon !== undefined) {
+    try {
+      const macosIcon = await deps.extractMacosBundleIcon(foundPath);
+      if (typeof macosIcon === "string" && macosIcon.startsWith(PNG_DATA_URL_PREFIX)) {
+        return macosIcon;
+      }
+    } catch {
+      // Fall through to Electron getFileIcon.
+    }
   }
 
   try {

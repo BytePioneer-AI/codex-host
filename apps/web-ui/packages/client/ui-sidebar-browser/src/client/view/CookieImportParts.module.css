@@ -6,7 +6,7 @@
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 16px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -16,13 +16,6 @@
 .stepItem {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-
-.stepDivider {
-  width: 14px;
-  height: var(--dsw-hairline-width);
-  background: var(--dsw-alias-border-l3);
 }
 
 .stepStatic,
@@ -55,27 +48,34 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--dsw-radius-pill);
-  font: var(--dsw-font-xxxs-strong-11);
+  /* ui-style-allow: compact optical step digit size inside 16px indicator */
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .stepBadgeCurrent {
-  color: var(--dsw-alias-label-primary-foreground);
-  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-label-primary);
 }
 
-.stepBadgeDone {
+.stepDoneCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
   color: var(--dsw-alias-state-success-primary);
-  background: var(--dsw-alias-state-success-tertiary);
 }
 
 .stepBadgeUpcoming {
   color: var(--dsw-alias-label-tertiary);
   background: transparent;
-  box-shadow: var(--dsw-elevation-stroke);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
 }
 
 .stepLabel {
@@ -85,7 +85,7 @@
 
 .stepLabelCurrent {
   color: var(--dsw-alias-label-primary);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .stepLabelDone {
@@ -156,117 +156,61 @@
   background: var(--dsw-alias-bg-module-platform);
 }
 
-/* Deterministic 8-tone high-contrast site monogram palette (Light & Dark). */
+/* Deterministic 8-tone vibrant solid site monogram palette with crisp white letters (Light & Dark). */
 .tileTone0 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #1d4ed8;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #dbeafe;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #16a34a;
 }
 
 .tileTone1 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #047857;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #d1fae5;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #0ea5e9;
 }
 
 .tileTone2 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #b45309;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #fef3c7;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #f59e0b;
 }
 
 .tileTone3 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #be123c;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #ffe4e6;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #ef4444;
 }
 
 .tileTone4 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #6d28d9;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #ede9fe;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #6366f1;
 }
 
 .tileTone5 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #0e7490;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #cffafe;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #14b8a6;
 }
 
 .tileTone6 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #c2410c;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #ffedd5;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #ec4899;
 }
 
 .tileTone7 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #4338ca;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: #e0e7ff;
-}
-
-:global(body[data-ds-dark-theme]) .tileTone0 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #93c5fd;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(59, 130, 246, 0.22);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone1 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #6ee7b7;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(16, 185, 129, 0.22);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone2 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #fcd34d;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(245, 158, 11, 0.22);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone3 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #fda4af;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(244, 63, 94, 0.22);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone4 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #c4b5fd;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(139, 92, 246, 0.24);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone5 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #67e8f9;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(6, 182, 212, 0.22);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone6 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #fdba74;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(249, 115, 22, 0.22);
-}
-
-:global(body[data-ds-dark-theme]) .tileTone7 {
-  /* ui-style-allow: deterministic site monogram palette */
-  color: #a5b4fc;
-  /* ui-style-allow: deterministic site monogram palette */
-  background: rgba(99, 102, 241, 0.24);
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #3b82f6;
 }
 
 /* ==================== Split Keychain Guide ==================== */
@@ -593,7 +537,7 @@
 
 .resultSubtitle {
   margin: 0;
-  max-width: 380px;
+  max-width: 420px;
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xs-13);
   overflow-wrap: anywhere;

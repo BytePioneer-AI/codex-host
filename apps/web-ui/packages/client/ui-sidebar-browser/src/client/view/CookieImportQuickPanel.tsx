@@ -310,7 +310,7 @@ export function CookieImportFooter({
 
   if (view === "imported") {
     return (
-      <div className={css.footer}>
+      <div className={`${css.footer} ${css.footerDivider}`}>
         <div className={css.footLeftAction}>
           <Button variant="outline" size="sm" onClick={onSwitchToWizard}>
             {t("cookieImport.imported.importMore")}
@@ -333,6 +333,9 @@ export function CookieImportFooter({
           <span className={css.footNoteText}>{t("cookieImport.step1.privacyNote")}</span>
         </span>
         <div className={css.footButtons}>
+          <Button variant="outline" size="sm" onClick={onClose}>
+            {t("cookieImport.progress.cancel")}
+          </Button>
           <Button variant="primary" size="sm" disabled={!canProceedStep1} onClick={onGoToStep2}>
             {t("cookieImport.step1.next")}
           </Button>
@@ -342,20 +345,36 @@ export function CookieImportFooter({
   }
 
   if (step === 2) {
+    const pickedStr = String(selectedSiteCount);
+    const totalStr = String(totalSiteCount);
     const summaryText =
       totalSiteCount > 0
         ? t("cookieImport.step2.footSummary", {
-            picked: String(selectedSiteCount),
-            total: String(totalSiteCount),
+            picked: pickedStr,
+            total: totalStr,
           }) +
           (requiresKeychain && selectedSiteCount > 0 ? t("cookieImport.step2.footKeychain") : "")
         : "";
+    const summaryParts =
+      totalSiteCount > 0
+        ? t("cookieImport.step2.footSummary", {
+            picked: "__PICKED__",
+            total: totalStr,
+          }).split("__PICKED__")
+        : [];
     return (
-      <div className={css.footer}>
+      <div className={`${css.footer} ${css.footerDivider}`}>
         <span className={css.footNote}>
-          <span className={css.footNoteText} title={summaryText}>
-            {summaryText}
-          </span>
+          {totalSiteCount > 0 && (
+            <span className={css.footNoteText} title={summaryText}>
+              {summaryParts[0]}
+              <strong className={css.footNoteStrong}>{pickedStr}</strong>
+              {summaryParts[1]}
+              {requiresKeychain && selectedSiteCount > 0
+                ? t("cookieImport.step2.footKeychain")
+                : ""}
+            </span>
+          )}
         </span>
         <div className={css.footButtons}>
           <Button variant="outline" size="sm" onClick={onBackToStep1}>

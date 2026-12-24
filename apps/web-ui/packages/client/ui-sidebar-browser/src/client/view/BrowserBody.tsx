@@ -1,7 +1,7 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { KeyRound } from "lucide-react";
+import { Globe, KeyRound } from "lucide-react";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -342,7 +342,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           error === undefined && (
             <div className={css.placeholder}>
               <div className={css.start}>
-                <p className={css.startText}>{t(target === undefined ? "start" : "loading")}</p>
+                {target === undefined ? (
+                  <>
+                    <Globe
+                      size={28}
+                      strokeWidth={1.5}
+                      className={css.startHeroIcon}
+                      aria-hidden="true"
+                    />
+                    <div className={css.startHeroText}>
+                      <h3 className={css.startTitle}>{t("start.title")}</h3>
+                      <p className={css.startHint}>{t("start.hint")}</p>
+                    </div>
+                  </>
+                ) : (
+                  <p className={css.startText}>{t("loading")}</p>
+                )}
                 {target === undefined && cookieImportBridge !== undefined && (
                   <BrowserEmptySignInOffer
                     bridge={cookieImportBridge}

@@ -324,22 +324,6 @@ export function CookieImportModal({
     [sitesResult, currentSite, query],
   );
 
-  const defaultRecentSelection = useMemo(
-    () =>
-      sitesResult === null
-        ? new Set<string>()
-        : buildInitialSelection(sitesResult.sites, currentSite),
-    [sitesResult, currentSite],
-  );
-
-  const allRecentSelected = useMemo(() => {
-    if (defaultRecentSelection.size === 0) return true;
-    for (const site of defaultRecentSelection) {
-      if (!selectedSites.has(site)) return false;
-    }
-    return true;
-  }, [defaultRecentSelection, selectedSites]);
-
   const handleClose = useCallback(() => {
     if (importingRef.current) {
       importingRef.current = false;
@@ -479,18 +463,6 @@ export function CookieImportModal({
       else next.delete(site);
       return next;
     });
-  }, []);
-
-  const handleSelectAllRecent = useCallback(() => {
-    setSelectedSites((prev) => {
-      const next = new Set(prev);
-      for (const site of defaultRecentSelection) next.add(site);
-      return next;
-    });
-  }, [defaultRecentSelection]);
-
-  const handleClearSelection = useCallback(() => {
-    setSelectedSites(new Set());
   }, []);
 
   const handleRemoveImported = useCallback(
@@ -640,9 +612,6 @@ export function CookieImportModal({
               onSearchKeyDown={handleSearchKeyDown}
               selectedSites={selectedSites}
               onToggleSite={handleToggleSite}
-              onSelectAllRecent={handleSelectAllRecent}
-              onClearSelection={handleClearSelection}
-              allRecentSelected={allRecentSelected}
               orderedGroups={orderedGroups}
               showOlderBody={hasQuery || olderOpen}
               onToggleOlder={() => {

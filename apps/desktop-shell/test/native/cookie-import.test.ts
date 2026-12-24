@@ -1767,10 +1767,22 @@ describe("browser-icons path resolution and caching", () => {
     expect(await resolver("brave")).toBeUndefined();
     expect(await resolver("firefox")).toBeUndefined();
 
-    // Without Electron runtime (default getFileIcon under Node), gracefully degrades to undefined
+    // macOS .app prefers bundle .icns extraction over Electron getFileIcon
+    const extractMacosBundleIcon = vi.fn(async () => "data:image/png;base64,ICNSICON");
+    const macosIcnsResult = await resolveBrowserIconDataUrl("chrome", {
+      env: { platform: "darwin", homeDir: "/Users/tester" },
+      existsSync: () => true,
+      extractMacosBundleIcon,
+      getFileIcon,
+    });
+    expect(macosIcnsResult).toBe("data:image/png;base64,ICNSICON");
+    expect(extractMacosBundleIcon).toHaveBeenCalledWith("/Applications/Google Chrome.app");
+
+    // Without Electron runtime and when bundle icon extraction yields nothing, gracefully degrades
     const noElectronResult = await resolveBrowserIconDataUrl("chrome", {
       env: { platform: "darwin", homeDir: "/Users/tester" },
       existsSync: () => true,
+      extractMacosBundleIcon: async () => undefined,
     });
     expect(noElectronResult).toBeUndefined();
   });

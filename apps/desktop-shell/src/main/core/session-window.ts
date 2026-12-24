@@ -6,6 +6,7 @@ import {
   CRASH_RETRY_SENTINEL_URL,
   CrashCircuitBreaker,
   buildCrashRecoveryHtmlDataUrl,
+  isAbortedLoadError,
   normalizeRenderProcessGoneDetails,
   safeGetOsProcessId,
 } from "./recovery.js";
@@ -18,7 +19,12 @@ import {
   registerManagedSessionPermissions,
   validHostRoute,
 } from "./security.js";
-import { sanitizeDiagnosticUrl, type RenderProcessGoneDiagnosticInput } from "./startup-log.js";
+import {
+  logRecoveryNavigationError,
+  sanitizeDiagnosticToken,
+  sanitizeDiagnosticUrl,
+  type RenderProcessGoneDiagnosticInput,
+} from "./startup-log.js";
 
 export const SESSION_WINDOW_PREFIX = "session-";
 
@@ -85,8 +91,10 @@ interface InternalManagedSessionWindow extends ManagedSessionWindow {
   readonly breaker: CrashCircuitBreaker;
   lastSafeUrl: string;
   lastKnownPid: number | null;
+  lastCrashReason: string;
   closing: boolean;
   trippedErrorPageActive: boolean;
+  navigationGeneration: number;
 }
 
 export class SessionWindowManager {
@@ -208,8 +216,10 @@ export class SessionWindowManager {
       breaker: new CrashCircuitBreaker(),
       lastSafeUrl: targetUrl,
       lastKnownPid: safeGetOsProcessId(wc),
+      lastCrashReason: "crashed",
       closing: false,
       trippedErrorPageActive: false,
+      navigationGeneration: 0,
     };
     this.byLabel.set(label, entry);
     this.byWebContentsId.set(wc.id, entry);
@@ -226,6 +236,11 @@ export class SessionWindowManager {
     };
 
     const loadErrorPage = (reason: string, locale: string, allowRetry: boolean): void => {
+      if (entry.closing || win.isDestroyed()) {
+        return;
+      }
+      const generation = ++entry.navigationGeneration;
+      entry.lastCrashReason = reason;
       entry.trippedErrorPageActive = true;
       const errorUrl = buildCrashRecoveryHtmlDataUrl({
         windowKind: "session",
@@ -233,7 +248,47 @@ export class SessionWindowManager {
         locale,
         allowRetry,
       });
-      void win.loadURL(errorUrl).catch(() => {});
+      void win.loadURL(errorUrl).catch((error) => {
+        if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+          return;
+        }
+        if (generation !== entry.navigationGeneration) {
+          return;
+        }
+        logRecoveryNavigationError({
+          windowType: "session",
+          action: "load-error-page",
+          error,
+          url: errorUrl,
+        });
+      });
+    };
+
+    const navigateRecoveryTarget = (
+      recoveryUrl: string,
+      action: "initial-load" | "auto-recover" | "retry",
+      reason: string,
+    ): void => {
+      if (entry.closing || win.isDestroyed()) {
+        return;
+      }
+      const generation = ++entry.navigationGeneration;
+      const locale = this.options.getLocale?.() ?? app.getLocale() ?? "en";
+      void win.loadURL(recoveryUrl).catch((error) => {
+        if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+          return;
+        }
+        logRecoveryNavigationError({
+          windowType: "session",
+          action,
+          error,
+          url: recoveryUrl,
+        });
+        if (generation !== entry.navigationGeneration) {
+          return;
+        }
+        loadErrorPage(reason, locale, resolveRecoveryUrl() !== null);
+      });
     };
 
     const reportCrashDiagnostic = (
@@ -256,7 +311,7 @@ export class SessionWindowManager {
         this.options.onRenderProcessGone(diagnostic);
       } else {
         console.error(
-          `CodexHost: session window ${label} render-process-gone (reason=${reason}, exitCode=${exitCode}, pid=${pid ?? "unknown"}, action=${action}, url=${sanitizeDiagnosticUrl(rawUrl)})`,
+          `CodexHost: session window ${sanitizeDiagnosticToken(label)} render-process-gone (reason=${sanitizeDiagnosticToken(reason)}, exitCode=${exitCode}, pid=${pid ?? "unknown"}, action=${sanitizeDiagnosticToken(action)}, url=${sanitizeDiagnosticUrl(rawUrl)})`,
         );
       }
     };
@@ -286,9 +341,7 @@ export class SessionWindowManager {
         if (recoveryUrl) {
           entry.breaker.reset();
           entry.trippedErrorPageActive = false;
-          void win.loadURL(recoveryUrl).catch((error) => {
-            console.error("CodexHost: could not retry session window URL:", error);
-          });
+          navigateRecoveryTarget(recoveryUrl, "retry", entry.lastCrashReason);
         }
         return;
       }
@@ -301,6 +354,7 @@ export class SessionWindowManager {
         navUrl,
       );
       if (decision === "web" || decision === "web_preview_resource") {
+        entry.navigationGeneration += 1;
         this.options.onShortcutRelease(label);
         return;
       }
@@ -344,7 +398,18 @@ export class SessionWindowManager {
       }
       if (action === "main_web") {
         if (!win.isDestroyed()) {
-          void win.loadURL(url);
+          entry.navigationGeneration += 1;
+          void win.loadURL(url).catch((error) => {
+            if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+              return;
+            }
+            logRecoveryNavigationError({
+              windowType: "session",
+              action: "window-open-navigate",
+              error,
+              url,
+            });
+          });
         }
         return { action: "deny" };
       }
@@ -360,6 +425,7 @@ export class SessionWindowManager {
       if (isValidSessionRecoveryUrl(navUrl, this.options.getHomeLogin(), entry.originUrl)) {
         entry.lastSafeUrl = navUrl;
         entry.trippedErrorPageActive = false;
+        entry.navigationGeneration += 1;
       }
     });
 
@@ -386,6 +452,7 @@ export class SessionWindowManager {
       }
 
       const locale = this.options.getLocale?.() ?? app.getLocale() ?? "en";
+      entry.lastCrashReason = info.reason;
       const decision = entry.breaker.recordCrash((this.options.now ?? Date.now)(), {
         reason: info.reason,
         locale,
@@ -413,6 +480,7 @@ export class SessionWindowManager {
       if (currentUrl && isValidSessionRecoveryUrl(currentUrl, homeLogin, entry.originUrl)) {
         reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "reload");
         try {
+          entry.navigationGeneration += 1;
           wc.reload();
           return;
         } catch {
@@ -422,9 +490,7 @@ export class SessionWindowManager {
 
       if (recoveryUrl) {
         reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "navigate-recovery");
-        void win.loadURL(recoveryUrl).catch((error) => {
-          console.error("CodexHost: could not recover session window URL:", error);
-        });
+        navigateRecoveryTarget(recoveryUrl, "auto-recover", info.reason);
         return;
       }
 
@@ -451,9 +517,7 @@ export class SessionWindowManager {
     });
 
     this.options.onWindowOpened?.(label);
-    void win.loadURL(targetUrl).catch((error) => {
-      console.error("CodexHost: could not load session window URL:", error);
-    });
+    navigateRecoveryTarget(targetUrl, "initial-load", "load-failed");
     return label;
   }
 

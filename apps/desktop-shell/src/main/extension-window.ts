@@ -10,12 +10,15 @@ import {
   CRASH_RETRY_SENTINEL_URL,
   CrashCircuitBreaker,
   buildCrashRecoveryHtmlDataUrl,
+  isAbortedLoadError,
   normalizeRenderProcessGoneDetails,
   safeGetOsProcessId,
 } from "./core/recovery.js";
 import { resolveExtensionWindowPreloadPath } from "./core/shell-paths.js";
 import {
+  logRecoveryNavigationError,
   recordRenderProcessGoneDiagnostic,
+  sanitizeDiagnosticToken,
   sanitizeDiagnosticUrl,
   type RenderProcessGoneDiagnosticInput,
 } from "./core/startup-log.js";
@@ -519,11 +522,13 @@ interface ManagedWindowEntry {
   positionPath: string;
   lastPosition: WindowPosition | null;
   lastKnownPid: number | null;
+  lastCrashReason: string;
   breaker: CrashCircuitBreaker;
   shown: boolean;
   closing: boolean;
   cleanedUp: boolean;
   trippedErrorPageActive: boolean;
+  navigationGeneration: number;
   hitRegions: ExtensionHitRegion[] | null;
   ignored: boolean;
   dragState: DragState | null;
@@ -786,11 +791,13 @@ export function createExtensionWindowManager(
         positionPath: validated.positionPath,
         lastPosition: initialPosition,
         lastKnownPid: safeGetOsProcessId(win.webContents),
+        lastCrashReason: "crashed",
         breaker: new CrashCircuitBreaker(),
         shown: false,
         closing: false,
         cleanedUp: false,
         trippedErrorPageActive: false,
+        navigationGeneration: 0,
         hitRegions: null,
         ignored: false,
         dragState: null,
@@ -812,6 +819,11 @@ export function createExtensionWindowManager(
       };
 
       const loadErrorPage = (reason: string, locale: string, allowRetry: boolean): void => {
+        if (entry.cleanedUp || entry.closing || win.isDestroyed()) {
+          return;
+        }
+        const generation = ++entry.navigationGeneration;
+        entry.lastCrashReason = reason;
         entry.trippedErrorPageActive = true;
         const errorUrl = buildCrashRecoveryHtmlDataUrl({
           windowKind: "extension",
@@ -821,7 +833,43 @@ export function createExtensionWindowManager(
           allowClose: true,
           compact: true,
         });
-        void win.loadURL(errorUrl).catch(() => {});
+        void win.loadURL(errorUrl).catch((error) => {
+          if (entry.cleanedUp || entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+            return;
+          }
+          if (generation !== entry.navigationGeneration) {
+            return;
+          }
+          logRecoveryNavigationError({
+            windowType: "extension",
+            action: "load-error-page",
+            error,
+            url: errorUrl,
+          });
+        });
+      };
+
+      const navigateRecoveryTarget = (action: "auto-recover" | "retry", reason: string): void => {
+        if (entry.cleanedUp || entry.closing || win.isDestroyed()) {
+          return;
+        }
+        const generation = ++entry.navigationGeneration;
+        const locale = options.getLocale?.() ?? "en";
+        void win.loadURL(entry.allowedUrl.href).catch((error) => {
+          if (entry.cleanedUp || entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+            return;
+          }
+          logRecoveryNavigationError({
+            windowType: "extension",
+            action,
+            error,
+            url: entry.allowedUrl.href,
+          });
+          if (generation !== entry.navigationGeneration) {
+            return;
+          }
+          loadErrorPage(reason, locale, canSafelyRecover());
+        });
       };
 
       const reportCrashDiagnostic = (
@@ -845,7 +893,7 @@ export function createExtensionWindowManager(
           recordRenderProcessGoneDiagnostic(options.dataDir, diagnostic);
         } else {
           console.error(
-            `CodexHost: extension window ${entry.windowId} render-process-gone (reason=${reason}, exitCode=${exitCode}, pid=${pid ?? "unknown"}, action=${action}, url=${sanitizeDiagnosticUrl(entry.allowedUrl.href)})`,
+            `CodexHost: extension window ${sanitizeDiagnosticToken(entry.windowId)} render-process-gone (reason=${sanitizeDiagnosticToken(reason)}, exitCode=${exitCode}, pid=${pid ?? "unknown"}, action=${sanitizeDiagnosticToken(action)}, url=${sanitizeDiagnosticUrl(entry.allowedUrl.href)})`,
           );
         }
       };
@@ -859,7 +907,7 @@ export function createExtensionWindowManager(
             if (!entry.cleanedUp && !entry.closing && !win.isDestroyed() && canSafelyRecover()) {
               entry.breaker.reset();
               entry.trippedErrorPageActive = false;
-              void win.loadURL(entry.allowedUrl.href).catch(() => {});
+              navigateRecoveryTarget("retry", entry.lastCrashReason);
             }
             return;
           }
@@ -871,7 +919,9 @@ export function createExtensionWindowManager(
         }
         if (!isAllowedExtensionNavigation(allowedUrl, targetUrl)) {
           event.preventDefault();
+          return;
         }
+        entry.navigationGeneration += 1;
       });
       win.webContents.on("will-redirect", (event, targetUrl) => {
         if (!isAllowedExtensionNavigation(allowedUrl, targetUrl)) {
@@ -881,8 +931,13 @@ export function createExtensionWindowManager(
       win.webContents.on("did-finish-load", () => {
         entry.lastKnownPid = safeGetOsProcessId(win.webContents) ?? entry.lastKnownPid;
       });
-      win.webContents.on("did-navigate", () => {
+      win.webContents.on("did-navigate", (_event, navUrl) => {
         entry.lastKnownPid = safeGetOsProcessId(win.webContents) ?? entry.lastKnownPid;
+        const resolvedUrl = typeof navUrl === "string" ? navUrl : currentUrl();
+        if (isAllowedExtensionNavigation(allowedUrl, resolvedUrl)) {
+          entry.trippedErrorPageActive = false;
+          entry.navigationGeneration += 1;
+        }
       });
       win.webContents.on("render-process-gone", (_event, details) => {
         const pid = safeGetOsProcessId(win.webContents) ?? entry.lastKnownPid;
@@ -909,6 +964,7 @@ export function createExtensionWindowManager(
         applyIgnoreMouse(entry, false);
 
         const locale = options.getLocale?.() ?? "en";
+        entry.lastCrashReason = info.reason;
         const decision = entry.breaker.recordCrash((options.now ?? Date.now)(), {
           reason: info.reason,
           locale,
@@ -934,11 +990,7 @@ export function createExtensionWindowManager(
 
         entry.trippedErrorPageActive = false;
         reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "reload");
-        void win.loadURL(entry.allowedUrl.href).catch(() => {
-          console.error(
-            `CodexHost: failed to recover extension window ${entry.windowId} (${sanitizeDiagnosticUrl(entry.allowedUrl.href)})`,
-          );
-        });
+        navigateRecoveryTarget("auto-recover", info.reason);
       });
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 

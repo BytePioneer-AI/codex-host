@@ -8,6 +8,11 @@ const MAX_FIELD_CHARS = 2048;
 const MAX_SHORT_FIELD_CHARS = 128;
 const REDACTED = "[redacted]";
 
+const SAFE_EMBEDDED_PATHS = new Set(["/", "/loading.html", "/onboarding.html"]);
+const SAFE_ERROR_CODE_PATTERN = /^(?:ERR_[A-Z0-9_]{1,48}|E[A-Z0-9_]{1,32})$/u;
+const SAFE_MESSAGE_ERR_CODE_PATTERN = /^\s*(ERR_[A-Z0-9_]{1,48})(?:\s*\((-?\d{1,6})\))?(?:\s|$)/u;
+const SAFE_ACTION_PATTERN = /^[a-z0-9._-]{1,64}$/iu;
+
 const PRIVATE_PATH_PATTERN =
   /(?:^|[\s"'(=])(?:\/(?:Users|home|var|tmp|private|etc|root|Volumes)\/|[A-Za-z]:\\|\\\\)/u;
 
@@ -23,14 +28,36 @@ export interface StartupDiagnosticInput {
   column: number | null;
 }
 
+export type DiagnosticWindowType = "main" | "session" | "preview" | "extension";
+
 export interface RenderProcessGoneDiagnosticInput {
-  windowKind: "main" | "session" | "preview" | "extension";
+  windowKind: DiagnosticWindowType;
   reason: string;
   exitCode: number;
   pid: number | null;
   windowLabel?: string | null;
   url?: string | null;
   action?: string | null;
+}
+
+export interface RecoveryNavigationErrorLogInput {
+  readonly windowType: DiagnosticWindowType;
+  readonly action: string;
+  readonly error: unknown;
+  readonly url?: string | null;
+}
+
+export interface SafeNavigationErrorCode {
+  readonly code: string;
+  readonly errno: number | null;
+}
+
+export interface FormattedRecoveryNavigationError {
+  readonly windowType: DiagnosticWindowType;
+  readonly action: string;
+  readonly code: string;
+  readonly errno: number | null;
+  readonly origin: string;
 }
 
 export interface ChildProcessGoneDiagnosticInput {
@@ -58,7 +85,7 @@ export function sanitizeDiagnosticUrl(value: string): string {
   try {
     const url = new URL(value);
     if (url.protocol === "http:" || url.protocol === "https:") {
-      return limitField(`${url.origin}${url.pathname}`);
+      return url.origin && url.origin !== "null" ? limitField(url.origin) : REDACTED;
     }
     if (
       url.protocol === "codexhost-app:" &&
@@ -67,12 +94,106 @@ export function sanitizeDiagnosticUrl(value: string): string {
       !url.username &&
       !url.password
     ) {
-      return limitField(`${url.protocol}//${url.hostname}${url.pathname}`);
+      const safePath = SAFE_EMBEDDED_PATHS.has(url.pathname) ? url.pathname : "";
+      return limitField(`${url.protocol}//${url.hostname}${safePath}`);
+    }
+    if (url.protocol === "file:") {
+      return "file://<redacted>";
+    }
+    if (url.protocol === "data:") {
+      return "data:<redacted>";
+    }
+    if (url.protocol === "about:") {
+      return value === "about:blank" ? "about:blank" : "about:<redacted>";
     }
   } catch {
     // non-URL value
   }
   return REDACTED;
+}
+
+function sanitizeSafeAction(action: string): string {
+  const trimmed = action.trim();
+  return SAFE_ACTION_PATTERN.test(trimmed) ? trimmed : "unknown";
+}
+
+export function extractSafeNavigationErrorCode(error: unknown): SafeNavigationErrorCode {
+  if (error && typeof error === "object") {
+    const record = error as { code?: unknown; errno?: unknown; message?: unknown };
+    const rawErrno =
+      typeof record.errno === "number" &&
+      Number.isInteger(record.errno) &&
+      record.errno >= -999999 &&
+      record.errno <= 999999
+        ? record.errno
+        : null;
+
+    if (typeof record.code === "string") {
+      const trimmedCode = record.code.trim();
+      if (SAFE_ERROR_CODE_PATTERN.test(trimmedCode)) {
+        return { code: trimmedCode, errno: rawErrno };
+      }
+    }
+
+    if (typeof record.message === "string") {
+      const match = record.message.match(SAFE_MESSAGE_ERR_CODE_PATTERN);
+      if (match?.[1]) {
+        const parsedErrno =
+          rawErrno ?? (match[2] !== undefined ? Number.parseInt(match[2], 10) : null);
+        return {
+          code: match[1],
+          errno:
+            parsedErrno !== null &&
+            Number.isInteger(parsedErrno) &&
+            parsedErrno >= -999999 &&
+            parsedErrno <= 999999
+              ? parsedErrno
+              : null,
+        };
+      }
+    }
+
+    if (rawErrno !== null) {
+      return {
+        code: rawErrno === -3 ? "ERR_ABORTED" : `ERRNO_${rawErrno}`,
+        errno: rawErrno,
+      };
+    }
+  }
+  return { code: "UNKNOWN_ERROR", errno: null };
+}
+
+export function formatRecoveryNavigationError(
+  input: RecoveryNavigationErrorLogInput,
+): FormattedRecoveryNavigationError {
+  const { code, errno } = extractSafeNavigationErrorCode(input.error);
+  return {
+    windowType: input.windowType,
+    action: sanitizeSafeAction(input.action),
+    code,
+    errno,
+    origin: input.url ? sanitizeDiagnosticUrl(input.url) : "",
+  };
+}
+
+export function formatRecoveryNavigationErrorLine(input: RecoveryNavigationErrorLogInput): string {
+  const formatted = formatRecoveryNavigationError(input);
+  const parts = [
+    `windowType=${formatted.windowType}`,
+    `action=${formatted.action}`,
+    `code=${formatted.code}`,
+  ];
+  if (formatted.errno !== null) {
+    parts.push(`errno=${formatted.errno}`);
+  }
+  if (formatted.origin) {
+    parts.push(`origin=${formatted.origin}`);
+  }
+  return `CodexHost: recovery navigation failed (${parts.join(", ")})`;
+}
+
+export function logRecoveryNavigationError(input: RecoveryNavigationErrorLogInput): void {
+  console.error(formatRecoveryNavigationErrorLine(input));
 }
 
 export function sanitizeDiagnosticText(value: string): string {

@@ -217,6 +217,50 @@ describe("TurnProjector", () => {
     assertBalancedSteps(log.events);
   });
 
+  it("replaces live narration text before closing its block", () => {
+    const log = newLog();
+    const chunks: Array<{ type?: string; block?: { text?: string } }> = [];
+    log.follow(
+      {
+        id: "projector-test",
+        closed: false,
+        push: (frame: unknown) => {
+          const value = frame as {
+            type?: string;
+            frame?: { type?: string; chunk?: { type?: string; block?: { text?: string } } };
+          };
+          if (
+            value.type === "assistant-stream" &&
+            value.frame?.type === "chunk" &&
+            value.frame.chunk
+          )
+            chunks.push(value.frame.chunk);
+        },
+        onClose: () => undefined,
+        end: () => undefined,
+        fail: () => undefined,
+      },
+      { assistantStream: true },
+    );
+    const projector = new TurnProjector(log, { live: true });
+    projector.begin([{ type: "text", text: "rewrite" }], undefined);
+    projector.itemStarted({ type: "agentMessage", itemId: "m1", text: "" });
+    projector.itemUpdated("m1", { type: "text.append", text: "Draft answer" });
+    projector.itemUpdated("m1", { type: "text.replace", text: "Final answer" });
+    projector.itemCompleted(
+      { type: "agentMessage", itemId: "m1", text: "Final answer" },
+      { status: "succeeded" },
+    );
+    projector.finish({ status: "succeeded" });
+
+    assert.equal(
+      chunks.findLast((chunk) => chunk.type === "block-end")?.block?.text,
+      "Final answer",
+    );
+    assert.equal(defined(messages(log.events)[0]).content[0]?.text, "Final answer");
+    assertBalancedSteps(log.events);
+  });
+
   it("does not commit an empty assistant message for a failed attempt", () => {
     const log = newLog();
     const projector = new TurnProjector(log, { live: true });

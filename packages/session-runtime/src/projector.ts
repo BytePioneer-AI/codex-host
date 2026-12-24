@@ -72,6 +72,8 @@ export interface HostToolOutput {
 
 export type HostItemUpdate =
   | { type: "text.append"; text: string }
+  /** Replaces append-only text when a durable snapshot is authoritative. */
+  | { type: "text.replace"; text: string }
   | { type: "output.append"; text: string }
   | { type: "output.replace"; output: HostToolOutput }
   | { type: "fileChanges.replace"; changes: HostFileChange[] }
@@ -666,6 +668,24 @@ export class TurnProjector {
     this.appendText(this.writableBlock(itemId), text);
   }
 
+  private replaceNarration(itemId: string, text: string): void {
+    const state = this.narration.get(itemId);
+    if (state === undefined) return;
+    const previous = state.text;
+    if (previous === "" && text !== "") {
+      this.appendNarration(itemId, text);
+      return;
+    }
+    state.text = text;
+    const block = this.blockByItem.get(itemId);
+    if (block !== undefined && !block.ended) {
+      // block-end carries the complete text and replaces streamed deltas.
+      block.text = text;
+      return;
+    }
+    if (text !== "") this.appendText(this.writableBlock(itemId), text);
+  }
+
   private startTool(item: HostItem): void {
     if (this.tools.has(item.itemId)) return;
     if (!this.stepOpen) this.openStep();
@@ -711,6 +731,7 @@ export class TurnProjector {
     if (this.finished) return;
     if (this.narration.has(itemId)) {
       if (update.type === "text.append") this.appendNarration(itemId, update.text);
+      else if (update.type === "text.replace") this.replaceNarration(itemId, update.text);
       return;
     }
     const tool = this.tools.get(itemId);

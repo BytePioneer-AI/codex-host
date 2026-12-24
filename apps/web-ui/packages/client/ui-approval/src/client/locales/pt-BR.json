@@ -1,0 +1,13 @@
+{
+  "allowOnce": "Permitir uma vez",
+  "categoryFiles": "Editar arquivos",
+  "categoryPermission": "Pedir permissão",
+  "categoryTerminal": "Terminal",
+  "collapse": "Recolher",
+  "detail.aria": "Detalhes da aprovação",
+  "escalation": "Permitir executar {toolName}?",
+  "expand": "Expandir",
+  "moreOptions": "Opções de aprovação",
+  "reject": "Negar",
+  "waiting": "Aguardando aprovação"
+}

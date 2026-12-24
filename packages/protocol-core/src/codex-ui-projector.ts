@@ -1820,7 +1820,7 @@ export class CodexTurnProjector {
       }
       const before = this.#mediaItem(projected.item);
       const delta = this.#agentMedia(projected.item.itemId).flush();
-      if (!delta) continue;
+      if (!delta || projected.wireTextStale) continue;
       if (!projected.wireStarted)
         messages.push(this.#startWireItem(projected, before, emittedAtMs));
       messages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));

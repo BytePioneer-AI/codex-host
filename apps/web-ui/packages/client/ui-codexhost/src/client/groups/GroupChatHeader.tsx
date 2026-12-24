@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { ArrowDown01Icon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
@@ -35,6 +35,7 @@ import {
   Modal,
   Toast,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canAccessGroupSharedMemory,
@@ -913,12 +914,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     <h1 className={css.mobileRoomTitle} title={room.title}>
                       {room.title}
                     </h1>
-                    <ChevronDown
-                      size={13}
-                      strokeWidth={1.7}
-                      className={css.mobileTitleChevron}
-                      aria-hidden="true"
-                    />
+                    <UiIcon icon={ArrowDown01Icon} size={13} className={css.mobileTitleChevron} />
                   </span>
                   <span className={css.mobileSubtitle} data-group-mobile-subtitle="">
                     <span className={css.mobileSubBase}>{mobileMemberCountText}</span>
@@ -1011,7 +1007,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-mobile-controls-btn=""
                 onClick={() => openMobileSheet("home")}
               >
-                <SlidersHorizontal size={17} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={SlidersHorizontalIcon} size={17} />
                 {mobileSummary.showControlsAlertDot && (
                   <span
                     className={css.mobileControlsAlertDot}

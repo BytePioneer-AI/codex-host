@@ -302,6 +302,8 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 /* ==================== Brand, Avatars & Icons ==================== */
 
+export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
+export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import {
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  Cancel01Icon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
+import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session";
 import type { ChatViewSlotProps } from "../../contract/slots.ts";
 import {
@@ -869,7 +875,7 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
       onKeyDown={handleContainerKeyDown}
     >
       <div className={css.inputWrap}>
-        <Search className={css.searchIcon} size={15} aria-hidden="true" />
+        <UiIcon icon={Search01Icon} className={css.searchIcon} size={15} />
         <input
           ref={find.inputRef}
           type="text"
@@ -907,7 +913,7 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
           disabled={find.totalMatches <= 0 || find.searching || find.jumping}
           onClick={() => find.step(-1)}
         >
-          <ChevronUp size={16} aria-hidden="true" />
+          <UiIcon icon={ArrowUp01Icon} size={16} />
         </button>
         <button
           type="button"
@@ -917,7 +923,7 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
           disabled={find.totalMatches <= 0 || find.searching || find.jumping}
           onClick={() => find.step(1)}
         >
-          <ChevronDown size={16} aria-hidden="true" />
+          <UiIcon icon={ArrowDown01Icon} size={16} />
         </button>
         <button
           type="button"
@@ -926,7 +932,7 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
           title={t("find.close")}
           onClick={find.close}
         >
-          <X size={16} aria-hidden="true" />
+          <UiIcon icon={Cancel01Icon} size={16} />
         </button>
       </div>
     </search>

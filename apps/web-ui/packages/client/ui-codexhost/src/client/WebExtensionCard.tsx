@@ -7,12 +7,21 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { BarChart3, Box, GitFork, Heart, Link2, PanelLeft, Sparkles } from "lucide-react";
+import {
+  ChartColumnIcon,
+  CubeIcon,
+  FavouriteIcon,
+  GitForkIcon,
+  Link02Icon,
+  PanelLeftIcon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
 import {
   IconCheckCircleFillRegular,
   IconCheckOutlineRegular,
   IconDownloadOutlineRegular,
   IconWarningTriangleOutlineRegular,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
@@ -33,26 +42,26 @@ import css from "./WebExtensionsSection.module.css";
 function CategoryGlyph({
   category,
   size,
-  strokeWidth = 1.7,
+  strokeWidth,
 }: {
   category: DesktopExtensionCategory;
   size: number;
   strokeWidth?: number;
 }): ReactNode {
-  const shared = { size, strokeWidth, "aria-hidden": true as const };
+  const shared = strokeWidth === undefined ? { size } : { size, strokeWidth };
   switch (category) {
     case "appearance":
-      return <Sparkles {...shared} />;
+      return <UiIcon icon={SparklesIcon} {...shared} />;
     case "interface":
-      return <PanelLeft {...shared} />;
+      return <UiIcon icon={PanelLeftIcon} {...shared} />;
     case "workflow":
-      return <GitFork {...shared} />;
+      return <UiIcon icon={GitForkIcon} {...shared} />;
     case "analytics":
-      return <BarChart3 {...shared} />;
+      return <UiIcon icon={ChartColumnIcon} {...shared} />;
     case "integrations":
-      return <Link2 {...shared} />;
+      return <UiIcon icon={Link02Icon} {...shared} />;
     default:
-      return <Box {...shared} />;
+      return <UiIcon icon={CubeIcon} {...shared} />;
   }
 }
 
@@ -152,14 +161,7 @@ export function ExtensionHeartIcon({
   readonly filled: boolean;
   readonly size?: number;
 }): ReactNode {
-  return (
-    <Heart
-      size={size}
-      strokeWidth={1.7}
-      fill={filled ? "currentColor" : "none"}
-      aria-hidden="true"
-    />
-  );
+  return <UiIcon icon={FavouriteIcon} size={size} fill={filled ? "currentColor" : "none"} />;
 }
 
 export function WebExtensionPlatformBadge({

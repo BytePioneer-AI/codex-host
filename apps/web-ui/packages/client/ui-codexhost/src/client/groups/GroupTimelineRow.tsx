@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { CalendarClock, ListChecks } from "lucide-react";
+import { Clock04Icon, TaskDone01Icon } from "@hugeicons/core-free-icons";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
@@ -37,6 +37,7 @@ import {
   type MarkdownLabels,
   type MarkdownResponseAnnotations,
   type ResponseAnnotationLabels,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -544,7 +545,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
             data-group-msg-schedule={msg.schedule.id}
           >
-            <CalendarClock size={11} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={Clock04Icon} size={11} />
             <span className={css.scheduleBadgeText}>
               {t("timeline.scheduleBadge", { name: msg.schedule.name })}
             </span>
@@ -644,7 +645,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           >
             {replyQuoteNode}
             <div className={css.interactionAnswerHeader}>
-              <ListChecks size={12} className={css.interactionAnswerIcon} aria-hidden="true" />
+              <UiIcon icon={TaskDone01Icon} size={12} className={css.interactionAnswerIcon} />
               <span className={css.interactionAnswerTitle}>
                 {t("timeline.interactionAnswerTitle", { name: receiptMemberName })}
               </span>
@@ -782,7 +783,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
               data-group-msg-schedule={msg.schedule.id}
             >
-              <CalendarClock size={11} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={Clock04Icon} size={11} />
               <span className={css.scheduleBadgeText}>
                 {t("timeline.scheduleBadge", { name: msg.schedule.name })}
               </span>

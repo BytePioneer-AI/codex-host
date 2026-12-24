@@ -947,9 +947,10 @@ it("rechecks stale hidden sessions after hydration and purges only those still h
     stale: true,
   };
   const hydration = Promise.withResolvers<WebGroupsSidebarVisibility>();
+  let hydrate = () => hydration.promise;
   sessions.setHiddenGroupVisibilityProvider(
     () => current,
-    () => hydration.promise,
+    () => hydrate(),
   );
   for (const sessionId of ids) {
     host.add(sessionId, root);
@@ -980,6 +981,43 @@ it("rechecks stale hidden sessions after hydration and purges only those still h
   current = { hiddenIds: new Set(["still-hidden"]), visibleIds: new Set(["now-visible"]) };
   assert.ok((await find("now-visible")).ok);
   assert.equal((await find("still-hidden")).ok, false);
+
+  // Groups change while a cold session is being read: use the refreshed membership, not the first one.
+  const request = host.request.bind(host);
+  for (const [sessionId, hiddenAfterRefresh] of [
+    ["hidden-mid-read", true],
+    ["visible-mid-read", false],
+  ] as const) {
+    host.add(sessionId, root).turns.push({
+      id: "t",
+      status: "completed",
+      items: [{ id: "u", type: "userMessage", content: [{ type: "text", text: "cached" }] }],
+    });
+    assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+    let changed = false;
+    host.request = async (method, params) => {
+      const result = await request(method, params);
+      if (!changed && (params as { threadId?: unknown }).threadId === sessionId) {
+        changed = true;
+        current = { hiddenIds: new Set(), visibleIds: new Set(), stale: true };
+        hydrate = async () =>
+          (current = {
+            hiddenIds: new Set(hiddenAfterRefresh ? [sessionId] : []),
+            visibleIds: new Set(),
+          });
+      }
+      return result;
+    };
+    const found = await find(sessionId);
+    assert.ok(changed);
+    if (hiddenAfterRefresh) {
+      assert.ok(!found.ok);
+      assert.equal(found.error.code, "session/not-found");
+    } else {
+      assert.ok(found.ok);
+      assert.equal((found.value as { totalMatches: number }).totalMatches, 1);
+    }
+  }
 });
 
 it("does not delete or rebuild the database on non-corruption transient errors", (t) => {

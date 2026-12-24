@@ -287,6 +287,16 @@ async function ensureLocalSessionFullyIndexed(
   await run;
 }
 
+async function requireVisibleSession(ctx: LocalSessionFindInContext, id: string): Promise<void> {
+  const visibility = await ctx.getHiddenGroupVisibility();
+  if (visibility?.hiddenIds.has(id) === true) {
+    throw new RpcError("session/not-found", "Session is not available.");
+  }
+  if (visibility?.stale) {
+    throw new RpcError("session/find-unavailable", "Group visibility is still being refreshed.");
+  }
+}
+
 export async function findInLocalSession(
   ctx: LocalSessionFindInContext,
   args: Record<string, unknown>,
@@ -306,13 +316,7 @@ export async function findInLocalSession(
   if (id.startsWith("draft-")) {
     throw new RpcError("session/not-found", "Draft Session is no longer available.");
   }
-  const hiddenVisibility = await ctx.getHiddenGroupVisibility();
-  if (hiddenVisibility?.hiddenIds.has(id) === true) {
-    throw new RpcError("session/not-found", "Session is not available.");
-  }
-  if (hiddenVisibility?.stale) {
-    throw new RpcError("session/find-unavailable", "Group visibility is still being refreshed.");
-  }
+  await requireVisibleSession(ctx, id);
   const row = ctx.getRow(id);
   if (row === undefined) {
     const thread = await ctx.readAndCacheThread(id);
@@ -320,6 +324,7 @@ export async function findInLocalSession(
     if (!ctx.isIndexableMainThread(thread)) {
       throw new RpcError("session/not-found", "Session is not available.");
     }
+    await requireVisibleSession(ctx, id);
   } else {
     guardHiddenDirectSessionLookup(row);
     if (!ctx.isIndexableMainThread(row)) {
@@ -336,6 +341,8 @@ export async function findInLocalSession(
   }
   const hasTruncated = ctx.messageSearch.sessionHasTruncatedMessages(id);
   await ensureLocalSessionFullyIndexed(ctx, id, { requireLoadedFullView: hasTruncated });
+  // Membership can change while history loads, so the first check cannot authorize these matches.
+  await requireVisibleSession(ctx, id);
   const fullView = ctx.getLoadedView(id);
   if (fullView?.isLoaded && !fullView.hasMoreHistory) {
     return findInSessionEvents(fullView.log.events, req.query);

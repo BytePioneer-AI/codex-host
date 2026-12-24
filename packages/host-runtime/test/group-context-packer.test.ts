@@ -1190,6 +1190,7 @@ it("points only the local leader of a lightweight room to background delegation"
   expect(context).toContain('"$CODEXHOST_CLI_PATH" delegate start --watch false');
   expect(context).toContain('"$CODEXHOST_CLI_PATH" thread watch-all');
   expect(context).toContain('"$CODEXHOST_CLI_PATH" thread send');
+  expect(context).toContain('deliveryState is "settled"');
   expect(context).not.toMatch(/&quot;/u);
 
   const hint = "thread watch-all";

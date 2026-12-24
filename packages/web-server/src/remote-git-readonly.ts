@@ -231,11 +231,40 @@ export class RemoteGitReadonly {
     };
   }
 
+  private async raceEndpointWithSignal<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    if (signal === undefined) return promise;
+    if (signal.aborted) {
+      // Prevent unhandled rejection if the shared tunnel promise settles later.
+      promise.catch(() => undefined);
+      throw signal.reason ?? new Error("Aborted");
+    }
+    return new Promise<T>((resolvePromise, rejectPromise) => {
+      const onAbort = () => {
+        promise.catch(() => undefined);
+        rejectPromise(signal.reason ?? new Error("Aborted"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolvePromise(value);
+        },
+        (error: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          rejectPromise(error);
+        },
+      );
+    });
+  }
+
   /**
    * Resolve a remote sessionId to an authorized connected SSH or Remote Peer endpoint, or a
    * structured error distinguishing offline, permission-denied, and unsupported states.
    */
-  async resolveTarget(sessionId: string): Promise<ResolvedRemoteGitTarget> {
+  async resolveTarget(sessionId: string, signal?: AbortSignal): Promise<ResolvedRemoteGitTarget> {
     if (sessionId.startsWith(REMOTE_CONTROL_PREFIX)) {
       return {
         kind: "error",
@@ -297,8 +326,12 @@ export class RemoteGitReadonly {
       }
       let endpoint: PeerWorkspaceFileEndpoint | undefined;
       try {
-        endpoint = await this.resolver.fileEndpoint(identity.hostId, identity.threadId);
+        endpoint = await this.raceEndpointWithSignal(
+          this.resolver.fileEndpoint(identity.hostId, identity.threadId),
+          signal,
+        );
       } catch (error) {
+        if (signal?.aborted) throw error;
         if (error instanceof RpcError) {
           if (error.code === "remote/auth-error") {
             return {
@@ -474,21 +507,6 @@ export class RemoteGitReadonly {
       throw new RpcError("gateway/cancelled", "Git request was cancelled.");
     }
 
-    const resolved = await this.resolveTarget(params.sessionId);
-    if (resolved.kind === "error") {
-      throw new RpcError(resolved.code, resolved.message, resolved.details);
-    }
-
-    const releaseSlot = this.acquireSlot(resolved.hostId);
-    if (!releaseSlot) {
-      throw new RpcError(
-        WEB_GIT_ERROR_CODES.commandFailed,
-        "Too many concurrent remote Git requests. Try again shortly.",
-        { reason: "remote-busy", transport: resolved.transport },
-      );
-    }
-
-    const rpcId = randomUUID();
     const timeoutController = new AbortController();
     const timer = setTimeout(
       () => timeoutController.abort(new Error("Remote Git request timed out")),
@@ -500,12 +518,32 @@ export class RemoteGitReadonly {
       ? AbortSignal.any([signal, timeoutController.signal])
       : timeoutController.signal;
 
-    const rewrittenArgs = {
-      ...params,
-      sessionId: resolved.threadId,
-    };
+    let releaseSlot: (() => void) | undefined;
+    let resolvedTransport: GitWorkspaceTransport | undefined;
 
     try {
+      const resolved = await this.resolveTarget(params.sessionId, combinedSignal);
+      if (resolved.kind === "error") {
+        throw new RpcError(resolved.code, resolved.message, resolved.details);
+      }
+      resolvedTransport = resolved.transport;
+
+      releaseSlot = this.acquireSlot(resolved.hostId);
+      if (!releaseSlot) {
+        throw new RpcError(
+          WEB_GIT_ERROR_CODES.commandFailed,
+          "Too many concurrent remote Git requests. Try again shortly.",
+          { reason: "remote-busy", transport: resolved.transport },
+        );
+      }
+
+      const rpcId = randomUUID();
+
+      const rewrittenArgs = {
+        ...params,
+        sessionId: resolved.threadId,
+      };
+
       const targetOrigin = resolved.peer.httpOrigin?.() ?? resolved.peer.record.origin;
       const upstream = await peerOutboundFetch(`${targetOrigin}/api/peer/v1/git/rpc`, {
         method: "POST",
@@ -647,6 +685,9 @@ export class RemoteGitReadonly {
 
       return parsed.data as WebGitReadonlyResult<M>;
     } catch (error) {
+      const errorTransport =
+        resolvedTransport ??
+        (params.sessionId.includes("remote-ssh") ? ("ssh" as const) : undefined);
       if (signal?.aborted) {
         throw new RpcError("gateway/cancelled", "Git request was cancelled.");
       }
@@ -655,23 +696,29 @@ export class RemoteGitReadonly {
         throw new RpcError(
           WEB_GIT_ERROR_CODES.commandFailed,
           "Remote Git response exceeded the maximum allowed size.",
-          { reason: "response-too-large", transport: resolved.transport },
+          {
+            reason: "response-too-large",
+            ...(errorTransport === undefined ? {} : { transport: errorTransport }),
+          },
         );
       }
       if (timeoutController.signal.aborted) {
         throw new RpcError(WEB_GIT_ERROR_CODES.timeout, "Remote Git request timed out.", {
           reason: "timeout",
-          transport: resolved.transport,
+          ...(errorTransport === undefined ? {} : { transport: errorTransport }),
         });
       }
       throw new RpcError(
         WEB_GIT_ERROR_CODES.remoteOffline,
         "Remote host is unreachable. Reconnect and try again.",
-        { reason: "remote-offline", transport: resolved.transport },
+        {
+          reason: "remote-offline",
+          ...(errorTransport === undefined ? {} : { transport: errorTransport }),
+        },
       );
     } finally {
       clearTimeout(timer);
-      releaseSlot();
+      releaseSlot?.();
     }
   }
 

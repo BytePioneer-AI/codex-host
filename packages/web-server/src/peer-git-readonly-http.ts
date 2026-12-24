@@ -7,9 +7,10 @@
  * escapes on working-tree diffs, bounds request/response payloads, and forces read-only flags.
  */
 
-import { lstat, realpath, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   isValidGitRelativePath,
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -327,6 +328,34 @@ async function verifyConfinedRepoFilePath(repoRoot: string, relPath: string): Pr
   }
 }
 
+async function assertNoInaccessibleGitMetadata(workspaceRoot: string): Promise<void> {
+  let current = resolve(workspaceRoot);
+  for (let depth = 0; depth < 64; depth++) {
+    const gitEntry = join(current, ".git");
+    try {
+      const info = await lstat(gitEntry);
+      const mode = info.isDirectory() ? fsConstants.R_OK | fsConstants.X_OK : fsConstants.R_OK;
+      await access(gitEntry, mode);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "EACCES" || code === "EPERM") {
+        throw new RpcError(
+          WEB_GIT_ERROR_CODES.permissionDenied,
+          "Git repository metadata is not accessible.",
+          { reason: "permission-denied" },
+        );
+      }
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return;
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+}
+
 async function discoverAllowedRemoteRepos(
   webGit: PeerGitReadonlyBackend,
   threadId: string,
@@ -340,6 +369,13 @@ async function discoverAllowedRemoteRepos(
       canWrite: false,
       removable: false,
     }));
+  if (
+    repos.length === 0 &&
+    discovered.reason !== "no-workspace" &&
+    discovered.workspaceRoot !== undefined
+  ) {
+    await assertNoInaccessibleGitMetadata(discovered.workspaceRoot);
+  }
   const defaultRepoRoot = repos[0]?.repoRoot;
   const reason =
     repos.length > 0

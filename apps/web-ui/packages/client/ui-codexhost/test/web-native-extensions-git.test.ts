@@ -11,6 +11,7 @@ import {
 import { createWebExtensionApi } from "../src/client/native-extensions/api.ts";
 import {
   callWebExtensionGitRpc,
+  createWebExtensionGitApi,
   WebExtensionGitError,
 } from "../src/client/native-extensions/git-readonly.ts";
 import type { WebNativeExtensionRpcClient } from "../src/client/native-extensions/rpc.ts";
@@ -384,5 +385,16 @@ describe("WebExtensionApi.git read-only interface", () => {
     await expect(
       callWebExtensionGitRpc(WEB_GIT_METHODS.repos, { sessionId: "s1" }, abortController.signal),
     ).rejects.toMatchObject({ name: "AbortError" });
+
+    // Without a transport and without explicit capabilities, api.git defaults remote transports to unsupported
+    const noTransportApi = createWebExtensionGitApi({
+      extensionId: "ext-no-transport",
+      signal: new AbortController().signal,
+      guard: () => {},
+    });
+    expect(noTransportApi.capabilities.transports).toEqual({
+      ssh: { supported: false, readOnly: true },
+      remotePeer: { supported: false, readOnly: true },
+    });
   });
 });

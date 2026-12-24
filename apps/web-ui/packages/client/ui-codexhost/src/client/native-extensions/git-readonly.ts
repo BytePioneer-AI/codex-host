@@ -32,6 +32,11 @@ const DEFAULT_REMOTE_CAPABILITIES: GitRemoteCapabilities = {
   remotePeer: { supported: true, readOnly: true },
 };
 
+const DISABLED_REMOTE_CAPABILITIES: GitRemoteCapabilities = {
+  ssh: { supported: false, readOnly: true },
+  remotePeer: { supported: false, readOnly: true },
+};
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -271,7 +276,10 @@ export function createWebExtensionGitApi(
   options: CreateWebExtensionGitApiOptions,
 ): WebExtensionGitApi {
   const { extensionId, signal: extensionSignal, guard, transport } = options;
-  const capabilities = freezeCapabilities(options.capabilities ?? DEFAULT_REMOTE_CAPABILITIES);
+  const capabilities = freezeCapabilities(
+    options.capabilities ??
+      (transport === undefined ? DISABLED_REMOTE_CAPABILITIES : DEFAULT_REMOTE_CAPABILITIES),
+  );
 
   const invoke = async <M extends WebGitReadonlyMethod>(
     method: M,

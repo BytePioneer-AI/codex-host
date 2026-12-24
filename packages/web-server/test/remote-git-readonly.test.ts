@@ -705,6 +705,35 @@ test("Separates SSH vs Remote Peer capability gates, error states, timeouts, res
       (err: unknown) => err instanceof RpcError && err.code === WEB_GIT_ERROR_CODES.timeout,
     );
 
+    // 8b. Request deadline & caller abort apply during slow SSH endpoint preparation
+    const hangingSsh = new RemoteGitReadonly(
+      {
+        resolveDraftCanonicalId: () => ({ isDraft: false }),
+        peerClient: () => undefined,
+        fileEndpoint: () => new Promise(() => {}),
+      },
+      {} as never,
+      { rpcTimeoutMs: 60 },
+    );
+    await assert.rejects(
+      () =>
+        hangingSsh.callRemote(WEB_GIT_METHODS.repos, {
+          sessionId: remoteSessionId("remote-ssh:slow", "t1"),
+        }),
+      (err: unknown) => err instanceof RpcError && err.code === WEB_GIT_ERROR_CODES.timeout,
+    );
+    const sshAbort = new AbortController();
+    setTimeout(() => sshAbort.abort(), 15);
+    await assert.rejects(
+      () =>
+        hangingSsh.callRemote(
+          WEB_GIT_METHODS.repos,
+          { sessionId: remoteSessionId("remote-ssh:slow", "t1") },
+          sshAbort.signal,
+        ),
+      (err: unknown) => err instanceof RpcError && err.code === "gateway/cancelled",
+    );
+
     // 9. Manifest capability advertisement via peerEndpoint
     const manifestDataDir = await mkdtemp(join(tmpdir(), "ch-remote-git-manifest-"));
     try {

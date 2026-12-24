@@ -272,24 +272,34 @@ export function installMainWorldBridge(
   let applyHomeOrigin: (expectedOrigin: unknown) => void = () => {};
 
   if (!isEmbeddedPage) {
-    if (supportsNativeDownloads !== false) {
-      win.__codexhostDesktopHostSwitcher = Object.freeze({
-        getState: () => invoke("host_switch_state"),
-        navigate: (url: unknown, homeMeta?: { homeName?: unknown; homePlatform?: unknown }) =>
-          invoke("host_switch_navigate", {
-            url: String(url ?? ""),
-            homeName:
-              typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
-                ? homeMeta.homeName.trim()
-                : null,
-            homePlatform:
-              typeof homeMeta?.homePlatform === "string" && homeMeta.homePlatform.trim().length > 0
-                ? homeMeta.homePlatform.trim()
-                : null,
-          }),
-        returnHome: () => invoke("host_switch_return_home"),
-      });
-    }
+    const setHostSwitcherBridge = (includeLocal: boolean) => {
+      if (supportsNativeDownloads === false) return;
+      win.__codexhostDesktopHostSwitcher = Object.freeze(
+        includeLocal
+          ? {
+              getState: () => invoke("host_switch_state"),
+              navigate: (url: unknown, homeMeta?: { homeName?: unknown; homePlatform?: unknown }) =>
+                invoke("host_switch_navigate", {
+                  url: String(url ?? ""),
+                  homeName:
+                    typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
+                      ? homeMeta.homeName.trim()
+                      : null,
+                  homePlatform:
+                    typeof homeMeta?.homePlatform === "string" &&
+                    homeMeta.homePlatform.trim().length > 0
+                      ? homeMeta.homePlatform.trim()
+                      : null,
+                }),
+              returnHome: () => invoke("host_switch_return_home"),
+            }
+          : {
+              getState: () => invoke("host_switch_state"),
+              returnHome: () => invoke("host_switch_return_home"),
+            },
+      );
+    };
+    setHostSwitcherBridge(false);
 
     const openSessionBridge = (route: unknown, title?: unknown) =>
       invoke("window_open_session", {
@@ -557,6 +567,7 @@ export function installMainWorldBridge(
         listFamilies: () => invoke("list_system_fonts"),
       });
 
+      setHostSwitcherBridge(true);
       setWindowsBridge(true);
 
       const HOST_ROUTE_SUBSCRIBE_TIMEOUT_MS = 5000;
@@ -821,6 +832,7 @@ export function installMainWorldBridge(
       delete win.__codexhostNotifications;
       delete win.__codexhostCodexDesktop;
       delete win.__codexhostFonts;
+      setHostSwitcherBridge(false);
       setWindowsBridge(false);
       delete win.__codexhostDispatchHostRoute;
       delete win.__codexhostHostNavigation;

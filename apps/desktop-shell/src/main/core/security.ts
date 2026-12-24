@@ -78,9 +78,9 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   window_open_session: SHELL_WEB,
   shortcut_recording_set: SHELL_WEB,
 
-  // Host switcher (active_web + home_web, main window only)
+  // Host switcher (main window only; arbitrary switch targets require home_web)
   host_switch_state: ACTIVE_WEB_MAIN_ONLY,
-  host_switch_navigate: ACTIVE_WEB_MAIN_ONLY,
+  host_switch_navigate: HOME_WEB_MAIN_ONLY,
   host_switch_return_home: ACTIVE_WEB_MAIN_ONLY,
 
   // Local home Web privileged commands (home_web only, main window only)
@@ -531,4 +531,174 @@ export function authorizeIpcCommand(
     };
   }
   return { ok: true, tier };
+}
+
+export interface ShellPermissionDetails {
+  readonly isMainFrame?: boolean;
+  readonly requestingUrl?: string | null;
+  readonly securityOrigin?: string | null;
+  readonly embeddingOrigin?: string | null;
+  readonly mediaTypes?: readonly string[] | null;
+  readonly mediaType?: string | null;
+}
+
+export interface ShellPermissionEvaluationInput {
+  readonly permission: string;
+  readonly pageUrl: string | null | undefined;
+  readonly requestingOrigin?: string | null;
+  readonly details?: ShellPermissionDetails | null;
+  readonly context: OriginCheckContext | null;
+}
+
+const ALLOWED_HOME_MEDIA_PERMISSIONS = new Set(["media", "audioCapture"]);
+
+/**
+ * Evaluates browser permission requests and checks for managed shell windows.
+ * Only main-frame audio capture on the authenticated local `home_web` origin is allowed;
+ * remote Peers (`active_web`), subframes, video capture, and all other permissions are denied.
+ */
+export function isAllowedShellPermission(input: ShellPermissionEvaluationInput): boolean {
+  const { permission, pageUrl, requestingOrigin, details, context } = input;
+  if (!context || context.page.kind !== "web" || !context.homeLogin) {
+    return false;
+  }
+  if (!ALLOWED_HOME_MEDIA_PERMISSIONS.has(permission)) {
+    return false;
+  }
+  if (details?.isMainFrame !== true) {
+    return false;
+  }
+  const homeOrigin = originString(context.homeLogin);
+  if (!homeOrigin) {
+    return false;
+  }
+  if (classifyOriginTier(pageUrl, context) !== "home_web") {
+    return false;
+  }
+  if (originString(pageUrl) !== homeOrigin) {
+    return false;
+  }
+
+  const candidateOrigins = [
+    requestingOrigin,
+    details?.securityOrigin,
+    details?.requestingUrl,
+  ].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+  if (candidateOrigins.length === 0) {
+    return false;
+  }
+  for (const candidate of candidateOrigins) {
+    if (originString(candidate) !== homeOrigin) {
+      return false;
+    }
+  }
+  if (
+    typeof details?.embeddingOrigin === "string" &&
+    details.embeddingOrigin.trim().length > 0 &&
+    originString(details.embeddingOrigin) !== homeOrigin
+  ) {
+    return false;
+  }
+
+  if (details?.mediaTypes !== undefined && details.mediaTypes !== null) {
+    if (
+      !Array.isArray(details.mediaTypes) ||
+      details.mediaTypes.length === 0 ||
+      !details.mediaTypes.every((kind) => kind === "audio")
+    ) {
+      return false;
+    }
+  }
+  if (details?.mediaType !== undefined && details.mediaType !== null) {
+    if (details.mediaType !== "audio") {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface ShellPermissionSessionLike {
+  setPermissionRequestHandler(
+    handler: (
+      webContents: { readonly id: number; getURL(): string; isDestroyed?: () => boolean },
+      permission: string,
+      callback: (permissionGranted: boolean) => void,
+      details: ShellPermissionDetails,
+    ) => void,
+  ): void;
+  setPermissionCheckHandler(
+    handler: (
+      webContents: { readonly id: number; getURL(): string; isDestroyed?: () => boolean } | null,
+      permission: string,
+      requestingOrigin: string,
+      details: ShellPermissionDetails,
+    ) => boolean,
+  ): void;
+}
+
+const managedSessionPermissionRegistries = new WeakMap<
+  object,
+  Map<number, () => OriginCheckContext>
+>();
+
+function safeWebContentsUrl(
+  webContents: { getURL(): string; isDestroyed?: () => boolean } | null | undefined,
+): string | null {
+  if (!webContents) {
+    return null;
+  }
+  try {
+    if (typeof webContents.isDestroyed === "function" && webContents.isDestroyed()) {
+      return null;
+    }
+    return webContents.getURL() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Registers a managed window's `OriginCheckContext` resolver on its Electron Session
+ * and installs both `setPermissionRequestHandler` and `setPermissionCheckHandler` once
+ * per Session so main and session windows sharing `defaultSession` never overwrite
+ * each other's policy.
+ */
+export function registerManagedSessionPermissions(
+  session: ShellPermissionSessionLike | null | undefined,
+  webContentsId: number,
+  resolveContext: () => OriginCheckContext,
+): () => void {
+  if (!session || typeof session !== "object") {
+    return () => {};
+  }
+  let registry = managedSessionPermissionRegistries.get(session);
+  if (!registry) {
+    registry = new Map();
+    managedSessionPermissionRegistries.set(session, registry);
+    const activeRegistry = registry;
+    session.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const resolver = webContents ? activeRegistry.get(webContents.id) : undefined;
+      const allow = isAllowedShellPermission({
+        permission,
+        pageUrl: safeWebContentsUrl(webContents),
+        details,
+        context: resolver ? resolver() : null,
+      });
+      callback(allow);
+    });
+    session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+      const resolver = webContents ? activeRegistry.get(webContents.id) : undefined;
+      return isAllowedShellPermission({
+        permission,
+        pageUrl: safeWebContentsUrl(webContents),
+        requestingOrigin,
+        details,
+        context: resolver ? resolver() : null,
+      });
+    });
+  }
+  registry.set(webContentsId, resolveContext);
+  return () => {
+    registry?.delete(webContentsId);
+  };
 }

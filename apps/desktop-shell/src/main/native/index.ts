@@ -13,6 +13,7 @@ import {
   type NativeOcclusionBridge,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
+import { resolveIconsDir } from "../core/shell-paths.js";
 import {
   createDownloadController,
   defaultDownloadsDirResolver,
@@ -263,7 +264,7 @@ export function createNativeCapabilities(
 ): NativeCapabilities {
   const electron = deps.electron ?? (require("electron") as ElectronModule);
   const locale = deps.locale ?? electron.app.getLocale();
-  const iconsDir = deps.iconsDir ?? path.resolve(__dirname, "..", "..", "icons");
+  const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
   const macosBridge = loadMacosBridge({
     platform: ctx.platform,
     resourcesPath: (process as { resourcesPath?: string }).resourcesPath ?? null,

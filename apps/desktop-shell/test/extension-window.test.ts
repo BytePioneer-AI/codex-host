@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EXTENSION_WINDOW_IPC,
   createExtensionWindowManager,
@@ -17,6 +17,7 @@ import {
   type ManagedBrowserWindowOptions,
   type ManagedIpcEventLike,
   type ManagedScreenDisplayLike,
+  type ManagedSessionLike,
   type WindowPosition,
 } from "../src/main/extension-window.js";
 import {
@@ -28,8 +29,26 @@ import {
 class MockBrowserWindow implements ManagedBrowserWindowLike {
   static nextWebContentsId = 100;
   readonly options: ManagedBrowserWindowOptions;
+  permissionRequestHandler:
+    | ((
+        webContents: unknown,
+        permission: string,
+        callback: (permissionGranted: boolean) => void,
+        details?: unknown,
+      ) => void)
+    | null = null;
+  permissionCheckHandler:
+    | ((
+        webContents: unknown,
+        permission: string,
+        requestingOrigin: string,
+        details?: unknown,
+      ) => boolean)
+    | null = null;
+  readonly session: ManagedSessionLike;
   readonly webContents: {
     readonly id: number;
+    readonly session: ManagedSessionLike;
     on: (
       event: "will-navigate" | "will-redirect",
       listener: (event: { preventDefault(): void }, url: string) => void,
@@ -53,8 +72,17 @@ class MockBrowserWindow implements ManagedBrowserWindowLike {
     this.options = options;
     this.position = [options.x ?? 0, options.y ?? 0];
     const id = ++MockBrowserWindow.nextWebContentsId;
+    this.session = {
+      setPermissionRequestHandler: (handler) => {
+        this.permissionRequestHandler = handler;
+      },
+      setPermissionCheckHandler: (handler) => {
+        this.permissionCheckHandler = handler;
+      },
+    };
     this.webContents = {
       id,
+      session: this.session,
       on: (event, listener) => {
         const list = this.navListeners.get(event) ?? [];
         list.push(listener);
@@ -452,6 +480,27 @@ describe("createExtensionWindowManager and preload bridge", () => {
         action: "deny",
       });
 
+      // Isolated persistent session installs both permission handlers and denies by default.
+      expect(win.permissionRequestHandler).not.toBeNull();
+      expect(win.permissionCheckHandler).not.toBeNull();
+      for (const permission of [
+        "media",
+        "notifications",
+        "geolocation",
+        "clipboard-read",
+        "fullscreen",
+      ]) {
+        let granted: boolean | null = null;
+        win.permissionRequestHandler!(win.webContents, permission, (allowed) => {
+          granted = allowed;
+        });
+        expect(granted, `request ${permission}`).toBe(false);
+        expect(
+          win.permissionCheckHandler!(win.webContents, permission, "http://127.0.0.1:43210"),
+          `check ${permission}`,
+        ).toBe(false);
+      }
+
       // Unauthorized sender cannot manipulate hit regions or drag.
       expect(() => mock.invokeIpc(999999, EXTENSION_WINDOW_IPC.hitRegions, [])).toThrow(
         "Invalid extension window",
@@ -669,6 +718,36 @@ describe("createExtensionWindowManager and preload bridge", () => {
       expect(clearedIds).toContain(timerId);
       expect(intervals.size).toBe(0);
     } finally {
+      manager.closeAll();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs a clear diagnostic error when the resolved extension preload file is missing", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "extwin-missing-preload-"));
+    const positionPath = path.join(dir, "window-position.json");
+    const missingPreload = path.join(dir, "preload", "extension-window-preload.cjs");
+    const mock = createMockElectron();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const manager = createExtensionWindowManager({
+      platform: "darwin",
+      env: {},
+      preloadPath: missingPreload,
+      electron: mock.electron,
+    });
+
+    try {
+      await manager.open({
+        windowId: "ext-missing-preload",
+        url: "http://127.0.0.1:43214/",
+        width: 200,
+        height: 200,
+        positionPath,
+      });
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(missingPreload));
+    } finally {
+      errorSpy.mockRestore();
       manager.closeAll();
       await rm(dir, { recursive: true, force: true });
     }

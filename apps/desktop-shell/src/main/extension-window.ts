@@ -5,6 +5,7 @@ import type {
   ExtensionWindowManager,
   ExtensionWindowOpenPayload,
 } from "../shared/contracts.js";
+import { resolveExtensionWindowPreloadPath } from "./core/shell-paths.js";
 
 export const EXTENSION_WINDOW_IPC = Object.freeze({
   hitRegions: "extension_window_hit_regions",
@@ -37,8 +38,28 @@ export interface ValidatedExtensionWindowOpenPayload {
   positionPath: string;
 }
 
+export interface ManagedSessionLike {
+  setPermissionRequestHandler(
+    handler: (
+      webContents: unknown,
+      permission: string,
+      callback: (permissionGranted: boolean) => void,
+      details?: unknown,
+    ) => void,
+  ): void;
+  setPermissionCheckHandler(
+    handler: (
+      webContents: unknown,
+      permission: string,
+      requestingOrigin: string,
+      details?: unknown,
+    ) => boolean,
+  ): void;
+}
+
 export interface ManagedWebContentsLike {
   readonly id: number;
+  readonly session?: ManagedSessionLike;
   on(
     event: "will-navigate" | "will-redirect",
     listener: (event: { preventDefault(): void }, url: string) => void,
@@ -352,7 +373,19 @@ function writePositionAtomic(positionPath: string, position: WindowPosition): vo
 
 function resolveDefaultPreloadPath(): string {
   const baseDir = typeof __dirname === "string" ? __dirname : process.cwd();
-  return path.resolve(baseDir, "../preload/extension-window-preload.cjs");
+  return resolveExtensionWindowPreloadPath(baseDir);
+}
+
+const configuredExtensionSessions = new WeakSet<ManagedSessionLike>();
+
+/** Denies all browser permissions for isolated extension floating windows by default. */
+export function configureExtensionWindowSession(session: ManagedSessionLike | undefined): void {
+  if (!session || configuredExtensionSessions.has(session)) return;
+  configuredExtensionSessions.add(session);
+  session.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+  session.setPermissionCheckHandler(() => false);
 }
 
 function loadLiveElectronDeps(): ExtensionWindowElectronDeps {
@@ -599,6 +632,12 @@ export function createExtensionWindowManager(
         primary,
       );
 
+      if (!fs.existsSync(preloadPath)) {
+        console.error(
+          `CodexHost: extension window preload script not found at ${preloadPath}; dragging and click-through will be unavailable`,
+        );
+      }
+
       const win = new BrowserWindow({
         width: validated.width,
         height: validated.height,
@@ -628,6 +667,8 @@ export function createExtensionWindowManager(
           ],
         },
       });
+
+      configureExtensionWindowSession(win.webContents.session);
 
       const entry: ManagedWindowEntry = {
         windowId: validated.windowId,

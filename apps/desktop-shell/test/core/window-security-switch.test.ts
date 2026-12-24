@@ -1,0 +1,708 @@
+import type { EventEmitter } from "node:events";
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+interface FakeSession {
+  requestHandler:
+    | ((
+        webContents: FakeWebContents,
+        permission: string,
+        callback: (granted: boolean) => void,
+        details: Record<string, unknown>,
+      ) => void)
+    | null;
+  checkHandler:
+    | ((
+        webContents: FakeWebContents | null,
+        permission: string,
+        requestingOrigin: string,
+        details: Record<string, unknown>,
+      ) => boolean)
+    | null;
+  setPermissionRequestHandler: ReturnType<typeof vi.fn>;
+  setPermissionCheckHandler: ReturnType<typeof vi.fn>;
+}
+
+interface FakeWebContents extends EventEmitter {
+  readonly id: number;
+  readonly session: FakeSession;
+  url: string;
+  destroyed: boolean;
+  sentEvents: Array<{ channel: string; payload: unknown }>;
+  getURL(): string;
+  isDestroyed(): boolean;
+  setUserAgent: ReturnType<typeof vi.fn>;
+  setZoomFactor: ReturnType<typeof vi.fn>;
+  setWindowOpenHandler: ReturnType<typeof vi.fn>;
+  send: ReturnType<typeof vi.fn>;
+  reload: ReturnType<typeof vi.fn>;
+}
+
+interface FakeBrowserWindow extends EventEmitter {
+  readonly webContents: FakeWebContents;
+  readonly loadedUrls: string[];
+  loadUrlImpl: ((url: string) => Promise<void>) | null;
+  destroyed: boolean;
+  loadURL(url: string): Promise<void>;
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  isMinimized(): boolean;
+  isMaximized(): boolean;
+  isFullScreen(): boolean;
+  getBounds(): { x: number; y: number; width: number; height: number };
+  setPosition: ReturnType<typeof vi.fn>;
+  setSize: ReturnType<typeof vi.fn>;
+  maximize: ReturnType<typeof vi.fn>;
+  setFullScreen: ReturnType<typeof vi.fn>;
+  getNativeWindowHandle(): Buffer;
+  destroy(): void;
+}
+
+const electronMockState = vi.hoisted(() => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { EventEmitter: NodeEventEmitter } = require("node:events") as typeof import("node:events");
+  let nextWcId = 1;
+  const openExternal = vi.fn(async () => {});
+  const windows: FakeBrowserWindow[] = [];
+
+  const createFakeSession = (): FakeSession => {
+    const session: FakeSession = {
+      requestHandler: null,
+      checkHandler: null,
+      setPermissionRequestHandler: vi.fn((handler) => {
+        session.requestHandler = handler;
+      }),
+      setPermissionCheckHandler: vi.fn((handler) => {
+        session.checkHandler = handler;
+      }),
+    };
+    return session;
+  };
+
+  let defaultSession = createFakeSession();
+
+  class MockBrowserWindow extends NodeEventEmitter implements FakeBrowserWindow {
+    readonly webContents: FakeWebContents;
+    readonly loadedUrls: string[] = [];
+    loadUrlImpl: ((url: string) => Promise<void>) | null = null;
+    destroyed = false;
+    setPosition = vi.fn();
+    setSize = vi.fn();
+    maximize = vi.fn();
+    setFullScreen = vi.fn();
+
+    constructor() {
+      super();
+      const wc = new NodeEventEmitter() as FakeWebContents;
+      Object.assign(wc, {
+        id: nextWcId++,
+        session: defaultSession,
+        url: "",
+        destroyed: false,
+        sentEvents: [],
+        getURL: () => wc.url,
+        isDestroyed: () => wc.destroyed,
+        setUserAgent: vi.fn(),
+        setZoomFactor: vi.fn(),
+        setWindowOpenHandler: vi.fn(),
+        send: vi.fn((channel: string, payload: unknown) => {
+          wc.sentEvents.push({ channel, payload });
+        }),
+        reload: vi.fn(),
+      });
+      this.webContents = wc;
+      windows.push(this);
+    }
+
+    async loadURL(url: string): Promise<void> {
+      this.loadedUrls.push(url);
+      if (this.loadUrlImpl) {
+        return this.loadUrlImpl(url);
+      }
+    }
+
+    isDestroyed(): boolean {
+      return this.destroyed;
+    }
+
+    isVisible(): boolean {
+      return true;
+    }
+
+    isMinimized(): boolean {
+      return false;
+    }
+
+    isMaximized(): boolean {
+      return false;
+    }
+
+    isFullScreen(): boolean {
+      return false;
+    }
+
+    getBounds() {
+      return { x: 0, y: 0, width: 1140, height: 800 };
+    }
+
+    getNativeWindowHandle(): Buffer {
+      return Buffer.alloc(8);
+    }
+
+    destroy(): void {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.webContents.destroyed = true;
+      this.emit("closed");
+    }
+  }
+
+  return {
+    MockBrowserWindow,
+    openExternal,
+    windows,
+    getDefaultSession: () => defaultSession,
+    reset() {
+      nextWcId = 1;
+      openExternal.mockClear();
+      windows.length = 0;
+      defaultSession = createFakeSession();
+    },
+  };
+});
+
+vi.mock("electron", () => ({
+  app: { getLocale: () => "en-US" },
+  BrowserWindow: electronMockState.MockBrowserWindow,
+  nativeTheme: { themeSource: "system" },
+  screen: {
+    getPrimaryDisplay: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }],
+  },
+  shell: {
+    openExternal: electronMockState.openExternal,
+  },
+}));
+
+import {
+  MainWindowController,
+  SHELL_EVENT_CHANNEL,
+  applyHostSwitchFailure,
+  applyMainNavigationCommit,
+} from "../../src/main/core/main-window.js";
+import { authorizeIpcCommand } from "../../src/main/core/security.js";
+import { SessionWindowManager } from "../../src/main/core/session-window.js";
+import { createShellIpcHandlers } from "../../src/main/core/shell-ipc-handlers.js";
+import type { PendingHostSwitch, ShellPage } from "../../src/main/core/types.js";
+import { WindowVisibilityTracker } from "../../src/main/core/visibility.js";
+import { WindowStateStore } from "../../src/main/core/window-state.js";
+
+const HOME_LOGIN = "http://127.0.0.1:4400/?token=secret";
+const HOME_PAGE_URL = "http://127.0.0.1:4400/?session=home-1";
+const REMOTE_ORIGIN = "https://peer-a.example.com/";
+const REMOTE_PAGE_URL = "https://peer-a.example.com/?session=remote-1";
+
+function createHarness() {
+  let page: ShellPage = { kind: "web" };
+  const homeLogin: string | null = HOME_LOGIN;
+  let activeOrigin: string | null = null;
+  let pendingSwitch: PendingHostSwitch | null = null;
+  const homeMeta = { name: null as string | null, platform: null as string | null };
+
+  const mainWindow = new MainWindowController({
+    preloadPath: "/preload/main-preload.cjs",
+    userAgent: "CodexHostShell/0.57.0",
+    platform: "linux",
+    windowState: {
+      restore: vi.fn(),
+      capture: vi.fn(),
+      flush: vi.fn(),
+      setShown: vi.fn(),
+      getState: vi.fn(() => ({})),
+      queue: vi.fn(),
+    } as unknown as WindowStateStore,
+    visibility: new WindowVisibilityTracker(false),
+    occlusion: { isOccluded: () => false, observe: () => () => {} },
+    getPage: () => page,
+    getHomeLogin: () => homeLogin,
+    getActiveOrigin: () => activeOrigin,
+    getPendingOrigin: () => pendingSwitch?.origin ?? null,
+    getZoomFactor: () => 1,
+    isStopping: () => false,
+    onNavigationCommitted: (loadedUrl) => {
+      const next = applyMainNavigationCommit(
+        { page, homeLogin, activeOrigin, pendingSwitch },
+        loadedUrl,
+      );
+      activeOrigin = next.activeOrigin;
+      pendingSwitch = next.pendingSwitch;
+    },
+    onPendingSwitchFailed: (failingUrl, reason) => {
+      const outcome = applyHostSwitchFailure(
+        { page, homeLogin, activeOrigin, pendingSwitch },
+        failingUrl,
+        mainWindow.getCurrentUrl(),
+        reason,
+      );
+      if (!outcome.handled) return;
+      pendingSwitch = outcome.pendingSwitch;
+      mainWindow.emitEvent({
+        type: "host-switch-failed",
+        reason: outcome.sanitizedReason ?? "Navigation failed",
+      });
+      if (outcome.recoveryUrl) {
+        mainWindow.navigate(outcome.recoveryUrl);
+      }
+    },
+    onRenderProcessGone: vi.fn(),
+    onCloseRequested: vi.fn(),
+    onDestroyed: vi.fn(),
+    onOpenPreviewWindow: vi.fn(),
+  });
+
+  const sessionWindows = new SessionWindowManager({
+    preloadPath: "/preload/main-preload.cjs",
+    userAgent: "CodexHostShell/0.57.0",
+    platform: "linux",
+    getHomeLogin: () => homeLogin,
+    getZoomFactor: () => 1,
+    openPreviewWindow: vi.fn(),
+    onShortcutRelease: vi.fn(),
+  });
+
+  const win = mainWindow.create(HOME_PAGE_URL) as unknown as FakeBrowserWindow;
+  win.webContents.url = HOME_PAGE_URL;
+
+  const ipcHandlers = createShellIpcHandlers({
+    canonicalDataDir: "/tmp/codexhost-test",
+    version: "0.57.0",
+    bootId: "boot-1",
+    homeOriginNonce: "nonce-1",
+    launcher: {} as never,
+    processIdentity: {} as never,
+    zoom: {} as never,
+    visibility: new WindowVisibilityTracker(false),
+    recovery: { clearTripped: vi.fn(), reset: vi.fn() } as never,
+    mainWindow,
+    sessionWindows,
+    sidebar: { closeAll: vi.fn() } as never,
+    downloads: {} as never,
+    notifications: {} as never,
+    trayAndMenu: { setShortcutRecording: vi.fn(), showPageMenu: vi.fn() } as never,
+    supportsNativeDownloads: true,
+    supportsSidebarBrowser: true,
+    sidebarBrowserVersion: 1,
+    allowForeground: () => false,
+    listSystemFonts: async () => [],
+    getPage: () => page,
+    setPage: (next) => {
+      page = next;
+    },
+    getHomeLogin: () => homeLogin,
+    getActiveOrigin: () => activeOrigin,
+    setActiveOrigin: (next) => {
+      activeOrigin = next;
+    },
+    setPendingSwitch: (next) => {
+      pendingSwitch = next;
+    },
+    setPendingRoute: vi.fn(),
+    getHomeMeta: () => homeMeta,
+    getHostRouteRevision: () => 0,
+    takeHostRouteFallback: () => null,
+    setMemoryDraft: vi.fn(),
+    setActiveDownloads: vi.fn(),
+    setActiveSidebarTab: vi.fn(),
+    setNotificationFlags: vi.fn(),
+    getNotificationsEnabled: () => false,
+    beginWeb: vi.fn(),
+    navigateMain: (url) => mainWindow.navigate(url),
+    setMainVisible: vi.fn(),
+    applyZoom: vi.fn(),
+  });
+
+  return {
+    mainWindow,
+    sessionWindows,
+    ipcHandlers,
+    win,
+    getActiveOrigin: () => activeOrigin,
+    setActiveOrigin: (next: string | null) => {
+      activeOrigin = next;
+    },
+    getPendingSwitch: () => pendingSwitch,
+    setPendingSwitch: (next: PendingHostSwitch | null) => {
+      pendingSwitch = next;
+    },
+  };
+}
+
+beforeEach(() => {
+  electronMockState.reset();
+});
+
+describe("main & session window session permissions (P1-4)", () => {
+  it("allows audio only for local home_web main frame and denies remote Peer active_web across shared defaultSession", () => {
+    const h = createHarness();
+    const session = electronMockState.getDefaultSession();
+
+    // Open both a local home session window and a remote Peer session window on the same defaultSession
+    h.sessionWindows.open(HOME_LOGIN, "/?session=local-2", "Local");
+    const localSessionWin = electronMockState.windows[1]!;
+    localSessionWin.webContents.url = "http://127.0.0.1:4400/?session=local-2";
+
+    h.sessionWindows.open(REMOTE_ORIGIN, "/?session=remote-2", "Remote");
+    const remoteSessionWin = electronMockState.windows[2]!;
+    remoteSessionWin.webContents.url = "https://peer-a.example.com/?session=remote-2";
+
+    // Handlers installed once per shared Session without clobbering
+    expect(session.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
+    expect(session.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
+
+    const requestPermission = (
+      wc: FakeWebContents,
+      permission: string,
+      details: Record<string, unknown>,
+    ): boolean => {
+      let granted = false;
+      session.requestHandler!(
+        wc,
+        permission,
+        (allow) => {
+          granted = allow;
+        },
+        details,
+      );
+      return granted;
+    };
+
+    // Main window on home_web: main-frame audio allowed, video & subframe denied
+    expect(
+      requestPermission(h.win.webContents, "media", {
+        isMainFrame: true,
+        requestingUrl: HOME_PAGE_URL,
+        securityOrigin: "http://127.0.0.1:4400",
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(true);
+    expect(
+      session.checkHandler!(h.win.webContents, "media", "http://127.0.0.1:4400", {
+        isMainFrame: true,
+        mediaType: "audio",
+      }),
+    ).toBe(true);
+    expect(
+      requestPermission(h.win.webContents, "media", {
+        isMainFrame: true,
+        requestingUrl: HOME_PAGE_URL,
+        mediaTypes: ["video"],
+      }),
+    ).toBe(false);
+    expect(
+      requestPermission(h.win.webContents, "media", {
+        isMainFrame: false,
+        requestingUrl: HOME_PAGE_URL,
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(false);
+
+    // Switch main window to remote Peer (active_web) -> denied in both request and check
+    h.setActiveOrigin(REMOTE_ORIGIN);
+    h.win.webContents.url = REMOTE_PAGE_URL;
+    expect(
+      requestPermission(h.win.webContents, "media", {
+        isMainFrame: true,
+        requestingUrl: REMOTE_PAGE_URL,
+        securityOrigin: "https://peer-a.example.com",
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(false);
+    expect(
+      session.checkHandler!(h.win.webContents, "media", "https://peer-a.example.com", {
+        isMainFrame: true,
+        mediaType: "audio",
+      }),
+    ).toBe(false);
+
+    // Meanwhile, local home session window is still allowed audio, and remote session window is denied
+    expect(
+      requestPermission(localSessionWin.webContents, "media", {
+        isMainFrame: true,
+        requestingUrl: localSessionWin.webContents.url,
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(true);
+    expect(
+      requestPermission(remoteSessionWin.webContents, "media", {
+        isMainFrame: true,
+        requestingUrl: remoteSessionWin.webContents.url,
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(false);
+    expect(
+      session.checkHandler!(remoteSessionWin.webContents, "media", "https://peer-a.example.com", {
+        isMainFrame: true,
+        mediaType: "audio",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("remote host switch restriction & will-redirect guards (P1-5)", () => {
+  it("rejects remote active_web host_switch_navigate while keeping returnHome functional", () => {
+    const h = createHarness();
+    h.setActiveOrigin(REMOTE_ORIGIN);
+    h.win.webContents.url = REMOTE_PAGE_URL;
+
+    const remoteCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, REMOTE_PAGE_URL)!;
+    expect(
+      authorizeIpcCommand("host_switch_navigate", REMOTE_PAGE_URL, remoteCaller.originContext).ok,
+    ).toBe(false);
+    expect(() =>
+      h.ipcHandlers.hostSwitchNavigate(remoteCaller, "https://attacker.example.com/", null, null),
+    ).toThrow(/only allowed from the local home origin/i);
+    expect(h.getPendingSwitch()).toBeNull();
+
+    // Return home remains authorized and initiates pendingSwitch back to homeLogin
+    expect(
+      authorizeIpcCommand("host_switch_return_home", REMOTE_PAGE_URL, remoteCaller.originContext)
+        .ok,
+    ).toBe(true);
+    h.ipcHandlers.hostSwitchReturnHome();
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "http://127.0.0.1:4400/",
+      isHome: true,
+    });
+    expect(h.win.loadedUrls.at(-1)).toBe(HOME_LOGIN);
+  });
+
+  it("blocks unauthorized main-frame will-redirect on main window and session window", () => {
+    const h = createHarness();
+
+    // Unauthorized redirect on main window during pending host switch is blocked and reports failure
+    h.setPendingSwitch({ origin: REMOTE_ORIGIN, isHome: false });
+    const mainRedirectEvent = {
+      preventDefault: vi.fn(),
+      url: "https://evil.example.com/phish",
+      isMainFrame: true,
+    };
+    h.win.webContents.emit(
+      "will-redirect",
+      mainRedirectEvent,
+      "https://evil.example.com/phish",
+      false,
+      true,
+    );
+    expect(mainRedirectEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(electronMockState.openExternal).not.toHaveBeenCalled();
+    expect(h.getPendingSwitch()).toBeNull();
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.win.webContents.sentEvents).toContainEqual({
+      channel: SHELL_EVENT_CHANNEL,
+      payload: {
+        type: "host-switch-failed",
+        reason: "Redirect to unauthorized origin blocked",
+      },
+    });
+
+    // Authorized same-origin redirect on main window is allowed
+    const allowedMainRedirect = {
+      preventDefault: vi.fn(),
+      url: "http://127.0.0.1:4400/?session=home-2",
+      isMainFrame: true,
+    };
+    h.win.webContents.emit(
+      "will-redirect",
+      allowedMainRedirect,
+      "http://127.0.0.1:4400/?session=home-2",
+      false,
+      true,
+    );
+    expect(allowedMainRedirect.preventDefault).not.toHaveBeenCalled();
+
+    // Unauthorized redirect on session window is blocked
+    h.sessionWindows.open(HOME_LOGIN, "/?session=s2", "Session 2");
+    const sessionWin = electronMockState.windows[1]!;
+    const sessionRedirectEvent = {
+      preventDefault: vi.fn(),
+      url: "https://evil.example.com/steal",
+      isMainFrame: true,
+    };
+    sessionWin.webContents.emit(
+      "will-redirect",
+      sessionRedirectEvent,
+      "https://evil.example.com/steal",
+      false,
+      true,
+    );
+    expect(sessionRedirectEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(electronMockState.openExternal).not.toHaveBeenCalled();
+
+    // Subframe redirect does not prevent main frame
+    const subframeRedirectEvent = {
+      preventDefault: vi.fn(),
+      url: "https://cdn.example.com/embed",
+      isMainFrame: false,
+    };
+    sessionWin.webContents.emit(
+      "will-redirect",
+      subframeRedirectEvent,
+      "https://cdn.example.com/embed",
+      false,
+      false,
+    );
+    expect(subframeRedirectEvent.preventDefault).not.toHaveBeenCalled();
+  });
+});
+
+describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
+  it("keeps activeOrigin and emits host-switch-failed across beginHostSwitch -> did-start-navigation -> did-fail-load", () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const failingTarget = "https://unreachable-peer.example.com/#token=abc";
+
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, failingTarget, "My Mac", "darwin");
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://unreachable-peer.example.com/",
+      isHome: false,
+    });
+    expect(h.getActiveOrigin()).toBeNull();
+
+    // did-start-navigation MUST NOT prematurely commit activeOrigin or clear pendingSwitch
+    h.win.webContents.emit("did-start-navigation", {}, failingTarget, false, true);
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://unreachable-peer.example.com/",
+      isHome: false,
+    });
+    expect(h.getActiveOrigin()).toBeNull();
+
+    // ERR_ABORTED (-3) is ignored
+    h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", failingTarget, true);
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://unreachable-peer.example.com/",
+      isHome: false,
+    });
+
+    // Real network failure emits host-switch-failed, clears pendingSwitch, preserves activeOrigin & live page
+    const loadedCountBeforeFail = h.win.loadedUrls.length;
+    h.win.webContents.emit(
+      "did-fail-load",
+      {},
+      -102,
+      "ERR_CONNECTION_REFUSED",
+      failingTarget,
+      true,
+    );
+    expect(h.getPendingSwitch()).toBeNull();
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.win.webContents.sentEvents).toContainEqual({
+      channel: SHELL_EVENT_CHANNEL,
+      payload: {
+        type: "host-switch-failed",
+        reason: "ERR_CONNECTION_REFUSED",
+      },
+    });
+    // Still on live home page -> does not disruptively reload
+    expect(h.win.loadedUrls).toHaveLength(loadedCountBeforeFail);
+  });
+
+  it("recovers original page when Chromium lands on chrome-error after did-fail-load", () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const failingTarget = "https://timeout-peer.example.com/";
+
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, failingTarget, null, null);
+    h.win.webContents.emit("did-start-navigation", {}, failingTarget, false, true);
+    h.win.webContents.url = "chrome-error://chromewebdata/";
+    h.win.webContents.emit(
+      "did-fail-load",
+      {},
+      -118,
+      "ERR_CONNECTION_TIMED_OUT",
+      failingTarget,
+      true,
+    );
+
+    expect(h.getPendingSwitch()).toBeNull();
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.win.webContents.sentEvents).toContainEqual({
+      channel: SHELL_EVENT_CHANNEL,
+      payload: {
+        type: "host-switch-failed",
+        reason: "ERR_CONNECTION_TIMED_OUT",
+      },
+    });
+    expect(h.win.loadedUrls.at(-1)).toBe(HOME_LOGIN);
+  });
+
+  it("handles loadURL promise rejection reliably without double-firing on ERR_ABORTED", async () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      // ERR_ABORTED promise rejection must be ignored
+      const abortedTarget = "https://aborted-peer.example.com/";
+      h.win.loadUrlImpl = async () => {
+        throw Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 });
+      };
+      h.ipcHandlers.hostSwitchNavigate(homeCaller, abortedTarget, null, null);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(h.getPendingSwitch()).toEqual({ origin: abortedTarget, isHome: false });
+      expect(h.win.webContents.sentEvents).toHaveLength(0);
+
+      // Non-aborted promise rejection clears pendingSwitch and emits host-switch-failed
+      const target = "https://reject-peer.example.com/";
+      h.win.loadUrlImpl = async () => {
+        throw Object.assign(new Error("ERR_NAME_NOT_RESOLVED"), { errno: -105 });
+      };
+      h.ipcHandlers.hostSwitchNavigate(homeCaller, target, null, null);
+
+      await vi.waitFor(() => {
+        expect(h.getPendingSwitch()).toBeNull();
+      });
+      expect(h.getActiveOrigin()).toBeNull();
+      expect(h.win.webContents.sentEvents).toContainEqual({
+        channel: SHELL_EVENT_CHANNEL,
+        payload: {
+          type: "host-switch-failed",
+          reason: "ERR_NAME_NOT_RESOLVED",
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("commits activeOrigin only on did-navigate and clears it on return-home did-navigate", () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const target = "https://peer-a.example.com/#token=xyz";
+
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, target, "Workstation", "darwin");
+    h.win.webContents.emit("did-start-navigation", {}, target, false, true);
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.getPendingSwitch()).toEqual({ origin: REMOTE_ORIGIN, isHome: false });
+
+    // Commit on did-navigate
+    h.win.webContents.url = target;
+    h.win.webContents.emit("did-navigate", {}, target, 200, "OK");
+    expect(h.getActiveOrigin()).toBe(REMOTE_ORIGIN);
+    expect(h.getPendingSwitch()).toBeNull();
+
+    // Return home: failed attempt keeps REMOTE_ORIGIN
+    h.ipcHandlers.hostSwitchReturnHome();
+    h.win.webContents.emit("did-start-navigation", {}, HOME_LOGIN, false, true);
+    expect(h.getActiveOrigin()).toBe(REMOTE_ORIGIN);
+    h.win.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", HOME_LOGIN, true);
+    expect(h.getActiveOrigin()).toBe(REMOTE_ORIGIN);
+    expect(h.getPendingSwitch()).toBeNull();
+
+    // Subsequent return home succeeds on did-navigate -> resets activeOrigin to null
+    h.ipcHandlers.hostSwitchReturnHome();
+    h.win.webContents.url = HOME_LOGIN;
+    h.win.webContents.emit("did-navigate", {}, HOME_LOGIN, 200, "OK");
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.getPendingSwitch()).toBeNull();
+  });
+});

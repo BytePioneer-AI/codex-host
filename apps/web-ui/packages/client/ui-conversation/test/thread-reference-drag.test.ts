@@ -84,24 +84,21 @@ function makeDragEvent(
 function makeEditorRuntime() {
   const emptyLexicon = new Map<"/" | "@" | "#", readonly string[]>();
   const runtime = new DraftEditorRuntime({
-    onUpdate: () => {
-      runtime.refreshProjection();
-    },
+    onUpdate: () => {},
     openReference: () => false,
     activeClaimToken: () => null,
     lexicon: () => emptyLexicon,
     resolveLexicon: () => undefined,
   });
-  const dispose = runtime.register();
   const editableRoot = document.createElement("div");
   editableRoot.contentEditable = "true";
   document.body.appendChild(editableRoot);
-  runtime.editor.setRootElement(editableRoot);
+  runtime.setRootElement(editableRoot);
   return {
     runtime,
     editableRoot,
     dispose: () => {
-      dispose();
+      runtime.dispose();
       editableRoot.remove();
     },
   };
@@ -204,7 +201,7 @@ describe("WebKit thread drag split and composer reference recovery", () => {
           : createElement(ThreadReferenceDropTarget, {
               container: null,
               containerRef,
-              editor: entry.runtime.editor,
+              editor: entry.runtime,
               useSessions,
               t,
             }),
@@ -315,7 +312,7 @@ describe("WebKit thread drag split and composer reference recovery", () => {
     expect(splitActions.openInSplit).toHaveBeenCalledTimes(1);
   });
 
-  it("recovers composer thread-reference invitation and Lexical drop insertion under WebKit contamination", async () => {
+  it("recovers composer thread-reference invitation and drop insertion under WebKit contamination", async () => {
     const { splitActions, runtimes } = mountWorkspace();
     const row = makeSidebarRow();
     const body = host.querySelector<HTMLElement>('[data-pane-body="pane-1"]')!;

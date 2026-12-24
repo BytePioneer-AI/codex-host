@@ -6,7 +6,7 @@
  * the owner props. Session facts
  * (running/removed/promptError) are self-selected via useSession.
  *
- * The text surface is the shell-owned Lexical editor bound here through
+ * The text surface is the shell-owned draft editor bound here through
  * ComposerContentEditable; chips render as decorator portals, and the
  * keymap registers submit/menu/paste gestures on the editor command layer.
  * The no-session state renders the SAME div inert as the Workspace-picker
@@ -203,7 +203,7 @@ export const InputBar = memo(function InputBar({
   const busyEnter = useBusyEnter((s) => s);
   const stopKeys = useStopShortcut((keys) => keys);
   const commandMenuOpen = useMenuLauncher((source) => source === "command");
-  void useLexicon; // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
+  void useLexicon; // hook seat stays bound by the inject compartment; the shell subscribes to decoration updates
   const [activity, setActivity] = useState(false);
   const [workspaceFileDropActive, setWorkspaceFileDropActive] = useState(false);
   useEffect(() => {
@@ -967,7 +967,10 @@ export const InputBar = memo(function InputBar({
         ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
         : t("input.send");
   const dismissTouchDraftFocus = (): void => {
-    if (!shouldAutoFocusTextInput()) blurDraftEditor(editor);
+    if (!shouldAutoFocusTextInput()) {
+      editor?.flush();
+      blurDraftEditor(editor);
+    }
   };
   const onStop = (): void => {
     dismissTouchDraftFocus();

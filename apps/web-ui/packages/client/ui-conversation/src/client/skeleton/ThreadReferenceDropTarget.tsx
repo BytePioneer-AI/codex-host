@@ -1,7 +1,6 @@
 /** One transient, native drag target for Conversation thread-reference insertion. */
 import { useEffect, useRef, useState, type RefObject } from "react";
-import type { LexicalEditor } from "lexical";
-import { DRAGOVER_COMMAND, DROP_COMMAND } from "lexical";
+import type { DraftEditorHandle } from "../contract/draft-editor.ts";
 import { ReferenceIconRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConversationContentProps } from "../contract/slots.ts";
 import {
@@ -25,7 +24,7 @@ export function ThreadReferenceDropTarget({
 }: {
   container: HTMLDivElement | null;
   containerRef?: RefObject<HTMLDivElement | null> | undefined;
-  editor: LexicalEditor | undefined;
+  editor: DraftEditorHandle | undefined;
   useSessions: ConversationContentProps["useSessions"];
   t: ConversationContentProps["t"];
   /** True while the parent split pane owns an active split drop preview. */
@@ -87,7 +86,7 @@ export function ThreadReferenceDropTarget({
         clearHover();
         return;
       }
-      if (editor.dispatchCommand(DRAGOVER_COMMAND, event)) {
+      if (editor.handleThreadDrag(event)) {
         setReference(candidate ?? null);
       }
     };
@@ -114,7 +113,7 @@ export function ThreadReferenceDropTarget({
           dragged === undefined ||
           (candidate?.threadId === dragged.threadId && candidate?.hostId === dragged.hostId);
         if (editable() && supported(candidate) && matchesDragged) {
-          editor.dispatchCommand(DROP_COMMAND, event);
+          editor.handleThreadDrag(event);
         } else {
           event.preventDefault();
           event.stopPropagation();
@@ -127,8 +126,8 @@ export function ThreadReferenceDropTarget({
     const cancel = (event: KeyboardEvent) => {
       if (event.key === "Escape") reset();
     };
-    const unregisterEditable = editor.registerEditableListener((value) => {
-      if (!value) reset();
+    const unregisterEditable = editor.subscribeAvailability(() => {
+      if (!editable()) reset();
     });
     document.addEventListener("dragstart", start);
     document.addEventListener("dragenter", over, true);

@@ -337,8 +337,6 @@
   user-select: text;
 }
 
-/* Lexical paragraphs are <p> blocks: strip the UA margins so the surface
-   keeps the textarea's line rhythm. */
 .input p {
   margin: 0;
 }

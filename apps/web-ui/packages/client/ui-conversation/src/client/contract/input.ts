@@ -3,7 +3,7 @@
  * only. Three-tier visibility: business packages see InputState via the
  * InputZone currency; the scoped input events carry the mutation verbs; the
  * conversation wiring layer alone sees the full SessionInput. The draft text
- * and its reference chips live in the shell's Lexical editor; the machine
+ * and its reference chips live in the shell's draft editor; the machine
  * here is the submit plane (phase, claim, attempt) alone.
  */
 import type { Context } from "@deepseek-ai/cordis";

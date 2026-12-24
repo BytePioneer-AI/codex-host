@@ -1,19 +1,18 @@
-import { $getRoot, $isLineBreakNode, $isParagraphNode } from "lexical";
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { DraftEditorRuntime } from "../src/client/input/editor/runtime.ts";
 
 function createRuntime(): { runtime: DraftEditorRuntime; dispose: () => void } {
   const emptyLexicon = new Map<"/" | "@" | "#", readonly string[]>();
   const runtime = new DraftEditorRuntime({
-    onUpdate: () => {
-      runtime.refreshProjection();
-    },
+    onUpdate: () => {},
     openReference: () => false,
     activeClaimToken: () => null,
     lexicon: () => emptyLexicon,
     resolveLexicon: () => undefined,
   });
-  const dispose = runtime.register();
+  runtime.setRootElement(document.createElement("div"));
+  const dispose = () => runtime.dispose();
   return { runtime, dispose };
 }
 
@@ -21,21 +20,12 @@ function inspectNodes(runtime: DraftEditorRuntime): {
   rawNewlineTextNodes: string[];
   lineBreakCount: number;
 } {
-  return runtime.editor.getEditorState().read(() => {
-    const root = $getRoot();
-    const rawNewlineTextNodes = root
-      .getAllTextNodes()
-      .map((node) => node.getTextContent())
-      .filter((text) => /[\r\n]/u.test(text));
-    let lineBreakCount = 0;
-    for (const block of root.getChildren()) {
-      if (!$isParagraphNode(block)) continue;
-      for (const child of block.getChildren()) {
-        if ($isLineBreakNode(child)) lineBreakCount += 1;
-      }
-    }
-    return { rawNewlineTextNodes, lineBreakCount };
-  });
+  const root = runtime.getRootElement()!;
+  const rawNewlineTextNodes = [...root.querySelectorAll("p")]
+    .map((p) => p.textContent)
+    .filter((text) => /[\r\n]/u.test(text));
+  const lineBreakCount = root.querySelectorAll("br:not(.ProseMirror-trailingBreak)").length;
+  return { rawNewlineTextNodes, lineBreakCount };
 }
 
 describe("DraftEditorRuntime multiline insertion", () => {

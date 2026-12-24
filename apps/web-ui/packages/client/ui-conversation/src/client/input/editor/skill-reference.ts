@@ -1,25 +1,31 @@
-import { TextNode, type LexicalEditor } from "lexical";
 import {
   skillReferences,
   SKILL_REFERENCE_SOURCE,
 } from "@codexhost/shared-contracts/skill-reference";
-import { ReferenceChipNode } from "./chip-node.tsx";
+import type { Transaction } from "prosemirror-state";
+import type { Node } from "prosemirror-model";
+import type { ReferenceInsert } from "../../contract/draft-editor.ts";
 
-/** Derive chips from text on typing, paste and draft restoration alike. */
-export function registerSkillReferences(editor: LexicalEditor): () => void {
-  return editor.registerNodeTransform(TextNode, (node) => {
-    const reference = skillReferences(node.getTextContent())[0];
-    if (!reference) return;
-    const pieces = node.splitText(reference.start, reference.end);
-    const matched = pieces[reference.start === 0 ? 0 : 1];
-    matched?.replace(
-      new ReferenceChipNode({
-        source: SKILL_REFERENCE_SOURCE,
-        ref: reference.text,
-        label: reference.name,
-        appearance: "skill",
-        clipboardText: reference.text,
-      }),
-    );
+/** Apply to the originating edit so a single undo also removes derived chips. */
+export function convertSkills(tr: Transaction, createChip: (ref: ReferenceInsert) => Node): void {
+  const start = tr.steps.length;
+  tr.doc.descendants((node, pos) => {
+    if (node.type.spec.code) return false;
+    if (!node.text?.includes("[$")) return;
+    if (node.marks.some((mark) => mark.type.spec.code)) return;
+    for (const match of skillReferences(node.text)) {
+      const from = tr.mapping.slice(start).map(pos + match.start);
+      tr.replaceWith(
+        from,
+        from + match.text.length,
+        createChip({
+          source: SKILL_REFERENCE_SOURCE,
+          ref: match.text,
+          label: match.name,
+          appearance: "skill",
+          clipboardText: match.text,
+        }),
+      );
+    }
   });
 }

@@ -9,6 +9,11 @@ import type { Cookie, CookiesSetDetails } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createCachedBrowserIconResolver,
+  getBrowserAppCandidatePaths,
+  resolveBrowserIconDataUrl,
+} from "../../src/main/native/cookie-import/browser-icons.js";
+import {
   deriveChromiumMacosKey,
   readChromiumCookiesForSites,
   scanChromiumSites,
@@ -17,6 +22,7 @@ import {
   isBlockedGoogleSite,
   isSensitiveSite,
   registrableSite,
+  sensitiveSiteKind,
 } from "../../src/main/native/cookie-import/domain.js";
 import {
   readFirefoxCookiesForSites,
@@ -176,6 +182,7 @@ describe("cookie-import domain classification", () => {
       "my.1password.com",
       "vault.bitwarden.com",
       "login.okta.com",
+      "login.microsoftonline.com",
       "www.paypal.com",
       "dashboard.stripe.com",
       "my.alipay.com",
@@ -185,6 +192,18 @@ describe("cookie-import domain classification", () => {
       expect(isSensitiveSite(host), host).toBe(true);
     }
     expect(isSensitiveSite("github.com")).toBe(false);
+
+    expect(sensitiveSiteKind("outlook.com")).toBe("email");
+    expect(sensitiveSiteKind("mail.163.com")).toBe("email");
+    expect(sensitiveSiteKind("proton.me")).toBe("email");
+    expect(sensitiveSiteKind("login.microsoftonline.com")).toBe("sso");
+    expect(sensitiveSiteKind("my.1password.com")).toBe("sso");
+    expect(sensitiveSiteKind("login.okta.com")).toBe("sso");
+    expect(sensitiveSiteKind("www.paypal.com")).toBe("banking");
+    expect(sensitiveSiteKind("dashboard.stripe.com")).toBe("banking");
+    expect(sensitiveSiteKind("netbank.cmbchina.com")).toBe("banking");
+    expect(sensitiveSiteKind("github.com")).toBeUndefined();
+    expect(sensitiveSiteKind("")).toBeUndefined();
   });
 });
 
@@ -468,12 +487,17 @@ describe("chromium SQLite scanning and AES-128-CBC decryption", () => {
       const scan = scanChromiumSites(dbPath, nowMs);
       expect(scan.skippedGoogleCount).toBe(2);
       expect(
-        scan.sites.map((s) => ({ site: s.site, group: s.group, cookieCount: s.cookieCount })),
+        scan.sites.map((s) => ({
+          site: s.site,
+          group: s.group,
+          sensitiveKind: s.sensitiveKind,
+          cookieCount: s.cookieCount,
+        })),
       ).toEqual([
-        { site: "github.com", group: "recent", cookieCount: 4 },
-        { site: "paypal.com", group: "sensitive", cookieCount: 1 },
-        { site: "tracker.example", group: "older", cookieCount: 1 },
-        { site: "linear.app", group: "older", cookieCount: 1 },
+        { site: "github.com", group: "recent", sensitiveKind: undefined, cookieCount: 4 },
+        { site: "paypal.com", group: "sensitive", sensitiveKind: "banking", cookieCount: 1 },
+        { site: "tracker.example", group: "older", sensitiveKind: undefined, cookieCount: 1 },
+        { site: "linear.app", group: "older", sensitiveKind: undefined, cookieCount: 1 },
       ]);
 
       const extracted = readChromiumCookiesForSites(dbPath, ["github.com"], password, nowMs);
@@ -741,10 +765,14 @@ describe("cross-platform browser source discovery", () => {
     const chrome = result.sources.find((s) => s.browserId === "chrome")!;
     expect(chrome.available).toBe(true);
     expect(chrome.requiresKeychain).toBe(true);
+    expect(chrome.keychainItem).toBe("Chrome Safe Storage");
     expect(chrome.profiles).toEqual([
       { id: "Profile 1", name: "Work", isDefault: true },
       { id: "Default", name: "Personal" },
     ]);
+
+    const arc = result.sources.find((s) => s.browserId === "arc")!;
+    expect(arc.keychainItem).toBe("Arc Safe Storage");
 
     const safari = result.sources.find((s) => s.browserId === "safari")!;
     expect(safari).toMatchObject({
@@ -1280,6 +1308,8 @@ describe("createSidebarCookieImportController end-to-end", () => {
         now: () => currentNowMs,
         discoveryEnv: { platform: "darwin", homeDir: fakeHome },
         runWorkerTask,
+        resolveBrowserIcon: async (browserId) =>
+          browserId === "chrome" ? "data:image/png;base64,CHROMEICON" : undefined,
       },
     );
 
@@ -1313,6 +1343,8 @@ describe("createSidebarCookieImportController end-to-end", () => {
       profileId: "Default",
       profileName: "Work",
       requiresKeychain: true,
+      keychainItem: "Chrome Safe Storage",
+      iconDataUrl: "data:image/png;base64,CHROMEICON",
       cookieCount: 1,
     });
     expect(tieOffer?.browserId).toBe("chrome");
@@ -1525,5 +1557,221 @@ describe("createSidebarCookieImportController end-to-end", () => {
     );
     const conservative = await failingController.listImported();
     expect(conservative.map((r) => r.site)).toEqual(["alive.example"]);
+  });
+
+  it("listSources returns Chromium email, exact zero-Keychain siteCount, keychainItem, iconDataUrl, and listSites includes sensitiveKind", async () => {
+    const dataDir = makeTempDir();
+    const fakeHome = makeTempDir();
+    const appSupport = path.join(fakeHome, "Library", "Application Support");
+    const chromeRoot = path.join(appSupport, "Google", "Chrome");
+    const defaultNet = path.join(chromeRoot, "Default", "Network");
+    const brokenNet = path.join(chromeRoot, "Profile 1", "Network");
+    fs.mkdirSync(defaultNet, { recursive: true });
+    fs.mkdirSync(brokenNet, { recursive: true });
+    fs.writeFileSync(path.join(brokenNet, "Cookies"), "corrupt-db-bytes");
+    fs.writeFileSync(
+      path.join(chromeRoot, "Local State"),
+      JSON.stringify({
+        profile: {
+          last_active_profiles: ["Default", "Profile 1"],
+          info_cache: {
+            Default: { name: "Work", user_name: "  alice@example.com  " },
+            "Profile 1": { name: "Empty Email", user_name: "   " },
+          },
+        },
+      }),
+    );
+
+    const futureUtc = unixMsToChromiumUtc(nowMs + 7 * 24 * 3600 * 1000);
+    const pastUtc = unixMsToChromiumUtc(nowMs - 3600 * 1000);
+    const recentUtc = unixMsToChromiumUtc(nowMs - 60_000);
+
+    const db = new DatabaseSync(path.join(defaultNet, "Cookies"));
+    try {
+      db.exec(`
+        CREATE TABLE cookies (
+          creation_utc INTEGER NOT NULL,
+          host_key TEXT NOT NULL,
+          top_frame_site_key TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL,
+          value TEXT NOT NULL DEFAULT '',
+          encrypted_value BLOB NOT NULL DEFAULT X'',
+          path TEXT NOT NULL DEFAULT '/',
+          expires_utc INTEGER NOT NULL DEFAULT 0,
+          is_secure INTEGER NOT NULL DEFAULT 0,
+          is_httponly INTEGER NOT NULL DEFAULT 0,
+          last_access_utc INTEGER NOT NULL DEFAULT 0,
+          samesite INTEGER NOT NULL DEFAULT -1
+        );
+      `);
+      const ins = db.prepare(
+        "INSERT INTO cookies (creation_utc, host_key, name, value, expires_utc, is_secure, is_httponly, last_access_utc, samesite) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 1)",
+      );
+      // 4 valid sites: 1 normal + 3 sensitive kinds (email / sso / banking)
+      ins.run(recentUtc, ".github.com", "sid", "v", futureUtc, 1, recentUtc);
+      ins.run(recentUtc, ".outlook.com", "mail_sid", "v", futureUtc, 1, recentUtc);
+      ins.run(recentUtc, ".okta.com", "sso_sid", "v", futureUtc, 1, recentUtc);
+      ins.run(recentUtc, ".paypal.com", "pay_sid", "v", futureUtc, 1, recentUtc);
+      // Must NOT be counted in siteCount: expired, blocked Google, non-HttpOnly
+      ins.run(pastUtc, ".expired.example", "old", "v", pastUtc, 1, pastUtc);
+      ins.run(recentUtc, ".google.com", "SID", "v", futureUtc, 1, recentUtc);
+      ins.run(recentUtc, ".themeonly.example", "mode", "dark", futureUtc, 0, recentUtc);
+    } finally {
+      db.close();
+    }
+
+    const fakeSession = createFakeCookieSession();
+    const readKeychainPassword = vi.fn(async () => {
+      throw new Error("Keychain must never be called during listSources or listSites");
+    });
+    const resolveBrowserIcon = vi.fn(async (browserId: string) =>
+      browserId === "chrome" ? "data:image/png;base64,MOCKCHROME" : undefined,
+    );
+
+    const controller = createSidebarCookieImportController(
+      { dataDir },
+      {
+        getSidebarSession: () => fakeSession.session,
+        now: () => nowMs,
+        discoveryEnv: { platform: "darwin", homeDir: fakeHome },
+        runWorkerTask: createCookieImportTaskRunner({ readKeychainPassword }),
+        resolveBrowserIcon,
+      },
+    );
+
+    const sourcesResult = await controller.listSources();
+    expect(readKeychainPassword).not.toHaveBeenCalled();
+    expect(resolveBrowserIcon).toHaveBeenCalledWith("chrome");
+    expect(sourcesResult.sources).toEqual([
+      {
+        browserId: "chrome",
+        label: "Google Chrome",
+        available: true,
+        requiresKeychain: true,
+        keychainItem: "Chrome Safe Storage",
+        iconDataUrl: "data:image/png;base64,MOCKCHROME",
+        profiles: [
+          {
+            id: "Default",
+            name: "Work",
+            isDefault: true,
+            email: "alice@example.com",
+            siteCount: 4,
+          },
+          {
+            id: "Profile 1",
+            name: "Empty Email",
+            siteCount: 0,
+          },
+        ],
+      },
+    ]);
+
+    const sitesResult = await controller.listSites("chrome", "Default");
+    expect(readKeychainPassword).not.toHaveBeenCalled();
+    const bySite = new Map(sitesResult.sites.map((item) => [item.site, item]));
+    expect(bySite.get("github.com")).toMatchObject({ group: "recent" });
+    expect("sensitiveKind" in bySite.get("github.com")!).toBe(false);
+    expect(bySite.get("outlook.com")).toMatchObject({ group: "sensitive", sensitiveKind: "email" });
+    expect(bySite.get("okta.com")).toMatchObject({ group: "sensitive", sensitiveKind: "sso" });
+    expect(bySite.get("paypal.com")).toMatchObject({
+      group: "sensitive",
+      sensitiveKind: "banking",
+    });
+  });
+});
+
+describe("browser-icons path resolution and caching", () => {
+  it("builds standard candidate paths for macOS and Windows and returns empty on Linux", () => {
+    expect(
+      getBrowserAppCandidatePaths("chrome", { platform: "darwin", homeDir: "/Users/tester" }),
+    ).toEqual(["/Applications/Google Chrome.app", "/Users/tester/Applications/Google Chrome.app"]);
+
+    expect(
+      getBrowserAppCandidatePaths("safari", { platform: "darwin", homeDir: "/Users/tester" }),
+    ).toEqual([
+      "/System/Cryptexes/App/System/Applications/Safari.app",
+      "/System/Applications/Safari.app",
+      "/Applications/Safari.app",
+    ]);
+
+    expect(
+      getBrowserAppCandidatePaths("edge", {
+        platform: "win32",
+        homeDir: "C:\\Users\\tester",
+        programFiles: "C:\\Program Files",
+        programFilesX86: "C:\\Program Files (x86)",
+        localAppData: "C:\\Users\\tester\\AppData\\Local",
+      }),
+    ).toEqual([
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Users\\tester\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe",
+    ]);
+
+    expect(
+      getBrowserAppCandidatePaths("chrome", { platform: "linux", homeDir: "/home/tester" }),
+    ).toEqual([]);
+  });
+
+  it("caches resolved PNG data URLs and misses per browserId without re-reading disk, and safely degrades on empty/invalid icons", async () => {
+    const existsSync = vi.fn(
+      (candidate: string) =>
+        candidate === "/Users/tester/Applications/Arc.app" ||
+        candidate === "/Applications/Brave Browser.app" ||
+        candidate === "/Applications/Firefox.app",
+    );
+    const getFileIcon = vi.fn(async (filePath: string) => {
+      if (filePath.endsWith("Arc.app")) {
+        return {
+          isEmpty: () => false,
+          toDataURL: () => "data:image/png;base64,ARCICON",
+        };
+      }
+      if (filePath.endsWith("Brave Browser.app")) {
+        return {
+          isEmpty: () => false,
+          toDataURL: () => "data:image/svg+xml;base64,NOTPNG",
+        };
+      }
+      return {
+        isEmpty: () => true,
+        toDataURL: () => "data:image/png;base64,EMPTY",
+      };
+    });
+
+    const resolver = createCachedBrowserIconResolver({
+      env: { platform: "darwin", homeDir: "/Users/tester" },
+      existsSync,
+      getFileIcon,
+    });
+
+    // Hit cached across repeated/concurrent calls
+    const [arc1, arc2] = await Promise.all([resolver("arc"), resolver("arc")]);
+    expect(arc1).toBe("data:image/png;base64,ARCICON");
+    expect(arc2).toBe("data:image/png;base64,ARCICON");
+    expect(getFileIcon).toHaveBeenCalledTimes(1);
+    expect(getFileIcon).toHaveBeenCalledWith("/Users/tester/Applications/Arc.app", {
+      size: "normal",
+    });
+
+    // Missing app cached as undefined
+    const existsCountBeforeMiss = existsSync.mock.calls.length;
+    expect(await resolver("chrome")).toBeUndefined();
+    const existsCountAfterFirstMiss = existsSync.mock.calls.length;
+    expect(existsCountAfterFirstMiss).toBeGreaterThan(existsCountBeforeMiss);
+    expect(await resolver("chrome")).toBeUndefined();
+    expect(existsSync.mock.calls.length).toBe(existsCountAfterFirstMiss);
+
+    // Non-PNG data URL and empty NativeImage both degrade safely to undefined
+    expect(await resolver("brave")).toBeUndefined();
+    expect(await resolver("firefox")).toBeUndefined();
+
+    // Without Electron runtime (default getFileIcon under Node), gracefully degrades to undefined
+    const noElectronResult = await resolveBrowserIconDataUrl("chrome", {
+      env: { platform: "darwin", homeDir: "/Users/tester" },
+      existsSync: () => true,
+    });
+    expect(noElectronResult).toBeUndefined();
   });
 });

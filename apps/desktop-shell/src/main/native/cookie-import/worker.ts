@@ -5,6 +5,8 @@ import type {
   SidebarBrowserImportSitesResult,
   SidebarBrowserImportSourcesResult,
   SidebarCookieBrowserId,
+  SidebarCookieBrowserProfile,
+  SidebarCookieBrowserSource,
 } from "../../../shared/contracts.js";
 import {
   hasMatchingChromiumCookies,
@@ -14,7 +16,6 @@ import {
 import { readFirefoxCookiesForSites, scanFirefoxSites } from "./firefox.js";
 import { KeychainError, readMacosSafeStoragePassword } from "./keychain.js";
 import {
-  discoverBrowserSources,
   discoverBrowserSourcesDetailed,
   resolveBrowserProfile,
   type SourceDiscoveryEnv,
@@ -24,6 +25,7 @@ import type { ExtractedCookie } from "./types.js";
 export type CookieImportWorkerTask =
   | {
       readonly kind: "listSources";
+      readonly nowMs?: number;
       readonly env?: Partial<SourceDiscoveryEnv>;
     }
   | {
@@ -98,7 +100,55 @@ export async function executeCookieImportTask(
 
   try {
     if (task.kind === "listSources") {
-      return { ok: true, data: discoverBrowserSources(task.env) };
+      const nowMs = task.nowMs ?? Date.now();
+      const detailed = discoverBrowserSourcesDetailed(task.env);
+      const sources: SidebarCookieBrowserSource[] = [];
+
+      for (const source of detailed.sources) {
+        if (signal.aborted) {
+          return { ok: false, code: "cancelled", message: "Operation cancelled" };
+        }
+        const profiles: SidebarCookieBrowserProfile[] = [];
+        if (source.available) {
+          for (const profile of source.profiles) {
+            if (signal.aborted) {
+              return { ok: false, code: "cancelled", message: "Operation cancelled" };
+            }
+            let siteCount = 0;
+            try {
+              const scan =
+                profile.engine === "chromium"
+                  ? scanChromiumSites(profile.cookieDbPath, nowMs)
+                  : scanFirefoxSites(profile.cookieDbPath, nowMs);
+              siteCount = scan.sites.length;
+            } catch {
+              siteCount = 0;
+            }
+            profiles.push({
+              id: profile.id,
+              name: profile.name,
+              ...(profile.isDefault ? { isDefault: true } : {}),
+              ...(profile.email ? { email: profile.email } : {}),
+              siteCount,
+            });
+          }
+        }
+        sources.push({
+          browserId: source.browserId,
+          label: source.label,
+          available: source.available,
+          requiresKeychain: source.requiresKeychain,
+          ...(source.unavailableReason ? { unavailableReason: source.unavailableReason } : {}),
+          ...(source.keychainItem ? { keychainItem: source.keychainItem } : {}),
+          profiles,
+        });
+      }
+
+      const result: SidebarBrowserImportSourcesResult = {
+        platform: detailed.platform,
+        sources,
+      };
+      return { ok: true, data: result };
     }
 
     if (task.kind === "buildSiteIndex") {
@@ -129,6 +179,7 @@ export async function executeCookieImportTask(
                   profileId: profile.id,
                   profileName: profile.name,
                   requiresKeychain: source.requiresKeychain,
+                  ...(source.keychainItem ? { keychainItem: source.keychainItem } : {}),
                   cookieCount: summary.cookieCount,
                   lastUsedAt: summary.lastUsedAt,
                 });

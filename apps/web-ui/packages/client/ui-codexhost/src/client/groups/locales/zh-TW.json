@@ -126,7 +126,7 @@
   "editor.leaderModeDesc": "僅領隊可自動 @ 排程成員，其餘成員僅可 @ 領隊彙報；未 @ 成員時預設由領隊回覆。",
   "editor.leaderPickHint": "請先在下方選擇成員",
   "editor.lightweightMode": "輕量協作",
-  "editor.lightweightModeDesc": "團隊協作摺疊成一行，成員只收到發給自己的訊息，領隊仍會收到全部訊息。",
+  "editor.lightweightModeDesc": "團隊協作摺疊成一行，成員只收到發給自己的訊息，並引導領隊將重活背景委派，保持主對話輕快。",
   "editor.manageTitle": "管理群成員",
   "editor.membersRequired": "請至少選擇一位成員。",
   "editor.modelAria": "{harness} 模型",

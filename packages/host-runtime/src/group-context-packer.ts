@@ -125,9 +125,17 @@ function leaderRuleSentence(
       includeOptionalHints && self.hostId === undefined
         ? ` You may reset an idle teammate session between topics using "$CODEXHOST_CLI_PATH" group member reset ${room.roomId} --member @Name, where Name is the teammate's roster name (quote names with spaces).`
         : "";
+    // A delegated child's wake returns through this Host, so a remote leader gets no such hint.
+    const delegateHint =
+      includeOptionalHints && self.hostId === undefined && isLightweight(room)
+        ? ` Keep your own context light: hand off work that needs many file reads or tool calls instead of doing it yourself.` +
+          ` For independent subtasks whose process need not appear in the group, start each with "$CODEXHOST_CLI_PATH" delegate start --watch false (with --task and --harness or --role), register them all in one "$CODEXHOST_CLI_PATH" thread watch-all, then end this turn; send follow-up revisions to an existing child with "$CODEXHOST_CLI_PATH" thread send.` +
+          ` In each task state the goal, scope, deliverable, checks, and allowed side effects, and ask for a short conclusion with long output saved to a file.` +
+          ` The wake reports status only and arrives early if a subtask fails or needs input: use thread read for results, and run watch-all again for those still running.`
+        : "";
     return (
       `Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, ` +
-      `and synthesize results for the user.${resetHint}`
+      `and synthesize results for the user.${resetHint}${delegateHint}`
     );
   }
   const routedOnly =

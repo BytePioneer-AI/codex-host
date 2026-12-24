@@ -2,8 +2,12 @@ import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionEventWindow } from "@deepseek-ai/dsh-api-session-controller/client";
-import { SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { SessionSeq, type SessionId } from "@deepseek-ai/dsh-session/types";
 import { attachPreviewScroll } from "../src/client/chat/use-preview-scroll.ts";
+import { ChatScrollPositionCache, MAX_CHAT_SCROLL_POSITIONS } from "../src/client/apply.ts";
+
+// External Cordis plugin resolved at web-ui bundle time; stubbed so unit tests run cleanly before build.
+vi.mock("@deepseek-ai/dsh-client-ui-conversation/client", () => ({}));
 
 function makeWindow(
   turns: readonly number[],
@@ -326,5 +330,40 @@ describe("attachPreviewScroll", () => {
 
     expect(loadEarlier).toHaveBeenCalledTimes(1);
     attachment.dispose();
+  });
+});
+
+describe("ChatScrollPositionCache", () => {
+  it("caps retained positions at 128 entries and refreshes LRU recency on reads and writes", () => {
+    expect(MAX_CHAT_SCROLL_POSITIONS).toBe(128);
+    const cache = new ChatScrollPositionCache();
+
+    for (let i = 0; i < MAX_CHAT_SCROLL_POSITIONS; i += 1) {
+      cache.set(`sess-${i}` as SessionId, {
+        anchorKey: `turn-${i}`,
+        anchorOffset: i,
+        followBottom: false,
+      });
+    }
+    expect(cache.size).toBe(128);
+
+    // Refresh sess-0 via read so sess-1 becomes the oldest entry.
+    expect(cache.get("sess-0" as SessionId)?.anchorOffset).toBe(0);
+
+    // Adding a 129th session evicts sess-1 while keeping refreshed sess-0.
+    cache.set("sess-128" as SessionId, {
+      anchorKey: "turn-128",
+      anchorOffset: 128,
+      followBottom: true,
+    });
+    expect(cache.size).toBe(128);
+    expect(cache.get("sess-1" as SessionId)).toBeNull();
+    expect(cache.get("sess-0" as SessionId)?.anchorOffset).toBe(0);
+    expect(cache.get("sess-128" as SessionId)?.anchorOffset).toBe(128);
+
+    // Writing null deletes the entry cleanly.
+    cache.set("sess-0" as SessionId, null);
+    expect(cache.get("sess-0" as SessionId)).toBeNull();
+    expect(cache.size).toBe(127);
   });
 });

@@ -398,13 +398,13 @@ export const MAX_HIGHLIGHT_CHARS = 60_000;
 /** Line limit above which syntax tokenization falls back to plain monospace text. */
 export const MAX_HIGHLIGHT_LINES = 1_500;
 /** Maximum cached entries kept by {@link highlightToHtml}. */
-export const HIGHLIGHT_HTML_CACHE_MAX_ENTRIES = 240;
-/** Approximate UTF-16 byte budget for HTML strings cached by {@link highlightToHtml}. */
-export const HIGHLIGHT_HTML_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+export const HIGHLIGHT_HTML_CACHE_MAX_ENTRIES = 120;
+/** Approximate UTF-16 byte budget for HTML strings cached by {@link highlightToHtml} (6 MiB). */
+export const HIGHLIGHT_HTML_CACHE_MAX_BYTES = 6 * 1024 * 1024;
 /** Maximum cached entries kept by {@link highlightLines}. */
-export const HIGHLIGHT_LINES_CACHE_MAX_ENTRIES = 200;
-/** Approximate byte budget for tokenized line runs cached by {@link highlightLines} (16 MiB). */
-export const HIGHLIGHT_LINES_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+export const HIGHLIGHT_LINES_CACHE_MAX_ENTRIES = 100;
+/** Approximate byte budget for tokenized line runs cached by {@link highlightLines} (4 MiB). */
+export const HIGHLIGHT_LINES_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 
 /** Return true when `code` exceeds the safe tokenization character or line budget. */
 function exceedsHighlightBudget(code: string): boolean {
@@ -556,10 +556,18 @@ export class HighlightLinesCache {
 const htmlCache = new HighlightHtmlCache();
 const linesCache = new HighlightLinesCache();
 
-/** Clear the module-wide {@link highlightToHtml} and {@link highlightLines} LRU caches (primarily for tests). */
-export function resetHighlightHtmlCache(): void {
+/**
+ * Clear only the highlight result LRU caches ({@link highlightToHtml} and {@link highlightLines}).
+ * Leaves the shared Shiki highlighter singleton, `corePromise`, and in-flight grammar loads intact.
+ */
+export function clearHighlightResultCaches(): void {
   htmlCache.clear();
   linesCache.clear();
+}
+
+/** Clear the module-wide {@link highlightToHtml} and {@link highlightLines} LRU caches (primarily for tests). */
+export function resetHighlightHtmlCache(): void {
+  clearHighlightResultCaches();
 }
 
 /** Clear the module-wide {@link highlightLines} LRU cache. */

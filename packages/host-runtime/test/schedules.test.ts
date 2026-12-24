@@ -1057,6 +1057,10 @@ describe("ScheduleEngine & delivery integration", () => {
         approvalPolicy: "never",
         sandbox: "danger-full-access",
       });
+      expect(officialDelegationPermissionSettings(":danger-full-access")).toEqual({
+        permissions: ":danger-full-access",
+        approvalPolicy: "never",
+      });
       expect(officialDelegationPermissionSettings(":workspace")).toEqual({
         permissions: ":workspace",
       });

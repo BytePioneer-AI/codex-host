@@ -600,8 +600,10 @@ import {
 import {
   canSelectCodexApproveForMe,
   CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_WORKSPACE_PROFILE,
   codexApproveForMeSettings,
+  nativePermissionSettings,
   isAutomaticCodexReviewer,
 } from "./codex-runtime/native-permission-presets.js";
 import {
@@ -632,7 +634,6 @@ const OFFICIAL_THINKING_LABELS = new Map([
   ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
-const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 const OFFICIAL_PERMISSION_LABELS = new Map([
   [":read-only", "Read only"],
   [":workspace", "Workspace write"],
@@ -11179,7 +11180,7 @@ export class AppServerHost {
         params.data.threadId,
         params.data.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
           ? codexApproveForMeSettings
-          : { permissions: params.data.permissionModeId },
+          : nativePermissionSettings(params.data.permissionModeId),
       );
       return;
     }

@@ -2,10 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import { SCHEDULES_CHANGED_EVENT, hostThreadIdSchema } from "@codexhost/shared-contracts";
-import {
-  CODEX_APPROVE_FOR_ME_MODE,
-  codexApproveForMeSettings,
-} from "./codex-runtime/native-permission-presets.js";
+import { nativePermissionSettings } from "./codex-runtime/native-permission-presets.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import {
   DelegationControlError,
@@ -21,11 +18,9 @@ import { ScheduleEngine } from "./schedule-engine.js";
 import type { ScheduleCliApi } from "./schedule-cli.js";
 
 export function officialDelegationPermissionSettings(permissionModeId: string | undefined) {
-  return permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-    ? codexApproveForMeSettings
-    : permissionModeId
-      ? { permissions: permissionModeId }
-      : { approvalPolicy: "never", sandbox: "danger-full-access" };
+  return permissionModeId
+    ? nativePermissionSettings(permissionModeId)
+    : { approvalPolicy: "never", sandbox: "danger-full-access" };
 }
 
 const OFFICIAL_WRITER_CONFLICT_RE =

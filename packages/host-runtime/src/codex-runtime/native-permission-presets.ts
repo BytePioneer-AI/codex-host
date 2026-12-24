@@ -1,13 +1,25 @@
 import type { JsonObject } from "@codexhost/protocol-core";
 
 export const CODEX_WORKSPACE_PROFILE = ":workspace";
+export const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 export const CODEX_APPROVE_FOR_ME_MODE = ":codexhost-approve-for-me";
+
+export const codexFullAccessSettings = {
+  permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+  approvalPolicy: "never",
+};
 
 export const codexApproveForMeSettings = {
   permissions: CODEX_WORKSPACE_PROFILE,
   approvalPolicy: "on-request",
   approvalsReviewer: "auto_review",
 };
+
+export function nativePermissionSettings(permissionModeId: string | undefined): JsonObject {
+  if (permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) return codexFullAccessSettings;
+  if (permissionModeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
+  return permissionModeId ? { permissions: permissionModeId } : {};
+}
 
 export function isAutomaticCodexReviewer(reviewer: unknown): boolean {
   return (

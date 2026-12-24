@@ -19,8 +19,8 @@ import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-chann
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
-  CODEX_APPROVE_FOR_ME_MODE,
-  codexApproveForMeSettings,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  nativePermissionSettings,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
@@ -850,13 +850,13 @@ export class NativeClientChannel {
         },
       );
     }
-    const approveForMe =
-      method === "thread/start" && params.permissions === CODEX_APPROVE_FOR_ME_MODE;
-    const nativeParams = approveForMe
-      ? { ...params, ...codexApproveForMeSettings }
-      : method === "thread/resume"
-        ? { ...params, excludeTurns: true }
-        : params;
+    const permissionMode = typeof params.permissions === "string" ? params.permissions : undefined;
+    const nativeParams =
+      method === "thread/start" && permissionMode
+        ? { ...params, ...nativePermissionSettings(permissionMode) }
+        : method === "thread/resume"
+          ? { ...params, excludeTurns: true }
+          : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
     if (
@@ -873,10 +873,17 @@ export class NativeClientChannel {
         return { result: { deleted: true } };
       }
     }
-    if (approveForMe && "result" in reply) {
+    const selectedPermissionSettings =
+      method === "thread/start" && permissionMode
+        ? nativePermissionSettings(permissionMode)
+        : undefined;
+    if (selectedPermissionSettings && "result" in reply) {
       const applied = resultObject(reply);
-      if (!applied || !nativePermissionSettingsMatch(codexApproveForMeSettings, applied)) {
-        let message = "Codex did not confirm Approve for me on the new Thread";
+      if (!applied || !nativePermissionSettingsMatch(selectedPermissionSettings, applied)) {
+        let message =
+          permissionMode === ":codexhost-approve-for-me"
+            ? "Codex did not confirm Approve for me on the new Thread"
+            : "Codex did not confirm the selected Permission Mode on the new Thread";
         const unusedThreadId = stringValue(resultThread(reply)?.id);
         if (unusedThreadId) {
           const discarded = await this.#request("thread/delete", { threadId: unusedThreadId });

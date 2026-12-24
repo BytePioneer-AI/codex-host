@@ -4,7 +4,10 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import { NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 
 import { ClientChannelEvents } from "../src/client-channel-events.js";
-import { CODEX_APPROVE_FOR_ME_MODE } from "../src/codex-runtime/native-permission-presets.js";
+import {
+  CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+} from "../src/codex-runtime/native-permission-presets.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
 import { FIRST_HISTORY_DEADLINE_MS } from "../src/native-first-history.js";
 
@@ -116,6 +119,31 @@ it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic re
   await expect(
     channel.request("codexhost/thread/inspect", { threadId: thread.id }),
   ).resolves.toHaveProperty("result.effectivePermissionModeId", CODEX_APPROVE_FOR_ME_MODE);
+});
+
+it("sets and confirms full access without approval prompts", async () => {
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      expect(method).toBe("thread/start");
+      expect(params).toMatchObject({
+        permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+        approvalPolicy: "never",
+      });
+      return {
+        result: {
+          thread,
+          activePermissionProfile: { id: CODEX_DANGER_FULL_ACCESS_PROFILE },
+          approvalPolicy: "never",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+
+  await expect(
+    channel.request("thread/start", { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE }),
+  ).resolves.toHaveProperty("result.thread.id", thread.id);
 });
 
 function snapshotChannel() {

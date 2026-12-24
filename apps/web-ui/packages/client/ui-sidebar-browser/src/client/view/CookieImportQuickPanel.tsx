@@ -1,291 +1,423 @@
-/** Single-site quick import panel, import status banner, and macOS Keychain prompt diagram. */
+/** Step-3 import execution/result view, single-site quick import view, and modal footer. */
 import type { ReactNode } from "react";
-import {
-  AlertCircle,
-  CheckCircle2,
-  Info,
-  KeyRound,
-  Loader2,
-  Lock,
-  ShieldAlert,
-} from "lucide-react";
-import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import type { SidebarBrowserCookieOffer, SidebarBrowserImportRunResult } from "../tauri/bridge.ts";
+import { Loader2, Lock } from "lucide-react";
+import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
+import type {
+  SidebarBrowserCookieOffer,
+  SidebarBrowserImportRunResult,
+  SidebarCookieBrowserId,
+} from "../tauri/bridge.ts";
 import { shortBrowserLabel } from "./cookie-import-helpers.ts";
+import {
+  ImportResultView,
+  KeychainUnlockView,
+  SiteTile,
+  type CookieImportTranslator,
+  type WizardStep,
+} from "./CookieImportParts.tsx";
 import css from "./CookieImportModal.module.css";
 
 const ICON_STROKE = 1.7;
 
-type CookieImportTranslator = PropsLocale<"sidebarBrowser">["t"];
-
-export interface KeychainPromptDiagramProps {
-  readonly compact?: boolean | undefined;
-  readonly active?: boolean | undefined;
-  readonly t: CookieImportTranslator;
+function describeNonSuccessResult(
+  result: SidebarBrowserImportRunResult,
+  t: CookieImportTranslator,
+): { readonly status: "warning" | "error"; readonly title: string; readonly subtitle: string } {
+  switch (result.status) {
+    case "keychain_denied":
+      return {
+        status: "warning",
+        title: t("cookieImport.result.deniedTitle"),
+        subtitle: t("cookieImport.result.deniedSub"),
+      };
+    case "keychain_not_found":
+      return {
+        status: "warning",
+        title: t("cookieImport.result.notFoundTitle"),
+        subtitle: t("cookieImport.result.notFoundSub"),
+      };
+    case "cancelled":
+      return {
+        status: "warning",
+        title: t("cookieImport.result.cancelledTitle"),
+        subtitle: t("cookieImport.result.cancelledSub"),
+      };
+    case "empty":
+      return {
+        status: "warning",
+        title: t("cookieImport.result.emptyTitle"),
+        subtitle: t("cookieImport.result.emptySub"),
+      };
+    default: {
+      const detail = result.message?.trim();
+      return {
+        status: "error",
+        title: t("cookieImport.result.failedTitle"),
+        subtitle:
+          detail !== undefined && detail !== ""
+            ? t("cookieImport.result.failedDetail", { message: detail })
+            : t("cookieImport.result.failedSub"),
+      };
+    }
+  }
 }
 
-/**
- * Restrained macOS Keychain authorization schematic highlighting the "Allow" button
- * and advising against "Always Allow".
- */
-export function KeychainPromptDiagram({
-  compact = false,
-  active = false,
-  t,
-}: KeychainPromptDiagramProps): ReactNode {
-  return (
-    <div
-      className={[
-        css.keychainDiagram,
-        compact ? css.keychainDiagramCompact : "",
-        active ? css.keychainDiagramActive : "",
-      ].join(" ")}
-    >
-      <div className={css.keychainSheet} aria-hidden="true">
-        <span className={css.keychainLockBadge}>
-          <Lock size={15} strokeWidth={ICON_STROKE} />
-        </span>
-        <div className={css.keychainContent}>
-          <p className={css.keychainTitle}>{t("cookieImport.keychainDiagram.title")}</p>
-          {!compact && (
-            <p className={css.keychainSubtitle}>{t("cookieImport.keychainDiagram.subtitle")}</p>
-          )}
-          <div className={css.keychainPasswordField}>
-            <span className={css.keychainDot} />
-            <span className={css.keychainDot} />
-            <span className={css.keychainDot} />
-            <span className={css.keychainDot} />
-            <span className={css.keychainDot} />
-            <span className={css.keychainDot} />
-          </div>
-          <div className={css.keychainButtons}>
-            <span className={css.keychainBtnDimmed}>
-              {t("cookieImport.keychainDiagram.alwaysAllow")}
-            </span>
-            <span className={css.keychainBtnMuted}>{t("cookieImport.keychainDiagram.deny")}</span>
-            <span className={css.keychainBtnAllow}>{t("cookieImport.keychainDiagram.allow")}</span>
-          </div>
-        </div>
-      </div>
-      <p className={css.keychainCaption}>{t("cookieImport.keychainDiagram.caption")}</p>
-    </div>
-  );
-}
-
-export interface ImportStatusBannerProps {
-  readonly importing: boolean;
+export interface ImportProgressStepProps {
+  readonly browserId: SidebarCookieBrowserId;
+  readonly keychainItem?: string | undefined;
   readonly requiresKeychain: boolean;
+  readonly importing: boolean;
   readonly importResult: SidebarBrowserImportRunResult | null;
-  readonly showKeychainDiagram?: boolean | undefined;
   readonly t: CookieImportTranslator;
 }
 
-/** Status banner shared between batch and single-site cookie import flows. */
-export function ImportStatusBanner({
-  importing,
+/** Step 3 of the batch wizard: Keychain unlock split guide, loader, or result summary. */
+export function ImportProgressStep({
+  browserId,
+  keychainItem,
   requiresKeychain,
+  importing,
   importResult,
-  showKeychainDiagram = true,
   t,
-}: ImportStatusBannerProps): ReactNode {
-  if (importing) {
-    return (
-      <div className={css.statusStack}>
-        <div className={`${css.banner} ${css.bannerNeutral}`} role="status">
-          <div className={css.bannerBody}>
-            <Loader2
-              size={14}
-              strokeWidth={ICON_STROKE}
-              className={`${css.bannerIcon} ${css.spinner}`}
-              aria-hidden="true"
-            />
-            <p className={css.bannerText}>
-              {requiresKeychain
-                ? t("cookieImport.status.importingKeychain")
-                : t("cookieImport.status.importing")}
-            </p>
-          </div>
+}: ImportProgressStepProps): ReactNode {
+  if (importing || importResult === null) {
+    if (requiresKeychain) {
+      return (
+        <div className={css.stepCentered}>
+          <KeychainUnlockView browserId={browserId} keychainItem={keychainItem} t={t} />
         </div>
-        {requiresKeychain && showKeychainDiagram && <KeychainPromptDiagram compact active t={t} />}
+      );
+    }
+    return (
+      <div className={css.loadingStage} role="status">
+        <Loader2 size={24} strokeWidth={ICON_STROKE} className={css.spinner} aria-hidden="true" />
+        <p className={css.loadingStageText}>{t("cookieImport.progress.importing")}</p>
       </div>
     );
   }
-  if (importResult === null) return null;
-  if (importResult.status === "imported") {
-    const text =
+
+  if (importResult.status === "imported" && importResult.importedSites.length > 0) {
+    const subtitle =
       importResult.failedSites.length > 0
-        ? t("cookieImport.status.importedPartial", {
-            sites: String(importResult.importedSites.length),
-            cookies: String(importResult.importedCookieCount),
+        ? t("cookieImport.result.successBatchPartial", {
             failed: String(importResult.failedSites.length),
           })
-        : t("cookieImport.status.imported", {
-            sites: String(importResult.importedSites.length),
-            cookies: String(importResult.importedCookieCount),
-          });
+        : t("cookieImport.result.successBatchSub");
     return (
-      <div className={`${css.banner} ${css.bannerSuccess}`} role="status">
-        <div className={css.bannerBody}>
-          <CheckCircle2
-            size={14}
-            strokeWidth={ICON_STROKE}
-            className={css.bannerIcon}
-            aria-hidden="true"
-          />
-          <p className={css.bannerText}>{text}</p>
-        </div>
-      </div>
-    );
-  }
-  if (importResult.status === "keychain_denied" || importResult.status === "keychain_not_found") {
-    return (
-      <div className={`${css.banner} ${css.bannerWarning}`} role="alert">
-        <div className={css.bannerBody}>
-          <ShieldAlert
-            size={14}
-            strokeWidth={ICON_STROKE}
-            className={css.bannerIcon}
-            aria-hidden="true"
-          />
-          <p className={css.bannerText}>
-            {t(
-              importResult.status === "keychain_denied"
-                ? "cookieImport.status.keychainDenied"
-                : "cookieImport.status.keychainNotFound",
-            )}
-          </p>
-        </div>
-      </div>
-    );
-  }
-  if (importResult.status === "cancelled" || importResult.status === "empty") {
-    return (
-      <div className={`${css.banner} ${css.bannerNeutral}`} role="status">
-        <div className={css.bannerBody}>
-          <Info size={14} strokeWidth={ICON_STROKE} className={css.bannerIcon} aria-hidden="true" />
-          <p className={css.bannerText}>
-            {t(
-              importResult.status === "cancelled"
-                ? "cookieImport.status.cancelled"
-                : "cookieImport.status.empty",
-            )}
-          </p>
-        </div>
-      </div>
-    );
-  }
-  const detail = importResult.message?.trim();
-  return (
-    <div className={`${css.banner} ${css.bannerError}`} role="alert">
-      <div className={css.bannerBody}>
-        <AlertCircle
-          size={14}
-          strokeWidth={ICON_STROKE}
-          className={css.bannerIcon}
-          aria-hidden="true"
+      <div className={css.stepCentered}>
+        <ImportResultView
+          status="success"
+          title={t("cookieImport.result.successBatchTitle", {
+            count: String(importResult.importedSites.length),
+          })}
+          subtitle={subtitle}
+          sites={importResult.importedSites}
         />
-        <p className={css.bannerText}>
-          {detail
-            ? t("cookieImport.status.failedDetail", { message: detail })
-            : t("cookieImport.status.failed")}
-        </p>
       </div>
+    );
+  }
+
+  const failure = describeNonSuccessResult(importResult, t);
+  return (
+    <div className={css.stepCentered}>
+      <ImportResultView status={failure.status} title={failure.title} subtitle={failure.subtitle} />
     </div>
   );
 }
 
-export interface CookieSingleOfferPanelProps {
+export interface SingleOfferStepProps {
   readonly offer: SidebarBrowserCookieOffer;
   readonly importing: boolean;
   readonly importResult: SidebarBrowserImportRunResult | null;
   readonly t: CookieImportTranslator;
 }
 
-/** Focused single-site sign-in import panel opened from the address-bar sign-in chip. */
-export function CookieSingleOfferPanel({
+/** Single-site quick import view launched from the address-bar sign-in chip. */
+export function SingleOfferStep({
   offer,
   importing,
   importResult,
   t,
-}: CookieSingleOfferPanelProps): ReactNode {
+}: SingleOfferStepProps): ReactNode {
   const browser = shortBrowserLabel(offer.browserLabel);
-  const metaParts = [
-    browser,
-    offer.profileName.trim(),
-    t("cookieImport.site.cookies", { count: String(offer.cookieCount) }),
-  ].filter((part) => part !== "");
-  const importedSuccess =
-    importResult?.status === "imported" && importResult.importedSites.length > 0;
+  const profile = offer.profileName.trim();
+  const fromMeta =
+    profile !== ""
+      ? t("cookieImport.single.fromMeta", { browser, profile })
+      : t("cookieImport.single.fromMetaNoProfile", { browser });
 
-  if (importedSuccess) {
+  const sitePill = (
+    <div className={css.singleSitePill}>
+      <SiteTile site={offer.site} size="md" />
+      <span className={css.singleSitePillDomain} title={offer.site}>
+        {offer.site}
+      </span>
+      <span className={css.singleSitePillMeta} title={fromMeta}>
+        {fromMeta}
+      </span>
+    </div>
+  );
+
+  if (importing || importResult === null) {
+    if (offer.requiresKeychain) {
+      return (
+        <div className={css.stepCentered}>
+          <KeychainUnlockView
+            browserId={offer.browserId}
+            keychainItem={offer.keychainItem}
+            sitePill={sitePill}
+            t={t}
+          />
+        </div>
+      );
+    }
     return (
-      <div className={css.singleSuccess} role="status">
-        <span className={css.singleSuccessBadge} aria-hidden="true">
-          <CheckCircle2 size={22} strokeWidth={ICON_STROKE} />
-        </span>
-        <p className={css.singleSuccessTitle}>{t("cookieImport.single.importedTitle")}</p>
-        <span className={css.singleSuccessDomainPill} title={offer.site}>
-          {offer.site}
-        </span>
-        <p className={css.singleSuccessSub}>
-          {t("cookieImport.single.imported", {
-            cookies: String(importResult.importedCookieCount),
-          })}
+      <div className={css.loadingStage} role="status">
+        {sitePill}
+        <Loader2 size={22} strokeWidth={ICON_STROKE} className={css.spinner} aria-hidden="true" />
+        <p className={css.loadingStageText}>
+          {t("cookieImport.progress.importingSite", { site: offer.site })}
         </p>
       </div>
     );
   }
 
-  return (
-    <div className={css.singlePanel}>
-      <div className={css.singleSiteCard}>
-        <span className={css.singleSiteBadge} aria-hidden="true">
-          <KeyRound size={16} strokeWidth={ICON_STROKE} />
-        </span>
-        <div className={css.singleSiteInfo}>
-          <span className={css.singleSiteDomain} title={offer.site}>
-            {offer.site}
-          </span>
-          <span className={css.singleSiteMeta} title={metaParts.join(" · ")}>
-            {metaParts.join(" · ")}
-          </span>
-        </div>
+  if (importResult.status === "imported" && importResult.importedSites.length > 0) {
+    return (
+      <div className={css.stepCentered}>
+        <ImportResultView
+          status="success"
+          title={t("cookieImport.result.successSingleTitle", { site: offer.site })}
+          subtitle={t("cookieImport.result.successSingleSub")}
+          sites={importResult.importedSites}
+        />
       </div>
+    );
+  }
 
-      {offer.requiresKeychain && (
-        <>
-          <p className={css.singleDescription}>
-            {t("cookieImport.single.description", { site: offer.site, browser })}
-          </p>
-          <KeychainPromptDiagram active={importing} t={t} />
-        </>
-      )}
+  const failure = describeNonSuccessResult(importResult, t);
+  return (
+    <div className={css.stepCentered}>
+      <ImportResultView status={failure.status} title={failure.title} subtitle={failure.subtitle} />
+    </div>
+  );
+}
 
-      {!offer.requiresKeychain && importing && (
-        <div className={`${css.banner} ${css.bannerNeutral}`} role="status">
-          <div className={css.bannerBody}>
+export interface CookieImportFooterProps {
+  readonly view: "single" | "wizard" | "imported";
+  readonly step: WizardStep;
+  readonly singleOffer: SidebarBrowserCookieOffer | null;
+  readonly importing: boolean;
+  readonly importResult: SidebarBrowserImportRunResult | null;
+  readonly requiresKeychain: boolean;
+  readonly canProceedStep1: boolean;
+  readonly canStartImport: boolean;
+  readonly selectedSiteCount: number;
+  readonly totalSiteCount: number;
+  readonly onClose: () => void;
+  readonly onGoToStep2: () => void;
+  readonly onBackToStep1: () => void;
+  readonly onBackToStep2: () => void;
+  readonly onRunBatchImport: () => void;
+  readonly onCancelBatchImport: () => void;
+  readonly onRetrySingleImport: () => void;
+  readonly onCancelSingleImport: () => void;
+  readonly onSwitchToWizard: () => void;
+  readonly t: CookieImportTranslator;
+}
+
+/** Fixed modal footer bar shared across single-site, 3-step wizard, and imported management views. */
+export function CookieImportFooter({
+  view,
+  step,
+  singleOffer,
+  importing,
+  importResult,
+  requiresKeychain,
+  canProceedStep1,
+  canStartImport,
+  selectedSiteCount,
+  totalSiteCount,
+  onClose,
+  onGoToStep2,
+  onBackToStep1,
+  onBackToStep2,
+  onRunBatchImport,
+  onCancelBatchImport,
+  onRetrySingleImport,
+  onCancelSingleImport,
+  onSwitchToWizard,
+  t,
+}: CookieImportFooterProps): ReactNode {
+  const succeeded =
+    !importing && importResult?.status === "imported" && importResult.importedSites.length > 0;
+
+  if (singleOffer !== null) {
+    if (importing || importResult === null) {
+      return (
+        <div className={css.footer}>
+          <span className={css.footNote}>
             <Loader2
-              size={14}
+              size={13}
               strokeWidth={ICON_STROKE}
-              className={`${css.bannerIcon} ${css.spinner}`}
+              className={`${css.footIcon} ${css.spinner}`}
               aria-hidden="true"
             />
-            <p className={css.bannerText}>
-              {t("cookieImport.single.autoImporting", { site: offer.site, browser })}
-            </p>
+            <span className={css.footNoteText}>
+              {singleOffer.requiresKeychain
+                ? t("cookieImport.progress.waitingKeychain")
+                : t("cookieImport.progress.importing")}
+            </span>
+          </span>
+          <div className={css.footButtons}>
+            <Button variant="outline" size="sm" onClick={onCancelSingleImport}>
+              {t("cookieImport.progress.cancel")}
+            </Button>
           </div>
         </div>
-      )}
+      );
+    }
+    if (succeeded) {
+      return (
+        <div className={css.footer}>
+          <span className={css.footNote} />
+          <div className={css.footButtons}>
+            <Button variant="primary" size="sm" onClick={onClose}>
+              {t("cookieImport.result.done")}
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className={css.footer}>
+        <div className={css.footLeftAction}>
+          <Button variant="outline" size="sm" onClick={onSwitchToWizard}>
+            {t("cookieImport.single.chooseMore")}
+          </Button>
+        </div>
+        <div className={css.footButtons}>
+          <Button variant="outline" size="sm" onClick={onClose}>
+            {t("cookieImport.close")}
+          </Button>
+          <Button variant="primary" size="sm" onClick={onRetrySingleImport}>
+            {t("cookieImport.result.retry")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
-      {(offer.requiresKeychain || !importing) && (
-        <ImportStatusBanner
-          importing={importing}
-          requiresKeychain={offer.requiresKeychain}
-          importResult={importResult}
-          showKeychainDiagram={false}
-          t={t}
-        />
-      )}
+  if (view === "imported") {
+    return (
+      <div className={css.footer}>
+        <div className={css.footLeftAction}>
+          <Button variant="outline" size="sm" onClick={onSwitchToWizard}>
+            {t("cookieImport.imported.importMore")}
+          </Button>
+        </div>
+        <div className={css.footButtons}>
+          <Button variant="primary" size="sm" onClick={onClose}>
+            {t("cookieImport.result.done")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 1) {
+    return (
+      <div className={css.footer}>
+        <span className={css.footNote}>
+          <Lock size={13} strokeWidth={ICON_STROKE} className={css.footIcon} aria-hidden="true" />
+          <span className={css.footNoteText}>{t("cookieImport.step1.privacyNote")}</span>
+        </span>
+        <div className={css.footButtons}>
+          <Button variant="primary" size="sm" disabled={!canProceedStep1} onClick={onGoToStep2}>
+            {t("cookieImport.step1.next")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 2) {
+    const summaryText =
+      totalSiteCount > 0
+        ? t("cookieImport.step2.footSummary", {
+            picked: String(selectedSiteCount),
+            total: String(totalSiteCount),
+          }) +
+          (requiresKeychain && selectedSiteCount > 0 ? t("cookieImport.step2.footKeychain") : "")
+        : "";
+    return (
+      <div className={css.footer}>
+        <span className={css.footNote}>
+          <span className={css.footNoteText} title={summaryText}>
+            {summaryText}
+          </span>
+        </span>
+        <div className={css.footButtons}>
+          <Button variant="outline" size="sm" onClick={onBackToStep1}>
+            {t("cookieImport.step2.back")}
+          </Button>
+          <Button variant="primary" size="sm" disabled={!canStartImport} onClick={onRunBatchImport}>
+            {t("cookieImport.step2.importAction", { count: String(selectedSiteCount) })}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (importing || importResult === null) {
+    return (
+      <div className={css.footer}>
+        <span className={css.footNote}>
+          <Loader2
+            size={13}
+            strokeWidth={ICON_STROKE}
+            className={`${css.footIcon} ${css.spinner}`}
+            aria-hidden="true"
+          />
+          <span className={css.footNoteText}>
+            {requiresKeychain
+              ? t("cookieImport.progress.waitingKeychain")
+              : t("cookieImport.progress.importing")}
+          </span>
+        </span>
+        <div className={css.footButtons}>
+          <Button variant="outline" size="sm" onClick={onCancelBatchImport}>
+            {t("cookieImport.progress.cancel")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (succeeded) {
+    return (
+      <div className={css.footer}>
+        <span className={css.footNote} />
+        <div className={css.footButtons}>
+          <Button variant="primary" size="sm" onClick={onClose}>
+            {t("cookieImport.result.done")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={css.footer}>
+      <span className={css.footNote} />
+      <div className={css.footButtons}>
+        <Button variant="outline" size="sm" onClick={onBackToStep2}>
+          {t("cookieImport.step2.back")}
+        </Button>
+        <Button variant="primary" size="sm" onClick={onRunBatchImport}>
+          {t("cookieImport.result.retry")}
+        </Button>
+      </div>
     </div>
   );
 }

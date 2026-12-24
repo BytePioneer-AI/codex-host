@@ -1,69 +1,40 @@
-/** Presentational panels for the sidebar browser cookie import & management modal. */
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { AlertCircle, ChevronDown, Info, ShieldAlert, Trash2 } from "lucide-react";
+/** Step-1 browser selector, step-2 site picker, and imported-sites management views. */
+import { useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { AlertCircle, ChevronDown } from "lucide-react";
 import {
   Button,
   Checkbox,
+  Menu,
   SearchField,
-  SelectField,
   Skeleton,
-  Tag,
-  relativeTime,
-  type SelectFieldOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SidebarBrowserKey } from "../locales.ts";
 import type {
-  SidebarBrowserImportRunResult,
   SidebarBrowserImportSitesResult,
   SidebarBrowserImportSourcesResult,
   SidebarBrowserImportedSiteRecord,
   SidebarCookieBrowserId,
+  SidebarCookieBrowserProfile,
   SidebarCookieBrowserSource,
+  SidebarCookieSensitiveKind,
   SidebarCookieSiteSummary,
   SidebarCookieSourceUnavailableReason,
 } from "../tauri/bridge.ts";
-import type { OrderedCookieSiteGroups } from "./cookie-import-helpers.ts";
-import { ImportStatusBanner } from "./CookieImportQuickPanel.tsx";
+import {
+  pickDefaultProfile,
+  shortBrowserLabel,
+  sortBrowserSourcesForDisplay,
+  type OrderedCookieSiteGroups,
+} from "./cookie-import-helpers.ts";
+import {
+  BrowserIcon,
+  SiteTile,
+  formatUsageTime,
+  type CookieImportTranslator,
+} from "./CookieImportParts.tsx";
 import css from "./CookieImportModal.module.css";
 
-export type CookieImportTranslator = PropsLocale<"sidebarBrowser">["t"];
-
 const ICON_STROKE = 1.7;
-
-export function formatCookieImportRelative(
-  epochMs: number,
-  now: number,
-  t: CookieImportTranslator,
-): string {
-  const bucket = relativeTime(epochMs, now);
-  if (bucket.unit === "now") return t("cookieImport.time.now");
-  const keyMap: Record<Exclude<typeof bucket.unit, "now">, SidebarBrowserKey> = {
-    minutes: "cookieImport.time.minutes",
-    hours: "cookieImport.time.hours",
-    days: "cookieImport.time.days",
-    months: "cookieImport.time.months",
-    years: "cookieImport.time.years",
-  };
-  return t(keyMap[bucket.unit], { n: String(bucket.n) });
-}
-
-export function unavailableTagKey(
-  reason: SidebarCookieSourceUnavailableReason | undefined,
-): SidebarBrowserKey {
-  switch (reason) {
-    case "windows_locked":
-      return "cookieImport.source.tag.windowsLocked";
-    case "safari_fda":
-      return "cookieImport.source.tag.safariFda";
-    case "linux_keyring":
-      return "cookieImport.source.tag.linuxKeyring";
-    case "not_installed":
-      return "cookieImport.source.tag.notInstalled";
-    default:
-      return "cookieImport.source.tag.unavailable";
-  }
-}
 
 function unavailableMessageKey(
   reason: SidebarCookieSourceUnavailableReason | undefined,
@@ -82,54 +53,17 @@ function unavailableMessageKey(
   }
 }
 
-interface SiteRowProps {
-  readonly item: SidebarCookieSiteSummary;
-  readonly checked: boolean;
-  readonly isCurrent: boolean;
-  readonly disabled: boolean;
-  readonly now: number;
-  readonly onToggle: (site: string, next: boolean) => void;
-  readonly t: CookieImportTranslator;
-}
-
-function SiteRow({
-  item,
-  checked,
-  isCurrent,
-  disabled,
-  now,
-  onToggle,
-  t,
-}: SiteRowProps): ReactNode {
-  return (
-    <div className={css.siteRow}>
-      <Checkbox
-        size="sm"
-        truncate
-        className={css.siteCheck}
-        checked={checked}
-        disabled={disabled}
-        onChange={(next) => {
-          onToggle(item.site, next);
-        }}
-        label={
-          <span className={css.siteLabel}>
-            <span className={css.siteDomain} title={item.site}>
-              {item.site}
-            </span>
-            {isCurrent && <Tag tone="info">{t("cookieImport.badge.current")}</Tag>}
-            {item.alreadyImported && <Tag tone="neutral">{t("cookieImport.badge.imported")}</Tag>}
-          </span>
-        }
-      />
-      <span className={css.siteMeta}>
-        <span>{t("cookieImport.site.cookies", { count: String(item.cookieCount) })}</span>
-        {item.lastUsedAt > 0 && (
-          <span>· {formatCookieImportRelative(item.lastUsedAt, now, t)}</span>
-        )}
-      </span>
-    </div>
-  );
+function sensitiveKindKey(kind: SidebarCookieSensitiveKind | undefined): SidebarBrowserKey | null {
+  switch (kind) {
+    case "email":
+      return "cookieImport.step2.sensitive.email";
+    case "banking":
+      return "cookieImport.step2.sensitive.banking";
+    case "sso":
+      return "cookieImport.step2.sensitive.sso";
+    default:
+      return null;
+  }
 }
 
 function SkeletonRows({ count }: { readonly count: number }): ReactNode {
@@ -138,89 +72,53 @@ function SkeletonRows({ count }: { readonly count: number }): ReactNode {
       {Array.from({ length: count }, (_, index) => (
         <div key={index} className={css.skeletonRow}>
           <Skeleton width="52%" height={16} radius="var(--dsw-radius-xs)" />
-          <Skeleton width={88} height={14} radius="var(--dsw-radius-xs)" />
+          <Skeleton width={76} height={14} radius="var(--dsw-radius-xs)" />
         </div>
       ))}
     </div>
   );
 }
 
-export interface CookieImportPickerPanelProps {
-  readonly panelId: string;
-  readonly tabId: string;
+export interface BrowserSelectStepProps {
   readonly sourcesResult: SidebarBrowserImportSourcesResult | null;
   readonly sourcesLoading: boolean;
   readonly sourcesError: boolean;
   readonly onRetrySources: () => void;
   readonly selectedBrowserId: SidebarCookieBrowserId | "";
-  readonly selectedSource: SidebarCookieBrowserSource | undefined;
-  readonly browserOptions: readonly SelectFieldOption<SidebarCookieBrowserId>[];
-  readonly onBrowserChange: (next: SidebarCookieBrowserId) => void;
-  readonly selectedProfileId: string;
-  readonly profileOptions: readonly SelectFieldOption<string>[];
-  readonly onProfileChange: (next: string) => void;
-  readonly sitesResult: SidebarBrowserImportSitesResult | null;
-  readonly sitesLoading: boolean;
-  readonly sitesError: boolean;
-  readonly onRetrySites: () => void;
-  readonly query: string;
-  readonly onQueryChange: (next: string) => void;
-  readonly onSearchKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
-  readonly selectedSites: ReadonlySet<string>;
-  readonly onToggleSite: (site: string, checked: boolean) => void;
-  readonly onSelectCommon: () => void;
-  readonly onClearSelection: () => void;
-  readonly orderedGroups: OrderedCookieSiteGroups;
-  readonly showSensitiveBody: boolean;
-  readonly onToggleSensitive: () => void;
-  readonly showOlderBody: boolean;
-  readonly onToggleOlder: () => void;
-  readonly importing: boolean;
-  readonly importResult: SidebarBrowserImportRunResult | null;
-  readonly now: number;
+  readonly profileByBrowser: Readonly<Partial<Record<SidebarCookieBrowserId, string>>>;
+  readonly onSelectBrowser: (browserId: SidebarCookieBrowserId) => void;
+  readonly onSelectProfile: (browserId: SidebarCookieBrowserId, profileId: string) => void;
   readonly t: CookieImportTranslator;
 }
 
-export function CookieImportPickerPanel({
-  panelId,
-  tabId,
+/** Step 1: Select a local browser (and profile when multiple exist) from an elevated card list. */
+export function BrowserSelectStep({
   sourcesResult,
   sourcesLoading,
   sourcesError,
   onRetrySources,
   selectedBrowserId,
-  selectedSource,
-  browserOptions,
-  onBrowserChange,
-  selectedProfileId,
-  profileOptions,
-  onProfileChange,
-  sitesResult,
-  sitesLoading,
-  sitesError,
-  onRetrySites,
-  query,
-  onQueryChange,
-  onSearchKeyDown,
-  selectedSites,
-  onToggleSite,
-  onSelectCommon,
-  onClearSelection,
-  orderedGroups,
-  showSensitiveBody,
-  onToggleSensitive,
-  showOlderBody,
-  onToggleOlder,
-  importing,
-  importResult,
-  now,
+  profileByBrowser,
+  onSelectBrowser,
+  onSelectProfile,
   t,
-}: CookieImportPickerPanelProps): ReactNode {
-  return (
-    <div id={panelId} role="tabpanel" aria-labelledby={tabId} className={css.tabPanel}>
-      {sourcesLoading && sourcesResult === null ? (
-        <SkeletonRows count={4} />
-      ) : sourcesError ? (
+}: BrowserSelectStepProps): ReactNode {
+  const [openMenuBrowserId, setOpenMenuBrowserId] = useState<SidebarCookieBrowserId | null>(null);
+
+  if (sourcesLoading && sourcesResult === null) {
+    return (
+      <div className={css.stepScroll}>
+        <p className={css.stepIntro}>{t("cookieImport.step1.intro")}</p>
+        <div className={css.browserCard}>
+          <SkeletonRows count={3} />
+        </div>
+      </div>
+    );
+  }
+
+  if (sourcesError) {
+    return (
+      <div className={css.stepScroll}>
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
             <AlertCircle
@@ -235,275 +133,511 @@ export function CookieImportPickerPanel({
             {t("cookieImport.retry")}
           </Button>
         </div>
-      ) : (sourcesResult?.sources.length ?? 0) === 0 ? (
+      </div>
+    );
+  }
+
+  const orderedSources = sortBrowserSourcesForDisplay(sourcesResult?.sources ?? []);
+  if (orderedSources.length === 0) {
+    return (
+      <div className={css.stepScroll}>
         <div className={css.emptyState}>{t("cookieImport.empty.sources")}</div>
-      ) : (
-        <>
-          <div className={css.selectors}>
-            <div className={css.field}>
-              <span className={css.fieldLabel}>{t("cookieImport.browser.label")}</span>
-              <SelectField
-                size="sm"
-                value={selectedBrowserId as SidebarCookieBrowserId}
-                options={browserOptions}
-                onChange={onBrowserChange}
-                placeholder={t("cookieImport.browser.placeholder")}
-                ariaLabel={t("cookieImport.browser.label")}
-                disabled={importing}
-              />
-            </div>
-            <div className={css.field}>
-              <span className={css.fieldLabel}>{t("cookieImport.profile.label")}</span>
-              <SelectField
-                size="sm"
-                value={selectedProfileId}
-                options={profileOptions}
-                onChange={onProfileChange}
-                placeholder={t("cookieImport.profile.placeholder")}
-                ariaLabel={t("cookieImport.profile.label")}
-                disabled={
-                  importing || selectedSource?.available !== true || profileOptions.length === 0
-                }
-              />
-            </div>
-          </div>
+      </div>
+    );
+  }
 
-          {selectedSource !== undefined && !selectedSource.available ? (
-            <div className={`${css.banner} ${css.bannerWarning}`} role="status">
-              <div className={css.bannerBody}>
-                <ShieldAlert
-                  size={14}
-                  strokeWidth={ICON_STROKE}
-                  className={css.bannerIcon}
-                  aria-hidden="true"
-                />
-                <p className={css.bannerText}>
-                  {t(unavailableMessageKey(selectedSource.unavailableReason))}
-                </p>
-              </div>
-            </div>
-          ) : profileOptions.length === 0 ? (
-            <div className={css.emptyState}>{t("cookieImport.empty.profiles")}</div>
-          ) : sitesLoading ? (
-            <SkeletonRows count={5} />
-          ) : sitesError ? (
-            <div className={`${css.banner} ${css.bannerError}`} role="alert">
-              <div className={css.bannerBody}>
-                <AlertCircle
-                  size={14}
-                  strokeWidth={ICON_STROKE}
-                  className={css.bannerIcon}
-                  aria-hidden="true"
-                />
-                <p className={css.bannerText}>{t("cookieImport.error.loadSites")}</p>
-              </div>
-              <Button variant="ghost" size="sm" onClick={onRetrySites}>
-                {t("cookieImport.retry")}
-              </Button>
-            </div>
-          ) : (sitesResult?.sites.length ?? 0) === 0 ? (
-            <div className={css.emptyState}>{t("cookieImport.empty.sites")}</div>
-          ) : (
-            <>
-              <div className={css.searchWrap} onKeyDown={onSearchKeyDown}>
-                <SearchField
-                  placeholder={t("cookieImport.search.placeholder")}
-                  aria-label={t("cookieImport.search.placeholder")}
-                  value={query}
-                  onChange={onQueryChange}
-                  clearLabel={t("cookieImport.search.clear")}
-                  onClear={() => {
-                    onQueryChange("");
-                  }}
-                />
-              </div>
+  const selectableSources = orderedSources.filter(
+    (source) => source.available && source.profiles.length > 0,
+  );
 
-              <div className={css.selectionBar}>
-                <span className={css.selectionCount}>
-                  {t("cookieImport.selection.count", {
-                    count: String(selectedSites.size),
-                  })}
+  const handleRowKeyDown = (
+    event: ReactKeyboardEvent<HTMLDivElement>,
+    browserId: SidebarCookieBrowserId,
+  ) => {
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      onSelectBrowser(browserId);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (selectableSources.length <= 1) return;
+    event.preventDefault();
+    const currentIndex = selectableSources.findIndex((source) => source.browserId === browserId);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex = (currentIndex + step + selectableSources.length) % selectableSources.length;
+    const nextSource = selectableSources[nextIndex];
+    if (nextSource === undefined) return;
+    onSelectBrowser(nextSource.browserId);
+    const parent = event.currentTarget.parentElement;
+    const targetRow = parent?.querySelector<HTMLElement>(
+      `[data-browser-id="${nextSource.browserId}"]`,
+    );
+    targetRow?.focus();
+  };
+
+  return (
+    <div className={css.stepScroll}>
+      <p className={css.stepIntro}>{t("cookieImport.step1.intro")}</p>
+      <div
+        className={css.browserCard}
+        role="radiogroup"
+        aria-label={t("cookieImport.step1.listLabel")}
+      >
+        {orderedSources.map((source) => {
+          const usable = source.available && source.profiles.length > 0;
+          const selected = usable && source.browserId === selectedBrowserId;
+          const activeProfile: SidebarCookieBrowserProfile | undefined = usable
+            ? pickDefaultProfile(source, profileByBrowser[source.browserId])
+            : undefined;
+          const email = activeProfile?.email?.trim();
+          const showEmail =
+            email !== undefined &&
+            email !== "" &&
+            email.toLowerCase() !== (activeProfile?.name ?? "").trim().toLowerCase();
+          const showSiteCount = activeProfile?.siteCount !== undefined;
+          const hasMultipleProfiles = usable && source.profiles.length > 1;
+          const menuOpen = openMenuBrowserId === source.browserId;
+
+          const metaParts: string[] = [];
+          if (
+            !hasMultipleProfiles &&
+            activeProfile !== undefined &&
+            activeProfile.name.trim() !== ""
+          ) {
+            if (showEmail) metaParts.push(email);
+          } else if (showEmail) {
+            metaParts.push(email);
+          }
+          if (showSiteCount && activeProfile?.siteCount !== undefined) {
+            metaParts.push(
+              t("cookieImport.step1.siteCount", { count: String(activeProfile.siteCount) }),
+            );
+          }
+
+          if (!usable) {
+            return (
+              <div key={source.browserId} className={`${css.browserRow} ${css.browserRowDisabled}`}>
+                <span className={css.browserIconSlot}>
+                  <BrowserIcon iconDataUrl={source.iconDataUrl} size={22} dimmed />
                 </span>
-                <div className={css.selectionActions}>
-                  <Button variant="ghost" size="sm" disabled={importing} onClick={onSelectCommon}>
-                    {t("cookieImport.selection.common")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={importing || selectedSites.size === 0}
-                    onClick={onClearSelection}
-                  >
-                    {t("cookieImport.selection.clear")}
-                  </Button>
+                <div className={css.browserInfo}>
+                  <span className={css.browserNameMuted}>{source.label}</span>
+                  <span className={css.browserReason}>
+                    {t(unavailableMessageKey(source.unavailableReason))}
+                  </span>
                 </div>
               </div>
+            );
+          }
 
-              {orderedGroups.totalMatching === 0 ? (
-                <div className={css.emptyState}>{t("cookieImport.empty.search")}</div>
-              ) : (
-                <div className={css.listViewport}>
-                  {orderedGroups.pinnedCurrent !== undefined && (
-                    <div className={css.group}>
-                      <div className={css.groupHeader}>
-                        <span className={css.groupTitleText}>
-                          {t("cookieImport.group.current")}
-                        </span>
-                      </div>
-                      <SiteRow
-                        item={orderedGroups.pinnedCurrent}
-                        checked={selectedSites.has(orderedGroups.pinnedCurrent.site)}
-                        isCurrent
-                        disabled={importing}
-                        now={now}
-                        onToggle={onToggleSite}
-                        t={t}
+          return (
+            <div
+              key={source.browserId}
+              data-browser-id={source.browserId}
+              role="radio"
+              aria-checked={selected}
+              tabIndex={selected || selectedBrowserId === "" ? 0 : -1}
+              className={[css.browserRow, selected ? css.browserRowSelected : ""].join(" ")}
+              onClick={() => {
+                onSelectBrowser(source.browserId);
+              }}
+              onKeyDown={(event) => {
+                handleRowKeyDown(event, source.browserId);
+              }}
+            >
+              <span className={css.browserIconSlot}>
+                <BrowserIcon iconDataUrl={source.iconDataUrl} size={22} />
+              </span>
+              <div className={css.browserInfo}>
+                <span className={css.browserName}>{source.label}</span>
+                {(hasMultipleProfiles || metaParts.length > 0) && (
+                  <div className={css.browserMetaRow}>
+                    {hasMultipleProfiles && activeProfile !== undefined && (
+                      <Menu
+                        open={menuOpen}
+                        portal
+                        compact
+                        selectedId={activeProfile.id}
+                        items={source.profiles.map((profile) => ({
+                          id: profile.id,
+                          label: profile.name,
+                          value:
+                            profile.siteCount !== undefined ? String(profile.siteCount) : undefined,
+                        }))}
+                        onSelect={(profileId) => {
+                          onSelectProfile(source.browserId, profileId);
+                          setOpenMenuBrowserId(null);
+                        }}
+                        onClose={() => {
+                          setOpenMenuBrowserId(null);
+                        }}
+                        anchor={
+                          <button
+                            type="button"
+                            className={css.profileTrigger}
+                            aria-label={t("cookieImport.step1.profileSwitch")}
+                            aria-expanded={menuOpen}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setOpenMenuBrowserId((current) =>
+                                current === source.browserId ? null : source.browserId,
+                              );
+                            }}
+                            onKeyDown={(event) => {
+                              event.stopPropagation();
+                            }}
+                          >
+                            <span className={css.profileTriggerText}>{activeProfile.name}</span>
+                            <ChevronDown
+                              size={12}
+                              strokeWidth={ICON_STROKE}
+                              className={css.profileTriggerChevron}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        }
                       />
-                    </div>
-                  )}
-
-                  {orderedGroups.recent.length > 0 && (
-                    <div className={css.group}>
-                      <div className={css.groupHeader}>
-                        <span className={css.groupTitleText}>{t("cookieImport.group.recent")}</span>
-                        <span className={css.groupCount}>{orderedGroups.recent.length}</span>
-                      </div>
-                      {orderedGroups.recent.map((item) => (
-                        <SiteRow
-                          key={item.site}
-                          item={item}
-                          checked={selectedSites.has(item.site)}
-                          isCurrent={false}
-                          disabled={importing}
-                          now={now}
-                          onToggle={onToggleSite}
-                          t={t}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {orderedGroups.sensitive.length > 0 && (
-                    <div className={css.group}>
-                      <button
-                        type="button"
-                        className={`${css.groupHeader} ${css.groupToggle}`}
-                        aria-expanded={showSensitiveBody}
-                        onClick={onToggleSensitive}
-                      >
-                        <span className={css.groupTitleWrap}>
-                          <ChevronDown
-                            size={13}
-                            strokeWidth={ICON_STROKE}
-                            className={`${css.chevron} ${showSensitiveBody ? css.chevronOpen : ""}`}
-                            aria-hidden="true"
-                          />
-                          <span className={css.groupTitleText}>
-                            {t("cookieImport.group.sensitive")}
-                          </span>
-                        </span>
-                        <span className={css.groupCount}>{orderedGroups.sensitive.length}</span>
-                      </button>
-                      {showSensitiveBody &&
-                        orderedGroups.sensitive.map((item) => (
-                          <SiteRow
-                            key={item.site}
-                            item={item}
-                            checked={selectedSites.has(item.site)}
-                            isCurrent={false}
-                            disabled={importing}
-                            now={now}
-                            onToggle={onToggleSite}
-                            t={t}
-                          />
-                        ))}
-                    </div>
-                  )}
-
-                  {orderedGroups.older.length > 0 && (
-                    <div className={css.group}>
-                      <button
-                        type="button"
-                        className={`${css.groupHeader} ${css.groupToggle}`}
-                        aria-expanded={showOlderBody}
-                        onClick={onToggleOlder}
-                      >
-                        <span className={css.groupTitleWrap}>
-                          <ChevronDown
-                            size={13}
-                            strokeWidth={ICON_STROKE}
-                            className={`${css.chevron} ${showOlderBody ? css.chevronOpen : ""}`}
-                            aria-hidden="true"
-                          />
-                          <span className={css.groupTitleText}>
-                            {t("cookieImport.group.older")}
-                          </span>
-                        </span>
-                        <span className={css.groupCount}>{orderedGroups.older.length}</span>
-                      </button>
-                      {showOlderBody &&
-                        orderedGroups.older.map((item) => (
-                          <SiteRow
-                            key={item.site}
-                            item={item}
-                            checked={selectedSites.has(item.site)}
-                            isCurrent={false}
-                            disabled={importing}
-                            now={now}
-                            onToggle={onToggleSite}
-                            t={t}
-                          />
-                        ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-
-          {((selectedSource?.available === true && selectedSource.requiresKeychain) ||
-            (sitesResult?.skippedGoogleCount ?? 0) > 0) && (
-            <div className={css.notices}>
-              {selectedSource?.available === true && selectedSource.requiresKeychain && (
-                <div className={css.noticeRow}>
-                  <Info
-                    size={13}
-                    strokeWidth={ICON_STROKE}
-                    className={css.noticeIcon}
-                    aria-hidden="true"
-                  />
-                  <p className={css.noticeText}>{t("cookieImport.notice.keychain")}</p>
-                </div>
-              )}
-              {(sitesResult?.skippedGoogleCount ?? 0) > 0 && (
-                <div className={css.noticeRow}>
-                  <Info
-                    size={13}
-                    strokeWidth={ICON_STROKE}
-                    className={css.noticeIcon}
-                    aria-hidden="true"
-                  />
-                  <p className={css.noticeText}>{t("cookieImport.notice.googleSkipped")}</p>
-                </div>
-              )}
+                    )}
+                    {metaParts.length > 0 && (
+                      <span className={css.browserMetaText} title={metaParts.join(" · ")}>
+                        {metaParts.join(" · ")}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <span
+                className={[css.radioRing, selected ? css.radioRingSelected : ""].join(" ")}
+                aria-hidden="true"
+              >
+                {selected && <span className={css.radioDot} />}
+              </span>
             </div>
-          )}
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
-          <ImportStatusBanner
-            importing={importing}
-            requiresKeychain={selectedSource?.requiresKeychain === true}
-            importResult={importResult}
-            t={t}
-          />
-        </>
+interface SiteRowProps {
+  readonly item: SidebarCookieSiteSummary;
+  readonly checked: boolean;
+  readonly isCurrent: boolean;
+  readonly sensitiveMode: boolean;
+  readonly disabled: boolean;
+  readonly now: number;
+  readonly onToggle: (site: string, next: boolean) => void;
+  readonly t: CookieImportTranslator;
+}
+
+function SiteRow({
+  item,
+  checked,
+  isCurrent,
+  sensitiveMode,
+  disabled,
+  now,
+  onToggle,
+  t,
+}: SiteRowProps): ReactNode {
+  const sensitiveKey = sensitiveMode ? sensitiveKindKey(item.sensitiveKind) : null;
+  const trailingText = sensitiveMode
+    ? sensitiveKey !== null
+      ? t(sensitiveKey)
+      : ""
+    : formatUsageTime(item.lastUsedAt, now, t);
+
+  return (
+    <div
+      className={css.siteRow}
+      onClick={() => {
+        if (!disabled) onToggle(item.site, !checked);
+      }}
+    >
+      <span
+        className={css.siteCheckWrap}
+        onClick={(event) => {
+          event.stopPropagation();
+        }}
+      >
+        <Checkbox
+          size="sm"
+          checked={checked}
+          disabled={disabled}
+          onChange={(next) => {
+            onToggle(item.site, next);
+          }}
+          inputProps={{ "aria-label": item.site }}
+        />
+      </span>
+      <SiteTile site={item.site} size="md" />
+      <span className={css.siteMain}>
+        <span className={css.siteDomain} title={item.site}>
+          {item.site}
+        </span>
+        {isCurrent && (
+          <span className={css.siteChipCurrent}>{t("cookieImport.step2.badgeCurrent")}</span>
+        )}
+        {item.alreadyImported && (
+          <span className={css.siteChipImported}>{t("cookieImport.step2.badgeImported")}</span>
+        )}
+      </span>
+      {trailingText !== "" && (
+        <span
+          className={sensitiveMode ? css.siteTrailingTag : css.siteTrailingTime}
+          title={trailingText}
+        >
+          {trailingText}
+        </span>
       )}
     </div>
   );
 }
 
-export interface CookieImportedListPanelProps {
-  readonly panelId: string;
-  readonly tabId: string;
+export interface SiteSelectStepProps {
+  readonly selectedSource: SidebarCookieBrowserSource | undefined;
+  readonly sitesResult: SidebarBrowserImportSitesResult | null;
+  readonly sitesLoading: boolean;
+  readonly sitesError: boolean;
+  readonly onRetrySites: () => void;
+  readonly query: string;
+  readonly onQueryChange: (next: string) => void;
+  readonly onSearchKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  readonly selectedSites: ReadonlySet<string>;
+  readonly onToggleSite: (site: string, checked: boolean) => void;
+  readonly onSelectAllRecent: () => void;
+  readonly onClearSelection: () => void;
+  readonly allRecentSelected: boolean;
+  readonly orderedGroups: OrderedCookieSiteGroups;
+  readonly showOlderBody: boolean;
+  readonly onToggleOlder: () => void;
+  readonly now: number;
+  readonly t: CookieImportTranslator;
+}
+
+/** Step 2: Search and pick sites from a frameless, airy scrolling list. */
+export function SiteSelectStep({
+  selectedSource,
+  sitesResult,
+  sitesLoading,
+  sitesError,
+  onRetrySites,
+  query,
+  onQueryChange,
+  onSearchKeyDown,
+  selectedSites,
+  onToggleSite,
+  onSelectAllRecent,
+  onClearSelection,
+  allRecentSelected,
+  orderedGroups,
+  showOlderBody,
+  onToggleOlder,
+  now,
+  t,
+}: SiteSelectStepProps): ReactNode {
+  if (sitesLoading) {
+    return (
+      <div className={css.stepFill}>
+        <SkeletonRows count={6} />
+      </div>
+    );
+  }
+
+  if (sitesError) {
+    return (
+      <div className={css.stepFill}>
+        <div className={`${css.banner} ${css.bannerError}`} role="alert">
+          <div className={css.bannerBody}>
+            <AlertCircle
+              size={14}
+              strokeWidth={ICON_STROKE}
+              className={css.bannerIcon}
+              aria-hidden="true"
+            />
+            <p className={css.bannerText}>{t("cookieImport.error.loadSites")}</p>
+          </div>
+          <Button variant="ghost" size="sm" onClick={onRetrySites}>
+            {t("cookieImport.retry")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const totalSites = sitesResult?.sites.length ?? 0;
+  if (totalSites === 0) {
+    return (
+      <div className={css.stepFill}>
+        <div className={css.emptyState}>{t("cookieImport.empty.sites")}</div>
+      </div>
+    );
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const hasQuery = normalizedQuery !== "";
+  const showGoogleRow =
+    (sitesResult?.skippedGoogleCount ?? 0) > 0 &&
+    (!hasQuery || "accounts.google.com".includes(normalizedQuery));
+  const recentRows = [
+    ...(orderedGroups.pinnedCurrent !== undefined ? [orderedGroups.pinnedCurrent] : []),
+    ...orderedGroups.recent,
+  ];
+  const shortBrowser = shortBrowserLabel(selectedSource?.label ?? "");
+
+  return (
+    <div className={css.stepFill}>
+      <div className={css.searchWrap} onKeyDown={onSearchKeyDown}>
+        <SearchField
+          className={css.searchField}
+          placeholder={t("cookieImport.step2.searchPlaceholder", {
+            total: String(totalSites),
+          })}
+          aria-label={t("cookieImport.step2.searchPlaceholder", {
+            total: String(totalSites),
+          })}
+          value={query}
+          onChange={onQueryChange}
+          clearLabel={t("cookieImport.step2.searchClear")}
+          onClear={() => {
+            onQueryChange("");
+          }}
+        />
+      </div>
+
+      {orderedGroups.totalMatching === 0 && !showGoogleRow ? (
+        <div className={css.emptyState}>{t("cookieImport.empty.search")}</div>
+      ) : (
+        <div className={css.siteScroll}>
+          {recentRows.length > 0 && (
+            <section className={css.siteSection}>
+              <div className={css.sectionHeader}>
+                <div className={css.sectionTitleGroup}>
+                  <span className={css.sectionTitle}>{t("cookieImport.step2.recentTitle")}</span>
+                  <span className={css.sectionHint}>{t("cookieImport.step2.recentHint")}</span>
+                </div>
+                <div className={css.sectionActions}>
+                  <button
+                    type="button"
+                    className={css.sectionActionBtn}
+                    disabled={allRecentSelected}
+                    onClick={onSelectAllRecent}
+                  >
+                    {t("cookieImport.step2.selectAll")}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.sectionActionBtn}
+                    disabled={selectedSites.size === 0}
+                    onClick={onClearSelection}
+                  >
+                    {t("cookieImport.step2.clearAll")}
+                  </button>
+                </div>
+              </div>
+              {recentRows.map((item) => (
+                <SiteRow
+                  key={item.site}
+                  item={item}
+                  checked={selectedSites.has(item.site)}
+                  isCurrent={orderedGroups.pinnedCurrent?.site === item.site}
+                  sensitiveMode={item.group === "sensitive"}
+                  disabled={false}
+                  now={now}
+                  onToggle={onToggleSite}
+                  t={t}
+                />
+              ))}
+            </section>
+          )}
+
+          {orderedGroups.older.length > 0 && (
+            <section className={css.siteSection}>
+              <button
+                type="button"
+                className={css.olderToggle}
+                aria-expanded={showOlderBody}
+                onClick={onToggleOlder}
+              >
+                <span>
+                  {t("cookieImport.step2.olderToggle", {
+                    count: String(orderedGroups.older.length),
+                  })}
+                </span>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={ICON_STROKE}
+                  className={[css.chevron, showOlderBody ? css.chevronOpen : ""].join(" ")}
+                  aria-hidden="true"
+                />
+              </button>
+              {showOlderBody &&
+                orderedGroups.older.map((item) => (
+                  <SiteRow
+                    key={item.site}
+                    item={item}
+                    checked={selectedSites.has(item.site)}
+                    isCurrent={false}
+                    sensitiveMode={false}
+                    disabled={false}
+                    now={now}
+                    onToggle={onToggleSite}
+                    t={t}
+                  />
+                ))}
+            </section>
+          )}
+
+          {orderedGroups.sensitive.length > 0 && (
+            <section className={css.siteSection}>
+              <div className={css.sectionHeader}>
+                <div className={css.sectionTitleGroup}>
+                  <span className={css.sectionTitle}>{t("cookieImport.step2.sensitiveTitle")}</span>
+                  <span className={css.sectionHint}>{t("cookieImport.step2.sensitiveHint")}</span>
+                </div>
+              </div>
+              {orderedGroups.sensitive.map((item) => (
+                <SiteRow
+                  key={item.site}
+                  item={item}
+                  checked={selectedSites.has(item.site)}
+                  isCurrent={false}
+                  sensitiveMode
+                  disabled={false}
+                  now={now}
+                  onToggle={onToggleSite}
+                  t={t}
+                />
+              ))}
+            </section>
+          )}
+
+          {showGoogleRow && (
+            <section className={css.siteSection}>
+              <div className={css.sectionHeader}>
+                <span className={css.sectionTitle}>{t("cookieImport.step2.cantBringTitle")}</span>
+              </div>
+              <div className={css.googleRow}>
+                <SiteTile site="accounts.google.com" size="md" muted />
+                <div className={css.googleRowBody}>
+                  <span className={css.googleDomain}>accounts.google.com</span>
+                  <p className={css.googleNote}>
+                    {t("cookieImport.step2.googleNote", {
+                      browser: shortBrowser === "" ? "Chrome" : shortBrowser,
+                    })}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface ImportedSitesViewProps {
   readonly records: readonly SidebarBrowserImportedSiteRecord[];
   readonly loading: boolean;
   readonly error: boolean;
@@ -515,9 +649,8 @@ export interface CookieImportedListPanelProps {
   readonly t: CookieImportTranslator;
 }
 
-export function CookieImportedListPanel({
-  panelId,
-  tabId,
+/** Subview listing already-imported sites with one-click removal. */
+export function ImportedSitesView({
   records,
   loading,
   error,
@@ -527,9 +660,9 @@ export function CookieImportedListPanel({
   onRemove,
   now,
   t,
-}: CookieImportedListPanelProps): ReactNode {
+}: ImportedSitesViewProps): ReactNode {
   return (
-    <div id={panelId} role="tabpanel" aria-labelledby={tabId} className={css.tabPanel}>
+    <div className={css.stepFill}>
       {removeError && (
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
@@ -564,18 +697,18 @@ export function CookieImportedListPanel({
       ) : records.length === 0 ? (
         <div className={css.emptyState}>{t("cookieImport.empty.imported")}</div>
       ) : (
-        <div className={css.importedList}>
+        <div className={css.importedScroll}>
           {records.map((record) => {
-            const meta = [
-              record.browserLabel,
-              record.profileName,
-              t("cookieImport.site.cookies", { count: String(record.cookieCount) }),
-              formatCookieImportRelative(record.importedAt, now, t),
-            ]
-              .filter((part) => part !== "")
-              .join(" · ");
+            const time = formatUsageTime(record.importedAt, now, t);
+            const browser = shortBrowserLabel(record.browserLabel);
+            const profile = record.profileName.trim();
+            const meta =
+              profile !== ""
+                ? t("cookieImport.imported.fromMeta", { browser, profile, time })
+                : t("cookieImport.imported.fromMetaNoProfile", { browser, time });
             return (
               <div key={record.site} className={css.importedRow}>
+                <SiteTile site={record.site} size="lg" />
                 <div className={css.importedInfo}>
                   <span className={css.importedDomain} title={record.site}>
                     {record.site}
@@ -589,7 +722,6 @@ export function CookieImportedListPanel({
                   size="sm"
                   className={css.removeBtn}
                   disabled={removingSite !== null}
-                  icon={<Trash2 size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
                   onClick={() => {
                     onRemove(record.site);
                   }}

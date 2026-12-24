@@ -96,6 +96,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
   const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
+  const [cookieModalView, setCookieModalView] = useState<"wizard" | "imported">("wizard");
   const [cookieRefreshVersion, setCookieRefreshVersion] = useState(0);
   const cookieImportBridge = getSidebarCookieImportBridge();
   const state = useBrowserState(tab.id);
@@ -130,12 +131,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     event.preventDefault();
     submitAddress(tab.id, draft);
   };
-  const handleOpenBatchImport = (): void => {
+  const handleOpenBatchImport = (initialView: "wizard" | "imported" = "wizard"): void => {
     setCookieModalOffer(null);
+    setCookieModalView(initialView);
     setCookieImportOpen(true);
   };
   const handleOpenSingleOffer = (offer: SidebarBrowserCookieOffer): void => {
     setCookieModalOffer(offer);
+    setCookieModalView("wizard");
     setCookieImportOpen(true);
   };
   const handleCookieChanged = (): void => {
@@ -239,7 +242,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               type="button"
               className={css.tool}
               aria-label={t("cookieImport.action")}
-              onClick={handleOpenBatchImport}
+              onClick={() => {
+                handleOpenBatchImport("wizard");
+              }}
             >
               <KeyRound size={14} strokeWidth={1.7} aria-hidden="true" />
             </button>
@@ -360,6 +365,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           bridge={cookieImportBridge}
           currentUrl={externalUrl}
           initialOffer={cookieModalOffer}
+          initialView={cookieModalView}
           onImported={(importedSites) => {
             if (extractSiteFromUrl(externalUrl, importedSites) !== undefined) {
               reload(tab.id);

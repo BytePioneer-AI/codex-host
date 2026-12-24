@@ -40,10 +40,14 @@ export type SidebarCookieBrowserId = "chrome" | "arc" | "edge" | "brave" | "fire
 export type SidebarCookieSourceUnavailableReason =
   "windows_locked" | "safari_fda" | "linux_keyring" | "not_installed";
 
+export type SidebarCookieSensitiveKind = "email" | "banking" | "sso";
+
 export interface SidebarCookieBrowserProfile {
   readonly id: string;
   readonly name: string;
   readonly isDefault?: boolean;
+  readonly email?: string;
+  readonly siteCount?: number;
 }
 
 export interface SidebarCookieBrowserSource {
@@ -52,6 +56,8 @@ export interface SidebarCookieBrowserSource {
   readonly available: boolean;
   readonly requiresKeychain: boolean;
   readonly unavailableReason?: SidebarCookieSourceUnavailableReason;
+  readonly keychainItem?: string;
+  readonly iconDataUrl?: string;
   readonly profiles: readonly SidebarCookieBrowserProfile[];
 }
 
@@ -65,6 +71,7 @@ export type SidebarCookieSiteGroup = "recent" | "older" | "sensitive";
 export interface SidebarCookieSiteSummary {
   readonly site: string;
   readonly group: SidebarCookieSiteGroup;
+  readonly sensitiveKind?: SidebarCookieSensitiveKind;
   readonly cookieCount: number;
   readonly lastUsedAt: number;
   readonly alreadyImported: boolean;
@@ -104,6 +111,8 @@ export interface SidebarBrowserCookieOffer {
   readonly profileId: string;
   readonly profileName: string;
   readonly requiresKeychain: boolean;
+  readonly keychainItem?: string;
+  readonly iconDataUrl?: string;
   readonly cookieCount: number;
 }
 

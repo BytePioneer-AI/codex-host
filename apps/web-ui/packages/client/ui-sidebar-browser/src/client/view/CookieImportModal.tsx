@@ -1,12 +1,10 @@
-/** Desktop-native modal for importing browser cookies by site and managing imported sites. */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+/** Three-step wizard modal for importing browser sign-ins and managing imported sites. */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import {
-  Button,
+  IconCloseOutlineRegular,
   Modal,
-  SegmentedTabs,
   observeComposition,
-  type SelectFieldOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieImportBridge,
@@ -16,26 +14,29 @@ import type {
   SidebarBrowserImportSourcesResult,
   SidebarBrowserImportedSiteRecord,
   SidebarCookieBrowserId,
-  SidebarCookieBrowserSource,
 } from "../tauri/bridge.ts";
 import {
   buildInitialSelection,
   extractSiteFromUrl,
   orderSitesForDisplay,
+  pickDefaultProfile,
   pickPreferredBrowserSource,
   shortBrowserLabel,
 } from "./cookie-import-helpers.ts";
+import { BrowserSelectStep, ImportedSitesView, SiteSelectStep } from "./CookieImportPanels.tsx";
 import {
-  CookieImportPickerPanel,
-  CookieImportedListPanel,
-  unavailableTagKey,
+  WizardStepIndicator,
   type CookieImportTranslator,
-} from "./CookieImportPanels.tsx";
-import { CookieSingleOfferPanel } from "./CookieImportQuickPanel.tsx";
+  type WizardStep,
+} from "./CookieImportParts.tsx";
+import {
+  CookieImportFooter,
+  ImportProgressStep,
+  SingleOfferStep,
+} from "./CookieImportQuickPanel.tsx";
 import css from "./CookieImportModal.module.css";
 
-type ModalMode = "single" | "batch";
-type ModalTab = "import" | "imported";
+type ModalView = "single" | "wizard" | "imported";
 
 export interface CookieImportModalProps {
   readonly open: boolean;
@@ -43,21 +44,10 @@ export interface CookieImportModalProps {
   readonly bridge: SidebarBrowserCookieImportBridge;
   readonly currentUrl?: string | undefined;
   readonly initialOffer?: SidebarBrowserCookieOffer | null | undefined;
+  readonly initialView?: "wizard" | "imported" | undefined;
   readonly onImported?: ((importedSites: readonly string[]) => void) | undefined;
   readonly onChanged?: (() => void) | undefined;
   readonly t: CookieImportTranslator;
-}
-
-function defaultProfileFor(
-  source: SidebarCookieBrowserSource | undefined,
-  preferredProfileId?: string,
-): string {
-  if (source === undefined || source.profiles.length === 0) return "";
-  if (preferredProfileId !== undefined && preferredProfileId !== "") {
-    const matched = source.profiles.find((profile) => profile.id === preferredProfileId);
-    if (matched !== undefined) return matched.id;
-  }
-  return (source.profiles.find((profile) => profile.isDefault) ?? source.profiles[0])?.id ?? "";
 }
 
 export function CookieImportModal({
@@ -66,13 +56,16 @@ export function CookieImportModal({
   bridge,
   currentUrl,
   initialOffer = null,
+  initialView = "wizard",
   onImported,
   onChanged,
   t,
 }: CookieImportModalProps): ReactNode {
-  const baseId = useId();
-  const [mode, setMode] = useState<ModalMode>(() => (initialOffer !== null ? "single" : "batch"));
-  const [activeTab, setActiveTab] = useState<ModalTab>("import");
+  const [view, setView] = useState<ModalView>(() =>
+    initialOffer !== null ? "single" : initialView,
+  );
+  const [step, setStep] = useState<WizardStep>(1);
+
   const [sourcesResult, setSourcesResult] = useState<SidebarBrowserImportSourcesResult | null>(
     null,
   );
@@ -80,14 +73,15 @@ export function CookieImportModal({
   const [sourcesError, setSourcesError] = useState(false);
 
   const [selectedBrowserId, setSelectedBrowserId] = useState<SidebarCookieBrowserId | "">("");
-  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const [profileByBrowser, setProfileByBrowser] = useState<
+    Partial<Record<SidebarCookieBrowserId, string>>
+  >({});
 
   const [sitesResult, setSitesResult] = useState<SidebarBrowserImportSitesResult | null>(null);
   const [sitesLoading, setSitesLoading] = useState(false);
   const [sitesError, setSitesError] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedSites, setSelectedSites] = useState<ReadonlySet<string>>(() => new Set());
-  const [sensitiveOpen, setSensitiveOpen] = useState(false);
   const [olderOpen, setOlderOpen] = useState(false);
 
   const [importing, setImporting] = useState(false);
@@ -106,6 +100,7 @@ export function CookieImportModal({
   const sessionTokenRef = useRef(0);
   const sitesRequestRef = useRef(0);
   const importingRef = useRef(false);
+  const cancelToStep2Ref = useRef(false);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const onImportedRef = useRef(onImported);
   const onChangedRef = useRef(onChanged);
@@ -165,18 +160,30 @@ export function CookieImportModal({
         const result = await bridge.listSources();
         if (sessionTokenRef.current !== token) return;
         setSourcesResult(result);
+        const initialProfiles: Partial<Record<SidebarCookieBrowserId, string>> = {};
+        for (const source of result.sources) {
+          const prefProfile =
+            preferred?.browserId === source.browserId ? preferred.profileId : undefined;
+          const chosen = pickDefaultProfile(source, prefProfile);
+          if (chosen !== undefined) initialProfiles[source.browserId] = chosen.id;
+        }
+        setProfileByBrowser(initialProfiles);
+
         const preferredSource =
           preferred === undefined
             ? undefined
-            : result.sources.find((source) => source.browserId === preferred.browserId);
-        const initial = preferredSource ?? pickPreferredBrowserSource(result.sources);
-        setSelectedBrowserId(initial?.browserId ?? "");
-        setSelectedProfileId(
-          defaultProfileFor(
-            initial,
-            preferredSource !== undefined ? preferred?.profileId : undefined,
-          ),
-        );
+            : result.sources.find(
+                (source) =>
+                  source.browserId === preferred.browserId &&
+                  source.available &&
+                  source.profiles.length > 0,
+              );
+        const bestSource = preferredSource ?? pickPreferredBrowserSource(result.sources);
+        if (bestSource !== undefined && bestSource.available && bestSource.profiles.length > 0) {
+          setSelectedBrowserId(bestSource.browserId);
+        } else {
+          setSelectedBrowserId("");
+        }
       } catch {
         if (sessionTokenRef.current !== token) return;
         setSourcesError(true);
@@ -225,6 +232,7 @@ export function CookieImportModal({
   useEffect(() => {
     if (!open) {
       sessionTokenRef.current += 1;
+      cancelToStep2Ref.current = false;
       if (importingRef.current) {
         importingRef.current = false;
         setImporting(false);
@@ -234,58 +242,59 @@ export function CookieImportModal({
     }
     const token = sessionTokenRef.current + 1;
     sessionTokenRef.current = token;
+    cancelToStep2Ref.current = false;
     setNow(Date.now());
-    setActiveTab("import");
+    setStep(1);
     setQuery("");
     setImportResult(null);
     setRemoveError(false);
-    setSensitiveOpen(false);
     setOlderOpen(false);
+    setSitesResult(null);
+    setSitesError(false);
+    setSelectedSites(new Set());
+
     if (initialOffer !== null) {
-      setMode("single");
-      if (!initialOffer.requiresKeychain) {
-        void runSingleOfferImport(initialOffer, token);
-      }
+      setView("single");
+      void runSingleOfferImport(initialOffer, token);
+    } else if (initialView === "imported") {
+      setView("imported");
+      void loadImported(token);
+      void loadSources(token);
     } else {
-      setMode("batch");
+      setView("wizard");
       void loadSources(token);
       void loadImported(token);
     }
-  }, [open, initialOffer, bridge, loadSources, loadImported, runSingleOfferImport]);
+  }, [open, initialOffer, initialView, bridge, loadSources, loadImported, runSingleOfferImport]);
 
   const selectedSource = useMemo(
     () => sourcesResult?.sources.find((source) => source.browserId === selectedBrowserId),
     [sourcesResult, selectedBrowserId],
   );
 
+  const selectedProfileId = useMemo(() => {
+    if (selectedSource === undefined || !selectedSource.available) return "";
+    return pickDefaultProfile(selectedSource, profileByBrowser[selectedSource.browserId])?.id ?? "";
+  }, [selectedSource, profileByBrowser]);
+
   const loadSites = useCallback(
-    async (browserId: SidebarCookieBrowserId, profileId: string, preserveSelection: boolean) => {
+    async (browserId: SidebarCookieBrowserId, profileId: string) => {
       const reqId = sitesRequestRef.current + 1;
       sitesRequestRef.current = reqId;
       const sessionToken = sessionTokenRef.current;
       setSitesLoading(true);
       setSitesError(false);
+      setSitesResult(null);
       try {
         const result = await bridge.listSites(browserId, profileId);
         if (sitesRequestRef.current !== reqId || sessionTokenRef.current !== sessionToken) return;
         setSitesResult(result);
         setNow(Date.now());
-        if (preserveSelection) {
-          const availableNames = new Set(result.sites.map((item) => item.site));
-          setSelectedSites((prev) => {
-            const next = new Set<string>();
-            for (const site of prev) {
-              if (availableNames.has(site)) next.add(site);
-            }
-            return next;
-          });
-        } else {
-          const matchedCurrent = extractSiteFromUrl(
-            currentUrl,
-            result.sites.map((item) => item.site),
-          );
-          setSelectedSites(buildInitialSelection(result.sites, matchedCurrent));
-        }
+        const matchedCurrent = extractSiteFromUrl(
+          currentUrl,
+          result.sites.map((item) => item.site),
+        );
+        setSelectedSites(buildInitialSelection(result.sites, matchedCurrent));
       } catch {
         if (sitesRequestRef.current !== reqId || sessionTokenRef.current !== sessionToken) return;
         setSitesResult(null);
@@ -298,19 +307,6 @@ export function CookieImportModal({
     },
     [bridge, currentUrl],
   );
-
-  useEffect(() => {
-    if (!open || mode !== "batch") return;
-    if (selectedSource === undefined || !selectedSource.available || selectedProfileId === "") {
-      sitesRequestRef.current += 1;
-      setSitesResult(null);
-      setSitesLoading(false);
-      setSitesError(false);
-      setSelectedSites(new Set());
-      return;
-    }
-    void loadSites(selectedSource.browserId, selectedProfileId, false);
-  }, [open, mode, selectedSource, selectedProfileId, loadSites]);
 
   const currentSite = useMemo(
     () =>
@@ -328,6 +324,22 @@ export function CookieImportModal({
     [sitesResult, currentSite, query],
   );
 
+  const defaultRecentSelection = useMemo(
+    () =>
+      sitesResult === null
+        ? new Set<string>()
+        : buildInitialSelection(sitesResult.sites, currentSite),
+    [sitesResult, currentSite],
+  );
+
+  const allRecentSelected = useMemo(() => {
+    if (defaultRecentSelection.size === 0) return true;
+    for (const site of defaultRecentSelection) {
+      if (!selectedSites.has(site)) return false;
+    }
+    return true;
+  }, [defaultRecentSelection, selectedSites]);
+
   const handleClose = useCallback(() => {
     if (importingRef.current) {
       importingRef.current = false;
@@ -337,66 +349,42 @@ export function CookieImportModal({
     onClose();
   }, [bridge, onClose]);
 
-  const handleCancelImport = useCallback(() => {
-    if (!importingRef.current) {
-      handleClose();
-      return;
-    }
-    void bridge.cancel().catch(() => {});
-  }, [bridge, handleClose]);
+  const handleSelectBrowser = useCallback((browserId: SidebarCookieBrowserId) => {
+    setSelectedBrowserId(browserId);
+  }, []);
 
-  const handleBrowserChange = useCallback(
-    (nextBrowserId: SidebarCookieBrowserId) => {
-      setSelectedBrowserId(nextBrowserId);
-      const nextSource = sourcesResult?.sources.find((item) => item.browserId === nextBrowserId);
-      setSelectedProfileId(defaultProfileFor(nextSource));
-      setQuery("");
-      setImportResult(null);
+  const handleSelectProfile = useCallback(
+    (browserId: SidebarCookieBrowserId, profileId: string) => {
+      setSelectedBrowserId(browserId);
+      setProfileByBrowser((prev) => ({ ...prev, [browserId]: profileId }));
     },
-    [sourcesResult],
+    [],
   );
 
-  const handleProfileChange = useCallback((nextProfileId: string) => {
-    setSelectedProfileId(nextProfileId);
+  const handleGoToStep2 = useCallback(() => {
+    if (selectedSource === undefined || !selectedSource.available || selectedProfileId === "") {
+      return;
+    }
     setQuery("");
+    setOlderOpen(false);
     setImportResult(null);
-  }, []);
+    setStep(2);
+    void loadSites(selectedSource.browserId, selectedProfileId);
+  }, [loadSites, selectedProfileId, selectedSource]);
 
-  const handleToggleSite = useCallback((site: string, checked: boolean) => {
-    setSelectedSites((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(site);
-      else next.delete(site);
-      return next;
-    });
-  }, []);
-
-  const handleSelectCommon = useCallback(() => {
-    if (sitesResult === null) return;
-    setSelectedSites(buildInitialSelection(sitesResult.sites, currentSite));
-  }, [sitesResult, currentSite]);
-
-  const handleClearSelection = useCallback(() => {
-    setSelectedSites(new Set());
-  }, []);
-
-  const handleSwitchToBatch = useCallback(() => {
+  const handleBackToStep1 = useCallback(() => {
     if (importingRef.current) return;
-    const token = sessionTokenRef.current;
-    setMode("batch");
-    setActiveTab("import");
+    setStep(1);
     setImportResult(null);
-    setQuery("");
-    void loadSources(
-      token,
-      initialOffer === null
-        ? undefined
-        : { browserId: initialOffer.browserId, profileId: initialOffer.profileId },
-    );
-    void loadImported(token);
-  }, [initialOffer, loadImported, loadSources]);
+  }, []);
 
-  const handleRunImport = useCallback(async () => {
+  const handleBackToStep2 = useCallback(() => {
+    if (importingRef.current) return;
+    setStep(2);
+    setImportResult(null);
+  }, []);
+
+  const handleRunBatchImport = useCallback(async () => {
     if (
       selectedSource === undefined ||
       !selectedSource.available ||
@@ -407,7 +395,9 @@ export function CookieImportModal({
       return;
     }
     const token = sessionTokenRef.current;
+    cancelToStep2Ref.current = false;
     importingRef.current = true;
+    setStep(3);
     setImporting(true);
     setImportResult(null);
     try {
@@ -415,12 +405,17 @@ export function CookieImportModal({
         ...selectedSites,
       ]);
       if (sessionTokenRef.current !== token) return;
+      if (cancelToStep2Ref.current && result.status === "cancelled") {
+        cancelToStep2Ref.current = false;
+        setStep(2);
+        setImportResult(null);
+        return;
+      }
       setImportResult(result);
       if (result.status === "imported" && result.importedSites.length > 0) {
         onImportedRef.current?.(result.importedSites);
         onChangedRef.current?.();
         void loadImported(token);
-        void loadSites(selectedSource.browserId, selectedProfileId, true);
       }
     } catch (error) {
       if (sessionTokenRef.current !== token) return;
@@ -439,7 +434,64 @@ export function CookieImportModal({
         setImporting(false);
       }
     }
-  }, [bridge, loadImported, loadSites, selectedProfileId, selectedSites, selectedSource]);
+  }, [bridge, loadImported, selectedProfileId, selectedSites, selectedSource]);
+
+  const handleCancelBatchImport = useCallback(() => {
+    if (!importingRef.current) {
+      setStep(2);
+      setImportResult(null);
+      return;
+    }
+    cancelToStep2Ref.current = true;
+    void bridge.cancel().catch(() => {});
+  }, [bridge]);
+
+  const handleCancelSingleImport = useCallback(() => {
+    if (!importingRef.current) {
+      handleClose();
+      return;
+    }
+    void bridge.cancel().catch(() => {});
+  }, [bridge, handleClose]);
+
+  const handleSwitchToWizard = useCallback(() => {
+    if (importingRef.current) return;
+    const token = sessionTokenRef.current;
+    setView("wizard");
+    setStep(1);
+    setImportResult(null);
+    setQuery("");
+    if (sourcesResult === null) {
+      void loadSources(
+        token,
+        initialOffer === null
+          ? undefined
+          : { browserId: initialOffer.browserId, profileId: initialOffer.profileId },
+      );
+    }
+    void loadImported(token);
+  }, [initialOffer, loadImported, loadSources, sourcesResult]);
+
+  const handleToggleSite = useCallback((site: string, checked: boolean) => {
+    setSelectedSites((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(site);
+      else next.delete(site);
+      return next;
+    });
+  }, []);
+
+  const handleSelectAllRecent = useCallback(() => {
+    setSelectedSites((prev) => {
+      const next = new Set(prev);
+      for (const site of defaultRecentSelection) next.add(site);
+      return next;
+    });
+  }, [defaultRecentSelection]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedSites(new Set());
+  }, []);
 
   const handleRemoveImported = useCallback(
     async (site: string) => {
@@ -451,16 +503,6 @@ export function CookieImportModal({
         if (sessionTokenRef.current !== token) return;
         setImportedRecords(nextList);
         onChangedRef.current?.();
-        setSitesResult((prev) =>
-          prev === null
-            ? null
-            : {
-                ...prev,
-                sites: prev.sites.map((item) =>
-                  item.site === site ? { ...item, alreadyImported: false } : item,
-                ),
-              },
-        );
       } catch {
         if (sessionTokenRef.current !== token) return;
         setRemoveError(true);
@@ -479,204 +521,81 @@ export function CookieImportModal({
     }
   }, []);
 
-  const browserOptions = useMemo<readonly SelectFieldOption<SidebarCookieBrowserId>[]>(
-    () =>
-      (sourcesResult?.sources ?? []).map((source) => ({
-        value: source.browserId,
-        label: source.label,
-        ...(source.available
-          ? {}
-          : { description: t(unavailableTagKey(source.unavailableReason)) }),
-      })),
-    [sourcesResult, t],
-  );
-
-  const profileOptions = useMemo<readonly SelectFieldOption<string>[]>(
-    () =>
-      (selectedSource?.profiles ?? []).map((profile) => ({
-        value: profile.id,
-        label: profile.name,
-      })),
-    [selectedSource],
-  );
+  const singleOffer = view === "single" ? initialOffer : null;
+  const modalTitle =
+    singleOffer !== null
+      ? t("cookieImport.title.single", { browser: shortBrowserLabel(singleOffer.browserLabel) })
+      : view === "imported"
+        ? t("cookieImport.title.imported")
+        : t("cookieImport.title");
 
   const hasQuery = query.trim() !== "";
-  const canImport =
-    !importing &&
+  const canProceedStep1 =
     !sourcesLoading &&
+    selectedSource !== undefined &&
+    selectedSource.available &&
+    selectedProfileId !== "";
+  const totalSiteCount = sitesResult?.sites.length ?? 0;
+  const canStartImport =
     !sitesLoading &&
+    !sitesError &&
     selectedSource?.available === true &&
     selectedProfileId !== "" &&
     selectedSites.size > 0;
-
-  const importTabId = `${baseId}-tab-import`;
-  const importPanelId = `${baseId}-panel-import`;
-  const importedTabId = `${baseId}-tab-imported`;
-  const importedPanelId = `${baseId}-panel-imported`;
-
-  const singleOffer = mode === "single" ? initialOffer : null;
-  const singleImported =
-    singleOffer !== null &&
-    importResult?.status === "imported" &&
-    importResult.importedSites.length > 0;
-  const modalTitle =
-    singleOffer !== null
-      ? t("cookieImport.single.title", { browser: shortBrowserLabel(singleOffer.browserLabel) })
-      : t("cookieImport.title");
-
-  const footer =
-    singleOffer !== null ? (
-      <div className={css.footerSplit}>
-        <Button variant="ghost" size="sm" disabled={importing} onClick={handleSwitchToBatch}>
-          {t("cookieImport.single.chooseMore")}
-        </Button>
-        <div className={css.footerRight}>
-          {singleImported ? (
-            <Button variant="primary" size="sm" onClick={handleClose}>
-              {t("cookieImport.single.done")}
-            </Button>
-          ) : importing ? (
-            <Button variant="outline" size="sm" onClick={handleCancelImport}>
-              {t("cookieImport.footer.cancelImport")}
-            </Button>
-          ) : (
-            <>
-              <Button variant="outline" size="sm" onClick={handleClose}>
-                {t("cookieImport.close")}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  void runSingleOfferImport(singleOffer, sessionTokenRef.current);
-                }}
-              >
-                {importResult !== null
-                  ? t("cookieImport.single.retry")
-                  : t("cookieImport.single.start")}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-    ) : activeTab === "import" ? (
-      <div className={css.footerActions}>
-        <Button variant="outline" size="sm" onClick={handleCancelImport}>
-          {importing ? t("cookieImport.footer.cancelImport") : t("cookieImport.close")}
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={!canImport}
-          onClick={() => {
-            void handleRunImport();
-          }}
-        >
-          {t("cookieImport.footer.import", { count: String(selectedSites.size) })}
-        </Button>
-      </div>
-    ) : (
-      <div className={css.footerActions}>
-        <Button variant="outline" size="sm" onClick={handleClose}>
-          {t("cookieImport.close")}
-        </Button>
-      </div>
-    );
+  const stepStageKey =
+    view === "wizard" ? `wizard-${step}` : view === "single" ? "single" : "imported";
 
   return (
-    <Modal
-      open={open}
-      onClose={handleClose}
-      title={modalTitle}
-      closeLabel={t("cookieImport.close")}
-      className={css.modal}
-      footer={footer}
-    >
-      {singleOffer !== null ? (
-        <CookieSingleOfferPanel
-          offer={singleOffer}
-          importing={importing}
-          importResult={importResult}
-          t={t}
-        />
-      ) : (
-        <div className={css.stack}>
-          <SegmentedTabs
-            className={css.tabs}
-            label={t("cookieImport.tabs.label")}
-            value={activeTab}
-            onChange={setActiveTab}
-            items={[
-              {
-                value: "import",
-                label: t("cookieImport.tabs.import"),
-                id: importTabId,
-                panelId: importPanelId,
-              },
-              {
-                value: "imported",
-                label:
-                  importedRecords.length > 0
-                    ? t("cookieImport.tabs.importedCount", {
-                        count: String(importedRecords.length),
-                      })
-                    : t("cookieImport.tabs.imported"),
-                id: importedTabId,
-                panelId: importedPanelId,
-              },
-            ]}
-          />
+    <Modal open={open} onClose={handleClose} title={modalTitle} headless className={css.modal}>
+      <div className={css.shell}>
+        <header className={css.header}>
+          <div className={css.headerTop}>
+            <h2 className={css.title}>{modalTitle}</h2>
+            <button
+              type="button"
+              className={css.closeBtn}
+              aria-label={t("cookieImport.close")}
+              onClick={handleClose}
+            >
+              <IconCloseOutlineRegular size={14} />
+            </button>
+          </div>
+          {view === "wizard" && (
+            <div className={css.headerSub}>
+              <WizardStepIndicator
+                currentStep={step}
+                canJumpToStep1={!importing}
+                onJumpToStep1={handleBackToStep1}
+                t={t}
+              />
+              {importedRecords.length > 0 && !importing && (
+                <button
+                  type="button"
+                  className={css.importedLinkBtn}
+                  onClick={() => {
+                    setView("imported");
+                    void loadImported(sessionTokenRef.current);
+                  }}
+                >
+                  {t("cookieImport.header.importedLink", {
+                    count: String(importedRecords.length),
+                  })}
+                </button>
+              )}
+            </div>
+          )}
+        </header>
 
-          {activeTab === "import" ? (
-            <CookieImportPickerPanel
-              panelId={importPanelId}
-              tabId={importTabId}
-              sourcesResult={sourcesResult}
-              sourcesLoading={sourcesLoading}
-              sourcesError={sourcesError}
-              onRetrySources={() => {
-                void loadSources(sessionTokenRef.current);
-              }}
-              selectedBrowserId={selectedBrowserId}
-              selectedSource={selectedSource}
-              browserOptions={browserOptions}
-              onBrowserChange={handleBrowserChange}
-              selectedProfileId={selectedProfileId}
-              profileOptions={profileOptions}
-              onProfileChange={handleProfileChange}
-              sitesResult={sitesResult}
-              sitesLoading={sitesLoading}
-              sitesError={sitesError}
-              onRetrySites={() => {
-                if (selectedSource !== undefined && selectedProfileId !== "") {
-                  void loadSites(selectedSource.browserId, selectedProfileId, false);
-                }
-              }}
-              query={query}
-              onQueryChange={setQuery}
-              onSearchKeyDown={handleSearchKeyDown}
-              selectedSites={selectedSites}
-              onToggleSite={handleToggleSite}
-              onSelectCommon={handleSelectCommon}
-              onClearSelection={handleClearSelection}
-              orderedGroups={orderedGroups}
-              showSensitiveBody={hasQuery || sensitiveOpen}
-              onToggleSensitive={() => {
-                setSensitiveOpen((value) => !value);
-              }}
-              showOlderBody={hasQuery || olderOpen}
-              onToggleOlder={() => {
-                setOlderOpen((value) => !value);
-              }}
+        <div key={stepStageKey} className={css.body}>
+          {singleOffer !== null ? (
+            <SingleOfferStep
+              offer={singleOffer}
               importing={importing}
               importResult={importResult}
-              now={now}
               t={t}
             />
-          ) : (
-            <CookieImportedListPanel
-              panelId={importedPanelId}
-              tabId={importedTabId}
+          ) : view === "imported" ? (
+            <ImportedSitesView
               records={importedRecords}
               loading={importedLoading}
               error={importedError}
@@ -691,9 +610,88 @@ export function CookieImportModal({
               now={now}
               t={t}
             />
+          ) : step === 1 ? (
+            <BrowserSelectStep
+              sourcesResult={sourcesResult}
+              sourcesLoading={sourcesLoading}
+              sourcesError={sourcesError}
+              onRetrySources={() => {
+                void loadSources(sessionTokenRef.current);
+              }}
+              selectedBrowserId={selectedBrowserId}
+              profileByBrowser={profileByBrowser}
+              onSelectBrowser={handleSelectBrowser}
+              onSelectProfile={handleSelectProfile}
+              t={t}
+            />
+          ) : step === 2 ? (
+            <SiteSelectStep
+              selectedSource={selectedSource}
+              sitesResult={sitesResult}
+              sitesLoading={sitesLoading}
+              sitesError={sitesError}
+              onRetrySites={() => {
+                if (selectedSource !== undefined && selectedProfileId !== "") {
+                  void loadSites(selectedSource.browserId, selectedProfileId);
+                }
+              }}
+              query={query}
+              onQueryChange={setQuery}
+              onSearchKeyDown={handleSearchKeyDown}
+              selectedSites={selectedSites}
+              onToggleSite={handleToggleSite}
+              onSelectAllRecent={handleSelectAllRecent}
+              onClearSelection={handleClearSelection}
+              allRecentSelected={allRecentSelected}
+              orderedGroups={orderedGroups}
+              showOlderBody={hasQuery || olderOpen}
+              onToggleOlder={() => {
+                setOlderOpen((value) => !value);
+              }}
+              now={now}
+              t={t}
+            />
+          ) : (
+            <ImportProgressStep
+              browserId={selectedSource?.browserId ?? "chrome"}
+              keychainItem={selectedSource?.keychainItem}
+              requiresKeychain={selectedSource?.requiresKeychain === true}
+              importing={importing}
+              importResult={importResult}
+              t={t}
+            />
           )}
         </div>
-      )}
+
+        <CookieImportFooter
+          view={view}
+          step={step}
+          singleOffer={singleOffer}
+          importing={importing}
+          importResult={importResult}
+          requiresKeychain={selectedSource?.requiresKeychain === true}
+          canProceedStep1={canProceedStep1}
+          canStartImport={canStartImport}
+          selectedSiteCount={selectedSites.size}
+          totalSiteCount={totalSiteCount}
+          onClose={handleClose}
+          onGoToStep2={handleGoToStep2}
+          onBackToStep1={handleBackToStep1}
+          onBackToStep2={handleBackToStep2}
+          onRunBatchImport={() => {
+            void handleRunBatchImport();
+          }}
+          onCancelBatchImport={handleCancelBatchImport}
+          onRetrySingleImport={() => {
+            if (singleOffer !== null) {
+              void runSingleOfferImport(singleOffer, sessionTokenRef.current);
+            }
+          }}
+          onCancelSingleImport={handleCancelSingleImport}
+          onSwitchToWizard={handleSwitchToWizard}
+          t={t}
+        />
+      </div>
     </Modal>
   );
 }

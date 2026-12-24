@@ -3,6 +3,69 @@ import type { NativeClientReply } from "../native-client-channel.js";
 
 type Request = (method: string, params: JsonObject) => Promise<NativeClientReply>;
 const failure = (message: string): NativeClientReply => ({ error: { code: -32078, message } });
+export class NativeRealtimeVoiceGate {
+  readonly #starting = new Map<string, symbol>();
+  constructor(
+    private readonly voice: NativeRealtimeVoice,
+    private readonly unconfirmedModes: ReadonlyMap<string, { firstTurn?: "ready" | "started" }>,
+    private readonly startedThreads: ReadonlySet<string>,
+    private readonly changingMode: ReadonlySet<string>,
+    private readonly reverts: ReadonlySet<string>,
+    private readonly sending: ReadonlyMap<string, number>,
+    private readonly dispatch: Request,
+  ) {}
+
+  request(
+    method: string,
+    params: JsonObject,
+  ): NativeClientReply | Promise<NativeClientReply> | undefined {
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    if (!threadId) return undefined;
+    if (method === "thread/realtime/start") return this.#start(threadId, params);
+    if (this.voice.has(threadId) || this.#starting.has(threadId)) {
+      if (method === "codexhost/thread/collaboration-mode/select")
+        return params.mode === "plan" || params.mode === "default"
+          ? failure("End the Web voice call before changing Codex plan mode")
+          : undefined;
+      if (method === "thread/revert" && typeof params.beforeTurnId === "string")
+        return failure("End the Web voice call before reverting");
+      if (method === "codexhost/thread/rewind" && typeof params.beforeTurnId === "string")
+        return failure("End the Web voice call before rewinding");
+    }
+    return undefined;
+  }
+
+  async #start(threadId: string, params: JsonObject): Promise<NativeClientReply> {
+    if (this.voice.has(threadId) || this.#starting.has(threadId))
+      return failure("This Thread already has a Web voice session.");
+    const pending = this.unconfirmedModes.get(threadId);
+    if (
+      pending &&
+      (pending.firstTurn !== "ready" ||
+        !this.startedThreads.has(threadId) ||
+        this.sending.has(threadId))
+    )
+      return failure("Refresh the Thread to confirm Codex plan mode");
+    if (this.changingMode.has(threadId))
+      return failure("Wait for Codex to confirm plan mode before starting voice");
+    if (this.reverts.has(threadId))
+      return failure("Wait for Codex revert to finish before starting voice");
+    if (this.sending.has(threadId))
+      return failure("Wait for Codex to finish sending before starting voice");
+
+    const reservation = Symbol(threadId);
+    this.#starting.set(threadId, reservation);
+    try {
+      return await this.dispatch("thread/realtime/start", params);
+    } finally {
+      if (this.#starting.get(threadId) === reservation) this.#starting.delete(threadId);
+    }
+  }
+
+  reset(): void {
+    this.#starting.clear();
+  }
+}
 
 export class NativeRealtimeVoice {
   readonly #calls = new Map<
@@ -109,5 +172,22 @@ export class NativeRealtimeVoice {
     });
     call.resolveSdp(failure("Voice session ended."));
     return call.stopping;
+  }
+
+  request(
+    threadId: string,
+    method: string,
+    params: JsonObject,
+    request: Request,
+  ): Promise<NativeClientReply> {
+    const { voiceSessionId, sdp } = params;
+    if (typeof voiceSessionId !== "string" || !voiceSessionId)
+      return Promise.resolve({ error: { code: -32602, message: "voiceSessionId is required" } });
+    if (method === "thread/realtime/stop") return this.stop(threadId, voiceSessionId, request);
+    if (typeof sdp !== "string" || !sdp || sdp.length > 64 * 1024)
+      return Promise.resolve({
+        error: { code: -32602, message: "A valid WebRTC offer is required" },
+      });
+    return this.start(threadId, voiceSessionId, sdp, request);
   }
 }

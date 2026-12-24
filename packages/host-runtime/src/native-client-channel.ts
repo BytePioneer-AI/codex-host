@@ -42,7 +42,10 @@ import {
 } from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
 import { CHANGED_METHODS, RESUME_BEFORE } from "./native-client-request-policy.js";
-import { NativeRealtimeVoice } from "./codex-runtime/native-realtime-voice.js";
+import {
+  NativeRealtimeVoice,
+  NativeRealtimeVoiceGate,
+} from "./codex-runtime/native-realtime-voice.js";
 import { NativeThreadProgress } from "./native-thread-progress.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import { browserOriginApproval, isPersistentBrowserOrigin } from "./native-elicitation.js";
@@ -220,12 +223,12 @@ export class NativeClientChannel {
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
   readonly #sending = new Map<string, number>();
-  readonly #startingVoice = new Map<string, symbol>();
   readonly #knownRuntimeStatus = new Map<string, string>();
   readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
   readonly #progress = new NativeThreadProgress();
   readonly #voice = new NativeRealtimeVoice();
+  readonly #voiceGate: NativeRealtimeVoiceGate;
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
   readonly #asyncQuestions: NativeAsyncQuestions;
   readonly #ownsAsyncQuestions: boolean;
@@ -245,6 +248,15 @@ export class NativeClientChannel {
 
   constructor(host: NativeClientChannelDependencies) {
     this.#host = host;
+    this.#voiceGate = new NativeRealtimeVoiceGate(
+      this.#voice,
+      this.#unconfirmedModes,
+      this.#startedThreads,
+      this.#changingMode,
+      this.#reverts,
+      this.#sending,
+      (method, params) => this.#dispatchRequest(method, params),
+    );
     this.#ownsAsyncQuestions = host.asyncQuestions === undefined;
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
     this.#suggestions = new ComposerSuggestions({
@@ -674,17 +686,11 @@ export class NativeClientChannel {
     options?: NativeReadOptions,
   ): Promise<NativeClientReply> {
     const threadId = threadIdFromParams(params);
-    let voiceStartReservation: symbol | undefined;
+    const voiceGateReply = this.#voiceGate.request(method, params);
+    if (voiceGateReply) return voiceGateReply;
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
         return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
-      if (this.#voice.has(threadId) || this.#startingVoice.has(threadId))
-        return {
-          error: {
-            code: -32078,
-            message: "End the Web voice call before changing Codex plan mode",
-          },
-        };
       const pending = this.#unconfirmedModes.get(threadId);
       if (
         pending &&
@@ -716,8 +722,6 @@ export class NativeClientChannel {
       if (!threadId || !beforeTurnId) {
         return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
       }
-      if (this.#voice.has(threadId) || this.#startingVoice.has(threadId))
-        return { error: { code: -32078, message: "End the Web voice call before reverting" } };
       if (this.#reverts.has(threadId)) {
         return { error: { code: -32078, message: "A Codex revert is already in progress" } };
       }
@@ -743,8 +747,6 @@ export class NativeClientChannel {
       if (!threadId || !beforeTurnId) {
         return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
       }
-      if (this.#voice.has(threadId) || this.#startingVoice.has(threadId))
-        return { error: { code: -32078, message: "End the Web voice call before rewinding" } };
       if (this.#reverts.has(threadId)) {
         return { error: { code: -32078, message: "A Codex rewind is already in progress" } };
       }
@@ -765,40 +767,6 @@ export class NativeClientChannel {
         this.#reverts.delete(threadId);
       }
     }
-    if (method === "thread/realtime/start" && threadId) {
-      if (this.#voice.has(threadId) || this.#startingVoice.has(threadId))
-        return { error: { code: -32078, message: "This Thread already has a Web voice session" } };
-      const pending = this.#unconfirmedModes.get(threadId);
-      if (
-        pending &&
-        (pending.firstTurn !== "ready" ||
-          !this.#startedThreads.has(threadId) ||
-          this.#sending.has(threadId))
-      )
-        return {
-          error: { code: -32078, message: "Refresh the Thread to confirm Codex plan mode" },
-        };
-      if (this.#changingMode.has(threadId))
-        return {
-          error: {
-            code: -32078,
-            message: "Wait for Codex to confirm plan mode before starting voice",
-          },
-        };
-      if (this.#reverts.has(threadId))
-        return {
-          error: { code: -32078, message: "Wait for Codex revert to finish before starting voice" },
-        };
-      if (this.#sending.has(threadId))
-        return {
-          error: {
-            code: -32078,
-            message: "Wait for Codex to finish sending before starting voice",
-          },
-        };
-      voiceStartReservation = Symbol(threadId);
-      this.#startingVoice.set(threadId, voiceStartReservation);
-    }
     const sending =
       threadId &&
       (method === "turn/start" ||
@@ -806,16 +774,7 @@ export class NativeClientChannel {
         method === "thread/queue/add" ||
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
-    if (!sending) {
-      if (method !== "thread/realtime/start" || !threadId)
-        return this.#dispatchRequest(method, params, options);
-      try {
-        return await this.#dispatchRequest(method, params, options);
-      } finally {
-        if (this.#startingVoice.get(threadId) === voiceStartReservation)
-          this.#startingVoice.delete(threadId);
-      }
-    }
+    if (!sending) return this.#dispatchRequest(method, params, options);
     const pending = this.#unconfirmedModes.get(threadId);
     if (
       pending &&
@@ -910,15 +869,9 @@ export class NativeClientChannel {
       if ("error" in resumed && !inheritForkModel) return resumed;
     }
     if (threadId && (method === "thread/realtime/start" || method === "thread/realtime/stop")) {
-      const { voiceSessionId, sdp } = params;
-      if (typeof voiceSessionId !== "string" || !voiceSessionId)
-        return { error: { code: -32602, message: "voiceSessionId is required" } };
-      const request = (method: string, input: JsonObject) => this.#host.request(method, input);
-      if (method === "thread/realtime/stop")
-        return this.#voice.stop(threadId, voiceSessionId, request);
-      if (typeof sdp !== "string" || !sdp || sdp.length > 64 * 1024)
-        return { error: { code: -32602, message: "A valid WebRTC offer is required" } };
-      return this.#voice.start(threadId, voiceSessionId, sdp, request);
+      return this.#voice.request(threadId, method, params, (method, input) =>
+        this.#host.request(method, input),
+      );
     }
     if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
       return sendNativeQueuedMessage(
@@ -1782,7 +1735,7 @@ export class NativeClientChannel {
     this.#generationToken += 1;
     this.#suggestions.reset();
     this.#voice.reset();
-    this.#startingVoice.clear();
+    this.#voiceGate.reset();
     this.#knownThreads.clear();
     this.#resumedThreads.clear();
     this.#startedThreads.clear();

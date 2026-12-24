@@ -1617,7 +1617,9 @@ export class PeerHostManager {
             : undefined;
           const localVersion = c.formatRemotePeerVersion(this.localVersion);
           const nameState = readLocalName();
+          const localClient = ctx.loopback === true && !ctx.relay;
           return {
+            ...(localClient && this.localNodeId ? { localNodeId: this.localNodeId } : {}),
             ...(nameState.localHostname ? { localHostname: nameState.localHostname } : {}),
             ...(nameState.localDefaultHostname
               ? { localDefaultHostname: nameState.localDefaultHostname }
@@ -1626,7 +1628,7 @@ export class PeerHostManager {
             localPlatform: process.platform,
             ...(localVersion !== undefined ? { localVersion } : {}),
             ...(latestVersion !== undefined ? { latestVersion } : {}),
-            localClient: ctx.loopback === true && !ctx.relay,
+            localClient,
             peers: [...this.clients.values()].map((p) => this.summarize(p)),
           };
         }

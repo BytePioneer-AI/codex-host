@@ -7,6 +7,8 @@ import android.webkit.WebView
 import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.ServiceWorkerClientCompat
+import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
@@ -54,6 +56,20 @@ internal object BrowserBoundary {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
         WebViewCompat.addDocumentStartJavaScript(view, NativeBridgeScript.MOBILE_SHIM_SCRIPT, setOf(origin.address))
         return true
+    }
+
+    fun installPinnedRelayWebSocketShim(
+        view: WebView,
+        entryOrigin: Origin,
+        relayOrigin: Origin,
+        pin: String,
+    ) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        WebViewCompat.addDocumentStartJavaScript(
+            view,
+            NativeBridgeScript.pinnedRelayWebSocketShimScript(relayOrigin, pin),
+            setOf(entryOrigin.address),
+        )
     }
 
     fun injectMobileBridgeShimFallback(view: WebView) {
@@ -164,6 +180,26 @@ internal object BrowserBoundary {
 
     private var initialized = false
     private var owner: Any? = null // Accessed on the main thread; only the latest session may reset the proxy.
+    private var serviceWorkerOwner: Any? = null // Accessed on the main thread; scopes process-wide SW interception.
+
+    fun installPinnedServiceWorkerClient(session: Any, client: ServiceWorkerClientCompat) {
+        if (
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+        ) {
+            return
+        }
+        serviceWorkerOwner = session
+        ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(client)
+    }
+
+    fun clearPinnedServiceWorkerClient(session: Any) {
+        if (serviceWorkerOwner !== session) return
+        serviceWorkerOwner = null
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(null)
+        }
+    }
 
     suspend fun initialize(executor: Executor) {
         if (initialized) return

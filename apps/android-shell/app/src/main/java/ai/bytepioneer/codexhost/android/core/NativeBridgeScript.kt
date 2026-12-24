@@ -1,5 +1,8 @@
 package ai.bytepioneer.codexhost.android.core
 
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
 internal object NativeBridgeScript {
     const val HOST_SWITCHER_BRIDGE_NAME: String = "__codexhostAndroidHostSwitcher"
     const val MOBILE_HOST_SWITCHER_BRIDGE_NAME: String = "__codexhostMobileHostSwitcher"
@@ -415,6 +418,346 @@ internal object NativeBridgeScript {
           } catch (_e) {}
         })();
     """.trimIndent()
+
+    // Main-frame WebSocket shim for legacy pre-#2832 self-hosted Relay v2 shells that call
+    // `new window.WebSocket("wss://<relayOrigin>/v2/...")` directly instead of the native bridge.
+    fun pinnedRelayWebSocketShimScript(relayOrigin: Origin, pin: String): String {
+        require(SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)) {
+            "Pinned WebSocket shim is only supported for non-official HTTPS origins"
+        }
+        require(SpkiPinVerifier.isValidPin(pin)) {
+            "Invalid SPKI pin"
+        }
+        val expectedHost = relayOrigin.address.removePrefix("https://").lowercase(java.util.Locale.ROOT)
+        val encodedHost = Json.encodeToString(expectedHost)
+        val encodedPin = Json.encodeToString(pin)
+        return """
+            (function () {
+              if (window.top !== window) return;
+
+              var bridge = window.__codexhostNativeRelayTransport;
+              if (
+                !bridge ||
+                bridge.version !== 1 ||
+                bridge.supportsPinnedIp !== true ||
+                typeof bridge.openWebSocket !== "function" ||
+                typeof bridge.subscribeWebSocket !== "function" ||
+                typeof bridge.sendWebSocketText !== "function" ||
+                typeof bridge.sendWebSocketBinary !== "function" ||
+                typeof bridge.closeWebSocket !== "function"
+              ) {
+                return;
+              }
+
+              var NativeWebSocket = window.WebSocket;
+              if (typeof NativeWebSocket !== "function" || NativeWebSocket.__codexhostPinnedRelayShim) {
+                return;
+              }
+
+              var EXPECTED_HOST = $encodedHost;
+              var EXPECTED_PIN = $encodedPin;
+              var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+              var B64_DECODE = (function () {
+                var table = new Int16Array(128).fill(-1);
+                for (var i = 0; i < B64.length; i++) table[B64.charCodeAt(i)] = i;
+                return table;
+              })();
+
+              function encodeBase64(input) {
+                var bytes = input instanceof Uint8Array
+                  ? input
+                  : input instanceof ArrayBuffer
+                    ? new Uint8Array(input)
+                    : ArrayBuffer.isView(input)
+                      ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+                      : new Uint8Array(0);
+                if (bytes.byteLength === 0) return "";
+                var out = "";
+                for (var i = 0; i < bytes.byteLength; i += 3) {
+                  var b0 = bytes[i];
+                  var has1 = i + 1 < bytes.byteLength;
+                  var has2 = i + 2 < bytes.byteLength;
+                  var b1 = has1 ? bytes[i + 1] : 0;
+                  var b2 = has2 ? bytes[i + 2] : 0;
+                  out += B64[b0 >>> 2];
+                  out += B64[((b0 & 0x03) << 4) | (b1 >>> 4)];
+                  out += has1 ? B64[((b1 & 0x0f) << 2) | (b2 >>> 6)] : "=";
+                  out += has2 ? B64[b2 & 0x3f] : "=";
+                }
+                return out;
+              }
+
+              function decodeBase64(raw) {
+                if (typeof raw !== "string" || raw.length === 0) return new Uint8Array(0);
+                var cleaned = raw.replace(/\s+/g, "");
+                if (cleaned.length === 0) return new Uint8Array(0);
+                var padLen = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+                var effectiveLen = cleaned.length - padLen;
+                var byteLen = Math.floor((effectiveLen * 3) / 4);
+                var out = new Uint8Array(byteLen);
+                var offset = 0;
+                for (var i = 0; i < effectiveLen; i += 4) {
+                  var code0 = cleaned.charCodeAt(i);
+                  var code1 = cleaned.charCodeAt(i + 1);
+                  var c0 = code0 < 128 ? B64_DECODE[code0] : -1;
+                  var c1 = code1 < 128 ? B64_DECODE[code1] : -1;
+                  var has2 = i + 2 < effectiveLen;
+                  var has3 = i + 3 < effectiveLen;
+                  var code2 = has2 ? cleaned.charCodeAt(i + 2) : -1;
+                  var code3 = has3 ? cleaned.charCodeAt(i + 3) : -1;
+                  var c2 = has2 ? (code2 < 128 ? B64_DECODE[code2] : -1) : -2;
+                  var c3 = has3 ? (code3 < 128 ? B64_DECODE[code3] : -1) : -2;
+                  if (c0 < 0 || c1 < 0 || c2 === -1 || c3 === -1) {
+                    throw new Error("Invalid base64 payload from native relay bridge");
+                  }
+                  if (offset < byteLen) out[offset++] = (c0 << 2) | (c1 >>> 4);
+                  if (c2 >= 0 && offset < byteLen) out[offset++] = ((c1 & 0x0f) << 4) | (c2 >>> 2);
+                  if (c3 >= 0 && offset < byteLen) out[offset++] = ((c2 & 0x03) << 6) | c3;
+                }
+                return out;
+              }
+
+              function resolveMatchingRelayUrl(rawUrl) {
+                try {
+                  var parsed = new URL(String(rawUrl), window.location.href);
+                  if (parsed.protocol !== "wss:") return null;
+                  if (parsed.username || parsed.password) return null;
+                  if (parsed.host.toLowerCase() !== EXPECTED_HOST) return null;
+                  if (parsed.pathname.indexOf("/v2/") !== 0) return null;
+                  return parsed.href;
+                } catch (_e) {
+                  return null;
+                }
+              }
+
+              function makeCloseEvent(code, reason, wasClean) {
+                if (typeof CloseEvent === "function") {
+                  return new CloseEvent("close", { code: code, reason: reason, wasClean: wasClean });
+                }
+                var ev = new Event("close");
+                ev.code = code;
+                ev.reason = reason;
+                ev.wasClean = wasClean;
+                return ev;
+              }
+
+              class PinnedBridgeWebSocket extends EventTarget {
+                constructor(matchedUrl, protocols) {
+                  super();
+                  this._url = matchedUrl;
+                  this._readyState = 0;
+                  this._bufferedAmount = 0;
+                  this._extensions = "";
+                  this._protocol = "";
+                  this._binaryType = "blob";
+                  this._onopen = null;
+                  this._onmessage = null;
+                  this._onerror = null;
+                  this._onclose = null;
+                  this._socketId = "";
+                  this._unsubscribe = null;
+
+                  var protoList = Array.isArray(protocols)
+                    ? protocols.map(String)
+                    : protocols !== undefined
+                      ? [String(protocols)]
+                      : undefined;
+
+                  var self = this;
+                  var handlers = {
+                    onOpen: function (ev) {
+                      if (self._readyState !== 0) return;
+                      self._protocol = ev && typeof ev.protocol === "string" ? ev.protocol : "";
+                      self._readyState = 1;
+                      self._emit("open", new Event("open"));
+                    },
+                    onMessage: function (ev) {
+                      if (self._readyState !== 1 || !ev) return;
+                      if (ev.kind === "text") {
+                        self._emit("message", new MessageEvent("message", {
+                          data: String(ev.data !== undefined && ev.data !== null ? ev.data : "")
+                        }));
+                        return;
+                      }
+                      if (ev.kind === "binary") {
+                        var bytes;
+                        try {
+                          bytes = decodeBase64(typeof ev.base64Data === "string" ? ev.base64Data : "");
+                        } catch (err) {
+                          self._emitError(err && err.message ? err.message : "Invalid base64 binary frame");
+                          return;
+                        }
+                        var payload;
+                        if (self._binaryType === "arraybuffer") {
+                          payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                        } else if (typeof Blob !== "undefined") {
+                          payload = new Blob([bytes]);
+                        } else {
+                          payload = bytes;
+                        }
+                        self._emit("message", new MessageEvent("message", { data: payload }));
+                      }
+                    },
+                    onError: function (ev) {
+                      self._emitError(ev && typeof ev.message === "string" ? ev.message : "Native WebSocket error");
+                    },
+                    onClose: function (ev) {
+                      if (self._readyState === 3) return;
+                      self._readyState = 3;
+                      self._cleanupSubscription();
+                      var code = ev && typeof ev.code === "number" ? ev.code : 1006;
+                      var reason = ev && typeof ev.reason === "string" ? ev.reason : "";
+                      var wasClean = ev && typeof ev.wasClean === "boolean" ? ev.wasClean : code === 1000;
+                      self._emit("close", makeCloseEvent(code, reason, wasClean));
+                    }
+                  };
+
+                  var req = { url: this._url, pin: EXPECTED_PIN };
+                  if (protoList && protoList.length > 0) {
+                    req.protocols = protoList;
+                  }
+
+                  try {
+                    this._socketId = bridge.openWebSocket(req);
+                    this._unsubscribe = bridge.subscribeWebSocket(this._socketId, handlers);
+                  } catch (err) {
+                    if (this._socketId) {
+                      try {
+                        bridge.closeWebSocket(this._socketId, 1000, "subscription failed");
+                      } catch (_e) {}
+                    }
+                    var msg = err && err.message ? err.message : String(err);
+                    Promise.resolve().then(function () {
+                      if (self._readyState === 3) return;
+                      self._readyState = 3;
+                      self._emitError(msg);
+                      self._emit("close", makeCloseEvent(1006, msg, false));
+                    });
+                  }
+                }
+
+                get CONNECTING() { return 0; }
+                get OPEN() { return 1; }
+                get CLOSING() { return 2; }
+                get CLOSED() { return 3; }
+                get url() { return this._url; }
+                get readyState() { return this._readyState; }
+                get bufferedAmount() { return this._bufferedAmount; }
+                get extensions() { return this._extensions; }
+                get protocol() { return this._protocol; }
+                get binaryType() { return this._binaryType; }
+                set binaryType(val) {
+                  if (val === "blob" || val === "arraybuffer") {
+                    this._binaryType = val;
+                  }
+                }
+                get onopen() { return this._onopen; }
+                set onopen(fn) { this._onopen = typeof fn === "function" ? fn : null; }
+                get onmessage() { return this._onmessage; }
+                set onmessage(fn) { this._onmessage = typeof fn === "function" ? fn : null; }
+                get onerror() { return this._onerror; }
+                set onerror(fn) { this._onerror = typeof fn === "function" ? fn : null; }
+                get onclose() { return this._onclose; }
+                set onclose(fn) { this._onclose = typeof fn === "function" ? fn : null; }
+
+                _cleanupSubscription() {
+                  var unsub = this._unsubscribe;
+                  this._unsubscribe = null;
+                  if (typeof unsub === "function") {
+                    try { unsub(); } catch (_e) {}
+                  }
+                }
+
+                _emitError(message) {
+                  var ev = new Event("error");
+                  if (message) ev.message = message;
+                  this._emit("error", ev);
+                }
+
+                _emit(type, event) {
+                  var handler = this["_on" + type];
+                  if (typeof handler === "function") {
+                    try {
+                      handler.call(this, event);
+                    } catch (_e) {}
+                  }
+                  this.dispatchEvent(event);
+                }
+
+                send(data) {
+                  if (this._readyState !== 1 || !this._socketId) {
+                    if (typeof DOMException === "function") {
+                      throw new DOMException("WebSocket is not open", "InvalidStateError");
+                    }
+                    throw new Error("WebSocket is not open");
+                  }
+                  if (typeof data === "string") {
+                    bridge.sendWebSocketText(this._socketId, data);
+                  } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+                    bridge.sendWebSocketBinary(this._socketId, encodeBase64(data));
+                  } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+                    var self = this;
+                    void data.arrayBuffer().then(function (buf) {
+                      if (self._readyState === 1 && self._socketId) {
+                        bridge.sendWebSocketBinary(self._socketId, encodeBase64(buf));
+                      }
+                    }).catch(function () {});
+                  } else {
+                    bridge.sendWebSocketText(this._socketId, String(data));
+                  }
+                }
+
+                close(code, reason) {
+                  if (this._readyState === 2 || this._readyState === 3) return;
+                  this._readyState = 2;
+                  if (this._socketId) {
+                    try {
+                      bridge.closeWebSocket(
+                        this._socketId,
+                        code === undefined ? 1000 : code,
+                        reason === undefined ? "" : reason
+                      );
+                    } catch (_e) {
+                      this._readyState = 3;
+                      this._cleanupSubscription();
+                    }
+                  }
+                }
+              }
+
+              function PinnedRelayWebSocket(url, protocols) {
+                if (!(this instanceof PinnedRelayWebSocket)) {
+                  throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator.");
+                }
+                var matchedUrl = resolveMatchingRelayUrl(url);
+                if (!matchedUrl) {
+                  return protocols !== undefined
+                    ? new NativeWebSocket(url, protocols)
+                    : new NativeWebSocket(url);
+                }
+                return new PinnedBridgeWebSocket(matchedUrl, protocols);
+              }
+
+              PinnedRelayWebSocket.CONNECTING = 0;
+              PinnedRelayWebSocket.OPEN = 1;
+              PinnedRelayWebSocket.CLOSING = 2;
+              PinnedRelayWebSocket.CLOSED = 3;
+              PinnedRelayWebSocket.prototype = PinnedBridgeWebSocket.prototype;
+              PinnedRelayWebSocket.__codexhostPinnedRelayShim = true;
+
+              try {
+                Object.defineProperty(window, "WebSocket", {
+                  value: PinnedRelayWebSocket,
+                  writable: true,
+                  configurable: true,
+                  enumerable: true
+                });
+              } catch (_e) {
+                window.WebSocket = PinnedRelayWebSocket;
+              }
+            })();
+        """.trimIndent()
+    }
 
     // Main-frame read-only bridge exposing window.__codexhostMobileVoiceRecorder v1 over
     // AndroidX WebKit WebMessageListener.

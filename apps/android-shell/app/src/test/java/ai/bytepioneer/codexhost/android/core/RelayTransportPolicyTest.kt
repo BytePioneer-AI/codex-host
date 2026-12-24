@@ -326,4 +326,44 @@ class RelayTransportPolicyTest {
         assertTrue(mobileScript.contains("selection"))
         assertTrue(mobileScript.contains("notification"))
     }
+
+    @Test fun `pinned relay websocket shim script scopes strictly to pinned wss v2 endpoints`() {
+        val shim = NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay, validPinA)
+        assertTrue(shim.contains("if (window.top !== window) return;"))
+        assertTrue(shim.contains("\"203.0.113.10:18443\""))
+        assertTrue(shim.contains("\"$validPinA\""))
+        assertTrue(shim.contains("parsed.protocol !== \"wss:\""))
+        assertTrue(shim.contains("parsed.host.toLowerCase() !== EXPECTED_HOST"))
+        assertTrue(shim.contains("parsed.pathname.indexOf(\"/v2/\") !== 0"))
+        assertTrue(shim.contains("bridge.openWebSocket"))
+        assertTrue(shim.contains("bridge.subscribeWebSocket"))
+        assertTrue(shim.contains("bridge.sendWebSocketText"))
+        assertTrue(shim.contains("bridge.sendWebSocketBinary"))
+        assertTrue(shim.contains("bridge.closeWebSocket"))
+        assertTrue(shim.contains("new NativeWebSocket(url"))
+        assertTrue(shim.contains("\"arraybuffer\""))
+        assertTrue(shim.contains("\"blob\""))
+
+        // Official origins, cleartext HTTP, and invalid pins must be rejected.
+        assertTrue(
+            runCatching {
+                NativeBridgeScript.pinnedRelayWebSocketShimScript(officialRelay, validPinA)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                NativeBridgeScript.pinnedRelayWebSocketShimScript(Origin.parse("https://hk1.n.chost.dev")!!, validPinA)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                NativeBridgeScript.pinnedRelayWebSocketShimScript(Origin.parse("http://203.0.113.10:18443")!!, validPinA)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay, "bad-pin")
+            }.isFailure,
+        )
+    }
 }

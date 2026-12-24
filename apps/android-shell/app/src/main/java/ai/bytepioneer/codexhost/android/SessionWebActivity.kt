@@ -39,6 +39,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.ServiceWorkerClientCompat
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
@@ -47,6 +48,7 @@ import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.PinnedWebResourceLoader
 import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
@@ -262,6 +264,8 @@ internal class SessionWebActivity : NativeActivity() {
     private var mobileBridgeShimInstalled = false
     private var relayTransportBridge: NativeRelayTransportBridge? = null
     private var voiceRecorderBridge: NativeVoiceRecorderBridge? = null
+    private var pinnedResourceLoader: PinnedWebResourceLoader? = null
+    private var pinnedServiceWorkerOwner: Any? = null
     private var wentToBackground = false
     private lateinit var id: String
     private lateinit var rootContainer: View
@@ -731,6 +735,13 @@ internal class SessionWebActivity : NativeActivity() {
             view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.MOBILE_HOST_SWITCHER_BRIDGE_NAME)
         }
         view.addJavascriptInterface(AndroidHapticsBridge(view), NativeBridgeScript.HAPTICS_NATIVE_BRIDGE_NAME)
+        val pinnedPin = if (relayV2 != null) {
+            relayV2.pin?.takeIf {
+                SpkiPinVerifier.isValidPin(it) && SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)
+            }
+        } else {
+            null
+        }
         if (RelayTransportPolicy.shouldExposeBridge(selected, relayV2 != null)) {
             val bridge = NativeRelayTransportBridge(
                 entryOrigin = selected,
@@ -739,6 +750,14 @@ internal class SessionWebActivity : NativeActivity() {
             )
             if (bridge.install(view) { web === view && !failed }) {
                 relayTransportBridge = bridge
+                if (relayV2 != null && relayOrigin != null && pinnedPin != null) {
+                    BrowserBoundary.installPinnedRelayWebSocketShim(
+                        view = view,
+                        entryOrigin = selected,
+                        relayOrigin = relayOrigin,
+                        pin = pinnedPin,
+                    )
+                }
             } else {
                 bridge.destroy()
             }
@@ -758,7 +777,50 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             voiceBridge.destroy()
         }
-        view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
+        val extraSubresourceOrigins =
+            if (relayOrigin != null && relayOrigin != selected) setOf(relayOrigin) else emptySet()
+        val loader = if (relayV2 != null) {
+            PinnedWebResourceLoader.forProfile(relayOrigin, relayV2.pin)
+        } else {
+            null
+        }
+        val pinnedInterceptor = loader?.let { activeLoader ->
+            pinnedResourceLoader = activeLoader
+            val interceptor = PinnedWebResourceInterceptor(
+                loader = activeLoader,
+                isActive = { web === view && !failed && !isFinishing && !isDestroyed },
+                onTlsUntrusted = {
+                    runOnUiThread {
+                        if (web === view && !failed) {
+                            showError(R.string.untrusted_tls)
+                        }
+                    }
+                },
+                onMainFrameNetworkError = {
+                    runOnUiThread {
+                        if (web === view && !failed && !opened && selected == relayOrigin) {
+                            showError(
+                                if (isOnline()) R.string.host_unreachable else R.string.offline,
+                                retryOnNetwork = true,
+                            )
+                        }
+                    }
+                },
+            )
+            val swOwner = Any()
+            pinnedServiceWorkerOwner = swOwner
+            BrowserBoundary.installPinnedServiceWorkerClient(
+                session = swOwner,
+                client = object : ServiceWorkerClientCompat() {
+                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+                        blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
+                        return interceptor.intercept(request, isServiceWorker = true)
+                    }
+                },
+            )
+            interceptor
+        }
+        view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration, pinnedInterceptor)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
                 if (failed || coverActive || web !== view) callback.onReceiveValue(null) else uploads.choose(callback, params)
@@ -766,7 +828,7 @@ internal class SessionWebActivity : NativeActivity() {
             }
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean =
-                isUserGesture && !failed && openPopup(selected, relayOrigin, resultMsg)
+                isUserGesture && !failed && openPopup(selected, relayOrigin, pinnedInterceptor, resultMsg)
 
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
@@ -835,6 +897,7 @@ internal class SessionWebActivity : NativeActivity() {
         private val relayV2: RelayV2Profile?,
         private val relayOrigin: Origin?,
         private val themeGeneration: Long,
+        private val pinnedInterceptor: PinnedWebResourceInterceptor?,
     ) : WebViewClient() {
         private val extraSubresourceOrigins: Set<Origin> =
             if (relayOrigin != null && relayOrigin != selected) setOf(relayOrigin) else emptySet()
@@ -850,8 +913,10 @@ internal class SessionWebActivity : NativeActivity() {
             return true
         }
 
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-            blockForeignRequest(request, selected, extraSubresourceOrigins)
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
+            return pinnedInterceptor?.intercept(request, isServiceWorker = false)
+        }
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             if (view === web) {
@@ -920,6 +985,13 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
             if (failed || web !== view || Origin.parse(request.url.toString()) != selected) return
+            if (
+                error.responseHeaders?.keys?.any {
+                    it.equals(PinnedWebResourceInterceptor.SYNTHETIC_ERROR_HEADER, ignoreCase = true)
+                } == true
+            ) {
+                return
+            }
             if (relayV2 != null) {
                 if (!request.isForMainFrame) return
                 when (error.statusCode) {
@@ -1035,7 +1107,12 @@ internal class SessionWebActivity : NativeActivity() {
         if (selected.allowsWebRequest(request.url.toString(), request.isForMainFrame, extraSubresourceOrigins)) null else
             WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), null)
 
-    private fun openPopup(selected: Origin, relayOrigin: Origin?, resultMsg: Message): Boolean {
+    private fun openPopup(
+        selected: Origin,
+        relayOrigin: Origin?,
+        pinnedInterceptor: PinnedWebResourceInterceptor?,
+        resultMsg: Message,
+    ): Boolean {
         val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
         closePopup()
         val extraSubresourceOrigins =
@@ -1057,8 +1134,10 @@ internal class SessionWebActivity : NativeActivity() {
                 return true
             }
 
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                blockForeignRequest(request, selected, extraSubresourceOrigins)
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
+                return pinnedInterceptor?.intercept(request, isServiceWorker = false)
+            }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (popup === view) closePopup()
@@ -1305,6 +1384,10 @@ internal class SessionWebActivity : NativeActivity() {
         clientCertJob?.cancel()
         clientCertJob = null
         committedRelayPath = null
+        pinnedServiceWorkerOwner?.let { BrowserBoundary.clearPinnedServiceWorkerClient(it) }
+        pinnedServiceWorkerOwner = null
+        pinnedResourceLoader?.destroy()
+        pinnedResourceLoader = null
         relayTransportBridge?.destroy()
         relayTransportBridge = null
         voiceRecorderBridge?.destroy()

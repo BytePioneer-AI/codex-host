@@ -26,7 +26,7 @@
 <p>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
-  <a href="#download--install"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="#download--install"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android-444c56?style=flat-square&labelColor=262a30" /></a>
   <a href="https://linux.do"><img alt="LINUX DO" src="docs/imgs/badge-linuxdo.svg" /></a>
 </p>
 
@@ -195,7 +195,7 @@ In addition to one-click peering, you can also reuse official Codex Desktop remo
 <tr>
 <td width="50%" align="center">
 
-[**Download from Website (Recommended) →**](https://chost.dev/en/download)<br /><sub>macOS · Windows · Linux · Android · iOS (PWA)</sub>
+[**Download from Website (Recommended) →**](https://chost.dev/en/download)<br /><sub>macOS · Windows · Linux · iOS · Android</sub>
 
 </td>
 <td width="50%" align="center">
@@ -206,19 +206,26 @@ In addition to one-click peering, you can also reuse official Codex Desktop remo
 </tr>
 </table>
 
-Windows WinGet: `winget install --id BytePioneer-AI.CodexHost --exact`
+| Platform | Package | Download |
+| --- | --- | --- |
+| **macOS** | Apple Silicon & Intel · Signed & notarized `.dmg` | [**Download**](https://chost.dev/en/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Windows** | x64 & ARM64 · `.exe` installer | [**Download**](https://chost.dev/en/download) · `winget install --id BytePioneer-AI.CodexHost --exact` · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Linux** | x64 & ARM64 · `.tar.gz` | [**Download**](https://chost.dev/en/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [Linux Guide](docs/platforms/linux/linux.md) |
+| **iOS & iPad** | Native SwiftUI · iOS 17+ · Public beta (pairs with desktop) | [**TestFlight**](https://testflight.apple.com/join/9MjUuuSy) · [Source](apps/ios-shell/README.md) |
+| **Android** | Native Kotlin APK with in-app updates · Android 8.0+ | [**Download APK**](https://chost.dev/en/download#mobile) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [Source](apps/android-shell/README.md) |
+| **Web** | Any modern browser · End-to-end encrypted remote access | [**`app.chost.dev`**](https://app.chost.dev) |
 
-You can [configure a separate proxy](docs/platforms/windows/desktop-proxy.md) for official Codex Desktop launched by CodexHost on Windows.
+**Pair mobile in seconds**: install CodexHost on your computer, open **Settings → Remote Access**, and scan the QR code from the iOS or Android app (works over LAN, Tailscale, or encrypted Relay).
 
-macOS one-line install (recommended, no Gatekeeper prompt):
+macOS one-line install:
 
 ```bash
 curl -fsSL https://chost.dev/install.sh | bash
 ```
 
 > [!NOTE]
-> **macOS manual `.dmg` shows "App can't be verified"**: run `xattr -dr com.apple.quarantine /Applications/codexhost.app`, or click **Open Anyway** in **System Settings → Privacy & Security**.
 > **Keep macOS permissions across updates**: enable **Keep macOS permissions after updates** in **Settings → Updates**.
+> **Windows proxy**: you can [configure a separate proxy](docs/platforms/windows/desktop-proxy.md) for official Codex Desktop launched by CodexHost on Windows.
 
 ### 2. npm
 

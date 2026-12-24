@@ -6,7 +6,8 @@
 import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import type { ScheduleRecord, ScheduleTarget } from "@codexhost/shared-contracts/schedules";
+import type { ScheduleTarget } from "@codexhost/shared-contracts/schedules";
+import { resolveGroupHeaderSchedules } from "./header-visibility.ts";
 import { ScheduleQuickPopover } from "./ScheduleQuickPopover.tsx";
 import type { SchedulesLocaleSource } from "./SchedulesPage.tsx";
 import type { SchedulesStore } from "./store.ts";
@@ -18,7 +19,6 @@ export interface GroupSchedulesBinding {
   readonly openPanel: () => void;
 }
 
-const EMPTY_ROOM_SCHEDULES: readonly ScheduleRecord[] = [];
 const noopSubscribe = (): (() => void) => () => {};
 let activeBinding: GroupSchedulesBinding | undefined;
 const bindingListeners = new Set<() => void>();
@@ -72,8 +72,14 @@ export function GroupScheduleButton({
   const activeLocale = useSyncExternalStore(subscribeLocale, getLocale, getLocale);
 
   const roomSchedules = useMemo(
-    () => snapshot?.byRoomId.get(room.roomId) ?? EMPTY_ROOM_SCHEDULES,
-    [snapshot, room.roomId],
+    () =>
+      resolveGroupHeaderSchedules({
+        roomId: room.roomId,
+        hasBinding: schedules !== undefined,
+        status: snapshot?.status,
+        byRoomId: snapshot?.byRoomId,
+      }),
+    [room.roomId, schedules, snapshot?.status, snapshot?.byRoomId],
   );
 
   const presetTarget = useMemo<ScheduleTarget>(
@@ -86,7 +92,7 @@ export function GroupScheduleButton({
     [room.roomId, room.title],
   );
 
-  if (schedules === undefined || snapshot?.status === "unsupported") return null;
+  if (schedules === undefined || roomSchedules.length === 0) return null;
 
   return (
     <ScheduleQuickPopover

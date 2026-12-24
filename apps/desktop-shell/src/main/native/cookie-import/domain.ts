@@ -1,3 +1,5 @@
+import type { SidebarCookieSensitiveKind } from "../../../shared/contracts.js";
+
 const DOUBLE_SEGMENT_PUBLIC_SUFFIXES = new Set([
   "co.uk",
   "ac.uk",
@@ -120,13 +122,11 @@ const BLOCKED_GOOGLE_SITES = new Set([
   "google.pt",
 ]);
 
-const SENSITIVE_SITES = new Set([
-  // Email
+const EMAIL_SITES = new Set([
   "outlook.com",
   "live.com",
   "office.com",
   "office365.com",
-  "microsoftonline.com",
   "icloud.com",
   "yahoo.com",
   "yahoo.co.jp",
@@ -139,7 +139,10 @@ const SENSITIVE_SITES = new Set([
   "sina.com",
   "sina.com.cn",
   "foxmail.com",
-  // Password managers & SSO
+]);
+
+const SSO_SITES = new Set([
+  "microsoftonline.com",
   "1password.com",
   "1password.eu",
   "1password.ca",
@@ -150,7 +153,9 @@ const SENSITIVE_SITES = new Set([
   "okta.com",
   "auth0.com",
   "duosecurity.com",
-  // Banking & payment
+]);
+
+const BANKING_SITES = new Set([
   "paypal.com",
   "stripe.com",
   "chase.com",
@@ -251,7 +256,7 @@ export function isBlockedGoogleSite(site: string): boolean {
   return BLOCKED_GOOGLE_SITES.has(normalized) || GOOGLE_CCTLD_RE.test(normalized);
 }
 
-export function isSensitiveSite(site: string): boolean {
+export function sensitiveSiteKind(site: string): SidebarCookieSensitiveKind | undefined {
   const normalized =
     registrableSite(site) ??
     site
@@ -259,7 +264,20 @@ export function isSensitiveSite(site: string): boolean {
       .toLowerCase()
       .replace(/^\.+|\.+$/g, "");
   if (!normalized) {
-    return false;
+    return undefined;
   }
-  return SENSITIVE_SITES.has(normalized);
+  if (EMAIL_SITES.has(normalized)) {
+    return "email";
+  }
+  if (SSO_SITES.has(normalized)) {
+    return "sso";
+  }
+  if (BANKING_SITES.has(normalized)) {
+    return "banking";
+  }
+  return undefined;
+}
+
+export function isSensitiveSite(site: string): boolean {
+  return sensitiveSiteKind(site) !== undefined;
 }

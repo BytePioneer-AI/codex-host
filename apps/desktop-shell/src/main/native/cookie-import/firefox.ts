@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
 import type { SidebarCookieSiteSummary } from "../../../shared/contracts.js";
-import { isBlockedGoogleSite, isSensitiveSite, registrableSite } from "./domain.js";
+import { isBlockedGoogleSite, registrableSite, sensitiveSiteKind } from "./domain.js";
 import { withTempSqliteCopy } from "./sqlite-copy.js";
 import type {
   CookieExtractionResult,
@@ -172,7 +172,8 @@ export function scanFirefoxSites(
         if (!entry.hasHttpOnly) {
           continue;
         }
-        const group = isSensitiveSite(site)
+        const sensitiveKind = sensitiveSiteKind(site);
+        const group = sensitiveKind
           ? "sensitive"
           : entry.lastUsedAt > 0 &&
               nowMs - entry.lastUsedAt <= RECENT_WINDOW_MS &&
@@ -183,6 +184,7 @@ export function scanFirefoxSites(
         sites.push({
           site,
           group,
+          ...(sensitiveKind ? { sensitiveKind } : {}),
           cookieCount: entry.cookieCount,
           lastUsedAt: entry.lastUsedAt,
           alreadyImported: alreadyImportedSites?.has(site) ?? false,

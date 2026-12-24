@@ -13,6 +13,7 @@ import type {
   SidebarBrowserImportedSiteRecord,
   SidebarCookieBrowserId,
 } from "../../../shared/contracts.js";
+import { createCachedBrowserIconResolver } from "./browser-icons.js";
 import { isBlockedGoogleSite, registrableSite } from "./domain.js";
 import type { SourceDiscoveryEnv } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
@@ -35,6 +36,7 @@ export interface SidebarCookieImportControllerDeps {
   now?: () => number;
   runWorkerTask?: CookieImportTaskRunner;
   discoveryEnv?: Partial<SourceDiscoveryEnv>;
+  resolveBrowserIcon?: (browserId: SidebarCookieBrowserId) => Promise<string | undefined>;
 }
 
 export type SidebarCookieImportController = NativeSidebarCookieImportController;
@@ -209,6 +211,9 @@ export function createSidebarCookieImportController(
 ): SidebarCookieImportController {
   const now = deps.now ?? (() => Date.now());
   const runWorkerTask = deps.runWorkerTask ?? createCookieImportTaskRunner();
+  const resolveBrowserIcon: (browserId: SidebarCookieBrowserId) => Promise<string | undefined> =
+    deps.resolveBrowserIcon ??
+    (deps.discoveryEnv ? async () => undefined : createCachedBrowserIconResolver());
   const metadataPath = path.join(ctx.dataDir, IMPORTED_SITES_METADATA_FILE);
 
   let activeImportController: AbortController | null = null;
@@ -242,6 +247,7 @@ export function createSidebarCookieImportController(
               profileId: entry.profileId,
               profileName: entry.profileName,
               requiresKeychain: entry.requiresKeychain,
+              ...(entry.keychainItem ? { keychainItem: entry.keychainItem } : {}),
               cookieCount: entry.cookieCount,
             });
           }
@@ -293,6 +299,7 @@ export function createSidebarCookieImportController(
       const response = await runWorkerTask(
         {
           kind: "listSources",
+          nowMs: now(),
           ...(deps.discoveryEnv ? { env: deps.discoveryEnv } : {}),
         },
         controller.signal,
@@ -300,7 +307,21 @@ export function createSidebarCookieImportController(
       if (!response.ok) {
         throw new Error(response.message);
       }
-      return response.data;
+      const sources = await Promise.all(
+        response.data.sources.map(async (source) => {
+          let iconDataUrl: string | undefined;
+          try {
+            iconDataUrl = await resolveBrowserIcon(source.browserId);
+          } catch {
+            iconDataUrl = undefined;
+          }
+          return iconDataUrl ? { ...source, iconDataUrl } : source;
+        }),
+      );
+      return {
+        ...response.data,
+        sources,
+      };
     },
 
     async listSites(
@@ -621,7 +642,16 @@ export function createSidebarCookieImportController(
 
       const index = await getSiteIndex();
       const match = index.get(site);
-      return match ? { ...match } : null;
+      if (!match) {
+        return null;
+      }
+      let iconDataUrl: string | undefined;
+      try {
+        iconDataUrl = await resolveBrowserIcon(match.browserId);
+      } catch {
+        iconDataUrl = undefined;
+      }
+      return iconDataUrl ? { ...match, iconDataUrl } : { ...match };
     },
   };
 }

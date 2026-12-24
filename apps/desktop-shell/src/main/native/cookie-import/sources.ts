@@ -120,8 +120,14 @@ function findChromiumCookieDb(profileDir: string): string | null {
   return null;
 }
 
+interface ChromiumLocalStateProfileMeta {
+  readonly name?: unknown;
+  readonly shortcut_name?: unknown;
+  readonly user_name?: unknown;
+}
+
 interface ChromiumLocalStateInfo {
-  readonly infoCache: Record<string, { name?: unknown; shortcut_name?: unknown }>;
+  readonly infoCache: Record<string, ChromiumLocalStateProfileMeta>;
   readonly lastActiveProfiles: readonly string[];
   readonly lastUsed: string | null;
 }
@@ -139,7 +145,7 @@ function readChromiumLocalState(userDataDir: string): ChromiumLocalStateInfo {
   try {
     const parsed = JSON.parse(fs.readFileSync(localStatePath, "utf8")) as {
       profile?: {
-        info_cache?: Record<string, { name?: unknown; shortcut_name?: unknown }>;
+        info_cache?: Record<string, ChromiumLocalStateProfileMeta>;
         last_active_profiles?: unknown;
         last_used?: unknown;
       };
@@ -214,9 +220,14 @@ export function discoverChromiumProfiles(
         : typeof meta?.shortcut_name === "string" && meta.shortcut_name.trim().length > 0
           ? meta.shortcut_name.trim()
           : dirName;
+    const email =
+      typeof meta?.user_name === "string" && meta.user_name.trim().length > 0
+        ? meta.user_name.trim()
+        : undefined;
     found.push({
       id: dirName,
       name: rawName,
+      ...(email ? { email } : {}),
       cookieDbPath,
       engine: "chromium",
       ...(keychainService ? { keychainService } : {}),
@@ -443,6 +454,7 @@ export function discoverBrowserSourcesDetailed(
           label: def.label,
           available: true,
           requiresKeychain: true,
+          keychainItem: def.keychainService,
           profiles,
         });
       }
@@ -566,10 +578,12 @@ export function discoverBrowserSources(
       available: source.available,
       requiresKeychain: source.requiresKeychain,
       ...(source.unavailableReason ? { unavailableReason: source.unavailableReason } : {}),
+      ...(source.keychainItem ? { keychainItem: source.keychainItem } : {}),
       profiles: source.profiles.map((profile) => ({
         id: profile.id,
         name: profile.name,
         ...(profile.isDefault ? { isDefault: true } : {}),
+        ...(profile.email ? { email: profile.email } : {}),
       })),
     })),
   };

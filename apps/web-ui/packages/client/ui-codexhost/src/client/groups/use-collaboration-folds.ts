@@ -4,11 +4,12 @@ import { isEditableScrollTarget } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   collaborationFoldRowKey,
   collectVisiblePendingTriggerIds,
+  collectVisibleUnfoldedIds,
   foldCollaboration,
   foldingLeaderId,
   groupCollaborationFoldState,
   observeUserTimelineScroll,
-  readInViewPendingIds,
+  readInViewMessageIds,
   resolveHiddenSavedFoldAnchorId,
   resolveNewlyFoldedVisibleIds,
   type CollaborationFold,
@@ -24,7 +25,9 @@ const COARSE_POINTER_QUERY = "(pointer: coarse)";
 interface HistoryWindowSnapshot {
   readonly viewKey: string;
   readonly earliestSeq: number | undefined;
+  readonly foldLeaderId: string | undefined;
   readonly readVisiblePendingIds: () => readonly string[];
+  readonly readVisibleUnfoldedIds: () => readonly string[];
 }
 
 export interface CollaborationFoldsHandle {
@@ -93,21 +96,49 @@ export function useCollaborationFolds({
   const earliestSeq = conversationMessages[0]?.seq;
   const newlyFoldedVisibleIds = useMemo(() => {
     const prev = prevHistoryRef.current;
-    if (
-      prev?.viewKey !== viewKey ||
-      earliestSeq === undefined ||
-      prev.earliestSeq === undefined ||
-      earliestSeq >= prev.earliestSeq
-    ) {
+    if (prev?.viewKey !== viewKey || foldLeaderId === undefined) {
       return [];
     }
-    return resolveNewlyFoldedVisibleIds(
-      prev.readVisiblePendingIds(),
-      conversationMessages,
-      foldLeaderId,
-      messageBySeq,
-      storedExpandedIds ?? EMPTY_EXPANDED_IDS,
-    );
+    const historyPrepended =
+      earliestSeq !== undefined && prev.earliestSeq !== undefined && earliestSeq < prev.earliestSeq;
+    const leaderChanged = prev.foldLeaderId !== foldLeaderId;
+    if (!historyPrepended && !leaderChanged) {
+      return [];
+    }
+    const baseExpanded = storedExpandedIds ?? EMPTY_EXPANDED_IDS;
+    const protectedIds: string[] = [];
+    const seen = new Set<string>();
+    const append = (ids: readonly string[]): void => {
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        protectedIds.push(id);
+      }
+    };
+    if (historyPrepended) {
+      append(
+        resolveNewlyFoldedVisibleIds(
+          prev.readVisiblePendingIds(),
+          conversationMessages,
+          foldLeaderId,
+          messageBySeq,
+          baseExpanded,
+        ),
+      );
+    }
+    if (leaderChanged) {
+      append(
+        resolveNewlyFoldedVisibleIds(
+          prev.readVisibleUnfoldedIds(),
+          conversationMessages,
+          foldLeaderId,
+          messageBySeq,
+          baseExpanded,
+          { hiddenOnly: true },
+        ),
+      );
+    }
+    return protectedIds;
   }, [viewKey, earliestSeq, conversationMessages, foldLeaderId, messageBySeq, storedExpandedIds]);
 
   const expandedMessageIds = useMemo(() => {
@@ -231,6 +262,9 @@ export function useCollaborationFoldScrollEffects(
     pendingFoldFocusIdRef,
   } = handle;
 
+  const followingTailRef = useRef(scroll.followingTail);
+  followingTailRef.current = scroll.followingTail;
+
   useEffect(() => {
     pendingFoldFocusIdRef.current = null;
   }, [roomId, pendingFoldFocusIdRef]);
@@ -242,17 +276,29 @@ export function useCollaborationFoldScrollEffects(
       foldLeaderId,
       messageBySeq,
     );
+    const unfoldedIds = collectVisibleUnfoldedIds(displayMessages, folds.foldByRowId);
     prevHistoryRef.current = {
       viewKey,
       earliestSeq,
+      foldLeaderId,
       readVisiblePendingIds: () =>
-        readInViewPendingIds(
+        readInViewMessageIds(
           pendingIds,
           displayMessages,
           scroll.scrollRef.current,
           scroll.virtualizer,
           groupStore.getScrollState(roomId)?.anchorKey,
         ),
+      readVisibleUnfoldedIds: () =>
+        followingTailRef.current
+          ? []
+          : readInViewMessageIds(
+              unfoldedIds,
+              displayMessages,
+              scroll.scrollRef.current,
+              scroll.virtualizer,
+              groupStore.getScrollState(roomId)?.anchorKey,
+            ),
     };
   }, [
     viewKey,

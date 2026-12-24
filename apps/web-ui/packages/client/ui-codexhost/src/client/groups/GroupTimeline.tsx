@@ -41,7 +41,11 @@ import {
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
-import { foldSenderNames, type CollaborationFold } from "./collaboration-folds.ts";
+import {
+  foldSenderNames,
+  groupCollaborationFoldState,
+  type CollaborationFold,
+} from "./collaboration-folds.ts";
 import {
   useCollaborationFolds,
   useCollaborationFoldScrollEffects,
@@ -816,11 +820,12 @@ export const GroupTimeline = memo(function GroupTimeline({
         }
       }
       if (targetTop === null) return false;
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
       scroll.scrollToNavigationTop(targetTop);
       flashAnnotationHighlight(annotation.id);
       return true;
     },
-    [flashAnnotationHighlight, scroll],
+    [flashAnnotationHighlight, room.roomId, scroll],
   );
 
   useEffect(() => {
@@ -845,6 +850,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const target = revealAnnotationRequest.annotation;
     const hiddenFold = target.seq !== undefined ? folds.foldBySeq.get(target.seq) : undefined;
     if (hiddenFold !== undefined && !hiddenFold.expanded) {
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
       toggleFold(hiddenFold);
       pendingRevealRef.current = { annotation: target, attempts: 0 };
       setRevealRetryTick((n) => n + 1);
@@ -852,6 +858,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     if (alignMountedAnnotation(target)) return;
     if (target.seq !== undefined && scroll.revealMessageBySeq(target.seq, "center")) {
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
       pendingRevealRef.current = { annotation: target, attempts: 0 };
       setRevealRetryTick((n) => n + 1);
       return;

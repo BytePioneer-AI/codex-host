@@ -199,9 +199,26 @@ export function collectVisiblePendingTriggerIds(
 }
 
 /**
- * Given previously visible pending-trigger message IDs (for example those inside the current
- * viewport before prepending older history), return any IDs that would now disappear into a
- * collapsed collaboration fold after earlier messages loaded.
+ * Collect message IDs currently rendered as unfolded rows (excluding collapsed fold headers),
+ * so enabling lightweight mode or switching leaders can keep in-view interior messages open.
+ */
+export function collectVisibleUnfoldedIds(
+  displayMessages: readonly GroupMessage[],
+  foldByRowId: ReadonlyMap<string, CollaborationFold>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const msg of displayMessages) {
+    if (foldByRowId.get(msg.messageId)?.expanded === false) continue;
+    ids.add(msg.messageId);
+  }
+  return ids;
+}
+
+/**
+ * Given previously visible message IDs (for example those inside the current viewport before
+ * prepending older history or changing the effective folding leader), return any IDs that would
+ * now collapse into a fold. Pass `hiddenOnly: true` to protect only interior messages that would
+ * disappear from the rendered row list (preserving collapsed fold headers).
  */
 export function resolveNewlyFoldedVisibleIds(
   visibleCandidateIds: readonly string[],
@@ -209,13 +226,18 @@ export function resolveNewlyFoldedVisibleIds(
   leaderMemberId: string | undefined,
   messageBySeq: ReadonlyMap<number, GroupMessage>,
   expandedIds: ReadonlySet<string>,
+  options?: { readonly hiddenOnly?: boolean | undefined },
 ): readonly string[] {
   if (leaderMemberId === undefined || visibleCandidateIds.length === 0) return [];
   const next = foldCollaboration(messages, leaderMemberId, messageBySeq, expandedIds);
+  const hiddenOnly = options?.hiddenOnly === true;
   const collapsedIds = new Set<string>();
   for (const fold of next.foldByRowId.values()) {
     if (fold.expanded) continue;
-    for (const msg of fold.messages) collapsedIds.add(msg.messageId);
+    const start = hiddenOnly ? 1 : 0;
+    for (let i = start; i < fold.messages.length; i += 1) {
+      collapsedIds.add(fold.messages[i]!.messageId);
+    }
   }
   if (collapsedIds.size === 0) return [];
   const protectedIds: string[] = [];
@@ -225,9 +247,9 @@ export function resolveNewlyFoldedVisibleIds(
   return protectedIds;
 }
 
-/** Return pending-trigger IDs currently intersecting the timeline viewport (or saved anchor). */
-export function readInViewPendingIds(
-  pendingIds: ReadonlySet<string>,
+/** Return candidate message IDs currently intersecting the timeline viewport (or saved anchor). */
+export function readInViewMessageIds(
+  candidateIds: ReadonlySet<string>,
   displayMessages: readonly GroupMessage[],
   scrollEl: HTMLElement | null,
   virtualizer: {
@@ -245,7 +267,7 @@ export function readInViewPendingIds(
   },
   savedAnchorKey: string | undefined,
 ): readonly string[] {
-  if (pendingIds.size === 0) return [];
+  if (candidateIds.size === 0) return [];
   if (scrollEl !== null && displayMessages.length > 0) {
     const offset = scrollEl.scrollTop;
     const bottom = offset + scrollEl.clientHeight;
@@ -254,11 +276,11 @@ export function readInViewPendingIds(
     for (const item of items) {
       if (item.end <= offset || item.start >= bottom) continue;
       const row = displayMessages[item.index];
-      if (row !== undefined && pendingIds.has(row.messageId)) inView.push(row.messageId);
+      if (row !== undefined && candidateIds.has(row.messageId)) inView.push(row.messageId);
     }
     if (inView.length > 0) return inView;
   }
-  return savedAnchorKey !== undefined && pendingIds.has(savedAnchorKey) ? [savedAnchorKey] : [];
+  return savedAnchorKey !== undefined && candidateIds.has(savedAnchorKey) ? [savedAnchorKey] : [];
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set();

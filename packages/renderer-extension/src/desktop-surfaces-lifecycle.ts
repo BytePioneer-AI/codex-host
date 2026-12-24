@@ -19,6 +19,7 @@ import {
   type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import { codexPagePath } from "./codex-schedule-navigation.js";
+import { desktopLabels } from "./desktop-surfaces-labels.js";
 import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
@@ -292,6 +293,7 @@ interface DesktopSurfacesAdapter {
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+  onOpenSettings?(): void;
 }
 
 interface DesktopSettingsSurfaceHandle {
@@ -335,6 +337,8 @@ export interface DesktopSurfacesLifecycleOptions {
   openThread(threadId: HostThreadId, signal: AbortSignal): Promise<void>;
   openRoleDraft(role: AgentRole, signal: AbortSignal): Promise<void>;
   onBeforeOpen?(): void;
+  /** Opens the CodexHost settings shell after a Main-pane surface closes. */
+  openSettings?(): void;
   onRolesUpdated?(): void;
 }
 
@@ -751,25 +755,6 @@ function createRolesSvgIcon(doc: Document): SVGSVGElement {
     svg.append(p);
   }
   return svg;
-}
-
-function desktopLabels(locale: RendererSettingsLocale): {
-  readonly roles: string;
-  readonly returnToGroup: (title: string) => string;
-  readonly dismiss: string;
-} {
-  if (locale === "zh-CN") {
-    return {
-      roles: "角色",
-      returnToGroup: (title) => `← 返回群聊「${title}」`,
-      dismiss: "关闭返回条",
-    };
-  }
-  return {
-    roles: "Roles",
-    returnToGroup: (title) => `← Back to “${title}”`,
-    dismiss: "Dismiss return banner",
-  };
 }
 
 interface RailTriggerHandle {
@@ -2167,6 +2152,13 @@ export function installDesktopSurfacesLifecycle(
     onClose() {
       close();
     },
+    // A surface shows its settings entry only when the host can open settings.
+    ...(options.openSettings && {
+      onOpenSettings(): void {
+        close();
+        options.openSettings?.();
+      },
+    }),
   };
 
   const open = (kind: DesktopSurfaceKind, roomId?: string): boolean => {

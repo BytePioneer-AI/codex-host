@@ -133,6 +133,7 @@
   "loading": "正在加载角色…",
   "mention.section": "角色",
   "new": "新建角色",
+  "openSettings": "打开 CodexHost 设置",
   "panel": "角色",
   "preview.description": "简述会显示在这里。",
   "preview.untitled": "未命名角色",

@@ -72,6 +72,44 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     vi.unstubAllGlobals();
   });
 
+  it("closes the Roles surface before opening Settings, and omits the entry without a host opener", () => {
+    setupCodexDesktopDom();
+    type Adapter = Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2];
+    const capturedAdapters: Adapter[] = [];
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadowRoot, adapter) => {
+        capturedAdapters.push(adapter);
+        return { unmount() {} };
+      },
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+    const hostOptions = {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    } satisfies Parameters<typeof installDesktopSurfacesLifecycle>[1];
+    const openSettings = vi.fn();
+    const lifecycle = installDesktopSurfacesLifecycle(window, { ...hostOptions, openSettings });
+    lifecycle.open("roles");
+    expect(lifecycle.activeKind).toBe("roles");
+
+    // Settings opens with the Roles surface already gone, so the two never stack.
+    let activeKindWhenSettingsOpened: string | null = "roles";
+    openSettings.mockImplementation(() => {
+      activeKindWhenSettingsOpened = lifecycle.activeKind;
+    });
+    capturedAdapters.at(-1)?.onOpenSettings?.();
+    expect(activeKindWhenSettingsOpened).toBeNull();
+    expect(document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}]`)).toBeNull();
+    expect(openSettings).toHaveBeenCalledTimes(1);
+    lifecycle.dispose();
+
+    installDesktopSurfacesLifecycle(window, hostOptions).open("roles");
+    expect(capturedAdapters.at(-1)?.onOpenSettings).toBeUndefined();
+  });
+
   it("defers Harness inspection until a surface subscribes, uses background priority, and streams ready Harnesses", async () => {
     setupCodexDesktopDom();
     type Adapter = Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2];

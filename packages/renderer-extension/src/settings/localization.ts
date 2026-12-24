@@ -424,6 +424,15 @@ export interface RendererSettingsMessages {
   readonly connectionStatus: string;
   readonly connectionHostsScrollLeft: string;
   readonly connectionHostsScrollRight: string;
+  readonly dshLaunchPathLabel: string;
+  readonly dshLaunchPathPlaceholder: string;
+  readonly dshLaunchPathHelp: string;
+  readonly dshLaunchPathReset: string;
+  readonly dshAdvancedSettings: string;
+  readonly dshCustomPath: string;
+  readonly dshDefaultPath: string;
+  readonly dshVerificationHistory: string;
+  readonly dshWebProviderHint: string;
   readonly launchPathLabel: string;
   readonly launchPathPlaceholder: string;
   readonly launchPathWorkbuddyHelp: string;
@@ -446,7 +455,6 @@ export interface RendererSettingsMessages {
   readonly launchPathCleanup: string;
   readonly connectionOfficialWebsite: string;
   readonly connectionOpenHarnessWeb: string;
-  readonly connectionDeepSeekTestedVersions: string;
   readonly connectionInstall: string;
   readonly connectionInstallDescription: string;
   readonly connectionInstallRunning: string;
@@ -808,6 +816,17 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatus: "Status",
   connectionHostsScrollLeft: "Show previous Hosts",
   connectionHostsScrollRight: "Show more Hosts",
+  dshLaunchPathLabel: "DSH launch path",
+  dshLaunchPathPlaceholder: "Desktop folder or dsh CLI",
+  dshLaunchPathHelp:
+    "Use an absolute path to fix detection or switch installations. Restart CodexHost to apply.",
+  dshLaunchPathReset: "Reset path",
+  dshAdvancedSettings: "Advanced settings",
+  dshCustomPath: "Advanced settings · Custom path",
+  dshDefaultPath: "Advanced settings · No override",
+  dshVerificationHistory: "View verification history",
+  dshWebProviderHint:
+    "Desktop and Web use separate provider settings. If models are missing, configure them in Web.",
   launchPathLabel: "Installed application path",
   launchPathPlaceholder: "Installation folder, e.g. D:\\program\\WorkBuddy",
   launchPathWorkbuddyHelp:
@@ -839,8 +858,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "Saved. Restart codexhost and verify the connection. Then clear the old path in {source} manually and restart again.",
   connectionOfficialWebsite: "Visit official website",
   connectionOpenHarnessWeb: "Open DeepSeek Harness Web",
-  connectionDeepSeekTestedVersions:
-    "Supported DSH versions: 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1, 0.3.0-rc.2 and 0.3.0-rc.3. Versions newer than 0.3.0-rc.3 can be tried, but compatibility may be limited; versions older than 0.1.7-rc.1 must be upgraded first.",
   connectionInstall: "Install",
   connectionInstallDescription: "This Harness was not detected.",
   connectionInstallRunning:
@@ -1289,6 +1306,15 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatus: "状态",
   connectionHostsScrollLeft: "查看前面的 Host",
   connectionHostsScrollRight: "查看更多 Host",
+  dshLaunchPathLabel: "DSH 启动路径",
+  dshLaunchPathPlaceholder: "桌面端安装目录或 dsh 命令的绝对路径",
+  dshLaunchPathHelp: "自动发现失败或切换安装版本时填写。修改后重启 CodexHost 生效。",
+  dshLaunchPathReset: "恢复默认路径",
+  dshAdvancedSettings: "高级设置",
+  dshCustomPath: "高级设置 · 自定义路径",
+  dshDefaultPath: "高级设置 · 未指定路径",
+  dshVerificationHistory: "查看完整验证记录",
+  dshWebProviderHint: "桌面端与 Web 的模型服务配置相互独立。缺少模型时，请在 Web 中配置。",
   launchPathLabel: "应用安装路径",
   launchPathPlaceholder: "填写安装目录，例如 D:\\program\\WorkBuddy",
   launchPathWorkbuddyHelp:
@@ -1314,8 +1340,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     "已保存。重启 codexhost 并确认连接正常后，再手动清除 {source} 的旧路径并再次重启。",
   connectionOfficialWebsite: "访问官网",
   connectionOpenHarnessWeb: "打开 DeepSeek Harness Web",
-  connectionDeepSeekTestedVersions:
-    "支持 DSH 版本：0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 和 0.3.0-rc.3。高于 0.3.0-rc.3 的版本可以尝试连接，但适配度可能有限；低于 0.1.7-rc.1 的版本需要先升级。",
   connectionInstall: "安装",
   connectionInstallDescription: "尚未检测到该 Harness。",
   connectionInstallRunning: "正在所选 Host 上安装，离开页面不会中断。安装后可能仍需登录或配置。",

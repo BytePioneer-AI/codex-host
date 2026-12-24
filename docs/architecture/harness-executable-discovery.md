@@ -115,6 +115,8 @@ DeepSeek Adapter 只对接写 Session Format V4 的 DSH，已在 `0.1.7-rc.1`、
 http://127.0.0.1:3080/
 ```
 
+本地 Host 的「高级设置」可指定桌面端安装目录或 CLI 文件，清除后恢复环境变量配置或自动发现。版本卡片显示安装来源与当前版本的验证状态。桌面端内置 CLI 隐藏未知的最新版和不可用的更新按钮。更新桌面应用前应退出 CodexHost 并结束其他 DSH 命令，更新后重新打开 CodexHost。
+
 连接流程是：
 
 1. 校验诊断端点只包含无凭据的 loopback HTTP 根地址，拒绝 bootstrap URL 和查询参数。

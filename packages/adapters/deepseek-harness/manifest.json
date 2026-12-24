@@ -19,6 +19,7 @@
     }
   },
   "links": {
+    "documentation": "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/harnesses/deepseek/dsh-version-validation.md",
     "website": "https://github.com/deepseek-ai/deepseek-harness",
     "installation": "https://github.com/deepseek-ai/deepseek-harness#run"
   },

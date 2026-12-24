@@ -119,10 +119,27 @@ export function collaborationFoldRowKey(
     : `${msg.messageId}#fold-collapsed`;
 }
 
+function hasUnloadedAgentTrigger(
+  msg: GroupMessage,
+  leaderMemberId: string,
+  messageBySeq: ReadonlyMap<number, GroupMessage>,
+): boolean {
+  return (
+    msg.senderType === "agent" &&
+    msg.visibleToMemberIds === undefined &&
+    msg.senderMemberId !== leaderMemberId &&
+    msg.triggerSeq !== undefined &&
+    !messageBySeq.has(msg.triggerSeq)
+  );
+}
+
 /**
- * Resolve the saved non-tail scroll anchor only when it is hidden inside a collapsed fold.
- * A fold's first message stays visible in `rows` as the collapsed header, so restoring to it
- * must not open the fold.
+ * Resolve the saved non-tail scroll anchor when restoring it needs expansion protection:
+ * - interior messages currently hidden inside a collapsed fold, or
+ * - member replies whose `triggerSeq` sits before the loaded window (temporarily visible now,
+ *   but liable to collapse into a fold once earlier history loads).
+ * A collapsed fold's first message stays visible as the fold header, so restoring to it must not
+ * open the fold.
  */
 export function resolveHiddenSavedFoldAnchorId(
   saved:
@@ -146,8 +163,12 @@ export function resolveHiddenSavedFoldAnchorId(
       : undefined);
   if (anchorId === undefined) return undefined;
   const idx = messages.findIndex((msg) => msg.messageId === anchorId);
-  if (idx <= 0) return undefined;
+  if (idx < 0) return undefined;
   const target = messages[idx]!;
+  if (hasUnloadedAgentTrigger(target, leaderMemberId, messageBySeq)) {
+    return anchorId;
+  }
+  if (idx === 0) return undefined;
   const prev = messages[idx - 1]!;
   return isCollaborationMessage(target, leaderMemberId, messageBySeq) &&
     isCollaborationMessage(prev, leaderMemberId, messageBySeq)
@@ -155,55 +176,80 @@ export function resolveHiddenSavedFoldAnchorId(
     : undefined;
 }
 
+interface RoomFoldUiState {
+  expanded: ReadonlySet<string>;
+  resumeFollowIds?: ReadonlySet<string> | undefined;
+}
+
 /**
  * Bounded per-room fold UI state shared across `GroupTimeline` mounts (for example when switching
  * to an uncached room shows a loading placeholder or navigating away to a 1:1 thread and back).
+ * Expansion sets and tail-return marks live in one LRU map so eviction always clears both.
  */
 export class CollaborationFoldUiState {
-  private readonly expandedByRoom = new Map<string, ReadonlySet<string>>();
-  private readonly resumeFollowRooms = new Set<string>();
+  private readonly rooms = new Map<string, RoomFoldUiState>();
 
   constructor(private readonly maxRooms = MAX_KEPT_EXPANDED_ROOMS) {}
 
+  private touch(roomId: string, entry: RoomFoldUiState): void {
+    this.rooms.delete(roomId);
+    this.rooms.set(roomId, entry);
+    while (this.rooms.size > this.maxRooms) {
+      const oldest = this.rooms.keys().next().value;
+      if (oldest === undefined) break;
+      this.rooms.delete(oldest);
+    }
+  }
+
   getExpanded(roomId: string): ReadonlySet<string> | undefined {
-    return this.expandedByRoom.get(roomId);
+    return this.rooms.get(roomId)?.expanded;
   }
 
   hasExpanded(roomId: string): boolean {
-    return this.expandedByRoom.has(roomId);
+    return this.rooms.has(roomId);
   }
 
   setExpanded(roomId: string, nextIds: ReadonlySet<string>): void {
-    this.expandedByRoom.delete(roomId);
-    this.expandedByRoom.set(roomId, nextIds);
-    while (this.expandedByRoom.size > this.maxRooms) {
-      const oldest = this.expandedByRoom.keys().next().value;
-      if (oldest === undefined) break;
-      this.expandedByRoom.delete(oldest);
+    const existing = this.rooms.get(roomId);
+    this.touch(roomId, {
+      expanded: nextIds,
+      ...(existing?.resumeFollowIds !== undefined
+        ? { resumeFollowIds: existing.resumeFollowIds }
+        : {}),
+    });
+  }
+
+  markResumeFollow(roomId: string, foldMessageIds: readonly string[]): void {
+    const existing = this.rooms.get(roomId);
+    this.touch(roomId, {
+      expanded: existing?.expanded ?? new Set<string>(),
+      resumeFollowIds: new Set(foldMessageIds),
+    });
+  }
+
+  clearResumeFollow(roomId: string): void {
+    const existing = this.rooms.get(roomId);
+    if (existing !== undefined && existing.resumeFollowIds !== undefined) {
+      existing.resumeFollowIds = undefined;
     }
   }
 
-  markResumeFollow(roomId: string): void {
-    this.resumeFollowRooms.delete(roomId);
-    this.resumeFollowRooms.add(roomId);
-    while (this.resumeFollowRooms.size > this.maxRooms) {
-      const oldest = this.resumeFollowRooms.values().next().value;
-      if (oldest === undefined) break;
-      this.resumeFollowRooms.delete(oldest);
-    }
-  }
-
-  consumeResumeFollow(roomId: string): boolean {
-    return this.resumeFollowRooms.delete(roomId);
+  consumeResumeFollow(roomId: string, foldMessageIds: readonly string[]): boolean {
+    const existing = this.rooms.get(roomId);
+    const marked = existing?.resumeFollowIds;
+    if (existing === undefined || marked === undefined) return false;
+    const matches = foldMessageIds.some((id) => marked.has(id));
+    if (!matches) return false;
+    existing.resumeFollowIds = undefined;
+    return true;
   }
 
   hasResumeFollow(roomId: string): boolean {
-    return this.resumeFollowRooms.has(roomId);
+    return this.rooms.get(roomId)?.resumeFollowIds !== undefined;
   }
 
   clear(): void {
-    this.expandedByRoom.clear();
-    this.resumeFollowRooms.clear();
+    this.rooms.clear();
   }
 }
 

@@ -159,25 +159,44 @@ describe("collaboration folds", () => {
     const view = fold(TEAMWORK, restoredAnchor === undefined ? [] : [restoredAnchor]);
     expect(view.seqs).toEqual([1, 2, 3, 4, 5]);
 
+    // Replies whose trigger sits outside the loaded window stay protected so loading older
+    // agent triggers later does not collapse the message the user was reading.
+    const partialWindow = [
+      agent(82, "amy", { triggerSeq: 70 }),
+      agent(83, "bob", { triggerSeq: 70 }),
+    ];
+    const partialBySeq = new Map(partialWindow.map((msg) => [msg.seq, msg]));
+    const pendingAnchor = resolveHiddenSavedFoldAnchorId(
+      { followingTail: false, anchorKey: "m83", anchorSeq: 83 },
+      partialWindow,
+      "lead",
+      partialBySeq,
+    );
+    expect(pendingAnchor).toBe("m83");
+    const hydrated = [agent(70, "lead", { mentionedMemberIds: ["amy", "bob"] }), ...partialWindow];
+    expect(fold(hydrated, [pendingAnchor!]).seqs).toEqual([70, 82, 83]);
+
     const uiState = new CollaborationFoldUiState(2);
     uiState.setExpanded("room-a", new Set(["m2", "m3"]));
+    uiState.markResumeFollow("room-a", ["m2", "m3"]);
     uiState.setExpanded("room-b", new Set(["m9"]));
-    // Touching room-a refreshes its LRU position before room-c evicts room-b.
+    uiState.markResumeFollow("room-b", ["m9"]);
+    // Touching room-a refreshes its LRU position before room-c evicts room-b (and its follow mark).
     uiState.setExpanded("room-a", new Set(["m2", "m3"]));
     uiState.setExpanded("room-c", new Set(["m12"]));
     expect(uiState.hasExpanded("room-b")).toBe(false);
+    expect(uiState.hasResumeFollow("room-b")).toBe(false);
     expect(uiState.getExpanded("room-a")?.has("m3")).toBe(true);
     expect(uiState.getExpanded("room-c")?.has("m12")).toBe(true);
 
-    // Per-room resume-follow flags stay isolated across room switches and honor LRU capacity.
-    uiState.markResumeFollow("room-a");
-    uiState.markResumeFollow("room-b");
-    uiState.markResumeFollow("room-a");
-    uiState.markResumeFollow("room-c");
-    expect(uiState.hasResumeFollow("room-b")).toBe(false);
-    expect(uiState.consumeResumeFollow("room-a")).toBe(true);
-    expect(uiState.consumeResumeFollow("room-a")).toBe(false);
-    expect(uiState.hasResumeFollow("room-c")).toBe(true);
+    // Non-matching folds do not consume the tail-return mark, and clearing supersedes it cleanly.
+    expect(uiState.consumeResumeFollow("room-a", ["m99"])).toBe(false);
+    expect(uiState.hasResumeFollow("room-a")).toBe(true);
+    expect(uiState.consumeResumeFollow("room-a", ["m2", "m3"])).toBe(true);
+    expect(uiState.hasResumeFollow("room-a")).toBe(false);
+    uiState.markResumeFollow("room-c", ["m12"]);
+    uiState.clearResumeFollow("room-c");
+    expect(uiState.consumeResumeFollow("room-c", ["m12"])).toBe(false);
   });
 
   it("uses representation-scoped virtualizer keys so collapsed rows ignore stale message heights", () => {

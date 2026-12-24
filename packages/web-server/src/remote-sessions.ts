@@ -29,7 +29,6 @@ import {
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
   WATCH_SETS_LIST_METHOD,
-  remotePeerColorSchema,
   remotePeerPromptParamsSchema,
   remoteQueueSnapshotSchema,
   remoteSessionOperationSchema,
@@ -112,7 +111,6 @@ import {
   remotePromptText,
   type RemoteSessionCall,
 } from "./remote-session-delivery.ts";
-import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { WORKSPACE_FILE_WRITE_METHOD } from "./workspace-file-write.ts";
 import { pinnedMove } from "./ch-pinned-threads.ts";
 import { requestOf } from "./store.ts";
@@ -152,110 +150,25 @@ import {
 } from "./thread-tree-counts.ts";
 import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 
-const PREFIX = "web-remote:";
+import {
+  PEER_PREFERENCE_WRITE_ATTEMPTS,
+  PROXY_NOT_FOUND_HEADERS,
+  REMOTE_SESSION_PREFIX as PREFIX,
+  assertLocalRelatedRoute,
+  hasContentPartType,
+  hasNonTextContentPart,
+  hostsSchema,
+  isPreferenceRevisionConflict,
+  pageSchema,
+  peerThreadRow,
+  remoteSessionId,
+  remoteSessionIdentity,
+} from "./remote-session-helpers.ts";
 
-function assertLocalRelatedRoute(args: Record<string, unknown>): void {
-  const { hostId, parentId, childId } = relatedThreadRequestOf(args);
-  if (
-    (typeof hostId === "string" && hostId !== "local") ||
-    (typeof parentId === "string" && parentId.startsWith(PREFIX)) ||
-    (typeof childId === "string" && childId.startsWith(PREFIX))
-  ) {
-    throw new RpcError(
-      "related-thread/unsupported-host",
-      "Related thread viewing is currently supported only on the local execution Host.",
-    );
-  }
-}
+export { remoteSessionId, remoteSessionIdentity };
+
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
-/** The Host reports an `expectedRevision` mismatch for Harness preferences with this JSON-RPC code. */
-const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
-/** A Peer preference write is retried once past the edit that invalidated the read revision. */
-const PEER_PREFERENCE_WRITE_ATTEMPTS = 2;
 const PEER_CATALOG_REFRESH_MAX_COOLDOWN_MS = 10_000;
-const hostsSchema = z.array(
-  z.object({
-    hostId: z.string().min(1),
-    online: z.boolean(),
-    epoch: z.string().min(1).optional(),
-    displayName: z.string().optional(),
-    color: remotePeerColorSchema.optional(),
-    state: z.string().optional(),
-    projects: z
-      .array(
-        z.object({
-          id: z.string(),
-          name: z.string(),
-          path: z.string(),
-          threadIds: z.array(z.string()),
-        }),
-      )
-      .optional(),
-  }),
-);
-const pageSchema = z.object({
-  data: z.array(rowSchema),
-  nextCursor: z.string().nullable(),
-  loaded: z.array(z.string()).optional(),
-  epoch: z.string().optional(),
-});
-export function remoteSessionId(hostId: string, threadId: string): string {
-  return PREFIX + Buffer.from(JSON.stringify([hostId, threadId])).toString("base64url");
-}
-export function remoteSessionIdentity(
-  id: string,
-): { hostId: string; threadId: string } | undefined {
-  if (!id.startsWith(PREFIX)) return;
-  try {
-    const value: unknown = JSON.parse(Buffer.from(id.slice(PREFIX.length), "base64url").toString());
-    if (
-      Array.isArray(value) &&
-      value.length === 2 &&
-      value.every((item) => typeof item === "string" && item) &&
-      value[0] !== "local" &&
-      value[0] !== "durable" &&
-      remoteSessionId(value[0], value[1]) === id
-    )
-      return { hostId: value[0], threadId: value[1] };
-  } catch {
-    /* Reserved malformed identities never fall through to the local owner. */
-  }
-  throw new RpcError("remote/identity-invalid", "Invalid remote Thread identity");
-}
-const PROXY_NOT_FOUND_HEADERS = {
-  "Content-Type": "text/plain; charset=utf-8",
-  "Cache-Control": "private, no-store",
-  "X-Content-Type-Options": "nosniff",
-  "Content-Security-Policy": "sandbox; default-src 'none'",
-} as const;
-
-function hasContentPartType(content: unknown, type: string): boolean {
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (part) =>
-        typeof part === "object" && part !== null && (part as { type?: unknown }).type === type,
-    )
-  );
-}
-
-function hasNonTextContentPart(content: unknown): boolean {
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (part) =>
-        typeof part !== "object" || part === null || (part as { type?: unknown }).type !== "text",
-    )
-  );
-}
-
-/** A Peer rejected the write because another edit advanced the revision read for it. */
-function isPreferenceRevisionConflict(error: unknown): boolean {
-  return (
-    error instanceof RpcError &&
-    (error.details as { hostCode?: unknown }).hostCode === PREFERENCE_REVISION_CONFLICT_CODE
-  );
-}
 
 export interface RemotePeerProvider {
   source(hostId: string): PeerThreadSource | undefined;
@@ -323,27 +236,6 @@ interface Entry {
     retryAt: number;
     pending: boolean;
     dirty?: boolean;
-  };
-}
-
-function peerThreadRow(row: ChThread, previous?: Entry, catalogRevision = Infinity): ChThread {
-  const { roleSnapshot, ...thread } = row;
-  const parsed = threadRoleSnapshotSchema.safeParse(roleSnapshot);
-  const confirmedRole = previous?.row.roleSnapshot;
-  const role =
-    previous && (previous.peerRoleRevision ?? 0) > catalogRevision
-      ? (confirmedRole ?? (parsed.success ? parsed.data : undefined))
-      : parsed.success
-        ? parsed.data
-        : confirmedRole;
-  return {
-    ...thread,
-    turns: [],
-    status:
-      previous && (previous.peerDetailRevision ?? 0) > catalogRevision
-        ? previous.row.status
-        : thread.status,
-    ...(role === undefined ? {} : { roleSnapshot: role }),
   };
 }
 
@@ -1021,7 +913,9 @@ export class RemoteSessions {
       );
     }
     const view = this.entries.get(id)?.view ?? (await this.read(id));
-    return this.attachments.readAttachmentBytes(peer, view, identity.threadId, attachmentId);
+    return this.trackPageRead(id, view, () =>
+      this.attachments.readAttachmentBytes(peer, view, identity.threadId, attachmentId),
+    );
   }
   async uploadFile(
     id: string,
@@ -4159,7 +4053,7 @@ export class RemoteSessions {
       if (!view) continue;
       if (
         view.log.hasFollowers ||
-        (entry.reading && !entry.swrReading) ||
+        Boolean(entry.reading) ||
         (this.paging.get(view) ?? 0) > 0 ||
         this.isEntryActive(id, entry, view)
       ) {

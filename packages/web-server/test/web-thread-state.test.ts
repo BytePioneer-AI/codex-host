@@ -56,9 +56,13 @@ it("discards one view without touching its in-flight read or other Threads", () 
 it("drops only the views that stayed unfollowed, unread and idle for ten minutes", () => {
   const states = new WebThreadStates();
   const views = Object.fromEntries(
-    ["idle", "followed", "reading", "running"].map((id) => [id, tracked(states, id)]),
+    ["idle", "followed", "reading", "swr-reading", "running"].map((id) => [
+      id,
+      tracked(states, id),
+    ]),
   );
   for (const id of ["idle", "followed", "running"]) delete states.get(id)?.reading;
+  defined(states.get("swr-reading")).swrReading = true;
   const start = 1_800_000_000_000;
   let unfollow = () => {};
   views.followed?.log.follow(
@@ -77,9 +81,9 @@ it("drops only the views that stayed unfollowed, unread and idle for ten minutes
   const live = () => states.views().map(([id]) => id);
   check(0);
   check(IDLE_VIEW_MS - 1);
-  assert.deepEqual(live(), ["idle", "followed", "reading", "running"]);
+  assert.deepEqual(live(), ["idle", "followed", "reading", "swr-reading", "running"]);
   check(IDLE_VIEW_MS);
-  assert.deepEqual(live(), ["followed", "reading", "running"]);
+  assert.deepEqual(live(), ["followed", "reading", "swr-reading", "running"]);
   assert.deepEqual(Object.keys(states.get("idle") ?? {}).sort(), ["harnessId", "viewOrigin"]);
   assert.equal(states.get("idle")?.viewOrigin, (views.idle?.log.lastSeq ?? 0) + 2);
   // Leaving starts the ten minutes; time spent followed does not count.
@@ -88,8 +92,14 @@ it("drops only the views that stayed unfollowed, unread and idle for ten minutes
   // A browser that opens and leaves between two checks is seen by its read.
   defined(states.get("followed")).historyReadAt = start + IDLE_VIEW_MS + 5;
   check(2 * IDLE_VIEW_MS + 4);
-  assert.deepEqual(live(), ["followed", "reading", "running"]);
+  assert.deepEqual(live(), ["followed", "reading", "swr-reading", "running"]);
   check(2 * IDLE_VIEW_MS + 5);
+  assert.deepEqual(live(), ["reading", "swr-reading", "running"]);
+  // Once the in-flight SWR reading settles, the view becomes eligible for idle eviction.
+  delete defined(states.get("swr-reading")).reading;
+  delete defined(states.get("swr-reading")).swrReading;
+  check(2 * IDLE_VIEW_MS + 6);
+  check(3 * IDLE_VIEW_MS + 6);
   assert.deepEqual(live(), ["reading", "running"]);
 });
 

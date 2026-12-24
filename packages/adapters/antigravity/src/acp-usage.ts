@@ -18,7 +18,7 @@ import {
   type AntigravityRequestMetadata,
 } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
-import type { AntigravityAppDataDir } from "./native-app-data.js";
+import { antigravityStoreRoot, type AntigravityAppDataDir } from "./native-app-data.js";
 
 export interface AntigravitySessionUsageTrackerOptions {
   nativeSessionId: string;
@@ -179,6 +179,7 @@ export class AntigravitySessionUsageTracker {
   readonly #dbPath: string;
   readonly #nativeSessionId: string;
   readonly #home: string;
+  readonly #appDataDir: AntigravityAppDataDir;
   #timingTurn: TimingTurn = { startedAtMs: 0 };
   readonly #consumed = new Map<number, HostUsageRequest>();
   readonly #requests = new Map<number, HostUsageRequest>();
@@ -206,17 +207,16 @@ export class AntigravitySessionUsageTracker {
   constructor(options: AntigravitySessionUsageTrackerOptions) {
     this.#nativeSessionId = options.nativeSessionId;
     this.#home = options.homedir;
+    this.#appDataDir = options.appDataDir ?? "antigravity-cli";
     this.#expectedInitialTurns = options.expectedInitialTurns ?? 0;
     this.#activeModel = normalizeAntigravityUsageModel(options.activeModel).model;
     this.#dbPath = nativeConversationDbPath(
       options.nativeSessionId,
       options.homedir,
-      options.appDataDir,
+      this.#appDataDir,
     );
     this.#file = path.join(
-      options.homedir,
-      ".gemini",
-      "antigravity-cli",
+      antigravityStoreRoot(options.homedir, this.#appDataDir),
       "brain",
       options.nativeSessionId,
       ".system_generated",
@@ -727,6 +727,7 @@ export class AntigravitySessionUsageTracker {
           this.#home,
           result.steps,
           needed,
+          this.#appDataDir,
         );
         if (dbFingerprint !== null && result.metadata !== null) {
           this.#metadataFingerprint = dbFingerprint;

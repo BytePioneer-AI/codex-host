@@ -292,8 +292,13 @@ async function listTranscripts(
     const inspected = await Promise.all(
       batch.map(async (entry) => {
         const file = transcriptPath(brainRoot, entry.name);
-        const fileFingerprint = await transcriptFingerprint(file);
-        return fileFingerprint ? { id: file, conversationId: entry.name, fileFingerprint } : null;
+        try {
+          const fileFingerprint = await transcriptFingerprint(file);
+          return fileFingerprint ? { id: file, conversationId: entry.name, fileFingerprint } : null;
+        } catch {
+          // One unreadable Conversation must not hide other stores or Conversations.
+          return null;
+        }
       }),
     );
     for (const source of inspected) {
@@ -438,29 +443,61 @@ export function createAntigravityUsageStatistics(
 
   return Object.freeze({
     async listSources(signal: AbortSignal): Promise<HarnessUsageSource[]> {
-      const listedStores = await Promise.all(
+      const listedStores = await Promise.allSettled(
         stores.map(async (store) => ({
           store,
           transcripts: await listTranscripts(store.brainRoot, signal),
         })),
       );
+      signal.throwIfAborted();
       const nextListed = new Map<string, ListedSourceState>();
       const sources: HarnessUsageSource[] = [];
-      const seen = new Set<string>();
-      for (const { store, transcripts } of listedStores) {
+      const seenConversationIds = new Set<string>();
+      let successfulStoreCount = 0;
+      let firstStoreError: unknown;
+      const failedStores: Array<{ store: (typeof stores)[number] }> = [];
+      for (const [index, result] of listedStores.entries()) {
+        if (result.status === "rejected") {
+          firstStoreError ??= result.reason;
+          const failedStore = stores[index];
+          if (failedStore) failedStores.push({ store: failedStore });
+          continue;
+        }
+        successfulStoreCount += 1;
+        const { store, transcripts } = result.value;
         const summaries =
           transcripts.length > 0
             ? await loadSummaries(store.summaryDbPath, signal)
             : new Map<string, ConversationSummaryMetadata>();
         for (const { id, conversationId, fileFingerprint } of transcripts) {
-          if (seen.has(id)) continue;
-          seen.add(id);
+          // The CLI store is ordered first and remains authoritative when Desktop
+          // contains a copied Conversation with the same native UUID.
+          if (seenConversationIds.has(conversationId)) continue;
+          seenConversationIds.add(conversationId);
           const summary = summaries.get(conversationId);
           const cwd = summary?.cwd;
           const title = summary?.title;
           nextListed.set(id, { fileFingerprint, cwd, title, summaryDbPath: store.summaryDbPath });
           sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd, title) });
         }
+      }
+      // Preserve a previously listed source after a transient store failure. Current
+      // successful stores have already won duplicate UUIDs at this point.
+      for (const { store } of failedStores) {
+        for (const [id, state] of listed) {
+          if (!id.startsWith(`${store.brainRoot}${path.sep}`)) continue;
+          const conversationId = conversationIdFromTranscript(id);
+          if (seenConversationIds.has(conversationId)) continue;
+          seenConversationIds.add(conversationId);
+          nextListed.set(id, state);
+          sources.push({
+            id,
+            fingerprint: combineFingerprint(state.fileFingerprint, state.cwd, state.title),
+          });
+        }
+      }
+      if (sources.length === 0 && successfulStoreCount === 0 && firstStoreError) {
+        throw firstStoreError;
       }
       listed = nextListed;
       return sources;

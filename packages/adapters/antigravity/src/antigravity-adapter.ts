@@ -1449,6 +1449,7 @@ export class AntigravitySession implements HarnessSession {
         nativeSessionId,
         antigravityHome(this.#options.environment),
         { promptWindows },
+        appDataDirFromNativeRef(nativeRef),
       );
       if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
       const turns = projectReplayedEventsToTurns({

@@ -119,12 +119,13 @@ export class AntigravityWakeObserver {
       if (fingerprint !== this.#lastFingerprint) {
         this.#pollAttempt = 0;
       }
-      const { nativeSessionId, home, cwd, outputLimit } = this.options;
+      const { nativeSessionId, home, cwd, outputLimit, appDataDir } = this.options;
       const promptWindows = await this.options.promptWindows?.();
       const { events, eventTimestamps, wakeWatermark } = await this.#readHistory(
         nativeSessionId,
         home,
         promptWindows ? { promptWindows } : undefined,
+        appDataDir,
       );
       if (this.#closed || !this.options.canPublish()) return;
       if (fingerprint !== null) this.#lastFingerprint = fingerprint;

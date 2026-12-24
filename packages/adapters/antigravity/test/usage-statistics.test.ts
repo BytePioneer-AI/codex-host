@@ -308,6 +308,31 @@ describe("Antigravity usage statistics", () => {
     ]);
   });
 
+  it("keeps the CLI transcript authoritative when a Desktop copy has the same UUID", async () => {
+    const id = "shared-session";
+    const cliFile = await transcript(id, [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 12, output_tokens: 3 }),
+    ]);
+    await desktopTranscript(id, [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 99, output_tokens: 99 }),
+    ]);
+    const sources = await createAntigravityUsageStatistics(environment()).listSources(signal);
+    expect(sources.map(({ id: source }) => source)).toEqual([cliFile]);
+    expect(await createAntigravityUsageStatistics(environment()).readSource(cliFile, signal)).toMatchObject([
+      { inputTokens: 12, outputTokens: 3, sessionId: id },
+    ]);
+  });
+
+  it("keeps CLI usage available when the Desktop brain store cannot be listed", async () => {
+    const file = await transcript("cli-healthy", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 12, output_tokens: 3 }),
+    ]);
+    await mkdir(path.join(home, ".gemini"), { recursive: true });
+    await writeFile(path.join(home, ".gemini", "antigravity"), "not a directory");
+    const sources = await createAntigravityUsageStatistics(environment()).listSources(signal);
+    expect(sources.map(({ id }) => id)).toEqual([file]);
+  });
+
   it("rejects a transcript appended after listing and reads it once listed again", async () => {
     const file = await transcript("conv-live", [
       request(1, "2026-09-01T08:00:01Z", {

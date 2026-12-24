@@ -257,6 +257,18 @@ describe("Antigravity read-only Session import", () => {
     if (resolved.ok) expect(resolved.value.nativeRef.locator).toBeUndefined();
   });
 
+  it("keeps the source selected during listing when a duplicate changes stores", async () => {
+    const id = await desktopConversation();
+    const listed = await discovery.listCandidates();
+    expect(listed).toMatchObject({ ok: true, value: [{ nativeSessionId: id }] });
+    await conversation({ conversation_id: id, title: "CLI replacement" });
+    const resolved = await discovery.resolveCandidate(id);
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: { nativeRef: { nativeSessionId: id, locator: { appDataDir: "antigravity" } } },
+    });
+  });
+
   it("falls through an invalid CLI copy when resolving a Desktop candidate", async () => {
     const id = await desktopConversation();
     await conversation({ conversation_id: id }, false);

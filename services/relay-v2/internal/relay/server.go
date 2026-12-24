@@ -65,9 +65,10 @@ type Server struct {
 	activeConns atomic.Int64
 	wg          sync.WaitGroup
 
-	stats      *StatsLedger
-	policy     *PolicyManager
-	nodes      *NodeCatalog
+	stats           *StatsLedger
+	policy          *PolicyManager
+	accountVerifier *AccountTokenVerifier
+	nodes           *NodeCatalog
 	apns       *APNSGateway
 	statusPath string
 	stopFlush  chan struct{}
@@ -116,8 +117,15 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.SoftBandwidthBps < 0 {
 		return nil, fmt.Errorf("soft bandwidth must be non-negative")
 	}
+	if cfg.AccountDailyQuotaBytes < 0 {
+		return nil, fmt.Errorf("account daily quota must be non-negative")
+	}
 	cfg.normalize()
 	if err := ValidateBillingDay(cfg.BillingDay); err != nil {
+		return nil, err
+	}
+	accountVerifier, err := NewAccountTokenVerifier(cfg.AccountPubkeys, cfg.AccountIssuer, cfg.Now)
+	if err != nil {
 		return nil, err
 	}
 	statusPath, err := NormalizeStatusPath(cfg.StatusPath)
@@ -132,7 +140,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy, err := NewPolicyManager(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.BillingDay, cfg.Now)
+	policy, err := NewPolicyManagerWithAccountQuota(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.AccountDailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.BillingDay, cfg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +158,15 @@ func NewServer(cfg Config) (*Server, error) {
 				return true
 			},
 		},
-		hosts:          make(map[string]*hostSession),
-		hostPairCounts: make(map[string]int),
-		pendingPairs:   make(map[string]*pendingPair),
-		activePairs:    make(map[*activePair]struct{}),
-		stats:          stats,
-		policy:         policy,
-		statusPath:     statusPath,
-		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
+		hosts:           make(map[string]*hostSession),
+		hostPairCounts:  make(map[string]int),
+		pendingPairs:    make(map[string]*pendingPair),
+		activePairs:     make(map[*activePair]struct{}),
+		stats:           stats,
+		policy:          policy,
+		accountVerifier: accountVerifier,
+		statusPath:      statusPath,
+		embeddedCache:   preloadEmbeddedAssets(cfg.EmbeddedWebFS),
 	}
 
 	nodesCatalog, err := NewNodeCatalog(cfg.NodesFile, cfg.Now, s.logOperationalError)
@@ -346,6 +355,65 @@ func (s *Server) broadcastSoftDrain() {
 	}(sockets)
 }
 
+// SetAccountPubkeys hot-rotates the Ed25519 public keys used to verify relayTokens.
+func (s *Server) SetAccountPubkeys(spec string) error {
+	if s.accountVerifier == nil {
+		return nil
+	}
+	return s.accountVerifier.SetPubkeys(spec)
+}
+
+func quotaSubjectForHost(hostID string) string {
+	if hostID == "" {
+		return ""
+	}
+	return "h:" + hostID
+}
+
+func quotaSubjectForUser(userID string) string {
+	if userID == "" {
+		return ""
+	}
+	return "u:" + userID
+}
+
+func (s *Server) resolveQuotaTarget(hostID string, host *hostSession, clientAuth *AccountClaims) (subject string, dailyQuota int64, rateLimit int64, tier string) {
+	if claims, ok := host.getAccountAuth(); ok {
+		daily := claims.DailyQuotaBytes
+		if daily <= 0 {
+			daily = s.policy.AccountDailyQuotaBytes()
+		}
+		rate := claims.RateBytesPerSec
+		if rate <= 0 {
+			rate = s.policy.RateBytesPerSec()
+		}
+		return quotaSubjectForUser(claims.UserID), daily, rate, claims.Tier
+	}
+	if clientAuth != nil && clientAuth.UserID != "" {
+		daily := clientAuth.DailyQuotaBytes
+		if daily <= 0 {
+			daily = s.policy.AccountDailyQuotaBytes()
+		}
+		rate := clientAuth.RateBytesPerSec
+		if rate <= 0 {
+			rate = s.policy.RateBytesPerSec()
+		}
+		return quotaSubjectForUser(clientAuth.UserID), daily, rate, clientAuth.Tier
+	}
+	return quotaSubjectForHost(hostID), s.policy.DailyQuotaBytes(), s.policy.RateBytesPerSec(), ""
+}
+
+func (s *Server) resolvePairQuotaTarget(p *activePair) (subject string, dailyQuota int64, rateLimit int64, tier string) {
+	if p == nil {
+		return "", 0, 0, ""
+	}
+	return s.resolveQuotaTarget(p.hostID, p.hostSession, p.clientAuth)
+}
+
+func (s *Server) isSubjectDailyQuotaExceeded(subject string, dailyQuota int64) bool {
+	return dailyQuota > 0 && subject != "" && s.stats.SubjectTodayBytes(subject) >= dailyQuota
+}
+
 func (s *Server) closeActivePairsForMonthlyQuota(exclude *activePair) {
 	s.mu.Lock()
 	var toClose []*activePair
@@ -359,23 +427,30 @@ func (s *Server) closeActivePairsForMonthlyQuota(exclude *activePair) {
 	s.closeQuotaPairs(toClose, "monthly_quota_exceeded")
 }
 
-func (s *Server) closeActivePairsForHostDailyQuota(hostID string, exclude *activePair) {
-	if hostID == "" {
+func (s *Server) closeActivePairsForDailyQuotaSubject(subject string, exclude *activePair) {
+	if subject == "" {
 		return
 	}
 	s.mu.Lock()
 	var toClose []*activePair
 	for p := range s.activePairs {
-		if p == exclude || p.hostID != hostID {
+		if p == exclude {
 			continue
 		}
-		toClose = append(toClose, p)
+		pairSubj, _, _, _ := s.resolvePairQuotaTarget(p)
+		if pairSubj == subject {
+			toClose = append(toClose, p)
+		}
 	}
 	s.mu.Unlock()
-	s.closeQuotaPairs(toClose, "daily_quota_exceeded")
+	s.closeQuotaPairsForSubject(toClose, subject, "daily_quota_exceeded")
 }
 
 func (s *Server) closeQuotaPairs(pairs []*activePair, reason string) {
+	s.closeQuotaPairsForSubject(pairs, "", reason)
+}
+
+func (s *Server) closeQuotaPairsForSubject(pairs []*activePair, subject, reason string) {
 	if len(pairs) == 0 {
 		return
 	}
@@ -385,7 +460,11 @@ func (s *Server) closeQuotaPairs(pairs []*activePair, reason string) {
 	}
 	jobs := make(chan *activePair, len(pairs))
 	for _, p := range pairs {
-		s.stats.RecordQuotaRejected(p.hostID)
+		subj := subject
+		if subj == "" {
+			subj, _, _, _ = s.resolvePairQuotaTarget(p)
+		}
+		s.stats.RecordSubjectQuotaRejected(p.hostID, subj)
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -512,29 +591,27 @@ func (s *Server) DisconnectHost(hostID string, code int, reason string) {
 func (s *Server) EnforceActiveQuotas() {
 	s.syncSoftDrainState()
 	monthlyExceeded := s.isMonthlyQuotaExceeded()
-	dailyQuota := s.policy.DailyQuotaBytes()
-	if !monthlyExceeded && dailyQuota <= 0 {
-		return
-	}
 
 	type pairClose struct {
-		pair   *activePair
-		reason string
+		pair    *activePair
+		subject string
+		reason  string
 	}
 	var toClose []pairClose
 
 	s.mu.Lock()
 	for p := range s.activePairs {
+		subj, dailyQuota, _, _ := s.resolvePairQuotaTarget(p)
 		if monthlyExceeded {
-			toClose = append(toClose, pairClose{pair: p, reason: "monthly_quota_exceeded"})
-		} else if dailyQuota > 0 && s.stats.HostTodayBytes(p.hostID) >= dailyQuota {
-			toClose = append(toClose, pairClose{pair: p, reason: "daily_quota_exceeded"})
+			toClose = append(toClose, pairClose{pair: p, subject: subj, reason: "monthly_quota_exceeded"})
+		} else if dailyQuota > 0 && s.stats.SubjectTodayBytes(subj) >= dailyQuota {
+			toClose = append(toClose, pairClose{pair: p, subject: subj, reason: "daily_quota_exceeded"})
 		}
 	}
 	s.mu.Unlock()
 
 	for _, item := range toClose {
-		s.stats.RecordQuotaRejected(item.pair.hostID)
+		s.stats.RecordSubjectQuotaRejected(item.pair.hostID, item.subject)
 		if item.pair.cancel != nil {
 			item.pair.cancel()
 		}

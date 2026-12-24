@@ -6392,4 +6392,100 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       else globalThis.__CODEXHOST_RELAY_V2__ = prevGlobal;
     }
   });
+
+  it("renders gentle bilingual daily quota prompt on 4429 daily_quota_exceeded without numeric limits", async () => {
+    const { ShellApp } = await import("./boot.js");
+    const { CLOSE_CODE_TOO_MANY } = await import("./mux.js");
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    const prevDoc = globalThis.document;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    const quotaRoot = {
+      onclick: null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => true,
+    };
+    let renderedHtml = "";
+    Object.defineProperty(quotaRoot, "innerHTML", {
+      get: () => renderedHtml,
+      set: (v) => {
+        renderedHtml = String(v);
+      },
+    });
+    globalThis.document = {
+      documentElement: { lang: "en" },
+      title: "",
+      getElementById(id) {
+        return id === "shell-root" ? quotaRoot : null;
+      },
+    };
+    try {
+      const hostId = "abcdefghijklmnopqrstuvwxyz";
+      const goodKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+      for (const tc of [
+        {
+          lang: "zh",
+          title: "今日中转额度已达上限",
+          desc: "今天通过官方中转传输的数据已达上限，明天会自动恢复。你可以登录账号获取更高额度，或切换局域网 / 自建中转继续使用。",
+        },
+        {
+          lang: "en",
+          title: "Daily relay limit reached",
+          desc: "Today's official relay usage has reached its limit and will reset tomorrow. Sign in for a higher allowance, or switch to LAN / a self-hosted relay to continue.",
+        },
+      ]) {
+        renderedHtml = "";
+        class DailyQuotaWs {
+          constructor() {
+            this.readyState = 1;
+            queueMicrotask(() => {
+              this.readyState = 3;
+              this.onclose?.({ code: CLOSE_CODE_TOO_MANY, reason: "daily_quota_exceeded" });
+            });
+          }
+          close() {}
+        }
+        const quotaApp = new ShellApp({ root: quotaRoot, WebSocketImpl: DailyQuotaWs });
+        quotaApp.connect({
+          hostId,
+          relayUrl: "https://ws.chost.dev",
+          key: goodKey,
+          pin: "",
+          trustDomain: "official",
+          ephemeral: true,
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        quotaRoot.onclick?.({
+          target: {
+            closest: (sel) =>
+              sel === "[data-action]"
+                ? {
+                    getAttribute: (name) =>
+                      name === "data-action"
+                        ? "set-lang"
+                        : name === "data-lang"
+                          ? tc.lang
+                          : null,
+                  }
+                : null,
+          },
+        });
+        assert.ok(renderedHtml.includes(tc.title), `missing ${tc.lang} quota title`);
+        assert.ok(renderedHtml.includes(tc.desc), `missing ${tc.lang} quota desc`);
+        assert.ok(!/\b\d+\s*(?:GB|MB|GiB|MiB)\b/i.test(renderedHtml), "must not show numeric quota");
+        quotaApp.session?.close();
+        quotaApp.session = null;
+      }
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  });
 });

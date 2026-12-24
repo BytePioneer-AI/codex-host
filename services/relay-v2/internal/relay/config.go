@@ -41,10 +41,15 @@ type Config struct {
 	SoftBandwidthBps int64
 
 	// Traffic protection defaults (0 = unlimited).
-	MonthlyQuotaBytes int64
-	DailyQuotaBytes   int64
-	RateBytesPerSec   int64
-	BillingDay        int // UTC billing-cycle start day (1..28; 0 defaults to 1)
+	MonthlyQuotaBytes      int64
+	DailyQuotaBytes        int64
+	AccountDailyQuotaBytes int64
+	RateBytesPerSec        int64
+	BillingDay             int // UTC billing-cycle start day (1..28; 0 defaults to 1)
+
+	// Offline Ed25519 verification for optional account relayTokens.
+	AccountPubkeys string
+	AccountIssuer  string
 
 	// Protected admin API and aggregate-only status page options.
 	AdminListen    string
@@ -92,6 +97,7 @@ func DefaultConfig() Config {
 		MaxClientsPerHost:  DefaultMaxClientsHost,
 		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
 		BillingDay:         DefaultBillingDay,
+		AccountIssuer:      DefaultAccountIssuer,
 		APNSTopic:          DefaultAPNSTopic,
 		APNSAllowSandbox:   true,
 		RegisterTimeout:    10 * time.Second,
@@ -148,6 +154,9 @@ func (c *Config) normalize() {
 	}
 	if c.BillingDay == 0 {
 		c.BillingDay = DefaultBillingDay
+	}
+	if strings.TrimSpace(c.AccountIssuer) == "" {
+		c.AccountIssuer = DefaultAccountIssuer
 	}
 	if strings.TrimSpace(c.APNSTopic) == "" {
 		c.APNSTopic = DefaultAPNSTopic

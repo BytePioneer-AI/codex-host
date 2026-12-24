@@ -119,10 +119,11 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 }
 
 type policyUpdateRequest struct {
-	RateBytesPerSec   *int64 `json:"rateBytesPerSec"`
-	DailyQuotaBytes   *int64 `json:"dailyQuotaBytes"`
-	MonthlyQuotaBytes *int64 `json:"monthlyQuotaBytes"`
-	BillingDay        *int   `json:"billingDay"`
+	RateBytesPerSec        *int64 `json:"rateBytesPerSec"`
+	DailyQuotaBytes        *int64 `json:"dailyQuotaBytes"`
+	AccountDailyQuotaBytes *int64 `json:"accountDailyQuotaBytes"`
+	MonthlyQuotaBytes      *int64 `json:"monthlyQuotaBytes"`
+	BillingDay             *int   `json:"billingDay"`
 }
 
 func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +148,10 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSONError(w, http.StatusBadRequest, "dailyQuotaBytes must be >= 0")
 		return
 	}
+	if req.AccountDailyQuotaBytes != nil && *req.AccountDailyQuotaBytes < 0 {
+		writeAdminJSONError(w, http.StatusBadRequest, "accountDailyQuotaBytes must be >= 0")
+		return
+	}
 	if req.MonthlyQuotaBytes != nil && *req.MonthlyQuotaBytes < 0 {
 		writeAdminJSONError(w, http.StatusBadRequest, "monthlyQuotaBytes must be >= 0")
 		return
@@ -159,9 +164,10 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.adminPolicyMu.Lock()
-	updated, err := s.policy.UpdateLimitsAndRun(
+	updated, err := s.policy.UpdateLimitsWithAccountAndRun(
 		req.RateBytesPerSec,
 		req.DailyQuotaBytes,
+		req.AccountDailyQuotaBytes,
 		req.MonthlyQuotaBytes,
 		req.BillingDay,
 		func(committed PolicySnapshot) {

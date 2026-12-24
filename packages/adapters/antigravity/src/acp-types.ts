@@ -7,6 +7,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import type { HarnessErrorCode } from "@codexhost/harness-adapter";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 
 export const ANTIGRAVITY_HARNESS_ID = "antigravity" as const;
 export const ANTIGRAVITY_MIN_ACP_VERSION = "1.5.8";
@@ -178,6 +179,7 @@ export interface AntigravityAcpTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
+  appDataDir?: AntigravityAppDataDir;
   initializeTimeoutMs?: number;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;

@@ -18,10 +18,12 @@ import {
   type AntigravityRequestMetadata,
 } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 
 export interface AntigravitySessionUsageTrackerOptions {
   nativeSessionId: string;
   homedir: string;
+  appDataDir?: AntigravityAppDataDir;
   expectedInitialTurns?: number;
   activeModel?: string;
 }
@@ -206,7 +208,11 @@ export class AntigravitySessionUsageTracker {
     this.#home = options.homedir;
     this.#expectedInitialTurns = options.expectedInitialTurns ?? 0;
     this.#activeModel = normalizeAntigravityUsageModel(options.activeModel).model;
-    this.#dbPath = nativeConversationDbPath(options.nativeSessionId, options.homedir);
+    this.#dbPath = nativeConversationDbPath(
+      options.nativeSessionId,
+      options.homedir,
+      options.appDataDir,
+    );
     this.#file = path.join(
       options.homedir,
       ".gemini",

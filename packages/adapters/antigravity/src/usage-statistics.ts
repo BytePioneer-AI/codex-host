@@ -21,6 +21,11 @@ import {
 
 import { hasImplicitZeroCacheWrite, normalizeAntigravityUsageModel } from "./acp-usage.js";
 import { nativeBrainRoot, nativeConversationSummariesDbPath } from "./fork.js";
+import {
+  DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+  DESKTOP_ANTIGRAVITY_APP_DATA_DIR,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
 
 function count(value: unknown): number | null {
@@ -359,6 +364,7 @@ interface ListedSourceState {
   fileFingerprint: string;
   cwd: string | undefined;
   title: string | undefined;
+  summaryDbPath: string;
 }
 
 /** Read-only access to agy's own transcripts; never starts agy or calls its Language Server. */
@@ -366,69 +372,95 @@ export function createAntigravityUsageStatistics(
   environment: NodeJS.ProcessEnv,
 ): HarnessUsageStatisticsCapability {
   const home = antigravityHome(environment);
-  const brainRoot = nativeBrainRoot(home);
-  const summaryDbPath = nativeConversationSummariesDbPath(home);
+  const stores = [DEFAULT_ANTIGRAVITY_APP_DATA_DIR, DESKTOP_ANTIGRAVITY_APP_DATA_DIR].map(
+    (appDataDir: AntigravityAppDataDir) => ({
+      appDataDir,
+      brainRoot: nativeBrainRoot(home, appDataDir),
+      summaryDbPath: nativeConversationSummariesDbPath(home, appDataDir),
+    }),
+  );
   /** Fingerprints and resolved conversation metadata of the latest listing. */
   let listed = new Map<string, ListedSourceState>();
-  let summaryCache: {
-    dbFingerprint: string;
-    summaries: Map<string, ConversationSummaryMetadata>;
-  } | null = null;
-  let summaryLoading: {
-    dbFingerprint: string;
-    signal: AbortSignal;
-    promise: Promise<Map<string, ConversationSummaryMetadata>>;
-  } | null = null;
+  const summaryCaches = new Map<
+    string,
+    {
+      dbFingerprint: string;
+      summaries: Map<string, ConversationSummaryMetadata>;
+    }
+  >();
+  const summaryLoadings = new Map<
+    string,
+    {
+      dbFingerprint: string;
+      signal: AbortSignal;
+      promise: Promise<Map<string, ConversationSummaryMetadata>>;
+    }
+  >();
 
   async function loadSummaries(
+    summaryDbPath: string,
     signal: AbortSignal,
   ): Promise<Map<string, ConversationSummaryMetadata>> {
     signal.throwIfAborted();
     const dbFingerprint = await readNativeDbFingerprint(summaryDbPath);
     signal.throwIfAborted();
-    if (dbFingerprint !== null && summaryCache?.dbFingerprint === dbFingerprint) {
-      return summaryCache.summaries;
-    }
     if (
       dbFingerprint !== null &&
-      summaryLoading?.dbFingerprint === dbFingerprint &&
-      summaryLoading.signal === signal
+      summaryCaches.get(summaryDbPath)?.dbFingerprint === dbFingerprint
     ) {
-      return summaryLoading.promise;
+      return summaryCaches.get(summaryDbPath)?.summaries ?? new Map();
+    }
+    const loading = summaryLoadings.get(summaryDbPath);
+    if (
+      dbFingerprint !== null &&
+      loading?.dbFingerprint === dbFingerprint &&
+      loading.signal === signal
+    ) {
+      return loading.promise;
     }
     const promise = readSummaryMetadata(summaryDbPath, environment, signal).then((result) => {
       if (result.cacheable && dbFingerprint !== null) {
-        summaryCache = { dbFingerprint, summaries: result.summaries };
+        summaryCaches.set(summaryDbPath, { dbFingerprint, summaries: result.summaries });
       } else {
-        summaryCache = null;
+        summaryCaches.delete(summaryDbPath);
       }
       return result.summaries;
     });
     if (dbFingerprint === null) return promise;
     const entry = { dbFingerprint, signal, promise };
-    summaryLoading = entry;
+    summaryLoadings.set(summaryDbPath, entry);
     try {
       return await promise;
     } finally {
-      if (summaryLoading === entry) summaryLoading = null;
+      if (summaryLoadings.get(summaryDbPath) === entry) summaryLoadings.delete(summaryDbPath);
     }
   }
 
   return Object.freeze({
     async listSources(signal: AbortSignal): Promise<HarnessUsageSource[]> {
-      const transcripts = await listTranscripts(brainRoot, signal);
-      const summaries =
-        transcripts.length > 0
-          ? await loadSummaries(signal)
-          : new Map<string, ConversationSummaryMetadata>();
+      const listedStores = await Promise.all(
+        stores.map(async (store) => ({
+          store,
+          transcripts: await listTranscripts(store.brainRoot, signal),
+        })),
+      );
       const nextListed = new Map<string, ListedSourceState>();
       const sources: HarnessUsageSource[] = [];
-      for (const { id, conversationId, fileFingerprint } of transcripts) {
-        const summary = summaries.get(conversationId);
-        const cwd = summary?.cwd;
-        const title = summary?.title;
-        nextListed.set(id, { fileFingerprint, cwd, title });
-        sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd, title) });
+      const seen = new Set<string>();
+      for (const { store, transcripts } of listedStores) {
+        const summaries =
+          transcripts.length > 0
+            ? await loadSummaries(store.summaryDbPath, signal)
+            : new Map<string, ConversationSummaryMetadata>();
+        for (const { id, conversationId, fileFingerprint } of transcripts) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const summary = summaries.get(conversationId);
+          const cwd = summary?.cwd;
+          const title = summary?.title;
+          nextListed.set(id, { fileFingerprint, cwd, title, summaryDbPath: store.summaryDbPath });
+          sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd, title) });
+        }
       }
       listed = nextListed;
       return sources;
@@ -442,7 +474,10 @@ export function createAntigravityUsageStatistics(
         cwd = expected.cwd;
         title = expected.title;
       } else {
-        const summary = (await loadSummaries(signal)).get(sessionId);
+        const store = stores.find(({ brainRoot }) => id.startsWith(`${brainRoot}${path.sep}`));
+        const summary = store
+          ? (await loadSummaries(store.summaryDbPath, signal)).get(sessionId)
+          : undefined;
         cwd = summary?.cwd;
         title = summary?.title;
       }
@@ -473,7 +508,7 @@ export function createAntigravityUsageStatistics(
             "Antigravity transcript changed while reading; refresh to retry",
           );
         }
-        const currentSummary = (await loadSummaries(signal)).get(sessionId);
+        const currentSummary = (await loadSummaries(expected.summaryDbPath, signal)).get(sessionId);
         if (currentSummary?.cwd !== expected.cwd || currentSummary?.title !== expected.title) {
           throw new HarnessUsageSourceChangedError(
             "Antigravity conversation metadata changed while reading; refresh to retry",

@@ -13,6 +13,8 @@ let home: string;
 let root: string;
 let cwd: string;
 let summaries: string;
+let desktopRoot: string;
+let desktopSummaries: string;
 let discovery: AntigravitySessionImport;
 
 beforeEach(async () => {
@@ -20,6 +22,8 @@ beforeEach(async () => {
   root = path.join(home, ".gemini", "antigravity-cli");
   cwd = path.join(home, "workspace with spaces");
   summaries = path.join(root, "conversation_summaries.db");
+  desktopRoot = path.join(home, ".gemini", "antigravity");
+  desktopSummaries = path.join(desktopRoot, "conversation_summaries.db");
   await mkdir(cwd, { recursive: true });
   discovery = new AntigravitySessionImport({ HOME: home, USERPROFILE: home });
 });
@@ -40,6 +44,36 @@ async function store(): Promise<void> {
   } finally {
     db.close();
   }
+}
+
+async function desktopConversation(): Promise<string> {
+  await mkdir(path.join(desktopRoot, "conversations"), { recursive: true });
+  const id = randomUUID();
+  const db = new DatabaseSync(desktopSummaries);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER,
+      last_modified_time TEXT, workspace_uris TEXT, status TEXT,
+      parent_conversation_id TEXT, killed INTEGER
+    )`);
+    db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      id,
+      "Desktop conversation",
+      "",
+      1,
+      "2026-12-24 15:19:32.602201+00:00",
+      JSON.stringify([pathToFileURL(cwd).href]),
+      "CASCADE_RUN_STATUS_IDLE",
+      "",
+      0,
+    );
+  } finally {
+    db.close();
+  }
+  const native = new DatabaseSync(path.join(desktopRoot, "conversations", `${id}.db`));
+  native.exec("CREATE TABLE trajectory (id TEXT)");
+  native.close();
+  return id;
 }
 
 async function conversation(
@@ -197,6 +231,40 @@ describe("Antigravity read-only Session import", () => {
     expect(await discovery.listCandidates()).toMatchObject({ ok: true });
     expect(await discovery.resolveCandidate(id)).toMatchObject({ ok: true });
     expect(await Promise.all([readFile(summaries), readFile(native)])).toEqual(before);
+  });
+
+  it("discovers Desktop sessions and stores their app-data locator", async () => {
+    const id = await desktopConversation();
+    const result = await discovery.listCandidates();
+    expect(result).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: id, title: "Desktop conversation" }],
+    });
+    const resolved = await discovery.resolveCandidate(id);
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: { nativeRef: { nativeSessionId: id, locator: { appDataDir: "antigravity" } } },
+    });
+  });
+
+  it("deduplicates a UUID present in both stores using the CLI-first source", async () => {
+    const id = await desktopConversation();
+    await conversation({ conversation_id: id, title: "CLI copy" });
+    const result = await discovery.listCandidates();
+    expect(result).toMatchObject({ ok: true, value: [{ nativeSessionId: id, title: "CLI copy" }] });
+    const resolved = await discovery.resolveCandidate(id);
+    expect(resolved).toMatchObject({ ok: true, value: { nativeRef: { nativeSessionId: id } } });
+    if (resolved.ok) expect(resolved.value.nativeRef.locator).toBeUndefined();
+  });
+
+  it("falls through an invalid CLI copy when resolving a Desktop candidate", async () => {
+    const id = await desktopConversation();
+    await conversation({ conversation_id: id }, false);
+    const resolved = await discovery.resolveCandidate(id);
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: { nativeRef: { nativeSessionId: id, locator: { appDataDir: "antigravity" } } },
+    });
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

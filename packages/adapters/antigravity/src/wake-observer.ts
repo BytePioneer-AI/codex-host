@@ -4,6 +4,7 @@ import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
 import { readNativeHistory } from "./native-replay.js";
 import type { AntigravityPromptWindow } from "./prompt-windows.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 
 export const WAKE_COMMIT_POLL_DELAYS_MS = [150, 250, 400, 600, 1000] as const;
 const COMMIT_WAIT_MS = 10_000;
@@ -28,6 +29,7 @@ export class AntigravityWakeObserver {
       nativeSessionId: string;
       cwd: string;
       home: string;
+      appDataDir?: AntigravityAppDataDir;
       cursor: number;
       outputLimit: number | undefined;
       canPublish(): boolean;
@@ -43,7 +45,11 @@ export class AntigravityWakeObserver {
     },
   ) {
     this.#cursor = options.cursor;
-    this.#dbPath = nativeConversationDbPath(options.nativeSessionId, options.home);
+    this.#dbPath = nativeConversationDbPath(
+      options.nativeSessionId,
+      options.home,
+      options.appDataDir,
+    );
     this.#readHistory = options.readHistory ?? readNativeHistory;
     this.#pollDelaysMs =
       options.pollDelaysMs && options.pollDelaysMs.length > 0

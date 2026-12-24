@@ -26,6 +26,10 @@ function brain(...segments: string[]): string {
   return path.join(home, ".gemini", "antigravity-cli", "brain", ...segments);
 }
 
+function desktopBrain(...segments: string[]): string {
+  return path.join(home, ".gemini", "antigravity", "brain", ...segments);
+}
+
 /** Step records shaped like Antigravity CLI 1.4.6 transcripts; text fields are placeholders. */
 function step(index: number, type: string, fields: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -52,6 +56,16 @@ async function transcript(
   file = "transcript.jsonl",
 ): Promise<string> {
   const target = path.join(brain(conversationId, ".system_generated", "logs"), file);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, `${lines.join("\n")}\n`);
+  return target;
+}
+
+async function desktopTranscript(conversationId: string, lines: string[]): Promise<string> {
+  const target = path.join(
+    desktopBrain(conversationId, ".system_generated", "logs"),
+    "transcript.jsonl",
+  );
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, `${lines.join("\n")}\n`);
   return target;
@@ -281,6 +295,17 @@ describe("Antigravity usage statistics", () => {
     expect(sources.map(({ id }) => id)).toEqual([file]);
     expect(sources[0]?.fingerprint).toMatch(/^\d+:\d+:[\d.]+$/u);
     await expect(statistics.listSources(AbortSignal.abort())).rejects.toThrow();
+  });
+
+  it("includes Desktop transcripts in machine-wide usage statistics", async () => {
+    const file = await desktopTranscript("desktop-usage", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 12, output_tokens: 3 }),
+    ]);
+    const statistics = createAntigravityUsageStatistics(environment());
+    expect(await statistics.listSources(signal)).toMatchObject([{ id: file }]);
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "desktop-usage", inputTokens: 12, outputTokens: 3 },
+    ]);
   });
 
   it("rejects a transcript appended after listing and reads it once listed again", async () => {

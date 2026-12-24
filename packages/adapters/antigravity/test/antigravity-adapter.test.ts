@@ -354,6 +354,18 @@ describe("Antigravity ACP Session", () => {
       error: { code: "invalidState" },
     });
   });
+  it("routes an imported Desktop reference through the Desktop app-data store", async () => {
+    const { adapter, transports } = fixture();
+    const nativeRef = ref(randomUUID(), { appDataDir: "antigravity" });
+    const { session } = await sessionOf(
+      await adapter.open({ kind: "resume", cwd: process.cwd(), nativeRef }),
+    );
+    await session.initialize();
+    expect(transports[0]?.options).toMatchObject({ appDataDir: "antigravity" });
+    expect(transports[0]?.openSession).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "resume", sessionId: nativeRef.nativeSessionId }),
+    );
+  });
   it("keeps unopened drafts unconfirmed until configured or started, and opens once on pre-Turn config", async () => {
     const { adapter, transports } = fixture();
     const { session, outputs } = await sessionOf(

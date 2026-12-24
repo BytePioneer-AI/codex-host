@@ -7,6 +7,7 @@ import type {
   HostThreadSnapshot,
 } from "@codexhost/harness-adapter";
 import { nativeConversationSummariesDbPath } from "./fork.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 import { nativeSubagentIdSchema, readTranscriptIfChanged } from "./subagent-transcript.js";
 import { compactToolName, unwrapJsonString } from "./tool-projection.js";
 
@@ -64,13 +65,14 @@ type NativeSubagentState =
 
 async function withReadOnlySummariesDb<T>(
   home: string,
+  appDataDir: AntigravityAppDataDir | undefined,
   fallback: T,
   read: (db: DatabaseSync) => T,
 ): Promise<T> {
   const { DatabaseSync } = await import("node:sqlite");
   let db;
   try {
-    db = new DatabaseSync(nativeConversationSummariesDbPath(home), { readOnly: true });
+    db = new DatabaseSync(nativeConversationSummariesDbPath(home, appDataDir), { readOnly: true });
     return read(db);
   } catch {
     return fallback;
@@ -82,11 +84,12 @@ async function withReadOnlySummariesDb<T>(
 /** Native ownership must be confirmed before reading a child's transcript. */
 async function readNativeSubagentStates(
   home: string,
+  appDataDir: AntigravityAppDataDir | undefined,
   parentId: string,
   childIds: Iterable<string>,
 ) {
   const states = new Map<string, NativeSubagentState>();
-  return withReadOnlySummariesDb(home, states, (db) => {
+  return withReadOnlySummariesDb(home, appDataDir, states, (db) => {
     const query = db.prepare(
       "SELECT status, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
     );
@@ -115,16 +118,20 @@ export async function readNativeSubagentStatus(
   home: string,
   parentId: string,
   childId: string,
+  appDataDir?: AntigravityAppDataDir,
 ): Promise<HostSubagentStatus | null> {
-  const state = (await readNativeSubagentStates(home, parentId, [childId])).get(childId);
+  const state = (await readNativeSubagentStates(home, appDataDir, parentId, [childId])).get(
+    childId,
+  );
   return state?.ownership === "matched" ? state.status : null;
 }
 
 export async function readRunningNativeSubagentIds(
   home: string,
   parentId: string,
+  appDataDir?: AntigravityAppDataDir,
 ): Promise<string[]> {
-  return withReadOnlySummariesDb(home, [] as string[], (db) => {
+  return withReadOnlySummariesDb(home, appDataDir, [] as string[], (db) => {
     const rows = db
       .prepare(
         "SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ? AND status = 'CASCADE_RUN_STATUS_RUNNING'",
@@ -146,6 +153,7 @@ export async function readRunningNativeSubagentIds(
 export interface AntigravitySubagentOptions {
   parentId(): string | undefined;
   home: string;
+  appDataDir?: AntigravityAppDataDir;
   cwd: string;
   outputLimit: number;
   pollIntervalMs?: number;
@@ -245,7 +253,12 @@ export class AntigravitySubagents {
     if (!active.size) return;
     const parentId = this.options.parentId();
     const states = parentId
-      ? await readNativeSubagentStates(this.options.home, parentId, active.keys())
+      ? await readNativeSubagentStates(
+          this.options.home,
+          this.options.appDataDir,
+          parentId,
+          active.keys(),
+        )
       : undefined;
     for (const [id, previous] of active) {
       const observed = states?.get(id) ?? { ownership: "unavailable" as const };
@@ -272,6 +285,7 @@ export class AntigravitySubagents {
           cwd: this.options.cwd,
           outputLimit: this.options.outputLimit,
           home: this.options.home,
+          appDataDir: this.options.appDataDir,
         },
         cached,
         summarizeTranscript,

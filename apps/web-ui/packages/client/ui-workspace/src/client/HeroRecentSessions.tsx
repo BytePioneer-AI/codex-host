@@ -29,7 +29,14 @@ function HeroRelativeTime({
  * Render up to 3 recent historical Sessions below the Hero composer.
  * Returns `null` when there are no eligible historical Sessions.
  */
-export function HeroRecentSessions({
+export function HeroRecentSessions(props: HeroRecentSessionsProps) {
+  const enabled = props.useWorkspacePreferences(
+    (snapshot) => snapshot.value?.showHeroRecentSessions ?? true,
+  );
+  return enabled ? <HeroRecentSessionsList {...props} /> : null;
+}
+
+function HeroRecentSessionsList({
   useSessions,
   useWorkspaces,
   openSession,

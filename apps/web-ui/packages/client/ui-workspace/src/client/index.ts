@@ -1164,6 +1164,7 @@ export function apply(ctx: Context): void {
           "workspace.hero.recent.identity": { kind: "list", scope: "root" },
         },
         inject: (): HeroRecentSessionsInjected => ({
+          hooks: { workspacePreferences },
           openSession: (id) => {
             uiWorkspace.openSession(id);
           },

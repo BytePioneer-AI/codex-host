@@ -7,19 +7,23 @@ import {
   recentNavigationFields,
   type RecentNavigationSettings,
 } from "./recent-navigation-settings.ts";
+import { HeroRecentSessionsRow } from "./HeroRecentSessionsRow.tsx";
 import { ThreadTreeStyleRow } from "./ThreadTreeStyleRow.tsx";
 
 export type ThreadTreeCollapseStyle = "summary" | "ring";
 export interface WorkspacePreferences extends RecentNavigationSettings {
+  showHeroRecentSessions: boolean;
   threadTreeCollapseStyle: ThreadTreeCollapseStyle;
 }
 export const WORKSPACE_PREFERENCES_NAMESPACE = "ui-workspace";
 export const workspacePreferenceDefaults: WorkspacePreferences = {
   ...recentNavigationDefaults,
+  showHeroRecentSessions: true,
   threadTreeCollapseStyle: "summary",
 };
 export const workspacePreferenceSchema = z.object({
   ...recentNavigationFields,
+  showHeroRecentSessions: z.boolean().default(true),
   threadTreeCollapseStyle: z.union(["summary", "ring"]).default("summary"),
 });
 
@@ -49,6 +53,21 @@ export function registerWorkspacePreferences(ctx: Context): ConfigForm<Workspace
         }),
       },
       ThreadTreeStyleRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "workspace.hero-recent",
+        order: 11.75,
+        locale: "workspace",
+        inject: () => ({
+          hooks: { preference },
+          setEnabled: (enabled: boolean) => preference.set("showHeroRecentSessions", enabled),
+        }),
+      },
+      HeroRecentSessionsRow,
     ),
   );
   return preference;

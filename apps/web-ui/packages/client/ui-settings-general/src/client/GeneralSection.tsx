@@ -60,6 +60,7 @@ const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
     title: "appearance.sidebarAndSessions",
     items: [
       "workspace.thread-tree-style",
+      "workspace.hero-recent",
       "workspace.recent-navigation",
       "codexhost.group-chats-visibility",
       "sidebar.navigation-visibility",

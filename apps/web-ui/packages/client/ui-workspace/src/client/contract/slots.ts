@@ -816,13 +816,14 @@ export type WorkspacePickerProps = PropsRuntime<"conversation.hero.workspace"> &
   PropsHooks<WorkspacePickerInjected["hooks"]> &
   PropsLocale<"workspace">;
 
-/** Injected callback for opening a recent Session from the Hero resume strip. */
+/** Visibility preference and navigation for the Hero resume strip. */
 export type HeroRecentSessionsInjected = {
+  hooks: { workspacePreferences: HostObservable<ConfigFormSnapshot<WorkspacePreferences>> };
   openSession: (id: SessionId) => void;
 };
 
 /** Full Hero recent-sessions strip props. */
 export type HeroRecentSessionsProps = PropsRuntime<"conversation.hero.recent"> &
   PropsRenderSlots<"workspace.hero.recent.identity"> &
-  HeroRecentSessionsInjected &
+  InjectFace<HeroRecentSessionsInjected> &
   PropsLocale<"workspace">;

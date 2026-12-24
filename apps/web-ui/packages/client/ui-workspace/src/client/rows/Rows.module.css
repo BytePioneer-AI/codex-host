@@ -968,7 +968,8 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sessionMain {
+  /* In the phone drawer a summary uses display: contents on .sessionMain. */
+  .sessionRow {
     container-type: inline-size;
   }
 

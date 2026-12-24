@@ -22,7 +22,11 @@ import { join } from "node:path";
 import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { remoteWorkspaceId } from "../src/remote-workspaces.ts";
-import { IDLE_VIEW_MS } from "../src/web-thread-state.ts";
+import {
+  IDLE_VIEW_MS,
+  VIEW_OPEN_GRACE_MS,
+  type ViewMemoryBudgetOptions,
+} from "../src/web-thread-state.ts";
 
 function paginatedUsageFixture(inspect: () => unknown) {
   const identity = { hostId: "remote-control:a", threadId: "same" };
@@ -5499,7 +5503,9 @@ function createPeerIdleFixture(options: {
   threads: ChThread[];
   interactionsByThread?: Map<string, unknown[]>;
   inspectRoleSnapshot?: ChThread["roleSnapshot"];
+  viewBudget?: ViewMemoryBudgetOptions;
   onCatalogRead?: () => Promise<void>;
+  onSnapshot?: (threadId: string, defaultReply: () => unknown) => unknown | Promise<unknown>;
   onTurnsList?: (
     threadId: string,
     params: Record<string, unknown>,
@@ -5518,18 +5524,23 @@ function createPeerIdleFixture(options: {
       if (route === "snapshot") {
         snapshotCalls++;
         const threadId = String(input.threadId);
-        const row = defined(threadMap.get(threadId));
-        return {
-          cursor: { epoch, sequence: 1 },
-          thread: { ...row, turns: [] },
-          turnsPage: {
-            data: structuredClone(row.turns.slice(-5).reverse()),
-            nextCursor: row.turns.length > 5 ? (row.turns.at(-5)?.id ?? null) : null,
-          },
-          configuration: {},
-          queue: { items: [], pausedReason: null },
-          interactions: options.interactionsByThread?.get(threadId) ?? [],
-        } as T;
+        const defaultReply = () => {
+          const row = defined(threadMap.get(threadId));
+          return {
+            cursor: { epoch, sequence: 1 },
+            thread: { ...row, turns: [] },
+            turnsPage: {
+              data: structuredClone(row.turns.slice(-5).reverse()),
+              nextCursor: row.turns.length > 5 ? (row.turns.at(-5)?.id ?? null) : null,
+            },
+            configuration: {},
+            queue: { items: [], pausedReason: null },
+            interactions: options.interactionsByThread?.get(threadId) ?? [],
+          };
+        };
+        return (
+          options.onSnapshot ? await options.onSnapshot(threadId, defaultReply) : defaultReply()
+        ) as T;
       }
       if (route === "respond") return { resolved: true } as T;
       const method = String(input.method);
@@ -5635,6 +5646,9 @@ function createPeerIdleFixture(options: {
     },
     undefined,
     peerProvider,
+    undefined,
+    undefined,
+    options.viewBudget,
   );
 
   const rpc = new RpcRegistry();
@@ -6092,6 +6106,245 @@ it("protects followed, running, pending-interaction, and in-flight paging Peer v
   f.remote.discardIdleViews();
   assert.deepEqual(new Set(f.discarded), new Set([pagingRow.id, runningRow.id, followedRow.id]));
   assert.equal(f.source.history(approvalRow.id, approvalId), views.approval);
+});
+
+it("evicts oldest idle Peer views by historyReadAt under byte/count pressure via retireView and preserves seq monotonicity on reopen", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const hostId = "remote-peer:peer-pressure";
+  const makeRow = (id: string, payloadChars: number): ChThread => ({
+    id,
+    cwd: "/remote/repo",
+    name: `Peer ${id}`,
+    modelProvider: "openai",
+    historyMode: "paginated",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" },
+    turns: [
+      {
+        id: `${id}-turn-1`,
+        status: "completed",
+        items: [
+          { id: `${id}-u1`, type: "userMessage", content: [{ type: "text", text: "prompt" }] },
+          { id: `${id}-a1`, type: "agentMessage", text: "m".repeat(payloadChars) },
+        ],
+      },
+    ],
+  });
+
+  const rows = [makeRow("t-1", 4000), makeRow("t-2", 4000), makeRow("t-3", 4000)];
+  // Each loaded view is ~20 KiB; budget of 45 KiB allows 2 views and evicts the 3rd when opened.
+  const f = createPeerIdleFixture({
+    hostId,
+    threads: rows,
+    viewBudget: { maxBytes: 45_000, maxViews: 24, openGraceMs: VIEW_OPEN_GRACE_MS },
+  });
+  t.after(() => f.close());
+  await f.remote.refresh();
+
+  const id1 = remoteSessionId(hostId, "t-1");
+  const id2 = remoteSessionId(hostId, "t-2");
+  const id3 = remoteSessionId(hostId, "t-3");
+  const control = await f.openControl();
+
+  // Open t-1, then t-2, then revisit t-1 so t-2 has the oldest real historyReadAt (despite t-1 being inserted first).
+  const follow1 = await f.openFollow(id1);
+  const view1 = f.source.history("t-1", id1);
+  follow1.close();
+
+  t.mock.timers.tick(5_000);
+  const follow2 = await f.openFollow(id2);
+  const snap2First = defined(follow2.frames[0]) as {
+    type: string;
+    cursor: number;
+    records: Array<{ event: { seq: number } }>;
+  };
+  const view2 = f.source.history("t-2", id2);
+  follow2.close();
+
+  t.mock.timers.tick(5_000);
+  const revisit1 = await f.openFollow(id1);
+  revisit1.close();
+  assert.deepEqual(f.discarded, []);
+
+  // Opening t-3 pushes total bytes over 45 KiB -> automatically retires t-2 (oldest historyReadAt), not t-1.
+  t.mock.timers.tick(5_000);
+  const follow3 = await f.openFollow(id3);
+  assert.deepEqual(f.discarded, ["t-2"]);
+  await assert.rejects(view2.refresh(true), { code: "host/resync" });
+  assert.equal(f.source.history("t-1", id1), view1);
+  assert.ok(f.remote.viewPressureDiagnostics().evictedViews >= 1);
+
+  // Unchanged catalog refresh while t-2 is retired must not emit redundant control projections.
+  control.frames.length = 0;
+  await f.remote.refresh(hostId);
+  assert.equal(control.frames.length, 0);
+
+  // Reopening t-2 rebuilds a fresh view with strictly advancing seq and no resync loop.
+  follow3.close();
+  t.mock.timers.tick(5_000);
+  const reopen2 = await f.openFollow(id2);
+  const snap2Second = defined(reopen2.frames[0]) as {
+    type: string;
+    cursor: number;
+    records: Array<{ event: { seq: number } }>;
+  };
+  assert.equal(snap2Second.type, "snapshot");
+  assert.ok(snap2Second.cursor >= snap2First.cursor + 2);
+  assert.ok(snap2Second.records.every((record) => record.event.seq > snap2First.cursor));
+  assert.notEqual(f.source.history("t-2", id2), view2);
+
+  reopen2.close();
+  control.close();
+});
+
+it("protects followed, active, pending-interaction, paging, in-flight SWR, and pre-first-follow Peer views from pressure eviction", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const hostId = "remote-peer:peer-pressure-protect";
+  const makeRow = (
+    id: string,
+    status: ChThread["status"] = { type: "idle" },
+    turnCount = 2,
+  ): ChThread => ({
+    id,
+    cwd: "/remote/repo",
+    modelProvider: "openai",
+    historyMode: "paginated",
+    createdAt: 100,
+    updatedAt: 200,
+    status,
+    turns: Array.from({ length: turnCount }, (_, i) => ({
+      id: `${id}-turn-${i + 1}`,
+      status: "completed",
+      items: [
+        { id: `${id}-u-${i + 1}`, type: "userMessage", content: [{ type: "text", text: `Q${i}` }] },
+        { id: `${id}-a-${i + 1}`, type: "agentMessage", text: `A${i}` },
+      ],
+    })),
+  });
+
+  const followedRow = makeRow("p-followed");
+  const runningRow = makeRow("p-running", { type: "active" });
+  const approvalRow = makeRow("p-approval");
+  const pagingRow = makeRow("p-paging", { type: "idle" }, 10);
+  const swrRow = makeRow("p-swr");
+  const openingRow = makeRow("p-opening");
+
+  const pagingStarted = Promise.withResolvers<undefined>();
+  const releasePaging = Promise.withResolvers<undefined>();
+  const swrStarted = Promise.withResolvers<undefined>();
+  const releaseSwr = Promise.withResolvers<undefined>();
+  let holdSwrSnapshot = false;
+  t.after(() => {
+    releasePaging.resolve(undefined);
+    releaseSwr.resolve(undefined);
+  });
+
+  const interactionsByThread = new Map<string, unknown[]>([
+    [
+      approvalRow.id,
+      [
+        {
+          requestId: "approval-p1",
+          threadId: approvalRow.id,
+          kind: "approval",
+          request: { method: "item/commandExecution/requestApproval", params: { command: "ls" } },
+          interaction: {
+            type: "approval",
+            title: "Run ls?",
+            subject: { command: "ls" },
+            actions: [{ id: "accept", label: "Allow", effect: "allowOnce" }],
+          },
+        },
+      ],
+    ],
+  ]);
+
+  const f = createPeerIdleFixture({
+    hostId,
+    threads: [followedRow, runningRow, approvalRow, pagingRow, swrRow, openingRow],
+    interactionsByThread,
+    viewBudget: { maxBytes: 1, maxViews: 0, openGraceMs: VIEW_OPEN_GRACE_MS },
+    onSnapshot: async (threadId, defaultReply) => {
+      if (threadId === swrRow.id && holdSwrSnapshot) {
+        swrStarted.resolve(undefined);
+        await releaseSwr.promise;
+      }
+      return defaultReply();
+    },
+    onTurnsList: async (threadId, _params, defaultReply) => {
+      if (threadId === pagingRow.id) {
+        pagingStarted.resolve(undefined);
+        await releasePaging.promise;
+      }
+      return defaultReply();
+    },
+  });
+  t.after(() => f.close());
+  await f.remote.refresh();
+
+  const followedId = remoteSessionId(hostId, followedRow.id);
+  const runningId = remoteSessionId(hostId, runningRow.id);
+  const approvalId = remoteSessionId(hostId, approvalRow.id);
+  const pagingId = remoteSessionId(hostId, pagingRow.id);
+  const swrId = remoteSessionId(hostId, swrRow.id);
+  const openingId = remoteSessionId(hostId, openingRow.id);
+
+  // Open and keep followed attached; open running/approval/paging/swr and unfollow them.
+  const followedSink = await f.openFollow(followedId);
+  const runningSink = await f.openFollow(runningId);
+  const approvalSink = await f.openFollow(approvalId);
+  const pagingSink = await f.openFollow(pagingId);
+  const pagingSnap = defined(pagingSink.frames[0]) as {
+    cursor: number;
+    records: Array<{ event: { seq: number } }>;
+  };
+  const swrFirstSink = await f.openFollow(swrId);
+  runningSink.close();
+  approvalSink.close();
+  pagingSink.close();
+  swrFirstSink.close();
+
+  // Start in-flight paging on pagingRow.
+  const pagePromise = f.rpc.dispatch("session/page", {
+    args: {
+      request: {
+        sessionId: pagingId,
+        throughSeq: pagingSnap.cursor,
+        beforeSeq: defined(pagingSnap.records[0]).event.seq,
+      },
+    },
+  });
+  await pagingStarted.promise;
+
+  // Trigger an in-flight SWR background reconciliation on swrRow, then close its follower while SWR is still in flight.
+  holdSwrSnapshot = true;
+  const swrSecondSink = await f.openFollow(swrId);
+  await swrStarted.promise;
+  swrSecondSink.close();
+
+  // Load openingRow via read() without followPeer (awaiting first follow within openGraceMs).
+  await f.remote.read(openingId);
+
+  f.discarded.length = 0;
+  const pressure = f.remote.evictUnderPressure();
+  assert.deepEqual(pressure.evictedIds, []);
+  assert.equal(pressure.softOverflow, true);
+  assert.deepEqual(f.discarded, []);
+  assert.ok(f.remote.viewPressureDiagnostics().softOverflows >= 1);
+
+  // Once SWR and paging settle and openGraceMs elapses, those three evict while followed/running/approval stay protected.
+  releaseSwr.resolve(undefined);
+  releasePaging.resolve(undefined);
+  await pagePromise;
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(VIEW_OPEN_GRACE_MS);
+
+  const afterRelease = f.remote.evictUnderPressure();
+  assert.deepEqual(new Set(f.discarded), new Set([pagingRow.id, swrRow.id, openingRow.id]));
+  assert.equal(afterRelease.softOverflow, true);
+
+  followedSink.close();
 });
 
 it("re-inspects remote peer external Threads when configuration confirms via snapshot or configuration update", async (t) => {

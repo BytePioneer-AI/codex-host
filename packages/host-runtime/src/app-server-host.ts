@@ -69,7 +69,11 @@ import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import { resolveThreadDisplayName, subagentIdentity } from "@codexhost/shared-contracts";
 import { handleSkillsList } from "./skill-library-host.js";
-import { createHostRollupInspector, runThreadUsageInspection } from "./usage-subagent-rollup.js";
+import {
+  collectUsageNotificationTargets,
+  createHostRollupInspector,
+  runThreadUsageInspection,
+} from "./usage-subagent-rollup.js";
 import {
   EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED,
   RESUME_INTERRUPTED_TASK_TRIGGER,
@@ -5122,10 +5126,11 @@ export class AppServerHost {
     void (this.#usagePluginsReady ?? Promise.resolve())
       .then(async () => {
         const observed = this.#observedSessionUsage.observe(value, observedAtMs);
-        const notified = new Set(observed);
-        for (const id of observed)
-          for (const parent of this.#observedSessionUsage.ancestorSessionIds(id))
-            notified.add(parent);
+        const notified = await collectUsageNotificationTargets(observed, {
+          nativeAncestors: (id) => this.#observedSessionUsage.ancestorSessionIds(id),
+          listSummaries: () => this.#repository.listSummaries(),
+          listDelegations: () => this.#repository.listDelegations(),
+        });
         for (const threadId of notified) {
           if (this.#options.externalOnly)
             this.clientEvents.changed(threadId, THREAD_USAGE_UPDATED_METHOD);
@@ -15610,10 +15615,14 @@ export class AppServerHost {
   }
 
   async #notifyThreadUsage(thread: ExternalThread): Promise<void> {
-    await this.#writer.json({
-      method: THREAD_USAGE_UPDATED_METHOD,
-      params: { threadId: thread.id },
+    const targets = await collectUsageNotificationTargets([thread.id], {
+      nativeAncestors: (id) => this.#observedSessionUsage.ancestorSessionIds(id),
+      listSummaries: () => this.#repository.listSummaries(),
+      listDelegations: () => this.#repository.listDelegations(),
     });
+    for (const threadId of targets) {
+      await this.#writer.json({ method: THREAD_USAGE_UPDATED_METHOD, params: { threadId } });
+    }
   }
 
   /** Host-observed Turn timing; returns true when a derived metric changed. */

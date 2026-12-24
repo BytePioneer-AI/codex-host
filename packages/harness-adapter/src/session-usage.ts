@@ -48,6 +48,8 @@ export interface HarnessSessionSubagentHistory {
   /** Own requests of this subagent only, never inherited parent history. */
   requests: readonly HostUsageRequest[];
   complete: boolean;
+  /** True when descendant discovery hit its depth/node cap and omitted further descendants. */
+  truncated?: boolean;
 }
 
 export interface HarnessSessionUsageObservation {

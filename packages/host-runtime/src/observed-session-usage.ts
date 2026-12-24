@@ -238,6 +238,7 @@ export class ObservedSessionUsage {
             ...(sub.title ? { title: sub.title } : {}),
             requests: sub.requests,
             complete: sub.complete,
+            ...(sub.truncated ? { truncated: true } : {}),
           });
         }
         if (subagents.length > 0) break;

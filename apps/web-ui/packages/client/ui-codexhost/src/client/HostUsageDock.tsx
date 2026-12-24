@@ -1271,7 +1271,8 @@ function UsagePopover({
         !lockOpenRef.current &&
         rootRef.current?.matches(":hover") !== true &&
         panelRef.current?.matches(":hover") !== true &&
-        !rootRef.current?.contains(document.activeElement)
+        !rootRef.current?.contains(document.activeElement) &&
+        !panelRef.current?.contains(document.activeElement)
       )
         setOpen(false);
     }, HOVER_CLOSE_DELAY_MS);
@@ -1372,6 +1373,8 @@ function UsagePopover({
               if (event.pointerType !== "mouse" || leaving) return;
               scheduleClose();
             }}
+            onFocus={cancelClose}
+            onBlur={scheduleClose}
           >
             {children}
           </div>,

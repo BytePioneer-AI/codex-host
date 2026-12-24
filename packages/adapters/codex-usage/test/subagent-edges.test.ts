@@ -6,7 +6,11 @@ import type * as NodeSqlite from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createUsageStatisticsAdapter } from "../src/plugin.js";
-import { collectCodexAncestors, collectCodexDescendants } from "../src/subagent-edges.js";
+import {
+  collectCodexAncestors,
+  collectCodexDescendants,
+  collectCodexDescendantsWithStatus,
+} from "../src/subagent-edges.js";
 
 const requireNodeBuiltin = createRequire(import.meta.url);
 const { DatabaseSync } = requireNodeBuiltin("node:sqlite") as typeof NodeSqlite;
@@ -348,5 +352,19 @@ describe("Codex subagent edges and recursive session rollup reads", () => {
     } finally {
       await plugin.close();
     }
+  });
+
+  it("reports truncated=true when descendant traversal hits maxNodes", () => {
+    const edges = [
+      { parentSessionId: ROOT, childSessionId: SUB_A },
+      { parentSessionId: ROOT, childSessionId: SUB_B },
+      { parentSessionId: ROOT, childSessionId: MISSING_SUB },
+    ];
+    const capped = collectCodexDescendantsWithStatus(edges, ROOT, 64, 2);
+    expect(capped.descendants).toHaveLength(2);
+    expect(capped.truncated).toBe(true);
+    const full = collectCodexDescendantsWithStatus(edges, ROOT, 64, 10);
+    expect(full.descendants).toHaveLength(3);
+    expect(full.truncated).toBe(false);
   });
 });

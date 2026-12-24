@@ -71,6 +71,7 @@ export interface ThreadSubagentRollupNodeInput {
   readonly requests?: readonly HostUsageRequest[];
   readonly complete: boolean;
   readonly fallbackUsage?: HostUsage | null;
+  readonly truncated?: boolean;
 }
 
 export function sessionCompositeKey(harness: string, sessionId: string): string {
@@ -415,6 +416,7 @@ export function rollupUsageStatisticsSessions(input: {
   readonly harnessFilter: string | null;
   readonly knownSessionKeys?: ReadonlySet<string>;
   readonly rangeUtcBounds?: { readonly minMs: number; readonly maxMs: number } | null;
+  readonly isTimestampInRange?: (timestampMs: number) => boolean;
   readonly hasNarrowingFilter?: boolean;
 }): UsageStatisticsSession[] {
   const activeEdges =
@@ -488,7 +490,11 @@ export function rollupUsageStatisticsSessions(input: {
         // known activity falls within the query range (or has unknown timestamp when unfiltered).
         const edge = forest.edgeByChild.get(desc.key);
         const childUpdatedAtMs = edge?.childUpdatedAtMs;
-        if (input.rangeUtcBounds && childUpdatedAtMs !== undefined) {
+        if (input.isTimestampInRange && childUpdatedAtMs !== undefined) {
+          if (!input.isTimestampInRange(childUpdatedAtMs)) {
+            continue;
+          }
+        } else if (input.rangeUtcBounds && childUpdatedAtMs !== undefined) {
           if (
             childUpdatedAtMs < input.rangeUtcBounds.minMs ||
             childUpdatedAtMs > input.rangeUtcBounds.maxMs
@@ -646,6 +652,16 @@ interface SummarizedNode {
   hasTokens: boolean;
 }
 
+function hasCumulativeFallbackUsage(usage: HostUsage | null | undefined): boolean {
+  if (!usage) return false;
+  return (
+    usage.inputTokens !== undefined ||
+    usage.outputTokens !== undefined ||
+    usage.totalTokens !== undefined ||
+    usage.totalCostUsd !== undefined
+  );
+}
+
 function summarizeRequestsForRollup(
   requests: readonly HostUsageRequest[],
   complete: boolean,
@@ -657,6 +673,7 @@ function summarizeRequestsForRollup(
       fallbackUsage.inputTokens !== undefined ||
       fallbackUsage.outputTokens !== undefined ||
       fallbackUsage.totalTokens !== undefined;
+    const hasCumulative = hasCumulativeFallbackUsage(fallbackUsage);
     const inputTokens = fallbackUsage.inputTokens;
     const outputTokens = fallbackUsage.outputTokens;
     const totalTokens =
@@ -684,7 +701,11 @@ function summarizeRequestsForRollup(
       ...(fallbackUsage.unpricedModels?.length
         ? { unpricedModels: [...fallbackUsage.unpricedModels] }
         : {}),
-      incomplete: !complete || Boolean(fallbackUsage.unpricedModels?.length) || missingFallbackCost,
+      incomplete:
+        !complete ||
+        !hasCumulative ||
+        Boolean(fallbackUsage.unpricedModels?.length) ||
+        missingFallbackCost,
       pricedCount: fallbackUsage.totalCostUsd !== undefined ? 1 : 0,
       hasTokens,
     };
@@ -791,10 +812,29 @@ function toContributionFields(node: SummarizedNode) {
   };
 }
 
+const SESSION_LOCAL_ORDINAL_REQUEST_ID = /^(?:step|turn|msg|item):\d+$/iu;
+
+function inheritedRequestFingerprint(request: HostUsageRequest): string | null {
+  // Session-local ordinal IDs (such as Antigravity `step:<index>`) are only unique within their own
+  // native session and must never be conflated across distinct sessions.
+  if (SESSION_LOCAL_ORDINAL_REQUEST_ID.test(request.requestId)) return null;
+  return [
+    request.requestId,
+    request.provider ?? "",
+    request.model ?? "",
+    request.inputTokens,
+    request.cachedInputTokens ?? "",
+    request.cacheWriteInputTokens ?? "",
+    request.cacheWrite1hInputTokens ?? "",
+    request.outputTokens,
+  ].join("\0");
+}
+
 /**
  * Computes the recursive Usage popover rollup across `self + confirmed descendants`.
- * Deduplicates requests by `requestId` across the entire tree so inherited or replayed requests
- * can never be double-counted. Context, TPS, TTFT, and latest CH stay on the current Thread.
+ * Deduplicates requests within each session by `requestId`, and only deduplicates inherited
+ * requests across ancestor -> descendant chains when the exact request fingerprint matches a
+ * non-ordinal request from an ancestor so distinct sessions with local IDs never collide.
  */
 export function buildThreadUsageSubagentRollup(input: {
   readonly selfRequests: readonly HostUsageRequest[];
@@ -802,21 +842,31 @@ export function buildThreadUsageSubagentRollup(input: {
   readonly selfUsage: HostUsage | null;
   readonly descendants: readonly ThreadSubagentRollupNodeInput[];
   readonly prices: UsagePriceLookup;
+  readonly truncated?: boolean;
 }): ThreadUsageSubagentRollup | undefined {
   if (input.descendants.length === 0) return undefined;
 
-  const seenRequestIds = new Set<string>();
-  const dedupeRequests = (requests: readonly HostUsageRequest[]): HostUsageRequest[] => {
-    const out: HostUsageRequest[] = [];
+  const dedupeNodeRequests = (
+    requests: readonly HostUsageRequest[],
+    ancestorFingerprints?: ReadonlySet<string>,
+  ): { readonly deduped: HostUsageRequest[]; readonly fingerprints: Set<string> } => {
+    const seenLocal = new Set<string>();
+    const fingerprints = new Set<string>(ancestorFingerprints);
+    const deduped: HostUsageRequest[] = [];
     for (const request of requests) {
-      if (seenRequestIds.has(request.requestId)) continue;
-      seenRequestIds.add(request.requestId);
-      out.push(request);
+      if (seenLocal.has(request.requestId)) continue;
+      seenLocal.add(request.requestId);
+      const fp = inheritedRequestFingerprint(request);
+      if (fp !== null && ancestorFingerprints?.has(fp)) continue;
+      if (fp !== null) fingerprints.add(fp);
+      deduped.push(request);
     }
-    return out;
+    return { deduped, fingerprints };
   };
 
-  const selfDeduped = dedupeRequests(input.selfRequests);
+  const { deduped: selfDeduped, fingerprints: selfFingerprints } = dedupeNodeRequests(
+    input.selfRequests,
+  );
   const selfSummary = summarizeRequestsForRollup(
     selfDeduped,
     input.selfComplete,
@@ -876,14 +926,22 @@ export function buildThreadUsageSubagentRollup(input: {
   accumulateNode(selfSummary);
 
   const seenThreads = new Set<string>();
+  const ancestorFingerprintsByThread = new Map<string, Set<string>>();
   let totalDescendants = 0;
+  let anyTruncated = Boolean(input.truncated);
   for (const descendant of input.descendants) {
     if (seenThreads.has(descendant.threadId)) continue;
     seenThreads.add(descendant.threadId);
     totalDescendants += 1;
+    if (descendant.truncated) anyTruncated = true;
 
+    const parentFingerprints =
+      ancestorFingerprintsByThread.get(descendant.parentThreadId) ?? selfFingerprints;
     const hasRawRequests = (descendant.requests?.length ?? 0) > 0;
-    const deduped = descendant.requests ? dedupeRequests(descendant.requests) : [];
+    const { deduped, fingerprints } = descendant.requests
+      ? dedupeNodeRequests(descendant.requests, parentFingerprints)
+      : { deduped: [], fingerprints: new Set<string>(parentFingerprints) };
+    ancestorFingerprintsByThread.set(descendant.threadId, fingerprints);
     const summary = summarizeRequestsForRollup(
       deduped,
       descendant.complete,
@@ -902,6 +960,8 @@ export function buildThreadUsageSubagentRollup(input: {
         ...(sanitizedTitle ? { title: sanitizedTitle } : {}),
         ...toContributionFields(summary),
       });
+    } else {
+      anyTruncated = true;
     }
   }
 
@@ -909,7 +969,10 @@ export function buildThreadUsageSubagentRollup(input: {
 
   const unpricedModels = [...allUnpriced].sort();
   const incomplete =
-    selfSummary.incomplete || incompleteSubagentCount > 0 || unpricedModels.length > 0;
+    selfSummary.incomplete ||
+    incompleteSubagentCount > 0 ||
+    unpricedModels.length > 0 ||
+    anyTruncated;
 
   return {
     subagentCount: totalDescendants,
@@ -984,14 +1047,21 @@ export async function readHostDelegationDescendants(input: {
   if (!seeds.some((seed) => childrenByParent.has(seed.threadId))) return [];
 
   const nodes: ThreadSubagentRollupNodeInput[] = [];
+  let truncated = false;
   const expandFrom = async (parentId: string, parentDepth: number): Promise<void> => {
     const nextDepth = parentDepth + 1;
-    if (nextDepth > MAX_TREE_DEPTH || nodes.length >= MAX_SERIALIZED_SUBAGENTS) return;
     const children = childrenByParent.get(parentId);
-    if (!children) return;
+    if (!children || children.length === 0) return;
+    if (nextDepth > MAX_TREE_DEPTH) {
+      if (children.some((child) => !visited.has(child.childId))) truncated = true;
+      return;
+    }
     for (const child of children) {
-      if (nodes.length >= MAX_SERIALIZED_SUBAGENTS) return;
       if (visited.has(child.childId)) continue;
+      if (nodes.length >= MAX_SERIALIZED_SUBAGENTS) {
+        truncated = true;
+        return;
+      }
       visited.add(child.childId);
       const data = await input.readThreadUsage(child.childId);
       nodes.push({
@@ -1007,8 +1077,12 @@ export async function readHostDelegationDescendants(input: {
       if (data.nativeSubagents && data.nativeSubagents.length > 0) {
         const addedNative: Array<{ threadId: string; depth: number }> = [];
         for (const sub of data.nativeSubagents) {
-          if (nodes.length >= MAX_SERIALIZED_SUBAGENTS) break;
+          if (sub.truncated) truncated = true;
           if (visited.has(sub.threadId)) continue;
+          if (nodes.length >= MAX_SERIALIZED_SUBAGENTS) {
+            truncated = true;
+            break;
+          }
           visited.add(sub.threadId);
           const subDepth = Math.min(MAX_TREE_DEPTH, nextDepth + Math.max(1, sub.depth));
           nodes.push({ ...sub, depth: subDepth });
@@ -1021,10 +1095,84 @@ export async function readHostDelegationDescendants(input: {
     }
   };
   for (const seed of seeds) {
-    if (nodes.length >= MAX_SERIALIZED_SUBAGENTS) break;
+    if (nodes.length >= MAX_SERIALIZED_SUBAGENTS) {
+      const remaining = childrenByParent.get(seed.threadId);
+      if (remaining?.some((child) => !visited.has(child.childId))) truncated = true;
+      break;
+    }
     await expandFrom(seed.threadId, seed.depth);
   }
+  if (truncated && nodes.length > 0) {
+    const last = nodes[nodes.length - 1]!;
+    nodes[nodes.length - 1] = { ...last, truncated: true };
+  }
   return nodes;
+}
+
+/**
+ * Collects deduplicated usage-update notification targets including the seed thread IDs,
+ * provider-native ancestors, and Host-recorded subagent / non-detached delegation ancestors.
+ */
+export async function collectUsageNotificationTargets(
+  seedThreadIds: Iterable<string>,
+  deps: {
+    readonly nativeAncestors?: (threadId: string) => readonly string[];
+    readonly listSummaries: () => Promise<readonly StoredThreadSummaryV1[]>;
+    readonly listDelegations: () => Promise<readonly StoredDelegationRecordV1[]>;
+  },
+): Promise<string[]> {
+  const notified = new Set<string>();
+  const queue: string[] = [];
+  const enqueue = (threadId: string | undefined): void => {
+    if (!threadId || notified.has(threadId)) return;
+    notified.add(threadId);
+    queue.push(threadId);
+  };
+  for (const id of seedThreadIds) enqueue(id);
+  if (queue.length === 0) return [];
+
+  const [records, delegations] = await Promise.all([
+    deps.listSummaries().catch(() => []),
+    deps.listDelegations().catch(() => []),
+  ]);
+  const hostParentByChild = new Map<string, string>();
+  for (const record of records) {
+    if (
+      record.subagent?.parentHostThreadId &&
+      record.subagent.parentHostThreadId !== record.hostThreadId
+    ) {
+      hostParentByChild.set(record.hostThreadId, record.subagent.parentHostThreadId);
+    }
+  }
+  for (const delegation of delegations) {
+    if (
+      !delegation.detached &&
+      delegation.parentHostThreadId &&
+      delegation.parentHostThreadId !== delegation.childHostThreadId &&
+      !hostParentByChild.has(delegation.childHostThreadId)
+    ) {
+      hostParentByChild.set(delegation.childHostThreadId, delegation.parentHostThreadId);
+    }
+  }
+
+  for (
+    let index = 0;
+    index < queue.length && notified.size < MAX_SERIALIZED_SUBAGENTS + 1;
+    index++
+  ) {
+    const current = queue[index]!;
+    if (deps.nativeAncestors) {
+      for (const ancestor of deps.nativeAncestors(current)) enqueue(ancestor);
+    }
+    let hostParent = hostParentByChild.get(current);
+    let hops = 0;
+    while (hostParent && hops < MAX_TREE_DEPTH) {
+      enqueue(hostParent);
+      hostParent = hostParentByChild.get(hostParent);
+      hops += 1;
+    }
+  }
+  return [...notified];
 }
 
 /**
@@ -1122,7 +1270,7 @@ function makeChildReader(inspector: HostRollupInspector) {
     if (child.kind === "error") return { complete: false, fallbackUsage: null };
     return {
       ...(child.metered && child.requests ? { requests: child.requests } : {}),
-      complete: child.metered ? child.complete : child.fallbackUsage !== null,
+      complete: child.metered ? child.complete : hasCumulativeFallbackUsage(child.fallbackUsage),
       fallbackUsage: child.fallbackUsage,
     };
   };
@@ -1205,7 +1353,7 @@ export async function inspectAnyThreadSubagentRollup(input: {
     subagentRollup = await inspectExternalThreadSubagentRollup({
       rootThreadId: input.threadId,
       selfRequests: input.self.metered && input.self.requests ? input.self.requests : [],
-      selfComplete: input.self.metered ? input.self.complete : usage !== null,
+      selfComplete: input.self.metered ? input.self.complete : hasCumulativeFallbackUsage(usage),
       selfUsage: usage,
       listSummaries: input.inspector.listSummaries,
       listDelegations: input.inspector.listDelegations,

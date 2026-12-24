@@ -445,6 +445,10 @@ export class UsageStatistics {
             edge.parentSessionId,
             edge.childHarness,
             edge.childSessionId,
+            edge.childUpdatedAtMs ?? null,
+            edge.parentTitle ?? null,
+            edge.childTitle ?? null,
+            edge.parentProject ?? null,
           ]),
         );
       }
@@ -1271,6 +1275,12 @@ export class UsageStatistics {
         harnessFilter,
         ...(knownSessionKeysComplete ? { knownSessionKeys } : {}),
         rangeUtcBounds: utcBounds,
+        isTimestampInRange: (timestampMs) => {
+          const { date } = calendar.at(timestampMs);
+          if (day !== null) return date === day;
+          if (from !== null && date < from) return false;
+          return date <= to;
+        },
         hasNarrowingFilter:
           day !== null ||
           modelFilter !== undefined ||

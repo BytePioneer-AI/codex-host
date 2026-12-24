@@ -1768,9 +1768,7 @@ export function createUsageStatisticsPage(
           onCopySession: (sessionId, id) => {
             void navigator.clipboard
               ?.writeText(sessionId)
-              .then(() => {
-                setCopiedSession(id);
-              })
+              .then(() => setCopiedSession(id))
               .catch(() => undefined);
           },
           onOpenReceipt: (session) => {
@@ -1791,6 +1789,7 @@ export function createUsageStatisticsPage(
             view.includeSubagents = !view.includeSubagents;
             expandedSessions.clear();
             save();
+            if (result) renderSessionsPanel(result);
             load();
           },
           onToggleExpandSession: (compositeId) => {

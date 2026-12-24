@@ -1136,7 +1136,7 @@ export function createRendererModelClient(
             const threadId = notifiedThreadId(notification);
             if (threadId) notify(threadId);
           }),
-        inspectThreadUsage,
+        (params) => inspectThreadUsage({ ...params, includeSubagents: true }),
         listener,
         isInterested,
         visibility,

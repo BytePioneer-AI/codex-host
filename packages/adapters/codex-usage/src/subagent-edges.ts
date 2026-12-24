@@ -292,13 +292,13 @@ export interface DiscoveredDescendant {
   readonly title?: string;
 }
 
-/** Cycle-safe recursive DFS traversal of confirmed descendants. */
-export function collectCodexDescendants(
+/** Cycle-safe recursive DFS traversal of confirmed descendants with truncation status. */
+export function collectCodexDescendantsWithStatus(
   edges: readonly HarnessUsageSubagentEdge[],
   rootSessionId: string,
   maxDepth = MAX_DESCENDANT_DEPTH,
   maxNodes = MAX_DESCENDANTS,
-): DiscoveredDescendant[] {
+): { readonly descendants: DiscoveredDescendant[]; readonly truncated: boolean } {
   const childrenByParent = new Map<string, HarnessUsageSubagentEdge[]>();
   const seenChild = new Set<string>();
   for (const edge of edges) {
@@ -323,13 +323,20 @@ export function collectCodexDescendants(
   }
   const visited = new Set<string>([rootSessionId]);
   const result: DiscoveredDescendant[] = [];
+  let truncated = false;
   const visit = (parentId: string, depth: number): void => {
-    if (depth > maxDepth || result.length >= maxNodes) return;
     const children = childrenByParent.get(parentId);
-    if (!children) return;
+    if (!children || children.length === 0) return;
+    if (depth > maxDepth) {
+      if (children.some((edge) => !visited.has(edge.childSessionId))) truncated = true;
+      return;
+    }
     for (const edge of children) {
-      if (result.length >= maxNodes) return;
       if (visited.has(edge.childSessionId)) continue;
+      if (result.length >= maxNodes) {
+        truncated = true;
+        return;
+      }
       visited.add(edge.childSessionId);
       result.push({
         sessionId: edge.childSessionId,
@@ -341,7 +348,17 @@ export function collectCodexDescendants(
     }
   };
   visit(rootSessionId, 1);
-  return result;
+  return { descendants: result, truncated };
+}
+
+/** Cycle-safe recursive DFS traversal of confirmed descendants. */
+export function collectCodexDescendants(
+  edges: readonly HarnessUsageSubagentEdge[],
+  rootSessionId: string,
+  maxDepth = MAX_DESCENDANT_DEPTH,
+  maxNodes = MAX_DESCENDANTS,
+): DiscoveredDescendant[] {
+  return collectCodexDescendantsWithStatus(edges, rootSessionId, maxDepth, maxNodes).descendants;
 }
 
 /** Cycle-safe upward walk of confirmed parent session IDs (closest parent first). */

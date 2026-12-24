@@ -255,6 +255,17 @@ describe("Renderer Usage subagent rollup toggle and breakdown", () => {
         incomplete: true,
         incompleteSubagentCount: 1,
         unpricedModels: ["mystery-model"],
+        subagents: [
+          ...rollup.subagents,
+          {
+            threadId: "sub-unpriced",
+            parentThreadId: "root",
+            depth: 1,
+            title: "Unpriced Sub",
+            totalTokens: 20_000,
+            incomplete: true,
+          },
+        ],
       });
       expect(
         control.popover.querySelector<HTMLElement>("[data-codexhost-usage-breakdown]")?.scrollTop,
@@ -265,6 +276,8 @@ describe("Renderer Usage subagent rollup toggle and breakdown", () => {
       expect(control.label.textContent).toBe("CH 95% · 120 tok/s · ≥$15.00");
       expect(control.popover.textContent).toContain("Incomplete: 1 subagent(s) missing or partial");
       expect(control.popover.textContent).toContain("Not priced: mystery-model");
+      // Unpriced contribution with known tokens still displays the Incomplete badge on its row.
+      expect(control.popover.textContent).toContain("20K · Incomplete");
     } finally {
       window.localStorage.removeItem("codexhost.usagePopover.includeSubagents");
       control.dispose();

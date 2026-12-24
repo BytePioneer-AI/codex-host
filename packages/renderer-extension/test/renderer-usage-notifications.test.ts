@@ -172,7 +172,7 @@ describe("Host usage notifications before Desktop's method filter", () => {
       subscriptions.clear();
       visible(true);
       expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
-        { threadId: "next" },
+        { threadId: "next", includeSubagents: true },
       ]);
     } finally {
       subscriptions.clear();

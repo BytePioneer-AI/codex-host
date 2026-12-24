@@ -11,7 +11,10 @@ import { createCodexSessionHistoryReader } from "./session-history.js";
 import { observeSessionUsage } from "./session-observation.js";
 import { CodexResponseTiming } from "./response-timing.js";
 import { object } from "./counters.js";
-import { collectCodexDescendants, createCodexSubagentEdgeReader } from "./subagent-edges.js";
+import {
+  collectCodexDescendantsWithStatus,
+  createCodexSubagentEdgeReader,
+} from "./subagent-edges.js";
 
 /** Uses the same request reconciliation as global statistics, but never scans other threads' content. */
 export function createCodexSessionUsage(
@@ -137,7 +140,7 @@ export function createCodexSessionUsage(
       signal = AbortSignal.any([signal, closed]);
       signal.throwIfAborted();
       const edges = await subagentEdges.read(signal, { scanRolloutsWhenNoDb: true });
-      const descendants = collectCodexDescendants(edges, sessionId);
+      const { descendants, truncated } = collectCodexDescendantsWithStatus(edges, sessionId);
       if (descendants.length === 0) return [];
       const results: HarnessSessionSubagentHistory[] = [];
       for (const descendant of descendants) {
@@ -205,6 +208,9 @@ export function createCodexSessionUsage(
           requests,
           complete: history.complete && caughtUp && !hasUnparsedSnapshot,
         });
+      }
+      if (truncated && results.length > 0) {
+        results[results.length - 1]!.truncated = true;
       }
       return results;
     },

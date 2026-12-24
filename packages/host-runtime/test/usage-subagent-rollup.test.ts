@@ -23,6 +23,7 @@ import { createHarnessUsageCache, listCachedSessionIds } from "../src/usage-stat
 import {
   buildCanonicalSubagentForest,
   buildThreadUsageSubagentRollup,
+  collectUsageNotificationTargets,
   collectUnifiedSubagentEdges,
   createHostRollupInspector,
   inspectAnyThreadSubagentRollup,
@@ -1007,5 +1008,104 @@ describe("UsageStatistics integration with includeSubagents", () => {
     } finally {
       stats.close();
     }
+  });
+
+  it("keeps session-local request IDs separate across subagents, flags context-only snapshots and truncation, and notifies Host delegation ancestors", async () => {
+    const stepOneA: HostUsageRequest = {
+      requestId: "step:1",
+      model: "model-10",
+      inputTokens: 1_000_000,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 0,
+    };
+    const stepOneB: HostUsageRequest = {
+      requestId: "step:1",
+      model: "model-5",
+      inputTokens: 1_000_000,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 0,
+    };
+    const rollup = buildThreadUsageSubagentRollup({
+      selfRequests: [stepOneA],
+      selfComplete: true,
+      selfUsage: null,
+      descendants: [
+        {
+          threadId: "ag-sub-1",
+          parentThreadId: "root",
+          depth: 1,
+          requests: [stepOneB],
+          complete: true,
+        },
+        {
+          threadId: "ag-sub-2",
+          parentThreadId: "root",
+          depth: 1,
+          requests: [stepOneB],
+          complete: true,
+        },
+        {
+          threadId: "copilot-context-only",
+          parentThreadId: "root",
+          depth: 1,
+          complete: true,
+          fallbackUsage: { contextUsedTokens: 4_000, contextWindowTokens: 128_000 },
+        },
+      ],
+      prices: FIXED_PRICES,
+    });
+    expect(rollup).toBeDefined();
+    // Root ($10) + ag-sub-1 ($5) + ag-sub-2 ($5) = $20; context-only subagent marks incomplete.
+    expect(rollup!.totalCostUsd).toBeCloseTo(20, 6);
+    expect(rollup!.incomplete).toBe(true);
+    expect(rollup!.incompleteSubagentCount).toBe(1);
+    expect(rollup!.subagents.find((s) => s.threadId === "copilot-context-only")?.incomplete).toBe(
+      true,
+    );
+
+    const truncatedRollup = buildThreadUsageSubagentRollup({
+      selfRequests: [stepOneA],
+      selfComplete: true,
+      selfUsage: null,
+      descendants: [
+        {
+          threadId: "sub-1",
+          parentThreadId: "root",
+          depth: 1,
+          requests: [stepOneB],
+          complete: true,
+          truncated: true,
+        },
+      ],
+      prices: FIXED_PRICES,
+    });
+    expect(truncatedRollup?.incomplete).toBe(true);
+
+    const targets = await collectUsageNotificationTargets(["codex-child"], {
+      nativeAncestors: (id) => (id === "codex-child" ? ["codex-native-parent"] : []),
+      listSummaries: async () => [
+        {
+          version: 1,
+          hostThreadId: hostThreadIdSchema.parse("ext-mid"),
+          harnessId: harnessIdSchema.parse("claude-code"),
+          subagent: {
+            parentHostThreadId: hostThreadIdSchema.parse("ext-root"),
+            nativeSubagentId: "s1",
+          },
+        } as unknown as StoredThreadSummaryV1,
+      ],
+      listDelegations: async () => [
+        {
+          version: 1,
+          delegationId: "d1",
+          parentHostThreadId: hostThreadIdSchema.parse("ext-mid"),
+          childHostThreadId: hostThreadIdSchema.parse("codex-child"),
+          detached: false,
+        } as unknown as StoredDelegationRecordV1,
+      ],
+    });
+    expect(targets).toEqual(["codex-child", "codex-native-parent", "ext-mid", "ext-root"]);
   });
 });

@@ -472,7 +472,10 @@ function formatContributionSummary(
   if (item.totalTokens !== undefined) {
     parts.push(formatRendererTokenCount(item.totalTokens));
   }
-  if (parts.length === 0) return item.incomplete ? messages.incompleteBadge : "-";
+  if (item.totalCostUsd === undefined && item.incomplete) {
+    parts.push(messages.incompleteBadge);
+  }
+  if (parts.length === 0) return "-";
   return parts.join(" · ");
 }
 

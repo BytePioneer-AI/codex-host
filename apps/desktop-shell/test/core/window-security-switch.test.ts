@@ -184,13 +184,16 @@ vi.mock("electron", () => ({
   },
 }));
 
+import { HibernateTimer, emptyHibernateBlockers } from "../../src/main/core/hibernate.js";
 import {
   MainWindowController,
   SHELL_EVENT_CHANNEL,
+  applyHostSwitchAbort,
   applyHostSwitchFailure,
   applyMainNavigationCommit,
+  isRemoteHostNavigationActive,
 } from "../../src/main/core/main-window.js";
-import { authorizeIpcCommand } from "../../src/main/core/security.js";
+import { allowNavigation, authorizeIpcCommand } from "../../src/main/core/security.js";
 import { SessionWindowManager } from "../../src/main/core/session-window.js";
 import { createShellIpcHandlers } from "../../src/main/core/shell-ipc-handlers.js";
 import type { PendingHostSwitch, ShellPage } from "../../src/main/core/types.js";
@@ -207,6 +210,7 @@ function createHarness() {
   const homeLogin: string | null = HOME_LOGIN;
   let activeOrigin: string | null = null;
   let pendingSwitch: PendingHostSwitch | null = null;
+  let nextSwitchAttemptId = 0;
   const homeMeta = { name: null as string | null, platform: null as string | null };
 
   const mainWindow = new MainWindowController({
@@ -237,12 +241,13 @@ function createHarness() {
       activeOrigin = next.activeOrigin;
       pendingSwitch = next.pendingSwitch;
     },
-    onPendingSwitchFailed: (failingUrl, reason) => {
+    onPendingSwitchFailed: (failingUrl, reason, attemptId) => {
       const outcome = applyHostSwitchFailure(
         { page, homeLogin, activeOrigin, pendingSwitch },
         failingUrl,
         mainWindow.getCurrentUrl(),
         reason,
+        attemptId ?? null,
       );
       if (!outcome.handled) return;
       pendingSwitch = outcome.pendingSwitch;
@@ -253,6 +258,15 @@ function createHarness() {
       if (outcome.recoveryUrl) {
         mainWindow.navigate(outcome.recoveryUrl);
       }
+    },
+    onPendingSwitchAborted: (attemptId, abortedUrl) => {
+      const outcome = applyHostSwitchAbort(
+        { page, homeLogin, activeOrigin, pendingSwitch },
+        abortedUrl,
+        attemptId,
+      );
+      if (!outcome.handled) return;
+      pendingSwitch = outcome.pendingSwitch;
     },
     onRenderProcessGone: vi.fn(),
     onCloseRequested: vi.fn(),
@@ -305,6 +319,16 @@ function createHarness() {
     },
     setPendingSwitch: (next) => {
       pendingSwitch = next;
+    },
+    beginHostSwitch: (origin, isHome, url) => {
+      const next: PendingHostSwitch = {
+        origin,
+        isHome,
+        attemptId: ++nextSwitchAttemptId,
+      };
+      pendingSwitch = next;
+      mainWindow.navigate(url, next.attemptId);
+      return next;
     },
     setPendingRoute: vi.fn(),
     getHomeMeta: () => homeMeta,
@@ -472,6 +496,7 @@ describe("remote host switch restriction & will-redirect guards (P1-5)", () => {
     expect(h.getPendingSwitch()).toEqual({
       origin: "http://127.0.0.1:4400/",
       isHome: true,
+      attemptId: 1,
     });
     expect(h.win.loadedUrls.at(-1)).toBe(HOME_LOGIN);
   });
@@ -480,7 +505,7 @@ describe("remote host switch restriction & will-redirect guards (P1-5)", () => {
     const h = createHarness();
 
     // Unauthorized redirect on main window during pending host switch is blocked and reports failure
-    h.setPendingSwitch({ origin: REMOTE_ORIGIN, isHome: false });
+    h.setPendingSwitch({ origin: REMOTE_ORIGIN, isHome: false, attemptId: 1 });
     const mainRedirectEvent = {
       preventDefault: vi.fn(),
       url: "https://evil.example.com/phish",
@@ -565,6 +590,7 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     expect(h.getPendingSwitch()).toEqual({
       origin: "https://unreachable-peer.example.com/",
       isHome: false,
+      attemptId: 1,
     });
     expect(h.getActiveOrigin()).toBeNull();
 
@@ -573,14 +599,16 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     expect(h.getPendingSwitch()).toEqual({
       origin: "https://unreachable-peer.example.com/",
       isHome: false,
+      attemptId: 1,
     });
     expect(h.getActiveOrigin()).toBeNull();
 
-    // ERR_ABORTED (-3) is ignored
-    h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", failingTarget, true);
+    // Subframe ERR_ABORTED (-3) must not clear the main-frame pendingSwitch
+    h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", failingTarget, false);
     expect(h.getPendingSwitch()).toEqual({
       origin: "https://unreachable-peer.example.com/",
       isHome: false,
+      attemptId: 1,
     });
 
     // Real network failure emits host-switch-failed, clears pendingSwitch, preserves activeOrigin & live page
@@ -635,20 +663,22 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     expect(h.win.loadedUrls.at(-1)).toBe(HOME_LOGIN);
   });
 
-  it("handles loadURL promise rejection reliably without double-firing on ERR_ABORTED", async () => {
+  it("handles loadURL promise rejection reliably without emitting failure on active-attempt ERR_ABORTED", async () => {
     const h = createHarness();
     const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     try {
-      // ERR_ABORTED promise rejection must be ignored
+      // Active-attempt ERR_ABORTED rejection silently clears pendingSwitch without host-switch-failed
       const abortedTarget = "https://aborted-peer.example.com/";
       h.win.loadUrlImpl = async () => {
         throw Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 });
       };
       h.ipcHandlers.hostSwitchNavigate(homeCaller, abortedTarget, null, null);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(h.getPendingSwitch()).toEqual({ origin: abortedTarget, isHome: false });
+      await vi.waitFor(() => {
+        expect(h.getPendingSwitch()).toBeNull();
+      });
+      expect(h.getActiveOrigin()).toBeNull();
       expect(h.win.webContents.sentEvents).toHaveLength(0);
 
       // Non-aborted promise rejection clears pendingSwitch and emits host-switch-failed
@@ -674,6 +704,124 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     }
   });
 
+  it("clears pendingSwitch on cancel/timeout ERR_ABORTED, preserves home page, and unblocks hibernation", async () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const hibernate = new HibernateTimer();
+    const target = "https://cancelled-peer.example.com/#token=cancel";
+    let rejectLoad!: (error: unknown) => void;
+    h.win.loadUrlImpl = () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectLoad = reject;
+      });
+
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, target, "Workstation", "darwin");
+    h.win.webContents.emit("did-start-navigation", {}, target, false, true);
+
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://cancelled-peer.example.com/",
+      isHome: false,
+      attemptId: 1,
+    });
+    expect(isRemoteHostNavigationActive(h.getActiveOrigin(), h.getPendingSwitch())).toBe(true);
+    const pendingGen = hibernate.arm();
+    expect(
+      hibernate.evaluateExpire(
+        pendingGen,
+        { kind: "web" },
+        emptyHibernateBlockers({
+          remote: isRemoteHostNavigationActive(h.getActiveOrigin(), h.getPendingSwitch()),
+        }),
+      ).action,
+    ).toBe("retry");
+
+    // Simulate window.stop() cancel/timeout: both did-fail-load(-3) and loadURL ERR_ABORTED arrive
+    h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", target, true);
+    rejectLoad(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.getPendingSwitch()).toBeNull();
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.win.webContents.sentEvents).toHaveLength(0);
+    expect(isRemoteHostNavigationActive(h.getActiveOrigin(), h.getPendingSwitch())).toBe(false);
+    expect(
+      allowNavigation(
+        { kind: "web" },
+        HOME_LOGIN,
+        h.getActiveOrigin(),
+        h.getPendingSwitch()?.origin ?? null,
+        "https://cancelled-peer.example.com/",
+      ),
+    ).toBe("browser");
+
+    const afterCancelGen = hibernate.arm();
+    expect(
+      hibernate.evaluateExpire(
+        afterCancelGen,
+        { kind: "web" },
+        emptyHibernateBlockers({
+          remote: isRemoteHostNavigationActive(h.getActiveOrigin(), h.getPendingSwitch()),
+        }),
+      ),
+    ).toEqual({ action: "destroy", nextPage: { kind: "hibernated" } });
+  });
+
+  it("ignores superseded switch #1 ERR_ABORTED and commits switch #2 cleanly on did-navigate", async () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const target1 = "https://peer-one.example.com/#token=1";
+    const target2 = "https://peer-two.example.com/#token=2";
+    const rejectors: Array<(error: unknown) => void> = [];
+    const resolvers: Array<() => void> = [];
+    h.win.loadUrlImpl = () =>
+      new Promise<void>((resolve, reject) => {
+        resolvers.push(resolve);
+        rejectors.push(reject);
+      });
+
+    // Switch #1 starts
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, target1, "Workstation", "darwin");
+    h.win.webContents.emit("did-start-navigation", {}, target1, false, true);
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://peer-one.example.com/",
+      isHome: false,
+      attemptId: 1,
+    });
+
+    // Switch #2 supersedes #1 before #1 finishes
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, target2, "Workstation", "darwin");
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://peer-two.example.com/",
+      isHome: false,
+      attemptId: 2,
+    });
+
+    // Late ERR_ABORTED from #1 (both did-fail-load and loadURL rejection) must NOT clear #2
+    h.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", target1, true);
+    rejectors[0]!(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED", errno: -3 }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.getPendingSwitch()).toEqual({
+      origin: "https://peer-two.example.com/",
+      isHome: false,
+      attemptId: 2,
+    });
+    expect(h.getActiveOrigin()).toBeNull();
+    expect(h.win.webContents.sentEvents).toHaveLength(0);
+
+    // Switch #2 commits cleanly on did-navigate
+    h.win.webContents.emit("did-start-navigation", {}, target2, false, true);
+    h.win.webContents.url = target2;
+    h.win.webContents.emit("did-navigate", {}, target2, 200, "OK");
+    resolvers[1]!();
+    await Promise.resolve();
+
+    expect(h.getPendingSwitch()).toBeNull();
+    expect(h.getActiveOrigin()).toBe("https://peer-two.example.com/");
+  });
+
   it("commits activeOrigin only on did-navigate and clears it on return-home did-navigate", () => {
     const h = createHarness();
     const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
@@ -682,7 +830,7 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     h.ipcHandlers.hostSwitchNavigate(homeCaller, target, "Workstation", "darwin");
     h.win.webContents.emit("did-start-navigation", {}, target, false, true);
     expect(h.getActiveOrigin()).toBeNull();
-    expect(h.getPendingSwitch()).toEqual({ origin: REMOTE_ORIGIN, isHome: false });
+    expect(h.getPendingSwitch()).toEqual({ origin: REMOTE_ORIGIN, isHome: false, attemptId: 1 });
 
     // Commit on did-navigate
     h.win.webContents.url = target;

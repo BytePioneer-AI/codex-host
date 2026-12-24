@@ -84,6 +84,13 @@ export interface HostSwitchNavigationState {
   readonly pendingSwitch: PendingHostSwitch | null;
 }
 
+export function isRemoteHostNavigationActive(
+  activeOrigin: string | null,
+  pendingSwitch: PendingHostSwitch | null,
+): boolean {
+  return activeOrigin !== null || (pendingSwitch !== null && !pendingSwitch.isHome);
+}
+
 export function applyMainNavigationCommit(
   state: HostSwitchNavigationState,
   loadedUrl: string,
@@ -109,6 +116,7 @@ export function applyHostSwitchFailure(
   failingUrl: string | null,
   currentUrl: string | null,
   reason: string,
+  attemptId: number | null = null,
 ): {
   handled: boolean;
   pendingSwitch: PendingHostSwitch | null;
@@ -117,6 +125,9 @@ export function applyHostSwitchFailure(
 } {
   if (!state.pendingSwitch) {
     return { handled: false, pendingSwitch: null };
+  }
+  if (attemptId !== null && attemptId !== state.pendingSwitch.attemptId) {
+    return { handled: false, pendingSwitch: state.pendingSwitch };
   }
   if (failingUrl && !isSameWebOrigin(failingUrl, state.pendingSwitch.origin)) {
     return { handled: false, pendingSwitch: state.pendingSwitch };
@@ -130,6 +141,29 @@ export function applyHostSwitchFailure(
     pendingSwitch: null,
     sanitizedReason: sanitizeHostSwitchFailureReason(reason),
     ...(!stillOnPreviousPage && expectedOrigin ? { recoveryUrl: expectedOrigin } : {}),
+  };
+}
+
+export function applyHostSwitchAbort(
+  state: HostSwitchNavigationState,
+  abortedUrl: string | null,
+  attemptId: number | null,
+): {
+  handled: boolean;
+  pendingSwitch: PendingHostSwitch | null;
+} {
+  if (!state.pendingSwitch) {
+    return { handled: false, pendingSwitch: null };
+  }
+  if (attemptId === null || attemptId !== state.pendingSwitch.attemptId) {
+    return { handled: false, pendingSwitch: state.pendingSwitch };
+  }
+  if (abortedUrl && !isSameWebOrigin(abortedUrl, state.pendingSwitch.origin)) {
+    return { handled: false, pendingSwitch: state.pendingSwitch };
+  }
+  return {
+    handled: true,
+    pendingSwitch: null,
   };
 }
 
@@ -155,7 +189,12 @@ export interface MainWindowCallbacks {
   getZoomFactor: () => number;
   isStopping: () => boolean;
   onNavigationCommitted: (loadedUrl: string) => void;
-  onPendingSwitchFailed: (failingUrl: string | null, reason: string) => void;
+  onPendingSwitchFailed: (
+    failingUrl: string | null,
+    reason: string,
+    attemptId?: number | null,
+  ) => void;
+  onPendingSwitchAborted?: (attemptId: number, abortedUrl: string | null) => void;
   onRenderProcessGone: () => void;
   onCloseRequested: () => void;
   onDestroyed: () => void;
@@ -167,6 +206,11 @@ export class MainWindowController {
   private disposeOcclusion: (() => void) | null = null;
   private disposePermissions: (() => void) | null = null;
   private reconcileTimers: NodeJS.Timeout[] = [];
+  private activeSwitchNavigation: {
+    attemptId: number;
+    url: string;
+    supersededSameOriginAborts: number;
+  } | null = null;
 
   constructor(private readonly cb: MainWindowCallbacks) {}
 
@@ -359,13 +403,26 @@ export class MainWindowController {
       event.preventDefault();
       const pendingOrigin = this.cb.getPendingOrigin();
       if (pendingOrigin !== null) {
-        this.cb.onPendingSwitchFailed(pendingOrigin, "Redirect to unauthorized origin blocked");
+        const attemptId = this.activeSwitchNavigation?.attemptId ?? null;
+        this.activeSwitchNavigation = null;
+        this.cb.onPendingSwitchFailed(
+          pendingOrigin,
+          "Redirect to unauthorized origin blocked",
+          attemptId,
+        );
       }
     });
 
     wc.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace) {
         return;
+      }
+      if (
+        this.activeSwitchNavigation !== null &&
+        this.activeSwitchNavigation.supersededSameOriginAborts > 0 &&
+        isSameWebOrigin(url, this.activeSwitchNavigation.url)
+      ) {
+        this.activeSwitchNavigation.supersededSameOriginAborts = 0;
       }
       const recovery = mainPageRecoveryUrl(
         this.cb.getPage(),
@@ -379,6 +436,12 @@ export class MainWindowController {
     });
 
     wc.on("did-navigate", (_event, url) => {
+      if (
+        this.activeSwitchNavigation !== null &&
+        isLiveWebDocument(url, this.activeSwitchNavigation.url)
+      ) {
+        this.activeSwitchNavigation = null;
+      }
       this.cb.onNavigationCommitted(url);
       const recovery = mainPageRecoveryUrl(
         this.cb.getPage(),
@@ -398,10 +461,37 @@ export class MainWindowController {
     });
 
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      if (!isMainFrame || errorCode === -3 /* ERR_ABORTED */) {
+      if (!isMainFrame) {
         return;
       }
-      this.cb.onPendingSwitchFailed(validatedURL || null, errorDescription || "Navigation failed");
+      const failedUrl = validatedURL || null;
+      if (errorCode === -3 /* ERR_ABORTED */) {
+        const active = this.activeSwitchNavigation;
+        if (!active) {
+          return;
+        }
+        if (failedUrl && !isSameWebOrigin(failedUrl, active.url)) {
+          return;
+        }
+        if (active.supersededSameOriginAborts > 0) {
+          active.supersededSameOriginAborts -= 1;
+          return;
+        }
+        this.activeSwitchNavigation = null;
+        this.cb.onPendingSwitchAborted?.(active.attemptId, failedUrl);
+        return;
+      }
+      const active = this.activeSwitchNavigation;
+      const matchingAttemptId =
+        active && (!failedUrl || isSameWebOrigin(failedUrl, active.url)) ? active.attemptId : null;
+      if (matchingAttemptId !== null) {
+        this.activeSwitchNavigation = null;
+      }
+      this.cb.onPendingSwitchFailed(
+        failedUrl,
+        errorDescription || "Navigation failed",
+        matchingAttemptId,
+      );
     });
 
     wc.setWindowOpenHandler(({ url }) => {
@@ -477,6 +567,7 @@ export class MainWindowController {
       this.disposePermissions?.();
       this.disposePermissions = null;
       this.clearReconcileTimers();
+      this.activeSwitchNavigation = null;
       if (this.win === win) {
         this.win = null;
       }
@@ -502,18 +593,41 @@ export class MainWindowController {
     return win;
   }
 
-  navigate(url: string): void {
+  navigate(url: string, switchAttemptId: number | null = null): void {
     const win = this.getWindow();
     if (!win) {
       return;
     }
+    const previous = this.activeSwitchNavigation;
+    if (switchAttemptId !== null) {
+      const supersededSameOriginAborts =
+        previous !== null && isSameWebOrigin(previous.url, url)
+          ? previous.supersededSameOriginAborts + 1
+          : 0;
+      this.activeSwitchNavigation = {
+        attemptId: switchAttemptId,
+        url,
+        supersededSameOriginAborts,
+      };
+    } else {
+      this.activeSwitchNavigation = null;
+    }
     void win.loadURL(url).catch((error) => {
       if (isAbortedLoadError(error)) {
+        if (switchAttemptId !== null) {
+          if (this.activeSwitchNavigation?.attemptId === switchAttemptId) {
+            this.activeSwitchNavigation = null;
+          }
+          this.cb.onPendingSwitchAborted?.(switchAttemptId, url);
+        }
         return;
       }
       console.error("CodexHost: could not navigate the desktop window:", error);
       const reason = error instanceof Error ? error.message : String(error);
-      this.cb.onPendingSwitchFailed(url, reason || "Navigation failed");
+      if (switchAttemptId !== null && this.activeSwitchNavigation?.attemptId === switchAttemptId) {
+        this.activeSwitchNavigation = null;
+      }
+      this.cb.onPendingSwitchFailed(url, reason || "Navigation failed", switchAttemptId);
     });
   }
 
@@ -536,6 +650,7 @@ export class MainWindowController {
     this.disposePermissions?.();
     this.disposePermissions = null;
     this.clearReconcileTimers();
+    this.activeSwitchNavigation = null;
     if (win && !win.isDestroyed()) {
       win.destroy();
     }

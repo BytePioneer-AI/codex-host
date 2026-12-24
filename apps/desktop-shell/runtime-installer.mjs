@@ -444,6 +444,47 @@ async function verifyExecutable(root, relativePath) {
   }
 }
 
+function requiredRuntimeFiles(executableRelativePath) {
+  const parts = executableRelativePath.split("/");
+  if (
+    parts.length >= 4 &&
+    parts[parts.length - 2] === "MacOS" &&
+    parts[parts.length - 3] === "Contents" &&
+    parts[parts.length - 4].endsWith(".app")
+  ) {
+    const contents = parts.slice(0, -2).join("/");
+    return [
+      `${contents}/Resources/app/bootstrap.cjs`,
+      `${contents}/Resources/app/package.json`,
+      `${contents}/Frameworks/Electron Framework.framework/Electron Framework`,
+    ];
+  }
+  const bundleDir = parts.slice(0, -1).join("/");
+  const prefix = bundleDir ? `${bundleDir}/` : "";
+  return [
+    `${prefix}resources/app/bootstrap.cjs`,
+    `${prefix}resources/app/package.json`,
+    `${prefix}resources.pak`,
+    `${prefix}icudtl.dat`,
+  ];
+}
+
+async function verifyRuntimeFiles(root, executableRelativePath) {
+  const realRoot = await fs.realpath(root);
+  for (const relativePath of requiredRuntimeFiles(executableRelativePath)) {
+    const resolved = await fs
+      .realpath(path.join(root, ...relativePath.split("/")))
+      .catch(() => undefined);
+    if (resolved === undefined || !isInside(realRoot, resolved)) {
+      throw new Error(`the runtime archive is missing required file ${relativePath}`);
+    }
+    const stats = await fs.stat(resolved);
+    if (!stats.isFile()) {
+      throw new Error(`${relativePath} in the runtime archive is not a file`);
+    }
+  }
+}
+
 async function readyRuntime(target, manifest) {
   try {
     const record = JSON.parse(await fs.readFile(path.join(target, READY_FILE), "utf8"));
@@ -456,6 +497,7 @@ async function readyRuntime(target, manifest) {
       return false;
     }
     await verifyExecutable(target, record.executableRelativePath);
+    await verifyRuntimeFiles(target, record.executableRelativePath);
     return true;
   } catch {
     return false;
@@ -538,6 +580,7 @@ async function install(options) {
   await removeTemporary(archive);
   await verifyTree(staging);
   await verifyExecutable(staging, manifest.executableRelativePath);
+  await verifyRuntimeFiles(staging, manifest.executableRelativePath);
   const record = {
     schemaVersion: 1,
     runtimeVersion: manifest.runtimeVersion,

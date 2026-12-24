@@ -31,6 +31,12 @@ pub enum RuntimeDemand {
     Install,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedShell {
+    pub launch: ShellLaunch,
+    pub from_cache: bool,
+}
+
 /// The desktop shell to start: a bundled or development shell, or the npm
 /// runtime from the shared cache. `Ok(None)` when none is available for this
 /// demand; an error when an attempted installation failed.
@@ -39,13 +45,43 @@ pub fn desktop_shell(
     data: &Path,
     demand: RuntimeDemand,
 ) -> Result<Option<ShellLaunch>, Box<dyn Error>> {
-    resolve(
+    Ok(desktop_shell_with_origin(installed, data, demand)?.map(|resolved| resolved.launch))
+}
+
+/// Resolves the desktop shell and reports whether it came from an existing
+/// runtime cache hit (which can be force-repaired on launch failure).
+pub fn desktop_shell_with_origin(
+    installed: &InstalledResources,
+    data: &Path,
+    demand: RuntimeDemand,
+) -> Result<Option<ResolvedShell>, Box<dyn Error>> {
+    resolve_with_origin(
         installed,
         &runtime_cache_root(data),
         demand,
         crate::services::graphical_session(),
         |request, force| run_installer(installed, request, force),
     )
+}
+
+/// Forces a one-time reinstall of the npm desktop runtime cache, returning
+/// `Ok(None)` when the installation does not use a downloadable runtime or is headless.
+pub fn repair_desktop_shell(
+    installed: &InstalledResources,
+    data: &Path,
+) -> Result<Option<ShellLaunch>, Box<dyn Error>> {
+    if installed.desktop_shell.is_some() || !crate::services::graphical_session() {
+        return Ok(None);
+    }
+    let Some(request) = RuntimeRequest::from_installation(installed, &runtime_cache_root(data))?
+    else {
+        return Ok(None);
+    };
+    request
+        .ensure_installed(true, |request, force| {
+            run_installer(installed, request, force)
+        })
+        .map(Some)
 }
 
 /// `codexhost app --install-runtime [--force]`.
@@ -79,6 +115,7 @@ pub fn install_command(force: bool) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(test)]
 fn resolve(
     installed: &InstalledResources,
     cache_root: &Path,
@@ -86,23 +123,47 @@ fn resolve(
     graphical: bool,
     install: impl FnOnce(&RuntimeRequest, bool) -> Result<(), Box<dyn Error>>,
 ) -> Result<Option<ShellLaunch>, Box<dyn Error>> {
+    Ok(
+        resolve_with_origin(installed, cache_root, demand, graphical, install)?
+            .map(|resolved| resolved.launch),
+    )
+}
+
+fn resolve_with_origin(
+    installed: &InstalledResources,
+    cache_root: &Path,
+    demand: RuntimeDemand,
+    graphical: bool,
+    install: impl FnOnce(&RuntimeRequest, bool) -> Result<(), Box<dyn Error>>,
+) -> Result<Option<ResolvedShell>, Box<dyn Error>> {
     if let Some(executable) = &installed.desktop_shell {
-        return Ok(Some(ShellLaunch {
-            executable: executable.clone(),
-            app_dir: installed.desktop_shell_app_dir.clone(),
+        return Ok(Some(ResolvedShell {
+            launch: ShellLaunch {
+                executable: executable.clone(),
+                app_dir: installed.desktop_shell_app_dir.clone(),
+            },
+            from_cache: false,
         }));
     }
     let Some(request) = RuntimeRequest::from_installation(installed, cache_root)? else {
         return Ok(None);
     };
     if let Some(launch) = request.cached() {
-        return Ok(Some(launch));
+        return Ok(Some(ResolvedShell {
+            launch,
+            from_cache: true,
+        }));
     }
     // SSH and display-less sessions never download a desktop runtime.
     if demand == RuntimeDemand::Cached || !graphical {
         return Ok(None);
     }
-    request.ensure_installed(false, install).map(Some)
+    request.ensure_installed(false, install).map(|launch| {
+        Some(ResolvedShell {
+            launch,
+            from_cache: false,
+        })
+    })
 }
 
 struct RuntimeRequest {
@@ -306,8 +367,14 @@ mod tests {
     /// What `runtime-installer.mjs` leaves behind on success.
     fn install_fixture(request: &RuntimeRequest) {
         let executable = request.version_directory.join("shell/codexhost-shell");
-        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let bundle_dir = executable.parent().unwrap();
+        let app_dir = bundle_dir.join("resources/app");
+        fs::create_dir_all(&app_dir).unwrap();
         fs::write(&executable, "runtime").unwrap();
+        fs::write(app_dir.join("bootstrap.cjs"), "module.exports = {};").unwrap();
+        fs::write(app_dir.join("package.json"), "{\"main\":\"bootstrap.cjs\"}").unwrap();
+        fs::write(bundle_dir.join("resources.pak"), "pak").unwrap();
+        fs::write(bundle_dir.join("icudtl.dat"), "icu").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

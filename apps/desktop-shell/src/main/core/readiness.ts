@@ -3,7 +3,11 @@ import net from "node:net";
 import path from "node:path";
 
 import { SHELL_READY_FILE, WEB_READY_FILE, type ShellReadyRecord } from "../../shared/contracts.js";
-import { writeJsonAtomicSync } from "./fs-atomic.js";
+import {
+  isPositiveU64Decimal,
+  parseJsonObjectWithRawIntegers,
+  writeJsonAtomicWithRawU64Sync,
+} from "./fs-atomic.js";
 import type { LauncherBridge } from "./launcher-bridge.js";
 import type { ProcessIdentityProvider } from "./process-identity.js";
 
@@ -32,7 +36,7 @@ export class ShellReadyFile {
     processIdentity: ProcessIdentityProvider,
   ): Promise<ShellReadyFile> {
     const identity = await processIdentity.getIdentity(process.pid);
-    if (!identity || identity.startedAtMicros <= 0) {
+    if (!identity || !isPositiveU64Decimal(identity.startedAtMicros)) {
       throw new Error("Desktop shell process start time is unavailable");
     }
     const owner: ShellReadyRecord = {
@@ -46,17 +50,32 @@ export class ShellReadyFile {
 
   static write(dataDir: string, owner: ShellReadyRecord): ShellReadyFile {
     const filePath = path.join(dataDir, SHELL_READY_FILE);
-    writeJsonAtomicSync(filePath, owner, 0o600);
+    writeJsonAtomicWithRawU64Sync(
+      filePath,
+      {
+        pid: owner.pid,
+        started_at_micros: owner.started_at_micros,
+        executable: owner.executable,
+        version: owner.version,
+      },
+      ["started_at_micros"],
+      0o600,
+    );
     return new ShellReadyFile(filePath, owner);
   }
 
   removeIfOwned(): void {
     try {
       const raw = fs.readFileSync(this.path, "utf8");
-      const parsed = JSON.parse(raw) as Partial<ShellReadyRecord>;
+      const decoded = parseJsonObjectWithRawIntegers(raw, ["started_at_micros"]);
+      if (!decoded) {
+        return;
+      }
+      const { parsed, rawIntegers } = decoded;
+      const startedAtMicros = rawIntegers.get("started_at_micros");
       if (
         parsed.pid === this.owner.pid &&
-        parsed.started_at_micros === this.owner.started_at_micros &&
+        startedAtMicros === this.owner.started_at_micros &&
         parsed.executable === this.owner.executable &&
         parsed.version === this.owner.version
       ) {
@@ -70,7 +89,7 @@ export class ShellReadyFile {
 
 export interface WebReadyRecord {
   pid: number;
-  startedAtMicros: number;
+  startedAtMicros: string;
   webPid: number;
   version: string | null;
   runtime: string | null;
@@ -143,20 +162,15 @@ export function isSameWebSession(a: WebReadyRecord, b: WebReadyRecord): boolean 
 export function parseWebReadyRecord(
   rawBytes: string | Buffer,
 ): { ok: true; ready: WebReadyRecord } | { ok: false; error: string } {
-  let parsed: Record<string, unknown>;
-  try {
-    const text = Buffer.isBuffer(rawBytes) ? rawBytes.toString("utf8") : rawBytes;
-    const value = JSON.parse(text);
-    if (!value || typeof value !== "object") {
-      return { ok: false, error: "Cannot read the Web service readiness record." };
-    }
-    parsed = value as Record<string, unknown>;
-  } catch {
+  const text = Buffer.isBuffer(rawBytes) ? rawBytes.toString("utf8") : rawBytes;
+  const decoded = parseJsonObjectWithRawIntegers(text, ["started_at_micros"]);
+  if (!decoded) {
     return { ok: false, error: "Cannot read the Web service readiness record." };
   }
+  const { parsed, rawIntegers } = decoded;
 
   const pid = parsed.pid;
-  const startedAtMicros = parsed.started_at_micros;
+  const startedAtMicros = rawIntegers.get("started_at_micros");
   const webPid = parsed.web_pid;
   const loginUrlRaw = parsed.loginUrl;
   if (
@@ -166,9 +180,7 @@ export function parseWebReadyRecord(
     typeof webPid !== "number" ||
     !Number.isInteger(webPid) ||
     webPid <= 0 ||
-    typeof startedAtMicros !== "number" ||
-    !Number.isFinite(startedAtMicros) ||
-    startedAtMicros <= 0
+    !isPositiveU64Decimal(startedAtMicros)
   ) {
     return { ok: false, error: "The Web service readiness record has no process identity." };
   }

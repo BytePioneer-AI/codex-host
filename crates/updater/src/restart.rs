@@ -871,8 +871,21 @@ mod tests {
         let executable = version.join("shell/codexhost-shell");
         assert!(shell_candidates(&request).contains(&executable));
 
-        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let bundle_dir = executable.parent().unwrap();
+        fs::create_dir_all(bundle_dir.join("resources/app")).unwrap();
         fs::write(&executable, "#!/bin/sh\n").unwrap();
+        fs::write(
+            bundle_dir.join("resources/app/bootstrap.cjs"),
+            "module.exports = {};",
+        )
+        .unwrap();
+        fs::write(
+            bundle_dir.join("resources/app/package.json"),
+            "{\"main\":\"bootstrap.cjs\"}",
+        )
+        .unwrap();
+        fs::write(bundle_dir.join("resources.pak"), "pak").unwrap();
+        fs::write(bundle_dir.join("icudtl.dat"), "icu").unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(
             version.join(".runtime-ready.json"),

@@ -13,7 +13,11 @@ import {
   type ShellActivationRequest,
   type ShellInstanceRecord,
 } from "../../shared/contracts.js";
-import { writeJsonAtomicSync } from "./fs-atomic.js";
+import {
+  isPositiveU64Decimal,
+  parseJsonObjectWithRawIntegers,
+  writeJsonAtomicWithRawU64Sync,
+} from "./fs-atomic.js";
 import type { ProcessIdentityProvider } from "./process-identity.js";
 import { validHostRoute } from "./security.js";
 
@@ -37,9 +41,7 @@ export function isValidInstanceRecord(raw: unknown): raw is ShellInstanceRecord 
     typeof candidate.pid === "number" &&
     Number.isInteger(candidate.pid) &&
     candidate.pid > 0 &&
-    typeof candidate.started_at_micros === "number" &&
-    Number.isFinite(candidate.started_at_micros) &&
-    candidate.started_at_micros > 0 &&
+    isPositiveU64Decimal(candidate.started_at_micros) &&
     typeof candidate.port === "number" &&
     Number.isInteger(candidate.port) &&
     candidate.port > 0 &&
@@ -47,6 +49,22 @@ export function isValidInstanceRecord(raw: unknown): raw is ShellInstanceRecord 
     typeof candidate.nonce === "string" &&
     /^[0-9a-fA-F]{64}$/.test(candidate.nonce)
   );
+}
+
+export function parseInstanceRecordJson(raw: string): ShellInstanceRecord | null {
+  const decoded = parseJsonObjectWithRawIntegers(raw, ["started_at_micros"]);
+  if (!decoded) {
+    return null;
+  }
+  const startedAtMicros = decoded.rawIntegers.get("started_at_micros");
+  if (!isPositiveU64Decimal(startedAtMicros)) {
+    return null;
+  }
+  const candidate = {
+    ...decoded.parsed,
+    started_at_micros: startedAtMicros,
+  };
+  return isValidInstanceRecord(candidate) ? candidate : null;
 }
 
 function hasControlChars(value: string): boolean {
@@ -195,7 +213,7 @@ export interface InstanceServerOptions {
 export class InstanceServer {
   private server: net.Server | null = null;
   private readonly recordPath: string;
-  private owner: { pid: number; started_at_micros: number } | null = null;
+  private owner: { pid: number; started_at_micros: string } | null = null;
   private record: ShellInstanceRecord | null = null;
   private stopped = false;
 
@@ -212,7 +230,7 @@ export class InstanceServer {
       throw new Error("InstanceServer is already running");
     }
     const selfIdentity = await this.options.processIdentity.getIdentity(process.pid);
-    if (!selfIdentity || selfIdentity.startedAtMicros <= 0) {
+    if (!selfIdentity || !isPositiveU64Decimal(selfIdentity.startedAtMicros)) {
       throw new Error("Desktop shell process start time is unavailable");
     }
 
@@ -243,7 +261,17 @@ export class InstanceServer {
     };
 
     try {
-      writeJsonAtomicSync(this.recordPath, record, 0o600);
+      writeJsonAtomicWithRawU64Sync(
+        this.recordPath,
+        {
+          pid: record.pid,
+          started_at_micros: record.started_at_micros,
+          port: record.port,
+          nonce: record.nonce,
+        },
+        ["started_at_micros"],
+        0o600,
+      );
     } catch (error) {
       server.close();
       throw error;
@@ -297,9 +325,9 @@ export class InstanceServer {
     }
     try {
       const raw = fs.readFileSync(this.recordPath, "utf8");
-      const parsed = JSON.parse(raw);
+      const parsed = parseInstanceRecordJson(raw);
       if (
-        isValidInstanceRecord(parsed) &&
+        parsed &&
         parsed.pid === this.owner.pid &&
         parsed.started_at_micros === this.owner.started_at_micros
       ) {
@@ -466,13 +494,13 @@ export async function readLiveInstanceRecord(
   if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) {
     return null;
   }
-  let parsed: unknown;
+  let parsed: ShellInstanceRecord | null;
   try {
-    parsed = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+    parsed = parseInstanceRecordJson(fs.readFileSync(recordPath, "utf8"));
   } catch {
     return null;
   }
-  if (!isValidInstanceRecord(parsed)) {
+  if (!parsed) {
     return null;
   }
   const alive = await processIdentity.isSameInstance(parsed.pid, parsed.started_at_micros);

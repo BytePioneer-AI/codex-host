@@ -2,18 +2,18 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import type { ProcessIdentityResult } from "../../shared/contracts.js";
+import { isPositiveU64Decimal, parseJsonObjectWithRawIntegers } from "./fs-atomic.js";
 
 const execFileAsync = promisify(execFile);
 
 const PROCESS_IDENTITY_TIMEOUT_MS = 2_000;
-const SELF_STARTED_AT_MICROS = Math.max(
-  1,
-  Math.round((Date.now() - process.uptime() * 1000) * 1000),
+const SELF_STARTED_AT_MICROS = String(
+  Math.max(1, Math.round((Date.now() - process.uptime() * 1000) * 1000)),
 );
 
 export interface ProcessIdentityProvider {
   getIdentity(pid: number): Promise<ProcessIdentityResult | null>;
-  isSameInstance(pid: number, startedAtMicros: number): Promise<boolean>;
+  isSameInstance(pid: number, startedAtMicros: string): Promise<boolean>;
 }
 
 export function isProcessAlive(pid: number): boolean {
@@ -30,31 +30,51 @@ export function isProcessAlive(pid: number): boolean {
 }
 
 export function parseProcessIdentityJson(raw: string): ProcessIdentityResult | null {
-  try {
-    const parsed = JSON.parse(raw) as Partial<ProcessIdentityResult>;
-    if (
-      typeof parsed.pid === "number" &&
-      Number.isInteger(parsed.pid) &&
-      parsed.pid > 0 &&
-      typeof parsed.parentPid === "number" &&
-      Number.isInteger(parsed.parentPid) &&
-      parsed.parentPid >= 0 &&
-      typeof parsed.startedAtMicros === "number" &&
-      Number.isFinite(parsed.startedAtMicros) &&
-      parsed.startedAtMicros > 0 &&
-      typeof parsed.executable === "string"
-    ) {
-      return {
-        pid: parsed.pid,
-        parentPid: parsed.parentPid,
-        startedAtMicros: parsed.startedAtMicros,
-        executable: parsed.executable,
-      };
-    }
-    return null;
-  } catch {
+  const decoded = parseJsonObjectWithRawIntegers(raw, ["startedAtMicros"]);
+  if (!decoded) {
     return null;
   }
+  const { parsed, rawIntegers } = decoded;
+  const pid = parsed.pid;
+  const parentPid = parsed.parentPid;
+  const executable = parsed.executable;
+  if (
+    typeof pid !== "number" ||
+    !Number.isInteger(pid) ||
+    pid <= 0 ||
+    typeof parentPid !== "number" ||
+    !Number.isInteger(parentPid) ||
+    parentPid < 0 ||
+    typeof executable !== "string"
+  ) {
+    return null;
+  }
+
+  let startedAtMicros: string | null = null;
+  if (parsed.startedAtMicrosStr !== undefined) {
+    if (!isPositiveU64Decimal(parsed.startedAtMicrosStr)) {
+      return null;
+    }
+    startedAtMicros = parsed.startedAtMicrosStr;
+  } else {
+    const rawNumeric = rawIntegers.get("startedAtMicros");
+    if (isPositiveU64Decimal(rawNumeric)) {
+      startedAtMicros = rawNumeric;
+    } else if (isPositiveU64Decimal(parsed.startedAtMicros)) {
+      startedAtMicros = parsed.startedAtMicros;
+    }
+  }
+
+  if (!startedAtMicros) {
+    return null;
+  }
+
+  return {
+    pid,
+    parentPid,
+    startedAtMicros,
+    executable,
+  };
 }
 
 async function queryLauncherProcessIdentity(
@@ -139,25 +159,20 @@ export function createProcessIdentityProvider(
       return {
         pid,
         parentPid: 0,
-        startedAtMicros: 0,
+        startedAtMicros: "0",
         executable: "",
       };
     },
 
-    async isSameInstance(pid: number, startedAtMicros: number): Promise<boolean> {
-      if (
-        !Number.isInteger(pid) ||
-        pid <= 0 ||
-        !Number.isFinite(startedAtMicros) ||
-        startedAtMicros <= 0
-      ) {
+    async isSameInstance(pid: number, startedAtMicros: string): Promise<boolean> {
+      if (!Number.isInteger(pid) || pid <= 0 || !isPositiveU64Decimal(startedAtMicros)) {
         return false;
       }
       const identity = await this.getIdentity(pid);
       if (!identity) {
         return false;
       }
-      if (identity.startedAtMicros > 0) {
+      if (isPositiveU64Decimal(identity.startedAtMicros)) {
         return identity.startedAtMicros === startedAtMicros;
       }
       return isProcessAlive(pid);

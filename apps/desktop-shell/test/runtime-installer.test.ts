@@ -141,8 +141,18 @@ beforeAll(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "codexhost-runtime-installer-"));
   const source = path.join(root, "source");
   const executable = path.join(source, EXECUTABLE);
+  const appDir = path.join(source, "CodexHost.app/Contents/Resources/app");
+  const frameworkDir = path.join(
+    source,
+    "CodexHost.app/Contents/Frameworks/Electron Framework.framework/Versions/A",
+  );
   fs.mkdirSync(path.dirname(executable), { recursive: true });
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(frameworkDir, { recursive: true });
   fs.writeFileSync(executable, "#!/bin/sh\necho codexhost\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(appDir, "bootstrap.cjs"), "module.exports = {};\n");
+  fs.writeFileSync(path.join(appDir, "package.json"), '{"main":"bootstrap.cjs"}\n');
+  fs.writeFileSync(path.join(frameworkDir, "Electron Framework"), "framework");
   // Enough payload that a probe window does not cover the whole archive.
   fs.writeFileSync(
     path.join(source, "CodexHost.app/Contents/payload.bin"),
@@ -151,6 +161,21 @@ beforeAll(() => {
   if (process.platform !== "win32") {
     // A relative framework-style link that extraction must preserve.
     fs.symlinkSync("MacOS", path.join(source, "CodexHost.app/Contents/Current"));
+    fs.symlinkSync(
+      "Versions/A/Electron Framework",
+      path.join(
+        source,
+        "CodexHost.app/Contents/Frameworks/Electron Framework.framework/Electron Framework",
+      ),
+    );
+  } else {
+    fs.writeFileSync(
+      path.join(
+        source,
+        "CodexHost.app/Contents/Frameworks/Electron Framework.framework/Electron Framework",
+      ),
+      "framework",
+    );
   }
   const archivePath = path.join(root, "runtime.tar.gz");
   execFileSync("tar", ["-czf", archivePath, "-C", source, "CodexHost.app"]);
@@ -214,6 +239,15 @@ describe("runtime-installer", () => {
     assert.equal(forced.code, 0, forced.stderr);
     assert.equal(fast.downloads, 2);
     assert.ok(fs.existsSync(path.join(target, ".runtime-ready.json")));
+    assert.deepEqual(temporarySiblings(cache), []);
+
+    // Deleting bootstrap.cjs invalidates the fast-path cache and triggers a clean reinstall.
+    const bootstrapPath = path.join(target, "CodexHost.app/Contents/Resources/app/bootstrap.cjs");
+    fs.unlinkSync(bootstrapPath);
+    const repaired = await runInstaller(["--manifest", manifest, "--cache-dir", target]);
+    assert.equal(repaired.code, 0, repaired.stderr);
+    assert.equal(fast.downloads, 3, "damaged cache must be reinstalled without --force");
+    assert.ok(fs.statSync(bootstrapPath).isFile());
     assert.deepEqual(temporarySiblings(cache), []);
   });
 

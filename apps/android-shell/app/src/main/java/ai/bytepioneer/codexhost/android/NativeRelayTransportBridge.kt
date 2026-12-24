@@ -131,6 +131,8 @@ internal class NativeRelayTransportBridge(
     private var destroyed = false
     private var activeReplyProxy: JavaScriptReplyProxy? = null
 
+    fun currentOfficialNodes(): Set<Origin> = policy.currentOfficialNodes()
+
     fun install(view: WebView, current: () -> Boolean): Boolean {
         if (
             !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||

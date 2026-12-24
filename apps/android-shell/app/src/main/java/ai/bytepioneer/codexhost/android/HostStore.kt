@@ -38,7 +38,9 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun list(): List<HostProfile> = synchronized(lock) {
-        hostsLocked().map { it.profile }.sortedByDescending { it.lastOpenedAtMillis }
+        HostProfile.deduplicateOfficialStoredHosts(hostsLocked())
+            .map { it.profile }
+            .sortedByDescending { it.lastOpenedAtMillis }
     }
 
     fun get(id: String): StoredHost? = synchronized(lock) { getLocked(id) }
@@ -52,22 +54,59 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun profileFor(link: PairingLink): HostProfile = synchronized(lock) {
-        hostsLocked().firstOrNull { it.profile.matches(link) }?.profile?.withUpdatedLink(link)
-            ?: HostProfile(
-                id = UUID.randomUUID().toString(),
-                name = link.defaultDisplayName,
-                origin = link.origin.address,
-                relayV2 = link.relayV2,
-            )
+        val matched = hostsLocked().filter { it.profile.matches(link) }
+        if (matched.isNotEmpty()) {
+            val winner = HostProfile.deduplicateOfficialStoredHosts(matched).first()
+            return@synchronized winner.profile.withUpdatedLink(link)
+        }
+        HostProfile(
+            id = UUID.randomUUID().toString(),
+            name = link.defaultDisplayName,
+            origin = link.origin.address,
+            relayV2 = link.relayV2,
+        )
     }
 
     fun save(profile: HostProfile, token: String?) {
         val changed = synchronized(lock) {
             val old = getLocked(profile.id)
             writeLocked(profile, token)
+            if (profile.isUnpinnedOfficialRelayV2()) {
+                val targetHostId = profile.relayV2?.hostId
+                val redundantIds = hostsLocked()
+                    .filter {
+                        it.profile.id != profile.id &&
+                            it.profile.isUnpinnedOfficialRelayV2() &&
+                            it.profile.origin == profile.origin &&
+                            it.profile.relayV2?.hostId == targetHostId
+                    }
+                    .map { it.profile.id }
+                if (redundantIds.isNotEmpty()) {
+                    val editor = entries.edit()
+                    for (dupId in redundantIds) {
+                        editor.remove(dupId)
+                    }
+                    check(editor.commit())
+                }
+            }
             old != null && !old.sameConnectionAs(StoredHost(profile, token))
         }
         if (changed) DirectNotificationService.stop(app, profile.id)
+    }
+
+    fun updateOfficialRelayHint(id: String, hostId: String, nextRelayUrl: String) {
+        synchronized(lock) {
+            val record = getLocked(id) ?: return@synchronized
+            val currentV2 = record.profile.relayV2 ?: return@synchronized
+            if (!record.profile.isUnpinnedOfficialRelayV2() || currentV2.hostId != hostId) {
+                return@synchronized
+            }
+            if (currentV2.relayUrl == nextRelayUrl) return@synchronized
+            writeLocked(
+                record.profile.copy(relayV2 = currentV2.copy(relayUrl = nextRelayUrl)),
+                record.token,
+            )
+        }
     }
 
     fun rename(id: String, name: String) {

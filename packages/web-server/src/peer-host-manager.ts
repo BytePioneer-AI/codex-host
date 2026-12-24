@@ -16,11 +16,16 @@ import {
   classifyPeerTransport,
   formatRelayV2PeerOrigin,
   formatSshPeerOrigin,
-  resolveAndValidatePeerHost,
+  isOfficialRelayV2Config,
   isRelayV2PeerRecord,
+  isSameOfficialRelayV2Binding,
   isSshPeerRecord,
+  matchesLocalRelayV2Origin,
+  normalizedPeerOrigin,
   parseConnectionLink,
   PeerHostPolicyError,
+  resolveAndValidatePeerHost,
+  sameRelayV2Identity,
   validateRelayV2UrlPolicy,
   withRelayV2Url,
   type PeerDnsLookup,
@@ -28,11 +33,10 @@ import {
   type PeerRecord,
 } from "./peer-host-store.ts";
 import { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
-import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL, parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
+import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./remote-relay-v2/links.ts";
 import {
   fetchRelayV2NodesResult,
   findSiblingRelayV2Nodes,
-  isKnownOfficialRelayV2Url,
   type RelayV2DirectoryNode,
 } from "./remote-relay-v2/nodes.ts";
 import { PeerEndpointError } from "./peer-manifest.ts";
@@ -114,32 +118,6 @@ export interface PeerHostManagerOptions {
 
 const MAX_LINKED_PEER_IDS = 128;
 
-const normalizedPeerOrigin = (origin: string): string => {
-  const trimmed = origin.trim();
-  const parsed = URL.parse(trimmed);
-  if (parsed === null) return trimmed;
-  if (parsed.protocol === "ssh:") {
-    let user: string | undefined;
-    if (parsed.username) {
-      try {
-        user = decodeURIComponent(parsed.username);
-      } catch {
-        user = parsed.username;
-      }
-    }
-    const rawHost =
-      parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-        ? parsed.hostname.slice(1, -1)
-        : parsed.hostname;
-    const port = parsed.port ? Number.parseInt(parsed.port, 10) : 22;
-    return formatSshPeerOrigin({
-      host: rawHost.toLowerCase(),
-      port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 22,
-      ...(user ? { user } : {}),
-    });
-  }
-  return parsed.origin !== "null" ? parsed.origin : trimmed;
-};
 const peerNodeId = (client: PeerHostClient) =>
   client.manifest ? client.manifest.nodeId : client.record.nodeId;
 
@@ -358,10 +336,7 @@ export class PeerHostManager {
   }
 
   private isOfficialRelayV2Peer(config: c.RemotePeerRelayV2Config): boolean {
-    if (config.pin) return false;
-    if (config.trustDomain === "self-hosted") return false;
-    if (config.trustDomain === "official") return true;
-    return isKnownOfficialRelayV2Url(config.relayUrl, this.relayV2NodesCache.nodes);
+    return isOfficialRelayV2Config(config, this.relayV2NodesCache.nodes);
   }
 
   private async resolveRelayV2FallbackUrls(failedRelayUrl: string): Promise<readonly string[]> {
@@ -747,7 +722,7 @@ export class PeerHostManager {
       if (this.clients.get(peerId) !== client) {
         throw new RpcError("remote/offline", "Remote peer changed during Relay v2 switch");
       }
-      this.assertUniquePeer(nextRecord.origin, peerId, nextRecord.nodeId);
+      this.assertUniquePeer(nextRecord.origin, peerId, nextRecord.nodeId, nextRecord.relayV2);
       this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
       installedClient = this.install(nextRecord, candidateClient, undefined, candidateTunnel);
       this.upgrades.clearPeer(peerId);
@@ -984,36 +959,30 @@ export class PeerHostManager {
 
   private async check(origin: string, relayV2?: c.RemotePeerRelayV2Config) {
     const localOrigins = await this.origins();
-    if (localOrigins.some((s) => URL.parse(s)?.origin === origin)) {
+    if (
+      localOrigins.some((s) => URL.parse(s)?.origin === origin) ||
+      (relayV2 !== undefined &&
+        matchesLocalRelayV2Origin(localOrigins, relayV2, this.relayV2NodesCache.nodes))
+    ) {
       throw new PeerEndpointError(400, "Cannot pair this server with itself");
-    }
-    if (relayV2 !== undefined) {
-      const targetKey = formatRelayV2PeerOrigin(relayV2);
-      for (const localUrl of localOrigins) {
-        try {
-          const parsed = parseRelayV2PeerLink(localUrl);
-          if (
-            parsed !== undefined &&
-            formatRelayV2PeerOrigin({
-              relayUrl: parsed.relayUrl,
-              hostId: parsed.hostId,
-              ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
-            }) === targetKey
-          ) {
-            throw new PeerEndpointError(400, "Cannot pair this server with itself");
-          }
-        } catch (error) {
-          if (error instanceof PeerEndpointError) throw error;
-        }
-      }
     }
   }
 
-  private assertUniquePeer(origin: string, peerId?: string, nodeId?: string) {
+  private assertUniquePeer(
+    origin: string,
+    peerId?: string,
+    nodeId?: string,
+    relayV2?: c.RemotePeerRelayV2Config,
+  ) {
     const normalizedOrigin = normalizedPeerOrigin(origin);
     for (const client of this.clients.values()) {
       if (client.record.peerId === peerId) continue;
-      if (normalizedPeerOrigin(client.record.origin) === normalizedOrigin) {
+      if (
+        normalizedPeerOrigin(client.record.origin) === normalizedOrigin ||
+        (relayV2 &&
+          client.record.relayV2 &&
+          sameRelayV2Identity(client.record.relayV2, relayV2, this.relayV2NodesCache.nodes))
+      ) {
         throw new RpcError("remote/duplicate-peer", "A remote peer already uses this origin");
       }
       if (nodeId !== undefined && peerNodeId(client) === nodeId) {
@@ -1253,10 +1222,16 @@ export class PeerHostManager {
       );
       const existingByNodeId =
         nodeId === undefined ? undefined : clients.find((client) => peerNodeId(client) === nodeId);
+      const existingByOfficialHost =
+        conn.relayV2 && this.isOfficialRelayV2Peer(conn.relayV2)
+          ? clients.find((c0) =>
+              isSameOfficialRelayV2Binding(c0.record, record, this.relayV2NodesCache.nodes),
+            )
+          : undefined;
       const existingByOrigin = clients.find(
         (client) => normalizedPeerOrigin(client.record.origin) === conn.origin,
       );
-      const existing = exactMatch ?? existingByNodeId ?? existingByOrigin;
+      const existing = exactMatch ?? existingByNodeId ?? existingByOfficialHost ?? existingByOrigin;
       const old = existing?.record;
       const result = {
         peerId: old?.peerId ?? record.peerId,
@@ -1270,18 +1245,24 @@ export class PeerHostManager {
           old.token === conn.token &&
           old.relayV2?.pin === conn.relayV2?.pin &&
           (nodeId === undefined || existingNodeId === undefined || existingNodeId === nodeId);
+        const sameOfficialDrift =
+          conn.relayV2 !== undefined &&
+          isSameOfficialRelayV2Binding(old, record, this.relayV2NodesCache.nodes) &&
+          old.token === conn.token &&
+          (nodeId === undefined || existingNodeId === undefined || existingNodeId === nodeId);
         const isAuthorizedRelayV2Upgrade =
           !sameBinding &&
           conn.relayV2 !== undefined &&
-          old.enabled &&
-          !isSshPeerRecord(old) &&
-          old.token === conn.token &&
-          nodeId !== undefined &&
-          existingNodeId !== undefined &&
-          existingNodeId === nodeId &&
-          (input.replaceTransport === "relay-v2" ||
-            classifyPeerTransport(old.origin).transportKind === "relay" ||
-            isRelayV2PeerRecord(old));
+          (sameOfficialDrift ||
+            (old.enabled &&
+              !isSshPeerRecord(old) &&
+              old.token === conn.token &&
+              nodeId !== undefined &&
+              existingNodeId !== undefined &&
+              existingNodeId === nodeId &&
+              (input.replaceTransport === "relay-v2" ||
+                classifyPeerTransport(old.origin).transportKind === "relay" ||
+                isRelayV2PeerRecord(old))));
         if (!sameBinding && !isAuthorizedRelayV2Upgrade) {
           throw new PeerEndpointError(
             409,
@@ -1848,7 +1829,7 @@ export class PeerHostManager {
             record.name =
               params.name ?? (client.manifest?.hostname.trim().slice(0, 120) || record.name);
             record.nodeId = client.manifest?.nodeId ?? record.nodeId;
-            this.assertUniquePeer(record.origin, record.peerId, record.nodeId);
+            this.assertUniquePeer(record.origin, record.peerId, record.nodeId, record.relayV2);
             this.store.save([...this.records(), record]);
 
             const installed = this.install(record, client, tunnel);
@@ -1891,8 +1872,8 @@ export class PeerHostManager {
             "peerId" in p && p.peerId ? this.get(p.peerId).record : p,
             linkOptions,
           );
-          await this.check(conn.origin);
-          if (add) this.assertUniquePeer(conn.origin);
+          await this.check(conn.origin, conn.relayV2);
+          if (add) this.assertUniquePeer(conn.origin, undefined, undefined, conn.relayV2);
           const now = new Date().toISOString();
           const defaultName = conn.relayV2
             ? conn.relayV2.hostId.slice(0, 12)
@@ -1945,7 +1926,7 @@ export class PeerHostManager {
             record.origin = formatRelayV2PeerOrigin(record.relayV2);
           }
           try {
-            this.assertUniquePeer(record.origin, record.peerId, record.nodeId);
+            this.assertUniquePeer(record.origin, record.peerId, record.nodeId, record.relayV2);
             this.store.save([...this.records(), record]);
           } catch (error) {
             client.close();
@@ -2111,7 +2092,7 @@ export class PeerHostManager {
               }
             }
             try {
-              this.assertUniquePeer(record.origin, peerId, record.nodeId);
+              this.assertUniquePeer(record.origin, peerId, record.nodeId, record.relayV2);
               this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));
             } catch (error) {
               probedClient?.close();

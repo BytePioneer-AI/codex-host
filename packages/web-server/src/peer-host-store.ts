@@ -24,7 +24,7 @@ import {
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
   parseRelayV2PeerLink,
 } from "./remote-relay-v2/links.ts";
-import { isKnownOfficialRelayV2Url } from "./remote-relay-v2/nodes.ts";
+import { isKnownOfficialRelayV2Url, type RelayV2DirectoryNode } from "./remote-relay-v2/nodes.ts";
 
 export interface PeerRecord {
   peerId: string;
@@ -89,6 +89,80 @@ export function formatRelayV2PeerOrigin(config: RemotePeerRelayV2Config): string
   return `relay-v2://${config.hostId}@${hostPort}${basePath}`;
 }
 
+export function isOfficialRelayV2Config(
+  config: Pick<RemotePeerRelayV2Config, "relayUrl" | "pin" | "trustDomain"> | undefined,
+  catalog?: readonly RelayV2DirectoryNode[],
+): boolean {
+  if (!config || config.pin) return false;
+  if (config.trustDomain === "self-hosted") return false;
+  if (config.trustDomain === "official") return true;
+  return isKnownOfficialRelayV2Url(config.relayUrl, catalog);
+}
+
+export function sameRelayV2Identity(
+  a: Pick<RemotePeerRelayV2Config, "hostId" | "relayUrl" | "pin" | "trustDomain"> | undefined,
+  b: Pick<RemotePeerRelayV2Config, "hostId" | "relayUrl" | "pin" | "trustDomain"> | undefined,
+  catalog?: readonly RelayV2DirectoryNode[],
+): boolean {
+  if (!a || !b) return false;
+  const aOfficial = isOfficialRelayV2Config(a, catalog);
+  const bOfficial = isOfficialRelayV2Config(b, catalog);
+  if (aOfficial && bOfficial) return a.hostId === b.hostId;
+  if (aOfficial !== bOfficial) return false;
+  return (
+    formatRelayV2PeerOrigin(a) === formatRelayV2PeerOrigin(b) && (a.pin ?? "") === (b.pin ?? "")
+  );
+}
+
+export function isSameOfficialRelayV2Binding(
+  existing: Pick<PeerRecord, "relayV2">,
+  incoming: Pick<PeerRecord, "relayV2">,
+  catalog?: readonly RelayV2DirectoryNode[],
+): boolean {
+  return (
+    existing.relayV2 !== undefined &&
+    incoming.relayV2 !== undefined &&
+    isOfficialRelayV2Config(existing.relayV2, catalog) &&
+    isOfficialRelayV2Config(incoming.relayV2, catalog) &&
+    existing.relayV2.hostId === incoming.relayV2.hostId
+  );
+}
+
+export function matchesLocalRelayV2Origin(
+  localOrigins: readonly string[],
+  relayV2: RemotePeerRelayV2Config,
+  catalog?: readonly RelayV2DirectoryNode[],
+): boolean {
+  for (const localUrl of localOrigins) {
+    try {
+      const parsed = parseRelayV2PeerLink(localUrl);
+      if (parsed === undefined) continue;
+      const trustDomain = inferRelayV2TrustDomain({
+        relayUrl: parsed.relayUrl,
+        pin: parsed.pin,
+        webEntryOrigin: parsed.webEntryOrigin,
+      });
+      if (
+        sameRelayV2Identity(
+          {
+            relayUrl: parsed.relayUrl,
+            hostId: parsed.hostId,
+            ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
+            trustDomain,
+          },
+          relayV2,
+          catalog,
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore malformed local origin strings
+    }
+  }
+  return false;
+}
+
 export function withRelayV2Url(
   record: PeerRecord,
   relayUrl: string,
@@ -116,6 +190,33 @@ export function formatSshPeerOrigin(
   const userPrefix = ssh.user?.trim() ? `${encodeURIComponent(ssh.user.trim())}@` : "";
   const port = ssh.port ?? 22;
   return `ssh://${userPrefix}${formattedHost}:${String(port)}`;
+}
+
+export function normalizedPeerOrigin(origin: string): string {
+  const trimmed = origin.trim();
+  const parsed = URL.parse(trimmed);
+  if (parsed === null) return trimmed;
+  if (parsed.protocol === "ssh:") {
+    let user: string | undefined;
+    if (parsed.username) {
+      try {
+        user = decodeURIComponent(parsed.username);
+      } catch {
+        user = parsed.username;
+      }
+    }
+    const rawHost =
+      parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
+        ? parsed.hostname.slice(1, -1)
+        : parsed.hostname;
+    const port = parsed.port ? Number.parseInt(parsed.port, 10) : 22;
+    return formatSshPeerOrigin({
+      host: rawHost.toLowerCase(),
+      port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 22,
+      ...(user ? { user } : {}),
+    });
+  }
+  return parsed.origin !== "null" ? parsed.origin : trimmed;
 }
 
 function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
@@ -399,10 +500,17 @@ export function validateRelayV2ShareOrigin(
     if (parsed.key !== undefined) return undefined;
     validateRelayV2UrlPolicy(parsed.relayUrl, options);
     parsePeerUrl(parsed.webEntryOrigin, options);
+    const trustDomain = inferRelayV2TrustDomain({
+      relayUrl: parsed.relayUrl,
+      pin: parsed.pin,
+      webEntryOrigin: parsed.webEntryOrigin,
+      explicit: entry.relayV2?.trustDomain,
+    });
     const relayV2 = remotePeerRelayV2ConfigSchema.parse({
       relayUrl: parsed.relayUrl,
       hostId: parsed.hostId,
       ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
+      trustDomain,
     });
     if (entry.relayV2 !== undefined) {
       const advertised = remotePeerRelayV2ConfigSchema.parse(entry.relayV2);
@@ -426,10 +534,17 @@ export function validateRelayV2ShareOrigin(
     };
   }
   if (entry.relayV2 !== undefined) {
+    const normalizedRelayUrl = normalizeRelayV2BaseUrl(entry.relayV2.relayUrl);
+    const trustDomain = inferRelayV2TrustDomain({
+      relayUrl: normalizedRelayUrl,
+      pin: entry.relayV2.pin,
+      explicit: entry.relayV2.trustDomain,
+    });
     const relayV2 = remotePeerRelayV2ConfigSchema.parse({
-      relayUrl: normalizeRelayV2BaseUrl(entry.relayV2.relayUrl),
+      relayUrl: normalizedRelayUrl,
       hostId: entry.relayV2.hostId,
       ...(entry.relayV2.pin !== undefined ? { pin: entry.relayV2.pin } : {}),
+      trustDomain,
     });
     validateRelayV2UrlPolicy(relayV2.relayUrl, options);
     return {
@@ -465,7 +580,12 @@ export function parseConnectionLink(
     validateRelayV2UrlPolicy(p.relayV2.relayUrl, options);
     const token = p.token;
     if (!token || token.length > 2048 || /\s/u.test(token)) throw Error("Invalid peer token");
-    const relayV2 = remotePeerRelayV2ConfigSchema.parse(p.relayV2);
+    const trustDomain = inferRelayV2TrustDomain({
+      relayUrl: p.relayV2.relayUrl,
+      pin: p.relayV2.pin,
+      explicit: p.relayV2.trustDomain,
+    });
+    const relayV2 = remotePeerRelayV2ConfigSchema.parse({ ...p.relayV2, trustDomain });
     return {
       origin: formatRelayV2PeerOrigin(relayV2),
       token,

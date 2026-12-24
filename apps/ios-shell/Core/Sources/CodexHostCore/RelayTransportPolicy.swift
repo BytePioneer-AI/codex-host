@@ -350,6 +350,37 @@ public struct RelayTransportPolicy: Sendable {
         )
     }
 
+    public static func validateOfficialRelayHint(
+        entryOrigin: Origin,
+        currentRelayV2: RelayV2Profile?,
+        reportedHostId: String,
+        nextRelayUrl: String,
+        cachedNodes: [RelayCatalogNode] = []
+    ) -> String? {
+        guard entryOrigin == officialEntryOrigin,
+              let currentV2 = currentRelayV2,
+              HostProfile.isUnpinnedOfficialRelayV2(entryOrigin: entryOrigin, profile: currentV2) else {
+            return nil
+        }
+        let cleanReportedHostId = reportedHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanReportedHostId.isEmpty, cleanReportedHostId == currentV2.hostId else {
+            return nil
+        }
+        let trimmedUrl = nextRelayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let nextOrigin = parseCatalogPublicDomainOrigin(trimmedUrl),
+              let parsedUrl = URL(string: trimmedUrl),
+              parsedUrl.path.isEmpty || parsedUrl.path == "/" else {
+            return nil
+        }
+        let isKnownOfficial =
+            (HostProfile.isOfficialRelayHost(nextOrigin.host) && nextOrigin.port == 443)
+            || cachedNodes.contains(where: { $0.origin == nextOrigin })
+        guard isKnownOfficial else {
+            return nil
+        }
+        return nextOrigin.address
+    }
+
     private func isAuthorizedEndpoint(origin: Origin, pin: String?) -> Bool {
         if let pin {
             if let pairedRelayOrigin,

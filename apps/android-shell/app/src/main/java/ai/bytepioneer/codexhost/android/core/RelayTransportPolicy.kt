@@ -262,6 +262,26 @@ internal class RelayTransportPolicy(
         fun shouldExposeBridge(entryOrigin: Origin, isRelayV2: Boolean): Boolean =
             isRelayV2 || entryOrigin == OFFICIAL_ENTRY_ORIGIN
 
+        fun validateOfficialRelayHint(
+            entryOrigin: Origin,
+            currentRelayV2: RelayV2Profile?,
+            reportedHostId: String,
+            nextRelayUrl: String,
+            cachedNodes: Set<Origin> = emptySet(),
+        ): String? {
+            if (entryOrigin != OFFICIAL_ENTRY_ORIGIN) return null
+            val currentV2 = currentRelayV2 ?: return null
+            if (!HostProfile.isUnpinnedOfficialRelayV2(entryOrigin, currentV2)) return null
+            val cleanHostId = reportedHostId.trim()
+            if (cleanHostId.isEmpty() || cleanHostId != currentV2.hostId) return null
+            val nextOrigin = parseOfficialDomainNodeOrigin(nextRelayUrl.trim()) ?: return null
+            val isKnownOfficial =
+                (HostProfile.isOfficialRelayHost(nextOrigin.url.host) && nextOrigin.url.port == 443) ||
+                    nextOrigin in cachedNodes
+            if (!isKnownOfficial) return null
+            return nextOrigin.address
+        }
+
         fun clampTimeoutMs(rawTimeoutMs: Long?): Long {
             val value = rawTimeoutMs ?: DEFAULT_FETCH_TIMEOUT_MS
             return value.coerceIn(MIN_FETCH_TIMEOUT_MS, MAX_FETCH_TIMEOUT_MS)

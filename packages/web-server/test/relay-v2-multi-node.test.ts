@@ -2245,4 +2245,162 @@ describe("PeerRelayV2Tunnel & PeerHostManager P1 fixes", () => {
       ]);
     }
   });
+
+  it("normalizes official Relay v2 peers by (hostId, trustDomain: 'official') across node drift while isolating self-hosted peers", async () => {
+    const { data, cleanup } = makeTempDataDir();
+    const store = new PeerHostStore(data);
+    const events = new EventHub();
+    const rpc = new RpcRegistry();
+    const hostId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const token = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const selfPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+
+    const peerLocalHttp = createServer((req, res) => {
+      const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (path === "/api/peer/v1/manifest") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            version: "1",
+            epoch: "e1",
+            platform: process.platform,
+            hostname: "Official-Peer",
+            homeDir: "/tmp",
+            projects: [],
+            capabilities: { relayV2: 1 },
+          }),
+        );
+        return;
+      }
+      if (path === "/api/ch/v1/events") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(": ok\n\n");
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => peerLocalHttp.listen(0, "127.0.0.1", () => r()));
+    const peerLocalPort = (peerLocalHttp.address() as { port: number }).port;
+
+    const { attachRelayV2Bridge } = await import("../src/remote-relay-v2/bridge.ts");
+    const makeRelayServer = () => {
+      const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+      wss.on("connection", (ws) => {
+        ws.send(JSON.stringify({ type: "paired" }));
+        ws.once("message", (buf, isBinary) => {
+          if (!isBinary) return;
+          const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf as ArrayBuffer);
+          const hs = completeServerHandshake({
+            clientHelloFrame: raw,
+            hostId,
+            pskCandidates: [token],
+            appVersion: "0.59.0",
+          });
+          ws.send(hs.serverHelloFrame, { binary: true });
+          attachRelayV2Bridge({
+            ws,
+            cipher: hs.cipher,
+            localPort: () => peerLocalPort,
+            authToken: token,
+            tunnelSessionId: hs.tunnelSessionId,
+            resumeKey: hs.resumeKey,
+          });
+        });
+      });
+      return wss;
+    };
+
+    const relayAWss = makeRelayServer();
+    const relayBWss = makeRelayServer();
+    const selfWss = makeRelayServer();
+    await Promise.all([
+      new Promise<void>((r) => relayAWss.once("listening", () => r())),
+      new Promise<void>((r) => relayBWss.once("listening", () => r())),
+      new Promise<void>((r) => selfWss.once("listening", () => r())),
+    ]);
+    const relayAUrl = `http://127.0.0.1:${(relayAWss.address() as { port: number }).port}`;
+    const relayBUrl = `http://127.0.0.1:${(relayBWss.address() as { port: number }).port}`;
+    const selfUrl = `http://127.0.0.1:${(selfWss.address() as { port: number }).port}`;
+
+    const manager = new PeerHostManager(store, async () => [], events, { allowLoopback: true });
+    manager.register(rpc);
+
+    try {
+      const localAuth = { credential: LOCAL_CREDENTIAL, local: true };
+
+      // 1) Add official peer via relayA (app.chost.dev entry -> trustDomain: "official"), with custom name & color.
+      const added = await rpc.dispatch(
+        "codexhost/remote-peers/add",
+        {
+          args: {
+            connectionUrl: `https://app.chost.dev/#v=2&relay=${encodeURIComponent(relayAUrl)}&host=${hostId}&key=${token}`,
+            name: "Studio Official",
+            color: "cyan",
+          },
+        },
+        localAuth,
+      );
+      assert.equal(added.ok, true, JSON.stringify(added));
+      const officialPeerId = (added.value as { peer: { peerId: string } }).peer.peerId;
+
+      // 2) Re-adding same official hostId via drifted relayB must be rejected as duplicate (not split into 2 cards).
+      const dupAdd = await rpc.dispatch(
+        "codexhost/remote-peers/add",
+        {
+          args: {
+            connectionUrl: `https://app.chost.dev/#v=2&relay=${encodeURIComponent(relayBUrl)}&host=${hostId}&key=${token}`,
+          },
+        },
+        localAuth,
+      );
+      assert.equal(dupAdd.ok, false);
+      assert.equal(dupAdd.error?.code, "remote/duplicate-peer");
+      assert.equal(store.load().length, 1);
+
+      // 3) Introducing the same official hostId via drifted relayB updates in place, preserving peerId, custom name, and color.
+      const introDrifted = await manager.introducePeer({
+        origin: `https://app.chost.dev/#v=2&relay=${encodeURIComponent(relayBUrl)}&host=${hostId}`,
+        token,
+        relayV2: { relayUrl: relayBUrl, hostId, trustDomain: "official" },
+        name: "Other Name",
+        color: "blue",
+      });
+      assert.equal(introDrifted.status, "updated");
+      assert.equal(introDrifted.peerId, officialPeerId);
+      const savedAfterDrift = store.load();
+      assert.equal(savedAfterDrift.length, 1);
+      assert.equal(savedAfterDrift[0]?.peerId, officialPeerId);
+      assert.equal(savedAfterDrift[0]?.name, "Studio Official");
+      assert.equal(savedAfterDrift[0]?.color, "cyan");
+      assert.equal(savedAfterDrift[0]?.relayV2?.relayUrl, relayBUrl);
+
+      // 4) Self-hosted Relay v2 (or pinned) with the same hostId stays strictly isolated and never collides.
+      const addedSelf = await rpc.dispatch(
+        "codexhost/remote-peers/add",
+        {
+          args: {
+            connectionUrl: `${selfUrl}/#v=2&relay=${encodeURIComponent(selfUrl)}&host=${hostId}&key=${token}&pin=${selfPin}`,
+            name: "Self Hosted Same HostId",
+            color: "blue",
+          },
+        },
+        localAuth,
+      );
+      assert.equal(addedSelf.ok, true, JSON.stringify(addedSelf));
+      const allSaved = store.load();
+      assert.equal(allSaved.length, 2);
+      assert.equal(allSaved[0]?.peerId, officialPeerId);
+      assert.equal(allSaved[1]?.relayV2?.trustDomain, "self-hosted");
+    } finally {
+      manager.close();
+      peerLocalHttp.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((r) => relayAWss.close(() => r())),
+        new Promise<void>((r) => relayBWss.close(() => r())),
+        new Promise<void>((r) => selfWss.close(() => r())),
+        new Promise<void>((r) => peerLocalHttp.close(() => r())),
+      ]);
+      cleanup();
+    }
+  });
 });

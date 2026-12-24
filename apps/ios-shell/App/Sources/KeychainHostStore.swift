@@ -17,6 +17,20 @@ public enum KeychainHostStoreError: Error, LocalizedError {
     }
 }
 
+public enum RelayV2PairingPlan: Sendable {
+    case saveImmediately(HostProfile)
+    case stageUntilVerified(
+        existingProfile: HostProfile,
+        relayV2: RelayV2Profile,
+        token: String,
+        explicitCustomName: String?
+    )
+    case saveWithDeferredCleanup(
+        newProfile: HostProfile,
+        supersededProfileIds: [UUID]
+    )
+}
+
 public final class KeychainHostStore: @unchecked Sendable {
     private static let keychainService = "ai.bytepioneer.codexhost.ios.host-tokens"
 
@@ -51,10 +65,10 @@ public final class KeychainHostStore: @unchecked Sendable {
     public func list() -> [HostProfile] {
         lock.lock()
         defer { lock.unlock() }
-        let deduped = HostProfile.deduplicateOfficialProfiles(loadProfilesLocked()) { id in
-            token(for: id) != nil
-        }.profiles
-        return sortProfiles(deduped)
+        let folded = HostProfile.foldOfficialProfilesForDisplay(loadProfilesLocked()) { id in
+            token(for: id)
+        }
+        return sortProfiles(folded)
     }
 
     public func get(id: UUID) -> HostProfile? {
@@ -75,7 +89,102 @@ public final class KeychainHostStore: @unchecked Sendable {
         return String(data: data, encoding: .utf8)
     }
 
-    public func upsert(from link: PairingLink, customName: String? = nil) throws -> HostProfile {
+    public func prepareOrUpsertRelayV2(
+        from link: PairingLink,
+        customName: String? = nil,
+        isUserEditedName: Bool = false
+    ) throws -> RelayV2PairingPlan {
+        guard let linkV2 = link.relayV2 else {
+            return .saveImmediately(try upsert(from: link, customName: customName, isUserEditedName: isUserEditedName))
+        }
+
+        lock.lock()
+        let profiles = loadProfilesLocked()
+        let matching = profiles.filter { $0.matches(link) }
+        let hasSameKeyMatch = matching.contains { token(for: $0.id) == link.token }
+        let hasAnyDifferentNonEmptyKey = matching.contains {
+            if let existingTok = token(for: $0.id), !existingTok.isEmpty {
+                return existingTok != link.token
+            }
+            return false
+        }
+        let winner = matching.isEmpty
+            ? nil
+            : HostProfile.foldOfficialProfilesForDisplay(matching, tokenFor: { self.token(for: $0) }).first
+        lock.unlock()
+
+        if matching.isEmpty || hasSameKeyMatch || !hasAnyDifferentNonEmptyKey {
+            let saved = try upsert(from: link, customName: customName, isUserEditedName: isUserEditedName)
+            return .saveImmediately(saved)
+        }
+
+        guard let existingWinner = winner else {
+            let saved = try upsert(from: link, customName: customName, isUserEditedName: isUserEditedName)
+            return .saveImmediately(saved)
+        }
+
+        let trimmedName = customName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitName: String? = (isUserEditedName && trimmedName?.isEmpty == false)
+            ? String(trimmedName!.prefix(PairingLink.maxHostNameLength))
+            : nil
+
+        if HostProfile.isUnpinnedOfficialRelayV2(entryOrigin: link.origin, profile: linkV2) {
+            // Official app.chost.dev always supports attemptId-bound notifySessionReady:
+            // stage candidate in memory until E2EE handshake succeeds.
+            return .stageUntilVerified(
+                existingProfile: existingWinner,
+                relayV2: linkV2,
+                token: link.token,
+                explicitCustomName: explicitName
+            )
+        }
+
+        // Self-hosted relay may run an older Shell without notifySessionReady:
+        // persist the newly scanned credential non-destructively while keeping existing keys intact,
+        // and clean up superseded records only if a newer Shell confirms E2EE ready with attemptId.
+        let resolvedName: String
+        if let explicitName {
+            resolvedName = explicitName
+        } else if let trimmedName, !trimmedName.isEmpty {
+            resolvedName = String(trimmedName.prefix(PairingLink.maxHostNameLength))
+        } else if !existingWinner.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedName = existingWinner.name
+        } else {
+            resolvedName = String(link.defaultDisplayName.prefix(PairingLink.maxHostNameLength))
+        }
+
+        let created = HostProfile(
+            id: UUID(),
+            name: resolvedName,
+            origin: link.origin.address,
+            lastOpenedAt: Date(),
+            relayV2: linkV2
+        )
+        let supersededIds = matching.map(\.id)
+
+        lock.lock()
+        do {
+            var currentProfiles = loadProfilesLocked()
+            currentProfiles.append(created)
+            try saveTokenLocked(link.token, for: created.id)
+            try persistProfilesLocked(currentProfiles)
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+
+        return .saveWithDeferredCleanup(
+            newProfile: created,
+            supersededProfileIds: supersededIds
+        )
+    }
+
+    public func upsert(
+        from link: PairingLink,
+        customName: String? = nil,
+        isUserEditedName: Bool = false
+    ) throws -> HostProfile {
         lock.lock()
         defer { lock.unlock() }
 
@@ -85,10 +194,12 @@ public final class KeychainHostStore: @unchecked Sendable {
         let clampedName = String(resolvedName.prefix(PairingLink.maxHostNameLength))
 
         let savedProfile: HostProfile
-        var redundantDuplicateIds: [UUID] = []
+        var redundantSameKeyIds: [UUID] = []
         let matchingIndices = profiles.indices.filter { profiles[$0].matches(link) }
         if !matchingIndices.isEmpty {
-            let bestIndex = matchingIndices.max { lhsIdx, rhsIdx in
+            let sameKeyIndices = matchingIndices.filter { token(for: profiles[$0].id) == link.token }
+            let candidateIndices = sameKeyIndices.isEmpty ? matchingIndices : sameKeyIndices
+            let bestIndex = candidateIndices.max { lhsIdx, rhsIdx in
                 let lhs = profiles[lhsIdx]
                 let rhs = profiles[rhsIdx]
                 let lhsToken = token(for: lhs.id) != nil
@@ -111,15 +222,26 @@ public final class KeychainHostStore: @unchecked Sendable {
             }!
             var updated = profiles[bestIndex].updating(with: link)
             updated.lastOpenedAt = matchingIndices.compactMap { profiles[$0].lastOpenedAt }.max()
-            if let trimmedName, !trimmedName.isEmpty {
+            let existingIsCustom = !HostProfile.isDefaultRelayV2DisplayName(updated.name)
+            if isUserEditedName, let trimmedName, !trimmedName.isEmpty {
                 updated.name = clampedName
-            } else if HostProfile.isDefaultRelayV2DisplayName(updated.name),
-                      let customIdx = matchingIndices.first(where: { !HostProfile.isDefaultRelayV2DisplayName(profiles[$0].name) }) {
-                updated.name = profiles[customIdx].name
+            } else if !existingIsCustom {
+                if let customIdx = matchingIndices.first(where: { !HostProfile.isDefaultRelayV2DisplayName(profiles[$0].name) }) {
+                    updated.name = profiles[customIdx].name
+                } else if let trimmedName, !trimmedName.isEmpty {
+                    updated.name = clampedName
+                }
             }
             profiles[bestIndex] = updated
-            redundantDuplicateIds = matchingIndices.filter { $0 != bestIndex }.map { profiles[$0].id }
-            let removeSet = Set(matchingIndices.filter { $0 != bestIndex })
+
+            // Only remove duplicates sharing the same key (or empty/nil key); never destroy distinct keys.
+            let removableIndices = matchingIndices.filter { idx in
+                guard idx != bestIndex else { return false }
+                let tok = token(for: profiles[idx].id)
+                return tok == nil || tok?.isEmpty == true || tok == link.token
+            }
+            redundantSameKeyIds = removableIndices.map { profiles[$0].id }
+            let removeSet = Set(removableIndices)
             profiles = profiles.enumerated().compactMap { removeSet.contains($0.offset) ? nil : $0.element }
             savedProfile = updated
         } else {
@@ -136,10 +258,98 @@ public final class KeychainHostStore: @unchecked Sendable {
 
         try saveTokenLocked(link.token, for: savedProfile.id)
         try persistProfilesLocked(profiles)
-        for dupId in redundantDuplicateIds {
+        for dupId in redundantSameKeyIds {
             try? clearToken(for: dupId)
         }
         return savedProfile
+    }
+
+    @discardableResult
+    public func commitVerifiedRelayV2Pairing(
+        targetProfileId: UUID,
+        relayV2: RelayV2Profile,
+        token newToken: String,
+        explicitCustomName: String? = nil
+    ) throws -> HostProfile? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var profiles = loadProfilesLocked()
+        guard let index = profiles.firstIndex(where: { $0.id == targetProfileId }) else {
+            return nil
+        }
+        var updated = profiles[index]
+        updated.relayV2 = relayV2
+        updated.lastOpenedAt = Date()
+        if let explicitCustomName {
+            let clean = String(explicitCustomName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(PairingLink.maxHostNameLength))
+            if !clean.isEmpty {
+                updated.name = clean
+            }
+        }
+        profiles[index] = updated
+
+        let supersededIds: [UUID]
+        if updated.isUnpinnedOfficialRelayV2 {
+            supersededIds = profiles
+                .filter { $0.id != targetProfileId && updated.matchesLogicalIdentity($0) }
+                .map(\.id)
+            let removeSet = Set(supersededIds)
+            profiles.removeAll { removeSet.contains($0.id) }
+        } else {
+            supersededIds = []
+        }
+
+        try saveTokenLocked(newToken, for: targetProfileId)
+        try persistProfilesLocked(profiles)
+        for dupId in supersededIds {
+            try? clearToken(for: dupId)
+        }
+        return updated
+    }
+
+    public func pruneVerifiedOfficialDuplicates(id: UUID, hostId: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var profiles = loadProfilesLocked()
+        guard let target = profiles.first(where: { $0.id == id }),
+              target.isUnpinnedOfficialRelayV2,
+              target.relayV2?.hostId == hostId else {
+            return
+        }
+        let redundantIds = profiles
+            .filter { $0.id != id && target.matchesLogicalIdentity($0) }
+            .map(\.id)
+        guard !redundantIds.isEmpty else { return }
+        let removeSet = Set(redundantIds)
+        profiles.removeAll { removeSet.contains($0.id) }
+        try persistProfilesLocked(profiles)
+        for dupId in redundantIds {
+            try? clearToken(for: dupId)
+        }
+    }
+
+    public func pruneSupersededProfiles(keepProfileId: UUID, supersededIds: [UUID]) async throws {
+        let targets: [UUID] = {
+            lock.lock()
+            defer { lock.unlock() }
+            let profiles = loadProfilesLocked()
+            guard profiles.contains(where: { $0.id == keepProfileId }) else {
+                return []
+            }
+            let existingIds = Set(profiles.map(\.id))
+            var seen = Set<UUID>()
+            return supersededIds.filter { id in
+                id != keepProfileId && existingIds.contains(id) && seen.insert(id).inserted
+            }
+        }()
+        guard !targets.isEmpty else { return }
+        for targetId in targets {
+            try? await WKWebsiteDataStore.remove(forIdentifier: targetId)
+            try? clearToken(for: targetId)
+        }
+        try removeProfileMetadata(ids: Set(targets))
     }
 
     @discardableResult
@@ -183,7 +393,10 @@ public final class KeychainHostStore: @unchecked Sendable {
         guard let index = profiles.firstIndex(where: { $0.id == id }) else {
             return nil
         }
-        profiles[index].name = clean
+        let matchingIds = Set(HostProfile.idsMatchingLogicalIdentity(in: profiles, targetId: id))
+        for i in profiles.indices where matchingIds.contains(profiles[i].id) {
+            profiles[i].name = clean
+        }
         let updated = profiles[index]
         try persistProfilesLocked(profiles)
         return updated
@@ -228,20 +441,7 @@ public final class KeychainHostStore: @unchecked Sendable {
     private func deletionIds(for id: UUID) -> [UUID] {
         lock.lock()
         defer { lock.unlock() }
-        let profiles = loadProfilesLocked()
-        guard let target = profiles.first(where: { $0.id == id }),
-              target.isUnpinnedOfficialRelayV2,
-              let targetHostId = target.relayV2?.hostId else {
-            return [id]
-        }
-        let grouped = profiles
-            .filter {
-                $0.isUnpinnedOfficialRelayV2 &&
-                    $0.origin == target.origin &&
-                    $0.relayV2?.hostId == targetHostId
-            }
-            .map(\.id)
-        return grouped.contains(id) ? grouped : grouped + [id]
+        return HostProfile.idsMatchingLogicalIdentity(in: loadProfilesLocked(), targetId: id)
     }
 
     private func removeProfileMetadata(ids: Set<UUID>) throws {

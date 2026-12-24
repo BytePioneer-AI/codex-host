@@ -51,6 +51,12 @@ export interface RelayV2DirectoryNode {
   readonly label?: string | undefined;
   readonly tier: "official";
   readonly healthy: boolean;
+  readonly primaryEligible?: boolean | undefined;
+  readonly legacyConnect?: boolean | undefined;
+}
+
+export function isRelayV2NodePrimaryEligible(node: RelayV2DirectoryNode): boolean {
+  return node.tier === "official" && (node.primaryEligible ?? node.healthy);
 }
 
 export interface RelayV2PinnedDirectoryNode extends RelayV2DirectoryNode {
@@ -143,8 +149,13 @@ export function isKnownOfficialRelayV2Url(
   if (!normalized) return false;
   if (normalized === OFFICIAL_RELAY_V2_URL.toLowerCase()) return true;
   try {
-    const hostname = new URL(normalized).hostname.toLowerCase();
-    if (hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)) return true;
+    const parsed = new URL(normalized);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase().endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)
+    ) {
+      return true;
+    }
   } catch {
     return false;
   }
@@ -197,6 +208,9 @@ export function parseRelayV2NodesPayload(
     if (rawTier !== "official") continue;
 
     const healthy = typeof rec.healthy === "boolean" ? rec.healthy : true;
+    const primaryEligible =
+      typeof rec.primaryEligible === "boolean" ? rec.primaryEligible : undefined;
+    const legacyConnect = typeof rec.legacyConnect === "boolean" ? rec.legacyConnect : undefined;
     const region =
       typeof rec.region === "string" && rec.region.trim().length > 0
         ? rec.region.trim().slice(0, 64)
@@ -214,6 +228,8 @@ export function parseRelayV2NodesPayload(
       ...(label ? { label } : {}),
       tier: "official",
       healthy,
+      ...(primaryEligible !== undefined ? { primaryEligible } : {}),
+      ...(legacyConnect !== undefined ? { legacyConnect } : {}),
     });
   }
   return out;
@@ -559,19 +575,19 @@ export async function fetchRelayV2Nodes(
 export function filterRelayV2CandidateNodes(
   nodes: readonly RelayV2DirectoryNode[],
 ): RelayV2DirectoryNode[] {
-  const filtered = nodes.filter((node) => node.tier === "official" && node.healthy);
+  const filtered = nodes.filter((node) => isRelayV2NodePrimaryEligible(node));
   if (filtered.length > 0) return filtered;
 
   const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
   const defaultEntry = nodes.find(
     (node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
   );
-  if (defaultEntry && !defaultEntry.healthy) {
+  if (defaultEntry && !isRelayV2NodePrimaryEligible(defaultEntry)) {
     return [];
   }
   const hasAnyOfficialEntry = nodes.some((node) => node.tier === "official");
   if (hasAnyOfficialEntry) {
-    // Every advertised official node is explicitly marked unhealthy -> do not silently invent one.
+    // Every advertised official node is explicitly ineligible -> do not silently invent one.
     return [];
   }
   return [DEFAULT_OFFICIAL_NODE];
@@ -1131,7 +1147,7 @@ export function sortProbedRelayV2Nodes(
     : undefined;
 
   const eligible = probed.filter((item) => {
-    if (!item.healthy || item.tier !== "official") return false;
+    if (!isRelayV2NodePrimaryEligible(item)) return false;
     if (excluded?.has(item.url.toLowerCase())) return false;
     return true;
   });
@@ -1218,7 +1234,7 @@ function deriveNodeStatus(
   node: RelayV2DirectoryNode,
   probe?: RelayV2NodeProbeResult,
 ): WebRelayV2NodeStatus {
-  if (!node.healthy) return "unavailable";
+  if (!isRelayV2NodePrimaryEligible(node)) return "unavailable";
   if (!probe) return "healthy";
   if (!probe.reachable || isRelayV2ProbeUnusableReason(probe.reason)) return "unavailable";
   if (probe.accepting === false) return "busy";
@@ -1258,34 +1274,37 @@ export function toWebRelayV2Nodes(
 
 /**
  * Resolves privacy-preserving official failover sibling node URLs for a failed Relay v2 URL:
- * - Recognizes official directory nodes (including retired `healthy: false` official nodes and
- *   built-in `ws.chost.dev`), and only returns healthy official siblings.
+ * - Recognizes official trust-domain URLs (`ws.chost.dev`, `https://*.n.chost.dev`, and official
+ *   directory nodes including retired or removed ones), and only returns healthy official siblings.
  * - Never re-injects `ws.chost.dev` when the catalog explicitly marks it `healthy: false`.
- * - Private/self-hosted URLs not in the official directory return `[]`.
+ * - Strictly excludes self-hosted URLs and any pinned configuration (`pin` set).
  */
 export function findSiblingRelayV2Nodes(
   failedRelayUrl: string,
   catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+  },
 ): string[] {
+  if (options?.pin?.trim() || options?.trustDomain === "self-hosted") return [];
   const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
     allowInsecureHttp: true,
   })?.toLowerCase();
   if (!normalizedFailed) return [];
 
-  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
-  const matched = catalog.find(
-    (node) => node.tier === "official" && node.url.toLowerCase() === normalizedFailed,
-  );
-  const isOfficialDefault = normalizedFailed === officialDefaultLower;
-  if (!matched && !isOfficialDefault) {
+  const isOfficial =
+    options?.trustDomain === "official" || isKnownOfficialRelayV2Url(normalizedFailed, catalog);
+  if (!isOfficial) {
     return [];
   }
 
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
   const siblings: string[] = [];
   const seen = new Set<string>([normalizedFailed]);
 
   for (const node of catalog) {
-    if (node.tier !== "official" || !node.healthy) continue;
+    if (!isRelayV2NodePrimaryEligible(node)) continue;
     const key = node.url.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1300,4 +1319,78 @@ export function findSiblingRelayV2Nodes(
   }
 
   return siblings;
+}
+
+/**
+ * Resolves final-round official legacy compatibility fallback URLs (`!primaryEligible` /
+ * `healthy: false` official directory entries unless `legacyConnect === false`), prioritizing
+ * `https://ws.chost.dev` so newer Desktop Peers can still reach older hosts after all healthy
+ * primary-eligible siblings fail. Strictly excludes self-hosted URLs and pinned Peers.
+ */
+export function findLegacyFallbackRelayV2Nodes(
+  failedRelayUrl: string,
+  catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+    readonly excludeUrls?: readonly string[] | undefined;
+  },
+): string[] {
+  if (options?.pin?.trim() || options?.trustDomain === "self-hosted") return [];
+  const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
+    allowInsecureHttp: true,
+  })?.toLowerCase();
+  if (!normalizedFailed) return [];
+
+  const isOfficial =
+    options?.trustDomain === "official" || isKnownOfficialRelayV2Url(normalizedFailed, catalog);
+  if (!isOfficial) {
+    return [];
+  }
+
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
+  const seen = new Set<string>([normalizedFailed]);
+  for (const excluded of options?.excludeUrls ?? []) {
+    const normalizedExcluded = toHttpOriginBase(excluded, {
+      allowInsecureHttp: true,
+    })?.toLowerCase();
+    if (normalizedExcluded) seen.add(normalizedExcluded);
+  }
+
+  const prioritized: string[] = [];
+  const others: string[] = [];
+  for (const node of catalog) {
+    if (node.tier !== "official") continue;
+    if (isRelayV2NodePrimaryEligible(node)) continue;
+    if (node.legacyConnect === false) continue;
+    const key = node.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === officialDefaultLower) {
+      prioritized.push(node.url);
+    } else {
+      others.push(node.url);
+    }
+  }
+  return [...prioritized, ...others];
+}
+
+/**
+ * Resolves ordered Peer failover candidates: primary-eligible healthy official siblings first,
+ * followed by final-round official legacy compatibility fallbacks (`ws.chost.dev` / `legacyConnect !== false`).
+ */
+export function findRelayV2PeerFallbackNodes(
+  failedRelayUrl: string,
+  catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+  },
+): string[] {
+  const primarySiblings = findSiblingRelayV2Nodes(failedRelayUrl, catalog, options);
+  const legacyFallbacks = findLegacyFallbackRelayV2Nodes(failedRelayUrl, catalog, {
+    ...options,
+    excludeUrls: primarySiblings,
+  });
+  return [...primarySiblings, ...legacyFallbacks];
 }

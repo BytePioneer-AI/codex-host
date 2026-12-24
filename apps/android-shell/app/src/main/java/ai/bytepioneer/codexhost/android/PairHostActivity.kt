@@ -199,12 +199,42 @@ internal class PairHostActivity : NativeActivity() {
         lifecycleScope.launch {
             try {
                 if (link.isRelayV2) {
-                    val profile = store.profileFor(link)
-                    store.save(profile, link.token)
-                    token.text?.clear()
-                    address.text?.clear()
-                    startActivity(SessionWebActivity.intent(this@PairHostActivity, profile.id))
-                    finish()
+                    when (val plan = store.prepareRelayV2Pairing(link)) {
+                        is RelayV2PairingPlan.SaveImmediately -> {
+                            store.save(plan.profile, plan.token)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(SessionWebActivity.intent(this@PairHostActivity, plan.profile.id))
+                            finish()
+                        }
+                        is RelayV2PairingPlan.StageUntilVerified -> {
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.stagedRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.existingProfile.id,
+                                    relayV2 = plan.relayV2,
+                                    token = plan.token,
+                                ),
+                            )
+                            finish()
+                        }
+                        is RelayV2PairingPlan.SaveWithDeferredCleanup -> {
+                            store.save(plan.newProfile, plan.token)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.deferredCleanupRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.newProfile.id,
+                                    hostId = plan.newProfile.relayV2?.hostId.orEmpty(),
+                                    supersededProfileIds = plan.supersededProfileIds,
+                                ),
+                            )
+                            finish()
+                        }
+                    }
                     return@launch
                 }
                 when (val result = withContext(Dispatchers.IO) { AuthSessionClient().login(link.origin, link.token) }) {

@@ -5,8 +5,25 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import ai.bytepioneer.codexhost.android.core.HostProfile
 import ai.bytepioneer.codexhost.android.core.PairingLink
+import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.StoredHost
 import java.util.UUID
+
+internal sealed interface RelayV2PairingPlan {
+    data class SaveImmediately(val profile: HostProfile, val token: String) : RelayV2PairingPlan
+
+    data class StageUntilVerified(
+        val existingProfile: HostProfile,
+        val relayV2: RelayV2Profile,
+        val token: String,
+    ) : RelayV2PairingPlan
+
+    data class SaveWithDeferredCleanup(
+        val newProfile: HostProfile,
+        val token: String,
+        val supersededProfileIds: List<String>,
+    ) : RelayV2PairingPlan
+}
 
 @Suppress("DEPRECATION") // EncryptedSharedPreferences is intentionally backed by a Keystore MasterKey.
 internal class HostStore private constructor(context: Context) {
@@ -38,7 +55,7 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun list(): List<HostProfile> = synchronized(lock) {
-        HostProfile.deduplicateOfficialStoredHosts(hostsLocked())
+        HostProfile.foldOfficialStoredHostsForDisplay(hostsLocked())
             .map { it.profile }
             .sortedByDescending { it.lastOpenedAtMillis }
     }
@@ -56,7 +73,7 @@ internal class HostStore private constructor(context: Context) {
     fun profileFor(link: PairingLink): HostProfile = synchronized(lock) {
         val matched = hostsLocked().filter { it.profile.matches(link) }
         if (matched.isNotEmpty()) {
-            val winner = HostProfile.deduplicateOfficialStoredHosts(matched).first()
+            val winner = HostProfile.foldOfficialStoredHostsForDisplay(matched).first()
             return@synchronized winner.profile.withUpdatedLink(link)
         }
         HostProfile(
@@ -67,7 +84,67 @@ internal class HostStore private constructor(context: Context) {
         )
     }
 
-    fun save(profile: HostProfile, token: String?) {
+    fun prepareRelayV2Pairing(link: PairingLink): RelayV2PairingPlan = synchronized(lock) {
+        val linkV2 = requireNotNull(link.relayV2) { "Expected Relay v2 pairing link" }
+        val matched = hostsLocked().filter { it.profile.matches(link) }
+        if (matched.isEmpty()) {
+            return@synchronized RelayV2PairingPlan.SaveImmediately(
+                profile = HostProfile(
+                    id = UUID.randomUUID().toString(),
+                    name = link.defaultDisplayName,
+                    origin = link.origin.address,
+                    relayV2 = linkV2,
+                ),
+                token = link.token,
+            )
+        }
+        val sameKeyMatch = matched.firstOrNull { it.token == link.token }
+        if (sameKeyMatch != null) {
+            val merged = HostProfile.foldOfficialStoredHostsForDisplay(matched).first()
+            val updated = sameKeyMatch.profile.copy(
+                name = if (HostProfile.isDefaultRelayV2DisplayName(sameKeyMatch.profile.name)) merged.profile.name else sameKeyMatch.profile.name,
+                lastOpenedAtMillis = listOfNotNull(sameKeyMatch.profile.lastOpenedAtMillis, merged.profile.lastOpenedAtMillis).maxOrNull(),
+                relayV2 = linkV2,
+            )
+            return@synchronized RelayV2PairingPlan.SaveImmediately(updated, link.token)
+        }
+        val winner = HostProfile.foldOfficialStoredHostsForDisplay(matched).first()
+        val hasDifferentNonEmptyKey = matched.any { !it.token.isNullOrEmpty() && it.token != link.token }
+        if (!hasDifferentNonEmptyKey) {
+            return@synchronized RelayV2PairingPlan.SaveImmediately(winner.profile.withUpdatedLink(link), link.token)
+        }
+        if (HostProfile.isUnpinnedOfficialRelayV2(link.origin, linkV2)) {
+            // Official app.chost.dev always supports attemptId-bound notifySessionReady:
+            // stage candidate in memory until E2EE handshake succeeds.
+            return@synchronized RelayV2PairingPlan.StageUntilVerified(
+                existingProfile = winner.profile,
+                relayV2 = linkV2,
+                token = link.token,
+            )
+        }
+        // Self-hosted relay may run an older Shell without notifySessionReady:
+        // persist the newly scanned credential non-destructively (keeping existing keys intact)
+        // and clean up superseded records only if a newer Shell confirms E2EE ready with attemptId.
+        val resolvedName = if (!link.suggestedName.isNullOrBlank()) {
+            link.defaultDisplayName
+        } else {
+            winner.profile.name.ifBlank { link.defaultDisplayName }
+        }
+        val newProfile = HostProfile(
+            id = UUID.randomUUID().toString(),
+            name = resolvedName,
+            origin = link.origin.address,
+            lastOpenedAtMillis = System.currentTimeMillis(),
+            relayV2 = linkV2,
+        )
+        RelayV2PairingPlan.SaveWithDeferredCleanup(
+            newProfile = newProfile,
+            token = link.token,
+            supersededProfileIds = matched.map { it.profile.id },
+        )
+    }
+
+    fun save(profile: HostProfile, token: String?, pruneDistinctKeyOfficialDuplicates: Boolean = false) {
         val changed = synchronized(lock) {
             val old = getLocked(profile.id)
             writeLocked(profile, token)
@@ -78,7 +155,8 @@ internal class HostStore private constructor(context: Context) {
                         it.profile.id != profile.id &&
                             it.profile.isUnpinnedOfficialRelayV2() &&
                             it.profile.origin == profile.origin &&
-                            it.profile.relayV2?.hostId == targetHostId
+                            it.profile.relayV2?.hostId == targetHostId &&
+                            (pruneDistinctKeyOfficialDuplicates || it.token.isNullOrEmpty() || it.token == token)
                     }
                     .map { it.profile.id }
                 if (redundantIds.isNotEmpty()) {
@@ -94,22 +172,90 @@ internal class HostStore private constructor(context: Context) {
         if (changed) DirectNotificationService.stop(app, profile.id)
     }
 
-    private fun unpinnedOfficialGroupIdsLocked(id: String): List<String> {
-        val target = getLocked(id)?.profile ?: return listOf(id)
-        if (!target.isUnpinnedOfficialRelayV2()) return listOf(id)
-        val targetHostId = target.relayV2?.hostId ?: return listOf(id)
-        val groupedIds = hostsLocked()
-            .filter {
-                it.profile.isUnpinnedOfficialRelayV2() &&
-                    it.profile.origin == target.origin &&
-                    it.profile.relayV2?.hostId == targetHostId
+    fun commitVerifiedRelayV2Pairing(
+        targetProfileId: String,
+        relayV2: RelayV2Profile,
+        token: String,
+    ): HostProfile? {
+        val (updated, removedIds) = synchronized(lock) {
+            val existing = getLocked(targetProfileId) ?: return@synchronized null to emptyList<String>()
+            val nextProfile = existing.profile.copy(
+                relayV2 = relayV2,
+                lastOpenedAtMillis = System.currentTimeMillis(),
+            )
+            writeLocked(nextProfile, token)
+            val redundantIds = if (nextProfile.isUnpinnedOfficialRelayV2()) {
+                hostsLocked()
+                    .filter { it.profile.id != nextProfile.id && nextProfile.matchesLogicalIdentity(it.profile) }
+                    .map { it.profile.id }
+            } else {
+                emptyList()
             }
-            .map { it.profile.id }
-        return if (id in groupedIds) groupedIds else groupedIds + id
+            if (redundantIds.isNotEmpty()) {
+                val editor = entries.edit()
+                for (dupId in redundantIds) {
+                    editor.remove(dupId)
+                }
+                check(editor.commit())
+            }
+            nextProfile to redundantIds
+        }
+        if (updated != null) {
+            DirectNotificationService.stop(app, targetProfileId)
+            for (dupId in removedIds) {
+                DirectNotificationService.stop(app, dupId)
+            }
+        }
+        return updated
+    }
+
+    fun pruneVerifiedOfficialDuplicates(id: String, hostId: String) {
+        val removedIds = synchronized(lock) {
+            val record = getLocked(id) ?: return@synchronized emptyList<String>()
+            if (!record.profile.isUnpinnedOfficialRelayV2() || record.profile.relayV2?.hostId != hostId) {
+                return@synchronized emptyList<String>()
+            }
+            val redundantIds = hostsLocked()
+                .filter { it.profile.id != id && record.profile.matchesLogicalIdentity(it.profile) }
+                .map { it.profile.id }
+            if (redundantIds.isNotEmpty()) {
+                val editor = entries.edit()
+                for (dupId in redundantIds) {
+                    editor.remove(dupId)
+                }
+                check(editor.commit())
+            }
+            redundantIds
+        }
+        for (dupId in removedIds) {
+            DirectNotificationService.stop(app, dupId)
+        }
+    }
+
+    fun pruneSupersededProfiles(keepProfileId: String, supersededIds: List<String>): List<String> {
+        val removedIds = synchronized(lock) {
+            if (getLocked(keepProfileId) == null) return@synchronized emptyList<String>()
+            val targets = supersededIds
+                .asSequence()
+                .filter { it.isNotBlank() && it != keepProfileId && getLocked(it) != null }
+                .distinct()
+                .toList()
+            if (targets.isEmpty()) return@synchronized emptyList<String>()
+            val editor = entries.edit()
+            for (dupId in targets) {
+                editor.remove(dupId)
+            }
+            check(editor.commit())
+            targets
+        }
+        for (dupId in removedIds) {
+            DirectNotificationService.stop(app, dupId)
+        }
+        return removedIds
     }
 
     fun deletionIds(id: String): List<String> = synchronized(lock) {
-        unpinnedOfficialGroupIdsLocked(id)
+        HostProfile.idsMatchingLogicalIdentity(hostsLocked(), id)
     }
 
     fun updateOfficialRelayHint(id: String, hostId: String, nextRelayUrl: String): Boolean =
@@ -128,7 +274,13 @@ internal class HostStore private constructor(context: Context) {
         }
 
     fun rename(id: String, name: String) {
-        synchronized(lock) { editLocked(id) { it.profile.copy(name = name) } }
+        synchronized(lock) {
+            val all = hostsLocked()
+            val matchingIds = HostProfile.idsMatchingLogicalIdentity(all, id)
+            for (memberId in matchingIds) {
+                editLocked(memberId) { it.profile.copy(name = name) }
+            }
+        }
     }
 
     fun markOpened(id: String) {
@@ -139,9 +291,9 @@ internal class HostStore private constructor(context: Context) {
         synchronized(lock) { getLocked(id)?.let { writeLocked(it.profile, null) } }
     }
 
-    fun delete(id: String) {
+    fun delete(id: String): List<String> {
         val targetIds = synchronized(lock) {
-            val ids = unpinnedOfficialGroupIdsLocked(id)
+            val ids = HostProfile.idsMatchingLogicalIdentity(hostsLocked(), id)
             val editor = entries.edit()
             for (targetId in ids) {
                 editor.remove(targetId)
@@ -152,6 +304,7 @@ internal class HostStore private constructor(context: Context) {
         for (targetId in targetIds) {
             DirectNotificationService.stop(app, targetId)
         }
+        return targetIds
     }
 
     companion object {

@@ -292,7 +292,7 @@ Enhances official Codex Desktop non-invasively without modifying its installer�
 
 **Stay in reach away from your desk.**
 
-Responsive Web UI paired with the native Android APK and iOS PWA to inspect progress, approve commands, and reply anywhere.
+Responsive Web UI paired with native iOS (TestFlight) and Android apps to inspect progress, approve commands, and reply anywhere.
 
 </td>
 
@@ -312,9 +312,9 @@ Responsive Web UI paired with the native Android APK and iOS PWA to inspect prog
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-mobile-en-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-mobile-en-light.png" />
-    <img src="docs/imgs/readme-feat-mobile-en-light.png" alt="CodexHost Mobile UI (Android APK & iOS PWA) syncing workspace delegation trees, live multi-agent replies, and one-tap cross-agent handoff" width="100%" />
+    <img src="docs/imgs/readme-feat-mobile-en-light.png" alt="CodexHost Mobile UI (iOS & Android native apps) syncing workspace delegation trees, live multi-agent replies, and one-tap cross-agent handoff" width="100%" />
   </picture>
-  <sub><b>Mobile Companion (Android APK / iOS PWA)</b> — browse workspaces &amp; delegation trees, review multi-agent updates, and trigger cross-agent handoffs right from your phone.</sub>
+  <sub><b>Mobile Companion (iOS TestFlight &amp; Android APK)</b> — browse workspaces &amp; delegation trees, review multi-agent updates, and trigger cross-agent handoffs right from your phone.</sub>
 </p>
 
 <details>
@@ -447,7 +447,7 @@ Everything stays on your own machines. Each agent connects directly to its offic
 <details>
 <summary><b>Which platforms are supported?</b></summary>
 
-Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native Android APK and iOS PWA to check progress, approve commands, and reply away from your desk.
+Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native iOS (TestFlight) and Android apps to check progress, approve commands, and reply away from your desk.
 
 </details>
 

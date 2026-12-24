@@ -327,43 +327,132 @@ class RelayTransportPolicyTest {
         assertTrue(mobileScript.contains("notification"))
     }
 
-    @Test fun `pinned relay websocket shim script scopes strictly to pinned wss v2 endpoints`() {
-        val shim = NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay, validPinA)
-        assertTrue(shim.contains("if (window.top !== window) return;"))
-        assertTrue(shim.contains("\"203.0.113.10:18443\""))
-        assertTrue(shim.contains("\"$validPinA\""))
-        assertTrue(shim.contains("parsed.protocol !== \"wss:\""))
-        assertTrue(shim.contains("parsed.host.toLowerCase() !== EXPECTED_HOST"))
-        assertTrue(shim.contains("parsed.pathname.indexOf(\"/v2/\") !== 0"))
-        assertTrue(shim.contains("bridge.openWebSocket"))
-        assertTrue(shim.contains("bridge.subscribeWebSocket"))
-        assertTrue(shim.contains("bridge.sendWebSocketText"))
-        assertTrue(shim.contains("bridge.sendWebSocketBinary"))
-        assertTrue(shim.contains("bridge.closeWebSocket"))
-        assertTrue(shim.contains("new NativeWebSocket(url"))
-        assertTrue(shim.contains("\"arraybuffer\""))
-        assertTrue(shim.contains("\"blob\""))
+    @Test fun `pinned relay websocket shim script scopes strictly to pinned wss v2 endpoints including reverse proxy base paths`() {
+        val rootShim = NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay.address, validPinA)
+        assertTrue(rootShim.contains("if (window.top !== window) return;"))
+        assertTrue(rootShim.contains("var EXPECTED_HOST = \"203.0.113.10:18443\";"))
+        assertTrue(rootShim.contains("var EXPECTED_BASE_PATH = \"\";"))
+        assertTrue(rootShim.contains("var EXPECTED_PIN = \"$validPinA\";"))
+        assertTrue(rootShim.contains("parsed.protocol !== \"wss:\""))
+        assertTrue(rootShim.contains("parsed.host.toLowerCase() !== EXPECTED_HOST"))
+        assertTrue(rootShim.contains("parsed.pathname.indexOf(EXPECTED_BASE_PATH + \"/v2/\") !== 0"))
+        assertTrue(rootShim.contains("bridge.openWebSocket"))
+        assertTrue(rootShim.contains("bridge.subscribeWebSocket"))
+        assertTrue(rootShim.contains("bridge.sendWebSocketText"))
+        assertTrue(rootShim.contains("bridge.sendWebSocketBinary"))
+        assertTrue(rootShim.contains("bridge.closeWebSocket"))
+        assertTrue(rootShim.contains("new NativeWebSocket(url"))
+        assertTrue(rootShim.contains("\"arraybuffer\""))
+        assertTrue(rootShim.contains("\"blob\""))
 
-        // Official origins, cleartext HTTP, and invalid pins must be rejected.
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(officialRelay, validPinA)
-            }.isFailure,
+        // Reverse-proxy base path strips trailing slashes and strips implicit :443.
+        val subpathShim = NativeBridgeScript.pinnedRelayWebSocketShimScript("https://203.0.113.10:443/relay/", validPinA)
+        assertTrue(subpathShim.contains("var EXPECTED_HOST = \"203.0.113.10\";"))
+        assertTrue(subpathShim.contains("var EXPECTED_BASE_PATH = \"/relay\";"))
+
+        // Explicit port + nested subpath + IPv6 host normalization.
+        val ipv6Shim = NativeBridgeScript.pinnedRelayWebSocketShimScript(
+            "https://[2001:0DB8::1]:18443/proxy/relay/",
+            validPinB,
         )
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(Origin.parse("https://hk1.n.chost.dev")!!, validPinA)
-            }.isFailure,
+        assertTrue(ipv6Shim.contains("var EXPECTED_HOST = \"[2001:db8::1]:18443\";"))
+        assertTrue(ipv6Shim.contains("var EXPECTED_BASE_PATH = \"/proxy/relay\";"))
+
+        val ipv6DefaultPortShim = NativeBridgeScript.pinnedRelayWebSocketShimScript(
+            "https://[2001:0DB8::1]:443/",
+            validPinB,
         )
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(Origin.parse("http://203.0.113.10:18443")!!, validPinA)
-            }.isFailure,
+        assertTrue(ipv6DefaultPortShim.contains("var EXPECTED_HOST = \"[2001:db8::1]\";"))
+        assertTrue(ipv6DefaultPortShim.contains("var EXPECTED_BASE_PATH = \"\";"))
+
+        // Official origins, cleartext HTTP, query/fragment/userinfo, and invalid pins must be rejected.
+        listOf(
+            officialRelay.address to validPinA,
+            "https://hk1.n.chost.dev" to validPinA,
+            "http://203.0.113.10:18443" to validPinA,
+            "https://203.0.113.10:18443/relay?a=1" to validPinA,
+            "https://203.0.113.10:18443/relay#frag" to validPinA,
+            "https://user@203.0.113.10:18443/relay" to validPinA,
+            pinnedSelfRelay.address to "bad-pin",
+        ).forEach { (url, pin) ->
+            assertTrue(
+                "Expected rejection for $url",
+                runCatching { NativeBridgeScript.pinnedRelayWebSocketShimScript(url, pin) }.isFailure,
+            )
+        }
+    }
+
+    @Test fun `persists and restores validated official catalog with 7-day ttl while keeping self-hosted isolated`() {
+        val officialEntry = Origin.parse("https://app.chost.dev")!!
+        val officialRelay = Origin.parse("https://ws.chost.dev")!!
+        val validPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
+        var stored: CachedOfficialCatalog? = null
+        val store = object : OfficialCatalogStore {
+            override fun load(): CachedOfficialCatalog? = stored
+            override fun save(bodyText: String, savedAtMillis: Long) {
+                stored = CachedOfficialCatalog(bodyText, savedAtMillis)
+            }
+        }
+        var clockMs = 1_700_000_000_000L
+        val catalogJson = """
+            {
+              "nodes": [
+                {"id": "hk-1", "url": "https://hk-1.n.chost.dev", "tier": "official", "healthy": true}
+              ],
+              "pinnedNodes": [
+                {"id": "cn-1", "url": "https://8.8.8.10:28443", "pin": "$validPin", "tier": "official", "healthy": true},
+                {"id": "bad-lan", "url": "https://192.168.1.5:28443", "pin": "$validPin", "tier": "official", "healthy": true}
+              ]
+            }
+        """.trimIndent()
+
+        val initialPolicy = RelayTransportPolicy(
+            entryOrigin = officialEntry,
+            pairedRelayOrigin = officialRelay,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
         )
-        assertTrue(
-            runCatching {
-                NativeBridgeScript.pinnedRelayWebSocketShimScript(pinnedSelfRelay, "bad-pin")
-            }.isFailure,
+        initialPolicy.startSession()
+        val req = initialPolicy.beginCatalogRequest()
+        assertTrue(initialPolicy.ingestOfficialNodesJson(catalogJson, req))
+        assertNotNull(stored)
+
+        // Cold start within 7-day TTL restores authorized official nodes & valid public pinned IP nodes.
+        clockMs += RelayTransportPolicy.CATALOG_CACHE_TTL_MS - 60_000L
+        val restoredPolicy = RelayTransportPolicy(
+            entryOrigin = officialEntry,
+            pairedRelayOrigin = officialRelay,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
         )
+        assertNotNull(restoredPolicy.authorizeOpenWebSocket("wss://hk-1.n.chost.dev/v2/connect/host1"))
+        assertNotNull(restoredPolicy.authorizeOpenWebSocket("wss://8.8.8.10:28443/v2/connect/host1", validPin))
+        assertNull(restoredPolicy.authorizeOpenWebSocket("wss://8.8.8.10:28443/v2/connect/host1", null))
+        assertNull(restoredPolicy.authorizeOpenWebSocket("wss://192.168.1.5:28443/v2/connect/host1", validPin))
+
+        // Self-hosted entry never inherits persisted official catalog entries.
+        val selfEntry = Origin.parse("https://relay.example.com")!!
+        val selfPolicy = RelayTransportPolicy(
+            entryOrigin = selfEntry,
+            pairedRelayOrigin = selfEntry,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
+        )
+        assertNull(selfPolicy.authorizeOpenWebSocket("wss://hk-1.n.chost.dev/v2/connect/host1"))
+
+        // Expired catalog (> 7 days) is ignored on cold start.
+        clockMs += 120_000L
+        val expiredPolicy = RelayTransportPolicy(
+            entryOrigin = officialEntry,
+            pairedRelayOrigin = officialRelay,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
+        )
+        assertNull(expiredPolicy.authorizeOpenWebSocket("wss://hk-1.n.chost.dev/v2/connect/host1"))
+        assertNull(expiredPolicy.authorizeOpenWebSocket("wss://8.8.8.10:28443/v2/connect/host1", validPin))
     }
 }

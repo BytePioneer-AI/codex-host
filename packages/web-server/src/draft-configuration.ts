@@ -114,59 +114,137 @@ export interface CalibratableDraft {
   started?: unknown;
 }
 
+export interface DraftCwdCalibrationHandle {
+  readonly provider: string;
+  readonly recalibrate: Promise<HarnessInspection>;
+  readonly savedPermissionModeId: string | undefined;
+  readonly settle: () => Promise<void>;
+}
+
 export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
   draft: D;
   provider: string;
   baseline: HarnessInspection | undefined;
   recalibrate: Promise<HarnessInspection>;
+  savedPermissionModeId: string | undefined;
   isStillActive: () => boolean;
   readPreferredPermissionModeId: () => Promise<string | undefined>;
   publish: (fresh: Extract<HarnessInspection, { status: "ready" }>) => Promise<void>;
-}): void {
+}): DraftCwdCalibrationHandle {
   const {
     draft,
     provider,
     baseline,
     recalibrate,
+    savedPermissionModeId,
     isStillActive,
     readPreferredPermissionModeId,
     publish,
   } = options;
-  const beforeSelection = draft.selection;
   const beforePermission = draft.permissionModeId;
-  const unchanged = () =>
+  let done = false;
+  let inFlight: Promise<void> | undefined;
+  const canUpdateDraft = (allowCreating: boolean) =>
     isStillActive() &&
     !draft.canonicalId &&
-    !draft.creating &&
     !draft.started &&
-    draft.selection === beforeSelection &&
+    (allowCreating || !draft.creating) &&
     draft.selection.provider === provider;
-  void recalibrate
-    .then(async (fresh) => {
-      if (!unchanged() || fresh.status !== "ready") return;
-      const preferredPermissionModeId = await readPreferredPermissionModeId().catch(
-        () => undefined,
-      );
-      if (!unchanged() || draft.permissionModeId !== beforePermission) return;
-      const diff = evaluateDraftCwdCalibration({
-        provider,
-        selection: draft.selection,
-        permissionModeId: draft.permissionModeId,
-        hasRole: draft.roleSlug !== undefined,
-        baseline,
-        fresh,
-        preferredPermissionModeId,
-      });
-      if (!diff.changed) return;
+  const apply = async (fresh: HarnessInspection, allowCreating: boolean): Promise<void> => {
+    if (done || !canUpdateDraft(allowCreating)) return;
+    if (fresh.status !== "ready") {
+      done = true;
+      return;
+    }
+    const preferredPermissionModeId = await readPreferredPermissionModeId().catch(() => undefined);
+    if (done || !canUpdateDraft(allowCreating)) return;
+    done = true;
+    const samePermission = draft.permissionModeId === beforePermission;
+    const diff = evaluateDraftCwdCalibration({
+      provider,
+      selection: draft.selection,
+      permissionModeId: draft.permissionModeId,
+      hasRole: draft.roleSlug !== undefined,
+      baseline,
+      fresh,
+      preferredPermissionModeId,
+    });
+    if (!diff.changed) return;
+    if (samePermission) {
       if (diff.permissionModeId) draft.permissionModeId = diff.permissionModeId;
       else delete draft.permissionModeId;
-      if (diff.stripReasoningEffort) {
-        const { reasoningEffort: _unsupported, ...rest } = draft.selection;
-        draft.selection = rest;
-      }
+    }
+    if (diff.stripReasoningEffort) {
+      const { reasoningEffort: _unsupported, ...rest } = draft.selection;
+      draft.selection = rest;
+    }
+    if (samePermission || diff.stripReasoningEffort || baseline === undefined) {
       await publish(fresh);
+    }
+  };
+  const background = recalibrate
+    .then((fresh) => apply(fresh, false))
+    .catch(() => {
+      done = true;
     })
-    .catch(() => undefined);
+    .finally(() => {
+      if (inFlight === background) inFlight = undefined;
+    });
+  inFlight = background;
+  return {
+    provider,
+    recalibrate,
+    savedPermissionModeId,
+    settle: async () => {
+      if (inFlight) await inFlight;
+      if (!done) {
+        await recalibrate
+          .then((fresh) => apply(fresh, true))
+          .catch(() => {
+            done = true;
+          });
+      }
+    },
+  };
+}
+
+export function resolveDraftSelectionPermissionState(input: {
+  providerChanged: boolean;
+  provider: string;
+  recalibrate: Promise<HarnessInspection> | undefined;
+  savedPermissionModeId: string | undefined;
+  draftPermissionModeId: string | undefined;
+  existingCalibration: DraftCwdCalibrationHandle | undefined;
+}): {
+  readonly rememberPermissionModeId: string | undefined;
+  readonly savedPermissionForCalibration: string | undefined;
+} {
+  const {
+    providerChanged,
+    provider,
+    recalibrate,
+    savedPermissionModeId,
+    draftPermissionModeId,
+    existingCalibration,
+  } = input;
+  const matchingExisting =
+    !providerChanged && existingCalibration?.provider === provider
+      ? existingCalibration
+      : undefined;
+  const permissionProvisional = recalibrate !== undefined || matchingExisting !== undefined;
+  const preferredPermissionForSave = providerChanged
+    ? savedPermissionModeId
+    : matchingExisting
+      ? matchingExisting.savedPermissionModeId
+      : draftPermissionModeId;
+  return {
+    rememberPermissionModeId: permissionProvisional
+      ? preferredPermissionForSave
+      : draftPermissionModeId,
+    savedPermissionForCalibration: providerChanged
+      ? savedPermissionModeId
+      : matchingExisting?.savedPermissionModeId,
+  };
 }
 
 export function resolveDraftReasoningEffort(input: {
@@ -275,4 +353,84 @@ export function lightDraftAddedSummary<
       },
     },
   };
+}
+
+export function buildDraftSummaryValues(
+  draft: {
+    selection: { provider: string; model: string; reasoningEffort?: string };
+    codexPlanMode?: boolean | undefined;
+    roleSlug?: string | undefined;
+    explicitSelection?: boolean | undefined;
+    worktree?: unknown;
+    permissionModeId?: string | undefined;
+  },
+  includeControls: boolean,
+  includeClearedRole: boolean,
+  name: string,
+  supportsPlan: boolean,
+  inspection: HarnessInspection | undefined,
+  defaults: Record<string, unknown>,
+  attachmentInput?: unknown,
+  imageLimits?: unknown,
+): Record<string, unknown> & { harnessIdentity: { id: string; name: string } } {
+  return {
+    ...(includeControls
+      ? {
+          ...defaults,
+          ...(attachmentInput !== undefined ? { attachmentInput, imageLimits } : {}),
+          modelSelection: { lastUsed: null, next: draft.selection },
+          codexPlanMode:
+            draft.selection.provider === "codex" && supportsPlan
+              ? draft.codexPlanMode === true
+              : null,
+          draftRoleSlug: draft.roleSlug ?? null,
+          draftSelectionExplicit: draft.explicitSelection === true,
+          draftWorktree: draft.worktree ?? { mode: "local" as const },
+        }
+      : {
+          ...(draft.roleSlug !== undefined || includeClearedRole
+            ? { draftRoleSlug: draft.roleSlug ?? null }
+            : {}),
+          ...(draft.worktree !== undefined ? { draftWorktree: draft.worktree } : {}),
+        }),
+    harnessIdentity: { id: draft.selection.provider, name },
+    ...(inspection
+      ? {
+          nativePermissions: nativePermissionView(
+            draft.selection.provider,
+            inspection as Inspection,
+            false,
+          ),
+          permissions: { currentValue: draft.permissionModeId ?? "" },
+        }
+      : {}),
+  };
+}
+
+export async function publishDraftSelectionUpdate<
+  T extends {
+    projections: {
+      values: Record<string, unknown> & { harnessIdentity: { id: string; name: string } };
+    };
+  },
+>(options: {
+  draft: { id: string; roleSlug?: string | undefined; worktree?: unknown };
+  controls: Iterable<{ push(frame: unknown): void }>;
+  controlCount: number;
+  includeClearedRole: boolean;
+  inspection: HarnessInspection | undefined;
+  buildSummary: (
+    includeControls: boolean,
+    includeClearedRole: boolean,
+    resolvedInspection?: HarnessInspection,
+  ) => Promise<T>;
+  emitAdded: (summary: unknown) => void;
+}): Promise<void> {
+  if (options.controlCount === 0) {
+    options.emitAdded(await options.buildSummary(false, options.includeClearedRole));
+    return;
+  }
+  const fullSummary = await options.buildSummary(true, false, options.inspection);
+  options.emitAdded(lightDraftAddedSummary(fullSummary, options.draft, options.includeClearedRole));
+  pushDraftProjections(options.controls, options.draft.id, fullSummary.projections.values);
 }

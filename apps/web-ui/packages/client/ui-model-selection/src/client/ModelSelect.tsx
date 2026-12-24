@@ -634,11 +634,15 @@ export function ModelSelect({
     if (!setFavorite || favoritePending || state.preferencesAvailable === false) return;
     setFavoritePending(true);
     void setFavorite(provider, model, !favorites.has(key))
-      .catch((error) =>
-        report(
-          t("error.action", { message: error instanceof Error ? error.message : String(error) }),
-        ),
-      )
+      .catch((error) => {
+        toastSeq.current += 1;
+        setToast({
+          seq: toastSeq.current,
+          text: t("error.action", {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        });
+      })
       .finally(() => setFavoritePending(false));
   };
 

@@ -1125,18 +1125,22 @@ export class RemoteSessions {
       const baseline = toDraftPermissions(harnessId, inspection, saved?.permissionModeId);
       if (lookup.recalibrate) {
         const expectedModeId = baseline?.modeId;
-        void lookup.recalibrate
+        const calibration = lookup.recalibrate
           .then(async (fresh) => {
-            if (this.closed || this.drafts.get(draft.id) !== draft) return;
+            if (this.closed || draft.discarded || draft.canonicalId || fresh.status !== "ready")
+              return;
             const latestSaved = await peer.preferences
               .configuration(harnessId)
               .catch(() => undefined);
             const next = toDraftPermissions(harnessId, fresh, latestSaved?.permissionModeId);
-            if (draft.recalibratePermissions(harnessId, expectedModeId, next)) {
-              this.publishDraft(draft, ["nativePermissions", "permissions"]);
+            if (draft.recalibratePermissions(harnessId, expectedModeId, next, true)) {
+              if (this.drafts.get(draft.id) === draft) {
+                this.publishDraft(draft, ["nativePermissions", "permissions"]);
+              }
             }
           })
           .catch(() => undefined);
+        draft.setPermissionCalibration(harnessId, calibration);
       }
       return baseline;
     };
@@ -1501,6 +1505,7 @@ export class RemoteSessions {
     }
     for (const [id, draft] of this.drafts) {
       if (draft.target.hostId.startsWith("remote-peer:") && !this.hosts.has(draft.target.hostId)) {
+        draft.markDiscarded();
         this.drafts.delete(id);
         if (!draft.canonicalId) this.events.emit("api-session/removed", id);
       }
@@ -2212,6 +2217,7 @@ export class RemoteSessions {
     // Ephemeral aliases also fence repeated first sends. Expired IDs cannot target a native Thread.
     for (const [key, old] of this.drafts) {
       if (Date.now() - old.lastUsed > 24 * 60 * 60 * 1000 && !old.sending) {
+        old.markDiscarded();
         this.drafts.delete(key);
         if (!old.canonicalId) this.events.emit("api-session/removed", key);
       }
@@ -4536,6 +4542,7 @@ export class RemoteSessions {
           }
           case "workspace/deleteSession":
           case "session/delete": {
+            draft.markDiscarded();
             this.drafts.delete(id);
             this.events.emit("api-session/removed", id);
             return {};

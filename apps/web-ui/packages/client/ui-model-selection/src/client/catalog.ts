@@ -73,9 +73,9 @@ export class ModelCatalogDirectory {
         draft.error = null;
       });
     }
+    let refreshFailure: Error | undefined;
     const operation = (async () => {
       let result: { value: ModelCatalog } | { error: Error };
-      let refreshFailure: Error | undefined;
       do {
         this.refreshRequested = false;
         const target = this.hostRefreshes.values().next();
@@ -128,7 +128,7 @@ export class ModelCatalogDirectory {
       .catch((error: unknown) => {
         if (
           generation === this.generation &&
-          (!silent || this.store.getSnapshot().value === null)
+          (!silent || refreshFailure !== undefined || this.store.getSnapshot().value === null)
         ) {
           this.store.update((draft) => {
             draft.status = "error";

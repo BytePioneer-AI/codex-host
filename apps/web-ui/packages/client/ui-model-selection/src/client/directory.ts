@@ -91,7 +91,7 @@ export class ModelDirectory {
   private projectedVersion = 0;
   private optimisticSelection: ModelSelection | null = null;
   private pendingSource: "harness" | "model" | null = null;
-  private draftInFlight: Promise<void> | undefined;
+  private draftInFlight: Promise<RemoteResult<void>> | undefined;
   private queuedDraftSubmission: PendingDraftSubmission | undefined;
   private readonly unsubscribeCatalog: () => void;
   private readonly unsubscribeSelection: () => void;
@@ -186,24 +186,51 @@ export class ModelDirectory {
     return this.executeSelect(submission);
   }
 
+  /**
+   * Wait for any in-flight or queued blank-draft selection to settle so first
+   * send uses the latest selection shown in the UI rather than an earlier one.
+   */
+  async waitForPendingDraftSelect(): Promise<RemoteResult<void>> {
+    if (!this.isBlank() || this.draftInFlight === undefined) {
+      return { ok: true, value: undefined };
+    }
+    let lastResult: RemoteResult<void> = { ok: true, value: undefined };
+    while (this.draftInFlight !== undefined) {
+      lastResult = await this.draftInFlight;
+    }
+    return lastResult;
+  }
+
   private enqueueDraftSelect(
     submission: Omit<PendingDraftSubmission, "resolve">,
   ): Promise<RemoteResult<void>> {
     return new Promise<RemoteResult<void>>((resolve) => {
       const next: PendingDraftSubmission = { ...submission, resolve };
       if (this.draftInFlight !== undefined) {
-        this.queuedDraftSubmission?.resolve({ ok: true, value: undefined });
+        const superseded = this.queuedDraftSubmission;
+        if (
+          superseded !== undefined &&
+          next.roleSlug === undefined &&
+          superseded.roleSlug !== undefined &&
+          superseded.selection.provider === next.selection.provider
+        ) {
+          next.roleSlug = superseded.roleSlug;
+        }
+        superseded?.resolve({ ok: true, value: undefined });
         this.queuedDraftSubmission = next;
         return;
       }
-      const run = async (initial: PendingDraftSubmission): Promise<void> => {
+      const run = async (initial: PendingDraftSubmission): Promise<RemoteResult<void>> => {
         let current: PendingDraftSubmission | undefined = initial;
+        let lastResult: RemoteResult<void> = { ok: true, value: undefined };
         while (current !== undefined) {
           const result = await this.executeSelect(current);
+          lastResult = result;
           current.resolve(result);
           current = this.queuedDraftSubmission;
           this.queuedDraftSubmission = undefined;
         }
+        return lastResult;
       };
       const loop = run(next).finally(() => {
         if (this.draftInFlight === loop) this.draftInFlight = undefined;

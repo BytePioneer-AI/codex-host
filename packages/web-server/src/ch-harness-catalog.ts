@@ -210,7 +210,7 @@ export class ChHarnessCatalog {
     cwd?: string,
   ): { inspection: Promise<HarnessInspection>; recalibrate?: Promise<HarnessInspection> } {
     const exactKey = JSON.stringify([id, cwd]);
-    if (!cwd || this.inspections.has(exactKey)) {
+    if (!cwd || this.resolvedInspections.has(exactKey)) {
       return { inspection: this.inspect(id, cwd) };
     }
     const warmed = this.resolvedInspections.get(JSON.stringify([id, undefined]));

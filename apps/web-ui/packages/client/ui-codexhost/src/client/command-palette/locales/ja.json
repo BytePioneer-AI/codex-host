@@ -30,7 +30,7 @@
   "messages.loading": "メッセージ本文を検索中…",
   "panel.extensions": "拡張機能",
   "panel.groups": "グループチャット",
-  "panel.import": "Session をインポート",
+  "panel.import": "セッションをインポート",
   "panel.roles": "ロール",
   "panel.schedules": "スケジュール",
   "project.empty": "Thread はまだありません",

@@ -7,6 +7,7 @@ import {
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
+  observeUserTimelineScroll,
   resolveHiddenSavedFoldAnchorId,
 } from "../src/client/groups/collaboration-folds.ts";
 
@@ -263,5 +264,66 @@ describe("collaboration folds", () => {
       estimateSize: () => 120,
     });
     expect(virtualizer.getMeasurements()[1]?.size).toBe(400);
+  });
+
+  it("clears tail-return on real user scroll (including Tab) while ignoring zoom and programmatic scroll", () => {
+    const scrollEl = new EventTarget();
+    const fakeWindow = new EventTarget();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      value: fakeWindow,
+      configurable: true,
+      writable: true,
+    });
+    let cleared = 0;
+    const editableTarget = new EventTarget();
+    const detach = observeUserTimelineScroll(
+      scrollEl as unknown as HTMLElement,
+      (target) => target === editableTarget,
+      () => {
+        cleared += 1;
+      },
+    );
+    try {
+      // Programmatic scroll without prior user input is ignored.
+      scrollEl.dispatchEvent(new Event("scroll"));
+      expect(cleared).toBe(0);
+
+      // Ctrl+wheel (browser zoom) does not arm scroll intent even if reflow triggers a scroll.
+      const zoomWheel = new Event("wheel");
+      Object.assign(zoomWheel, { deltaY: -120, ctrlKey: true });
+      scrollEl.dispatchEvent(zoomWheel);
+      scrollEl.dispatchEvent(new Event("scroll"));
+      expect(cleared).toBe(0);
+
+      // Tab without an actual scroll does not clear, while Tab causing scroll (even from an editor) does.
+      const tabFromEditor = new Event("keydown");
+      Object.assign(tabFromEditor, { key: "Tab" });
+      Object.defineProperty(tabFromEditor, "target", { value: editableTarget });
+      fakeWindow.dispatchEvent(tabFromEditor);
+      expect(cleared).toBe(0);
+      scrollEl.dispatchEvent(new Event("scroll"));
+      expect(cleared).toBe(1);
+
+      // Regular wheel scroll clears the mark.
+      const userWheel = new Event("wheel");
+      Object.assign(userWheel, { deltaY: -120, ctrlKey: false });
+      scrollEl.dispatchEvent(userWheel);
+      scrollEl.dispatchEvent(new Event("scroll"));
+      expect(cleared).toBe(2);
+
+      // Detach cleans up all listeners.
+      detach();
+      scrollEl.dispatchEvent(userWheel);
+      scrollEl.dispatchEvent(new Event("scroll"));
+      expect(cleared).toBe(2);
+    } finally {
+      detach();
+      Object.defineProperty(globalThis, "window", {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

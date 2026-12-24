@@ -279,11 +279,21 @@ const USER_SCROLL_KEYS = new Set([
   "Home",
   "End",
   " ",
+  "Tab",
 ]);
 
+function isInsideDisclosureRow(target: EventTarget | null): boolean {
+  return (
+    typeof Element !== "undefined" &&
+    target instanceof Element &&
+    target.closest("[data-disclosure-row]") !== null
+  );
+}
+
 /**
- * Invoke `onUserScroll` when real user scrolling occurs on `scrollEl`, ignoring programmatic
- * scroll writes (fold hold or room restore) and Space toggles on disclosure headers.
+ * Invoke `onUserScroll` when real user scrolling occurs on `scrollEl`, ignoring un-armed
+ * programmatic scroll writes (fold hold or room restore), Ctrl+wheel zoom, and Space toggles
+ * on disclosure headers.
  */
 export function observeUserTimelineScroll(
   scrollEl: HTMLElement,
@@ -296,15 +306,13 @@ export function observeUserTimelineScroll(
     intentUntil = Date.now() + USER_SCROLL_INTENT_WINDOW_MS;
   };
   const onWheel = (event: WheelEvent): void => {
-    if (event.deltaY !== 0) armIntent();
+    if (event.deltaY !== 0 && !event.ctrlKey) armIntent();
   };
   const onTouchMove = (): void => {
     armIntent();
   };
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.target instanceof Element && event.target.closest("[data-disclosure-row]") !== null) {
-      return;
-    }
+    if (isInsideDisclosureRow(event.target)) return;
     pointerHeld = true;
     armIntent();
   };
@@ -315,15 +323,11 @@ export function observeUserTimelineScroll(
     if (
       event.defaultPrevented ||
       !USER_SCROLL_KEYS.has(event.key) ||
-      isEditableTarget(event.target)
+      (event.key !== "Tab" && isEditableTarget(event.target))
     ) {
       return;
     }
-    if (
-      event.key === " " &&
-      event.target instanceof Element &&
-      event.target.closest("[data-disclosure-row]") !== null
-    ) {
+    if (event.key === " " && isInsideDisclosureRow(event.target)) {
       return;
     }
     armIntent();

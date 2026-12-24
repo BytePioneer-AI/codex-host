@@ -420,6 +420,15 @@ internal class RelayTransportPolicy(
                 put("message", message)
             }.toString()
 
+        fun encodeWsBuffered(id: String, processedFrames: Long, queueSize: Long): String =
+            buildJsonObject {
+                put("type", "wsEvent")
+                put("id", id)
+                put("event", "buffered")
+                put("processedFrames", processedFrames)
+                put("queueSize", queueSize.coerceAtLeast(0L))
+            }.toString()
+
         internal fun parseOfficialDomainNodeOrigin(rawUrl: String): Origin? {
             if (rawUrl.isBlank() || rawUrl.length > MAX_URL_LENGTH) return null
             if (rawUrl.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null

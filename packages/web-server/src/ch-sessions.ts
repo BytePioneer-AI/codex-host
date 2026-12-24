@@ -60,10 +60,6 @@ import {
   threadOwnershipSchema,
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
-  ROLES_GET_METHOD,
-  roleModelToSelectionKey,
-  roleSlugSchema,
-  rolesGetResultSchema,
   threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
   type HarnessInspection,
@@ -103,6 +99,7 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
+import { requestedRoleSlug, resolveDraftRoleSelection } from "./ch-draft-role.ts";
 import {
   ensureDraftWorktree,
   registerDraftWorktreeRpc,
@@ -224,14 +221,6 @@ interface OwnerConfigurationSnapshot {
   effectiveModel?: HarnessModelRef | undefined;
   effectiveThinkingOptionId?: string | undefined;
   effectivePermissionModeId?: string | undefined;
-}
-
-/** Absent and `null` both mean "no Role"; anything else must be a valid slug. */
-function requestedRoleSlug(value: unknown): string | null | undefined {
-  if (value === undefined || value === null) return value;
-  const parsed = roleSlugSchema.safeParse(value);
-  if (!parsed.success) throw new RpcError("session/role-invalid", "Choose a valid Agent Role.");
-  return parsed.data;
 }
 
 /**
@@ -2320,7 +2309,7 @@ export class ChSessions {
     const preferences = configuration ? undefined : this.preferences?.get().catch(() => undefined);
     const roleResolved =
       !configuration && typeof roleSlug === "string"
-        ? await this.roleSelection(roleSlug, preferences, cwd)
+        ? await resolveDraftRoleSelection(this.host, this.catalog, roleSlug, preferences, cwd)
         : undefined;
     const catalog =
       configuration || roleResolved
@@ -2414,67 +2403,6 @@ export class ChSessions {
     }
     this.events.emit("api-session/added", await this.draftSummary(draft, false));
     return { sessionId: id, agentPreset: "standard" };
-  }
-  /** Draft selection from a Role: its Harness, its Model or that Harness's new-thread default. */
-  private async roleSelection(
-    slug: string,
-    preferences: Parameters<ChHarnessCatalog["models"]>[2],
-    cwd?: string,
-  ): Promise<{ selection: ModelSelection; thinkingCleared: boolean }> {
-    const { role } = rolesGetResultSchema.parse(
-      await this.host.request(ROLES_GET_METHOD, { slug }),
-    );
-    if (!role)
-      throw new RpcError("session/role-not-found", "This Agent Role no longer exists.", {
-        roleSlug: slug,
-      });
-    const catalog = await this.catalog.models(false, undefined, preferences, role.harnessId);
-    const fallback = catalog.default;
-    if (fallback?.provider !== role.harnessId)
-      throw new RpcError(
-        "host/no-harness",
-        "The Agent Role's Harness has no available models. Re-detect it in Connections.",
-        { harnessId: role.harnessId },
-      );
-    const key = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
-    const normalized = await normalizeWebSelection(
-      this.host,
-      role.harnessId,
-      harnessModelRefFromKey(key),
-      role.thinkingOptionId,
-      { cwd },
-    );
-    const model = normalized.model ? harnessModelRefKey(normalized.model) : key;
-    const thinking = normalized.thinkingOptionId;
-    const catalogModel = catalog.groups
-      .find((group) => group.id === role.harnessId)
-      ?.models.find(
-        (candidate) =>
-          candidate.id === model ||
-          candidate.fastModel === model ||
-          candidate.ultrafastModel === model,
-      );
-    const roleThinkingSupported =
-      thinking !== undefined &&
-      (catalogModel === undefined ||
-        (role.harnessId !== "codex" && catalogModel.reasoning !== undefined) ||
-        catalogModel.deferredThinkingValidation ||
-        (catalogModel.reasoning?.efforts.some((option) => option.id === thinking) ?? false));
-    const roleThinking = roleThinkingSupported ? thinking : undefined;
-    const thinkingCleared = role.thinkingOptionId !== undefined && !roleThinkingSupported;
-    const reasoningEffort =
-      roleThinking ??
-      (role.thinkingOptionId === undefined && model === fallback.model
-        ? fallback.reasoningEffort
-        : undefined);
-    return {
-      selection: {
-        provider: role.harnessId,
-        model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-      },
-      thinkingCleared,
-    };
   }
   /** Materialize a source-neutral draft without reading or writing global defaults. */
   async prepareDraft(

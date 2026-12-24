@@ -1,6 +1,11 @@
-import { BrowserWindow, shell } from "electron";
+import { promises as fsp } from "node:fs";
 
+import { BrowserWindow, dialog, shell, type Input } from "electron";
+
+import { DEFAULT_ZOOM_PERCENT, ZOOM_LADDER } from "../../shared/contracts.js";
+import { attachNativeContextMenu } from "./context-menu.js";
 import { isAppOrigin, isSameWebOrigin } from "./security.js";
+import { snapZoomPercent } from "./zoom.js";
 
 export const PREVIEW_WINDOW_PREFIX = "preview-";
 
@@ -103,6 +108,49 @@ export function previewWindowTitle(rawUrl: string, locale: string): string {
   return filename ? `${filename} — CodexHost` : defaultPreviewTitle(locale);
 }
 
+/**
+ * Resolves `Cmd/Ctrl +`, `-`, `0` zoom shortcuts inside a preview window.
+ * Returns the next zoom percentage when handled, or `null` otherwise.
+ */
+export function resolvePreviewZoomShortcut(
+  input: Pick<Input, "type" | "key" | "code" | "control" | "meta" | "alt">,
+  currentPercent: number,
+  platform: NodeJS.Platform = process.platform,
+): number | null {
+  if (input.type !== "keyDown" || input.alt) {
+    return null;
+  }
+  const primaryModifier =
+    platform === "darwin"
+      ? Boolean(input.meta) && !input.control
+      : Boolean(input.control) && !input.meta;
+  if (!primaryModifier) {
+    return null;
+  }
+  const current = snapZoomPercent(currentPercent);
+  const idx = (ZOOM_LADDER as readonly number[]).indexOf(current);
+  if (
+    input.key === "+" ||
+    input.key === "=" ||
+    input.code === "Equal" ||
+    input.code === "NumpadAdd"
+  ) {
+    return ZOOM_LADDER[Math.min(ZOOM_LADDER.length - 1, idx + 1)]!;
+  }
+  if (
+    input.key === "-" ||
+    input.key === "_" ||
+    input.code === "Minus" ||
+    input.code === "NumpadSubtract"
+  ) {
+    return ZOOM_LADDER[Math.max(0, idx - 1)]!;
+  }
+  if (input.key === "0" || input.code === "Digit0" || input.code === "Numpad0") {
+    return DEFAULT_ZOOM_PERCENT;
+  }
+  return null;
+}
+
 export class PreviewWindowManager {
   private readonly windows = new Map<string, BrowserWindow>();
   private nextId = 1;
@@ -146,6 +194,7 @@ export class PreviewWindowManager {
       height: DEFAULT_PREVIEW_HEIGHT,
       minWidth: MIN_PREVIEW_WIDTH,
       minHeight: MIN_PREVIEW_HEIGHT,
+      center: true,
       show: true,
       autoHideMenuBar: true,
       webPreferences: {
@@ -158,6 +207,14 @@ export class PreviewWindowManager {
 
     win.webContents.setUserAgent(this.options.userAgent);
 
+    const disposeContextMenu = attachNativeContextMenu(win.webContents, {
+      getLocale: this.options.getLocale,
+      allowSaveImage: true,
+      canSaveImageUrl: (srcUrl) =>
+        classifyPreviewNavigation(srcUrl, targetUrl, loginUrl) === "allow",
+      onSaveImage: (srcUrl) => this.savePreviewImage(win, srcUrl, targetUrl, loginUrl),
+    });
+
     win.webContents.on("will-navigate", (event, navUrl) => {
       const decision = classifyPreviewNavigation(navUrl, targetUrl, loginUrl);
       if (decision === "allow") {
@@ -166,6 +223,32 @@ export class PreviewWindowManager {
       event.preventDefault();
       if (decision === "browser") {
         void shell.openExternal(navUrl);
+      }
+    });
+
+    win.webContents.on("will-redirect", (event, navUrl, _isInPlace, isMainFrame) => {
+      const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event.isMainFrame;
+      if (mainFrame === false) {
+        return;
+      }
+      const redirectUrl = typeof navUrl === "string" && navUrl.length > 0 ? navUrl : event.url;
+      const decision = classifyPreviewNavigation(redirectUrl, targetUrl, loginUrl);
+      if (decision === "allow") {
+        return;
+      }
+      event.preventDefault();
+    });
+
+    let zoomPercent: number = DEFAULT_ZOOM_PERCENT;
+    win.webContents.on("before-input-event", (event, input) => {
+      const nextPercent = resolvePreviewZoomShortcut(input, zoomPercent);
+      if (nextPercent === null) {
+        return;
+      }
+      event.preventDefault();
+      zoomPercent = nextPercent;
+      if (!win.isDestroyed()) {
+        win.webContents.setZoomFactor(nextPercent / 100);
       }
     });
 
@@ -179,6 +262,7 @@ export class PreviewWindowManager {
 
     this.windows.set(label, win);
     win.on("closed", () => {
+      disposeContextMenu();
       this.windows.delete(label);
       this.options.onWindowClosed?.(label);
     });
@@ -188,6 +272,37 @@ export class PreviewWindowManager {
       console.error("CodexHost: could not load preview window URL:", error);
     });
     return true;
+  }
+
+  private async savePreviewImage(
+    win: BrowserWindow,
+    srcUrl: string,
+    allowedUrl: string,
+    loginUrl: string | null,
+  ): Promise<void> {
+    if (win.isDestroyed() || classifyPreviewNavigation(srcUrl, allowedUrl, loginUrl) !== "allow") {
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(srcUrl);
+    } catch {
+      return;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return;
+    }
+    const defaultPath = extractPreviewFilename(srcUrl) ?? "image";
+    const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath });
+    if (canceled || !filePath || win.isDestroyed()) {
+      return;
+    }
+    const response = await win.webContents.session.fetch(srcUrl);
+    if (!response.ok) {
+      throw new Error(`Image download failed (HTTP ${response.status})`);
+    }
+    const data = Buffer.from(await response.arrayBuffer());
+    await fsp.writeFile(filePath, data);
   }
 
   closeAll(): void {

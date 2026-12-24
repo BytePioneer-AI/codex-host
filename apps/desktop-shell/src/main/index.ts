@@ -6,7 +6,7 @@ import type {
   ShellRuntimeOptions,
 } from "./core/types.js";
 import { createExtensionWindowManager } from "./extension-window.js";
-import { createNativeCapabilities } from "./native/index.js";
+import { createNativeCapabilities, type ShellMenuActions } from "./native/index.js";
 
 export type {
   ExtensionWindowManagerFactory,
@@ -17,9 +17,27 @@ export type {
 
 function createDefaultNativeCapabilities(): NativeCapabilitiesFactory {
   return (host, windows) => {
+    const menuActions: Partial<ShellMenuActions> = {};
+    if (host.returnHome) {
+      menuActions.returnHome = () => host.returnHome!();
+    }
+    if (host.openWebBrowser) {
+      menuActions.openWebBrowser = () => host.openWebBrowser!();
+    }
+    if (host.openOfficialDesktop) {
+      menuActions.openOfficialDesktop = () => host.openOfficialDesktop!();
+    }
     const bundle = createNativeCapabilities(host, {
       getMainWindow: windows.getMainWindow,
       getWindowById: windows.getWindowById,
+      menuActions,
+      ...(host.onNotificationSettingsChanged
+        ? {
+            onNotificationSettingsChanged: (record) => {
+              host.onNotificationSettingsChanged!(record);
+            },
+          }
+        : {}),
     });
     return {
       sidebar: bundle.sidebar,

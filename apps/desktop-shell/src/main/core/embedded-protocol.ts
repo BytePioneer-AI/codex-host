@@ -79,6 +79,22 @@ export function resolveEmbeddedAssetPath(uiDir: string, pathname: string): strin
   return realCandidate;
 }
 
+export const EMBEDDED_HTML_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'";
+
+export function buildEmbeddedResponseHeaders(ext: string): Record<string, string> {
+  const normalizedExt = ext.toLowerCase();
+  const contentType = MIME_TYPES[normalizedExt] ?? "application/octet-stream";
+  const headers: Record<string, string> = {
+    "content-type": contentType,
+    "cache-control": "no-store",
+  };
+  if (normalizedExt === ".html") {
+    headers["content-security-policy"] = EMBEDDED_HTML_CSP;
+  }
+  return headers;
+}
+
 export function installEmbeddedProtocolHandler(uiDir: string): void {
   protocol.handle(APP_SCHEME, (request) => {
     let url: URL;
@@ -97,13 +113,9 @@ export function installEmbeddedProtocolHandler(uiDir: string): void {
     try {
       const body = fs.readFileSync(assetPath);
       const ext = path.extname(assetPath).toLowerCase();
-      const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
       return new Response(body, {
         status: 200,
-        headers: {
-          "content-type": contentType,
-          "cache-control": "no-store",
-        },
+        headers: buildEmbeddedResponseHeaders(ext),
       });
     } catch {
       return new Response("Internal Server Error", { status: 500 });

@@ -4,6 +4,7 @@ import {
   ZOOM_LADDER,
   type NativeDownloadController,
   type NativeNotificationController,
+  type NativeOcclusionBridge,
   type NativeSidebarController,
   type NativeTrayAndMenuController,
   type NotificationMode,
@@ -39,7 +40,7 @@ import type {
   ShellStatus,
   WindowThemeSource,
 } from "./types.js";
-import type { WindowVisibilityTracker } from "./visibility.js";
+import { computeWindowHidden, type WindowVisibilityTracker } from "./visibility.js";
 import type { ZoomController } from "./zoom.js";
 
 const MAIN_LABEL = "main";
@@ -60,6 +61,8 @@ export interface ShellIpcBindingState {
   readonly downloads: NativeDownloadController;
   readonly notifications: NativeNotificationController;
   readonly trayAndMenu: NativeTrayAndMenuController;
+  readonly occlusion?: NativeOcclusionBridge;
+  readonly platform?: NodeJS.Platform;
   readonly supportsNativeDownloads: boolean;
   readonly supportsSidebarBrowser: boolean;
   readonly sidebarBrowserVersion: number;
@@ -258,10 +261,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     windowAllowForeground: () => ctx.allowForeground(),
 
-    windowSetTheme: (caller: IpcCallerInfo, theme: WindowThemeSource) => {
-      if (caller.isMainWindow) {
-        nativeTheme.themeSource = theme;
-      }
+    windowSetTheme: (_caller: IpcCallerInfo, theme: WindowThemeSource) => {
+      nativeTheme.themeSource = theme;
     },
 
     windowChromeState: (caller: IpcCallerInfo) => ({
@@ -275,8 +276,21 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     windowVisibilityGet: (caller: IpcCallerInfo) => {
       if (!caller.isMainWindow) {
+        let occluded = false;
+        const platform = ctx.platform ?? process.platform;
+        if (platform === "darwin" && ctx.occlusion && !caller.window.isDestroyed()) {
+          try {
+            occluded = ctx.occlusion.isOccluded(caller.window.getNativeWindowHandle());
+          } catch {
+            occluded = false;
+          }
+        }
         return {
-          hidden: !caller.window.isVisible() || caller.window.isMinimized(),
+          hidden: computeWindowHidden(
+            caller.window.isVisible(),
+            caller.window.isMinimized(),
+            occluded,
+          ),
           revision: 0,
         };
       }
@@ -407,8 +421,9 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationOpenSettings: () => ctx.notifications.openSettings(),
 
     downloadStart: async (params) => {
-      const homeOrigin = originString(ctx.getHomeLogin());
-      if (!homeOrigin) {
+      const homeLogin = ctx.getHomeLogin();
+      const homeOrigin = originString(homeLogin);
+      if (!homeLogin || !homeOrigin) {
         throw new Error("Downloads require an authenticated Web origin");
       }
       let cookieHeader: string | undefined;
@@ -425,9 +440,9 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       }
       ctx.setActiveDownloads(true);
       try {
-        await ctx.downloads.start(params, homeOrigin, cookieHeader);
+        await ctx.downloads.start(params, homeLogin, cookieHeader);
       } catch (error) {
-        ctx.setActiveDownloads(false);
+        ctx.setActiveDownloads(ctx.downloads.hasActiveDownloads?.() ?? false);
         throw error;
       }
     },
@@ -445,8 +460,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       bounds: SidebarBrowserBounds,
       url: string | null,
     ) => {
-      ctx.setActiveSidebarTab(true);
       await ctx.sidebar.ensure(tabId, bounds, url);
+      ctx.setActiveSidebarTab(ctx.sidebar.hasActiveTab?.() ?? true);
     },
     sidebarBrowserNavigate: (tabId: string, url: string) => ctx.sidebar.navigate(tabId, url),
     sidebarBrowserSetBounds: (tabId: string, bounds: SidebarBrowserBounds) =>
@@ -455,6 +470,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       ctx.sidebar.navAction(tabId, action),
     sidebarBrowserClose: async (tabId: string) => {
       await ctx.sidebar.close(tabId);
+      ctx.setActiveSidebarTab(ctx.sidebar.hasActiveTab?.() ?? false);
     },
 
     listSystemFonts: () => ctx.listSystemFonts(),

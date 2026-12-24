@@ -79,11 +79,21 @@ function hasControlChars(value: string, allowWhitespace = false): boolean {
   return false;
 }
 
+const CODEXHOST_FLAG_PREFIXES = ["--onboarding=", "--tray=", "--route=", "--data-dir="];
+
 function isIgnoredChromiumFlag(arg: string): boolean {
   if (arg === "--") {
     return true;
   }
-  return IGNORED_CHROMIUM_FLAG_PREFIXES.some((prefix) => arg.startsWith(prefix));
+  if (IGNORED_CHROMIUM_FLAG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
+    return true;
+  }
+  // Skip any unknown Chromium / Electron internal `--*` switch so second-instance or tray
+  // launches never trip the CLI parser into popping up the main window.
+  if (arg.startsWith("--") && !CODEXHOST_FLAG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
+    return true;
+  }
+  return false;
 }
 
 function defaultIsDirectory(candidate: string): boolean {
@@ -277,7 +287,10 @@ export function parseCliOptions(
       continue;
     }
     if (IGNORED_CHROMIUM_FLAGS_WITH_VALUE.has(arg)) {
-      i += 1;
+      const next = args[i + 1];
+      if (typeof next === "string" && !next.startsWith("--") && !next.startsWith("codexhost://")) {
+        i += 1;
+      }
       continue;
     }
     if (isIgnoredChromiumFlag(arg)) {

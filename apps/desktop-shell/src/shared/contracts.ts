@@ -32,7 +32,7 @@ export const RECOVERY_WINDOW_MS = 60 * 1000;
 export const RECOVERY_MAX_RELOADS = 3;
 export const MACOS_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 18 });
 
-/** Exact 43 invoke command names expected by onboarding/loading UI and Web UI bridges. */
+/** Exact 45 invoke command names expected by onboarding/loading UI and Web UI bridges. */
 export const SHELL_IPC_COMMANDS = [
   "choose_surface",
   "codex_desktop_installed",
@@ -263,6 +263,7 @@ export interface NativeSidebarController {
   close(tabId: string): Promise<void>;
   closeAll(): void;
   setZoomFactor(factor: number): void;
+  hasActiveTab?(): boolean;
 }
 
 export interface NativeDownloadController {
@@ -274,6 +275,7 @@ export interface NativeDownloadController {
   cancel(id: string): boolean;
   reveal(id: string): Promise<void>;
   cancelAll(): void;
+  hasActiveDownloads?(): boolean;
 }
 
 export interface NativeNotificationController {
@@ -318,4 +320,8 @@ export interface ShellCoreHostContext {
   dispatchMenuCommand(commandId: string): void;
   activateMainWindow(action: "show" | "onboarding" | { route: string }): void;
   quitApp(): void;
+  returnHome?(): void;
+  openWebBrowser?(): Promise<void>;
+  openOfficialDesktop?(): Promise<void>;
+  onNotificationSettingsChanged?(record: { enabled: boolean; mode: NotificationMode }): void;
 }

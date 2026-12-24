@@ -1,4 +1,4 @@
-import type { BrowserWindow, Session } from "electron";
+import type { BrowserWindow, Session, WebContents } from "electron";
 
 import type {
   ExtensionWindowManager,
@@ -105,7 +105,8 @@ export interface NativeCapabilities {
   downloads?: NativeDownloadController & {
     attachSessionFallback?: (
       session: Session,
-      resolveHomeOrigin: () => string | null,
+      resolveDocumentOrigin: (webContents?: WebContents) => string | null,
+      isMainHomeWeb?: (webContents?: WebContents) => boolean,
     ) => () => void;
   };
   notifications?: NativeNotificationController;

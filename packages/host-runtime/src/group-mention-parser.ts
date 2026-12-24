@@ -72,10 +72,7 @@ export function canonicalizeAgentGroupMentions(
   const alternatives = tokenList.map(
     (token) => escapeRegex(token) + (isAsciiWordChar(token.at(-1)) ? "(?![A-Za-z0-9_/-])" : ""),
   );
-  const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@＠-])[@＠](!?)(${alternatives.join("|")})(?!\\.[\\p{L}\\p{N}])`,
-    "giu",
-  );
+  const pattern = new RegExp(`(?<![A-Za-z0-9_+./@＠-])[@＠](!?)(${alternatives.join("|")})`, "giu");
 
   let output = "";
   let cursor = 0;
@@ -92,6 +89,11 @@ export function canonicalizeAgentGroupMentions(
         continue;
       const matched = match[2]!;
       const endIndex = matchStart + match[0].length;
+      const nextChar = segment.text[endIndex];
+      const nextNextChar = segment.text[endIndex + 1];
+      if (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")) {
+        continue;
+      }
       const target = tokenToMember.get(matched.toLowerCase());
       if (!target || target.memberId === senderMemberId) continue;
       output += content.slice(cursor, offset + matchStart);

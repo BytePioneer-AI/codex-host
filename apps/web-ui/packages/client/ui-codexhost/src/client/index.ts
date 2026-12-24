@@ -223,7 +223,6 @@ import {
   resubmitNotifications,
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
-import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import {
   acknowledgeShellBadge,
   isMainViewCoveredByPanel,
@@ -278,7 +277,6 @@ import {
   LazyNotificationsRow,
   LazyOpsPreferencesRow,
   LazyProjectlessWorkspaceRow,
-  LazyPwaInstallRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
   LazyWallpaperRow,
@@ -481,21 +479,6 @@ export function apply(ctx: ClientContext): void {
       LazyDocumentDownloadAction,
     ),
   );
-  const installation = ctx.get("pwaInstall");
-  if (installation !== undefined && !isNativeShell()) {
-    ctx.slots.inject("settings.general.item", () =>
-      ctx.slots.register(
-        {
-          name: "settings.general.item",
-          id: "codexhost.pwa-install",
-          order: 90,
-          locale: NS,
-          inject: (): PwaInstallFace => ({ installation }),
-        },
-        LazyPwaInstallRow,
-      ),
-    );
-  }
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>

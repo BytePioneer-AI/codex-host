@@ -9,7 +9,7 @@
 | 已验证的原生版本 | Windows App 2.41.1 的 agentapi 收发，2.42.0 的 Desktop Hub 目录，2.43.0 的模型额度只读查询 |
 | 交付范围 | 独立用户插件，受限后端 |
 | 参考插件 | Pi 的工厂和输出流、DSH 的终态上报、Antigravity CLI 的身份隔离 |
-| 最后验证 | 2026-12-24，Windows，插件 0.1.26 单元回归与隔离 Host 验收与隔离 Host 0.53.0 验收，使用模拟的原生接口。Desktop Hub 2.43.0 的模型与额度已在此前只读核对 |
+| 最后验证 | 2026-12-24，Windows，插件 0.1.27 单元回归与隔离 Host 验收与隔离 Host 0.53.0 验收，使用模拟的原生接口。Desktop Hub 2.43.0 的模型与额度已在此前只读核对 |
 
 ## 能力
 
@@ -48,7 +48,7 @@
 | C5 | 自定义启动路径 | 条件必做 | P1 | 不适用 | — | 复用运行中的 App | |
 | C6 | 会话导入 | 可选 | P2 | 受限 | src/native-import.ts | 只读发现本机主会话、恢复可见文本及续聊 | |
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | — | 无全局统计 API | |
-| C8 | 账号额度 | 可选 | P2 | 受限 | src/quota.ts、src/desktop-hub.ts | 从原版菜单读取有效额度的已用百分比和重置时间，按会话型号匹配 | 周期未知 |
+| C8 | 账号额度 | 可选 | P2 | 受限 | src/quota.ts、src/desktop-hub.ts | 读取原版有效额度，按 CLI 的 Gemini Models 与 Claude and GPT Models 共享额度池展示，并按会话型号匹配 | 周期未知 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json | 独立 workspace 构建 | |
 | D2 | 预装清单 | 预装时必做 | P1 | 不适用 | — | 用户选择安装 | |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | manifest.json 和 build.mjs | 真实插件 Loader，见验证记录 | |

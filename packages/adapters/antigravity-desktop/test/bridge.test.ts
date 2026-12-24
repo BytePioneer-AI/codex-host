@@ -1701,34 +1701,37 @@ it("reads the current Desktop quota without submitting, using the session's own 
     expect(await adapter.inspect({ cwd: home })).toMatchObject({ status: "ready" });
     const account = await adapter.inspectAccount?.();
     expect(accountCreditsSnapshotSchema.parse(account?.credits)).toMatchObject({
-      label: "Gemini Neon",
+      label: "Gemini Models",
+      scope: {
+        id: "gemini",
+        label: "Gemini Models",
+        localizations: { "zh-CN": { label: "Gemini 模型" } },
+      },
+      localizations: { "zh-CN": { label: "Gemini 模型" } },
       usedPercent: 20,
       periodType: "unknown",
       resetsAt,
-      productUsage: [{ product: "Sonnet", usagePercent: 75, resetsAt }],
+      productUsage: [{ product: "Claude and GPT Models", usagePercent: 75, resetsAt }],
     });
     const opened = await adapter.open({ kind: "create", cwd: home, model: { id: "sonnet" } });
     if (!opened.ok) throw Error(opened.error.message);
     expect(await opened.value.readAccountCredits?.()).toMatchObject({
-      label: "Sonnet",
+      label: "Claude and GPT Models",
       usedPercent: 75,
-      productUsage: [{ product: "Gemini Neon", usagePercent: 20 }],
+      productUsage: [{ product: "Gemini Models", usagePercent: 20 }],
     });
     configs[2]!.quotaInfo = quotaInfo(0);
     configs[0]!.quotaInfo = quotaInfo(1);
     expect(await opened.value.readAccountCredits?.()).toMatchObject({
-      label: "Sonnet",
+      label: "Claude and GPT Models",
       usedPercent: 100,
-      productUsage: [
-        { product: "Neon Low", usagePercent: 0 },
-        { product: "Neon High", usagePercent: 20 },
-      ],
+      productUsage: [{ product: "Gemini Models", usagePercent: 20 }],
     });
     configs[2]!.quotaInfo = quotaInfo(-0.01);
     expect(await opened.value.readAccountCredits?.()).toBeNull();
     configs[2]!.quotaInfo = quotaInfo(0.001);
     expect(await opened.value.readAccountCredits?.()).toMatchObject({
-      label: "Sonnet",
+      label: "Claude and GPT Models",
       usedPercent: 99,
     });
     configs.push(
@@ -1750,14 +1753,9 @@ it("reads the current Desktop quota without submitting, using the session's own 
     });
     if (!coordinator.ok) throw Error(coordinator.error.message);
     expect(await coordinator.value.readAccountCredits?.()).toMatchObject({
-      label: "Orchestrator (Neon)",
-      usedPercent: 40,
-      productUsage: [
-        { product: "Neon Low" },
-        { product: "Neon High" },
-        { product: "Sonnet" },
-        { product: "Orchestrator (Carbon)", usagePercent: 60 },
-      ],
+      label: "Gemini Models",
+      usedPercent: 60,
+      productUsage: [{ product: "Claude and GPT Models", usagePercent: 99 }],
     });
     await coordinator.value.close();
     for (const entry of configs)

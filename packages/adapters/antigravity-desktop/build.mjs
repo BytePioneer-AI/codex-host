@@ -1,4 +1,4 @@
-import { readFile, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import { build } from "esbuild";
 
 await build({
@@ -19,6 +19,11 @@ manifest.entry = "./plugin.mjs";
 await writeFile(
   new URL("./bundle/manifest.json", import.meta.url),
   JSON.stringify(manifest, null, 2) + "\n",
+);
+await mkdir(new URL("./bundle/assets", import.meta.url), { recursive: true });
+await copyFile(
+  new URL("./assets/icon.svg", import.meta.url),
+  new URL("./bundle/assets/icon.svg", import.meta.url),
 );
 for (const file of ["README.md", "CAPABILITIES.md", "config-example.mjs"]) {
   await copyFile(new URL(file, import.meta.url), new URL("./bundle/" + file, import.meta.url));

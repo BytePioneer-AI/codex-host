@@ -35,7 +35,7 @@ CodexHost 的模型和思考强度分别对应原版型号和档位。默认选�
 
 ## 账户额度
 
-插件从 Desktop Hub 的 `GetCascadeModelConfigData` 读取菜单里可用型号的 `quotaInfo.remainingFraction` 和 `resetTime`，向 Host 提供已用百分比和重置时间。仅当剩余比例为零时显示 100% 已用。同一系列各档的比例与重置时间完全一致时合并显示。协调器按其实际型号单列。缺失、无效或已经过期的数据留空。账户概览优先显示原版当前选择，缺少对应额度时取首个有效条目。会话只显示所选型号的额度。重置周期标为未知，会话 Token 用量另行统计。
+插件从 Desktop Hub 的 `GetCascadeModelConfigData` 读取菜单里可用型号的 `quotaInfo.remainingFraction` 和 `resetTime`，向 Host 提供已用百分比和重置时间。额度展示沿用 Antigravity CLI 的两个共享额度池 `Gemini Models` 与 `Claude and GPT Models`，同一额度池只显示一项，不按每个模型展开。协调器归入所属额度池。缺失、无效或已经过期的数据留空。账户概览优先显示原版当前选择，缺少对应额度时取首个有效条目。会话显示所选模型所属额度池，重置周期标为未知，会话 Token 用量另行统计。
 
 ## 收发和监听
 

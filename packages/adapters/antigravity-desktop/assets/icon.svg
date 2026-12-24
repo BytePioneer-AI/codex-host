@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 144 144" fill="none">
+  <defs>
+    <clipPath id="ag-clip">
+      <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z"/>
+    </clipPath>
+    <radialGradient id="ag-green" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(55 64) rotate(56) scale(56 48)">
+      <stop offset="0" stop-color="#19B95C"/>
+      <stop offset="0.56" stop-color="#19B95C" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#19B95C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ag-red" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(116 46) rotate(32) scale(54 46)">
+      <stop offset="0" stop-color="#F14336"/>
+      <stop offset="0.55" stop-color="#F14336" stop-opacity="0.82"/>
+      <stop offset="1" stop-color="#F14336" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ag-yellow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(77 35) rotate(12) scale(36 30)">
+      <stop offset="0" stop-color="#F6B81A" stop-opacity="0.9"/>
+      <stop offset="0.55" stop-color="#F6B81A" stop-opacity="0.58"/>
+      <stop offset="1" stop-color="#F6B81A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ag-blue" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(90 120) scale(74 56)">
+      <stop offset="0" stop-color="#3186FF"/>
+      <stop offset="0.62" stop-color="#3186FF" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#3186FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#ag-clip)">
+    <rect x="18" y="18" width="144" height="144" fill="#3186FF"/>
+    <rect x="18" y="18" width="144" height="144" fill="url(#ag-green)"/>
+    <rect x="18" y="18" width="144" height="144" fill="url(#ag-red)"/>
+    <rect x="18" y="18" width="144" height="144" fill="url(#ag-yellow)"/>
+    <rect x="18" y="18" width="144" height="144" fill="url(#ag-blue)"/>
+  </g>
+</svg>

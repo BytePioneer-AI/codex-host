@@ -5,7 +5,8 @@
   "type": "module",
   "files": [
     "dist",
-    "manifest.json"
+    "manifest.json",
+    "assets"
   ],
   "exports": {
     "./plugin": {

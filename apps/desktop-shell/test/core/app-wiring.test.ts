@@ -735,6 +735,68 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     expect(fallback!.isMainHomeWeb?.(mainWin.webContents)).toBe(false);
   });
 
+  it("blocks home download events after switching to remote and keeps remote origin if menu returnHome fails", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    const port = await startDummyLoopbackServer();
+    const loginUrl = writeLiveWebReadyFile(dataDir, port, "codex-p1-token");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+    const remoteUrl = "https://remote-peer.example.com/chat";
+
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => {
+      expect(mainWin.loadedUrls).toContain(loginUrl);
+    });
+
+    // Switch to remote peer and commit navigation
+    await invokeIpc("host_switch_navigate", mainWin.webContents, `${homeOrigin}/`, {
+      url: remoteUrl,
+    });
+    mainWin.webContents.url = remoteUrl;
+    mainWin.webContents.emit("did-navigate", {}, remoteUrl, 200, "OK");
+
+    // A home download finishing AFTER switching to remote must NOT leak its event to remote renderer
+    const host = mockEnv.getCapturedNativeHost()!;
+    mainWin.webContents.send.mockClear();
+    host.emitToMainRenderer("codexhost:download-event", {
+      id: "home-dl-late",
+      phase: "completed",
+      fileName: "secret.txt",
+      filePath: "/Users/example/Downloads/secret.txt",
+    });
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+
+    // Menu returnHome() from remote must use beginHostSwitch and keep remote origin if load fails
+    const menuActions = mockEnv.getCapturedNativeDeps()!.menuActions!;
+    const loadedBefore = mainWin.loadedUrls.length;
+    menuActions.returnHome!();
+    expect(mainWin.loadedUrls.length).toBeGreaterThan(loadedBefore);
+    expect(mainWin.loadedUrls.at(-1)).toBe(loginUrl);
+
+    // Before did-navigate commits, simulate navigation failure back to home
+    mainWin.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", loginUrl, true);
+
+    // Remote origin must still be preserved because navigation never committed
+    const stateAfterFail = (await invokeIpc(
+      "host_switch_state",
+      mainWin.webContents,
+      remoteUrl,
+    )) as { isRemote: boolean };
+    expect(stateAfterFail.isRemote).toBe(true);
+    const fallback = mockEnv.getAttachSessionFallbackArgs()!;
+    expect(fallback.resolveDocumentOrigin(mainWin.webContents)).toBe(
+      "https://remote-peer.example.com",
+    );
+    expect(fallback.isMainHomeWeb?.(mainWin.webContents)).toBe(false);
+  });
+
   it("queries controller hasActiveTab()/hasActiveDownloads() for hibernate blockers and replays early second-instance events", async () => {
     const dataDir = makeTempDir();
     const fakeLauncher = path.join(dataDir, "codexhost");

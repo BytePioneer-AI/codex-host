@@ -389,6 +389,29 @@ describe("streaming download controller", () => {
       expect(events).toHaveLength(1);
       expect(rendererEvents).toHaveLength(1);
       expect(controller.hasActiveDownloads()).toBe(false);
+
+      // 4. Download started on home_web, then window switches to remote before completion:
+      //    re-checking isMainHomeWeb at completion suppresses leaking savedPath to the remote page.
+      let homeNow = true;
+      const switchingDetach = controller.attachSessionFallback(
+        session as never,
+        () => "http://127.0.0.1:4455",
+        () => homeNow,
+      );
+      try {
+        detach();
+        const switchEvent = { preventDefault: vi.fn() };
+        const switchItem = new FakeDownloadItem("blob:http://127.0.0.1:4455/u2", "late.png", 128);
+        session.emit("will-download", switchEvent, switchItem, homeWc);
+        expect(switchEvent.preventDefault).not.toHaveBeenCalled();
+        homeNow = false;
+        switchItem.emit("done", {}, "completed");
+        expect(events).toHaveLength(1);
+        expect(rendererEvents).toHaveLength(1);
+        expect(controller.hasActiveDownloads()).toBe(false);
+      } finally {
+        switchingDetach();
+      }
     } finally {
       detach();
     }

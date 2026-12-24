@@ -491,20 +491,32 @@ export class ShellApplication {
     if (this.launcher.isStopping()) {
       return;
     }
-    this.activeOrigin = null;
-    this.pendingSwitch = null;
     this.pendingRoute = null;
     this.recovery.clearTripped();
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
     const hasWindow = this.mainWindow?.getWindow() !== null;
     if (!hasWindow || this.page.kind === "hibernated") {
+      this.activeOrigin = null;
+      this.pendingSwitch = null;
       this.showMain(null);
       return;
     }
     if (this.homeLogin) {
-      this.page = { kind: "web" };
-      this.navigateMain(this.homeLogin);
+      const homeOrigin = originString(this.homeLogin);
+      const switchingFromRemote =
+        this.page.kind === "web" &&
+        homeOrigin !== null &&
+        (isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch) ||
+          this.pendingSwitch !== null);
+      if (switchingFromRemote && homeOrigin) {
+        this.beginHostSwitch(homeOrigin, true, this.homeLogin);
+      } else {
+        this.activeOrigin = null;
+        this.pendingSwitch = null;
+        this.page = { kind: "web" };
+        this.navigateMain(this.homeLogin);
+      }
     } else {
       this.beginWeb(true);
     }
@@ -537,7 +549,9 @@ export class ShellApplication {
           if (phase === "completed" || phase === "failed" || phase === "cancelled") {
             this.activeDownloads = this.downloads.hasActiveDownloads?.() ?? false;
           }
-          this.mainWindow?.emitEvent({ type: "download", payload });
+          if (this.isMainHomeWebContents(this.mainWindow?.getWindow()?.webContents)) {
+            this.mainWindow?.emitEvent({ type: "download", payload });
+          }
         } else if (channel === "sidebar-browser" || channel === "codexhost:sidebar-browser-state") {
           const kind = (payload as { kind?: string } | null)?.kind;
           if (kind === "closed") {
@@ -1021,7 +1035,14 @@ export class ShellApplication {
     if (this.page.kind !== "web" || !this.homeLogin) {
       return false;
     }
-    return this.activeOrigin === null || isSameWebOrigin(this.activeOrigin, this.homeLogin);
+    if (this.activeOrigin !== null && !isSameWebOrigin(this.activeOrigin, this.homeLogin)) {
+      return false;
+    }
+    const currentUrl = typeof webContents.getURL === "function" ? webContents.getURL() : "";
+    if (typeof currentUrl === "string" && currentUrl.length > 0) {
+      return isSameWebOrigin(currentUrl, this.homeLogin);
+    }
+    return true;
   }
 
   private ensureMainSessionDownloadFallback(win: BrowserWindow): void {

@@ -744,7 +744,7 @@ export function createDownloadController(
         item.once("done", (_doneEvent, state) => {
           reservedFallbackPaths.delete(target);
           fallbackInflight = Math.max(0, fallbackInflight - 1);
-          if (!emitLocalUiEvents) return;
+          if (!emitLocalUiEvents || (isMainHomeWeb && !isMainHomeWeb(webContents))) return;
           const id = `webview-download-${fallbackSeq++}`;
           const savedPath = item.getSavePath() || target;
           const fileName = path.basename(savedPath);

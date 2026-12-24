@@ -148,6 +148,15 @@ describe("window-state debounce & multi-display restoration", () => {
     );
 
     const store = WindowStateStore.load(dir);
+    // Flushing before restore() (e.g. first --tray launch & quit) must NOT stamp unconverted
+    // physical pixels with version: 2, preserving migration for the first real window open.
+    store.flush();
+    const beforeRestoreJson = JSON.parse(
+      fs.readFileSync(path.join(dir, SHELL_WINDOW_STATE_FILE), "utf8"),
+    ) as Record<string, unknown>;
+    expect(beforeRestoreJson.version).toBeUndefined();
+    expect(beforeRestoreJson.width).toBe(2400);
+
     const workArea = { x: 0, y: 25, width: 1440, height: 875 };
     const adapter = {
       isMinimized: () => false,

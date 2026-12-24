@@ -320,6 +320,7 @@ export class WindowStateStore {
     }
     next.fullscreen = fullscreen;
     next.maximized = maximized;
+    this.legacyPhysicalPixels = false;
     this.queue(next);
   }
 
@@ -341,6 +342,9 @@ export class WindowStateStore {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.legacyPhysicalPixels) {
+      return;
     }
     if (statesEqual(this.pending, this.persisted) && this.persistedVersionCurrent) {
       return;

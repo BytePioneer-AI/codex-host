@@ -220,8 +220,6 @@
   "hero.chooseWorkspace": "작업 영역 선택",
   "hero.headline": "오늘 무엇을 만들어 볼까요?",
   "hero.noWorkspace": "작업 영역 없음",
-  "hero.preview": "Web",
-  "hero.previewDesktop": "CH Desktop",
   "hint.goal": "장기 작업의 목표를 입력하세요",
   "hint.goal.active": "목표 진행 중 — edit 수정 / pause 일시 중지 / resume 재개 / clear 지우기",
   "hint.plan": "계획을 생성할 작업을 설명하세요",

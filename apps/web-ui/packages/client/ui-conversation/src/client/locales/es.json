@@ -220,8 +220,6 @@
   "hero.chooseWorkspace": "Elegir espacio de trabajo",
   "hero.headline": "¿Qué construimos hoy?",
   "hero.noWorkspace": "Sin espacio de trabajo",
-  "hero.preview": "Web",
-  "hero.previewDesktop": "CH Desktop",
   "hint.goal": "describe el objetivo para una tarea de larga duración",
   "hint.goal.active": "objetivo activo — edit / pause / resume / clear",
   "hint.plan": "describe tu tarea para generar un plan",

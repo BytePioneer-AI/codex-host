@@ -220,8 +220,6 @@
   "hero.chooseWorkspace": "Choisir un espace de travail",
   "hero.headline": "Que voulez-vous créer aujourd’hui ?",
   "hero.noWorkspace": "Aucun espace de travail",
-  "hero.preview": "Web",
-  "hero.previewDesktop": "CH Desktop",
   "hint.goal": "décrivez l’objectif d’une tâche longue",
   "hint.goal.active": "objectif actif — edit / pause / resume / clear",
   "hint.plan": "décrivez votre tâche pour générer un plan",

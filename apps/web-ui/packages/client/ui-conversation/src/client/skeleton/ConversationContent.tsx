@@ -406,7 +406,7 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && css.composerHero)}>
-      {hero && <HeroShell t={t} renderSlot={renderSlot} />}
+      {hero && <HeroShell t={t} />}
       <ConversationInputDock session={session} useInput={useInput} renderSlot={renderSlot} />
       {inputBar}
       {hero && props.variant === "main" && renderSlot("conversation.hero.recent", {})}

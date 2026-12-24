@@ -220,8 +220,6 @@
   "hero.chooseWorkspace": "ワークスペースを選択",
   "hero.headline": "今日は何を作りますか？",
   "hero.noWorkspace": "ワークスペースなし",
-  "hero.preview": "Web",
-  "hero.previewDesktop": "CH Desktop",
   "hint.goal": "長時間タスクの目標を入力してください",
   "hint.goal.active": "目標実行中 — edit で編集 / pause で一時停止 / resume で再開 / clear で消去",
   "hint.plan": "プランを作成したいタスクを説明してください",

@@ -53,11 +53,11 @@ import {
 } from "./use-collaboration-folds.ts";
 import {
   buildGroupDelegationCards,
+  groupDelegationUiState,
   pruneStandaloneDelegationAnchors,
   syncStandaloneDelegationAnchors,
   type GroupDelegationCard as DelegationCardModel,
   type GroupDelegationCardItem,
-  type StandaloneDelegationAnchorState,
 } from "./group-delegation-cards.ts";
 import { GroupDelegationCard } from "./GroupDelegationCard.tsx";
 import type { GroupDelegatedThreadItem } from "./subsessions.ts";
@@ -283,19 +283,15 @@ export const GroupTimeline = memo(function GroupTimeline({
     groupStore,
   });
   const { folds, displayMessages, rowKey, toggleFold } = foldCtrl;
-  // Track per-thread anchor timestamps across standalone delegation turn boundaries: freeze within
-  // a turn (and after it settles) while refreshing when a terminal thread starts a new active turn.
-  const standaloneAnchorsRef = useRef<{
-    roomId: string;
-    map: Map<string, StandaloneDelegationAnchorState>;
-  }>({
-    roomId: room.roomId,
-    map: new Map(),
-  });
+  // Sync per-room bounded standalone anchors and answered-prompt keys even while a sender filter
+  // is active or across room switches so settled historical cards keep stable turn anchors.
   const delegationPlacement = useMemo(() => {
-    if (standaloneAnchorsRef.current.roomId !== room.roomId) {
-      standaloneAnchorsRef.current = { roomId: room.roomId, map: new Map() };
-    }
+    const anchorStateMap = groupDelegationUiState.getStandaloneAnchors(room.roomId);
+    const answeredNeedsInputKeys = groupDelegationUiState.getAnsweredNeedsInputKeys(room.roomId);
+    const standaloneAnchorAtByThreadId = syncStandaloneDelegationAnchors(
+      anchorStateMap,
+      delegatedItems,
+    );
     if (isFilterActive) {
       return buildGroupDelegationCards({
         room: { ...room, lightweightMode: undefined },
@@ -304,17 +300,13 @@ export const GroupTimeline = memo(function GroupTimeline({
         timelineRows: displayMessages,
       });
     }
-    const anchorStateMap = standaloneAnchorsRef.current.map;
-    const standaloneAnchorAtByThreadId = syncStandaloneDelegationAnchors(
-      anchorStateMap,
-      delegatedItems,
-    );
     const placement = buildGroupDelegationCards({
       room,
       watchSets,
       delegatedItems,
       timelineRows: displayMessages,
       standaloneAnchorAtByThreadId,
+      answeredNeedsInputKeys,
       nowMs: delegationNowMs,
     });
     pruneStandaloneDelegationAnchors(anchorStateMap, placement.cards);

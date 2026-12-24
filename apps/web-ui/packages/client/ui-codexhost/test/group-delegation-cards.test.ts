@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildGroupDelegationCards,
   formatDelegationDuration,
+  GroupDelegationUiState,
   pruneStandaloneDelegationAnchors,
   resolveWatchSetMemberSessionId,
   syncStandaloneDelegationAnchors,
@@ -451,6 +452,7 @@ describe("group delegation cards", () => {
         },
       ],
     };
+    const answeredKeys = new Set<string>();
     const afterAnswer = buildGroupDelegationCards({
       room: ROOM,
       watchSets: [answeredWave],
@@ -461,6 +463,7 @@ describe("group delegation cards", () => {
         }),
       ],
       timelineRows: rows,
+      answeredNeedsInputKeys: answeredKeys,
     });
     expect(afterAnswer.cards).toHaveLength(2);
     const histAnswered = afterAnswer.byAfterMessageId.get("m1")?.[0];
@@ -471,6 +474,40 @@ describe("group delegation cards", () => {
     expect(histAnswered?.items[0]?.staleNeedsInput).toBe(true);
     expect(afterAnswer.trailingCards.map((c) => c.id)).toEqual(["delegated:t-reused"]);
     expect(afterAnswer.trailingCards[0]?.counts.running).toBe(1);
+
+    // A subsequent `needsYou` on the same reused thread must NOT reactivate the answered historical
+    // wave; instead the historical wave stays answered while the new prompt surfaces at the tail.
+    const laterQuestion = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [answeredWave],
+      delegatedItems: [
+        subItem("t-reused", {
+          status: "needsYou",
+          pendingKind: "approval",
+          updatedAt: Date.parse("2026-12-24T06:04:30.000Z"),
+        }),
+      ],
+      timelineRows: rows,
+      answeredNeedsInputKeys: answeredKeys,
+    });
+    expect(laterQuestion.byAfterMessageId.get("m1")?.[0]?.items[0]?.staleNeedsInput).toBe(true);
+    expect(laterQuestion.byAfterMessageId.get("m1")?.[0]?.counts.needsInput).toBe(0);
+    expect(laterQuestion.trailingCards.map((c) => c.id)).toEqual(["delegated:t-reused"]);
+    expect(laterQuestion.trailingCards[0]?.firstNeedsInputThreadId).toBe("t-reused");
+    expect(laterQuestion.trailingCards[0]?.counts.needsInput).toBe(1);
+
+    // Bounded per-room LRU state retains standalone anchors across room switches and evicts oldest.
+    const uiState = new GroupDelegationUiState(2);
+    syncStandaloneDelegationAnchors(uiState.getStandaloneAnchors("room-a"), [
+      subItem("t-room-a", { status: "running", updatedAt: Date.parse("2026-12-24T06:01:30.000Z") }),
+    ]);
+    uiState.getStandaloneAnchors("room-b");
+    expect(uiState.getStandaloneAnchors("room-a").get("t-room-a")?.anchorAt).toBe(
+      Date.parse("2026-12-24T06:01:30.000Z"),
+    );
+    uiState.getStandaloneAnchors("room-c");
+    expect(uiState.hasRoom("room-b")).toBe(false);
+    expect(uiState.hasRoom("room-a")).toBe(true);
 
     // 2. Reused thread after a settled completed WatchSet finishes with `failed` or a newer `completed`:
     // both new-turn terminal outcomes stay surfaced without overwriting the historical wave.

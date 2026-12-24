@@ -255,6 +255,69 @@ export interface StandaloneDelegationAnchorState {
   readonly wasTerminal: boolean;
 }
 
+const MAX_KEPT_DELEGATION_ROOMS = 20;
+
+interface RoomDelegationUiState {
+  readonly standaloneAnchors: Map<string, StandaloneDelegationAnchorState>;
+  readonly answeredNeedsInputKeys: Set<string>;
+}
+
+/**
+ * Bounded per-room delegation UI state shared across `GroupTimeline` mounts and room switches:
+ * - preserves standalone turn anchors so switching rooms or toggling sender filters never loses
+ *   the original turn anchor;
+ * - monotonically remembers historical WatchSet `needsInput` prompts once answered so a later
+ *   `needsYou` on the same reused thread never reactivates an older settled wave.
+ */
+export class GroupDelegationUiState {
+  private readonly rooms = new Map<string, RoomDelegationUiState>();
+
+  constructor(private readonly maxRooms = MAX_KEPT_DELEGATION_ROOMS) {}
+
+  private ensureRoom(roomId: string): RoomDelegationUiState {
+    const existing = this.rooms.get(roomId);
+    if (existing !== undefined) {
+      this.rooms.delete(roomId);
+      this.rooms.set(roomId, existing);
+      return existing;
+    }
+    const created: RoomDelegationUiState = {
+      standaloneAnchors: new Map(),
+      answeredNeedsInputKeys: new Set(),
+    };
+    this.rooms.set(roomId, created);
+    while (this.rooms.size > this.maxRooms) {
+      const oldest = this.rooms.keys().next().value;
+      if (oldest === undefined) break;
+      this.rooms.delete(oldest);
+    }
+    return created;
+  }
+
+  getStandaloneAnchors(roomId: string): Map<string, StandaloneDelegationAnchorState> {
+    return this.ensureRoom(roomId).standaloneAnchors;
+  }
+
+  getAnsweredNeedsInputKeys(roomId: string): Set<string> {
+    return this.ensureRoom(roomId).answeredNeedsInputKeys;
+  }
+
+  hasRoom(roomId: string): boolean {
+    return this.rooms.has(roomId);
+  }
+
+  clear(): void {
+    this.rooms.clear();
+  }
+}
+
+export const groupDelegationUiState = new GroupDelegationUiState();
+
+/** Stable key identifying a specific WatchSet wave's `needsInput` snapshot for a thread. */
+export function watchSetNeedsInputKey(watchSetId: string, sessionThreadId: string): string {
+  return `${watchSetId}:${sessionThreadId}`;
+}
+
 /**
  * Maintain per-thread anchor timestamps for standalone delegated cards across turn boundaries:
  * - While a turn is active or stays terminal, freeze `anchorAt` so non-active `updatedAt` bumps
@@ -307,6 +370,8 @@ export interface BuildGroupDelegationCardsInput {
   readonly timelineRows: readonly GroupMessage[];
   /** Optional first-observed anchor timestamps frozen per standalone thread ID so mutable `updatedAt` never drags settled cards to the tail. */
   readonly standaloneAnchorAtByThreadId?: ReadonlyMap<string, number> | undefined;
+  /** Optional mutable set tracking historical WatchSet `needsInput` keys once observed as answered. */
+  readonly answeredNeedsInputKeys?: Set<string> | undefined;
   readonly nowMs?: number | undefined;
 }
 
@@ -332,6 +397,7 @@ export function buildGroupDelegationCards({
   delegatedItems,
   timelineRows,
   standaloneAnchorAtByThreadId,
+  answeredNeedsInputKeys,
   nowMs = Date.now(),
 }: BuildGroupDelegationCardsInput): GroupDelegationCardPlacement {
   const leaderMemberId = foldingLeaderId(room);
@@ -340,6 +406,26 @@ export function buildGroupDelegationCards({
   const delegatedByThreadId = new Map<string, GroupDelegatedThreadItem>();
   for (const item of delegatedItems) {
     delegatedByThreadId.set(String(item.threadId), item);
+  }
+
+  // Track the latest WatchSet per thread so an older settled `needsInput` wave never stays active
+  // alongside a newer wave for the same reused child thread.
+  const latestWaveByThreadId = new Map<string, { watchSetId: string; startedAt: number }>();
+  for (const ws of watchSets) {
+    for (const member of ws.members) {
+      const sessionThreadId = resolveWatchSetMemberSessionId(member);
+      const prev = latestWaveByThreadId.get(sessionThreadId);
+      if (
+        prev === undefined ||
+        ws.startedAt > prev.startedAt ||
+        (ws.startedAt === prev.startedAt && ws.watchSetId.localeCompare(prev.watchSetId) > 0)
+      ) {
+        latestWaveByThreadId.set(sessionThreadId, {
+          watchSetId: ws.watchSetId,
+          startedAt: ws.startedAt,
+        });
+      }
+    }
   }
 
   const coveredByThreadId = new Map<
@@ -375,13 +461,25 @@ export function buildGroupDelegationCards({
         isWatchingWave && isDelegationActiveState(member.state) && sub?.status === "needsYou"
           ? "needsInput"
           : member.state;
-      // When a settled wave ended on `needsInput` and the user already answered it (live subsession
-      // is no longer `needsYou`), keep the historical record without treating it as an active prompt.
-      const staleNeedsInput =
-        !isLiveWave && liveState === "needsInput" && sub !== undefined && sub.status !== "needsYou";
-      const activeNeedsInput = liveState === "needsInput" && !staleNeedsInput;
       const startedAt = member.startedAt ?? ws.startedAt;
       const endedAt = parseTimestampMs(member.lastObservedAt) ?? ws.updatedAt;
+      const needsInputKey = watchSetNeedsInputKey(ws.watchSetId, sessionThreadId);
+      const isSupersededByNewerWave =
+        latestWaveByThreadId.get(sessionThreadId)?.watchSetId !== ws.watchSetId;
+      const isAnsweredNow =
+        !isLiveWave && liveState === "needsInput" && sub !== undefined && sub.status !== "needsYou";
+      if (isAnsweredNow) {
+        answeredNeedsInputKeys?.add(needsInputKey);
+      }
+      // Once a settled wave's `needsInput` has been answered or superseded by a newer wave for the
+      // same thread, keep it historical so later questions on that thread never reactivate it.
+      const staleNeedsInput =
+        !isLiveWave &&
+        liveState === "needsInput" &&
+        (isAnsweredNow ||
+          answeredNeedsInputKeys?.has(needsInputKey) === true ||
+          isSupersededByNewerWave);
+      const activeNeedsInput = liveState === "needsInput" && !staleNeedsInput;
       const coverage = coveredByThreadId.get(sessionThreadId) ?? {
         hasLive: false,
         hasActiveNeedsInput: false,

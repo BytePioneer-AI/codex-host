@@ -1,17 +1,6 @@
 // @vitest-environment jsdom
 import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import {
-  $getRoot,
-  $isParagraphNode,
-  $isTextNode,
-  BEFORE_INPUT_COMMAND,
-  COMMAND_PRIORITY_CRITICAL,
-  COMMAND_PRIORITY_HIGH,
-  COMPOSITION_END_COMMAND,
-  KEY_DOWN_COMMAND,
-  UNDO_COMMAND,
-} from "lexical";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_PERSIST_DEBOUNCE_MS, SessionInputShell } from "../src/client/input/facade.ts";
 import { readConversationDraft, writeConversationDraft } from "../src/client/stores.ts";
@@ -28,7 +17,7 @@ function createShell(
     track?: ReturnType<typeof vi.fn>;
     fallbackPersistDraft?: (draft: DraftSnapshot) => void;
     retainSession?: () => { release(): void } | undefined;
-    defaultSink?: () => Promise<SubmitOutcome>;
+    defaultSink?: (draft: string) => Promise<SubmitOutcome>;
     adjudicate?: () => Promise<PickOutcome>;
   } = {},
 ) {
@@ -147,11 +136,14 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
       expect(track).toHaveBeenCalledTimes(callsAfterHash);
 
       // Ending composition immediately tracks the committed text.
-      shell.setDraft("#委派");
+      shell.setDraft("#委派 @src/file.ts [$tool](/a/SKILL.md)");
+      expect(root.querySelector("[data-composer-text-ref], [data-composer-chip]")).toBeNull();
       expect(track).toHaveBeenCalledTimes(callsAfterHash);
       root.dispatchEvent(new Event("compositionend"));
       expect(track).toHaveBeenCalledTimes(callsAfterHash + 1);
-      expect(track.mock.calls.at(-1)?.[0]).toBe("#委派");
+      expect(track.mock.calls.at(-1)?.[0]).toBe("#委派 @src/file.ts \uFFFC");
+      expect(root.querySelector("[data-composer-text-ref]")?.textContent).toBe("@src/file.ts");
+      expect(root.querySelector("[data-composer-chip=codexhost-skill]")).not.toBeNull();
     } finally {
       shell.dispose();
     }
@@ -196,27 +188,19 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
           root.dispatchEvent(new CompositionEvent("compositionupdate", { data }));
         }
         root.dispatchEvent(new KeyboardEvent("keydown", { code: key, key, isComposing: true }));
-        const event = new InputEvent("beforeinput", {
-          inputType: "insertFromComposition",
-          data: commit,
-          isComposing: true,
-          cancelable: true,
-        });
-        shell.editor.update(
-          () => {
-            $getRoot().selectEnd();
-            shell.editor.dispatchCommand(BEFORE_INPUT_COMMAND, event);
-          },
-          { discrete: true },
+        const text = root.querySelector("p")!.firstChild as Text;
+        text.appendData(commit);
+        document.getSelection()!.collapse(text, text.length);
+        root.dispatchEvent(
+          new InputEvent("input", {
+            inputType: "insertFromComposition",
+            data: commit,
+            isComposing: true,
+          }),
         );
         root.dispatchEvent(new CompositionEvent("compositionend", { data: commit }));
         expect(shell.snapshot.draft).toBe("keep spaces " + expected);
-        shell.editor.update(
-          () => {
-            shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
-          },
-          { discrete: true },
-        );
+        expect(shell.editor.undo()).toBe(true);
         expect(shell.snapshot.draft).toBe("keep spaces ");
       } finally {
         shell.dispose();
@@ -225,396 +209,141 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     },
   );
 
-  it("applies beforeinput insertReplacementText to targetRanges even when selection is non-collapsed", () => {
+  it("reconciles target-range corrections and multiline composition without duplicate trailing input", async () => {
     const { shell } = createShell();
     const root = document.createElement("div");
-    root.contentEditable = "true";
-    document.body.append(root);
-    shell.editor.setRootElement(root);
-
-    try {
-      const original =
-        "今天下午我们讨论了很长一段关于语音输入法的问题，特别是用户在手机端使用百度输入法的时候";
-      shell.setDraft(original);
-
-      // Select the entire text non-collapsed, then send a tail-only insertReplacementText.
-      shell.editor.update(
-        () => {
-          const paragraph = $getRoot().getFirstChild();
-          if ($isParagraphNode(paragraph)) {
-            const first = paragraph.getFirstChild();
-            if ($isTextNode(first)) first.select(0, original.length);
-          }
-        },
-        { discrete: true },
-      );
-
-      const textDomNode = root.querySelector("span")?.firstChild;
-      expect(textDomNode).toBeTruthy();
-      const range = document.createRange();
-      range.setStart(textDomNode!, original.length - 6);
-      range.setEnd(textDomNode!, original.length);
-
-      const event = {
-        inputType: "insertReplacementText",
-        data: "后面一小段校正",
-        dataTransfer: null,
-        getTargetRanges: () => [range],
-        preventDefault: vi.fn(),
-      } as unknown as InputEvent;
-
-      const readText = (): string =>
-        shell.editor.getEditorState().read(() => $getRoot().getTextContent());
-
-      shell.editor.update(
-        () => {
-          shell.editor.dispatchCommand(BEFORE_INPUT_COMMAND, event);
-        },
-        { discrete: true },
-      );
-
-      expect(readText()).toBe(
-        "今天下午我们讨论了很长一段关于语音输入法的问题，特别是用户在手机端使用百度后面一小段校正",
-      );
-
-      // Undo restores the pre-replacement text cleanly.
-      shell.editor.update(
-        () => {
-          shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
-        },
-        { discrete: true },
-      );
-      expect(readText()).toBe(original);
-
-      // Empty targetRanges keeps standard replacement over the active non-collapsed selection.
-      shell.editor.update(
-        () => {
-          const paragraph = $getRoot().getFirstChild();
-          if ($isParagraphNode(paragraph)) {
-            const first = paragraph.getFirstChild();
-            if ($isTextNode(first)) first.select(0, original.length);
-          }
-        },
-        { discrete: true },
-      );
-      const fallbackEvent = {
-        inputType: "insertReplacementText",
-        data: "整段替换",
-        dataTransfer: null,
-        getTargetRanges: () => [],
-        preventDefault: vi.fn(),
-      } as unknown as InputEvent;
-      shell.editor.update(
-        () => {
-          shell.editor.dispatchCommand(BEFORE_INPUT_COMMAND, fallbackEvent);
-        },
-        { discrete: true },
-      );
-      expect(readText()).toBe("整段替换");
-    } finally {
-      shell.dispose();
-    }
-  });
-
-  it("preserves a multiline composition replacement after native DOM reconciliation, without duplicating input or closing punctuation", () => {
-    const { shell } = createShell();
-    const root = document.createElement("div");
-    root.contentEditable = "true";
     document.body.append(root);
     shell.editor.setRootElement(root);
     try {
       const original = "前缀原来的语音正文后缀";
       shell.setDraft(original);
-      const text = root.querySelector("span")!.firstChild!;
+      // jsdom has no layout API for the native caret scroll requested by the view.
+      Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+      Range.prototype.getBoundingClientRect = () => new DOMRect();
+      shell.focus("end");
+      const text = root.querySelector("p")!.firstChild as Text;
+      const selection = document.getSelection()!;
+      selection.setBaseAndExtent(text, 0, text, text.length);
       const range = document.createRange();
       range.setStart(text, 2);
       range.setEnd(text, 9);
-      const replacement = "第一段。\n第二段。\n第三段。";
-      const before = new InputEvent("beforeinput", {
-        bubbles: true,
-        inputType: "insertCompositionText",
-        data: replacement,
-        isComposing: true,
+      const event = new InputEvent("beforeinput", {
+        inputType: "insertReplacementText",
+        data: "校正",
+        cancelable: true,
       });
-      Object.defineProperty(before, "getTargetRanges", { value: () => [range] });
-      root.dispatchEvent(before);
-      // Android's mutation reconciliation can retain the managed TextNode key
-      // while already replacing its original contents with just the final line.
-      shell.editor.update(
-        () => {
-          const leaf = $getRoot().getAllTextNodes()[0]!;
-          leaf.setTextContent("第三段。后缀");
-          leaf.select(0, 0);
-        },
-        { discrete: true },
-      );
+      Object.defineProperty(event, "getTargetRanges", { value: () => [range] });
+      if (root.dispatchEvent(event)) {
+        text.replaceData(2, 7, "校正");
+        selection.collapse(text, 4);
+      }
+      shell.editor.flush();
+      expect(shell.snapshot.draft).toBe("前缀校正后缀");
+      expect(shell.editor.undo()).toBe(true);
+      expect(shell.snapshot.draft).toBe(original);
+      root.dispatchEvent(new CompositionEvent("compositionstart"));
+      const replacement = "第一段。\n第二段。\n第三段。";
+      root.querySelector("p")!.textContent = `前缀${replacement}后缀`;
       const input = () =>
         root.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertCompositionText",
-            data: replacement,
-            isComposing: true,
-          }),
+          new InputEvent("input", { inputType: "insertCompositionText", data: replacement }),
         );
       input();
+      await Promise.resolve();
+      root.dispatchEvent(new CompositionEvent("compositionend", { data: replacement }));
       input();
       expect(shell.snapshot.draft).toBe(`前缀${replacement}后缀`);
-      root.dispatchEvent(
-        new CompositionEvent("compositionend", { bubbles: true, data: "第三段。\n\n" }),
-      );
-      expect(shell.snapshot.draft).toBe(`前缀${replacement}后缀`);
-      shell.editor.update(
-        () => {
-          shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
-        },
-        { discrete: true },
-      );
+      expect(root.textContent).not.toMatch(/[\r\n]/u);
+      expect(shell.editor.undo()).toBe(true);
       expect(shell.snapshot.draft).toBe(original);
     } finally {
       shell.dispose();
+      Reflect.deleteProperty(Range.prototype, "getClientRects");
+      Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
     }
   });
 
   it.each([true, false])(
-    "reconciles native paragraphs without foreign DOM (mutation observer first: %s)",
+    "keeps earlier native paragraphs across voice revisions (observer first: %s)",
     async (observerFirst) => {
       const { shell } = createShell();
       const root = document.createElement("div");
-      root.contentEditable = "true";
       document.body.append(root);
       shell.editor.setRootElement(root);
       try {
         shell.setDraft("原来的完整语音");
-        const span = root.querySelector("span")!;
-        const text = span.firstChild!;
-        const range = document.createRange();
-        range.selectNodeContents(text);
-        const replacement = "第一段。\n第二段。\n第三段。";
-        const before = new InputEvent("beforeinput", {
-          bubbles: true,
-          inputType: "insertCompositionText",
-          data: replacement,
-          isComposing: true,
-        });
-        Object.defineProperty(before, "getTargetRanges", { value: () => [range] });
-        root.dispatchEvent(before);
-        // The browser moves the managed span into the final paragraph while
-        // creating unregistered nodes for the earlier paragraphs.
-        const first = root.firstElementChild!;
-        for (const line of ["第一段。", "第二段。"]) {
-          const paragraph = document.createElement("p");
-          paragraph.textContent = line;
-          root.insertBefore(paragraph, first);
-        }
-        text.nodeValue = "第三段。";
-        const nativeSelection = document.getSelection()!;
-        nativeSelection.setBaseAndExtent(text, 4, text, 4);
+        root.dispatchEvent(new CompositionEvent("compositionstart"));
+        root.innerHTML = "<p>第一段。</p><p>第二段。</p><p>第三段。</p>";
         if (observerFirst) await Promise.resolve();
-        root.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertCompositionText",
-            data: replacement,
-            isComposing: true,
-          }),
-        );
-        await Promise.resolve();
-        expect(shell.snapshot.draft).toBe(replacement);
-        root.dispatchEvent(
-          new CompositionEvent("compositionend", { bubbles: true, data: replacement }),
-        );
-        await Promise.resolve();
-        expect(root.textContent).toBe(replacement.replaceAll("\n", ""));
-        expect(root.querySelectorAll("br")).toHaveLength(2);
-        // A later voice revision owns only the final line, not the earlier paragraphs.
-        const tail = root.querySelector("span:last-child")!.firstChild!;
-        const tailRange = document.createRange();
-        tailRange.selectNodeContents(tail);
-        const revisedTail = "第三段修订。\n附加一句。";
-        const next = new InputEvent("beforeinput", {
-          bubbles: true,
-          inputType: "insertCompositionText",
-          data: revisedTail,
-          isComposing: true,
-        });
-        Object.defineProperty(next, "getTargetRanges", { value: () => [tailRange] });
-        root.dispatchEvent(next);
-        root.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertCompositionText",
-            data: revisedTail,
-            isComposing: true,
-          }),
-        );
-        root.dispatchEvent(
-          new CompositionEvent("compositionend", { bubbles: true, data: revisedTail }),
-        );
-        expect(shell.snapshot.draft).toBe(`第一段。\n第二段。\n${revisedTail}`);
+        root.dispatchEvent(new InputEvent("input", { inputType: "insertCompositionText" }));
+        root.dispatchEvent(new CompositionEvent("compositionend"));
+        expect(shell.snapshot.draft).toBe("第一段。\n第二段。\n第三段。");
+        root.lastElementChild!.innerHTML = "第三段修订。<br>附加一句。";
+        shell.editor.flush();
+        expect(shell.snapshot.draft).toBe("第一段。\n第二段。\n第三段修订。\n附加一句。");
       } finally {
         shell.dispose();
       }
     },
   );
 
-  function mountEditor() {
-    const { shell } = createShell();
+  it("coalesces native voice deletions and submits the final same-task DOM correction", async () => {
+    const { shell, defaultSink } = createShell();
     const root = document.createElement("div");
-    root.contentEditable = "true";
     document.body.append(root);
     shell.editor.setRootElement(root);
-    return { shell, root };
-  }
-
-  function dispatchCompositionText(
-    root: HTMLElement,
-    range: Range,
-    data: string,
-    type: "beforeinput" | "input",
-  ): void {
-    const event = new InputEvent(type, {
-      bubbles: true,
-      inputType: "insertCompositionText",
-      data,
-      isComposing: true,
-    });
-    Object.defineProperty(event, "getTargetRanges", { value: () => [range] });
-    root.dispatchEvent(event);
-  }
-
-  function bridgeMultiline(root: HTMLElement, data: string): void {
-    const text = root.querySelector("span")!.firstChild!;
-    const range = document.createRange();
-    range.selectNodeContents(text);
-    dispatchCompositionText(root, range, data, "beforeinput");
-    dispatchCompositionText(root, range, data, "input");
-  }
-
-  function expectKeyDownDispatched(
-    root: HTMLElement,
-    editor: ReturnType<typeof createShell>["shell"]["editor"],
-  ): void {
-    let reached = false;
-    const unregister = editor.registerCommand(
-      KEY_DOWN_COMMAND,
-      () => {
-        reached = true;
-        return false;
-      },
-      COMMAND_PRIORITY_CRITICAL,
-    );
-    root.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowLeft" }));
-    unregister();
-    expect(reached).toBe(true);
-  }
-
-  it("finishes Firefox multiline composition on the input after compositionend", async () => {
-    const { shell, root } = mountEditor();
     try {
-      shell.setDraft("原文");
-      const data = "第一段。\n第二段。";
-      const text = root.querySelector("span")!.firstChild!;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      dispatchCompositionText(root, range, data, "beforeinput");
-      shell.editor._inputState.compositionPhase = "ending-firefox";
-      dispatchCompositionText(root, range, data, "input");
-      dispatchCompositionText(root, range, data, "input");
-      expect(shell.snapshot.draft).toBe(data);
+      const prefix = "保留原来的长句".repeat(100);
+      shell.setDraft(prefix + "删".repeat(40));
+      const drafts: string[] = [];
+      shell.state.subscribe(() => drafts.push(shell.snapshot.draft));
+      const text = root.querySelector("p")!.firstChild as Text;
+      for (let i = 0; i < 40; i++) {
+        text.deleteData(text.length - 1, 1);
+        root.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward" }));
+      }
       await Promise.resolve();
-      expect(shell.snapshot.draft).toBe(data);
-      expect(shell.editor.isComposing()).toBe(false);
-      expect(shell.editor._inputState.compositionPhase).toBe("idle");
-      expectKeyDownDispatched(root, shell.editor);
-    } finally {
-      shell.dispose();
-    }
-  });
-
-  it("finishes Firefox composition on the duplicate input after compositionend", async () => {
-    const { shell, root } = mountEditor();
-    try {
-      shell.setDraft("原文");
-      const data = "第一段。\n第二段。";
-      bridgeMultiline(root, data);
-      expect(shell.snapshot.draft).toBe(data);
-      expect(shell.editor.isComposing()).toBe(true);
-      shell.editor._inputState.compositionPhase = "ending-firefox";
-      const text = root.querySelector("span")!.firstChild!;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      dispatchCompositionText(root, range, data, "input");
+      expect(shell.editor.detectText).toBe(prefix);
+      expect(drafts).toEqual([]);
+      text.appendData("校正后的结尾。");
+      root.dispatchEvent(
+        new InputEvent("input", { inputType: "insertText", data: "校正后的结尾。" }),
+      );
+      shell.submit();
+      expect(defaultSink.mock.calls[0]?.[0]).toBe(prefix + "校正后的结尾。");
       await Promise.resolve();
-      expect(shell.snapshot.draft).toBe(data);
-      expect(shell.editor.isComposing()).toBe(false);
-      expect(shell.editor._inputState.compositionPhase).toBe("idle");
-      expectKeyDownDispatched(root, shell.editor);
+      expect(shell.snapshot.draft).toBe("");
+      expect(shell.editor.undo()).toBe(false);
     } finally {
       shell.dispose();
     }
   });
 
-  it("clears the composition key when desktop WebKit defers composition end", () => {
-    const { shell, root } = mountEditor();
+  it("keeps paste, async insertion and reference batches independently undoable across remount", () => {
+    const { shell } = createShell();
     try {
-      shell.setDraft("原文");
-      const data = "第一段。\n第二段。";
-      bridgeMultiline(root, data);
-      expect(shell.snapshot.draft).toBe(data);
-      expect(shell.editor.isComposing()).toBe(true);
-      root.addEventListener(
-        "compositionend",
-        (event) => {
-          shell.editor._inputState.compositionPhase = "ending-safari";
-          (event as CompositionEvent & { _lexicalHandled?: boolean })._lexicalHandled = true;
-        },
-        true,
+      shell.setDraft("初始\r\n");
+      shell.paste("粘贴\r");
+      shell.actions.insertText("语音", shell.actions.captureInsertion("end"));
+      shell.addFiles([{ source: "file", ref: "a", label: "a", clipboardText: "@a" }], []);
+      expect(shell.snapshot.draft).toBe("初始\n粘贴\n语音 @a ");
+      const reference = shell.snapshot.occurrences[0]!;
+      const root = document.createElement("div");
+      shell.editor.setRootElement(root);
+      expect(root.querySelector("[data-composer-chip=file]")).not.toBeNull();
+      expect(shell.editor.undo()).toBe(true);
+      expect(root.querySelector("[data-composer-chip]")).toBeNull();
+      root.dispatchEvent(
+        new InputEvent("beforeinput", { inputType: "historyRedo", cancelable: true }),
       );
-      root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
-      expect(shell.editor.isComposing()).toBe(false);
-      expect(shell.editor._inputState.compositionPhase).toBe("ending-safari");
-      expect(shell.snapshot.draft).toBe(data);
-      expectKeyDownDispatched(root, shell.editor);
-      expect(shell.editor._inputState.compositionPhase).toBe("idle");
-    } finally {
-      shell.dispose();
-    }
-  });
-
-  it("returns composition end to Lexical when a later multiline update is not bridged", () => {
-    const { shell, root } = mountEditor();
-    try {
-      shell.setDraft("原文");
-      root.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-      const data = "第一段。\n第二段。";
-      bridgeMultiline(root, data);
-      expect(shell.snapshot.draft).toBe(data);
-      expect(shell.editor.isComposing()).toBe(true);
-      const leaves = [...root.querySelectorAll("span")]
-        .map((span) => span.firstChild)
-        .filter((node): node is Text => node instanceof Text);
-      expect(leaves.length).toBeGreaterThan(1);
-      const first = leaves[0];
-      const second = leaves[1];
-      if (first === undefined || second === undefined) throw new Error("missing composed lines");
-      const cross = document.createRange();
-      cross.setStart(first, 0);
-      cross.setEnd(second, Math.min(1, second.length));
-      dispatchCompositionText(root, cross, "跨段。\n补充。", "beforeinput");
-      let reachedDefaultEnd = false;
-      const unregister = shell.editor.registerCommand(
-        COMPOSITION_END_COMMAND,
-        () => {
-          reachedDefaultEnd = true;
-          return false;
-        },
-        COMMAND_PRIORITY_HIGH,
-      );
-      root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
-      unregister();
-      expect(reachedDefaultEnd).toBe(true);
-      expect(shell.snapshot.draft).toBe(data);
+      shell.editor.flush();
+      expect(shell.snapshot.occurrences).toEqual([reference]);
+      shell.editor.setRootElement(null);
+      for (const draft of ["初始\n粘贴\n语音", "初始\n粘贴\n", "初始\n"]) {
+        expect(shell.editor.undo()).toBe(true);
+        expect(shell.snapshot.draft).toBe(draft);
+      }
+      expect(shell.editor.undo()).toBe(false);
     } finally {
       shell.dispose();
     }

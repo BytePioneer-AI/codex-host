@@ -96,8 +96,55 @@ public enum RelayWebSocketAuthorization: Equatable, Sendable {
     case denied(reason: String)
 }
 
+public struct CachedOfficialRelayCatalog: Equatable, Sendable {
+    public let bodyText: String
+    public let savedAt: Date
+
+    public init(bodyText: String, savedAt: Date) {
+        self.bodyText = bodyText
+        self.savedAt = savedAt
+    }
+}
+
+public protocol OfficialRelayCatalogStore: Sendable {
+    func load() -> CachedOfficialRelayCatalog?
+    func save(bodyText: String, savedAt: Date)
+}
+
+public final class UserDefaultsOfficialRelayCatalogStore: OfficialRelayCatalogStore, @unchecked Sendable {
+    private static let bodyKey = "codexhost.relayV2.officialCatalog.body.v1"
+    private static let savedAtKey = "codexhost.relayV2.officialCatalog.savedAt.v1"
+
+    private let defaults: UserDefaults
+
+    public init(userDefaults: UserDefaults = .standard) {
+        self.defaults = userDefaults
+    }
+
+    public func load() -> CachedOfficialRelayCatalog? {
+        guard let body = defaults.string(forKey: Self.bodyKey), !body.isEmpty else {
+            return nil
+        }
+        let savedAtEpoch = defaults.double(forKey: Self.savedAtKey)
+        guard savedAtEpoch > 0 else { return nil }
+        return CachedOfficialRelayCatalog(
+            bodyText: body,
+            savedAt: Date(timeIntervalSince1970: savedAtEpoch)
+        )
+    }
+
+    public func save(bodyText: String, savedAt: Date) {
+        guard bodyText.utf8.count <= RelayTransportPolicy.maxPersistedCatalogBytes else { return }
+        defaults.set(bodyText, forKey: Self.bodyKey)
+        defaults.set(savedAt.timeIntervalSince1970, forKey: Self.savedAtKey)
+    }
+}
+
 public struct RelayTransportPolicy: Sendable {
     public static let officialEntryOrigin = Origin.parse("https://app.chost.dev")!
+    public static let catalogCacheTTL: TimeInterval = 7 * 24 * 60 * 60
+    public static let catalogMaxFutureSkew: TimeInterval = 5 * 60
+    public static let maxPersistedCatalogBytes = 64 * 1024
     public static let allowedFetchPaths: Set<String> = [
         "/v2/nodes.json",
         "/v2/info",
@@ -120,11 +167,15 @@ public struct RelayTransportPolicy: Sendable {
     public let pairedRelayPin: String?
     public private(set) var cachedNodes: [RelayCatalogNode] = []
     public private(set) var cachedPinnedNodes: [RelayPinnedNode] = []
+    private let catalogStore: (any OfficialRelayCatalogStore)?
+    private let now: @Sendable () -> Date
 
     public init(
         entryOrigin: Origin,
         pairedRelayOrigin: Origin? = nil,
-        pairedRelayPin: String? = nil
+        pairedRelayPin: String? = nil,
+        catalogStore: (any OfficialRelayCatalogStore)? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.entryOrigin = entryOrigin
         self.pairedRelayOrigin = pairedRelayOrigin
@@ -132,6 +183,19 @@ public struct RelayTransportPolicy: Sendable {
             self.pairedRelayPin = pairedRelayPin
         } else {
             self.pairedRelayPin = nil
+        }
+        self.catalogStore = catalogStore
+        self.now = now
+
+        if entryOrigin == Self.officialEntryOrigin, let cached = catalogStore?.load() {
+            let age = now().timeIntervalSince(cached.savedAt)
+            if age <= Self.catalogCacheTTL && age >= -Self.catalogMaxFutureSkew,
+               cached.bodyText.utf8.count <= Self.maxPersistedCatalogBytes,
+               let snapshot = Self.parseCatalog(bodyText: cached.bodyText),
+               (!snapshot.nodes.isEmpty || !snapshot.pinnedNodes.isEmpty) {
+                self.cachedNodes = snapshot.nodes
+                self.cachedPinnedNodes = snapshot.pinnedNodes
+            }
         }
     }
 
@@ -149,6 +213,9 @@ public struct RelayTransportPolicy: Sendable {
         guard let snapshot = Self.parseCatalog(bodyText: bodyText) else { return nil }
         self.cachedNodes = snapshot.nodes
         self.cachedPinnedNodes = snapshot.pinnedNodes
+        if bodyText.utf8.count <= Self.maxPersistedCatalogBytes {
+            catalogStore?.save(bodyText: bodyText, savedAt: now())
+        }
         return snapshot
     }
 

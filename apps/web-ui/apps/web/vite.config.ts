@@ -403,7 +403,7 @@ export default defineConfig({
           if (REACT_CORE_PACKAGES.has(pkg)) return "react";
           if (MARKDOWN_PACKAGES.has(pkg)) return "markdown";
           if (pkg === "katex") return "katex";
-          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, lexical, fortune-sheet,
+          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, prosemirror-*, fortune-sheet,
           // pdfjs-dist, and xterm unassigned so dynamic imports split cleanly into lazy chunks.
           return undefined;
         },

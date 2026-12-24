@@ -85,16 +85,16 @@ internal class PinnedWebResourceInterceptor(
     companion object {
         internal const val SYNTHETIC_ERROR_HEADER: String = "X-Codexhost-Pinned-Error"
 
-        // Android WebResourceResponse rejects 304 Not Modified, so omit conditional validators for WebView loads.
+        // Android WebResourceResponse rejects 304 Not Modified, so omit conditional validators that
+        // can trigger 304/412 while keeping If-Range (which returns 206 Partial Content or 200 OK).
         private val CONDITIONAL_REQUEST_HEADERS = setOf(
             "if-none-match",
             "if-modified-since",
             "if-match",
             "if-unmodified-since",
-            "if-range",
         )
 
-        private fun filterConditionalHeaders(rawHeaders: Map<String, String>): Map<String, String> {
+        internal fun filterConditionalHeaders(rawHeaders: Map<String, String>): Map<String, String> {
             if (rawHeaders.isEmpty()) return emptyMap()
             return rawHeaders.filterKeys { it.lowercase(Locale.ROOT) !in CONDITIONAL_REQUEST_HEADERS }
         }

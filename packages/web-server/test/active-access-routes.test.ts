@@ -146,6 +146,8 @@ describe("classifyRemoteAccessRoute", () => {
         "x-forwarded-for": "198.51.100.4",
       },
     });
+    // Funnel may have been enabled since the last Serve probe. Never mark its public client as Serve.
+    assert.equal(classifyRemoteAccessRoute(funnelReq, trust, "official", { tailscale }), null);
     // An enabled Funnel still accepts tailnet clients on the same host.
     const shared = { tailscale: { ...tailscale, funnel: true } };
     assert.equal(
@@ -155,6 +157,7 @@ describe("classifyRemoteAccessRoute", () => {
     assert.equal(classifyRemoteAccessRoute(serveReq, trust, "official", shared), "tailscale-https");
     const noClient = fakeRequest({ headers: { host: "box.tailnet.ts.net" } });
     assert.equal(classifyRemoteAccessRoute(noClient, trust, "official", shared), null);
+    assert.equal(classifyRemoteAccessRoute(noClient, trust, "official", { tailscale }), null);
 
     const tsIpReq = fakeRequest({
       remoteAddress: "100.64.0.9",

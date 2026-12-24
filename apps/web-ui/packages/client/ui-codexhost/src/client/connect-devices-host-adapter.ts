@@ -207,8 +207,19 @@ export function createDesktopConnectDevicesHostAdapter(
     host: "desktop",
     accessToken: {
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
-      activeRoutes: async () =>
-        webActiveRoutesSchema.parse(await call("codexhost/accessRoutesGet")),
+      activeRoutes: async (signal) => {
+        signal.throwIfAborted();
+        const aborted = Promise.withResolvers<never>();
+        const onAbort = () => aborted.reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          const result = await Promise.race([aborted.promise, call("codexhost/accessRoutesGet")]);
+          signal.throwIfAborted();
+          return webActiveRoutesSchema.parse(result);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
       lan: (enabled: boolean) =>

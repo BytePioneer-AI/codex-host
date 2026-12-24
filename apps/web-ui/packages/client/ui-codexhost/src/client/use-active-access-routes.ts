@@ -38,13 +38,13 @@ export function useActiveAccessRoutes(
       } finally {
         reading = false;
       }
-      if (controller.signal.aborted || document.hidden) return;
+      if (controller.signal.aborted) return;
       setRoutes((previous) =>
         previous.length === next.length && previous.every((kind, i) => kind === next[i])
           ? previous
           : next,
       );
-      if (supported) timer = setTimeout(refresh, 2_000);
+      if (supported && !document.hidden) timer = setTimeout(refresh, 2_000);
     };
     const onVisibilityChange = () => void refresh();
     document.addEventListener("visibilitychange", onVisibilityChange);

@@ -58,11 +58,11 @@ export function classifyRemoteAccessRoute(
       matchesHost(host, tailscale.url);
     if (!viaTailscale) return viaPublic ? "public" : null;
     if (viaPublic) return null;
-    if (!tailscale.funnel) return "tailscale-https";
-    // Serve and Funnel share a hostname. Without a forwarded address we only see the proxy.
+    // Serve and Funnel share a hostname, and the probed Funnel flag can be stale.
     const client = normalizedAddress(trust.clientAddress(request));
     if (isIP(client) === 0 || isLoopbackAddress(client)) return null;
-    return isTailscaleIp(client) ? "tailscale-https" : "tailscale-funnel";
+    if (isTailscaleIp(client)) return "tailscale-https";
+    return tailscale.funnel ? "tailscale-funnel" : null;
   }
 
   const local = normalizedAddress(request.socket.localAddress);

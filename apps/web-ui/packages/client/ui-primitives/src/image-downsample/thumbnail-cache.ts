@@ -30,6 +30,8 @@ const CONTROLLED_IMAGE_ROUTE_SUFFIXES = [
   "api/codexhost/groups/image",
 ] as const;
 
+const MUTABLE_IMAGE_ROUTE_SUFFIXES = ["api/file", "api/remote-peer/file"] as const;
+
 export interface ControlledImageLease {
   readonly url: string;
   readonly isOriginal: boolean;
@@ -135,6 +137,38 @@ export function isControlledSameOriginImageUrl(rawUrl: string, baseUri?: string)
   const baseDir = directoryPrefixOf(base.pathname);
   const path = parsed.pathname;
   for (const suffix of CONTROLLED_IMAGE_ROUTE_SUFFIXES) {
+    if (path === `/${suffix}` || path === `${baseDir}${suffix}`) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a controlled image URL points to a mutable workspace path (`/api/file`
+ * or `/api/remote-peer/file`) without an explicit immutable `version` tag.
+ * Mutable paths require conditional ETag revalidation (`If-None-Match`) on cache hits,
+ * whereas versioned URLs and content-addressed attachment routes are served directly from LRU.
+ */
+export function isMutableControlledImageUrl(
+  rawUrl: string,
+  version?: string,
+  baseUri?: string,
+): boolean {
+  if (typeof version === "string" && version.trim() !== "") return false;
+  const resolvedBase = baseUri ?? defaultBaseUri();
+  if (!resolvedBase) return false;
+  let base: URL;
+  let parsed: URL;
+  try {
+    base = new URL(resolvedBase);
+    parsed = new URL(rawUrl, base);
+  } catch {
+    return false;
+  }
+  const baseDir = directoryPrefixOf(base.pathname);
+  const path = parsed.pathname;
+  for (const suffix of MUTABLE_IMAGE_ROUTE_SUFFIXES) {
     if (path === `/${suffix}` || path === `${baseDir}${suffix}`) {
       return true;
     }
@@ -274,10 +308,11 @@ export class ControlledImageThumbnailCache {
   /** Clear cached entries and cancel in-flight loads; actively leased URLs wait for final release. */
   clear(): void {
     this.generation += 1;
-    for (const load of this.inFlight.values()) {
+    const loads = [...this.inFlight.values()];
+    this.inFlight.clear();
+    for (const load of loads) {
       load.controller.abort(createAbortError());
     }
-    this.inFlight.clear();
     for (const record of this.entries.values()) {
       this.retireRecord(record);
     }
@@ -352,21 +387,32 @@ export class ControlledImageThumbnailCache {
     });
 
     const existing = this.entries.get(key);
-    if (existing !== undefined && !existing.revoked) {
+    const mutable = isMutableControlledImageUrl(resourceUrl, options.version, options.baseUri);
+    if (existing !== undefined && !existing.revoked && !mutable) {
       this.touch(existing);
       return Promise.resolve(this.createLease(existing));
     }
 
     let load = this.inFlight.get(key);
+    if (load !== undefined && load.controller.signal.aborted) {
+      if (this.inFlight.get(key) === load) {
+        this.inFlight.delete(key);
+      }
+      load = undefined;
+    }
     if (load === undefined) {
       const controller = new AbortController();
       const generation = this.generation;
+      const revalidateExisting =
+        mutable && existing !== undefined && !existing.revoked ? existing : undefined;
       const promise = this.fetchAndCacheRecord({
         key,
         resourceUrl,
         targetWidthSpec,
         maxLongEdgePx,
         generation,
+        mutable,
+        revalidateExisting,
         signal: controller.signal,
       }).finally(() => {
         if (this.inFlight.get(key)?.promise === promise) {
@@ -385,6 +431,9 @@ export class ControlledImageThumbnailCache {
       detached = true;
       activeLoad.subscribers = Math.max(0, activeLoad.subscribers - 1);
       if (abortIfEmpty && activeLoad.subscribers === 0) {
+        if (this.inFlight.get(key) === activeLoad) {
+          this.inFlight.delete(key);
+        }
         activeLoad.controller.abort(createAbortError(signal));
       }
     };
@@ -432,58 +481,125 @@ export class ControlledImageThumbnailCache {
     readonly targetWidthSpec: number;
     readonly maxLongEdgePx: number;
     readonly generation: number;
+    readonly mutable: boolean;
+    readonly revalidateExisting: CachedThumbnailRecord | undefined;
     readonly signal: AbortSignal;
   }): Promise<CachedThumbnailRecord> {
-    const { key, resourceUrl, targetWidthSpec, maxLongEdgePx, generation, signal } = params;
-    const releaseRawBudget = await this.decodeQueue.acquireRawByteBudget(
+    const {
+      key,
+      resourceUrl,
+      targetWidthSpec,
+      maxLongEdgePx,
+      generation,
+      mutable,
+      revalidateExisting,
+      signal,
+    } = params;
+
+    const outcome = await this.decodeQueue.runWithRawByteBudget(
       DEFAULT_FETCH_ESTIMATE_BYTES,
       signal,
+      async (budgetLease) => {
+        if (signal.aborted) throw createAbortError(signal);
+        const conditionalEtag = revalidateExisting?.etag;
+        const init: RequestInit = {
+          credentials: "same-origin",
+          signal,
+          ...(mutable ? { cache: "no-cache" as const } : {}),
+          ...(conditionalEtag !== undefined
+            ? { headers: { "If-None-Match": conditionalEtag } }
+            : {}),
+        };
+        const response = await fetch(resourceUrl, init);
+        if (response.status === 304 && revalidateExisting !== undefined) {
+          if (signal.aborted || generation !== this.generation) {
+            throw createAbortError(signal);
+          }
+          return { kind: "not-modified" as const, record: revalidateExisting };
+        }
+        if (!response.ok) {
+          throw new Error(`Controlled image fetch failed with HTTP ${String(response.status)}`);
+        }
+        const rawContentLength = response.headers?.get?.("content-length");
+        if (rawContentLength !== null && rawContentLength !== undefined) {
+          const parsedLength = Number(rawContentLength);
+          if (Number.isFinite(parsedLength) && parsedLength > 0) {
+            budgetLease.adjust(parsedLength);
+          }
+        }
+        const contentType = normalizeImageMediaType(
+          response.headers?.get?.("content-type") ?? undefined,
+        );
+        const rawEtag = response.headers?.get?.("etag")?.trim();
+        const etag = rawEtag ? rawEtag : undefined;
+        let rawBlob: Blob | undefined = await response.blob();
+        if (rawBlob.size > 0) {
+          budgetLease.adjust(rawBlob.size);
+        }
+        if (signal.aborted || generation !== this.generation) {
+          rawBlob = undefined;
+          throw createAbortError(signal);
+        }
+        const effectiveMediaType = contentType || normalizeImageMediaType(rawBlob.type);
+        const rawBlobSize = rawBlob.size;
+        const prepared = await this.decodeQueue.downsample(rawBlob, {
+          targetMaxEdgePx: targetWidthSpec,
+          maxLongEdgePx,
+          mediaType: effectiveMediaType,
+          signal,
+          rawBytesBudgeted: true,
+        });
+        rawBlob = undefined;
+        return { kind: "fresh" as const, prepared, rawBlobSize, etag };
+      },
     );
-    let rawBlob: Blob;
-    let contentType: string;
-    let etag: string | undefined;
-    try {
-      if (signal.aborted) throw createAbortError(signal);
-      const response = await fetch(resourceUrl, {
-        credentials: "same-origin",
-        signal,
-      });
-      if (!response.ok) {
-        throw new Error(`Controlled image fetch failed with HTTP ${String(response.status)}`);
-      }
-      contentType = normalizeImageMediaType(response.headers?.get?.("content-type") ?? undefined);
-      const rawEtag = response.headers?.get?.("etag")?.trim();
-      etag = rawEtag ? rawEtag : undefined;
-      rawBlob = await response.blob();
-    } finally {
-      releaseRawBudget();
-    }
-
-    if (signal.aborted) throw createAbortError(signal);
-    if (generation !== this.generation) {
-      throw createAbortError();
-    }
-
-    const effectiveMediaType = contentType || normalizeImageMediaType(rawBlob.type);
-    const prepared = await this.decodeQueue.downsample(rawBlob, {
-      targetMaxEdgePx: targetWidthSpec,
-      maxLongEdgePx,
-      mediaType: effectiveMediaType,
-      signal,
-    });
 
     if (signal.aborted || generation !== this.generation) {
       throw createAbortError(signal);
     }
 
+    if (outcome.kind === "not-modified") {
+      const existing = outcome.record;
+      if (!existing.revoked) {
+        if (this.entries.get(key) === existing) {
+          this.touch(existing);
+        } else {
+          existing.pendingRevoke = false;
+          this.pendingRevokeRecords.delete(existing);
+          const displaced = this.entries.get(key);
+          if (displaced !== undefined && displaced !== existing) {
+            this.removeFromLru(displaced);
+            this.retireRecord(displaced);
+          }
+          this.entries.set(key, existing);
+          this.totalBytes += existing.bytes;
+          this.totalDecodedBytes += existing.decodedBytes;
+          this.evictOverflow(existing);
+        }
+        return existing;
+      }
+      // Revalidated record was concurrently revoked before 304 completed: refetch cleanly.
+      return this.fetchAndCacheRecord({
+        key,
+        resourceUrl,
+        targetWidthSpec,
+        maxLongEdgePx,
+        generation,
+        mutable,
+        revalidateExisting: undefined,
+        signal,
+      });
+    }
+
+    const { prepared, rawBlobSize, etag } = outcome;
     const alreadyCached = this.entries.get(key);
-    if (alreadyCached !== undefined && !alreadyCached.revoked) {
+    if (!mutable && alreadyCached !== undefined && !alreadyCached.revoked) {
       this.touch(alreadyCached);
       return alreadyCached;
     }
 
     const url = URL.createObjectURL(prepared.blob);
-    const bytes = normalizePositiveBytes(prepared.blob.size || rawBlob.size);
+    const bytes = normalizePositiveBytes(prepared.blob.size || rawBlobSize);
     const decodedBytes = estimateDecodedImageBytes(
       bytes,
       prepared.decodedWidth,
@@ -502,6 +618,10 @@ export class ControlledImageThumbnailCache {
       pendingRevoke: false,
       revoked: false,
     };
+    if (alreadyCached !== undefined && alreadyCached !== record) {
+      this.removeFromLru(alreadyCached);
+      this.retireRecord(alreadyCached);
+    }
     this.entries.set(key, record);
     this.totalBytes += bytes;
     this.totalDecodedBytes += decodedBytes;
@@ -697,6 +817,8 @@ export interface UseControlledImagePreviewOptions {
   readonly enabled: boolean;
   /** Optional session or room scope key to isolate cache entries. */
   readonly scopeKey?: string | undefined;
+  /** Optional explicit immutable version token; when omitted, workspace paths revalidate via ETag. */
+  readonly version?: string | undefined;
   /** Default logical CSS display width before container measurement (default 640px). */
   readonly displayWidthPx?: number | undefined;
   /** Physical long edge ceiling in px (default 1280px). */
@@ -724,6 +846,7 @@ export function useControlledImagePreview({
   originalUrl,
   enabled,
   scopeKey,
+  version,
   displayWidthPx = 640,
   maxLongEdgePx = DEFAULT_MAX_LONG_EDGE_PX,
   cache = sharedControlledImageThumbnailCache,
@@ -739,11 +862,12 @@ export function useControlledImagePreview({
   }>({ forKey: "", url: undefined, fallbackToDirect: false });
 
   const activeLeaseRef = useRef<ControlledImageLease | null>(null);
+  const retiringLeaseRef = useRef<ControlledImageLease | null>(null);
   const inFlightControllerRef = useRef<AbortController | null>(null);
   const loadedForKeyRef = useRef<string>("");
 
   const requestKey = enabled
-    ? `${originalUrl}\0${scopeKey ?? ""}\0${String(displayWidthPx)}\0${String(maxLongEdgePx)}`
+    ? `${originalUrl}\0${scopeKey ?? ""}\0${version ?? ""}\0${String(displayWidthPx)}\0${String(maxLongEdgePx)}`
     : "";
 
   const observeRef = useCallback((node: Element | null) => {
@@ -775,6 +899,10 @@ export function useControlledImagePreview({
     return () => {
       inFlightControllerRef.current?.abort(createAbortError());
       inFlightControllerRef.current = null;
+      if (retiringLeaseRef.current !== null) {
+        retiringLeaseRef.current.release();
+        retiringLeaseRef.current = null;
+      }
       if (activeLeaseRef.current !== null) {
         activeLeaseRef.current.release();
         activeLeaseRef.current = null;
@@ -783,18 +911,31 @@ export function useControlledImagePreview({
     };
   }, [requestKey, cache]);
 
+  // Release a retired previous thumbnail lease once React has committed the replacement URL.
+  useEffect(() => {
+    const retiring = retiringLeaseRef.current;
+    if (retiring !== null && retiring.url !== leaseState.url) {
+      retiringLeaseRef.current = null;
+      retiring.release();
+    }
+  }, [leaseState.url]);
+
   // Trigger bounded fetch + downsample only while intersecting; abort if scrolled out before settle.
   useEffect(() => {
     if (!enabled || requestKey === "") return;
-    if (loadedForKeyRef.current === requestKey) return;
+    const mutable = isMutableControlledImageUrl(originalUrl, version);
 
     if (!inViewport) {
       if (inFlightControllerRef.current !== null) {
         inFlightControllerRef.current.abort(createAbortError());
         inFlightControllerRef.current = null;
       }
+      if (mutable) {
+        loadedForKeyRef.current = "";
+      }
       return;
     }
+    if (loadedForKeyRef.current === requestKey) return;
 
     if (typeof fetch !== "function" || typeof URL.createObjectURL !== "function") {
       loadedForKeyRef.current = requestKey;
@@ -807,15 +948,19 @@ export function useControlledImagePreview({
 
     const peeked = cache.peekLease(originalUrl, {
       scopeKey,
+      version,
       targetMaxEdgePx,
       maxLongEdgePx,
     });
     if (peeked !== undefined) {
-      activeLeaseRef.current?.release();
+      const previous = activeLeaseRef.current;
       activeLeaseRef.current = peeked;
-      loadedForKeyRef.current = requestKey;
       setLeaseState({ forKey: requestKey, url: peeked.url, fallbackToDirect: false });
-      return;
+      previous?.release();
+      if (!mutable) {
+        loadedForKeyRef.current = requestKey;
+        return;
+      }
     }
 
     const controller = new AbortController();
@@ -825,6 +970,7 @@ export function useControlledImagePreview({
     void cache
       .acquire(originalUrl, {
         scopeKey,
+        version,
         targetMaxEdgePx,
         maxLongEdgePx,
         signal: controller.signal,
@@ -838,9 +984,15 @@ export function useControlledImagePreview({
           if (inFlightControllerRef.current === controller) {
             inFlightControllerRef.current = null;
           }
-          activeLeaseRef.current?.release();
+          const previous = activeLeaseRef.current;
           activeLeaseRef.current = lease;
           loadedForKeyRef.current = requestKey;
+          if (previous !== null && previous.url !== lease.url) {
+            retiringLeaseRef.current?.release();
+            retiringLeaseRef.current = previous;
+          } else {
+            previous?.release();
+          }
           setLeaseState({ forKey: requestKey, url: lease.url, fallbackToDirect: false });
         },
         (error: unknown) => {
@@ -869,6 +1021,7 @@ export function useControlledImagePreview({
     observedElement,
     originalUrl,
     scopeKey,
+    version,
     displayWidthPx,
     maxLongEdgePx,
     cache,

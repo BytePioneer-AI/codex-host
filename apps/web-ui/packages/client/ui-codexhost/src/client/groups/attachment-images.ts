@@ -45,12 +45,32 @@ const SUPPORTED_MEDIA_TYPES: ReadonlySet<string> = new Set(GROUP_ATTACHMENT_IMAG
 const DEFAULT_MAX_ENTRIES = 24;
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_DECODED_BYTES = 48 * 1024 * 1024;
+const DEFAULT_RPC_IMAGE_ESTIMATE_BYTES = 512 * 1024;
 const ATTACHMENT_PREVIEW_DISPLAY_WIDTH_PX = 240;
 const ATTACHMENT_PREVIEW_MAX_LONG_EDGE_PX = 480;
 const MARKDOWN_PREVIEW_DISPLAY_WIDTH_PX = 640;
 const MARKDOWN_PREVIEW_MAX_LONG_EDGE_PX = 1280;
 const FAILURE_COOLDOWN_MS = 30_000;
 const MAX_FAILED_KEYS = 128;
+
+interface SharedOriginalResource {
+  readonly url: string;
+  readonly isObjectUrl: boolean;
+  activeLeases: number;
+  revoked: boolean;
+}
+
+interface OriginalImageWaiter {
+  readonly signal: AbortSignal | undefined;
+  readonly resolve: (lease: LightboxOriginalLease) => void;
+  readonly reject: (reason?: unknown) => void;
+  readonly cleanup: () => void;
+}
+
+interface InFlightOriginalLoad {
+  readonly controller: AbortController;
+  readonly waiters: Set<OriginalImageWaiter>;
+}
 
 let maxEntriesLimit = DEFAULT_MAX_ENTRIES;
 let maxBytesLimit = DEFAULT_MAX_BYTES;
@@ -68,6 +88,7 @@ const cache = new Map<string, CachedImageEntry>();
 const pendingRevokeEntries = new Set<CachedImageEntry>();
 const pendingPins = new Map<string, Set<PendingPinToken>>();
 const inFlight = new Map<string, InFlightImageLoad>();
+const inFlightOriginal = new Map<string, InFlightOriginalLoad>();
 const failedAt = new Map<string, number>();
 const keyListeners = new Map<string, Set<() => void>>();
 
@@ -251,8 +272,12 @@ async function createPreviewRenderableEntry(
       naturalHeight: undefined,
     };
   }
-  const rawBytes = decodeBase64ToBytes(dataBase64);
-  const originalBlob = new Blob([toBlobPart(rawBytes)], { type: normalizedMediaType });
+  let rawBytes: Uint8Array | undefined = decodeBase64ToBytes(dataBase64);
+  const rawByteLength = rawBytes.byteLength;
+  let originalBlob: Blob | undefined = new Blob([toBlobPart(rawBytes)], {
+    type: normalizedMediaType,
+  });
+  rawBytes = undefined;
   const isAttachmentTile = "attachmentId" in source;
   const prepared = await sharedImageDecodeQueue.downsample(originalBlob, {
     displayWidthPx: isAttachmentTile
@@ -263,13 +288,15 @@ async function createPreviewRenderableEntry(
       : MARKDOWN_PREVIEW_MAX_LONG_EDGE_PX,
     mediaType: normalizedMediaType,
     signal,
+    rawBytesBudgeted: true,
   });
+  originalBlob = undefined;
   if (signal.aborted) throw createAbortError(signal);
   const bytes = prepared.isOriginal
     ? normalizePositiveBytes(reportedBytes) ||
       normalizePositiveBytes(prepared.blob.size) ||
-      rawBytes.byteLength
-    : normalizePositiveBytes(prepared.blob.size) || rawBytes.byteLength;
+      rawByteLength
+    : normalizePositiveBytes(prepared.blob.size) || rawByteLength;
   const decodedBytes = estimateDecodedImageBytes(
     bytes,
     prepared.decodedWidth,
@@ -302,10 +329,16 @@ function createOnceRelease(fn: () => void): () => void {
 export function clearGroupAttachmentImageCache(): void {
   cacheGeneration += 1;
   readImageMethodUnavailable = false;
-  for (const load of inFlight.values()) {
+  const previewLoads = [...inFlight.values()];
+  inFlight.clear();
+  for (const load of previewLoads) {
     load.controller.abort(createAbortError());
   }
-  inFlight.clear();
+  const originalLoads = [...inFlightOriginal.values()];
+  inFlightOriginal.clear();
+  for (const load of originalLoads) {
+    load.controller.abort(createAbortError());
+  }
   for (const entry of cache.values()) {
     retireEntry(entry);
   }
@@ -422,6 +455,12 @@ export function loadGroupAttachmentImage(
   }
 
   let active = inFlight.get(key);
+  if (active !== undefined && active.controller.signal.aborted) {
+    if (inFlight.get(key) === active) {
+      inFlight.delete(key);
+    }
+    active = undefined;
+  }
   if (active === undefined) {
     const controller = new AbortController();
     const generation = cacheGeneration;
@@ -430,19 +469,30 @@ export function loadGroupAttachmentImage(
         ? { roomId: source.roomId, attachmentId: source.attachmentId }
         : { roomId: source.roomId, path: source.path };
 
-    const promise = groupsApi
-      .readAttachmentImage(params, { signal: controller.signal })
-      .then(async (result) => {
-        if (controller.signal.aborted || generation !== cacheGeneration) {
-          throw new Error("Group attachment image cache was cleared.");
-        }
-        const created = await createPreviewRenderableEntry(
-          source,
-          result.mediaType,
-          result.dataBase64,
-          result.bytes,
-          controller.signal,
-        );
+    const promise = sharedImageDecodeQueue
+      .runWithRawByteBudget(
+        DEFAULT_RPC_IMAGE_ESTIMATE_BYTES,
+        controller.signal,
+        async (budgetLease) => {
+          const result = await groupsApi.readAttachmentImage(params, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || generation !== cacheGeneration) {
+            throw createAbortError(controller.signal);
+          }
+          const actualBytes =
+            normalizePositiveBytes(result.bytes) || Math.floor((result.dataBase64.length * 3) / 4);
+          budgetLease.adjust(actualBytes);
+          return createPreviewRenderableEntry(
+            source,
+            result.mediaType,
+            result.dataBase64,
+            result.bytes,
+            controller.signal,
+          );
+        },
+      )
+      .then((created) => {
         if (controller.signal.aborted || generation !== cacheGeneration) {
           revokeIfObjectUrl(created.url, created.isObjectUrl);
           throw new Error("Group attachment image cache was cleared.");
@@ -510,6 +560,9 @@ export function loadGroupAttachmentImage(
     detached = true;
     sharedLoad.subscribers = Math.max(0, sharedLoad.subscribers - 1);
     if (abortIfEmpty && sharedLoad.subscribers === 0) {
+      if (inFlight.get(key) === sharedLoad) {
+        inFlight.delete(key);
+      }
       sharedLoad.controller.abort(createAbortError(signal));
     }
   };
@@ -549,8 +602,9 @@ export function loadGroupAttachmentImage(
 
 /**
  * Lease a full-resolution original Group Chat image for lightbox/annotator viewing.
- * Reuses an already-cached original entry via ref-counting; otherwise fetches the
- * full-resolution bytes via Host RPC and revokes the temporary ObjectURL on `release()`.
+ * Reuses an already-cached original entry via ref-counting, deduplicates concurrent
+ * in-flight original RPC reads with independent per-caller release leases, and gates
+ * RPC reads under the shared raw-byte budget.
  */
 export function loadGroupAttachmentOriginalImage(
   source: GroupAttachmentImageSource,
@@ -569,41 +623,164 @@ export function loadGroupAttachmentOriginalImage(
     return Promise.reject(new Error("Group attachment image is unavailable."));
   }
 
-  const generation = cacheGeneration;
-  const params =
-    "attachmentId" in source
-      ? { roomId: source.roomId, attachmentId: source.attachmentId }
-      : { roomId: source.roomId, path: source.path };
+  let active = inFlightOriginal.get(key);
+  if (active !== undefined && active.controller.signal.aborted) {
+    if (inFlightOriginal.get(key) === active) {
+      inFlightOriginal.delete(key);
+    }
+    active = undefined;
+  }
 
-  return groupsApi.readAttachmentImage(params, { signal }).then(
-    (result) => {
-      if (signal?.aborted) throw createAbortError(signal);
-      if (generation !== cacheGeneration) {
-        throw new Error("Group attachment image cache was cleared.");
-      }
-      const created = createOriginalRenderableUrl(result.mediaType, result.dataBase64);
-      if (signal?.aborted || generation !== cacheGeneration) {
-        revokeIfObjectUrl(created.url, created.isObjectUrl);
-        throw createAbortError(signal);
-      }
-      return {
-        url: created.url,
-        release: createOnceRelease(() => {
-          revokeIfObjectUrl(created.url, created.isObjectUrl);
-        }),
-      };
-    },
-    (error: unknown) => {
-      if (generation === cacheGeneration && !isAbortError(error) && !signal?.aborted) {
-        if (isUnsupportedRpcMethodError(error)) {
-          readImageMethodUnavailable = true;
-        } else {
-          recordFailure(key);
+  if (active === undefined) {
+    const controller = new AbortController();
+    const generation = cacheGeneration;
+    const waiters = new Set<OriginalImageWaiter>();
+    const params =
+      "attachmentId" in source
+        ? { roomId: source.roomId, attachmentId: source.attachmentId }
+        : { roomId: source.roomId, path: source.path };
+    const createdLoad: InFlightOriginalLoad = { controller, waiters };
+    inFlightOriginal.set(key, createdLoad);
+
+    void sharedImageDecodeQueue
+      .runWithRawByteBudget(
+        DEFAULT_RPC_IMAGE_ESTIMATE_BYTES,
+        controller.signal,
+        async (budgetLease) => {
+          const result = await groupsApi.readAttachmentImage(params, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || generation !== cacheGeneration) {
+            throw createAbortError(controller.signal);
+          }
+          const actualBytes =
+            normalizePositiveBytes(result.bytes) || Math.floor((result.dataBase64.length * 3) / 4);
+          budgetLease.adjust(actualBytes);
+          const created = createOriginalRenderableUrl(result.mediaType, result.dataBase64);
+          if (controller.signal.aborted || generation !== cacheGeneration) {
+            revokeIfObjectUrl(created.url, created.isObjectUrl);
+            throw createAbortError(controller.signal);
+          }
+          const resource: SharedOriginalResource = {
+            url: created.url,
+            isObjectUrl: created.isObjectUrl,
+            activeLeases: 0,
+            revoked: false,
+          };
+          return resource;
+        },
+      )
+      .then(
+        (resource) => {
+          if (inFlightOriginal.get(key) === createdLoad) {
+            inFlightOriginal.delete(key);
+          }
+          const pendingWaiters = [...createdLoad.waiters];
+          createdLoad.waiters.clear();
+          const liveWaiters: OriginalImageWaiter[] = [];
+          for (const waiter of pendingWaiters) {
+            waiter.cleanup();
+            if (waiter.signal?.aborted) {
+              waiter.reject(createAbortError(waiter.signal));
+            } else if (generation !== cacheGeneration) {
+              waiter.reject(new Error("Group attachment image cache was cleared."));
+            } else {
+              liveWaiters.push(waiter);
+            }
+          }
+          if (liveWaiters.length === 0) {
+            if (!resource.revoked) {
+              resource.revoked = true;
+              revokeIfObjectUrl(resource.url, resource.isObjectUrl);
+            }
+            return;
+          }
+          for (const waiter of liveWaiters) {
+            resource.activeLeases += 1;
+            waiter.resolve({
+              url: resource.url,
+              release: createOnceRelease(() => {
+                resource.activeLeases = Math.max(0, resource.activeLeases - 1);
+                if (resource.activeLeases === 0 && !resource.revoked) {
+                  resource.revoked = true;
+                  revokeIfObjectUrl(resource.url, resource.isObjectUrl);
+                }
+              }),
+            });
+          }
+        },
+        (error: unknown) => {
+          if (inFlightOriginal.get(key) === createdLoad) {
+            inFlightOriginal.delete(key);
+          }
+          if (
+            generation === cacheGeneration &&
+            !isAbortError(error) &&
+            !controller.signal.aborted
+          ) {
+            if (isUnsupportedRpcMethodError(error)) {
+              readImageMethodUnavailable = true;
+            } else {
+              recordFailure(key);
+            }
+          }
+          const pendingWaiters = [...createdLoad.waiters];
+          createdLoad.waiters.clear();
+          for (const waiter of pendingWaiters) {
+            waiter.cleanup();
+            waiter.reject(error);
+          }
+        },
+      );
+
+    active = createdLoad;
+  }
+
+  const sharedLoad = active;
+  return new Promise<LightboxOriginalLease>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      sharedLoad.waiters.delete(waiter);
+      if (sharedLoad.waiters.size === 0) {
+        if (inFlightOriginal.get(key) === sharedLoad) {
+          inFlightOriginal.delete(key);
         }
+        sharedLoad.controller.abort(createAbortError(signal));
       }
-      throw error;
-    },
-  );
+      reject(createAbortError(signal));
+    };
+    const waiter: OriginalImageWaiter = {
+      signal,
+      resolve: (lease) => {
+        if (settled) {
+          lease.release();
+          return;
+        }
+        settled = true;
+        resolve(lease);
+      },
+      reject: (reason) => {
+        if (settled) return;
+        settled = true;
+        reject(reason);
+      },
+      cleanup: () => {
+        if (signal !== undefined) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
+    };
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    sharedLoad.waiters.add(waiter);
+  });
 }
 
 export interface GroupAttachmentImageState {

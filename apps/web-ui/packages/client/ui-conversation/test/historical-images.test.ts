@@ -1300,4 +1300,157 @@ describe("HistoricalImageCache", () => {
     lease.release();
     expect(harness.revokedUrls).toContain("blob:test-3");
   });
+
+  it("hands off uploaded thumbnail swaps to active leases without blind timers and revokes only after consumer confirmation or release", async () => {
+    const harness = createHarness({ maxEntries: 1 });
+    const decodeGate = Promise.withResolvers<void>();
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        await decodeGate.promise;
+        const w = opts?.resizeWidth ?? 2400;
+        const h = Math.round((1600 * w) / 2400);
+        return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+      },
+    );
+    class MockCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === "2d" ? { drawImage: vi.fn() } : null;
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(64)], { type: "image/webp" });
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", MockCanvas);
+    vi.useFakeTimers();
+
+    cleanups.push(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const session = harness.mountSession(
+      "sess-handoff",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment: makeRef(attachmentId, { mediaType: "image/png", bytes: 4 }),
+          data: new Uint8Array([1, 2, 3, 4]),
+        },
+      })),
+    );
+    void session;
+
+    const uploadedId = `web-image:${"a".repeat(64)}.png`;
+    const uploadedRef = makeRef(uploadedId, { name: "handoff.png" });
+    harness.cache.cacheUploaded("sess-handoff" as SessionId, {
+      attachmentId: uploadedId,
+      blob: new Blob([new Uint8Array(200_000)], { type: "image/png" }),
+      name: "handoff.png",
+      bytes: 200_000,
+      width: 2400,
+      height: 1600,
+    });
+
+    // Active consumer leases the uploaded original URL before background downsampling completes.
+    const lease = harness.cache.peekLease("sess-handoff" as SessionId, uploadedRef)!;
+    expect(lease.url).toBe("blob:test-1");
+    const observedSwaps: string[] = [];
+    const unsub = lease.subscribeUrlChange((nextUrl) => {
+      observedSwaps.push(nextUrl);
+    });
+
+    // Complete background downsampling: consumer receives nextUrl, but old URL MUST NOT be revoked yet even after 10s!
+    decodeGate.resolve();
+    await vi.waitFor(() => {
+      expect(observedSwaps).toEqual(["blob:test-2"]);
+    });
+    expect(lease.url).toBe("blob:test-2");
+    vi.advanceTimersByTime(10_000);
+    expect(harness.revokedUrls).toEqual([]);
+
+    // Once consumer confirms switch to the new thumbnail URL, old original URL is safely revoked.
+    lease.confirmUrlChange();
+    expect(harness.revokedUrls).toEqual(["blob:test-1"]);
+
+    // Active lease also protects blob:test-2 from premature LRU revocation when maxEntries=1 overflows.
+    const otherRef = makeRef("other-img", { bytes: 4, width: 100, height: 100 });
+    await harness.cache.resolve("sess-handoff" as SessionId, otherRef);
+    expect(harness.revokedUrls).toEqual(["blob:test-1"]);
+
+    unsub();
+    lease.release();
+    expect(harness.revokedUrls).toEqual(["blob:test-1", "blob:test-2"]);
+
+    // Unexposed uploaded original is revoked immediately as soon as background downsampling swaps to thumbnail.
+    const decodeGate2 = Promise.withResolvers<void>();
+    createImageBitmapMock.mockImplementationOnce(async (_source, opts) => {
+      await decodeGate2.promise;
+      const w = opts?.resizeWidth ?? 2400;
+      const h = Math.round((1600 * w) / 2400);
+      return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+    });
+    const unexposedId = `web-image:${"b".repeat(64)}.png`;
+    harness.cache.cacheUploaded("sess-handoff" as SessionId, {
+      attachmentId: unexposedId,
+      blob: new Blob([new Uint8Array(200_000)], { type: "image/png" }),
+      name: "unexposed.png",
+      bytes: 200_000,
+      width: 2400,
+      height: 1600,
+    });
+    // Note: blob:test-4 is the original upload URL (never peeked or leased).
+    decodeGate2.resolve();
+    await vi.waitFor(() => {
+      expect(harness.revokedUrls).toContain("blob:test-4");
+    });
+  });
+
+  it("gates historical attachment reads behind the decodeQueue raw byte budget before invoking readAttachment", async () => {
+    const { BoundedImageDecodeQueue } = await import("@deepseek-ai/dsh-client-ui-primitives");
+    const queue = new BoundedImageDecodeQueue({
+      maxConcurrency: 2,
+      maxConcurrentDownloads: 2,
+      maxQueuedRawBytes: 1_000,
+    });
+    const harness = createHarness({ decodeQueue: queue });
+    cleanups.push(() => {
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const readAttachment = vi.fn(async (attachmentId: AttachmentId) => ({
+      ok: true as const,
+      value: {
+        attachment: makeRef(attachmentId, { mediaType: "image/png", bytes: 400 }),
+        data: new Uint8Array(400),
+      },
+    }));
+    harness.mountSession("sess-budget", readAttachment);
+
+    // Exhaust raw byte budget first.
+    const blocker = await queue.acquireRawByteBudget(800);
+    const pending = harness.cache.resolve(
+      "sess-budget" as SessionId,
+      makeRef("gated-1", { bytes: 500 }),
+    );
+    await Promise.resolve();
+    expect(readAttachment).not.toHaveBeenCalled();
+
+    // Releasing blocker allows readAttachment to proceed and releases budget once complete.
+    blocker.release();
+    const url = await pending;
+    expect(url).toBe("blob:test-1");
+    expect(readAttachment).toHaveBeenCalledTimes(1);
+    expect(queue.stats().reservedRawBytes).toBe(0);
+    expect(queue.stats().activeDownloads).toBe(0);
+  });
 });

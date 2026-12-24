@@ -5,6 +5,8 @@ export {
   createAbortError,
   currentDevicePixelRatio,
   defaultDecodeConcurrency,
+  defaultDownloadConcurrency,
+  detectAnimatedImageHeader,
   downsampleImageBlob,
   estimateDecodedImageBytes,
   isAbortError,
@@ -18,16 +20,19 @@ export {
   supportsBrowserImageDownsample,
 } from "./decode-queue.ts";
 export type {
+  AnimatedImageHeaderStatus,
   BoundedImageDecodeQueueOptions,
   DecodeQueueStats,
   ImageDownsampleOptions,
   PreparedImageBlob,
+  RawByteBudgetLease,
 } from "./decode-queue.ts";
 export {
   ControlledImageThumbnailCache,
   clearControlledImageThumbnailCache,
   currentImageCacheHostIdentity,
   isControlledSameOriginImageUrl,
+  isMutableControlledImageUrl,
   observeControlledImageViewport,
   quantizeTargetWidthSpec,
   resetControlledImageViewportObservers,

@@ -1627,6 +1627,104 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     }
   });
 
+  it("recovers immediately when a new loadGroupAttachmentImage starts right after the last subscriber aborts and deduplicates concurrent original RPC loads", async () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    let seq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:grp-dedupe-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    try {
+      const firstPreview = Promise.withResolvers<{
+        mediaType: string;
+        dataBase64: string;
+        bytes: number;
+      }>();
+      const secondPreview = Promise.withResolvers<{
+        mediaType: string;
+        dataBase64: string;
+        bytes: number;
+      }>();
+      const origDeferred = Promise.withResolvers<{
+        mediaType: string;
+        dataBase64: string;
+        bytes: number;
+      }>();
+      let previewCalls = 0;
+      let originalCalls = 0;
+      const rpc = vi.fn(
+        (_method: string, args: Record<string, unknown>, opts?: { signal?: AbortSignal }) => {
+          if (args.attachmentId === "web-image:abort-race.png") {
+            previewCalls += 1;
+            const current = previewCalls === 1 ? firstPreview : secondPreview;
+            opts?.signal?.addEventListener(
+              "abort",
+              () => {
+                const err = new Error("Aborted");
+                err.name = "AbortError";
+                current.reject(err);
+              },
+              { once: true },
+            );
+            return current.promise;
+          }
+          originalCalls += 1;
+          return origDeferred.promise;
+        },
+      );
+      setGroupRpcTransport(rpc as never);
+
+      // 1. P1-01: abort last subscriber and synchronously re-acquire -> must start fresh RPC and resolve.
+      const raceSource = { roomId, attachmentId: "web-image:abort-race.png" } as const;
+      const ctrl = new AbortController();
+      const p1 = loadGroupAttachmentImage(raceSource, { signal: ctrl.signal });
+      expect(previewCalls).toBe(1);
+      ctrl.abort();
+      const p2 = loadGroupAttachmentImage(raceSource);
+      expect(previewCalls).toBe(2);
+
+      await expect(p1).rejects.toMatchObject({ name: "AbortError" });
+      secondPreview.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 });
+      await expect(p2).resolves.toBe("blob:grp-dedupe-1");
+
+      // 2. P1-03: concurrent original reads share 1 RPC + 1 ObjectURL and revoke only when every caller releases.
+      const coldSource = { roomId, attachmentId: "web-image:cold-orig.png" } as const;
+      const o1 = loadGroupAttachmentOriginalImage(coldSource);
+      const o2 = loadGroupAttachmentOriginalImage(coldSource);
+      expect(originalCalls).toBe(1);
+      origDeferred.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 });
+      const [lease1, lease2] = await Promise.all([o1, o2]);
+      expect(lease1.url).toBe("blob:grp-dedupe-2");
+      expect(lease2.url).toBe("blob:grp-dedupe-2");
+      lease1.release();
+      expect(revoked).toEqual([]);
+      lease2.release();
+      expect(revoked).toEqual(["blob:grp-dedupe-2"]);
+
+      // 3. P0-01: Group RPC reads wait on sharedImageDecodeQueue raw-byte budget before firing RPC.
+      const { sharedImageDecodeQueue } = await import("@deepseek-ai/dsh-client-ui-primitives");
+      const blocker = await sharedImageDecodeQueue.acquireRawByteBudget(16 * 1024 * 1024);
+      const gatedCallsBefore = rpc.mock.calls.length;
+      const gatedPromise = loadGroupAttachmentImage({
+        roomId,
+        attachmentId: "web-image:budget-gated.png",
+      });
+      await Promise.resolve();
+      expect(rpc.mock.calls.length).toBe(gatedCallsBefore);
+      blocker.release();
+      const gatedUrl = await gatedPromise;
+      expect(gatedUrl).toBe("blob:grp-dedupe-3");
+      expect(sharedImageDecodeQueue.stats().reservedRawBytes).toBe(0);
+      expect(sharedImageDecodeQueue.stats().activeDownloads).toBe(0);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
   it("downsamples Group HTTP attachment images on viewport intersection while passing original HTTP URL to lightbox preview", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let seq = 0;

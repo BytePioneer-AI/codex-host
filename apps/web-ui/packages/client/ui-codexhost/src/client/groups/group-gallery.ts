@@ -105,7 +105,6 @@ function entryForGroupAttachment(
       alt: item.name,
       fileName: item.name,
       ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-      loadUrl: peeked !== undefined ? undefined : () => leaseGroupAttachmentImage(source),
       loadOriginal: () => leaseGroupAttachmentImage(source),
     };
   }
@@ -257,7 +256,6 @@ export function resolveGroupGalleryFileEntry(options: {
       alt: name,
       fileName: name,
       filePath: resolvedPath,
-      loadUrl: peeked !== undefined ? undefined : () => leaseGroupAttachmentImage(rpcSource),
       loadOriginal: () => leaseGroupAttachmentImage(rpcSource),
     };
   }

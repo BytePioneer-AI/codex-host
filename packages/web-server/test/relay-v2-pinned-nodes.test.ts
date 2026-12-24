@@ -562,7 +562,7 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
       2_000,
       "pinned channel recovered",
     );
-    const recoveredPinnedConn = conns[conns.length - 1]!;
+    const recoveredPinnedConn = conns.filter((c) => c.opts.pin !== undefined).at(-1)!;
 
     // A directory withdrawal during failover must supersede the pending probe.
     probeReachable.add(pinned2.url);
@@ -577,7 +577,7 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
     release();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(relay.activePinnedV2Slot, undefined);
-    assert.equal(conns.at(-1), recoveredPinnedConn);
+    assert.equal(conns.filter((c) => c.opts.pin !== undefined).at(-1), recoveredPinnedConn);
 
     // Closing also terminates draining bridges.
     relay.close();

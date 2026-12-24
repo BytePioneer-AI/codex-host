@@ -31,10 +31,13 @@ const DEFAULT_MEDIA_SWR_SECONDS = 7 * 24 * 60 * 60;
 const DEFAULT_REBIND_TIMEOUT_MS = 2000;
 const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
 const SHELL_PATHS = new Set([
+  "/",
+  "/index.html",
   "/sw.js",
   "/boot.js",
   "/crypto.js",
   "/mux.js",
+  "/native-transport.js",
   "/qr.js",
   "/styles.css",
   "/cove-otter-day.webp",

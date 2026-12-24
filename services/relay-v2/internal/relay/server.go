@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"mime"
@@ -909,41 +910,62 @@ func isImmutableWebDirPath(urlPath string) bool {
 	return false
 }
 
+func isNoCacheShellPath(rawPath string) bool {
+	clean := strings.TrimPrefix(path.Clean("/"+rawPath), "/")
+	switch clean {
+	case "", "index.html", "sw.js", "boot.js", "mux.js", "crypto.js", "native-transport.js", "qr.js", "styles.css", "manifest.webmanifest":
+		return true
+	default:
+		return false
+	}
+}
+
+func computeFileETag(filePath string) string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	sum := h.Sum(nil)
+	return `"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
 func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlPath string) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if isImmutableWebDirPath(urlPath) {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if ct := shellContentType(filepath.Ext(target)); ct != "" {
+		w.Header().Set("Content-Type", ct)
 	}
+
+	servedTarget := target
 	ae := r.Header.Get("Accept-Encoding")
 	if !strings.HasSuffix(target, ".br") && !strings.HasSuffix(target, ".gz") {
 		if strings.Contains(ae, "br") {
 			if info, err := os.Stat(target + ".br"); err == nil && !info.IsDir() {
-				if ct := shellContentType(filepath.Ext(target)); ct != "" {
-					w.Header().Set("Content-Type", ct)
-				}
 				w.Header().Set("Content-Encoding", "br")
-				http.ServeFile(w, r, target+".br")
-				return
+				servedTarget = target + ".br"
 			}
 		}
-		if strings.Contains(ae, "gzip") {
+		if servedTarget == target && strings.Contains(ae, "gzip") {
 			if info, err := os.Stat(target + ".gz"); err == nil && !info.IsDir() {
-				if ct := shellContentType(filepath.Ext(target)); ct != "" {
-					w.Header().Set("Content-Type", ct)
-				}
 				w.Header().Set("Content-Encoding", "gzip")
-				http.ServeFile(w, r, target+".gz")
-				return
+				servedTarget = target + ".gz"
 			}
 		}
 	}
-	if ct := shellContentType(filepath.Ext(target)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	if urlPath == "/manifest.webmanifest" {
+
+	if isImmutableWebDirPath(urlPath) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else if isNoCacheShellPath(urlPath) {
 		w.Header().Set("Cache-Control", "no-cache")
+		if etag := computeFileETag(servedTarget); etag != "" {
+			w.Header().Set("ETag", etag)
+		}
 	}
-	http.ServeFile(w, r, target)
+	http.ServeFile(w, r, servedTarget)
 }
 
 func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
@@ -1044,7 +1066,7 @@ func buildCachedEmbeddedAsset(rel string, data []byte) *cachedEmbeddedAsset {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	cacheControl := "public, max-age=300, stale-while-revalidate=86400"
-	if rel == "sw.js" || rel == "index.html" || rel == "manifest.webmanifest" {
+	if isNoCacheShellPath(rel) {
 		cacheControl = "no-cache"
 	} else if isImmutableShellAsset(rel) {
 		cacheControl = "public, max-age=31536000, immutable"
@@ -1086,6 +1108,12 @@ func preloadEmbeddedAssets(fsys fs.FS) map[string]*cachedEmbeddedAsset {
 	for _, rel := range []string{
 		"index.html",
 		"sw.js",
+		"boot.js",
+		"mux.js",
+		"crypto.js",
+		"native-transport.js",
+		"qr.js",
+		"styles.css",
 		"cove-otter-day.webp",
 		"cove-otter-night.webp",
 		"apple-touch-icon.png",

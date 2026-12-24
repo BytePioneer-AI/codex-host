@@ -113,6 +113,7 @@ export interface ConnectRelayV2Options {
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
   standbyPoolSize?: number | undefined;
+  enableStandby?: boolean | undefined;
   resumeGraceMs?: number | undefined;
   replayRingMaxBytes?: number | undefined;
 }
@@ -875,6 +876,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         });
 
         // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
+        const standbyDisabled = options.enableStandby === false || options.standbyPoolSize === 0;
+        if (options.featuresUpdated === undefined && standbyDisabled) {
+          return;
+        }
         void fetchRelayV2Info(transportUrl, {
           pin: options.pin,
           transport: options.transport,
@@ -883,7 +888,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           if (info?.features) {
             options.featuresUpdated?.(info.features);
           }
-          if (quotaDraining || quotaExceeded) return;
+          if (quotaDraining || quotaExceeded || standbyDisabled) return;
           if (!info?.features.includes("standby-pool")) return;
           const desired = options.standbyPoolSize ?? serverStandbyCap ?? DEFAULT_STANDBY_POOL_SIZE;
           if (desired <= 0) return;

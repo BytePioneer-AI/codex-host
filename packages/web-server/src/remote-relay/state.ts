@@ -1358,6 +1358,7 @@ export class RemoteRelay {
       ) => {
         if (!isCurrent()) return;
         this.clearV2OptimizeTimer();
+        this.selfHostedUpdater.onConnecting();
         this.state = {
           status: "connecting",
           protocol: "v2",
@@ -1655,11 +1656,11 @@ export class RemoteRelay {
           ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
           ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
         };
-        if (this.pendingV2Migration === pending) {
-          pending.state = nextState;
-        } else if (isPromotedActive()) {
-          this.state = nextState;
-        }
+        const isPending = this.pendingV2Migration === pending;
+        const isPromoted = !isPending && isPromotedActive();
+        this.selfHostedUpdater.onMigrationConnecting(pending, isPending, isPromoted);
+        if (isPending) pending.state = nextState;
+        else if (isPromoted) this.state = nextState;
       },
       registered: ({ hostId, quotaDraining, quotaExceeded }) => {
         if (quotaDraining || quotaExceeded) {

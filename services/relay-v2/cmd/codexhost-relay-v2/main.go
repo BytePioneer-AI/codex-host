@@ -54,6 +54,9 @@ func runSelfUpdate(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&opts.NoRestart, "no-restart", false, "replace binary without restarting the systemd service")
 	fs.BoolVar(&opts.ApplyDetached, "apply-detached", false, "launch self-update inside a detached transient systemd unit via systemd-run")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	_, err := relay.RunSelfUpdate(context.Background(), opts)

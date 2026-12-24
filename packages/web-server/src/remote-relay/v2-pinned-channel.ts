@@ -48,6 +48,7 @@ export interface RemoteRelayV2Options {
   latestVersionNow?: (() => number) | undefined;
   latestVersionTtlMs?: number | undefined;
   triggerSelfHostedUpdate?: typeof triggerRelayV2RemoteSelfUpdate | undefined;
+  onStateChanged?: (() => void) | undefined;
 }
 
 export interface RelaySetConfiguration {

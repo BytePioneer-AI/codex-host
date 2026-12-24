@@ -26,6 +26,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   RELATED_THREADS_CHANGED_EVENT,
   WATCH_SETS_CHANGED_EVENT,
+  WEB_RELAY_STATE_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AgentRole,
@@ -161,6 +162,7 @@ import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import {
   dispatchRelayMigrationProgress,
+  dispatchRelayStateChanged,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
@@ -2071,6 +2073,13 @@ export function apply(ctx: ClientContext): void {
         if (parsed !== null) dispatchRelayV2Ready(parsed);
       }),
     "ui-codexhost: relay v2 ready notification",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(WEB_RELAY_STATE_CHANGED_EVENT, () => {
+        dispatchRelayStateChanged();
+      }),
+    "ui-codexhost: relay state changed notification",
   );
   ctx.effect(
     () =>

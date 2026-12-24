@@ -19,6 +19,7 @@ export interface SelfHostedRelayV2UpdaterOptions {
   latestVersionNow?: (() => number) | undefined;
   latestVersionTtlMs?: number | undefined;
   triggerSelfHostedUpdate?: typeof triggerRelayV2RemoteSelfUpdate | undefined;
+  onStateChanged?: (() => void) | undefined;
 }
 
 export function isSelfHostedV2Enabled(
@@ -40,10 +41,12 @@ export class SelfHostedRelayV2Updater {
   private readonly triggerUpdateImpl: typeof triggerRelayV2RemoteSelfUpdate;
   private readonly readSaved: () => SelfHostedRelayV2SavedState;
   private readonly isAuthenticated: () => boolean;
+  private readonly onStateChanged?: (() => void) | undefined;
 
   constructor(options: SelfHostedRelayV2UpdaterOptions) {
     this.readSaved = options.readSaved;
     this.isAuthenticated = options.isAuthenticated;
+    this.onStateChanged = options.onStateChanged;
     this.latestCache = new RelayV2LatestVersionCache({
       fetcher: options.fetchLatestVersion,
       now: options.latestVersionNow,
@@ -57,17 +60,49 @@ export class SelfHostedRelayV2Updater {
     this.remoteSelfUpdateSupported = undefined;
   }
 
+  onConnecting(): void {
+    const hadLiveInfo =
+      this.serverVersion !== undefined || this.remoteSelfUpdateSupported !== undefined;
+    this.clearLiveInfo();
+    if (hadLiveInfo) this.onStateChanged?.();
+  }
+
+  onMigrationConnecting(
+    pending: {
+      serverVersion?: string | undefined;
+      remoteSelfUpdateSupported?: boolean | undefined;
+    },
+    isPending: boolean,
+    isPromoted: boolean,
+  ): void {
+    if (isPending) {
+      pending.serverVersion = undefined;
+      pending.remoteSelfUpdateSupported = undefined;
+    } else if (isPromoted) {
+      this.onConnecting();
+    }
+  }
+
   recordServerInfo(info: {
     version?: string | undefined;
     remoteSelfUpdateSupported?: boolean | undefined;
   }): void {
+    let changed = false;
     if (typeof info.version === "string") {
       const trimmed = info.version.trim();
-      if (trimmed.length > 0) this.serverVersion = trimmed;
+      if (trimmed.length > 0 && this.serverVersion !== trimmed) {
+        this.serverVersion = trimmed;
+        changed = true;
+      }
     }
-    if (typeof info.remoteSelfUpdateSupported === "boolean") {
+    if (
+      typeof info.remoteSelfUpdateSupported === "boolean" &&
+      this.remoteSelfUpdateSupported !== info.remoteSelfUpdateSupported
+    ) {
       this.remoteSelfUpdateSupported = info.remoteSelfUpdateSupported;
+      changed = true;
     }
+    if (changed) this.onStateChanged?.();
   }
 
   promoteFromPending(pending: {

@@ -822,6 +822,12 @@ parse_args() {
   if (( UPGRADE == 1 && UNINSTALL == 1 )); then
     die "--upgrade and --uninstall cannot be used together"
   fi
+  if (( UPGRADE == 1 )); then
+    if [[ -n "${DOMAIN}" || -n "${PROXY_TARGET}" || -n "${PORT}" || -n "${PUBLIC_URL}" || -n "${ACME_EMAIL}" || "${DATA_DIR}" != "/var/lib/codexhost-relay-v2" ]]; then
+      die "--upgrade preserves the existing service configuration; remove install flags (--domain, --proxy, --port, --public-url, --acme-email, --data-dir)"
+    fi
+    return 0
+  fi
 
   if [[ -n "${DOMAIN}" ]]; then
     if ! DOMAIN="$(normalize_domain "${DOMAIN}")"; then
@@ -961,6 +967,11 @@ uninstall_relay() {
   local has_systemd=0
   if is_systemd_active; then
     has_systemd=1
+    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
+      systemctl stop "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl disable "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl stop "${UPDATER_SERVICE_NAME}.service" 2>/dev/null || true
+    fi
     local stop_err=""
     if ! stop_err="$(systemctl stop "${SERVICE_NAME}" 2>&1)"; then
       local active_state=""
@@ -981,13 +992,9 @@ uninstall_relay() {
       esac
     fi
     systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
-    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
-      systemctl stop "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
-      systemctl disable "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
-    fi
   fi
 
-  rm -f "${SERVICE_FILE}" "${SUDOERS_FILE}" "${UPDATER_SERVICE_FILE}" "${UPDATER_TIMER_FILE}" "${BIN_PATH}" "${BIN_PATH}.bak"
+  rm -f "${SERVICE_FILE}" "${SUDOERS_FILE}" "${UPDATER_SERVICE_FILE}" "${UPDATER_TIMER_FILE}" "${BIN_PATH}" "${BIN_PATH}.bak" "${BIN_PATH}.update.lock"
   rm -rf "${DATA_DIR}"
 
   if (( has_systemd == 1 )); then
@@ -1069,12 +1076,25 @@ print_summary() {
   return 0
 }
 
+binary_supports_self_update() {
+  local bin="$1"
+  [[ -x "${bin}" ]] || return 1
+  if ! grep -qa 'codexhost-relay-v2 self-update' "${bin}" 2>/dev/null; then
+    return 1
+  fi
+  "${bin}" self-update --help >/dev/null 2>&1
+}
+
 configure_remote_self_update() {
   REMOTE_SELF_UPDATE_ACTIVE=0
   if is_container_env; then
     return 0
   fi
   if (( REMOTE_SELF_UPDATE == 0 )); then
+    rm -f "${SUDOERS_FILE}"
+    return 0
+  fi
+  if ! binary_supports_self_update "${BIN_PATH}"; then
     rm -f "${SUDOERS_FILE}"
     return 0
   fi

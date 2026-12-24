@@ -90,6 +90,7 @@ type SelfUpdateOptions struct {
 	IsContainer          func() bool
 	IsSystemdActive      func() bool
 	RunSystemctl         func(ctx context.Context, args ...string) error
+	RunSystemctlOutput   func(ctx context.Context, args ...string) (string, error)
 	RunSystemdRun        func(ctx context.Context, args ...string) error
 	VerifyBinaryVersion  func(ctx context.Context, binPath string) (string, error)
 	FallbackManifestURLs []string
@@ -394,6 +395,37 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 		return res, err
 	}
 
+	explicitBinaryPath := strings.TrimSpace(opts.BinaryPath) != ""
+	var binPath string
+	if !opts.CheckOnly || explicitBinaryPath {
+		binPath, err = resolveTargetBinaryPath(opts.BinaryPath)
+		if err != nil {
+			return res, err
+		}
+	}
+
+	if !opts.CheckOnly {
+		unlock, err := acquireSelfUpdateLock(binPath + ".update.lock")
+		if err != nil {
+			return res, err
+		}
+		defer unlock()
+	}
+
+	verifyVersion := opts.VerifyBinaryVersion
+	if verifyVersion == nil {
+		verifyVersion = defaultVerifyBinaryVersion
+	}
+
+	if strings.TrimSpace(opts.CurrentVersion) == "" && explicitBinaryPath {
+		targetVer, err := verifyVersion(ctx, binPath)
+		if err != nil {
+			return res, fmt.Errorf("read target binary version from %s: %w", binPath, err)
+		}
+		currentVer = strings.TrimSpace(targetVer)
+		res.CurrentVersion = currentVer
+	}
+
 	allowedHosts := opts.AllowedHosts
 	if len(allowedHosts) == 0 {
 		allowedHosts = DefaultSelfUpdateAllowedHosts
@@ -449,11 +481,6 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 		return res, fmt.Errorf("manifest asset %q size %d is outside allowed bounds [%d, %d]", assetName, asset.Size, minBytes, maxBytes)
 	}
 
-	binPath, err := resolveTargetBinaryPath(opts.BinaryPath)
-	if err != nil {
-		return res, err
-	}
-
 	downloadURLs, err := buildAssetDownloadURLs(manifest, asset, manifestSource, allowedHosts, opts.AllowInsecureHTTP)
 	if err != nil {
 		return res, err
@@ -470,10 +497,6 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 	}()
 	res.DownloadURL = usedURL
 
-	verifyVersion := opts.VerifyBinaryVersion
-	if verifyVersion == nil {
-		verifyVersion = defaultVerifyBinaryVersion
-	}
 	reportedVer, err := verifyVersion(ctx, tmpPath)
 	if err != nil {
 		return res, fmt.Errorf("downloaded binary --version self-check failed: %w", err)
@@ -502,18 +525,31 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 
 	serviceName := normalizeServiceUnitName(opts.ServiceName)
 	runSystemctl := opts.RunSystemctl
+	runSystemctlOutput := opts.RunSystemctlOutput
 	if runSystemctl == nil {
 		runSystemctl = defaultRunSystemctl
+		if runSystemctlOutput == nil {
+			runSystemctlOutput = defaultRunSystemctlOutput
+		}
 	}
 	verifyDelay := opts.VerifyDelay
 	if verifyDelay <= 0 {
 		verifyDelay = defaultVerifyDelay
 	}
 
+	beforeRestarts, hasBeforeRestarts := readServiceRestartCount(ctx, runSystemctlOutput, serviceName)
 	restartErr := runSystemctl(ctx, "restart", serviceName)
 	activeErr := error(nil)
 	if restartErr == nil {
-		activeErr = waitAndCheckServiceActive(ctx, verifyDelay, runSystemctl, serviceName)
+		activeErr = waitAndCheckServiceActive(
+			ctx,
+			verifyDelay,
+			runSystemctl,
+			runSystemctlOutput,
+			serviceName,
+			beforeRestarts,
+			hasBeforeRestarts,
+		)
 	}
 
 	if restartErr != nil || activeErr != nil {
@@ -1128,12 +1164,68 @@ func defaultRunSystemctl(ctx context.Context, args ...string) error {
 	return nil
 }
 
+func defaultRunSystemctlOutput(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "systemctl", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail != "" {
+			return "", fmt.Errorf("systemctl %s: %w (%s)", strings.Join(args, " "), err, detail)
+		}
+		return "", fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+func readServiceRestartCount(
+	ctx context.Context,
+	runSystemctlOutput func(ctx context.Context, args ...string) (string, error),
+	serviceName string,
+) (int, bool) {
+	if runSystemctlOutput == nil {
+		return 0, false
+	}
+	out, err := runSystemctlOutput(ctx, "show", "-p", "NRestarts", "--value", serviceName)
+	if err != nil {
+		return 0, false
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || count < 0 {
+		return 0, false
+	}
+	return count, true
+}
+
 func waitAndCheckServiceActive(
 	ctx context.Context,
 	delay time.Duration,
 	runSystemctl func(ctx context.Context, args ...string) error,
+	runSystemctlOutput func(ctx context.Context, args ...string) (string, error),
 	serviceName string,
+	beforeRestarts int,
+	hasBeforeRestarts bool,
 ) error {
+	baselineRestarts, hasBaselineRestarts := readServiceRestartCount(ctx, runSystemctlOutput, serviceName)
+	if hasBeforeRestarts && hasBaselineRestarts && baselineRestarts > beforeRestarts {
+		return fmt.Errorf(
+			"service %s restarted during restart (%d -> %d)",
+			serviceName,
+			beforeRestarts,
+			baselineRestarts,
+		)
+	}
+	refRestarts := beforeRestarts
+	hasRefRestarts := hasBeforeRestarts
+	if hasBaselineRestarts {
+		refRestarts = baselineRestarts
+		hasRefRestarts = true
+	}
+
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
@@ -1141,7 +1233,20 @@ func waitAndCheckServiceActive(
 		return ctx.Err()
 	case <-timer.C:
 	}
-	return runSystemctl(ctx, "is-active", "--quiet", serviceName)
+	if err := runSystemctl(ctx, "is-active", "--quiet", serviceName); err != nil {
+		return err
+	}
+	if hasRefRestarts {
+		if afterRestarts, ok := readServiceRestartCount(ctx, runSystemctlOutput, serviceName); ok && afterRestarts > refRestarts {
+			return fmt.Errorf(
+				"service %s restarted during verification window (NRestarts: %d -> %d)",
+				serviceName,
+				refRestarts,
+				afterRestarts,
+			)
+		}
+	}
+	return nil
 }
 
 func rollbackBinary(

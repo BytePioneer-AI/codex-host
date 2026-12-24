@@ -678,6 +678,7 @@ esac
     const fakeUpdaterTimer = path.join(root, "codexhost-relay-v2-updater.timer");
     const fakeBinPath = path.join(root, "codexhost-relay-v2");
     const fakeBakPath = path.join(root, "codexhost-relay-v2.bak");
+    const fakeLockPath = path.join(root, "codexhost-relay-v2.update.lock");
     const fakeDataDir = path.join(root, "data");
     const fakeDockerEnv = path.join(root, "dockerenv");
     const callLog = path.join(root, "systemctl.log");
@@ -686,8 +687,20 @@ esac
     await mkdir(fakeSudoersDir, { recursive: true });
     await mkdir(fakeDataDir, { recursive: true });
     await writeFile(fakeServiceFile, "[Unit]\n", "utf8");
-    await writeFile(fakeBinPath, "binary", "utf8");
+    await writeFile(
+      fakeBinPath,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "self-update" && "\${2:-}" == "--help" ]]; then
+  echo "Usage of codexhost-relay-v2 self-update:" >&2
+  exit 0
+fi
+echo "0.60.0"
+`,
+      "utf8",
+    );
+    await chmodAsync(fakeBinPath, 0o755);
     await writeFile(fakeBakPath, "old-binary", "utf8");
+    await writeFile(fakeLockPath, "", "utf8");
     await writeFile(callLog, "", "utf8");
 
     const makeStub = async (name, body) => {
@@ -784,7 +797,30 @@ esac
     expect(containerRes.stdout.trim()).toBe("ACTIVE=0");
     expect(runSnippet(`test ! -e "${fakeSudoersFile}"`, { binDir }).status).toBe(0);
 
-    // 5. --uninstall removes sudoers file AND cleans up any leftover legacy updater timer/service
+    // 5. binary_supports_self_update requires exit code 0 from `self-update --help`
+    const helpFailBin = path.join(root, "codexhost-relay-v2-help-fail");
+    await writeFile(
+      helpFailBin,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "self-update" && "\${2:-}" == "--help" ]]; then
+  echo "Usage of codexhost-relay-v2 self-update:" >&2
+  exit 1
+fi
+exit 1
+`,
+      "utf8",
+    );
+    await chmodAsync(helpFailBin, 0o755);
+    const helpCheck = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      if binary_supports_self_update "${fakeBinPath}"; then echo "ok=1"; else echo "ok=0"; fi
+      if binary_supports_self_update "${helpFailBin}"; then echo "fail=1"; else echo "fail=0"; fi`,
+      { binDir },
+    );
+    expect(helpCheck.status, helpCheck.stderr).toBe(0);
+    expect(helpCheck.stdout.trim().split("\n")).toEqual(["ok=1", "fail=0"]);
+
+    // 6. --uninstall removes sudoers file, .update.lock, AND cleans up any leftover legacy updater timer/service
     await writeFile(fakeSudoersFile, "rule\n", "utf8");
     await writeFile(fakeUpdaterService, "[Unit]\n", "utf8");
     await writeFile(fakeUpdaterTimer, "[Timer]\n", "utf8");
@@ -806,9 +842,10 @@ esac
     const calls = (await readFile(callLog, "utf8")).trim().split("\n");
     expect(calls).toContain("systemctl stop codexhost-relay-v2-updater.timer");
     expect(calls).toContain("systemctl disable codexhost-relay-v2-updater.timer");
+    expect(calls).toContain("systemctl stop codexhost-relay-v2-updater.service");
     expect(
       runSnippet(
-        `test ! -e "${fakeSudoersFile}" && test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}" && test ! -e "${fakeBakPath}"`,
+        `test ! -e "${fakeSudoersFile}" && test ! -e "${fakeLockPath}" && test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}" && test ! -e "${fakeBakPath}"`,
         { binDir },
       ).status,
     ).toBe(0);
@@ -922,5 +959,14 @@ exit 0
       "systemctl is-active --quiet codexhost-relay-v2",
       "systemctl restart codexhost-relay-v2",
     ]);
+
+    // 3. --upgrade rejects install flags cleanly
+    const badFlagsRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --upgrade --domain relay.example.com`,
+      { binDir },
+    );
+    expect(badFlagsRes.status).toBe(1);
+    expect(badFlagsRes.stderr).toContain("--upgrade preserves the existing service configuration");
   });
 });

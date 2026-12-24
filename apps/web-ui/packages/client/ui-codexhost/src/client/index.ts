@@ -184,6 +184,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
+import { LazyAccountSettingsSection } from "./LazyAccountSettingsSection.tsx";
 import {
   createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
@@ -2232,6 +2233,20 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       LazyConnectDevicesSection,
+    ),
+  );
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "codexhost-account-sync",
+        order: 21,
+        group: "connectivity",
+        icon: "accounts",
+        label: () => t("settings.accountSync"),
+        locale: NS,
+      },
+      LazyAccountSettingsSection,
     ),
   );
   HOST_SETTINGS_PAGES.forEach((entry) => {

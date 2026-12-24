@@ -27,7 +27,10 @@ function deferred<T>() {
 }
 
 function createHarness(options?: {
+  canStartProjectless?: boolean;
   createWorkspace?: IWorkspaces["create"];
+  onArchive?: (sessionId: SessionId) => Promise<void>;
+  onDelete?: (sessionId: SessionId) => Promise<void>;
   onReuse?: (opts: {
     workspaceId?: WorkspaceId;
     sessionId: SessionId;
@@ -74,7 +77,7 @@ function createHarness(options?: {
       },
     ],
     phase: "ready",
-    canStartProjectless: true,
+    canStartProjectless: options?.canStartProjectless ?? true,
     pinnedSessionIds: [],
     archivedSessionIds: [],
   });
@@ -197,6 +200,20 @@ function createHarness(options?: {
   const workspaces: Partial<IWorkspaces> = {
     list: workspacesStore,
     ...(options?.createWorkspace === undefined ? {} : { create: options.createWorkspace }),
+    archiveSession: async (sessionId) => {
+      if (options?.onArchive !== undefined) {
+        await options.onArchive(sessionId);
+        return;
+      }
+      workspacesStore.update((draft) => {
+        if (!draft.archivedSessionIds.includes(sessionId)) {
+          draft.archivedSessionIds.push(sessionId);
+        }
+      });
+    },
+    deleteSession: async (sessionId) => {
+      await options?.onDelete?.(sessionId);
+    },
     setDraftSection: async (sessionId, sectionId) => {
       setDraftSectionCalls.push({ sessionId, sectionId });
       await options?.onSetDraftSection?.(sessionId, sectionId);
@@ -937,4 +954,118 @@ it("preserves sectionId across carried role/model and in-flight creation, while 
   assert.deepEqual(h2.setDraftSectionCalls, [
     { sessionId: inflightWsBlank, sectionId: "sec-inflight" },
   ]);
+});
+
+it("prepares or reuses a blank draft after archiving or deleting the active session without stalling in idle", async () => {
+  // 1. Archive active projectless session via archiveSession (triggers list sync + clearArchivedCurrent once).
+  const h = createHarness();
+  h.service.openSession(h.sessionA);
+  h.createdOpts.length = 0;
+  const draft1 = deferred<SessionId>();
+  h.createQueue.push(draft1);
+  await h.service.archiveSession(h.sessionA);
+  assert.equal(h.releasedMain.includes(h.sessionA), true);
+  assert.equal(h.createdOpts.length, 1);
+  assert.equal(h.service.creating.getSnapshot().state, "creating");
+  assert.equal(h.service.creating.getSnapshot().workspaceId, null);
+
+  const blank1 = SessionId("draft-after-archive");
+  draft1.resolve(blank1);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.service.creating.getSnapshot().state, "idle");
+  assert.equal(h.retainedMain.at(-1), blank1);
+
+  // 2. Archive active session when archiveSession resolves without updating archivedSessionIds first.
+  const hNoSync = createHarness({ onArchive: async () => {} });
+  hNoSync.service.openSession(hNoSync.sessionA);
+  hNoSync.createdOpts.length = 0;
+  const noSyncDraft = deferred<SessionId>();
+  hNoSync.createQueue.push(noSyncDraft);
+  await hNoSync.service.archiveSession(hNoSync.sessionA);
+  assert.equal(hNoSync.service.creating.getSnapshot().state, "creating");
+  noSyncDraft.resolve(SessionId("draft-after-archive-nosync"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(hNoSync.service.creating.getSnapshot().state, "idle");
+  assert.equal(hNoSync.retainedMain.at(-1), SessionId("draft-after-archive-nosync"));
+
+  // 3. External archive via list sync (clearArchivedCurrent) reuses an existing projectless blank.
+  h.service.openSession(h.sessionB);
+  h.workspacesStore.update((draft) => {
+    draft.archivedSessionIds.push(h.sessionB);
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.createdOpts.length, 1);
+  assert.deepEqual(h.reused, [blank1]);
+  assert.equal(h.retainedMain.at(-1), blank1);
+
+  // 4. Deleting the active blank session creates a fresh draft instead of reusing the deleted one.
+  const afterDelete = deferred<SessionId>();
+  h.createQueue.push(afterDelete);
+  await h.service.deleteSession(blank1);
+  assert.equal(h.service.creating.getSnapshot().state, "creating");
+  const blank2 = SessionId("draft-after-delete");
+  afterDelete.resolve(blank2);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.reused.filter((id) => id === blank1).length, 1);
+  assert.equal(h.retainedMain.at(-1), blank2);
+  assert.equal(h.service.creating.getSnapshot().state, "idle");
+});
+
+it("respects archive/delete boundaries for non-current sessions, workspace-required hosts, and concurrent navigation", async () => {
+  // 1. Archiving or deleting a non-current session leaves the active session untouched.
+  const h = createHarness();
+  h.service.openSession(h.sessionA);
+  h.createdOpts.length = 0;
+  await h.service.archiveSession(h.sessionB);
+  assert.equal(h.releasedMain.length, 0);
+  assert.equal(h.createdOpts.length, 0);
+  assert.equal(h.service.creating.getSnapshot().state, "idle");
+  await h.service.deleteSession(h.sessionB);
+  assert.equal(h.releasedMain.length, 0);
+  assert.equal(h.createdOpts.length, 0);
+
+  // 2. When projectless sessions are disallowed and no workspace exists, clearing does not force creation or toast.
+  const hEmpty = createHarness({ canStartProjectless: false });
+  hEmpty.workspacesStore.update((draft) => {
+    draft.items = [];
+  });
+  hEmpty.service.openSession(hEmpty.sessionA);
+  hEmpty.createdOpts.length = 0;
+  await hEmpty.service.archiveSession(hEmpty.sessionA);
+  assert.equal(hEmpty.releasedMain.includes(hEmpty.sessionA), true);
+  assert.equal(hEmpty.createdOpts.length, 0);
+  assert.equal(hEmpty.toasts.length, 0);
+  assert.equal(hEmpty.service.creating.getSnapshot().state, "idle");
+
+  // 3. When projectless sessions are disallowed and the archived session belongs to a workspace, prepare a draft in it.
+  const hWs = createHarness({ canStartProjectless: false });
+  hWs.service.openSession(hWs.sessionA);
+  await new Promise((r) => setTimeout(r, 0));
+  hWs.workspacesStore.update((draft) => {
+    draft.items[0]!.sessionIds.push(hWs.sessionA);
+  });
+  hWs.createdOpts.length = 0;
+  const wsDraft = deferred<SessionId>();
+  hWs.createQueue.push(wsDraft);
+  await hWs.service.archiveSession(hWs.sessionA);
+  assert.equal(hWs.service.creating.getSnapshot().state, "creating");
+  assert.equal(hWs.service.creating.getSnapshot().workspaceId, hWs.ws1);
+  wsDraft.resolve(SessionId("draft-ws-after-archive"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(hWs.createdOpts, [{ workspaceId: hWs.ws1 }]);
+  assert.equal(hWs.retainedMain.at(-1), SessionId("draft-ws-after-archive"));
+
+  // 4. Switching to another session while post-archive draft creation is in flight discards the late draft.
+  const hRace = createHarness();
+  const slowDraft = deferred<SessionId>();
+  hRace.createQueue.push(slowDraft);
+  hRace.service.openSession(hRace.sessionA);
+  await hRace.service.archiveSession(hRace.sessionA);
+  assert.equal(hRace.service.creating.getSnapshot().state, "creating");
+  hRace.service.openSession(hRace.sessionB);
+  assert.equal(hRace.service.creating.getSnapshot().state, "idle");
+  slowDraft.resolve(SessionId("stale-after-archive-draft"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(hRace.retainedMain.at(-1), hRace.sessionB);
+  assert.equal(hRace.service.creating.getSnapshot().state, "idle");
 });

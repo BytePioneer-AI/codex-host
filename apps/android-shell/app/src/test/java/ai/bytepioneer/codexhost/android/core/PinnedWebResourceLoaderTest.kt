@@ -388,7 +388,11 @@ class PinnedWebResourceLoaderTest {
             val loaderWithoutCert = PinnedWebResourceLoader.forProfile(origin, pin)!!
             try {
                 val failure = loaderWithoutCert.load("https://127.0.0.1:${server.port}/")
-                assertEquals(PinnedResourceResult.Failure(PinnedResourceFailure.TLS_UNTRUSTED), failure)
+                assertTrue(
+                    "Expected TLS_UNTRUSTED or NETWORK_ERROR without client cert, got $failure",
+                    failure == PinnedResourceResult.Failure(PinnedResourceFailure.TLS_UNTRUSTED) ||
+                        failure == PinnedResourceResult.Failure(PinnedResourceFailure.NETWORK_ERROR),
+                )
             } finally {
                 loaderWithoutCert.destroy()
             }

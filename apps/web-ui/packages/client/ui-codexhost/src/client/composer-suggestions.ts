@@ -69,10 +69,10 @@ export function clearAllComposerSuggestions(): void {
   notify();
 }
 
-/** Best-effort Host RPC; suggestion results arrive on the existing live event stream. */
-export async function requestComposerSuggestion(
+/** Best-effort subscription RPC; Runtime generates on Turn completion and publishes on the live event stream. */
+export async function updateComposerSuggestionSubscription(
   threadId: string,
-  action: "request" | "cancel",
+  action: "subscribe" | "unsubscribe",
   signal?: AbortSignal,
 ): Promise<void> {
   try {

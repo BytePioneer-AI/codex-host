@@ -32,10 +32,7 @@ import {
   updateNativeThreadSettings,
 } from "./codex-runtime/native-thread-controls.js";
 import { requestNativeGoal } from "./codex-runtime/native-goal.js";
-import {
-  ComposerSuggestions,
-  type ComposerSuggestionRequest,
-} from "./codex-runtime/composer-suggestions.js";
+import { ComposerSuggestions } from "./codex-runtime/composer-suggestions.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import {
@@ -276,6 +273,8 @@ export class NativeClientChannel {
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
     this.#suggestions = new ComposerSuggestions({
       publish: (suggestion) => this.#host.events.composerSuggestion(suggestion),
+      request: (method, params, onRequestId) =>
+        this.#sendSuggestionRequest(method, params, onRequestId),
       isBusy: (threadId) =>
         this.#sending.has(threadId) ||
         this.#reverts.has(threadId) ||
@@ -644,28 +643,32 @@ export class NativeClientChannel {
   }
 
   async composerSuggestion(input: ComposerSuggestionParams): Promise<NativeClientReply> {
-    if (input.action === "cancel") {
-      this.#suggestions.cancel(input.threadId);
-      return { result: {} };
-    }
-    const generation = this.#generationToken;
-    const request: ComposerSuggestionRequest = async (method, params, onRequestId) => {
-      if (generation !== this.#generationToken) throw new Error("Native generation changed");
-      const reply =
-        onRequestId !== undefined && this.#host.requestWithId !== undefined
-          ? await this.#host.requestWithId(method, params, onRequestId)
-          : await this.#host.request(method, params);
-      if (generation !== this.#generationToken) throw new Error("Native generation changed");
-      return reply;
-    };
-    try {
-      const refreshing = this.#host.refreshBeforeRequest?.();
-      if (refreshing) await refreshing;
-      await this.#suggestions.requestSuggestion(input.threadId, request);
-    } catch {
-      // Suggestions are optional; never fail the client gesture.
-    }
+    if (input.action === "subscribe") this.#suggestions.subscribe(input.threadId);
+    else this.#suggestions.unsubscribe(input.threadId);
     return { result: {} };
+  }
+
+  async #sendSuggestionRequest(
+    method: string,
+    params: JsonObject,
+    onRequestId?: (id: string | number) => void,
+  ): Promise<NativeClientReply> {
+    const generation = this.#generationToken;
+    const refreshing = this.#host.refreshBeforeRequest?.();
+    if (refreshing) {
+      try {
+        await refreshing;
+      } catch {
+        return { error: { code: -32090, message: "Native Codex is unavailable" } };
+      }
+    }
+    if (generation !== this.#generationToken) throw new Error("Native generation changed");
+    const reply =
+      onRequestId !== undefined && this.#host.requestWithId !== undefined
+        ? await this.#host.requestWithId(method, params, onRequestId)
+        : await this.#host.request(method, params);
+    if (generation !== this.#generationToken) throw new Error("Native generation changed");
+    return reply;
   }
 
   async request(method: string, params: JsonObject): Promise<NativeClientReply> {

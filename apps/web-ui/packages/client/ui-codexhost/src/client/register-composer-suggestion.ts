@@ -5,7 +5,10 @@ import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type {} from "@deepseek-ai/dsh-client-ui-slots";
-import { COMPOSER_SUGGESTION_EVENT } from "@codexhost/shared-contracts/constants";
+import {
+  COMPOSER_SUGGESTION_EVENT,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+} from "@codexhost/shared-contracts/constants";
 import { ComposerSuggestion, ComposerSuggestionSetting } from "./ComposerSuggestion.tsx";
 import { clearAllComposerSuggestions, setComposerSuggestion } from "./composer-suggestions.ts";
 
@@ -24,6 +27,15 @@ export function registerComposerSuggestion(ctx: ClientContext, namespace: "codex
         clearAllComposerSuggestions();
       }),
     "ui-codexhost: clear composer suggestions on reconnect",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, (payload?: { harnessId?: string }) => {
+        if (payload?.harnessId === undefined || payload.harnessId === "codex") {
+          clearAllComposerSuggestions();
+        }
+      }),
+    "ui-codexhost: clear composer suggestions on account change",
   );
   ctx.slots.inject("conversation.input.suggestion", () =>
     ctx.slots.register(

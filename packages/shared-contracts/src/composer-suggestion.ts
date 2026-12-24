@@ -8,9 +8,10 @@ const identifierSchema = z.string().refine((value) => value.trim().length > 0, {
   message: "Identifier must not be empty or whitespace",
 });
 
+/** Eligibility subscription only; the Runtime owns generation timing. */
 export const composerSuggestionParamsSchema = z.discriminatedUnion("action", [
-  z.strictObject({ threadId: identifierSchema, action: z.literal("request") }),
-  z.strictObject({ threadId: identifierSchema, action: z.literal("cancel") }),
+  z.strictObject({ threadId: identifierSchema, action: z.literal("subscribe") }),
+  z.strictObject({ threadId: identifierSchema, action: z.literal("unsubscribe") }),
 ]);
 export type ComposerSuggestionParams = z.infer<typeof composerSuggestionParamsSchema>;
 

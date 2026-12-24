@@ -6,6 +6,7 @@ import {
   ComposerSuggestions,
   type ComposerSuggestionRequest,
 } from "../src/codex-runtime/composer-suggestions.js";
+import { OfficialRequestBroker } from "../src/official-request-broker.js";
 
 type Handler = (params: JsonObject) => unknown;
 
@@ -18,10 +19,6 @@ function sourceHandlers(): Record<string, Handler> {
         status: { type: "idle" },
         turns: [],
       },
-    }),
-    "thread/turns/list": () => ({
-      data: [{ id: "turn-1", status: "completed" }],
-      nextCursor: null,
     }),
     "thread/queue/list": () => ({ data: [] }),
   };
@@ -62,20 +59,41 @@ function setup(
   };
   const suggestions = new ComposerSuggestions({
     publish: (suggestion) => published.push(suggestion),
+    request,
     timeoutMs,
   });
   return { suggestions, request, calls, published };
 }
 
-it("projects a supported native prediction and reuses it for the same Turn", async () => {
-  const { suggestions, request, calls, published } = setup({
+function completeTurn(
+  suggestions: ComposerSuggestions,
+  turnId = "turn-1",
+  status = "completed",
+): void {
+  suggestions.observeMessage("turn/completed", {
+    threadId: "thread-1",
+    turn: { id: turnId, status },
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+it("projects a supported native prediction after a subscribed Turn completes and reuses its cache", async () => {
+  const { suggestions, calls, published } = setup({
     ...sourceHandlers(),
     "thread/prediction/request": () => ({}),
   });
-  await suggestions.requestSuggestion("thread-1", request);
+  suggestions.subscribe("thread-1");
+  expect(calls).toEqual([]);
+
+  completeTurn(suggestions);
+  await vi.waitFor(() =>
+    expect(calls.map((call) => call.method)).toContain("thread/prediction/request"),
+  );
   expect(calls.map((call) => call.method)).toEqual([
     "thread/read",
-    "thread/turns/list",
     "thread/queue/list",
     "thread/prediction/request",
   ]);
@@ -91,17 +109,13 @@ it("projects a supported native prediction and reuses it for the same Turn", asy
   ]);
 
   const before = calls.length;
-  await suggestions.requestSuggestion("thread-1", request);
-  expect(calls.slice(before).map((call) => call.method)).toEqual([
-    "thread/read",
-    "thread/turns/list",
-    "thread/queue/list",
-  ]);
-  expect(published).toHaveLength(2);
+  completeTurn(suggestions);
+  await vi.waitFor(() => expect(published).toHaveLength(2));
+  expect(calls).toHaveLength(before);
 });
 
 it("falls back to sampling when prediction is unsupported and decodes fenced JSON", async () => {
-  const { suggestions, request, calls, published } = setup({
+  const { suggestions, calls, published } = setup({
     ...sourceHandlers(),
     "thread/prediction/request": () => ({ error: { code: -32601, message: "Unknown method" } }),
     "thread/sample": () => ({
@@ -110,8 +124,9 @@ it("falls back to sampling when prediction is unsupported and decodes fenced JSO
       text: '```json\n{"suggestion":"Run the focused tests"}\n```',
     }),
   });
-  await suggestions.requestSuggestion("thread-1", request);
-  expect(calls.some((call) => call.method === "thread/sample")).toBe(true);
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() => expect(calls.some((call) => call.method === "thread/sample")).toBe(true));
   const sample = calls.find((call) => call.method === "thread/sample");
   expect(sample?.params).toMatchObject({
     threadId: "thread-1",
@@ -143,11 +158,16 @@ it("silently gives up when sampling is unsupported and skips null suggestions", 
       text: '{"suggestion":null}',
     }),
   });
-  await nullSuggestion.suggestions.requestSuggestion("thread-1", nullSuggestion.request);
+  nullSuggestion.suggestions.subscribe("thread-1");
+  completeTurn(nullSuggestion.suggestions);
+  await vi.waitFor(() =>
+    expect(nullSuggestion.calls.some((call) => call.method === "thread/sample")).toBe(true),
+  );
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(nullSuggestion.published).toEqual([]);
-  // The empty result is cached for this Turn, so a repeat never re-samples.
-  await nullSuggestion.suggestions.requestSuggestion("thread-1", nullSuggestion.request);
+  // The empty result is cached for this Turn, so a duplicate completion never re-samples.
+  completeTurn(nullSuggestion.suggestions);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   expect(nullSuggestion.calls.filter((call) => call.method === "thread/sample")).toHaveLength(1);
 
   const unsupported = setup({
@@ -155,9 +175,50 @@ it("silently gives up when sampling is unsupported and skips null suggestions", 
     "thread/prediction/request": () => ({ error: { code: -32601, message: "Unknown method" } }),
     "thread/sample": () => ({ error: { code: -32601, message: "Unknown method" } }),
   });
-  await unsupported.suggestions.requestSuggestion("thread-1", unsupported.request);
+  unsupported.suggestions.subscribe("thread-1");
+  completeTurn(unsupported.suggestions);
+  await vi.waitFor(() =>
+    expect(unsupported.calls.some((call) => call.method === "thread/sample")).toBe(true),
+  );
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(unsupported.published).toEqual([]);
+});
+
+it("does not generate for unsubscribed or unsuccessful Turn completions", async () => {
+  const { suggestions, calls, published } = setup({
+    ...sourceHandlers(),
+    "thread/prediction/request": () => ({}),
+  });
+  completeTurn(suggestions);
+  completeTurn(suggestions, "turn-2", "interrupted");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(calls).toEqual([]);
+  expect(published).toEqual([]);
+
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions, "turn-3", "failed");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(calls).toEqual([]);
+});
+
+it("does not backfill an old Turn when subscribing after completion", async () => {
+  const { suggestions, calls, published } = setup({
+    ...sourceHandlers(),
+    "thread/prediction/request": () => ({}),
+  });
+  completeTurn(suggestions);
+  suggestions.subscribe("thread-1");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(calls).toEqual([]);
+  expect(published).toEqual([]);
+
+  completeTurn(suggestions, "turn-2");
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual({
+      method: "thread/prediction/request",
+      params: { threadId: "thread-1", sourceTurnId: "turn-2" },
+    }),
+  );
 });
 
 it("cancels an in-flight sample when a new Turn starts and drops its late result", async () => {
@@ -165,13 +226,14 @@ it("cancels an in-flight sample when a new Turn starts and drops its late result
   const pending = new Promise<unknown>((resolve) => {
     resolveSample = resolve;
   });
-  const { suggestions, request, calls, published } = setup({
+  const { suggestions, calls, published } = setup({
     ...sourceHandlers(),
     "thread/prediction/request": () => ({ error: { code: -32601, message: "Unknown method" } }),
     "thread/sample": () => pending,
   });
-  await suggestions.requestSuggestion("thread-1", request);
-  expect(calls.some((call) => call.method === "thread/sample")).toBe(true);
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() => expect(calls.some((call) => call.method === "thread/sample")).toBe(true));
 
   suggestions.observeMessage("turn/started", { threadId: "thread-1", turn: { id: "turn-2" } });
   await vi.waitFor(() =>
@@ -185,10 +247,71 @@ it("cancels an in-flight sample when a new Turn starts and drops its late result
   expect(published).toEqual([]);
 });
 
+it("cancels an in-flight sample and clears the cache when a message is queued", async () => {
+  let resolveSample!: (value: unknown) => void;
+  const pending = new Promise<unknown>((resolve) => {
+    resolveSample = resolve;
+  });
+  const { suggestions, calls, published } = setup({
+    ...sourceHandlers(),
+    "thread/prediction/request": () => ({ error: { code: -32601, message: "Unknown method" } }),
+    "thread/sample": () => pending,
+  });
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() => expect(calls.some((call) => call.method === "thread/sample")).toBe(true));
+
+  suggestions.observeMessage("thread/queue/updated", {
+    threadId: "thread-1",
+    data: [{ id: "queued-1" }],
+  });
+  expect(calls).toContainEqual({
+    method: "thread/sample/cancel",
+    params: { requestId: "codexhost:official:sample-1" },
+  });
+  resolveSample({ responseId: "response-1", sourceTurnId: "turn-1", text: '{"suggestion":"Old"}' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(published).toEqual([]);
+
+  completeTurn(suggestions);
+  await vi.waitFor(() =>
+    expect(calls.filter((call) => call.method === "thread/sample")).toHaveLength(2),
+  );
+});
+
+it("unsubscribing cancels an in-flight sample and clears the cache", async () => {
+  let resolveSample!: (value: unknown) => void;
+  const pending = new Promise<unknown>((resolve) => {
+    resolveSample = resolve;
+  });
+  const { suggestions, calls, published } = setup({
+    ...sourceHandlers(),
+    "thread/prediction/request": () => ({ error: { code: -32601, message: "Unknown method" } }),
+    "thread/sample": () => pending,
+  });
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() => expect(calls.some((call) => call.method === "thread/sample")).toBe(true));
+  suggestions.unsubscribe("thread-1");
+  expect(calls).toContainEqual({
+    method: "thread/sample/cancel",
+    params: { requestId: "codexhost:official:sample-1" },
+  });
+  resolveSample({ responseId: "response-1", sourceTurnId: "turn-1", text: '{"suggestion":"Old"}' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(published).toEqual([]);
+
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() =>
+    expect(calls.filter((call) => call.method === "thread/sample")).toHaveLength(2),
+  );
+});
+
 it("cancels a timed-out sample", async () => {
   vi.useFakeTimers();
   try {
-    const { suggestions, request, calls } = setup(
+    const { suggestions, calls } = setup(
       {
         ...sourceHandlers(),
         "thread/prediction/request": () => ({ error: { code: -32601, message: "Unknown method" } }),
@@ -196,7 +319,10 @@ it("cancels a timed-out sample", async () => {
       },
       30,
     );
-    await suggestions.requestSuggestion("thread-1", request);
+    suggestions.subscribe("thread-1");
+    completeTurn(suggestions);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.some((call) => call.method === "thread/sample")).toBe(true);
     await vi.advanceTimersByTimeAsync(31);
     expect(calls).toContainEqual({
       method: "thread/sample/cancel",
@@ -207,12 +333,87 @@ it("cancels a timed-out sample", async () => {
   }
 });
 
-it("clears pending predictions and cached results on account changes and explicit cancel", async () => {
-  const { suggestions, request, calls, published } = setup({
+it("cancels a sample after the OfficialRequestBroker times out first", async () => {
+  const sent: JsonObject[] = [];
+  let nextId = 0;
+  const broker = new OfficialRequestBroker({
+    timeoutMs: 20,
+    nextId: () => `codexhost:official:${String(++nextId)}`,
+    send: async (request) => {
+      sent.push(request);
+      const method = request.method;
+      const id = request.id;
+      if (typeof id !== "string") return;
+      if (method === "thread/sample") return;
+      if (method === "thread/prediction/request") {
+        queueMicrotask(() =>
+          broker.handle({ id, error: { code: -32601, message: "Unknown method" } }),
+        );
+        return;
+      }
+      const result =
+        method === "thread/read"
+          ? {
+              thread: {
+                id: "thread-1",
+                modelProvider: "openai",
+                status: { type: "idle" },
+                turns: [],
+              },
+            }
+          : method === "thread/queue/list"
+            ? { data: [] }
+            : {};
+      queueMicrotask(() => broker.handle({ id, result }));
+    },
+  });
+  const request: ComposerSuggestionRequest = async (method, params, onRequestId) => {
+    try {
+      const reply = await broker.request(method, params, false, onRequestId);
+      const error = reply.error;
+      if (isRecord(error) && typeof error.code === "number" && typeof error.message === "string") {
+        return { error: { code: error.code, message: error.message } };
+      }
+      return { result: reply.result ?? null };
+    } catch (error) {
+      return {
+        error: {
+          code: -32603,
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
+  };
+  const published: ComposerSuggestion[] = [];
+  const suggestions = new ComposerSuggestions({
+    publish: (suggestion) => published.push(suggestion),
+    request,
+    timeoutMs: 500,
+  });
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() => expect(sent.some((frame) => frame.method === "thread/sample")).toBe(true));
+  const sample = sent.find((frame) => frame.method === "thread/sample");
+  await vi.waitFor(() =>
+    expect(sent).toContainEqual({
+      id: expect.any(String),
+      method: "thread/sample/cancel",
+      params: { requestId: sample?.id },
+    }),
+  );
+  expect(published).toEqual([]);
+});
+
+it("clears pending predictions and cached results on account changes", async () => {
+  const { suggestions, calls, published } = setup({
     ...sourceHandlers(),
     "thread/prediction/request": () => ({}),
   });
-  await suggestions.requestSuggestion("thread-1", request);
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() =>
+    expect(calls.some((call) => call.method === "thread/prediction/request")).toBe(true),
+  );
   suggestions.observeMessage("account/updated", {});
   suggestions.observeMessage("thread/prediction/updated", {
     threadId: "thread-1",
@@ -221,31 +422,28 @@ it("clears pending predictions and cached results on account changes and explici
   });
   expect(published).toEqual([]);
 
-  const before = calls.length;
-  await suggestions.requestSuggestion("thread-1", request);
-  expect(calls.filter((call) => call.method === "thread/prediction/request").length).toBe(2);
-  expect(calls.slice(before).map((call) => call.method)).toContain("thread/prediction/request");
-
+  completeTurn(suggestions);
+  await vi.waitFor(() =>
+    expect(calls.filter((call) => call.method === "thread/prediction/request").length).toBe(2),
+  );
   suggestions.observeMessage("thread/prediction/updated", {
     threadId: "thread-1",
     sourceTurnId: "turn-1",
     result: { type: "completed", text: "First" },
   });
   expect(published).toHaveLength(1);
-  suggestions.cancel("thread-1");
-  const afterCancel = calls.length;
-  await suggestions.requestSuggestion("thread-1", request);
-  expect(calls.slice(afterCancel).map((call) => call.method)).toContain(
-    "thread/prediction/request",
-  );
 });
 
 it("ignores prediction updates whose Turn does not match the pending request", async () => {
-  const { suggestions, request, published } = setup({
+  const { suggestions, calls, published } = setup({
     ...sourceHandlers(),
     "thread/prediction/request": () => ({}),
   });
-  await suggestions.requestSuggestion("thread-1", request);
+  suggestions.subscribe("thread-1");
+  completeTurn(suggestions);
+  await vi.waitFor(() =>
+    expect(calls.some((call) => call.method === "thread/prediction/request")).toBe(true),
+  );
   suggestions.observeMessage("thread/prediction/updated", {
     threadId: "thread-1",
     sourceTurnId: "other-turn",

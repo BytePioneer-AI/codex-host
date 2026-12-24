@@ -1,6 +1,6 @@
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { ClientChannelEvent } from "@codexhost/shared-contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
@@ -18,14 +18,11 @@ function sourceReply(method: string): NativeClientReply | undefined {
       },
     };
   }
-  if (method === "thread/turns/list") {
-    return { result: { data: [{ id: "turn-1", status: "completed" }], nextCursor: null } };
-  }
   if (method === "thread/queue/list") return { result: { data: [] } };
   return undefined;
 }
 
-it("projects native prediction updates as composer-suggestion events without thread invalidation", async () => {
+it("projects native prediction updates as composer-suggestion events after a subscribed Turn completes", async () => {
   const events = new ClientChannelEvents();
   const received: ClientChannelEvent[] = [];
   events.subscribe((event) => received.push(event));
@@ -42,8 +39,15 @@ it("projects native prediction updates as composer-suggestion events without thr
     respond: async () => {},
   });
 
-  await channel.composerSuggestion({ threadId: "native-thread", action: "request" });
-  expect(requests.map((entry) => entry.method)).toContain("thread/prediction/request");
+  await channel.composerSuggestion({ threadId: "native-thread", action: "subscribe" });
+  expect(requests).toEqual([]);
+  channel.observeMessage({
+    method: "turn/completed",
+    params: { threadId: "native-thread", turn: { id: "turn-1", status: "completed" } },
+  });
+  await vi.waitFor(() =>
+    expect(requests.map((entry) => entry.method)).toContain("thread/prediction/request"),
+  );
   channel.observeMessage({
     method: "thread/prediction/updated",
     params: {
@@ -56,16 +60,15 @@ it("projects native prediction updates as composer-suggestion events without thr
   expect(suggestionEvents).toEqual([
     {
       type: "composer-suggestion",
-      cursor: { epoch: events.epoch, sequence: 0 },
+      cursor: events.cursor,
       threadId: "native-thread",
       sourceTurnId: "turn-1",
       text: "Next step",
     },
   ]);
-  expect(received.filter((event) => event.type === "changed")).toEqual([]);
 });
 
-it("uses the native request id to cancel an in-flight sample", async () => {
+it("uses the native request id to cancel an in-flight sample on unsubscribe", async () => {
   const events = new ClientChannelEvents();
   const requests: Array<{ method: string; params: JsonObject }> = [];
   let sample: ((value: NativeClientReply) => void) | undefined;
@@ -91,9 +94,13 @@ it("uses the native request id to cancel an in-flight sample", async () => {
     respond: async () => {},
   });
 
-  await channel.composerSuggestion({ threadId: "native-thread", action: "request" });
-  await channel.composerSuggestion({ threadId: "native-thread", action: "cancel" });
-  await Promise.resolve();
+  await channel.composerSuggestion({ threadId: "native-thread", action: "subscribe" });
+  channel.observeMessage({
+    method: "turn/completed",
+    params: { threadId: "native-thread", turn: { id: "turn-1", status: "completed" } },
+  });
+  await vi.waitFor(() => expect(sample).toBeDefined());
+  await channel.composerSuggestion({ threadId: "native-thread", action: "unsubscribe" });
   expect(requests).toContainEqual({
     method: "thread/sample/cancel",
     params: { requestId: "codexhost:official:sample-id" },

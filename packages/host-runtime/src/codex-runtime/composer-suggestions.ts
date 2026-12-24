@@ -24,10 +24,10 @@ interface Attempt {
 
 interface Pending {
   readonly token: number;
-  request: ComposerSuggestionRequest;
   kind: "resolving" | "prediction" | "sample";
-  sourceTurnId?: string;
+  readonly sourceTurnId: string;
   requestId?: string | number;
+  cancelSent?: boolean;
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -53,72 +53,39 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   timer.unref?.();
 }
 
-/** Per-Thread native composer suggestions: native prediction when supported, otherwise sampling. */
+/**
+ * Per-Thread native composer suggestions: subscribed Threads trigger generation on
+ * successful Turn completion, using native prediction when supported and sampling otherwise.
+ */
 export class ComposerSuggestions {
   readonly #publish: (suggestion: ComposerSuggestion) => void;
+  readonly #request: ComposerSuggestionRequest;
   readonly #isBusy: (threadId: string) => boolean;
   readonly #timeoutMs: number;
+  readonly #subscribed = new Set<string>();
   readonly #attempts = new Map<string, Attempt>();
   readonly #pending = new Map<string, Pending>();
   #token = 0;
 
   constructor(options: {
     readonly publish: (suggestion: ComposerSuggestion) => void;
+    readonly request: ComposerSuggestionRequest;
     readonly isBusy?: (threadId: string) => boolean;
     readonly timeoutMs?: number;
   }) {
     this.#publish = options.publish;
+    this.#request = options.request;
     this.#isBusy = options.isBusy ?? (() => false);
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async requestSuggestion(threadId: string, request: ComposerSuggestionRequest): Promise<void> {
-    if (this.#pending.has(threadId)) return;
-    const token = ++this.#token;
-    const entry: Pending = { token, request, kind: "resolving" };
-    this.#pending.set(threadId, entry);
-    const current = (): boolean => {
-      const active = this.#pending.get(threadId);
-      return active !== undefined && active === entry;
-    };
-    let source: { sourceTurnId: string; openai: boolean } | undefined;
-    try {
-      source = await this.#resolveSource(threadId, request);
-    } catch {
-      source = undefined;
-    }
-    if (!current()) return;
-    if (!source) {
-      this.#pending.delete(threadId);
-      return;
-    }
-    const { sourceTurnId, openai } = source;
-    const attempt = this.#attempts.get(threadId);
-    if (attempt?.sourceTurnId === sourceTurnId) {
-      this.#pending.delete(threadId);
-      if (attempt.text !== null) this.#publishText(threadId, sourceTurnId, attempt.text);
-      return;
-    }
-    entry.sourceTurnId = sourceTurnId;
-    entry.kind = "prediction";
-    entry.timer = setTimeout(() => {
-      if (current()) this.#pending.delete(threadId);
-    }, this.#timeoutMs);
-    unrefTimer(entry.timer);
-    let prediction: Reply;
-    try {
-      prediction = await request("thread/prediction/request", { threadId, sourceTurnId });
-    } catch {
-      prediction = { error: { code: -32603, message: "Native prediction request failed" } };
-    }
-    if (!current()) return;
-    if (!("error" in prediction)) return;
-    clearTimeout(entry.timer);
-    entry.timer = undefined;
-    void this.#sample(threadId, sourceTurnId, openai, entry, current, request);
+  /** Subscribes a Thread for future successful Turn completions; never backfills an old Turn. */
+  subscribe(threadId: string): void {
+    this.#subscribed.add(threadId);
   }
 
-  cancel(threadId: string): void {
+  unsubscribe(threadId: string): void {
+    this.#subscribed.delete(threadId);
     this.#invalidate(threadId);
   }
 
@@ -127,6 +94,7 @@ export class ComposerSuggestions {
   }
 
   forget(threadId: string): void {
+    this.#subscribed.delete(threadId);
     this.#invalidate(threadId);
   }
 
@@ -140,6 +108,7 @@ export class ComposerSuggestions {
       this.#predictionUpdated(params);
       return;
     }
+    if (method === "thread/sample/textDelta") return;
     if (
       method === "account/updated" ||
       (method === "account/login/completed" && params.success === true)
@@ -153,11 +122,11 @@ export class ComposerSuggestions {
       this.forget(threadId);
       return;
     }
-    if (
-      method === "turn/started" ||
-      method === "turn/completed" ||
-      method.startsWith("thread/queue/")
-    ) {
+    if (method === "turn/completed") {
+      this.#turnCompleted(threadId, params);
+      return;
+    }
+    if (method === "turn/started" || method.startsWith("thread/queue/")) {
       this.invalidateThread(threadId);
       return;
     }
@@ -170,16 +139,70 @@ export class ComposerSuggestions {
     }
   }
 
+  #turnCompleted(threadId: string, params: JsonObject): void {
+    const turn = isRecord(params.turn) ? params.turn : undefined;
+    const sourceTurnId = stringValue(turn?.id);
+    const completed = turn?.status === "completed" && sourceTurnId !== undefined;
+    const cached = this.#attempts.get(threadId);
+    this.#cancelPending(threadId);
+    if (!completed || !this.#subscribed.has(threadId)) {
+      this.#attempts.delete(threadId);
+      return;
+    }
+    if (cached?.sourceTurnId === sourceTurnId) {
+      if (cached.text !== null) this.#publishText(threadId, sourceTurnId, cached.text);
+      return;
+    }
+    this.#attempts.delete(threadId);
+    void this.#generate(threadId, sourceTurnId);
+  }
+
+  async #generate(threadId: string, sourceTurnId: string): Promise<void> {
+    if (this.#pending.has(threadId)) return;
+    const token = ++this.#token;
+    const entry: Pending = { token, kind: "resolving", sourceTurnId };
+    this.#pending.set(threadId, entry);
+    const current = (): boolean => {
+      const active = this.#pending.get(threadId);
+      return active !== undefined && active === entry;
+    };
+    let openai: boolean | undefined;
+    try {
+      openai = await this.#resolveSource(threadId, sourceTurnId);
+    } catch {
+      openai = undefined;
+    }
+    if (!current()) return;
+    if (openai === undefined) {
+      this.#pending.delete(threadId);
+      return;
+    }
+    entry.kind = "prediction";
+    entry.timer = setTimeout(() => {
+      if (current()) this.#pending.delete(threadId);
+    }, this.#timeoutMs);
+    unrefTimer(entry.timer);
+    let prediction: Reply;
+    try {
+      prediction = await this.#request("thread/prediction/request", { threadId, sourceTurnId });
+    } catch {
+      prediction = { error: { code: -32603, message: "Native prediction request failed" } };
+    }
+    if (!current()) return;
+    if (!("error" in prediction)) return;
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    void this.#sample(threadId, sourceTurnId, openai, entry, current);
+  }
+
   async #sample(
     threadId: string,
     sourceTurnId: string,
     openai: boolean,
     entry: Pending,
     current: () => boolean,
-    request: ComposerSuggestionRequest,
   ): Promise<void> {
     entry.kind = "sample";
-    entry.request = request;
     entry.timer = setTimeout(() => {
       if (current()) this.#cancelPending(threadId);
     }, this.#timeoutMs);
@@ -199,9 +222,9 @@ export class ComposerSuggestions {
     };
     let reply: Reply;
     try {
-      reply = await request("thread/sample", params, (id) => {
+      reply = await this.#request("thread/sample", params, (id) => {
         if (current()) entry.requestId = id;
-        else this.#sendCancel(request, id);
+        else this.#cancelSample(entry, id);
       });
     } catch {
       reply = { error: { code: -32603, message: "Native suggestion sample failed" } };
@@ -209,8 +232,14 @@ export class ComposerSuggestions {
     if (!current()) return;
     clearTimeout(entry.timer);
     entry.timer = undefined;
+    if ("error" in reply) {
+      // The broker may reject before the coordinator deadline with an unknown
+      // outcome; cancel the native sample so it cannot keep running untracked.
+      if (entry.requestId !== undefined) this.#cancelSample(entry, entry.requestId);
+      this.#pending.delete(threadId);
+      return;
+    }
     this.#pending.delete(threadId);
-    if ("error" in reply) return;
     const value = replyObject(reply);
     if (!value || value.sourceTurnId !== sourceTurnId) return;
     const text = this.#decodeSampleText(value.text);
@@ -279,23 +308,24 @@ export class ComposerSuggestions {
     this.#pending.delete(threadId);
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     if (entry.kind === "sample" && entry.requestId !== undefined) {
-      this.#sendCancel(entry.request, entry.requestId);
+      this.#cancelSample(entry, entry.requestId);
     }
   }
 
-  #sendCancel(request: ComposerSuggestionRequest, requestId: string | number): void {
+  #cancelSample(entry: Pending, requestId: string | number): void {
+    if (entry.cancelSent) return;
+    entry.cancelSent = true;
     try {
-      void Promise.resolve(request("thread/sample/cancel", { requestId })).catch(() => undefined);
+      void Promise.resolve(this.#request("thread/sample/cancel", { requestId })).catch(
+        () => undefined,
+      );
     } catch {
       // Best-effort cancellation; a retired native connection ignores it.
     }
   }
 
-  async #resolveSource(
-    threadId: string,
-    request: ComposerSuggestionRequest,
-  ): Promise<{ sourceTurnId: string; openai: boolean } | undefined> {
-    const read = await request("thread/read", { threadId, includeTurns: false });
+  async #resolveSource(threadId: string, sourceTurnId: string): Promise<boolean | undefined> {
+    const read = await this.#request("thread/read", { threadId, includeTurns: false });
     if ("error" in read) return undefined;
     const thread = replyThread(read);
     if (!thread || thread.id !== threadId) return undefined;
@@ -311,52 +341,17 @@ export class ComposerSuggestions {
       thread.canAcceptDirectInput === false
     )
       return undefined;
-    const status = isRecord(thread.status) ? thread.status.type : undefined;
-    if (status !== "idle" && status !== "notLoaded") return undefined;
-    const last = await this.#latestTurn(threadId, thread, request);
-    if (
-      !isRecord(last) ||
-      last.status !== "completed" ||
-      typeof last.id !== "string" ||
-      last.id.length === 0
-    )
-      return undefined;
-    const queue = await request("thread/queue/list", { threadId, limit: 1 });
+    if (Array.isArray(thread.turns) && thread.turns.length > 0) {
+      const latest = thread.turns.at(-1);
+      if (!isRecord(latest) || latest.id !== sourceTurnId || latest.status !== "completed")
+        return undefined;
+    }
+    // turn/completed can arrive while the Thread still reports active; the
+    // notification already confirmed this Turn completed successfully.
+    const queue = await this.#request("thread/queue/list", { threadId, limit: 1 });
     if ("error" in queue) return undefined;
     const queued = replyObject(queue);
     if (!queued || !Array.isArray(queued.data) || queued.data.length > 0) return undefined;
-    return { sourceTurnId: last.id, openai: thread.modelProvider === "openai" };
-  }
-
-  async #latestTurn(
-    threadId: string,
-    thread: Record<string, unknown>,
-    request: ComposerSuggestionRequest,
-  ): Promise<unknown> {
-    if (Array.isArray(thread.turns) && thread.turns.length > 0) return thread.turns.at(-1);
-    const page = await request("thread/turns/list", {
-      threadId,
-      cursor: null,
-      limit: 1,
-      sortDirection: "desc",
-      itemsView: "notLoaded",
-    });
-    if ("error" in page) {
-      const unsupported =
-        page.error.code === -32601 ||
-        page.error.code === -32602 ||
-        (page.error.code === -32600 &&
-          /unknown variant.*thread\/turns\/list/u.test(page.error.message));
-      if (!unsupported) return undefined;
-      const full = await request("thread/read", { threadId, includeTurns: true });
-      if ("error" in full) return undefined;
-      const fullThread = replyThread(full);
-      if (!fullThread || fullThread.id !== threadId || !Array.isArray(fullThread.turns))
-        return undefined;
-      return fullThread.turns.at(-1);
-    }
-    const data = replyObject(page)?.data;
-    if (!Array.isArray(data)) return undefined;
-    return data[0];
+    return thread.modelProvider === "openai";
   }
 }

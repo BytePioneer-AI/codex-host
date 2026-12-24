@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { SettingsRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -6,9 +6,9 @@ import {
   clearComposerSuggestion,
   composerSuggestionFor,
   composerSuggestionsEnabled,
-  requestComposerSuggestion,
   setComposerSuggestionsEnabled,
   subscribeComposerSuggestions,
+  updateComposerSuggestionSubscription,
 } from "./composer-suggestions.ts";
 import css from "./ComposerSuggestion.module.css";
 
@@ -71,87 +71,41 @@ export function ComposerSuggestion({
   const harness = useProjection("harnessIdentity");
   const connection = useProjection("nativeConnection");
   const local = !threadId.startsWith("web-remote:");
-  const blocked =
-    locked ||
-    running ||
-    submitting ||
-    (connection !== undefined && connection?.state !== "connected") ||
-    !open ||
-    harness?.id !== "codex" ||
-    !local;
+  const sessionReady =
+    open &&
+    harness?.id === "codex" &&
+    local &&
+    (connection === undefined || connection?.state === "connected");
+  // Keep the Runtime subscription across active Turns: turn/completed reaches
+  // the Runtime before the UI can observe running=false, so the subscription
+  // must survive the run for completion to trigger generation.
+  const subscribed = enabled && visiblePage && sessionReady && !locked;
+  const blocked = !sessionReady || locked || running || submitting;
   const [dismissedTurn, setDismissedTurn] = useState<string | null>(null);
-
-  const observedThread = useRef(threadId);
-  const wasRunning = useRef(running);
-  const pendingFinish = useRef(false);
-  const requested = useRef(false);
-  const previousEnabled = useRef(enabled);
 
   useEffect(() => {
     setDismissedTurn(null);
   }, [threadId]);
 
   useEffect(() => {
-    if (previousEnabled.current && !enabled) {
-      pendingFinish.current = false;
-      clearComposerSuggestion(threadId);
-      void requestComposerSuggestion(threadId, "cancel");
-    }
-    previousEnabled.current = enabled;
-  }, [enabled, threadId]);
-
-  useEffect(() => {
-    if (!enabled) return;
-    if (running) {
-      clearComposerSuggestion(threadId);
-      if (requested.current) {
-        requested.current = false;
-        void requestComposerSuggestion(threadId, "cancel");
-      }
-    }
-  }, [enabled, running, threadId]);
-
-  useEffect(() => {
-    if (!enabled || !hasQueuedMessages) return;
-    clearComposerSuggestion(threadId);
-    if (requested.current) {
-      requested.current = false;
-      void requestComposerSuggestion(threadId, "cancel");
-    }
-  }, [enabled, hasQueuedMessages, threadId]);
-
-  useEffect(() => {
-    return () => {
-      clearComposerSuggestion(threadId);
-      if (requested.current) {
-        requested.current = false;
-        if (composerSuggestionsEnabled()) {
-          void requestComposerSuggestion(threadId, "cancel");
-        }
-      }
-    };
+    return () => clearComposerSuggestion(threadId);
   }, [threadId]);
 
   useEffect(() => {
-    if (observedThread.current !== threadId) {
-      observedThread.current = threadId;
-      wasRunning.current = running;
-      pendingFinish.current = false;
-      return;
-    }
-    const finished = wasRunning.current && !running;
-    wasRunning.current = running;
-    if (running) pendingFinish.current = false;
-    else if (finished) pendingFinish.current = true;
-  }, [running, threadId]);
+    if (!enabled) clearComposerSuggestion(threadId);
+  }, [enabled, threadId]);
 
   useEffect(() => {
-    if (!pendingFinish.current || !enabled || running) return;
-    if (blocked || menuOpen || !visiblePage || composing()) return;
-    pendingFinish.current = false;
-    requested.current = true;
-    void requestComposerSuggestion(threadId, "request");
-  }, [running, enabled, blocked, menuOpen, visiblePage, composing, threadId]);
+    if (running || hasQueuedMessages) clearComposerSuggestion(threadId);
+  }, [running, hasQueuedMessages, threadId]);
+
+  useEffect(() => {
+    if (!subscribed) return;
+    void updateComposerSuggestionSubscription(threadId, "subscribe");
+    return () => {
+      void updateComposerSuggestionSubscription(threadId, "unsubscribe");
+    };
+  }, [subscribed, threadId]);
 
   const show =
     enabled &&

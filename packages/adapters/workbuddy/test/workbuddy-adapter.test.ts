@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import {
 } from "@codexhost/harness-adapter";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import {
+  codeBuddyPrimaryHistoryPath,
   codeBuddyProjectSlug,
   CodeBuddyAdapter,
   CodeBuddyError,
@@ -23,7 +24,7 @@ import {
   nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
 import { WorkBuddyAdapter } from "../src/workbuddy-adapter.js";
-import { WORKBUDDY_RUNTIME_PROFILE } from "../src/common.js";
+import { workBuddyRuntimeProfile, WORKBUDDY_RUNTIME_PROFILE } from "../src/common.js";
 
 const adapters: CodeBuddyAdapter[] = [];
 afterEach(async () => {
@@ -682,6 +683,78 @@ describe("WorkBuddy Adapter identity", () => {
       error: { code: "invalidRequest" },
     });
   });
+
+  it.each([
+    ["global", "workbuddy", "WORKBUDDY_CONFIG_DIR"],
+    ["cn", "workbuddy-cn", "WORKBUDDYCN_CONFIG_DIR"],
+  ] as const)(
+    "reads cold %s WorkBuddy history from disk without spawning a client",
+    async (distribution, harnessId, configEnvKey) => {
+      const root = await mkdtemp(path.join(tmpdir(), "wb-cold-read-"));
+      try {
+        const environment = { [configEnvKey]: root };
+        const profile = workBuddyRuntimeProfile(distribution);
+        const nativeRef = nativeSessionRefSchema.parse({
+          harnessId,
+          nativeSessionId: "wb-cold-side-chat-1",
+          formatVersion: 1,
+        });
+        const file = codeBuddyPrimaryHistoryPath(root, nativeRef, environment, profile);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(
+          file,
+          [
+            {
+              type: "message",
+              role: "user",
+              id: "wb-user-1",
+              content: [
+                { type: "input_text", text: "<side_chat_context>ctx</side_chat_context>\n\nhello" },
+              ],
+            },
+            {
+              type: "message",
+              role: "assistant",
+              id: "wb-assistant-1",
+              parentId: "wb-user-1",
+              status: "completed",
+              content: [{ type: "output_text", text: "reply" }],
+            },
+          ]
+            .map((row) => JSON.stringify(row))
+            .join("\n"),
+          "utf8",
+        );
+        const adapter = new WorkBuddyAdapter({
+          distribution,
+          environment,
+          clientFactory: () => {
+            throw new Error("readSnapshot must not create an ACP client");
+          },
+        });
+        adapters.push(adapter);
+
+        const result = await adapter.readSnapshot({ nativeRef, cwd: root });
+        if (!result.ok) throw new Error(result.error.message);
+        expect(result.value.turns).toHaveLength(1);
+        expect(result.value.turns[0]).toMatchObject({
+          nativeTurnRef: { harnessId, nativeTurnKey: "wb-user-1" },
+          checkpoint: { harnessId, checkpointId: "wb-user-1" },
+          input: [{ type: "text", text: "<side_chat_context>ctx</side_chat_context>\n\nhello" }],
+        });
+
+        const otherHarnessId = distribution === "global" ? "workbuddy-cn" : "workbuddy";
+        expect(
+          await adapter.readSnapshot({
+            cwd: root,
+            nativeRef: { ...nativeRef, harnessId: otherHarnessId },
+          }),
+        ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("rejects CodeBuddy refs instead of crossing Harness history", async () => {
     const adapter = new WorkBuddyAdapter({ clientFactory: fakeFactory() });

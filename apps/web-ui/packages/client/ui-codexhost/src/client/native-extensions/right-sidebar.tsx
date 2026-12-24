@@ -423,8 +423,12 @@ function runTabDisposerSafely(
   }
 }
 
-function formatRenderErrorMessage(error: unknown, isZh: boolean): string {
-  const fallback = isZh ? "未知错误" : "Unknown error";
+function formatRenderErrorMessage(error: unknown, locale: string): string {
+  const fallback = locale.startsWith("zh")
+    ? "未知错误"
+    : locale.startsWith("es")
+      ? "Error desconocido"
+      : "Unknown error";
   try {
     if (error instanceof Error) {
       return error.message.trim() || fallback;
@@ -460,10 +464,14 @@ function renderTabErrorState(container: HTMLElement, locale: string, error: unkn
 
   const heading = doc.createElement("p");
   heading.className = css.errorTitle;
-  heading.textContent = isZh ? "扩展面板渲染失败" : "Extension panel failed to render";
+  heading.textContent = isZh
+    ? "扩展面板渲染失败"
+    : locale.startsWith("es")
+      ? "No se pudo mostrar el panel de la extensión"
+      : "Extension panel failed to render";
   box.append(heading);
 
-  const message = formatRenderErrorMessage(error, isZh);
+  const message = formatRenderErrorMessage(error, locale);
   const detail = doc.createElement("p");
   detail.className = css.errorDetail;
   detail.textContent = message;

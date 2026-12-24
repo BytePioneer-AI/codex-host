@@ -13,7 +13,7 @@
   "command.fullscreen": "Alternar pantalla completa del panel",
   "command.noFocus": "Enfoca primero un panel de la barra lateral derecha",
   "command.noRefresh": "Esta página no se puede actualizar",
-  "command.noSession": "Selecciona una Session primero",
+  "command.noSession": "Selecciona una sesión primero",
   "command.refresh": "Actualizar página actual",
   "command.stale": "La página cambió; enfócala de nuevo",
   "command.toggle": "Mostrar u ocultar barra lateral derecha",

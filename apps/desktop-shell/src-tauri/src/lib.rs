@@ -30,6 +30,19 @@ mod windows_badge;
 mod windows_file_drop;
 mod zoom;
 
+fn menu_labels(locale: &str) -> impl Fn(&'static str, &'static str, &'static str) -> &'static str {
+    let language = locale
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    move |zh, en, es| match language.as_str() {
+        "zh" => zh,
+        "es" => es,
+        _ => en,
+    }
+}
+
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};

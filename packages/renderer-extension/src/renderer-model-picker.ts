@@ -1115,7 +1115,7 @@ export function renderRendererModelPicker(
   const pickerDisabled = isRendererModelPickerDisabled(view);
   control.trigger.disabled = pickerDisabled && !retryCatalog;
   control.trigger.toggleAttribute("data-codexhost-retry-models", retryCatalog);
-  control.fast.render(view.catalog, view.selected, pickerDisabled, locale === "zh-CN");
+  control.fast.render(view.catalog, view.selected, pickerDisabled, locale);
   control.trigger.style.paddingLeft = control.fast.button.hidden ? "8px" : "2px";
   if (control.fast.button.hidden) control.fast.button.remove();
   else if (control.fast.button.parentElement !== control.root)

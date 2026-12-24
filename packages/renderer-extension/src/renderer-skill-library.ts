@@ -103,9 +103,21 @@ export function createRendererSkillLibrary(options: {
       return {
         skills: state.result?.skills ?? [],
         ...(!state.result && state.pending
-          ? { notice: zh ? "正在加载 Skill…" : "Loading Skills…" }
+          ? {
+              notice: zh
+                ? "正在加载 Skill…"
+                : options.locale() === "es"
+                  ? "Cargando Skills…"
+                  : "Loading Skills…",
+            }
           : state.result?.complete === false
-            ? { notice: zh ? "正在发现 Skill…" : "Discovering Skills…" }
+            ? {
+                notice: zh
+                  ? "正在发现 Skill…"
+                  : options.locale() === "es"
+                    ? "Descubriendo Skills…"
+                    : "Discovering Skills…",
+              }
             : {}),
         ...(state.result?.warnings?.length ? { warning: state.result.warnings.join("\n") } : {}),
         ...(state.error ? { error: state.error } : {}),

@@ -168,17 +168,26 @@ export function questionNotificationId(
   return `codexhost-question-${hostId}-${threadId}-${turnId}-${interactionId}`;
 }
 
-function isChineseLocale(doc: Document): boolean {
-  const lang = doc.documentElement?.lang?.trim() || doc.defaultView?.navigator?.language || "";
-  return /^zh\b/iu.test(lang);
-}
-
 function questionAlertCopy(doc: Document) {
-  const zh = isChineseLocale(doc);
+  const lang = doc.documentElement?.lang?.trim() || doc.defaultView?.navigator?.language || "";
+  const locale = lang.split("-")[0]?.toLowerCase();
+  const zh = locale === "zh";
   return {
-    defaultTitle: zh ? "需要你的输入" : "Need your input",
-    waitingLabel: zh ? "等待处理" : "Waiting for your answer",
+    defaultTitle: zh
+      ? "需要你的输入"
+      : locale === "es"
+        ? "Se necesita tu respuesta"
+        : "Need your input",
+    waitingLabel: zh
+      ? "等待处理"
+      : locale === "es"
+        ? "Esperando tu respuesta"
+        : "Waiting for your answer",
     body(questionCount: number): string {
+      if (locale === "es")
+        return questionCount > 1
+          ? `Responde estas ${questionCount} preguntas para continuar.`
+          : "Responde la pregunta para continuar.";
       if (zh) {
         if (questionCount > 1) return `回答 ${questionCount} 个问题以继续。`;
         if (questionCount === 1) return "回答 1 个问题以继续。";

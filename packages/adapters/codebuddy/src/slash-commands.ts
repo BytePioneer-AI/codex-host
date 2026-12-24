@@ -78,6 +78,10 @@ export function commandCatalog(
             ...(name === "compact"
               ? {
                   localizations: {
+                    es: {
+                      label: "Compactar contexto",
+                      description: "Compacta el contexto de la conversación actual",
+                    },
                     "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
                   },
                 }

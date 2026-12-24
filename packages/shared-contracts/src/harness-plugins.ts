@@ -49,7 +49,11 @@ const documentationUrlSchema = z
   );
 
 const localizedTextSchema = z
-  .object({ en: z.string().max(4096), "zh-CN": z.string().max(4096).optional() })
+  .object({
+    en: z.string().max(4096),
+    es: z.string().max(4096).optional(),
+    "zh-CN": z.string().max(4096).optional(),
+  })
   .strict();
 
 /** Display-only instructions. Commands are copied by users, never executed from metadata. */

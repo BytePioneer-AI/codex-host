@@ -129,6 +129,8 @@ const MODE_PRESENTATION: Readonly<
     {
       label: string;
       description: string;
+      esLabel: string;
+      esDescription: string;
       zhLabel: string;
       zhDescription: string;
       dangerous?: true;
@@ -138,30 +140,41 @@ const MODE_PRESENTATION: Readonly<
   default: {
     label: "Standard",
     description: "Ask before running tools that change anything.",
+    esLabel: "Estándar",
+    esDescription: "Pide permiso antes de ejecutar herramientas que hagan cambios.",
     zhLabel: "标准",
     zhDescription: "执行任何更改前先询问。",
   },
   "auto-accept": {
     label: "Accept Edits",
     description: "Auto-accept file edits; still ask for riskier actions.",
+    esLabel: "Aceptar ediciones",
+    esDescription:
+      "Acepta automáticamente los cambios en archivos y pide permiso para acciones de mayor riesgo.",
     zhLabel: "自动接受编辑",
     zhDescription: "自动接受文件编辑；风险操作仍会询问。",
   },
   plan: {
     label: "Plan",
     description: "Research and plan only — no edits or commands.",
+    esLabel: "Planificación",
+    esDescription: "Solo investiga y planifica. No edita archivos ni ejecuta comandos.",
     zhLabel: "计划",
     zhDescription: "仅研究与制定计划，不编辑或执行命令。",
   },
   "dont-ask": {
     label: "Don't Ask",
     description: "Run without prompting, keeping the safety rails on.",
+    esLabel: "No preguntar",
+    esDescription: "Ejecuta sin preguntar y mantiene las restricciones de seguridad.",
     zhLabel: "不再询问",
     zhDescription: "不提示直接运行，保留安全限制。",
   },
   bypass: {
     label: "Bypass Permissions",
     description: "Skip every permission check (use with care).",
+    esLabel: "Omitir controles de permisos",
+    esDescription: "Omite todas las comprobaciones de permisos. Úsalo con precaución.",
     zhLabel: "跳过权限确认",
     zhDescription: "跳过所有权限检查（请谨慎使用）。",
     dangerous: true,
@@ -192,6 +205,7 @@ export function commandCodePermissionModes(
       ...(presentation
         ? {
             localizations: {
+              es: { label: presentation.esLabel, description: presentation.esDescription },
               "zh-CN": {
                 label: presentation.zhLabel,
                 description: presentation.zhDescription,

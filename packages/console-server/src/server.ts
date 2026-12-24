@@ -274,6 +274,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const spanish = /^\s*es\b/iu.test(request.headers["accept-language"] ?? "");
     if (!allowedHost(request.headers.host, port)) {
       sendJson(response, 421, { error: "Unexpected Host" });
       return;
@@ -392,7 +393,9 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
     }
     if (route === "POST /api/stop") {
       if (stopping) {
-        sendJson(response, 409, { error: "正在停止 codexhost" });
+        sendJson(response, 409, {
+          error: spanish ? "Se está deteniendo codexhost" : "正在停止 codexhost",
+        });
         return;
       }
       const command = serviceCommand(options.installation, "stop");
@@ -436,6 +439,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
           options.paths.dataDirectory,
           body.method,
           args as Record<string, unknown>,
+          spanish,
         ),
       );
       return;

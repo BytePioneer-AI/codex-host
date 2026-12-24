@@ -19,6 +19,7 @@ interface WorkBuddyProduct {
 
 const applicationNotice = {
   en: "These are WorkBuddy desktop app versions. Its bundled CLI updates with the app. Download the official installer, complete installation, then reopen Connections to verify the version. Existing sessions keep their running CLI.",
+  es: "Aquí se muestra la versión de la aplicación de escritorio WorkBuddy; la CLI integrada se actualiza con la aplicación. Descarga el instalador oficial, completa la instalación y vuelve a abrir la página de conexión para confirmar la versión. Las sesiones existentes seguirán usando la CLI en ejecución.",
   "zh-CN":
     "此处显示 WorkBuddy 桌面应用版本，内置 CLI 随应用更新。请下载官方安装包并完成安装，再重新打开连接页确认版本。已有会话继续使用运行中的 CLI。",
 };
@@ -67,6 +68,7 @@ export function createWorkBuddyInstallation(
         canUpdate: false,
         notice: {
           en: "This is a custom CLI. Use its original installer to update; WorkBuddy desktop releases do not identify this CLI's latest version.",
+          es: "Actualmente usas una CLI personalizada; actualízala mediante su método de instalación original. La versión de la aplicación de escritorio WorkBuddy no representa la última versión de esta CLI.",
           "zh-CN":
             "当前使用自定义 CLI，请通过原安装方式更新；WorkBuddy 桌面应用版本不代表此 CLI 的最新版本。",
         },
@@ -86,6 +88,7 @@ export function createWorkBuddyInstallation(
       canUpdate: false,
       notice: {
         en: "The installed WorkBuddy desktop app version is shown. Check and install updates in WorkBuddy itself; this installation's update channel could not be checked here.",
+        es: "Aquí se muestra la versión instalada de la aplicación de escritorio WorkBuddy. Actualmente no se puede consultar el canal de actualización de esta instalación; comprueba e instala las actualizaciones desde la aplicación WorkBuddy.",
         "zh-CN":
           "此处显示已安装的 WorkBuddy 桌面应用版本。当前无法查询此安装的更新渠道，请在 WorkBuddy 应用内检查并安装更新。",
       },

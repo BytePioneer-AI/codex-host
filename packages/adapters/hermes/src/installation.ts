@@ -109,6 +109,7 @@ export function createHermesInstallation(environment: NodeJS.ProcessEnv, command
           messageCode: "hermes-update-plan-unavailable",
           notice: {
             en: "This Hermes release does not expose a safe update plan. Use the original installer.",
+            es: "Esta versión de Hermes no ofrece un plan de actualización seguro. Actualiza con el método de instalación original.",
             "zh-CN": "此 Hermes 版本不提供安全的更新计划，请使用原安装方式更新。",
           },
           message:
@@ -126,6 +127,7 @@ export function createHermesInstallation(environment: NodeJS.ProcessEnv, command
           messageCode: "hermes-externally-managed",
           notice: {
             en: "This Hermes installation is managed externally. Update it through its desktop app, container, or original package manager.",
+            es: "Esta instalación de Hermes se administra con una herramienta externa. Actualízala desde su app de escritorio, contenedor o gestor de paquetes original.",
             "zh-CN": "此 Hermes 安装由外部工具管理，请通过其桌面应用、容器或原包管理器更新。",
           },
           message:
@@ -163,10 +165,12 @@ export function createHermesInstallation(environment: NodeJS.ProcessEnv, command
         notice: canUpdate
           ? {
               en: "Uses Hermes's configured update channel. Gateway restarts are deferred; existing processes keep their running code.",
+              es: "Usa el canal de actualización configurado en Hermes y aplaza el reinicio de Gateway; el proceso existente sigue ejecutando el código anterior.",
               "zh-CN": "使用 Hermes 配置的更新渠道，暂不重启 Gateway；现有进程继续运行原有代码。",
             }
           : {
               en: "Use the native updater manually. Safe non-interactive updates require a clean source checkout, commit identity, and Gateway restart deferral.",
+              es: "Usa el actualizador nativo manualmente. Una actualización no interactiva segura requiere que el directorio de código fuente no tenga cambios sin confirmar, que el commit actual sea identificable y que se permita aplazar el reinicio de Gateway.",
               "zh-CN":
                 "请手动使用原生更新器。安全的非交互更新要求源码目录无未提交修改、可识别当前提交，并支持推迟 Gateway 重启。",
             },

@@ -23,6 +23,7 @@
     ],
     "after": {
       "en": "After installation, run qwen to complete login or setup.",
+      "es": "Después de instalar, ejecuta qwen para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 qwen，完成登录或配置。"
     }
   }

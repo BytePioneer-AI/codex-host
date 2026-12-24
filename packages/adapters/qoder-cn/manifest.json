@@ -23,6 +23,7 @@
     ],
     "after": {
       "en": "After installation, run qoderclicn to complete login or setup.",
+      "es": "Después de instalar, ejecuta qoderclicn para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 qoderclicn，完成登录或配置。"
     }
   },

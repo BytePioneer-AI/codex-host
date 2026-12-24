@@ -54,6 +54,54 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
   "another installation owns the running Desktop": "正在运行的 Desktop 属于另一份 codexhost 安装。",
 });
 
+const UPDATE_FAILURE_SPANISH: Readonly<Record<string, string>> = Object.freeze({
+  // Before anything stops.
+  "Another update operation is already active": "Ya hay otra operación de actualización en curso",
+  "The selected update is no longer the current GitHub Release":
+    "La actualización seleccionada ya no es la versión actual de GitHub Release",
+  "update artifact SHA-256 mismatch": "el SHA-256 del artefacto de actualización no coincide",
+  "Background Updater did not confirm handoff before the startup timeout":
+    "El actualizador en segundo plano no confirmó el traspaso antes de agotarse el tiempo de espera de inicio",
+  "Background Updater exited before completing handoff":
+    "El actualizador en segundo plano se cerró antes de completar el traspaso",
+  "active update lock was not transferred to the Updater before timeout":
+    "el bloqueo de actualización activa no se transfirió al actualizador antes de agotarse el tiempo de espera",
+  "npm registry does not have codexhost": "el registro de npm no tiene codexhost",
+  "npm could not download the update": "npm no pudo descargar la actualización",
+  "Could not identify the global npm installation":
+    "No se pudo identificar la instalación global de npm",
+  "npm uses a different global installation than": "npm usa una instalación global diferente a",
+  "Launcher did not exit before the update timeout":
+    "El iniciador no se cerró antes de agotarse el tiempo de espera de actualización",
+  "Launcher exited before the background Updater started":
+    "El iniciador se cerró antes de que se iniciara el actualizador en segundo plano",
+  "macOS application is running from App Translocation":
+    "la aplicación de macOS se está ejecutando desde App Translocation",
+  "macOS application directory is not writable":
+    "el directorio de la aplicación de macOS no tiene permisos de escritura",
+  "macOS application bundle is not writable":
+    "el paquete de la aplicación de macOS no tiene permisos de escritura",
+  "pre-update service shutdown failed": "falló el cierre del servicio previo a la actualización",
+  "pre-update service shutdown timed out":
+    "se agotó el tiempo de espera del cierre del servicio previo a la actualización",
+  // While installing.
+  "Background Updater stopped unexpectedly during":
+    "El actualizador en segundo plano se detuvo inesperadamente durante",
+  "npm update failed with": "la actualización de npm falló con",
+  "npm update did not replace the platform package at":
+    "la actualización de npm no reemplazó el paquete de plataforma en",
+  "installed distribution metadata does not match":
+    "los metadatos de la distribución instalada no coinciden",
+  // While restarting.
+  "codexhost restart exited with": "el reinicio de codexhost finalizó con",
+  "codexhost services did not become ready after restart":
+    "los servicios de codexhost no estuvieron listos después del reinicio",
+  "another installation owns the running services":
+    "otra instalación controla los servicios en ejecución",
+  "another installation owns the running Desktop":
+    "otra instalación controla el Desktop en ejecución",
+});
+
 type UpdateFailure = Pick<UpdateStatus, "error" | "rollback" | "serviceRecovery">;
 
 // Old Updaters only recorded the outcome in the diagnostic string.
@@ -120,8 +168,8 @@ export function describeUpdateFailure(
   const rollback = rollbackOutcome(status);
   const recovery = serviceRecoveryOutcome(status);
   const known =
-    messages.locale === "zh-CN"
-      ? Object.entries(UPDATE_FAILURE_CHINESE)
+    messages.locale !== "en"
+      ? Object.entries(messages.locale === "es" ? UPDATE_FAILURE_SPANISH : UPDATE_FAILURE_CHINESE)
           .filter(([english]) => text.startsWith(english))
           .sort(([left], [right]) => right.length - left.length)[0]?.[1]
       : undefined;

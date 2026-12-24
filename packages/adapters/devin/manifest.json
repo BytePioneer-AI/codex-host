@@ -19,6 +19,7 @@
     ],
     "after": {
       "en": "After installation, run devin auth login to complete login or setup.",
+      "es": "Después de instalar, ejecuta devin auth login para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 devin auth login，完成登录或配置。"
     }
   },

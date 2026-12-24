@@ -18,10 +18,11 @@
         aria-live="polite"
       >
         <div class="loading-lang-corner">
-          <button type="button" id="lang-toggle" class="lang-toggle" aria-label="Switch language">
-            <span class="lang-option" data-lang="zh-CN" data-active="true">中文</span>
-            <span class="lang-option" data-lang="en" data-active="false">EN</span>
-          </button>
+          <div id="lang-toggle" class="lang-toggle" role="group" aria-label="Language">
+            <button type="button" class="lang-option" data-lang="zh-CN" lang="zh-CN">中文</button>
+            <button type="button" class="lang-option" data-lang="en" lang="en">EN</button>
+            <button type="button" class="lang-option" data-lang="es" lang="es">ES</button>
+          </div>
         </div>
 
         <div class="loading-emblem" aria-hidden="true">

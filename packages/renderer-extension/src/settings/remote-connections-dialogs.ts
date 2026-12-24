@@ -41,7 +41,7 @@ function createRemoteDialog(
     document,
     "button",
     "settings-command-button settings-command-button--secondary",
-    t("取消", "Cancel"),
+    t("取消", "Cancel", "Cancelar"),
   );
   cancel.type = "button";
   const confirm = remoteElement(document, "button", "settings-command-button");
@@ -106,7 +106,9 @@ export function openRemoteConnectionEditor(
   const { t, previous } = options;
   const dialog = createRemoteDialog(
     options,
-    previous ? t("编辑连接", "Edit connection") : t("添加 SSH 连接", "Add SSH connection"),
+    previous
+      ? t("编辑连接", "Edit connection", "Editar conexión")
+      : t("添加 SSH 连接", "Add SSH connection", "Agregar conexión SSH"),
   );
   if (!dialog) return;
   const document = options.container.ownerDocument;
@@ -130,14 +132,15 @@ export function openRemoteConnectionEditor(
     dialog.body.append(wrapper);
     return input;
   };
-  const name = field(t("名称", "Name"), previous?.displayName ?? "");
+  const name = field(t("名称", "Name", "Nombre"), previous?.displayName ?? "");
   name.required = true;
   const addressHint = t(
     "user@hostname，或 ~/.ssh/config 中的主机别名",
     "user@hostname, or a host alias from ~/.ssh/config",
+    "user@hostname o un alias de host de ~/.ssh/config",
   );
   const hostname = field(
-    t("SSH 地址", "SSH address"),
+    t("SSH 地址", "SSH address", "Dirección SSH"),
     previous?.sshHost ?? "",
     "user@hostname",
     addressHint,
@@ -146,7 +149,7 @@ export function openRemoteConnectionEditor(
   hostname.pattern = "[^\\s\\-]\\S*";
   hostname.title = addressHint;
   const port = field(
-    t("端口（可选）", "Port (optional)"),
+    t("端口（可选）", "Port (optional)", "Puerto (opcional)"),
     previous?.sshPort?.toString() ?? "",
     "22",
   );
@@ -155,7 +158,7 @@ export function openRemoteConnectionEditor(
   port.max = "65535";
   port.step = "1";
   const identity = field(
-    t("私钥路径（可选）", "Identity file (optional)"),
+    t("私钥路径（可选）", "Identity file (optional)", "Archivo de identidad (opcional)"),
     previous?.identity ?? "",
     "~/.ssh/id_ed25519",
   );
@@ -169,6 +172,7 @@ export function openRemoteConnectionEditor(
         t(
           "此连接来自 SSH 配置，这里只能修改名称；其余配置请在原生设置中编辑。",
           "This connection comes from SSH config, so only its name can change here. Edit other details in native settings.",
+          "Esta conexión proviene de la configuración SSH, así que aquí solo se puede cambiar su nombre. Edita los demás detalles en la configuración nativa.",
         ),
       ),
     );
@@ -184,7 +188,7 @@ export function openRemoteConnectionEditor(
       }),
     );
   });
-  dialog.show(t("保存", "Save"), t("保存中…", "Saving…"));
+  dialog.show(t("保存", "Save", "Guardar"), t("保存中…", "Saving…", "Guardando…"));
   name.focus();
   name.select();
 }
@@ -195,7 +199,11 @@ export function openRemoteConnectionRemoval(
   const { t, connection } = options;
   const dialog = createRemoteDialog(
     options,
-    t(`移除“${connection.displayName}”？`, `Remove "${connection.displayName}"?`),
+    t(
+      `移除“${connection.displayName}”？`,
+      `Remove "${connection.displayName}"?`,
+      `¿Eliminar "${connection.displayName}"?`,
+    ),
   );
   if (!dialog) return;
   dialog.body.append(
@@ -206,6 +214,7 @@ export function openRemoteConnectionRemoval(
       t(
         "移除连接不会删除远程文件或会话。",
         "Removing a connection does not delete remote files or chats.",
+        "Eliminar una conexión no borra archivos ni chats remotos.",
       ),
     ),
   );
@@ -213,7 +222,7 @@ export function openRemoteConnectionRemoval(
     event.preventDefault();
     dialog.submit(options.remove);
   });
-  dialog.show(t("移除", "Remove"), t("移除中…", "Removing…"), true);
+  dialog.show(t("移除", "Remove", "Eliminar"), t("移除中…", "Removing…", "Eliminando…"), true);
 }
 
 export function openRemoteServiceUninstall(
@@ -228,6 +237,7 @@ export function openRemoteServiceUninstall(
     t(
       `卸载“${connection.displayName}”的远程服务？`,
       `Uninstall remote service on "${connection.displayName}"?`,
+      `¿Desinstalar el servicio remoto en "${connection.displayName}"?`,
     ),
   );
   if (!dialog) return;
@@ -240,6 +250,7 @@ export function openRemoteServiceUninstall(
       t(
         "卸载会中断 codexhost 启动的会话。如需在该电脑继续使用，请手动通过 codexhost 重新启动。",
         "Uninstalling interrupts sessions started through codexhost. To keep using it on that computer, manually relaunch through codexhost.",
+        "La desinstalación interrumpe las sesiones iniciadas a través de codexhost. Para seguir usándolo en ese equipo, vuelve a iniciarlo manualmente a través de codexhost.",
       ),
     ),
   );
@@ -248,7 +259,11 @@ export function openRemoteServiceUninstall(
   removePackage.type = "checkbox";
   label.append(
     removePackage,
-    t("同时卸载 codexhost 软件包", "Also uninstall the codexhost package"),
+    t(
+      "同时卸载 codexhost 软件包",
+      "Also uninstall the codexhost package",
+      "Desinstalar también el paquete codexhost",
+    ),
   );
   dialog.body.append(
     label,
@@ -259,6 +274,7 @@ export function openRemoteServiceUninstall(
       t(
         "勾选后，再次使用前需重新安装 codexhost。",
         "If selected, reinstall codexhost before using it again.",
+        "Si se selecciona, reinstala codexhost antes de volver a usarlo.",
       ),
     ),
   );
@@ -274,7 +290,11 @@ export function openRemoteServiceUninstall(
       }
     });
   });
-  dialog.show(t("卸载", "Uninstall"), t("卸载中…", "Uninstalling…"), true);
+  dialog.show(
+    t("卸载", "Uninstall", "Desinstalar"),
+    t("卸载中…", "Uninstalling…", "Desinstalando…"),
+    true,
+  );
 }
 
 export function openRemoteServiceRestart(
@@ -289,6 +309,7 @@ export function openRemoteServiceRestart(
     t(
       `重启“${connection.displayName}”的远程服务？`,
       `Restart the remote service on "${connection.displayName}"?`,
+      `¿Reiniciar el servicio remoto en "${connection.displayName}"?`,
     ),
   );
   if (!dialog) return;
@@ -300,6 +321,7 @@ export function openRemoteServiceRestart(
       t(
         `此操作可能中断“${connection.displayName}”上通过 Desktop、Web 或其他 SSH 连接运行的 CodexHost 任务。`,
         `This may interrupt CodexHost tasks on "${connection.displayName}" running through Desktop, Web, or other SSH connections.`,
+        `Esto puede interrumpir las tareas de CodexHost en "${connection.displayName}" que se estén ejecutando a través de Desktop, Web u otras conexiones SSH.`,
       ),
     ),
   );
@@ -307,5 +329,9 @@ export function openRemoteServiceRestart(
     event.preventDefault();
     dialog.submit(options.restart);
   });
-  dialog.show(t("重启服务", "Restart service"), t("正在重启…", "Restarting…"), true);
+  dialog.show(
+    t("重启服务", "Restart service", "Reiniciar servicio"),
+    t("正在重启…", "Restarting…", "Reiniciando…"),
+    true,
+  );
 }

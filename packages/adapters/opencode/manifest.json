@@ -19,10 +19,12 @@
     ],
     "before": {
       "en": "Requires Node.js (including npm).",
+      "es": "Requiere instalar primero Node.js (incluye npm).",
       "zh-CN": "需先安装 Node.js（包含 npm）。"
     },
     "after": {
       "en": "After installation, run opencode to complete login or setup.",
+      "es": "Después de instalar, ejecuta opencode para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 opencode，完成登录或配置。"
     }
   },

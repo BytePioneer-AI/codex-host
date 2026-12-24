@@ -19,7 +19,8 @@ export function readContentLocalePreference(
     const storage =
       ownerWindow?.localStorage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
     const stored = storage?.getItem(CONTENT_LOCALE_STORAGE_KEY);
-    if (stored === "system" || stored === "zh-CN" || stored === "en") return stored;
+    if (stored === "system" || stored === "zh-CN" || stored === "en" || stored === "es")
+      return stored;
   } catch {
     // Ignore restricted storage environments.
   }

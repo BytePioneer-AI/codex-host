@@ -24,7 +24,11 @@ interface Listing {
 export function createExtensionsPage(locale: string): RendererSettingsPageDefinition {
   const zh = locale.startsWith("zh");
   const resolvedLocale = zh ? "zh-CN" : "en";
-  const label = zh ? "Desktop 扩展" : "Desktop extensions";
+  const label = zh
+    ? "Desktop 扩展"
+    : locale === "es"
+      ? "Extensiones de Desktop"
+      : "Desktop extensions";
   const states: Record<DesktopExtensionStatus["state"], string> = zh
     ? {
         running: "运行中",
@@ -35,16 +39,30 @@ export function createExtensionsPage(locale: string): RendererSettingsPageDefini
         incompatible: "不兼容",
         failed: "失败",
       }
-    : {
-        running: "Running",
-        disabled: "Disabled",
-        waiting: "Waiting for Desktop",
-        conflict: "Slot conflict",
-        invalid: "Invalid",
-        incompatible: "Incompatible",
-        failed: "Failed",
-      };
-  const recovery = zh ? "禁用全部并重载 Desktop" : "Disable all and reload Desktop";
+    : locale === "es"
+      ? {
+          running: "En ejecución",
+          disabled: "Desactivada",
+          waiting: "Esperando a Desktop",
+          conflict: "Conflicto de ubicación",
+          invalid: "No válida",
+          incompatible: "Incompatible",
+          failed: "Error",
+        }
+      : {
+          running: "Running",
+          disabled: "Disabled",
+          waiting: "Waiting for Desktop",
+          conflict: "Slot conflict",
+          invalid: "Invalid",
+          incompatible: "Incompatible",
+          failed: "Failed",
+        };
+  const recovery = zh
+    ? "禁用全部并重载 Desktop"
+    : locale === "es"
+      ? "Desactivar todas y recargar Desktop"
+      : "Disable all and reload Desktop";
   return {
     id: "extensions",
     label,
@@ -87,7 +105,17 @@ export function createExtensionsPage(locale: string): RendererSettingsPageDefini
               : "";
             const control = button(
               document,
-              enabled ? (zh ? "禁用" : "Disable") : zh ? "启用" : "Enable",
+              enabled
+                ? zh
+                  ? "禁用"
+                  : locale === "es"
+                    ? "Desactivar"
+                    : "Disable"
+                : zh
+                  ? "启用"
+                  : locale === "es"
+                    ? "Activar"
+                    : "Enable",
               () => {
                 void mutate(enabled ? "disable" : "enable", id).catch(() => undefined);
               },
@@ -96,7 +124,9 @@ export function createExtensionsPage(locale: string): RendererSettingsPageDefini
             const detail = status.conflictWith
               ? zh
                 ? `槽位占用者：${describeConflictOwner(status.conflictWith)}`
-                : `Slot occupied by ${describeConflictOwner(status.conflictWith)}`
+                : locale === "es"
+                  ? `Espacio ocupado por ${describeConflictOwner(status.conflictWith)}`
+                  : `Slot occupied by ${describeConflictOwner(status.conflictWith)}`
               : status.error;
             const identity = h(
               document,
@@ -115,7 +145,7 @@ export function createExtensionsPage(locale: string): RendererSettingsPageDefini
                       document,
                       "div",
                       { className: "console-muted" },
-                      `${manifest.version} · ${manifest.slots?.join(", ") || (zh ? "无独占槽位" : "No exclusive slots")}`,
+                      `${manifest.version} · ${manifest.slots?.join(", ") || (zh ? "无独占槽位" : locale === "es" ? "Sin ranuras exclusivas" : "No exclusive slots")}`,
                     )
                   : null,
               ),
@@ -144,7 +174,9 @@ export function createExtensionsPage(locale: string): RendererSettingsPageDefini
               { className: "console-muted" },
               zh
                 ? "尚未发现扩展。请将扩展目录复制到数据目录下的 extensions/。"
-                : "No extensions found. Copy extension folders into extensions/ in the data directory.",
+                : locale === "es"
+                  ? "No se encontraron extensiones. Copia las carpetas de extensiones en extensions/ dentro del directorio de datos."
+                  : "No extensions found. Copy extension folders into extensions/ in the data directory.",
             ),
           );
       };
@@ -184,9 +216,11 @@ export function createExtensionsPage(locale: string): RendererSettingsPageDefini
           recovery,
           zh
             ? "清除全部启用选择。Desktop 窗口会重载；未保存的界面状态可能丢失。"
-            : "Clear all saved selections and reload the Desktop window. Unsaved UI state may be lost.",
+            : locale === "es"
+              ? "Borra todas las selecciones guardadas y recarga la ventana de Desktop. El estado de la interfaz no guardado podría perderse."
+              : "Clear all saved selections and reload the Desktop window. Unsaved UI state may be lost.",
           () => mutate("disable-all-and-reload"),
-          zh,
+          locale,
         ),
       );
       content.append(

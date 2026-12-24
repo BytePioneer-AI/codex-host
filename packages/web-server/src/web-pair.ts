@@ -283,12 +283,17 @@ async function runInteractiveWizard(
         label: "English",
         ...(defaultLocale === "en" ? { badge: "[Default]" } : {}),
       },
+      {
+        value: "es",
+        label: "Español",
+        ...(defaultLocale === "es" ? { badge: pairMessages("es").languageDefaultBadge } : {}),
+      },
     ];
     locale = await selectMenu<PairLocale>({
-      header: "codexhost web pair · 远程配对向导 / Remote Pairing Wizard",
+      header: pairMessages(defaultLocale).wizardBanner,
       prompt: pairMessages(defaultLocale).languagePrompt,
       options: langOptions,
-      initialIndex: defaultLocale === "zh" ? 0 : 1,
+      initialIndex: langOptions.findIndex(({ value }) => value === defaultLocale),
       formatSummary: (selected) =>
         `${pairMessages(selected.value).languageSummary}: ${selected.label}`,
       io,

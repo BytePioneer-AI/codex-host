@@ -31,10 +31,12 @@
     ],
     "before": {
       "en": "Requires Node.js 20 or later (including npm).",
+      "es": "Requiere Node.js 20 o superior (incluye npm).",
       "zh-CN": "需要 Node.js 20 或更高版本（包含 npm）。"
     },
     "after": {
       "en": "After installation, run grok to complete login or setup.",
+      "es": "Después de instalar, ejecuta grok para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 grok，完成登录或配置。"
     }
   }

@@ -288,7 +288,13 @@ export const openCodeCommandCatalog = harnessCommandCatalogSchema.parse({
     {
       id: COMPACT_COMMAND_ID,
       invocation: "/compact",
-      localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } },
+      localizations: {
+        es: {
+          label: "Compactar contexto",
+          description: "Compacta el contexto de la conversación actual",
+        },
+        "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
+      },
       label: "Compact context",
       description: "Compact the current OpenCode Session context",
       argumentMode: "none",

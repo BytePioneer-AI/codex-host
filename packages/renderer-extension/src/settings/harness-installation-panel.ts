@@ -22,7 +22,13 @@ export function createHarnessInstallationPanel(
     panel.append(p);
   };
   if (hostId !== "local") {
-    paragraph(zh ? "请在远程 Host 上安装。" : "Install on the remote Host.");
+    paragraph(
+      zh
+        ? "请在远程 Host 上安装。"
+        : messages.locale === "es"
+          ? "Instalar en el Host remoto."
+          : "Install on the remote Host.",
+    );
   }
   if (guide.before) paragraph(guide.before);
   const install =
@@ -39,7 +45,9 @@ export function createHarnessInstallationPanel(
           ? messages.connectionStatusChecking
           : zh
             ? "一键安装"
-            : "Install automatically";
+            : messages.locale === "es"
+              ? "Instalar automáticamente"
+              : "Install automatically";
     install.addEventListener("click", () => {
       if (install.disabled) return;
       install.disabled = true;
@@ -61,7 +69,11 @@ export function createHarnessInstallationPanel(
     button.type = "button";
     button.className = "settings-command-button settings-command-button--secondary";
     button.dataset.connectionAction = "copy-install";
-    const copyLabel = zh ? "复制命令" : "Copy command";
+    const copyLabel = zh
+      ? "复制命令"
+      : messages.locale === "es"
+        ? "Copiar comando"
+        : "Copy command";
     button.setAttribute("aria-label", `${copyLabel}: ${terminal}`);
     button.append(createRendererSettingsIcon("copy", 16), copyLabel);
     button.addEventListener("click", () => copy(button, command, copyLabel));
@@ -78,7 +90,7 @@ export function createHarnessInstallationPanel(
     link.href = download.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.textContent = zh ? "下载" : "Download";
+    link.textContent = zh ? "下载" : messages.locale === "es" ? "Descargar" : "Download";
     link.setAttribute("aria-label", `${link.textContent} ${download.label}`);
     panel.append(link);
   }
@@ -88,7 +100,11 @@ export function createHarnessInstallationPanel(
     link.href = guide.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.textContent = zh ? "安装说明" : "Installation instructions";
+    link.textContent = zh
+      ? "安装说明"
+      : messages.locale === "es"
+        ? "Instrucciones de instalación"
+        : "Installation instructions";
     panel.append(link);
   }
   return panel;

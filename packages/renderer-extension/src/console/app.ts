@@ -312,14 +312,25 @@ export function startConsoleApp(document: Document): void {
           document,
           "main",
           { className: "settings-page", role: "status" },
-          h(document, "h1", {}, locale === "zh-CN" ? "codexhost 已停止" : "codexhost stopped"),
+          h(
+            document,
+            "h1",
+            {},
+            locale === "zh-CN"
+              ? "codexhost 已停止"
+              : locale === "es"
+                ? "codexhost se detuvo"
+                : "codexhost stopped",
+          ),
           h(
             document,
             "p",
             {},
             locale === "zh-CN"
               ? "控制台也已关闭。会话数据保留；下次使用时重新启动 codexhost。"
-              : "The console is also closed. Session data is kept. Start codexhost again when needed.",
+              : locale === "es"
+                ? "La consola también se cerró. Los datos de la sesión se conservan. Inicia codexhost de nuevo cuando lo necesites."
+                : "The console is also closed. Session data is kept. Start codexhost again when needed.",
           ),
         ),
       );

@@ -54,7 +54,10 @@ export function installRendererNativeScheduleControls(
   const mounted = new Map<HTMLFormElement, ReturnType<typeof mount>>();
   let disposed = false;
   let frame: number | null = null;
-  const text = (zh: string, en: string) => (options.locale() === "zh-CN" ? zh : en);
+  const text = (zh: string, en: string, es: string) => {
+    const locale = options.locale();
+    return locale === "zh-CN" ? zh : locale === "es" ? es : en;
+  };
   const schedule = () => {
     if (!disposed && frame === null) frame = view.requestAnimationFrame(scan);
   };
@@ -83,19 +86,19 @@ export function installRendererNativeScheduleControls(
     const fields = document.createElement("fieldset");
     const harness = createSchedulePicker(document, {
       label: "Harness",
-      listLabel: text("选择 Harness", "Choose a Harness"),
+      listLabel: text("选择 Harness", "Choose a Harness", "Elegir un Harness"),
       retainMissing: true,
       onChange: () => onHarness(),
     });
     const model = createSchedulePicker(document, {
-      label: text("模型", "Model"),
-      listLabel: text("选择模型", "Choose a Model"),
+      label: text("模型", "Model", "Modelo"),
+      listLabel: text("选择模型", "Choose a Model", "Elegir un modelo"),
       retainMissing: true,
       onChange: () => applyModel(),
     });
     const workspace = createSchedulePicker(document, {
-      label: text("工作区", "Workspace"),
-      listLabel: text("选择工作区", "Choose a workspace"),
+      label: text("工作区", "Workspace", "Espacio de trabajo"),
+      listLabel: text("选择工作区", "Choose a workspace", "Elegir un espacio de trabajo"),
       retainMissing: true,
       onOpen: () => refreshWorkspaces(),
       onChange: () => {
@@ -119,14 +122,14 @@ export function installRendererNativeScheduleControls(
       return row;
     };
     label("Harness", harness);
-    const modelRow = label(text("模型", "Model"), model);
-    const workspaceRow = label(text("工作区", "Workspace"), workspace);
+    const modelRow = label(text("模型", "Model", "Modelo"), model);
+    const workspaceRow = label(text("工作区", "Workspace", "Espacio de trabajo"), workspace);
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "retry";
-    retry.textContent = text("重试", "Retry");
+    retry.textContent = text("重试", "Retry", "Reintentar");
     retry.hidden = true;
     const messageRow = document.createElement("div");
     messageRow.className = "message";
@@ -194,7 +197,7 @@ export function installRendererNativeScheduleControls(
     function refreshWorkspaces() {
       workspaces = readNativeScheduleWorkspaces(document);
       workspace.setItems([
-        { value: "", label: text("自动分配", "Automatic") },
+        { value: "", label: text("自动分配", "Automatic", "Automático") },
         ...workspaces.map(({ id, label, cwd }) => ({ value: id, label: `${label} · ${cwd}` })),
       ]);
       workspace.value = selectedWorkspace?.id ?? "";
@@ -289,7 +292,7 @@ export function installRendererNativeScheduleControls(
         models = [];
         model.setItems([]);
         model.value = "";
-        model.setPlaceholder(text("正在加载模型…", "Loading models…"), true);
+        model.setPlaceholder(text("正在加载模型…", "Loading models…", "Cargando modelos…"), true);
       }
       error = "";
       loading = true;
@@ -297,7 +300,14 @@ export function installRendererNativeScheduleControls(
       const requestedHarness = selectedHarness;
       const selectedClient = client;
       try {
-        if (!selectedClient) throw Error(text("本地连接不可用。", "Local connection unavailable."));
+        if (!selectedClient)
+          throw Error(
+            text(
+              "本地连接不可用。",
+              "Local connection unavailable.",
+              "Conexión local no disponible.",
+            ),
+          );
         const result = await selectedClient.inspectHarness({
           harnessId: requestedHarness as HarnessId,
           ...(selectedWorkspace ? { cwd: selectedWorkspace.cwd } : {}),
@@ -307,7 +317,11 @@ export function installRendererNativeScheduleControls(
         if (result.status !== "ready")
           throw Error(
             result.error.message ||
-              text("所选 Harness 不可用。", "The selected Harness is unavailable."),
+              text(
+                "所选 Harness 不可用。",
+                "The selected Harness is unavailable.",
+                "El Harness seleccionado no está disponible.",
+              ),
           );
         const selectedModel = preserveSelection ? model.value : previousModel;
         const next = result.catalog.models;
@@ -333,14 +347,22 @@ export function installRendererNativeScheduleControls(
               ? harnessModelRefKey(fallback.ref)
               : "";
         model.setPlaceholder("");
-        if (!models.length) throw Error(text("没有可用模型。", "No models are available."));
+        if (!models.length)
+          throw Error(
+            text("没有可用模型。", "No models are available.", "No hay modelos disponibles."),
+          );
         // A workspace changes creation context, not the user's Model choice.
         if (!preserveSelection) applyModel();
       } catch (cause) {
         if (retired || request !== generation) return;
         error =
-          cause instanceof Error ? cause.message : text("模型读取失败。", "Could not read models.");
-        if (!preserveSelection) model.setPlaceholder(text("模型加载失败", "Models unavailable"));
+          cause instanceof Error
+            ? cause.message
+            : text("模型读取失败。", "Could not read models.", "No se pudieron leer los modelos.");
+        if (!preserveSelection)
+          model.setPlaceholder(
+            text("模型加载失败", "Models unavailable", "Modelos no disponibles"),
+          );
       } finally {
         if (!retired && request === generation) {
           loading = false;
@@ -382,12 +404,14 @@ export function installRendererNativeScheduleControls(
           return text(
             "正在恢复 Codex 配置，请稍后提交。",
             "Restoring Codex settings. Submit again once ready.",
+            "Restaurando la configuración de Codex. Vuelve a enviar cuando esté listo.",
           );
         restoring = null;
         if (binding?.selection.model?.startsWith("codexhost/"))
           return text(
             "任务仍携带外部 Model，请重新打开弹窗。",
             "The task still carries an external Model. Reopen the dialog.",
+            "La tarea todavía tiene un modelo externo. Vuelve a abrir el cuadro de diálogo.",
           );
         return "";
       }
@@ -395,20 +419,27 @@ export function installRendererNativeScheduleControls(
         return text(
           "任务接入或本地连接不可用，请重新打开弹窗。",
           "Task binding or local connection unavailable. Reopen the dialog.",
+          "Vinculación de tarea o conexión local no disponible. Vuelve a abrir el cuadro de diálogo.",
         );
       if (!available())
         return text(
           "所选 Harness 已不在本地可用列表中，请重新选择。",
           "The selected Harness is no longer available locally. Choose another Harness.",
+          "El Harness seleccionado ya no está disponible localmente. Elige otro Harness.",
         );
       if (!binding.supportsExternal)
         return text(
           "外部 Harness 仅支持本地固定聊天：请启用“在此电脑上运行”，关闭“每次运行都开启新聊天”，并选择个人定时任务。",
           "External Harnesses require a personal local task in the same chat. Enable Run on this computer and disable Start each run in new chat.",
+          "Los Harness externos requieren una tarea local personal en el mismo chat. Activa Ejecutar en esta computadora y desactiva Iniciar cada ejecución en un nuevo chat.",
         );
       if (workspaceCreation?.error) return workspaceCreation.error;
       if (workspaceCreation?.pending)
-        return text("正在创建工作区会话…", "Creating workspace chat…");
+        return text(
+          "正在创建工作区会话…",
+          "Creating workspace chat…",
+          "Creando chat del espacio de trabajo…",
+        );
       const chosen = selectedWorkspace;
       if (
         chosen &&
@@ -418,6 +449,7 @@ export function installRendererNativeScheduleControls(
         return text(
           "所选工作区已不可用，请重新选择。",
           "The selected workspace is no longer available. Choose another workspace.",
+          "El espacio de trabajo seleccionado ya no está disponible. Elige otro espacio de trabajo.",
         );
       if (error) return error;
       if (loading)
@@ -425,19 +457,26 @@ export function installRendererNativeScheduleControls(
           ? text(
               "正在确认工作区的模型配置，请稍后提交。",
               "Checking workspace models. Submit again once ready.",
+              "Comprobando modelos del espacio de trabajo. Vuelve a enviar cuando esté listo.",
             )
-          : text("请等待并选择可用的 Model。", "Wait for an available Model and select it.");
+          : text(
+              "请等待并选择可用的 Model。",
+              "Wait for an available Model and select it.",
+              "Espera a que haya un modelo disponible y selecciónalo.",
+            );
       if (!carrier || !findModel(model.value))
         return text(
           "当前模型在此工作区不可用，请重新选择模型。",
           "The selected Model is unavailable in this workspace. Choose another Model.",
+          "El modelo seleccionado no está disponible en este espacio de trabajo. Elige otro modelo.",
         );
       if (binding.selection.model !== carrier && confirming)
-        return text("正在应用模型…", "Applying Model…");
+        return text("正在应用模型…", "Applying Model…", "Aplicando modelo…");
       if (binding.selection.model !== carrier)
         return text(
           "任务的 Model 尚未确认，请重新选择 Model。",
           "The task Model is not confirmed. Select the Model again.",
+          "El modelo de la tarea no está confirmado. Selecciona el modelo nuevamente.",
         );
       return "";
     }
@@ -474,6 +513,7 @@ export function installRendererNativeScheduleControls(
                 ? text(
                     "外部 Harness 需要在高级设置中选择本地、固定聊天。",
                     "For external Harnesses, choose local execution in the same chat under Advanced.",
+                    "Para Harness externos, elige ejecución local en el mismo chat en Avanzado.",
                   )
                 : "");
       if (status.textContent !== message) status.textContent = message;
@@ -557,11 +597,11 @@ export function installRendererNativeScheduleControls(
             try {
               await attempt.thread.discard();
             } catch (error) {
-              cleanupError = ` ${text("会话清理失败：", "Chat cleanup failed:")} ${error instanceof Error ? error.message : String(error)}`;
+              cleanupError = ` ${text("会话清理失败：", "Chat cleanup failed:", "Falló la limpieza del chat:")} ${error instanceof Error ? error.message : String(error)}`;
             }
           }
         }
-        attempt.error = `${cause instanceof Error ? cause.message : text("会话创建失败。", "Chat creation failed.")}${cleanupError} ${text("请先检查会话列表，勿重复创建。", "Check the chat list before creating another task.")}`;
+        attempt.error = `${cause instanceof Error ? cause.message : text("会话创建失败。", "Chat creation failed.", "Falló la creación del chat.")}${cleanupError} ${text("请先检查会话列表，勿重复创建。", "Check the chat list before creating another task.", "Revisa la lista de chats antes de crear otra tarea.")}`;
       } finally {
         attempt.pending = false;
         if (!retired) update();

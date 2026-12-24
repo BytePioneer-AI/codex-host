@@ -986,7 +986,9 @@ export function createDesktopStores(
                 .join("; ");
               const noticeText = adapter.locale.trim().toLowerCase().startsWith("zh")
                 ? `当前群席位已切换，但其他绑定该会话的群聊未能自动更新：${detail}`
-                : `Updated this group seat, but other Group Chats bound to this session could not be updated automatically: ${detail}`;
+                : /^es(?:-|$)/i.test(adapter.locale)
+                  ? `Se actualizó el puesto en este grupo, pero no se pudieron actualizar automáticamente los demás grupos vinculados a esta sesión: ${detail}`
+                  : `Updated this group seat, but other Group Chats bound to this session could not be updated automatically: ${detail}`;
               groupStore.showNotice(noticeText);
             }
           }

@@ -41,7 +41,7 @@ export function formatAccountCreditsReset(
   locale: RendererSettingsMessages["locale"],
   now: Date = new Date(),
 ): string {
-  if (locale !== "zh-CN") return formatRendererCreditsReset(value, now);
+  if (locale !== "zh-CN") return formatRendererCreditsReset(value, now, locale);
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const isToday =
@@ -425,7 +425,12 @@ export function renderAccountResetCredits(
     const next = document.createElement("p");
     next.className = "settings-account-reset-expiry";
     const reset = formatAccountCreditsReset(resetCredits.nextExpiresAt, messages.locale);
-    next.textContent = messages.locale === "zh-CN" ? `最早 ${reset}到期` : `Next expires ${reset}`;
+    next.textContent =
+      messages.locale === "zh-CN"
+        ? `最早 ${reset}到期`
+        : messages.locale === "es"
+          ? `Próximo vencimiento: ${reset}`
+          : `Next expires ${reset}`;
     const remaining = Date.parse(resetCredits.nextExpiresAt) - Date.now();
     if (remaining <= 24 * 60 * 60 * 1000) {
       next.className += remaining <= 8 * 60 * 60 * 1000 ? " is-hot" : " is-warn";

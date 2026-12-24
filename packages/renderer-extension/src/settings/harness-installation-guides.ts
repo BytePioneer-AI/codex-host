@@ -11,7 +11,7 @@ export function harnessInstallationGuide(
 ) {
   const guide = plugin?.installation;
   const text = (
-    value: { en: string; "zh-CN"?: string | undefined } | undefined,
+    value: { en: string; es?: string | undefined; "zh-CN"?: string | undefined } | undefined,
   ): string | undefined => value?.[locale] ?? value?.en;
   return {
     url: plugin?.links?.installation ?? plugin?.links?.documentation ?? plugin?.links?.website,

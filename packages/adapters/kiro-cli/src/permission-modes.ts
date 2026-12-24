@@ -12,6 +12,11 @@ export const KIRO_PERMISSION_MODES: HarnessPermissionMode[] = [
     id: KIRO_DEFAULT_PERMISSION_MODE_ID,
     label: "Autopilot",
     localizations: {
+      es: {
+        label: "Ejecutar automáticamente",
+        description:
+          "Ejecuta herramientas automáticamente dentro del alcance de las políticas nativas.",
+      },
       "zh-CN": { label: "自动执行", description: "在原生策略范围内自动执行工具。" },
     },
     description: "Automatic tool execution within native policy bounds",
@@ -19,7 +24,14 @@ export const KIRO_PERMISSION_MODES: HarnessPermissionMode[] = [
   {
     id: harnessPermissionModeIdSchema.parse("supervised"),
     label: "Supervised",
-    localizations: { "zh-CN": { label: "人工监督", description: "人工审核工具审批与文件修改。" } },
+    localizations: {
+      es: {
+        label: "Supervisión manual",
+        description:
+          "Revisa manualmente las aprobaciones de herramientas y los cambios en archivos.",
+      },
+      "zh-CN": { label: "人工监督", description: "人工审核工具审批与文件修改。" },
+    },
     description: "Manual review of tool approvals and file modifications",
   },
 ];

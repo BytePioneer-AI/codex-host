@@ -10,7 +10,7 @@
   "approval.moreOptions": "Opciones de aprobación",
   "custom.placeholder": "Escribe tu respuesta",
   "error.incomplete": "Completa esta pregunta primero.",
-  "error.resubmit": "La respuesta no llegó antes de continuar el trabajo; envíala de nuevo.",
+  "error.resubmit": "La respuesta no llegó antes de que continuara el trabajo; envíala de nuevo.",
   "error.unanswered": "Selecciona una opción o escribe una respuesta personalizada.",
   "error.unavailable": "No se puede enviar ahora; reintenta en un momento.",
   "nav.cancel": "Descartar todas las preguntas",
@@ -35,8 +35,8 @@
   "review.status": "Respondida",
   "status.sent": "Respuesta enviada; no se pudo cerrar el panel.",
   "wait.continued": "El trabajo continuó — aún puedes responder",
-  "wait.countdown": "Continuando en {seconds}s",
+  "wait.countdown": "Continuará en {seconds}s",
   "wait.held": "Esperando hasta que respondas",
   "wait.paused": "En pausa · {seconds}s restantes",
-  "wait.takeTime": "Tomar tiempo"
+  "wait.takeTime": "Responder sin prisa"
 }

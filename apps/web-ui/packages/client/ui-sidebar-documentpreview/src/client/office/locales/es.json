@@ -12,7 +12,7 @@
   "retry": "Reintentar",
   "timeout": "La conversión de Office agotó el tiempo de espera. Reintenta.",
   "title": "Documento de Office",
-  "tooLarge": "El archivo de Office o el PDF convertido supera el límite de tamaño. Reduce el archivo o ajusta la configuración de vista previa.",
+  "tooLarge": "El archivo de Office o el PDF convertido supera el límite de tamaño de la vista previa. Reduce el archivo o ajusta la configuración de vista previa.",
   "unavailable": "El componente de vista previa de Office no está disponible o falló su descarga. Verifica la red en el equipo donde se ejecuta Web y reintenta.",
   "viewMissingFonts": "Fuentes faltantes: {count}. Haz clic para ver."
 }

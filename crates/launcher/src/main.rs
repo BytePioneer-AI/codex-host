@@ -291,7 +291,7 @@ const USAGE: &str = "usage:
   codexhost launch-prefs get --json
   codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
   codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
-  codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]
+  codexhost web pair [--lang <zh|en|es>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]
   codexhost web ssh-handshake [--data <dir>] [--json]
   codexhost stop
   codexhost status

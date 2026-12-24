@@ -37,6 +37,46 @@ export const credentialImportEnglish = {
   done: "New Pi sessions can use this entry right away; no restart needed. If an already open session does not list it, reopen that session. Copying does not verify model calls; start a Pi session with it to check.",
   close: "Done",
 };
+
+export const credentialImportSpanish: CredentialImportMessages = {
+  sectionTitle: "Cuentas en Pi",
+  sectionHint: "Copia un inicio de sesión local de Codex o Grok en una entrada de modelo de Pi.",
+  sectionImport: "Importar cuenta",
+  sectionEmpty:
+    "Aún no hay inicios de sesión en Pi. Usa “Importar cuenta” o “Importar en Pi” en una cuenta de Codex o Grok de arriba.",
+  rowReimport: "Copiar de nuevo",
+  rowRemove: "Eliminar",
+  othersTitle: "Inicios de sesión propios de Pi",
+  typeOauth: "OAuth",
+  typeApiKey: "Clave de API",
+  typeOther: "Otros",
+  failed:
+    "No se pudo completar la operación. Actualiza la página, verifica el inicio de sesión de origen y la instalación de Pi, o elige un nombre de entrada sin usar.",
+  add: "Importar en Pi",
+  importedHint: "Pi · {name}/… · Copiado",
+  entry: "Entrada en Pi",
+  name: "Nombre de la entrada de modelo",
+  source: "Cuenta de origen",
+  sourceCurrent: "Inicio de sesión actual",
+  sourceImported: "Ya está en Pi como {name}/…; se puede agregar otra entrada",
+  preview: "Crea {name}/… en Pi. Las configuraciones existentes del proveedor no cambian.",
+  warning:
+    "Copia la autorización actual una sola vez; no sincroniza inicios de sesión ni agrega cuota. Pi y la aplicación original pueden renovar el mismo token, lo que puede requerir iniciar sesión de nuevo. El uso sigue las reglas de facturación de este proveedor.",
+  confirm: "Confirmar importación",
+  cancel: "Cancelar",
+  reimport: "Copiar autorización de nuevo",
+  reimportPreview:
+    "Reemplaza solo la credencial importada para {name}/… usando la misma cuenta de origen. Las demás configuraciones de Pi no cambian.",
+  remove: "Quitar de Pi",
+  removeWarning:
+    "¿Quitar {name}/… y su credencial importada de Pi? El inicio de sesión original y las demás configuraciones de Pi no se ven afectados. Las sesiones que usen esta entrada podrían dejar de funcionar.",
+  copied: "Copiado",
+  invalidName:
+    "Usa de 1 a 48 letras minúsculas, dígitos o guiones, empezando por una letra. Elige un nombre nuevo y sin usar.",
+  doneTitle: "Copiado en Pi",
+  done: "Las nuevas sesiones de Pi pueden usar esta entrada de inmediato, sin reiniciar. Si una sesión ya abierta no la muestra, vuélvela a abrir. Copiar no verifica las llamadas al modelo; inicia una sesión de Pi con ella para comprobarlo.",
+  close: "Listo",
+};
 export type CredentialImportMessages = typeof credentialImportEnglish;
 export const credentialImportChinese: CredentialImportMessages = {
   sectionTitle: "Pi 中的账号",

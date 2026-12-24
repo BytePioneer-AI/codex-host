@@ -33,13 +33,25 @@ const MAX_CATALOG_NODES = 200_000;
 
 // Native preset names can be customized; unknown wording stays untouched.
 const presetLabels = new Map([
-  ["Auto", { en: "Auto", zh: "自动" }],
-  ["read-only", { en: "Read only", zh: "只读" }],
-  ["workspace-write", { en: "Workspace write", zh: "工作区写入" }],
-  ["danger-full-access", { en: "Full access (dangerous)", zh: "完全访问（危险）" }],
-  ["Read only", { en: "Read only", zh: "只读" }],
-  ["Workspace write", { en: "Workspace write", zh: "工作区写入" }],
-  ["Full access (dangerous)", { en: "Full access (dangerous)", zh: "完全访问（危险）" }],
+  ["Auto", { en: "Auto", zh: "自动", es: "Automático" }],
+  ["read-only", { en: "Read only", zh: "只读", es: "Solo lectura" }],
+  [
+    "workspace-write",
+    { en: "Workspace write", zh: "工作区写入", es: "Escritura en el espacio de trabajo" },
+  ],
+  [
+    "danger-full-access",
+    { en: "Full access (dangerous)", zh: "完全访问（危险）", es: "Acceso total (peligroso)" },
+  ],
+  ["Read only", { en: "Read only", zh: "只读", es: "Solo lectura" }],
+  [
+    "Workspace write",
+    { en: "Workspace write", zh: "工作区写入", es: "Escritura en el espacio de trabajo" },
+  ],
+  [
+    "Full access (dangerous)",
+    { en: "Full access (dangerous)", zh: "完全访问（危险）", es: "Acceso total (peligroso)" },
+  ],
 ]);
 
 export type ModernPermissionModeErrorCode =
@@ -251,7 +263,13 @@ function presetOptions(value: unknown, area: string): HarnessPermissionMode[] {
       label,
       ...(id.data === DANGER_FULL_ACCESS_PERMISSION_MODE_ID ? { dangerous: true } : {}),
       ...(presentation
-        ? { localizations: { en: { label: presentation.en }, "zh-CN": { label: presentation.zh } } }
+        ? {
+            localizations: {
+              en: { label: presentation.en },
+              es: { label: presentation.es },
+              "zh-CN": { label: presentation.zh },
+            },
+          }
         : {}),
       ...(description?.trim() ? { description } : {}),
     };

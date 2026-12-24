@@ -120,7 +120,8 @@ function mountFallbackBrowserLauncher(
   getClient: () => RendererMobileWebClient | null,
 ): void {
   const zh = messages.locale === "zh-CN";
-  const t = (cn: string, en: string): string => (zh ? cn : en);
+  const t = (cn: string, en: string, es: string): string =>
+    zh ? cn : messages.locale === "es" ? es : en;
   const doc = context.content.ownerDocument;
   const el = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -138,11 +139,16 @@ function mountFallbackBrowserLauncher(
       t(
         "在手机或其他设备的浏览器上使用这台电脑的 CodexHost，这台电脑需要保持开机和联网。",
         "Use this computer's CodexHost from a browser on your phone or another device. This computer must stay on and connected to the network.",
+        "Usa el CodexHost de esta computadora desde un navegador en tu teléfono u otro dispositivo. Esta computadora debe permanecer encendida y conectada a la red.",
       ),
     ),
   );
   header.append(copy);
-  const label = t("在浏览器中打开连接设置", "Open connection settings in browser");
+  const label = t(
+    "在浏览器中打开连接设置",
+    "Open connection settings in browser",
+    "Abrir configuración de conexión en el navegador",
+  );
   const button = el("button", "settings-command-button", "");
   button.type = "button";
   button.textContent = label;
@@ -153,7 +159,11 @@ function mountFallbackBrowserLauncher(
   const openWeb = client?.openWeb?.bind(client);
   if (!openWeb) {
     button.disabled = true;
-    status.textContent = t("此窗口无法打开 Web。", "Web cannot be opened from this window.");
+    status.textContent = t(
+      "此窗口无法打开 Web。",
+      "Web cannot be opened from this window.",
+      "No se puede abrir la versión web desde esta ventana.",
+    );
     status.hidden = false;
   }
   button.addEventListener("click", () => {
@@ -162,7 +172,7 @@ function mountFallbackBrowserLauncher(
     status.hidden = true;
     void openWeb()
       .catch((error: unknown) => {
-        status.textContent = `${t("Web 打开失败", "Web could not be opened")}: ${remoteErrorMessage(error)}`;
+        status.textContent = `${t("Web 打开失败", "Web could not be opened", "No se pudo abrir la versión web")}: ${remoteErrorMessage(error)}`;
         status.hidden = false;
       })
       .finally(() => {

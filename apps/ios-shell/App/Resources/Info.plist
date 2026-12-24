@@ -8,6 +8,7 @@
 	<array>
 		<string>en</string>
 		<string>zh-Hans</string>
+		<string>es</string>
 	</array>
 	<key>CFBundleDisplayName</key>
 	<string>codexhost</string>

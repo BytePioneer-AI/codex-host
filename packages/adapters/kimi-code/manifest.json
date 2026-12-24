@@ -19,10 +19,12 @@
     ],
     "before": {
       "en": "On Windows, install Git for Windows first.",
+      "es": "En Windows, instala Git for Windows primero.",
       "zh-CN": "Windows 请先安装 Git for Windows。"
     },
     "after": {
       "en": "After installation, run kimi to complete login or setup.",
+      "es": "Después de instalar, ejecuta kimi para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 kimi，完成登录或配置。"
     }
   },

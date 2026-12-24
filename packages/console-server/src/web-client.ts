@@ -16,6 +16,7 @@ export async function webConnectionRequest(
   dataDirectory: string,
   method: string,
   args: Record<string, unknown>,
+  spanish = false,
 ): Promise<unknown> {
   if (!(WEB_CONNECTION_METHODS as readonly string[]).includes(method)) {
     throw new Error("Web method is not available");
@@ -40,7 +41,11 @@ export async function webConnectionRequest(
       throw new Error();
     url = new URL(`/api/${method}`, login.origin);
   } catch {
-    throw new Error("Web 未运行或尚未就绪，请先启动 Web。");
+    throw new Error(
+      spanish
+        ? "El servicio web no está en ejecución o aún no está listo. Inicia el servicio web y vuelve a intentarlo."
+        : "Web 未运行或尚未就绪，请先启动 Web。",
+    );
   }
   try {
     const response = await fetch(url, {
@@ -53,12 +58,18 @@ export async function webConnectionRequest(
     const reply = (await response.json()) as {
       result?: { ok: boolean; value?: unknown; error?: { message: string } };
     };
-    if (!response.ok || !reply.result) throw new Error("Web 请求失败");
-    if (!reply.result.ok) throw new Error(reply.result.error?.message ?? "Web 请求失败");
+    const failure = spanish ? "Falló la solicitud al servicio web" : "Web 请求失败";
+    if (!response.ok || !reply.result) throw new Error(failure);
+    if (!reply.result.ok) throw new Error(reply.result.error?.message ?? failure);
     return reply.result.value;
   } catch (error) {
     // fetch errors can contain the authenticated URL; do not expose transport diagnostics.
-    if (error instanceof TypeError) throw new Error("Web 连接已断开，请稍后重试。");
+    if (error instanceof TypeError)
+      throw new Error(
+        spanish
+          ? "Se perdió la conexión con el servicio web. Vuelve a intentarlo más tarde."
+          : "Web 连接已断开，请稍后重试。",
+      );
     throw error;
   }
 }

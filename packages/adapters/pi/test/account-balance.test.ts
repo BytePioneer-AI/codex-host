@@ -143,7 +143,11 @@ describe("Pi Zhipu provider quota", () => {
             scope: {
               id: "tool_calls",
               label: "Tool calls",
-              localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+              localizations: {
+                en: { label: "Tool calls" },
+                es: { label: "Llamadas a herramientas" },
+                "zh-CN": { label: "工具调用" },
+              },
             },
             used: 252,
             limit: 4000,
@@ -195,7 +199,11 @@ describe("Pi Zhipu provider quota", () => {
             scope: {
               id: "tool_calls",
               label: "Tool calls",
-              localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+              localizations: {
+                en: { label: "Tool calls" },
+                es: { label: "Llamadas a herramientas" },
+                "zh-CN": { label: "工具调用" },
+              },
             },
             used: 252,
             limit: 4000,
@@ -258,7 +266,11 @@ describe("Pi Zhipu provider quota", () => {
               scope: {
                 id: "tool_calls",
                 label: "Tool calls",
-                localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+                localizations: {
+                  en: { label: "Tool calls" },
+                  es: { label: "Llamadas a herramientas" },
+                  "zh-CN": { label: "工具调用" },
+                },
               },
               used: 252,
               limit: 4000,

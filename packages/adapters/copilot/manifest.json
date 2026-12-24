@@ -19,6 +19,7 @@
     ],
     "after": {
       "en": "Run copilot; use /login only if authentication is unavailable. Existing native authentication on the target Host can be reused. CODEXHOST_COPILOT_COMMAND selects an existing CLI installation. Windows npm launchers resolve to that installation's actual JavaScript or executable entrypoint; arbitrary shell wrappers are not supported.",
+      "es": "Ejecuta copilot; si falta autenticación, usa /login. Puede reutilizar la sesión nativa existente del Host de destino; CODEXHOST_COPILOT_COMMAND puede indicar una instalación de CLI existente. El iniciador de npm en Windows se resuelve al archivo JavaScript o ejecutable real de la misma instalación y no admite scripts envolventes de shell arbitrarios.",
       "zh-CN": "运行 copilot；若缺少认证，再使用 /login。可复用目标 Host 已有的原生登录；CODEXHOST_COPILOT_COMMAND 可指定已有 CLI 安装。Windows npm 启动器会解析到同一安装的实际 JavaScript 或可执行入口，不支持任意 shell 包装脚本。"
     }
   },

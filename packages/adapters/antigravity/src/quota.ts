@@ -62,8 +62,11 @@ export interface AntigravityQuotaReading {
 const USAGE_ARGUMENTS = ["usage", "--output-format", "stream-json"] as const;
 
 const GROUP_LOCALIZATIONS: Readonly<Record<string, HarnessLocalizations>> = {
-  "gemini models": { "zh-CN": { label: "Gemini 模型" } },
-  "claude and gpt models": { "zh-CN": { label: "Claude 与 GPT 模型" } },
+  "gemini models": { es: { label: "Modelos Gemini" }, "zh-CN": { label: "Gemini 模型" } },
+  "claude and gpt models": {
+    es: { label: "Modelos Claude y GPT" },
+    "zh-CN": { label: "Claude 与 GPT 模型" },
+  },
 };
 
 function usedPercentFrom(remainingFraction: unknown): number | null {

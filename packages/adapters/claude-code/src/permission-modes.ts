@@ -24,6 +24,11 @@ const claudePermissionModes = [
     id: "plan",
     label: "Plan mode",
     localizations: {
+      es: {
+        label: "Modo de planificación",
+        description:
+          "Explora y elabora un plan; al aprobarlo, sale de la planificación y restaura el modo de permisos anterior.",
+      },
       "zh-CN": {
         label: "规划模式",
         description: "探索并制定计划；批准计划后退出规划，恢复此前的权限模式。",
@@ -35,13 +40,23 @@ const claudePermissionModes = [
   {
     id: "default",
     label: "Default",
-    localizations: { "zh-CN": { label: "默认", description: "编辑和其他受保护操作前询问。" } },
+    localizations: {
+      es: {
+        label: "Predeterminado",
+        description: "Pregunta antes de editar o realizar otras acciones protegidas.",
+      },
+      "zh-CN": { label: "默认", description: "编辑和其他受保护操作前询问。" },
+    },
     description: "Ask before edits and other protected actions.",
   },
   {
     id: "acceptEdits",
     label: "Accept edits",
     localizations: {
+      es: {
+        label: "Aceptar ediciones",
+        description: "Permite editar archivos; pregunta antes de otras acciones protegidas.",
+      },
       "zh-CN": { label: "接受编辑", description: "允许文件编辑；其他受保护操作前询问。" },
     },
     description: "Allow file edits and ask for other protected actions.",
@@ -49,13 +64,25 @@ const claudePermissionModes = [
   {
     id: "auto",
     label: "Auto mode",
-    localizations: { "zh-CN": { label: "自动模式", description: "由 Claude 判断权限请求。" } },
+    localizations: {
+      es: {
+        label: "Modo automático",
+        description: "Deja que Claude evalúe las solicitudes de permisos.",
+      },
+      "zh-CN": { label: "自动模式", description: "由 Claude 判断权限请求。" },
+    },
     description: "Let Claude classify permission requests.",
   },
   {
     id: "bypassPermissions",
     label: "Bypass permissions",
-    localizations: { "zh-CN": { label: "绕过权限", description: "跳过 Claude Code 权限检查。" } },
+    localizations: {
+      es: {
+        label: "Omitir controles de permisos",
+        description: "Omite las verificaciones de permisos de Claude Code.",
+      },
+      "zh-CN": { label: "绕过权限", description: "跳过 Claude Code 权限检查。" },
+    },
     description: "Skip Claude Code permission checks.",
     dangerous: true,
   },

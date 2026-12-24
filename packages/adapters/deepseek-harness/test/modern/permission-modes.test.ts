@@ -62,12 +62,20 @@ describe("DeepSeek Harness Modern Permission Mode boundary", () => {
           id: "read-only",
           label: "Read only",
           description: "Read files only.",
-          localizations: { en: { label: "Read only" }, "zh-CN": { label: "只读" } },
+          localizations: {
+            en: { label: "Read only" },
+            es: { label: "Solo lectura" },
+            "zh-CN": { label: "只读" },
+          },
         },
         {
           id: "workspace-write",
           label: "workspace-write",
-          localizations: { en: { label: "Workspace write" }, "zh-CN": { label: "工作区写入" } },
+          localizations: {
+            en: { label: "Workspace write" },
+            es: { label: "Escritura en el espacio de trabajo" },
+            "zh-CN": { label: "工作区写入" },
+          },
         },
         {
           id: "danger-full-access",
@@ -75,6 +83,7 @@ describe("DeepSeek Harness Modern Permission Mode boundary", () => {
           dangerous: true,
           localizations: {
             en: { label: "Full access (dangerous)" },
+            es: { label: "Acceso total (peligroso)" },
             "zh-CN": { label: "完全访问（危险）" },
           },
         },

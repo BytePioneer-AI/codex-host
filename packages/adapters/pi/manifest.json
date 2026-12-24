@@ -27,6 +27,7 @@
     ],
     "after": {
       "en": "After installation, run pi to complete login or setup.",
+      "es": "Después de instalar, ejecuta pi para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 pi，完成登录或配置。"
     }
   }

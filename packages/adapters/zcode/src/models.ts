@@ -130,6 +130,13 @@ const modeLabels = {
   yolo: "Full access",
   auto: "Auto",
 };
+const spanishModeLabels: Readonly<Record<string, string>> = {
+  build: "Confirmar cambios",
+  edit: "Edición automática",
+  plan: "Planificación",
+  yolo: "Acceso total",
+  auto: "Automático",
+};
 const chineseModeLabels: Readonly<Record<string, string>> = {
   build: "确认变更",
   edit: "自动编辑",
@@ -142,7 +149,10 @@ export function permissionModes(current: NativeSettings["mode"]["current"] = "bu
     modes: Object.entries(modeLabels).map(([id, label]) => ({
       id,
       label,
-      localizations: { "zh-CN": { label: chineseModeLabels[id] } },
+      localizations: {
+        es: { label: spanishModeLabels[id] },
+        "zh-CN": { label: chineseModeLabels[id] },
+      },
       ...(id === "yolo" ? { dangerous: true } : {}),
     })),
     defaultModeId: current,

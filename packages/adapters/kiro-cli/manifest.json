@@ -23,6 +23,7 @@
     ],
     "after": {
       "en": "After installation, run kiro-cli to complete login or setup.",
+      "es": "Después de instalar, ejecuta kiro-cli para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 kiro-cli，完成登录或配置。"
     }
   },

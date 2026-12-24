@@ -109,6 +109,7 @@ export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command
                 ? {
                     notice: {
                       en: "Claude updates are restricted by the installation's settings or policy.",
+                      es: "La configuración o la política de esta instalación de Claude restringe las actualizaciones.",
                       "zh-CN": "此 Claude 安装的设置或策略限制了更新。",
                     },
                   }

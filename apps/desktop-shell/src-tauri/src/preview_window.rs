@@ -69,11 +69,11 @@ pub(crate) fn classify_preview_navigation(
 }
 
 fn default_preview_title(locale: &str) -> &'static str {
-    if locale.to_ascii_lowercase().starts_with("zh") {
-        "图片预览 — CodexHost"
-    } else {
-        "Image Preview — CodexHost"
-    }
+    super::menu_labels(locale)(
+        "图片预览 — CodexHost",
+        "Image Preview — CodexHost",
+        "Vista previa de imagen — CodexHost",
+    )
 }
 
 fn sanitize_title_segment(raw: &str) -> Option<String> {

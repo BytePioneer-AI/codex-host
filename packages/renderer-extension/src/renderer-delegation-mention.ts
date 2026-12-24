@@ -188,19 +188,23 @@ export function harnessCommandDisplayName(label: string): string {
 }
 
 function rolesTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "角色" : "Roles";
+  return locale === "zh-CN" ? "角色" : locale === "es" ? "Roles" : "Roles";
 }
 
 function agentsTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "委派给 Agent" : "Delegate to agent";
+  return locale === "zh-CN"
+    ? "委派给 Agent"
+    : locale === "es"
+      ? "Delegar en un agente"
+      : "Delegate to agent";
 }
 
 function commandsTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "命令" : "Commands";
+  return locale === "zh-CN" ? "命令" : locale === "es" ? "Comandos" : "Commands";
 }
 
 function skillsTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "技能" : "Skills";
+  return locale === "zh-CN" ? "技能" : locale === "es" ? "Skills" : "Skills";
 }
 
 function iconUrl(
@@ -862,8 +866,14 @@ export function installRendererDelegationMention(
     entries = [];
     optionElements = [];
     const needle = trigger.query.trim().toLowerCase();
-    const defaultLabelText = locale === "zh-CN" ? "默认" : "Default";
-    const selectThinkingText = locale === "zh-CN" ? "选择思考强度" : "Select thinking";
+    const defaultLabelText =
+      locale === "zh-CN" ? "默认" : locale === "es" ? "Predeterminado" : "Default";
+    const selectThinkingText =
+      locale === "zh-CN"
+        ? "选择思考强度"
+        : locale === "es"
+          ? "Elegir nivel de razonamiento"
+          : "Select thinking";
 
     if (state.kind === "model") {
       rows.push(
@@ -878,9 +888,15 @@ export function installRendererDelegationMention(
       const defaultModelTitle =
         locale === "zh-CN"
           ? `${state.target.label}（默认模型）`
-          : `${state.target.label} (default model)`;
+          : locale === "es"
+            ? `${state.target.label} (modelo predeterminado)`
+            : `${state.target.label} (default model)`;
       const defaultModelDesc =
-        locale === "zh-CN" ? "使用委派默认或原生默认" : "Use delegation or native default";
+        locale === "zh-CN"
+          ? "使用委派默认或原生默认"
+          : locale === "es"
+            ? "Usar la delegación o el valor predeterminado nativo"
+            : "Use delegation or native default";
       if (
         needle === "" ||
         `${defaultModelTitle} ${defaultModelDesc} default`.toLowerCase().includes(needle)
@@ -903,7 +919,15 @@ export function installRendererDelegationMention(
         hint.setAttribute("aria-disabled", "true");
         hint.setAttribute("data-codexhost-models-loading", "true");
         hint.append(
-          rowContent(null, locale === "zh-CN" ? "正在加载模型目录…" : "Loading model catalog…", ""),
+          rowContent(
+            null,
+            locale === "zh-CN"
+              ? "正在加载模型目录…"
+              : locale === "es"
+                ? "Cargando catálogo de modelos…"
+                : "Loading model catalog…",
+            "",
+          ),
         );
         rows.push(hint);
       } else if (catalog.status === "error") {
@@ -912,7 +936,11 @@ export function installRendererDelegationMention(
             { kind: "retryModels", target: state.target, scopeKey: state.scopeKey },
             rowContent(
               null,
-              locale === "zh-CN" ? "重试加载模型目录" : "Retry model catalog",
+              locale === "zh-CN"
+                ? "重试加载模型目录"
+                : locale === "es"
+                  ? "Volver a cargar los modelos"
+                  : "Retry model catalog",
               catalog.message,
             ),
           ),
@@ -925,7 +953,11 @@ export function installRendererDelegationMention(
           hint.append(
             rowContent(
               null,
-              locale === "zh-CN" ? "未广播可选模型" : "No selectable models advertised",
+              locale === "zh-CN"
+                ? "未广播可选模型"
+                : locale === "es"
+                  ? "No se anunciaron modelos seleccionables"
+                  : "No selectable models advertised",
               "",
             ),
           );
@@ -978,8 +1010,18 @@ export function installRendererDelegationMention(
           { label: state.model.label },
         ]),
       );
-      const defaultThinkingTitle = locale === "zh-CN" ? "默认思考强度" : "Default thinking";
-      const defaultThinkingDesc = locale === "zh-CN" ? "使用模型默认档位" : "Use model default";
+      const defaultThinkingTitle =
+        locale === "zh-CN"
+          ? "默认思考强度"
+          : locale === "es"
+            ? "Razonamiento predeterminado"
+            : "Default thinking";
+      const defaultThinkingDesc =
+        locale === "zh-CN"
+          ? "使用模型默认档位"
+          : locale === "es"
+            ? "Usar el predeterminado del modelo"
+            : "Use model default";
       if (
         needle === "" ||
         `${defaultThinkingTitle} ${defaultThinkingDesc} default`.toLowerCase().includes(needle)
@@ -1076,7 +1118,8 @@ export function installRendererDelegationMention(
     if (targets.length > 0) {
       rows.push(sectionHeader(agentsTitle(locale)));
       const canInspect = options.inspectTarget !== undefined;
-      const selectModelText = locale === "zh-CN" ? "选择模型" : "Select model";
+      const selectModelText =
+        locale === "zh-CN" ? "选择模型" : locale === "es" ? "Seleccionar modelo" : "Select model";
       for (const target of targets) {
         const content = rowContent(
           createRendererAgentIcon(target.agent, 16, ownerDocument, target.plugin),
@@ -1136,9 +1179,13 @@ export function installRendererDelegationMention(
             ? skill.scope === "project"
               ? "项目"
               : "全局"
-            : skill.scope === "project"
-              ? "Project"
-              : "Global";
+            : locale === "es"
+              ? skill.scope === "project"
+                ? "Proyecto"
+                : "Global"
+              : skill.scope === "project"
+                ? "Project"
+                : "Global";
         const detail = `${scope} · ${skill.source} · ${skill.path}${skill.description ? ` — ${skill.description}` : ""}`;
         const content = rowContent(createSkillIcon(ownerDocument), skill.name, detail);
         content.setAttribute("data-skill-path", skill.path);
@@ -1159,16 +1206,31 @@ export function installRendererDelegationMention(
             { kind: "retrySkills", retry: skillSource.retry },
             rowContent(
               null,
-              locale === "zh-CN" ? "重试 Skill 库" : "Retry Skill Library",
+              locale === "zh-CN"
+                ? "重试 Skill 库"
+                : locale === "es"
+                  ? "Reintentar biblioteca de Skills"
+                  : "Retry Skill Library",
               skillSource.error,
             ),
           ),
         );
       } else if (skillSource.notice) hint(skillSource.notice);
-      else if (!matches.length) hint(locale === "zh-CN" ? "未找到 Skill" : "No Skills found");
+      else if (!matches.length)
+        hint(
+          locale === "zh-CN"
+            ? "未找到 Skill"
+            : locale === "es"
+              ? "No se encontraron Skills"
+              : "No Skills found",
+        );
       if (skillSource.warning)
         hint(
-          locale === "zh-CN" ? "部分 Skill 无法读取" : "Some Skills could not be read",
+          locale === "zh-CN"
+            ? "部分 Skill 无法读取"
+            : locale === "es"
+              ? "No se pudieron leer algunas Skills"
+              : "Some Skills could not be read",
           skillSource.warning,
         );
     }

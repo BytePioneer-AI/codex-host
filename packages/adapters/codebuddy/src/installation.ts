@@ -35,6 +35,7 @@ export function createCodeBuddyInstallation(environment: NodeJS.ProcessEnv) {
               messageCode: "codebuddy-npm-required",
               notice: {
                 en: "Use CodeBuddy's native updater or original package manager. Latest-version checks here require an identified npm installation.",
+                es: "Actualiza con el actualizador nativo de CodeBuddy o con el gestor de paquetes original. Aquí solo se puede consultar la última versión de instalaciones npm reconocidas.",
                 "zh-CN":
                   "请使用 CodeBuddy 原生更新器或原包管理器更新。此处仅能查询已识别的 npm 安装的最新版本。",
               },

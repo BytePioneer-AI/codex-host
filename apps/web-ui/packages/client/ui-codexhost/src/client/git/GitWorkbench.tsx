@@ -228,21 +228,28 @@ export function formatDiffCommentForChat(
   repoName?: string,
 ): string {
   const isZh = locale.toLowerCase().startsWith("zh");
+  const es = /^es(?:-|$)/i.test(locale);
   const rangeText =
     comment.lineStart === comment.lineEnd
       ? isZh
         ? `第 ${comment.lineStart} 行`
-        : `line ${comment.lineStart}`
+        : es
+          ? `línea ${comment.lineStart}`
+          : `line ${comment.lineStart}`
       : isZh
         ? `第 ${comment.lineStart}-${comment.lineEnd} 行`
-        : `lines ${comment.lineStart}-${comment.lineEnd}`;
-  const header = repoName
-    ? isZh
-      ? `关于 \`${repoName}\` 的 \`${comment.path}\` ${rangeText}：`
-      : `About \`${comment.path}\` in \`${repoName}\` ${rangeText}:`
-    : isZh
-      ? `关于 \`${comment.path}\` ${rangeText}：`
-      : `About \`${comment.path}\` ${rangeText}:`;
+        : es
+          ? `líneas ${comment.lineStart}–${comment.lineEnd}`
+          : `lines ${comment.lineStart}-${comment.lineEnd}`;
+  const header = es
+    ? `Sobre \`${comment.path}\`${repoName ? ` en \`${repoName}\`` : ""}, ${rangeText}:`
+    : repoName
+      ? isZh
+        ? `关于 \`${repoName}\` 的 \`${comment.path}\` ${rangeText}：`
+        : `About \`${comment.path}\` in \`${repoName}\` ${rangeText}:`
+      : isZh
+        ? `关于 \`${comment.path}\` ${rangeText}：`
+        : `About \`${comment.path}\` ${rangeText}:`;
   const trimmedSnippet = comment.codeSnippet.trimEnd();
   const trimmedNote = comment.note.trim();
   if (!trimmedSnippet) {

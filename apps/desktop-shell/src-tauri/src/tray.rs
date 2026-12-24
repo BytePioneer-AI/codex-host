@@ -32,11 +32,11 @@ pub(crate) fn update(app: &AppHandle) {
     if shell.launcher.is_stopping() {
         return;
     }
-    let prompt = if shell.locale.starts_with("zh") {
-        "检查并安装可用的 CodexHost 更新？"
-    } else {
-        "Check for and install available CodexHost updates?"
-    };
+    let prompt = super::menu_labels(&shell.locale)(
+        "检查并安装可用的 CodexHost 更新？",
+        "Check for and install available CodexHost updates?",
+        "¿Buscar e instalar las actualizaciones disponibles de CodexHost?",
+    );
     let launcher = shell.launcher.clone();
     let app = app.clone();
     app.dialog()
@@ -86,37 +86,94 @@ pub(crate) fn quit(app: &AppHandle) {
 }
 
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
-    let label = |zh, en| if locale.starts_with("zh") { zh } else { en };
+    let label = super::menu_labels(locale);
     let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
     let show = item(
         "show",
-        label("打开 CodexHost 窗口", "Open CodexHost Window"),
+        label(
+            "打开 CodexHost 窗口",
+            "Open CodexHost Window",
+            "Abrir ventana de CodexHost",
+        ),
     )?;
-    let return_home = item("return-home", label("返回本机", "Return to This Computer"))?;
+    let return_home = item(
+        "return-home",
+        label(
+            "返回本机",
+            "Return to This Computer",
+            "Volver a este equipo",
+        ),
+    )?;
     let official = item(
         "official",
-        label("打开官方 Codex Desktop", "Open Official Codex Desktop"),
+        label(
+            "打开官方 Codex Desktop",
+            "Open Official Codex Desktop",
+            "Abrir Codex Desktop oficial",
+        ),
     )?;
-    let web = item("web", label("打开 Web 端", "Open Web"))?;
-    let onboarding = item("onboarding", label("打开启动引导页", "Open Launch Chooser"))?;
-    let connect = item("connect", label("手机与远程连接", "Phone & Remote Access"))?;
-    let native_default = item("native-default", label("自有桌面窗口", "CodexHost Window"))?;
+    let web = item("web", label("打开 Web 端", "Open Web", "Abrir versión web"))?;
+    let onboarding = item(
+        "onboarding",
+        label(
+            "打开启动引导页",
+            "Open Launch Chooser",
+            "Elegir cómo iniciar",
+        ),
+    )?;
+    let connect = item(
+        "connect",
+        label(
+            "手机与远程连接",
+            "Phone & Remote Access",
+            "Teléfono y acceso remoto",
+        ),
+    )?;
+    let native_default = item(
+        "native-default",
+        label("自有桌面窗口", "CodexHost Window", "Ventana de CodexHost"),
+    )?;
     let official_default = item(
         "official-default",
-        label("官方 Codex Desktop", "Official Codex Desktop"),
+        label(
+            "官方 Codex Desktop",
+            "Official Codex Desktop",
+            "Codex Desktop oficial",
+        ),
     )?;
-    let ask_default = item("ask-default", label("每次启动时询问", "Ask Every Time"))?;
+    let ask_default = item(
+        "ask-default",
+        label("每次启动时询问", "Ask Every Time", "Preguntar siempre"),
+    )?;
     let preferences = Submenu::with_items(
         app,
-        label("默认启动方式", "Default Launch Surface"),
+        label(
+            "默认启动方式",
+            "Default Launch Surface",
+            "Inicio predeterminado",
+        ),
         true,
         &[&native_default, &official_default, &ask_default],
     )?;
-    let console = item("console", label("诊断与日志", "Diagnostics & Logs"))?;
-    let update_item = item("update", label("检查更新", "Check for Updates"))?;
+    let console = item(
+        "console",
+        label(
+            "诊断与日志",
+            "Diagnostics & Logs",
+            "Diagnóstico y registros",
+        ),
+    )?;
+    let update_item = item(
+        "update",
+        label("检查更新", "Check for Updates", "Buscar actualizaciones"),
+    )?;
     let quit_item = item(
         "quit",
-        label("完全退出 CodexHost", "Quit CodexHost & Stop Services"),
+        label(
+            "完全退出 CodexHost",
+            "Quit CodexHost & Stop Services",
+            "Salir de CodexHost y detener los servicios",
+        ),
     )?;
     let first_separator = PredefinedMenuItem::separator(app)?;
     let second_separator = PredefinedMenuItem::separator(app)?;

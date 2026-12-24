@@ -85,6 +85,45 @@
       previewThemeLight: "Light",
       previewThemeDark: "Dark",
     },
+    es: {
+      pageTitle: {
+        starting: "CodexHost — Iniciando",
+        reconnecting: "CodexHost — Reconectando",
+        error: "CodexHost — Error de conexión",
+      },
+      title: {
+        starting: "Iniciando CodexHost",
+        reconnecting: "Reconectando al Host",
+        error: "No se pudo conectar al Host",
+      },
+      description: {
+        starting: "Conectando al Host y preparando tu ventana…",
+        reconnecting: "El Host se está reiniciando. Esperando a que vuelva a estar disponible…",
+        error:
+          "Algo salió mal al iniciar o reconectar. Reintenta o abre la consola de diagnóstico para ver los detalles.",
+      },
+      errorLabel: "Resumen del error",
+      errorFallback: "El Host no estuvo listo a tiempo. Revisa los registros o inténtalo de nuevo.",
+      retryBtn: "Reintentar",
+      retryingBtn: "Reintentando…",
+      consoleBtn: "Abrir consola de diagnóstico",
+      consoleOpeningBtn: "Abriendo…",
+      reportIssueBtn: "Reportar problema",
+      retryErrorPrefix: "Error al reintentar: ",
+      consoleErrorPrefix: "No se pudo abrir la consola de diagnóstico: ",
+      actionErrorFallback: "La aplicación de escritorio no respondió.",
+      previewConsoleNotice:
+        "Vista previa sin conexión: apertura simulada de la consola de diagnóstico (puente del shell de escritorio no conectado).",
+      previewErrorSample:
+        "El Host no estuvo listo en 15s: el puerto 4400 ya está en uso (EADDRINUSE).",
+      previewLabel: "Vista previa",
+      previewStarting: "Iniciando",
+      previewReconnecting: "Reconectando",
+      previewError: "Error",
+      previewThemeAuto: "Sistema",
+      previewThemeLight: "Claro",
+      previewThemeDark: "Oscuro",
+    },
   };
 
   var params = ui.getSearchParams();
@@ -420,17 +459,11 @@
     }
   }
 
-  ui.bindLocaleToggle(
-    els.langToggle,
-    function () {
-      return state.locale;
-    },
-    function (nextLocale) {
-      state.locale = nextLocale;
-      state.localeLockedByUser = true;
-      render();
-    },
-  );
+  ui.bindLocaleToggle(els.langToggle, function (nextLocale) {
+    state.locale = nextLocale;
+    state.localeLockedByUser = true;
+    render();
+  });
 
   els.retryBtn.addEventListener("click", handleRetry);
   els.consoleBtn.addEventListener("click", handleOpenConsole);

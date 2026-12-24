@@ -46,6 +46,14 @@ const ENGLISH_RUNNING_DESKTOP_TEXT: RunningDesktopText = RunningDesktopText {
     fallback: "The current Codex was not started by codexhost. To use codexhost, Codex must be restarted.\n\nYes: exit and restart automatically.\nNo: try again after you quit Codex.",
 };
 
+const SPANISH_RUNNING_DESKTOP_TEXT: RunningDesktopText = RunningDesktopText {
+    instruction: "Codex ya está en ejecución",
+    content: "Codex se inició fuera de codexhost. Para usar codexhost, debes reiniciar Codex.",
+    restart: "Cerrar y reiniciar automáticamente (recomendado)",
+    retry: "Ya cerré Codex. Reintentar",
+    fallback: "Codex se inició fuera de codexhost. Para usar codexhost, debes reiniciar Codex.\n\nSí: cerrar y reiniciar automáticamente.\nNo: reintentar después de cerrar Codex.",
+};
+
 const CHINESE_RUNNING_DESKTOP_TEXT: RunningDesktopText = RunningDesktopText {
     instruction: "Codex 已在运行",
     content: "当前 Codex 不是由 codexhost 启动的。要使用 codexhost，需要重新启动 Codex。",
@@ -79,6 +87,8 @@ fn running_desktop_text_for_locale(locale: &str) -> RunningDesktopText {
     let locale = locale.to_ascii_lowercase();
     if locale == "zh-cn" || locale == "zh-sg" || locale.starts_with("zh-hans") {
         CHINESE_RUNNING_DESKTOP_TEXT
+    } else if locale == "es" || locale.starts_with("es-") {
+        SPANISH_RUNNING_DESKTOP_TEXT
     } else {
         ENGLISH_RUNNING_DESKTOP_TEXT
     }

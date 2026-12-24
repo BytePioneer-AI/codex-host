@@ -46,7 +46,7 @@ describe("Devin account usage", () => {
       credits: {
         usedPercent: 12,
         label: "Daily limit",
-        localizations: { "zh-CN": { label: "日额度" } },
+        localizations: { es: { label: "Cuota diaria" }, "zh-CN": { label: "日额度" } },
         periodType: "daily",
         resetsAt: "2026-12-09T08:00:00.000Z",
         productUsage: [

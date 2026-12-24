@@ -78,6 +78,43 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handoffFailed: "Context handoff failed",
 });
 
+const SPANISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
+  commands: "Comandos",
+  harnessCommands: "Comandos de Harness",
+  commandsUnavailable: "Aún no hay comandos de Harness disponibles",
+  commandRequiresConversation: "Inicia una conversación antes de ejecutar este comando",
+  commandMenuHint: "Escribe # para comandos, habilidades y agentes",
+  textArgument: "Texto",
+  permissionMode: "Modo de permisos",
+  permissions: "Permisos",
+  loadingPermissions: "Cargando permisos...",
+  selecting: "Seleccionando...",
+  permissionsUnavailable: "Permisos no disponibles",
+  permissionModeFixedAtCreate:
+    "Este modo de permisos se fija al crear la sesión. Inicia un nuevo Thread para cambiarlo.",
+  codexUsageGateUnavailable:
+    "No se pudo separar este Harness del límite de uso de Codex en esta versión de Desktop. Los límites de uso de Codex siguen aplicándose al enviar.",
+  modelMenuTitle: "Modelo",
+  thinkingMenuTitle: "Razonamiento",
+  refreshModels: "Actualizar modelos",
+  modelSelectionRejected: "No se pudo cambiar el modelo",
+  thinkingSelectionRejected: "No se pudo cambiar la opción de razonamiento",
+  handoffAction: "Transferir contexto",
+  handoffTitle: "Transferencia de contexto",
+  handoffTargetHarnessLabel: "Harness de destino",
+  handoffTargetModelLabel: "Modelo (opcional)",
+  handoffDefaultModelOption: "Modelo predeterminado",
+  handoffTargetThinkingLabel: "Razonamiento (opcional)",
+  handoffDefaultThinkingOption: "Razonamiento predeterminado",
+  handoffLoadingModels: "Cargando modelos…",
+  handoffConfirm: "Transferir",
+  handoffSubmitting: "Transfiriendo…",
+  handoffCancel: "Cancelar",
+  handoffOpenSourceThread: "Abrir Thread de origen",
+  handoffPreviewLabel: "Vista previa del contexto",
+  handoffFailed: "Error al transferir el contexto",
+});
+
 const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   commands: "命令",
   harnessCommands: "Harness 命令",
@@ -115,7 +152,11 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
 });
 
 export function rendererHarnessMessages(locale: RendererSettingsLocale): RendererHarnessMessages {
-  return locale === "zh-CN" ? CHINESE_HARNESS_MESSAGES : ENGLISH_HARNESS_MESSAGES;
+  return locale === "zh-CN"
+    ? CHINESE_HARNESS_MESSAGES
+    : locale === "es"
+      ? SPANISH_HARNESS_MESSAGES
+      : ENGLISH_HARNESS_MESSAGES;
 }
 
 export function rendererHarnessCommandPresentation(
@@ -139,6 +180,8 @@ export function rendererLiveCommandsPendingNotice(
   harnessLabel: string,
 ): string {
   const harness = harnessLabel.replace(/\s*[(（][^)）]*[)）]\s*$/u, "").trim() || harnessLabel;
+  if (locale === "es")
+    return `Envía un mensaje para cargar todos los comandos de ${harness} de este proyecto`;
   return locale === "zh-CN"
     ? `发送一条消息后，会加载 ${harness} 在当前项目的全部命令`
     : `Send a message to load all ${harness} commands for this project`;
@@ -153,6 +196,13 @@ export function formatRendererHandoffTurnsSummary(
     boundaryTurnNumber: number;
   },
 ): string {
+  if (locale === "es") {
+    if (input.omittedTurns > 0)
+      return `Contexto incluido: ${input.includedCount} de ${input.totalTurns} turnos (omitidos: ${input.omittedTurns}, hasta el turno ${input.boundaryTurnNumber})`;
+    if (input.boundaryTurnNumber < input.totalTurns)
+      return `Contexto incluido: primeros ${input.boundaryTurnNumber} de ${input.totalTurns} turnos`;
+    return `Contexto completo (${input.totalTurns} turnos)`;
+  }
   if (locale === "zh-CN") {
     if (input.omittedTurns > 0) {
       return `已携带 ${input.includedCount} / ${input.totalTurns} 轮上下文（已省略 ${input.omittedTurns} 轮，截至第 ${input.boundaryTurnNumber} 轮）`;

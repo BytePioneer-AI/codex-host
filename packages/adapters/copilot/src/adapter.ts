@@ -38,13 +38,23 @@ const permissionModes = harnessPermissionModeCatalogSchema.parse({
       id: "manual",
       label: "Manual",
       description: "Ask for native tool approvals.",
-      localizations: { "zh-CN": { label: "手动审批", description: "按原生规则请求工具审批。" } },
+      localizations: {
+        es: {
+          label: "Aprobación manual",
+          description: "Solicita aprobación de herramientas según las reglas nativas.",
+        },
+        "zh-CN": { label: "手动审批", description: "按原生规则请求工具审批。" },
+      },
     },
     {
       id: "assisted",
       label: "Assisted",
       description: "Copilot evaluates approvals using its native policy.",
       localizations: {
+        es: {
+          label: "Aprobación asistida",
+          description: "La política nativa de Copilot evalúa las aprobaciones.",
+        },
         "zh-CN": { label: "辅助审批", description: "由 Copilot 原生策略评估审批。" },
       },
     },
@@ -54,6 +64,10 @@ const permissionModes = harnessPermissionModeCatalogSchema.parse({
       dangerous: true,
       description: "Native allow-all mode; managed restrictions still apply.",
       localizations: {
+        es: {
+          label: "Permitir todo",
+          description: "Modo nativo de permitir todo; sigue sujeto a las políticas administradas.",
+        },
         "zh-CN": { label: "全部允许", description: "原生全部允许模式；仍受托管策略限制。" },
       },
     },

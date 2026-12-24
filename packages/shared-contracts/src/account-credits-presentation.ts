@@ -166,6 +166,10 @@ function countdownMinutes(value: string | number, nowMs: number): number | null 
   return Math.max(0, Math.ceil((timestamp - nowMs) / 60_000));
 }
 
+function isSpanishLocale(locale: string): boolean {
+  return locale === "es" || locale.startsWith("es-");
+}
+
 function isChineseLocale(locale: string): boolean {
   return locale === "zh-CN" || locale.startsWith("zh-");
 }
@@ -194,6 +198,10 @@ export function formatAccountCreditsResetCountdown(
   const minutes = countdownMinutes(value, nowMs);
   if (minutes === null) return null;
   const chinese = isChineseLocale(locale);
+  if (isSpanishLocale(locale))
+    return minutes === 0
+      ? "Se restablece pronto"
+      : `Se restablece en ${compactDurationText(minutes)}`;
   if (minutes === 0) return chinese ? "即将重置" : "Resets soon";
   if (minutes >= 1_440) {
     const days = Math.floor(minutes / 1_440);
@@ -221,7 +229,12 @@ export function formatAccountCreditsCompactCountdown(
 ): string | null {
   const minutes = countdownMinutes(value, nowMs);
   if (minutes === null) return null;
-  if (minutes === 0) return isChineseLocale(locale) ? "即将重置" : "Resets soon";
+  if (minutes === 0)
+    return isSpanishLocale(locale)
+      ? "Se restablece pronto"
+      : isChineseLocale(locale)
+        ? "即将重置"
+        : "Resets soon";
   return compactDurationText(minutes);
 }
 
@@ -237,6 +250,8 @@ export function formatAccountCreditsCompactExpiry(
   const minutes = countdownMinutes(value, nowMs);
   if (minutes === null) return null;
   const chinese = isChineseLocale(locale);
+  if (isSpanishLocale(locale))
+    return minutes === 0 ? "Vence pronto" : `en ${compactDurationText(minutes)}`;
   if (minutes === 0) return chinese ? "即将到期" : "expires soon";
   const compact = compactDurationText(minutes);
   return chinese ? `${compact} 后到期` : `in ${compact}`;
@@ -256,17 +271,17 @@ export function formatAccountCreditBalance(
   if (!creditBalance) return null;
   const chinese = isChineseLocale(locale);
   if (creditBalance.unlimited === true) {
-    return chinese ? "无限额度" : "Unlimited";
+    return chinese ? "无限额度" : isSpanishLocale(locale) ? "Sin límite" : "Unlimited";
   }
   if (creditBalance.balance === null) {
-    return chinese ? "可用" : "Available";
+    return chinese ? "可用" : isSpanishLocale(locale) ? "Disponible" : "Available";
   }
   if (
     typeof creditBalance.balance === "number" &&
     Number.isFinite(creditBalance.balance) &&
     creditBalance.balance > 0
   ) {
-    return new Intl.NumberFormat(chinese ? "zh-CN" : "en-US", {
+    return new Intl.NumberFormat(chinese ? "zh-CN" : isSpanishLocale(locale) ? locale : "en-US", {
       maximumFractionDigits: 0,
     }).format(Math.ceil(creditBalance.balance));
   }

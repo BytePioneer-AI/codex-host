@@ -116,7 +116,9 @@ export function projectKiroAccountUsage(
     ...(primaryLimit !== undefined ? { limit: primaryLimit } : {}),
     ...(primaryUnit ? { unit: primaryUnit } : {}),
     label: primaryLabel,
-    ...(isCreditPrimary ? { localizations: { "zh-CN": { label: "积分" } } } : {}),
+    ...(isCreditPrimary
+      ? { localizations: { es: { label: "Créditos" }, "zh-CN": { label: "积分" } } }
+      : {}),
     usedPercent: primaryPercent,
     periodType,
     ...(resetsAt ? { resetsAt } : {}),

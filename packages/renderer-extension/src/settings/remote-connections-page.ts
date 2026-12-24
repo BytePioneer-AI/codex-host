@@ -37,7 +37,7 @@ export function createRemoteConnectionsPage(
   getControl: () => RemoteConnectionsControl | null,
 ): RendererSettingsPageDefinition {
   const zh = messages.locale === "zh-CN";
-  const t: RemoteText = (cn, en) => (zh ? cn : en);
+  const t: RemoteText = (cn, en, es) => (zh ? cn : messages.locale === "es" ? es : en);
   return Object.freeze<RendererSettingsPageDefinition>({
     id: "remote-connections",
     label: messages.pageLabels["remote-connections"],
@@ -70,6 +70,7 @@ export function createRemoteConnectionsPage(
           t(
             "这台电脑通过 SSH 连接另一台 Mac 或 Linux 电脑。连接配置与 Codex 共用。",
             "This computer connects to another Mac or Linux computer over SSH. Connection settings are shared with Codex.",
+            "Este equipo se conecta a otro equipo Mac o Linux mediante SSH. La configuración de conexión se comparte con Codex.",
           ),
         ),
         localVersion,
@@ -82,8 +83,16 @@ export function createRemoteConnectionsPage(
       if (!availableControl) {
         root.append(
           emptyPanel(
-            t("此窗口无法管理 SSH 连接", "SSH connections are unavailable in this window"),
-            t("请在 Codex 桌面程序中管理 SSH 连接。", "Manage SSH connections in Codex Desktop."),
+            t(
+              "此窗口无法管理 SSH 连接",
+              "SSH connections are unavailable in this window",
+              "Las conexiones SSH no están disponibles en esta ventana",
+            ),
+            t(
+              "请在 Codex 桌面程序中管理 SSH 连接。",
+              "Manage SSH connections in Codex Desktop.",
+              "Administra las conexiones SSH en Codex Desktop.",
+            ),
           ),
         );
         return;
@@ -93,12 +102,15 @@ export function createRemoteConnectionsPage(
       const toolbar = el("div", "settings-remote__toolbar");
       const refreshButton = el("button", "settings-icon-button settings-remote__refresh");
       refreshButton.type = "button";
-      refreshButton.title = t("刷新", "Refresh");
-      refreshButton.setAttribute("aria-label", t("刷新", "Refresh"));
+      refreshButton.title = t("刷新", "Refresh", "Actualizar");
+      refreshButton.setAttribute("aria-label", t("刷新", "Refresh", "Actualizar"));
       refreshButton.append(createRendererSettingsIcon("refresh", 16));
       const addButton = el("button", "settings-command-button");
       addButton.type = "button";
-      addButton.append(createRendererSettingsIcon("add", 14), t("添加连接", "Add connection"));
+      addButton.append(
+        createRendererSettingsIcon("add", 14),
+        t("添加连接", "Add connection", "Agregar conexión"),
+      );
       toolbar.append(refreshButton, addButton);
       header.append(toolbar);
 
@@ -109,7 +121,7 @@ export function createRemoteConnectionsPage(
       const retry = el(
         "button",
         "settings-command-button settings-command-button--secondary",
-        t("重试", "Retry"),
+        t("重试", "Retry", "Reintentar"),
       );
       retry.type = "button";
       banner.append(bannerText, retry);
@@ -171,21 +183,22 @@ export function createRemoteConnectionsPage(
           const loading = el("p", "settings-remote__loading");
           loading.append(
             el("span", "settings-remote-spinner"),
-            t("正在读取连接…", "Loading connections…"),
+            t("正在读取连接…", "Loading connections…", "Cargando conexiones…"),
           );
           placeholder.replaceChildren(...(loadError ? [] : [loading]));
         } else if (!order.length) {
           const empty = emptyPanel(
-            t("还没有 SSH 连接", "No SSH connections yet"),
+            t("还没有 SSH 连接", "No SSH connections yet", "Aún no hay conexiones SSH"),
             t(
               "添加一台 Mac 或 Linux 电脑，在上面运行会话。",
               "Add a Mac or Linux computer to run conversations on it.",
+              "Agrega un equipo Mac o Linux para ejecutar conversaciones en él.",
             ),
           );
           const add = el(
             "button",
             "settings-command-button settings-command-button--secondary",
-            t("添加连接", "Add connection"),
+            t("添加连接", "Add connection", "Agregar conexión"),
           );
           add.type = "button";
           add.addEventListener("click", () => edit(null));
@@ -198,11 +211,11 @@ export function createRemoteConnectionsPage(
       function render(): void {
         if (disposed || signal.aborted) return;
         localVersion.textContent = localLoaded
-          ? `${t("本机 codexhost", "Local codexhost")} ${local?.runningVersion ?? t("版本暂时无法读取", "version is temporarily unavailable")}`
+          ? `${t("本机 codexhost", "Local codexhost", "codexhost local")} ${local?.runningVersion ?? t("版本暂时无法读取", "version is temporarily unavailable", "la versión no está disponible temporalmente")}`
           : "";
         banner.hidden = !loadError;
         bannerText.textContent = loadError
-          ? `${t("读取连接失败", "Could not load connections")}: ${localizeRemoteFailure(loadError, t)}`
+          ? `${t("读取连接失败", "Could not load connections", "No se pudieron cargar las conexiones")}: ${localizeRemoteFailure(loadError, t)}`
           : "";
         renderPlaceholder();
         for (const [hostId, card] of cards) {
@@ -477,22 +490,32 @@ export function createRemoteConnectionsPage(
               row,
               action,
               connection.autoConnect
-                ? t("正在断开…", "Disconnecting…")
-                : t("正在连接…", "Connecting…"),
+                ? t("正在断开…", "Disconnecting…", "Desconectando…")
+                : t("正在连接…", "Connecting…", "Conectando…"),
               () => setConnected(!connection.autoConnect),
             );
             break;
           case "reconnect":
-            void act(row, action, t("正在重新连接…", "Reconnecting…"), async () => {
-              await setConnected(false);
-              await setConnected(true);
-            });
+            void act(
+              row,
+              action,
+              t("正在重新连接…", "Reconnecting…", "Reconectando…"),
+              async () => {
+                await setConnected(false);
+                await setConnected(true);
+              },
+            );
             break;
           case "recheck":
-            void act(row, action, t("正在重新检测…", "Checking again…"), async () => {
-              installations.delete(hostId);
-              inspectFailures.delete(hostId);
-            });
+            void act(
+              row,
+              action,
+              t("正在重新检测…", "Checking again…", "Comprobando de nuevo…"),
+              async () => {
+                installations.delete(hostId);
+                inspectFailures.delete(hostId);
+              },
+            );
             break;
           case "install": {
             const version = remoteInstallVersion(local);
@@ -500,11 +523,19 @@ export function createRemoteConnectionsPage(
             void act(
               row,
               action,
-              t("正在安装远程服务，请稍候…", "Installing remote service, please wait…"),
+              t(
+                "正在安装远程服务，请稍候…",
+                "Installing remote service, please wait…",
+                "Instalando el servicio remoto, espera un momento…",
+              ),
               async () => {
                 await control.setup(connection, "install", version);
                 await reconnect();
-                return t("远程服务已安装，正在连接", "Remote service installed; connecting");
+                return t(
+                  "远程服务已安装，正在连接",
+                  "Remote service installed; connecting",
+                  "Servicio remoto instalado; conectando",
+                );
               },
             );
             break;
@@ -515,11 +546,19 @@ export function createRemoteConnectionsPage(
             void act(
               row,
               action,
-              t("正在更新远程服务，请稍候…", "Updating remote service, please wait…"),
+              t(
+                "正在更新远程服务，请稍候…",
+                "Updating remote service, please wait…",
+                "Actualizando el servicio remoto, espera un momento…",
+              ),
               async () => {
                 await control.setup(connection, "update", version);
                 await reconnect();
-                return t("远程服务已更新，正在连接", "Remote service updated; connecting");
+                return t(
+                  "远程服务已更新，正在连接",
+                  "Remote service updated; connecting",
+                  "Servicio remoto actualizado; conectando",
+                );
               },
             );
             break;
@@ -528,11 +567,19 @@ export function createRemoteConnectionsPage(
             void act(
               row,
               action,
-              t("正在重新配置远程服务…", "Reconfiguring remote service…"),
+              t(
+                "正在重新配置远程服务…",
+                "Reconfiguring remote service…",
+                "Reconfigurando el servicio remoto…",
+              ),
               async () => {
                 await control.setup(connection, "repair");
                 await reconnect();
-                return t("远程服务已修复，正在连接", "Remote service repaired; connecting");
+                return t(
+                  "远程服务已修复，正在连接",
+                  "Remote service repaired; connecting",
+                  "Servicio remoto reparado; conectando",
+                );
               },
             );
             break;
@@ -549,12 +596,17 @@ export function createRemoteConnectionsPage(
                     t(
                       "远程服务正在执行其他操作，请稍后重试",
                       "Another remote operation is active; retry shortly",
+                      "Hay otra operación remota en curso; reintenta en breve",
                     ),
                   );
                 await act(
                   row,
                   action,
-                  t("正在卸载远程服务…", "Uninstalling remote service…"),
+                  t(
+                    "正在卸载远程服务…",
+                    "Uninstalling remote service…",
+                    "Desinstalando el servicio remoto…",
+                  ),
                   async () => {
                     // Wait for Codex to acknowledge disabling auto-connect before stopping its
                     // remote listener, so this client cannot immediately recreate the service.
@@ -570,10 +622,12 @@ export function createRemoteConnectionsPage(
                       ? t(
                           "远程服务和 codexhost 软件包已卸载",
                           "Remote service and codexhost package uninstalled",
+                          "Servicio remoto y paquete codexhost desinstalados",
                         )
                       : t(
                           "远程服务已卸载，codexhost 软件包已保留",
                           "Remote service uninstalled; codexhost package kept",
+                          "Servicio remoto desinstalado; se conservó el paquete codexhost",
                         );
                   },
                   true,
@@ -589,8 +643,12 @@ export function createRemoteConnectionsPage(
               row,
               action,
               restart
-                ? t("正在重启远程服务…", "Restarting remote service…")
-                : t("正在提交更新…", "Starting update…"),
+                ? t(
+                    "正在重启远程服务…",
+                    "Restarting remote service…",
+                    "Reiniciando el servicio remoto…",
+                  )
+                : t("正在提交更新…", "Starting update…", "Iniciando actualización…"),
               async () => {
                 await control.update(hostId, target);
                 await setConnected(true);
@@ -626,12 +684,17 @@ export function createRemoteConnectionsPage(
                     t(
                       "SSH 连接已更改或远程服务正在执行其他操作，请刷新后重试。",
                       "The SSH connection changed or another remote operation is active; refresh and retry.",
+                      "La conexión SSH cambió o hay otra operación remota en curso; actualiza y reintenta.",
                     ),
                   );
                 await act(
                   row,
                   action,
-                  t("正在重启远程服务…", "Restarting remote service…"),
+                  t(
+                    "正在重启远程服务…",
+                    "Restarting remote service…",
+                    "Reiniciando el servicio remoto…",
+                  ),
                   async () => {
                     let restartError: unknown;
                     try {
@@ -650,12 +713,17 @@ export function createRemoteConnectionsPage(
                           t(
                             `重启失败：${remoteErrorMessage(restartError)}；恢复连接状态也失败：${remoteErrorMessage(restoreError)}`,
                             `Restart failed: ${remoteErrorMessage(restartError)}; restoring the connection state also failed: ${remoteErrorMessage(restoreError)}`,
+                            `Error al reiniciar: ${remoteErrorMessage(restartError)}; también falló la restauración del estado de la conexión: ${remoteErrorMessage(restoreError)}`,
                           ),
                         );
                       throw restoreError;
                     }
                     if (restartError) throw restartError;
-                    return t("远程服务已重启", "Remote service restarted");
+                    return t(
+                      "远程服务已重启",
+                      "Remote service restarted",
+                      "Servicio remoto reiniciado",
+                    );
                   },
                   true,
                 );

@@ -91,6 +91,53 @@
       previewThemeLight: "Light",
       previewThemeDark: "Dark",
     },
+    es: {
+      pageTitle: "CodexHost — Elige cómo abrir CodexHost",
+      title: "Elige cómo abrir CodexHost",
+      nativeBadge: "Ligero",
+      nativeTitle: "CodexHost Desktop",
+      nativeSummary: "Ventana nativa de bajo consumo para todos los agentes",
+      desktopBadge: "Oficial",
+      desktopTitle: "Codex Desktop",
+      desktopSummary: "Interfaz oficial con agentes externos",
+      desktopUnavailable: "No se detectó Codex Desktop en este dispositivo",
+      webLabel: "Navegador web",
+      webRunning: "En ejecución",
+      webIdle: "Cualquier dispositivo",
+      webSummary: "Desde cualquier navegador, sin instalar nada",
+      webCopy: "Copiar URL",
+      webCopying: "Iniciando…",
+      webCopied: "Copiado",
+      webOpenedInfo: "Se abrió la versión web local en tu navegador predeterminado.",
+      webErrorPrefix: "No se pudo abrir Web: ",
+      webErrorFallback: "Inténtalo de nuevo o abre el diagnóstico desde la bandeja del sistema.",
+      hubLabel: "Host",
+      hubSub: "Sesiones sincronizadas en los tres clientes",
+      rememberLabel: "Recordar esta elección",
+      footnote: "Cambia de ventana o sal en cualquier momento desde la bandeja del sistema",
+      footnoteRemembered:
+        "Se abrirá directamente la próxima vez. Puedes cambiarlo desde la bandeja del sistema.",
+      chooseErrorPrefix: "No se pudo abrir la selección: ",
+      chooseErrorFallback:
+        "Inténtalo de nuevo o abre la consola de diagnóstico desde la bandeja del sistema.",
+      reportIssue: "Reportar problema",
+      previewNotice: function (surfaceLabel) {
+        return (
+          'Vista previa sin conexión: selección simulada de "' +
+          surfaceLabel +
+          '" (puente del shell de escritorio no conectado).'
+        );
+      },
+      previewErrorSample:
+        "Error de ejemplo: no se pudo iniciar la interfaz (vista previa sin conexión).",
+      previewLabel: "Vista previa",
+      previewDesktopInstalled: "Escritorio instalado",
+      previewDesktopMissing: "Escritorio no encontrado",
+      previewFail: "Simular error",
+      previewThemeAuto: "Sistema",
+      previewThemeLight: "Claro",
+      previewThemeDark: "Oscuro",
+    },
   };
 
   function setText(el, text) {
@@ -735,17 +782,11 @@
     }
   }
 
-  ui.bindLocaleToggle(
-    els.langToggle,
-    function () {
-      return state.locale;
-    },
-    function (nextLocale) {
-      state.locale = nextLocale;
-      state.localeLockedByUser = true;
-      render();
-    },
-  );
+  ui.bindLocaleToggle(els.langToggle, function (nextLocale) {
+    state.locale = nextLocale;
+    state.localeLockedByUser = true;
+    render();
+  });
 
   function copyTextToClipboard(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {

@@ -523,7 +523,7 @@ describe("Claude Code Composer cache countdown", () => {
                   kind: "countdown",
                   id: "prompt-cache",
                   expiresAtUnix: expect.any(Number),
-                  label: { en: "Prompt cache", "zh-CN": "提示词缓存" },
+                  label: { en: "Prompt cache", es: "Caché de prompts", "zh-CN": "提示词缓存" },
                 },
               ],
             }),

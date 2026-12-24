@@ -347,7 +347,7 @@ export function formatSubagentGroupSummary(
   if (buckets.length === 0) {
     return hasActive ? labels.pendingActive : labels.pendingFallback;
   }
-  const safeLocale = locale.startsWith("zh") ? "zh-CN" : "en";
+  const safeLocale = locale.startsWith("zh") ? "zh-CN" : /^es(?:-|$)/i.test(locale) ? "es" : "en";
   const conjunction = new Intl.ListFormat(safeLocale, { style: "long", type: "conjunction" });
   const unitJoin = new Intl.ListFormat(safeLocale, { style: "narrow", type: "unit" });
 
@@ -372,6 +372,10 @@ export function formatRelatedRelativeTime(
 ): string {
   const bucket = relativeTime(timestampMs, nowMs);
   const isZh = locale.startsWith("zh");
+  if (/^es(?:-|$)/i.test(locale)) {
+    if (bucket.unit === "now") return "ahora";
+    return new Intl.RelativeTimeFormat("es", { style: "short" }).format(-bucket.n, bucket.unit);
+  }
   switch (bucket.unit) {
     case "now":
       return isZh ? "刚刚" : "now";

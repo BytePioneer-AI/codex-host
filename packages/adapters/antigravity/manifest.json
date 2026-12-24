@@ -23,6 +23,7 @@
     ],
     "after": {
       "en": "After installation, run agy to complete login or setup.",
+      "es": "Después de instalar, ejecuta agy para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 agy，完成登录或配置。"
     }
   }

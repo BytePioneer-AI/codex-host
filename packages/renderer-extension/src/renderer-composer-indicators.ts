@@ -84,7 +84,12 @@ export function mountRendererComposerIndicators(composer: Element): RendererComp
       root.replaceChildren();
       for (const indicator of active) {
         const minutes = Math.ceil((indicator.expiresAtUnix - now) / 60);
-        const remaining = locale === "zh-CN" ? `剩余 ${minutes} 分钟` : `${minutes}m remaining`;
+        const remaining =
+          locale === "zh-CN"
+            ? `剩余 ${minutes} 分钟`
+            : locale === "es"
+              ? `Tiempo restante: ${minutes} min`
+              : `${minutes}m remaining`;
         const label = indicator.label ? localizeHarnessText(indicator.label, locale) : "";
         const tooltip = indicator.tooltip ? localizeHarnessText(indicator.tooltip, locale) : "";
         const chip = doc.createElement("span");

@@ -4,12 +4,13 @@
  * Handles raw-mode keyboard navigation, CJK full-width line wrapping for
  * flicker-free ANSI redraws, and guaranteed cursor/raw-mode restoration on exit.
  */
+import type { PairLocale } from "./web-pair-i18n.ts";
 import readline from "node:readline";
 
 export class PairingCancelledError extends Error {
   constructor(
     message = "Pairing cancelled",
-    readonly locale?: "zh" | "en",
+    readonly locale?: PairLocale,
   ) {
     super(message);
     this.name = "PairingCancelledError";

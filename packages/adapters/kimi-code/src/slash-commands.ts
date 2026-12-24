@@ -45,7 +45,15 @@ export function buildKimiCommandCatalog(
       ...(cleanId === KIMI_COMPACT_COMMAND.name &&
       rawDesc === KIMI_COMPACT_COMMAND.description &&
       command.input?.hint === KIMI_COMPACT_COMMAND.input?.hint
-        ? { localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } } }
+        ? {
+            localizations: {
+              es: {
+                label: "Compactar contexto",
+                description: "Compacta el contexto de la conversación actual",
+              },
+              "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
+            },
+          }
         : {}),
     });
   }

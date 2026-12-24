@@ -200,10 +200,10 @@ fn open_web_with(
     } else {
         println!("Use `codexhost web pair` to get a remote URL and access token.");
         if !update_recovery && is_interactive_tty() {
-            let zh = locale_is_zh(None);
+            let language = pair_language(None);
             let mut stdin = io::stdin().lock();
             let mut stdout = io::stdout();
-            if prompt_headless_pair_wizard(&mut stdin, &mut stdout, zh)? {
+            if prompt_headless_pair_wizard(&mut stdin, &mut stdout, language)? {
                 drop(stdin);
                 return pair_web(options, &[]);
             }
@@ -637,10 +637,10 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
                     let lang = arguments
                         .next()
                         .filter(|value| !value.starts_with("--"))
-                        .ok_or("--lang requires zh or en")?;
+                        .ok_or("--lang requires zh, en or es")?;
                     let normalized = lang.to_ascii_lowercase();
-                    if !matches!(normalized.as_str(), "zh" | "en") {
-                        return Err("--lang must be zh or en".into());
+                    if !matches!(normalized.as_str(), "zh" | "en" | "es") {
+                        return Err("--lang must be zh, en or es".into());
                     }
                     pairing_options.extend([option.clone(), normalized]);
                     continue;
@@ -815,32 +815,41 @@ fn write_login_url_file(data: &Path, login_url: &str) -> Result<LoginUrlFileGuar
     Err("Failed to create a unique pairing credential file".into())
 }
 
-fn locale_is_zh_from(explicit_lang: Option<&str>, candidates: &[Option<String>]) -> bool {
-    if let Some(lang) = explicit_lang {
-        return lang.eq_ignore_ascii_case("zh");
-    }
-    for candidate in candidates.iter().flatten() {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        return lower == "zh"
-            || lower.starts_with("zh-")
-            || lower.starts_with("zh_")
-            || lower.starts_with("zh.");
-    }
-    false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairLanguage {
+    Chinese,
+    English,
+    Spanish,
 }
 
-fn locale_is_zh(explicit_lang: Option<&str>) -> bool {
+fn pair_language_from(explicit: Option<&str>, candidates: &[Option<String>]) -> PairLanguage {
+    let tag = explicit
+        .into_iter()
+        .chain(candidates.iter().flatten().map(String::as_str))
+        .map(str::trim)
+        .find(|tag| !tag.is_empty())
+        .unwrap_or_default();
+    match tag
+        .split(['-', '_', '.'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "zh" => PairLanguage::Chinese,
+        "es" => PairLanguage::Spanish,
+        _ => PairLanguage::English,
+    }
+}
+
+fn pair_language(explicit_lang: Option<&str>) -> PairLanguage {
     let candidates = [
         env::var("CODEXHOST_UI_LOCALE").ok(),
         env::var("LC_ALL").ok(),
         env::var("LC_MESSAGES").ok(),
         env::var("LANG").ok(),
     ];
-    locale_is_zh_from(explicit_lang, &candidates)
+    pair_language_from(explicit_lang, &candidates)
 }
 
 fn explicit_pair_lang(arguments: &[String]) -> Option<&str> {
@@ -868,9 +877,14 @@ fn has_non_interactive_pair_flag(arguments: &[String]) -> bool {
 fn prompt_headless_pair_wizard(
     input: &mut impl BufRead,
     output: &mut impl Write,
-    zh: bool,
+    language: PairLanguage,
 ) -> io::Result<bool> {
-    if zh {
+    if language == PairLanguage::Spanish {
+        write!(
+            output,
+            "¿Iniciar ahora el asistente de vinculación remota? [S/n] "
+        )?;
+    } else if language == PairLanguage::Chinese {
         write!(output, "是否立即进入远程配对向导？[Y/n] ")?;
     } else {
         write!(output, "Launch the remote pairing wizard now? [Y/n] ")?;
@@ -882,7 +896,10 @@ fn prompt_headless_pair_wizard(
         return Ok(false);
     }
     let answer = line.trim().to_ascii_lowercase();
-    Ok(answer.is_empty() || answer == "y" || answer == "yes")
+    Ok(answer.is_empty()
+        || answer == "y"
+        || answer == "yes"
+        || (language == PairLanguage::Spanish && matches!(answer.as_str(), "s" | "si" | "sí")))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -896,13 +913,32 @@ enum VersionMismatchAction {
 fn prompt_version_mismatch_choice(
     input: &mut impl BufRead,
     output: &mut impl Write,
-    zh: bool,
+    language: PairLanguage,
     running_web_version: &str,
     host_mismatched: bool,
 ) -> io::Result<VersionMismatchAction> {
     let current = env!("CARGO_PKG_VERSION");
     if !host_mismatched {
-        if zh {
+        if language == PairLanguage::Spanish {
+            writeln!(
+                output,
+                "\nLa versión de Web en segundo plano (v{running_web_version}) difiere de la instalada (v{current}). La versión del Host compartido coincide."
+            )?;
+            writeln!(
+                output,
+                "Reiniciar solo Web NO interrumpirá las tareas del Host."
+            )?;
+            writeln!(
+                output,
+                "  [1] Reiniciar Web con la versión instalada y vincular (predeterminado)"
+            )?;
+            writeln!(
+                output,
+                "  [2] Continuar la vinculación con la versión de Web en ejecución"
+            )?;
+            writeln!(output, "  [3] Cancelar")?;
+            write!(output, "Elige una opción [1-3] (1 por defecto): ")?;
+        } else if language == PairLanguage::Chinese {
             writeln!(
                 output,
                 "\n检测到运行中的后台 Web（v{running_web_version}）与当前安装（v{current}）不一致，但共享 Host 版本一致。"
@@ -947,7 +983,26 @@ fn prompt_version_mismatch_choice(
         });
     }
 
-    if zh {
+    if language == PairLanguage::Spanish {
+        writeln!(
+            output,
+            "\nAdvertencia: las versiones de Web (v{running_web_version}) y del Host compartido en ejecución difieren de la instalada (v{current})."
+        )?;
+        writeln!(
+            output,
+            "Cambiar de versión reiniciará el Host compartido e INTERRUMPIRÁ las tareas en curso."
+        )?;
+        writeln!(output, "  [1] Cancelar (predeterminado)")?;
+        writeln!(
+            output,
+            "  [2] Continuar la vinculación con la versión de Web en ejecución"
+        )?;
+        writeln!(
+            output,
+            "  [3] Reiniciar Web y el Host compartido con la versión instalada (interrumpe las tareas en curso)"
+        )?;
+        write!(output, "Elige una opción [1-3] (1 por defecto): ")?;
+    } else if language == PairLanguage::Chinese {
         writeln!(
             output,
             "\n警告：运行中的后台 Web（v{running_web_version}）和共享 Host 均与当前安装（v{current}）不一致。"
@@ -991,7 +1046,12 @@ fn prompt_version_mismatch_choice(
     match line.trim() {
         "2" => Ok(VersionMismatchAction::ContinueRunning),
         "3" => {
-            if zh {
+            if language == PairLanguage::Spanish {
+                write!(
+                    output,
+                    "Confirma de nuevo: reiniciar el Host compartido interrumpirá todas las tareas en curso. Escribe 'yes' para continuar o pulsa Intro para cancelar: "
+                )?;
+            } else if language == PairLanguage::Chinese {
                 write!(
                     output,
                     "二次确认：重启共享 Host 将中断所有正在运行的任务。输入 yes 确认切换，直接回车取消: "
@@ -1047,14 +1107,14 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
                     .into(),
             );
         }
-        let zh = locale_is_zh(explicit_pair_lang(arguments));
+        let language = pair_language(explicit_pair_lang(arguments));
         let action = {
             let mut stdin = io::stdin().lock();
             let mut stdout = io::stdout();
             prompt_version_mismatch_choice(
                 &mut stdin,
                 &mut stdout,
-                zh,
+                language,
                 &running_web_version,
                 host_mismatched,
             )?
@@ -1302,40 +1362,71 @@ mod tests {
 
     #[test]
     fn locale_detection_prefers_explicit_and_ui_locale() {
-        assert!(locale_is_zh_from(Some("zh"), &[Some("en_US.UTF-8".into())]));
-        assert!(!locale_is_zh_from(
-            Some("en"),
-            &[Some("zh_CN.UTF-8".into())]
-        ));
-        assert!(locale_is_zh_from(
-            None,
-            &[Some("zh-CN".into()), Some("en_US.UTF-8".into())]
-        ));
-        assert!(locale_is_zh_from(
-            None,
-            &[None, Some("".into()), Some("zh_TW.UTF-8".into())]
-        ));
-        assert!(!locale_is_zh_from(
-            None,
-            &[None, Some("en_US.UTF-8".into()), Some("zh_CN.UTF-8".into())]
-        ));
-        assert!(!locale_is_zh_from(None, &[None, None, None, None]));
+        use PairLanguage::*;
+        let zh = Some("zh_CN.UTF-8".into());
+        let en = Some("en_US.UTF-8".into());
+        assert_eq!(pair_language_from(Some("zh"), &[en.clone()]), Chinese);
+        assert_eq!(pair_language_from(Some("en"), &[zh.clone()]), English);
+        assert_eq!(pair_language_from(Some("es"), &[zh.clone()]), Spanish);
+        assert_eq!(
+            pair_language_from(None, &[Some("zh-CN".into()), en.clone()]),
+            Chinese
+        );
+        assert_eq!(
+            pair_language_from(None, &[None, Some("".into()), Some("zh_TW.UTF-8".into())]),
+            Chinese
+        );
+        assert_eq!(
+            pair_language_from(None, &[Some("es_NI.UTF-8".into()), en.clone()]),
+            Spanish
+        );
+        assert_eq!(pair_language_from(None, &[en, zh]), English);
+        assert_eq!(pair_language_from(None, &[None, None, None, None]), English);
     }
 
     #[test]
     fn headless_pair_prompt_defaults_to_yes_and_handles_no_or_eof() {
-        let mut out = Vec::new();
-        assert!(prompt_headless_pair_wizard(&mut io::Cursor::new(b"\n"), &mut out, true).unwrap());
-        assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
-
+        let mut es = Vec::new();
+        assert!(
+            prompt_headless_pair_wizard(
+                &mut io::Cursor::new(b"s\n"),
+                &mut es,
+                PairLanguage::Spanish
+            )
+            .unwrap()
+        );
+        assert!(String::from_utf8(es).unwrap().contains("[S/n]"));
         let mut out = Vec::new();
         assert!(
-            !prompt_headless_pair_wizard(&mut io::Cursor::new(b"n\n"), &mut out, false).unwrap()
+            prompt_headless_pair_wizard(
+                &mut io::Cursor::new(b"\n"),
+                &mut out,
+                PairLanguage::Chinese
+            )
+            .unwrap()
         );
         assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
 
         let mut out = Vec::new();
-        assert!(!prompt_headless_pair_wizard(&mut io::Cursor::new(b""), &mut out, false).unwrap());
+        assert!(
+            !prompt_headless_pair_wizard(
+                &mut io::Cursor::new(b"n\n"),
+                &mut out,
+                PairLanguage::English
+            )
+            .unwrap()
+        );
+        assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
+
+        let mut out = Vec::new();
+        assert!(
+            !prompt_headless_pair_wizard(
+                &mut io::Cursor::new(b""),
+                &mut out,
+                PairLanguage::English
+            )
+            .unwrap()
+        );
     }
 
     #[test]
@@ -1423,7 +1514,7 @@ mod tests {
             prompt_version_mismatch_choice(
                 &mut io::Cursor::new(b"\n"),
                 &mut out,
-                true,
+                PairLanguage::Chinese,
                 "0.1.0",
                 false
             )
@@ -1437,7 +1528,7 @@ mod tests {
             prompt_version_mismatch_choice(
                 &mut io::Cursor::new(b"2\n"),
                 &mut out,
-                false,
+                PairLanguage::English,
                 "0.1.0",
                 false
             )
@@ -1451,7 +1542,7 @@ mod tests {
             prompt_version_mismatch_choice(
                 &mut io::Cursor::new(b"\n"),
                 &mut out,
-                true,
+                PairLanguage::Chinese,
                 "0.1.0",
                 true
             )
@@ -1465,7 +1556,7 @@ mod tests {
             prompt_version_mismatch_choice(
                 &mut io::Cursor::new(b"3\n\n"),
                 &mut out,
-                false,
+                PairLanguage::English,
                 "0.1.0",
                 true
             )
@@ -1478,7 +1569,7 @@ mod tests {
             prompt_version_mismatch_choice(
                 &mut io::Cursor::new(b"3\nyes\n"),
                 &mut out,
-                false,
+                PairLanguage::English,
                 "0.1.0",
                 true
             )

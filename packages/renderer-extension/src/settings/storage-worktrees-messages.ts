@@ -208,6 +208,123 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     operationFailed: "Operation failed",
   });
 
+export const storageWorktreesSpanish: StorageWorktreesMessages =
+  Object.freeze<StorageWorktreesMessages>({
+    sectionTitle: "Almacenamiento y Worktrees",
+    directoryTitle: "Directorio de Worktrees",
+    directoryHelpLabel: "Acerca del almacenamiento administrado de Worktrees",
+    directoryHelpLines: Object.freeze([
+      "Se guarda fuera de ~/.codexhost de forma predeterminada para que las dependencias del proyecto no inflen los datos de la aplicación.",
+      "Los repositorios en otros discos permanecen en su propia unidad a menos que se configure una ruta personalizada.",
+      "Los cambios solo se aplican a los nuevos Worktrees; los existentes permanecen intactos.",
+    ]),
+    directoryEnvOverrideBadge: "CODEXHOST_WORKTREES_DIR",
+    directoryEnvOverrideHint:
+      "Administrado por la variable de entorno CODEXHOST_WORKTREES_DIR (solo lectura).",
+    directoryCustomBadge: "Personalizado",
+    directoryDefaultBadge: "Predeterminado",
+    openFolder: "Abrir carpeta",
+    copyPath: "Copiar ruta",
+    copiedPath: "Ruta copiada al portapapeles.",
+    copyPathFailed: "No se pudo copiar la ruta.",
+    folderNotFound: "La carpeta aún no existe. Se creará con el primer Worktree.",
+    openFolderFailed: "No se pudo abrir la carpeta.",
+    changeDir: "Cambiar…",
+    restoreDefault: "Restablecer",
+    restoringDefault: "Restableciendo…",
+    restoredDefault: "Directorio de Worktrees restablecido al valor predeterminado.",
+    changeDialogTitle: "Cambiar directorio de Worktrees",
+    changeDialogDescription:
+      "Ingresa una ruta de directorio absoluta para los Worktrees recién creados. Los Worktrees existentes permanecen en su lugar.",
+    changeDialogPlaceholder: "/path/to/codexhost-worktrees",
+    changeDialogSave: "Guardar",
+    changeDialogSaving: "Guardando…",
+    changeDialogSaved: "Directorio de Worktrees actualizado.",
+    changeDialogCancel: "Cancelar",
+    changeDialogInvalidPath: "Ingresa una ruta de directorio absoluta válida.",
+    worktreesTitle: "Worktrees administrados",
+    worktreesLoading: "Escaneando Worktrees…",
+    worktreesEmpty: "No hay Worktrees administrados",
+    worktreesUnavailable: "La administración de almacenamiento no está disponible en este Host.",
+    worktreesSummary: (count, sizeLabel) =>
+      sizeLabel ? `${count} en total · ${sizeLabel}` : `${count} en total`,
+    worktreesCleanableSummary: (count, sizeLabel) =>
+      sizeLabel ? `${count} limpiables (${sizeLabel})` : `${count} limpiables`,
+    worktreesLegacyBadge: (count) => `${count} heredados`,
+    worktreesSizing: "Calculando tamaños…",
+    manageButton: "Administrar…",
+    measureSizesButton: "Medir espacio",
+    measuringSizesButton: "Midiendo…",
+    remeasureSizesButton: "Recalcular",
+    cleanAllButton: "Limpiar",
+    cleaningButton: "Limpiando…",
+    cleanConfirmTitle: "¿Eliminar los worktrees administrados que se pueden borrar sin riesgo?",
+    cleanConfirmDetail: (cleanableCount, freedLabel, skippedCount) => {
+      const freed = freedLabel ? ` (~${freedLabel})` : "";
+      const skipped =
+        skippedCount > 0
+          ? ` Se omitirán los activos, los que tengan cambios y los creados hace menos de 24 h (en total: ${skippedCount}).`
+          : "";
+      return `Worktrees sin cambios que se eliminarán: ${cleanableCount}${freed}.${skipped}`;
+    },
+    cleanConfirmKeepBranches:
+      "Todas las ramas y commits locales de Git se conservan en el repositorio principal.",
+    cleanConfirmProceed: "Limpiar",
+    cleanConfirmCancel: "Cancelar",
+    cleanResultSuccess: (removedCount, freedLabel) =>
+      `Worktrees eliminados: ${removedCount}. Espacio liberado: ${freedLabel}.`,
+    cleanResultPartial: (removedCount, failedCount, freedLabel) =>
+      `Se eliminaron ${removedCount} (${freedLabel} liberados); ${failedCount} con error.`,
+    cleanResultNone: "No hay worktrees seguros para eliminar.",
+    manageDialogTitle: "Worktrees administrados",
+    manageDialogRefresh: "Actualizar",
+    manageDialogClose: "Cerrar",
+    manageDialogEmpty:
+      "No se encontraron worktrees administrados en los directorios actuales, de otros volúmenes ni heredados.",
+    manageRepoCount: (count) => `${count}`,
+    statusActive: "Activo",
+    statusDirty: "Sin confirmar",
+    statusCleanMerged: "Fusionado",
+    statusClean: "Limpio",
+    badgeLegacy: "Heredado",
+    badgeRecent: "<24h",
+    badgeDangling: "Huérfano",
+    deleteButton: "Eliminar",
+    deletingButton: "Eliminando…",
+    activeDeleteHint: "En uso por una sesión o proceso activo",
+    dirtyDeleteTitle: "¿Eliminar el worktree con cambios sin confirmar?",
+    dirtyDeleteDetail: (branchOrName) =>
+      `«${branchOrName}» tiene cambios sin confirmar o archivos sin seguimiento. Al eliminarlo se perderán esos cambios y archivos. El historial de commits y las ramas locales de Git se conservarán en el repositorio principal.`,
+    dirtyDeleteProceed: "Eliminar de todos modos",
+    dirtyDeleteCancel: "Cancelar",
+    deleteSuccess: "Worktree eliminado. Se conservó la rama local de Git.",
+    deleteMultipleSuccess: (count) =>
+      `Se eliminaron ${count} worktrees. Se conservaron las ramas locales de Git.`,
+    dataTitle: "Datos y caché de CodexHost",
+    dataLoading: "Comprobando almacenamiento…",
+    dataSummary: (dataSize, cacheSize) =>
+      cacheSize
+        ? `${dataSize} (sin worktrees) · ${cacheSize} de caché para limpiar`
+        : `${dataSize} (sin worktrees)`,
+    dataFastSummary: (cacheCount) =>
+      cacheCount > 0
+        ? `Sin worktrees · ${cacheCount} elemento${cacheCount === 1 ? "" : "s"} de caché para limpiar`
+        : "Sin worktrees · Sin caché obsoleta",
+    dataNoCache: "Sin caché obsoleta",
+    meterWorktreesCleanable: (cleanable, total) => `Para limpiar: ${cleanable} de ${total}`,
+    meterCacheCleanable: (cache, total) => `Caché: ${cache} de ${total}`,
+    cleanCacheButton: "Limpiar caché",
+    cleaningCacheButton: "Limpiando…",
+    cleanCacheSuccess: (removedCount, freedLabel) =>
+      `Limpieza completada: ${removedCount} elemento${removedCount === 1 ? "" : "s"} de caché; espacio liberado: ${freedLabel}.`,
+    cleanCachePartial: (removedCount, failedCount, freedLabel) =>
+      removedCount > 0
+        ? `Se limpiaron ${removedCount} (${freedLabel} liberados); ${failedCount} con error.`
+        : `No se pudo limpiar: ${failedCount} elemento${failedCount === 1 ? "" : "s"} de caché.`,
+    cleanCacheNone: "No hay caché obsoleta para limpiar.",
+    operationFailed: "Error en la operación",
+  });
+
 export const storageWorktreesChinese: StorageWorktreesMessages =
   Object.freeze<StorageWorktreesMessages>({
     sectionTitle: "存储与 Worktrees",

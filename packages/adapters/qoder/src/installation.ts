@@ -35,6 +35,7 @@ export function createQoderInstallation(
           messageCode: "qoder-check-unavailable",
           notice: {
             en: "This Qoder China release does not expose a non-installing update check. Use its original installer.",
+            es: "Esta versión de Qoder para China aún no admite comprobar actualizaciones sin instalarlas; usa el método de instalación original para actualizar.",
             "zh-CN": "此 Qoder 中国版尚不支持只检查、不安装的更新查询，请使用原安装方式更新。",
           },
           message:
@@ -50,6 +51,7 @@ export function createQoderInstallation(
           messageCode: "qoder-check-unavailable",
           notice: {
             en: "This Qoder CLI cannot determine how it was installed and cannot check for updates. Use the installer or application that installed it.",
+            es: "La Qoder CLI actual no reconoce su propio método de instalación y no puede comprobar actualizaciones. Usa el instalador o la aplicación con la que la instalaste para actualizarla.",
             "zh-CN":
               "当前 Qoder CLI 无法识别自身的安装方式，不能检查更新。请使用安装它的安装程序或应用进行更新。",
           },

@@ -491,7 +491,11 @@ function renderConnectionInspector(
     check.type = "button";
     check.className = "settings-command-button";
     check.dataset.connectionAction = "check-install";
-    check.textContent = zh ? "重新检测" : "Check again";
+    check.textContent = zh
+      ? "重新检测"
+      : messages.locale === "es"
+        ? "Comprobar de nuevo"
+        : "Check again";
     check.disabled = busy;
     check.addEventListener("click", () => {
       check.disabled = true;

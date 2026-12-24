@@ -16,25 +16,47 @@ export const QODER_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
       {
         id: "default",
         label: "Default",
-        localizations: { "zh-CN": { label: "默认", description: "执行受保护的工具操作前询问。" } },
+        localizations: {
+          es: {
+            label: "Predeterminado",
+            description: "Pregunta antes de ejecutar acciones protegidas de herramientas.",
+          },
+          "zh-CN": { label: "默认", description: "执行受保护的工具操作前询问。" },
+        },
         description: "Ask before protected tool actions.",
       },
       {
         id: "acceptEdits",
         label: "Accept Edits",
-        localizations: { "zh-CN": { label: "接受编辑", description: "自动接受文件变更。" } },
+        localizations: {
+          es: {
+            label: "Aceptar ediciones",
+            description: "Acepta automáticamente los cambios en archivos.",
+          },
+          "zh-CN": { label: "接受编辑", description: "自动接受文件变更。" },
+        },
         description: "Automatically accept file changes.",
       },
       {
         id: "auto",
         label: "Auto",
-        localizations: { "zh-CN": { label: "自动", description: "自动允许安全的工具操作。" } },
+        localizations: {
+          es: {
+            label: "Automático",
+            description: "Permite automáticamente las acciones de herramientas seguras.",
+          },
+          "zh-CN": { label: "自动", description: "自动允许安全的工具操作。" },
+        },
         description: "Automatically allow safe tool actions.",
       },
       {
         id: "plan",
         label: "Plan",
         localizations: {
+          es: {
+            label: "Modo de planificación",
+            description: "Modo de planificación con acceso de solo lectura.",
+          },
           "zh-CN": { label: "规划模式", description: "仅执行只读操作的规划模式。" },
         },
         description: "Plan mode with read-only operations.",
@@ -43,6 +65,10 @@ export const QODER_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
         id: "bypassPermissions",
         label: "Bypass Permissions",
         localizations: {
+          es: {
+            label: "Omitir controles de permisos",
+            description: "Aprueba todas las acciones de herramientas sin pedir confirmación.",
+          },
           "zh-CN": { label: "绕过权限", description: "无需提示即可批准所有工具操作。" },
         },
         description: "Approve all tool actions without prompting.",

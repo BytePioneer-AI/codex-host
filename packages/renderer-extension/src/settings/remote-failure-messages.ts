@@ -131,13 +131,150 @@ export const REMOTE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
   "Invalid Codex connection state": "Codex 返回的连接状态无法识别",
 });
 
+const REMOTE_FAILURE_SPANISH: Readonly<Record<string, string>> = Object.freeze({
+  "Remote connection management is unavailable. Restart Codex through codexhost":
+    "La administración de conexiones remotas no está disponible. Reinicia Codex mediante codexhost",
+  "Remote connection request timed out. Refresh before retrying":
+    "La solicitud de conexión remota agotó el tiempo de espera. Actualiza antes de volver a intentarlo",
+  "Invalid remote connection request": "Solicitud de conexión remota no válida",
+  // SSH helper: installing, updating and repairing over SSH.
+  "Invalid SSH address or port": "Dirección o puerto SSH no válido",
+  "Install requires a published stable version":
+    "La instalación requiere una versión estable publicada",
+  "SSH operation timed out; check the remote computer before retrying":
+    "La operación SSH agotó el tiempo de espera; revisa el equipo remoto antes de volver a intentarlo",
+  "Remote service is already installed. Connect and use its update button":
+    "El servicio remoto ya está instalado. Conéctate y usa su botón de actualización",
+  "Remote service is not installed. Use Install and connect instead":
+    "El servicio remoto no está instalado. Usa Instalar y conectar en su lugar",
+  "This release is not published on npm, or the remote computer cannot reach the registry":
+    "Esta versión no está publicada en npm o el equipo remoto no puede acceder al registro",
+  "The requested release packages are not all available on npm yet; retry later":
+    "No todos los paquetes de la versión solicitada están disponibles en npm todavía; vuelve a intentarlo más tarde",
+  "Checking or downloading the release from npm timed out; retry later":
+    "La comprobación o descarga de la versión desde npm agotó el tiempo de espera; vuelve a intentarlo más tarde",
+  "codexhost was installed but is not on the remote PATH. Update this remote manually":
+    "codexhost se instaló, pero no está en el PATH remoto. Actualiza este equipo remoto manualmente",
+  "Only Mac and Linux remote computers are supported":
+    "Solo se admiten equipos remotos con Mac y Linux",
+  "Node.js was not detected over SSH. Install it on the remote computer or add it to the login shell PATH, then retry":
+    "No se detectó Node.js mediante SSH. Instálalo en el equipo remoto o agrégalo al PATH del shell de inicio de sesión y vuelve a intentarlo",
+  "npm was not detected over SSH. Install it on the remote computer or add it to the login shell PATH, then retry":
+    "No se detectó npm mediante SSH. Instálalo en el equipo remoto o agrégalo al PATH del shell de inicio de sesión y vuelve a intentarlo",
+  "Codex CLI was not detected over SSH. Install the command-line tool on the remote computer or add it to the login shell PATH, then retry. Codex Desktop is not required":
+    "No se detectó Codex CLI mediante SSH. Instala la herramienta de línea de comandos en el equipo remoto o agrégala al PATH del shell de inicio de sesión y vuelve a intentarlo. No se requiere Codex Desktop",
+  "codexhost was not detected over SSH. Install it on the remote computer or add it to the login shell PATH, then retry":
+    "No se detectó codexhost mediante SSH. Instálalo en el equipo remoto o agrégalo al PATH del shell de inicio de sesión y vuelve a intentarlo",
+  "The active codexhost does not match the global npm installation. Uninstall only the remote service, or remove the package manually on the remote computer":
+    "El codexhost activo no coincide con la instalación global de npm. Desinstala solo el servicio remoto o elimina el paquete manualmente en el equipo remoto",
+  "The remote service was uninstalled, but removing the codexhost package failed. Check npm permissions on the remote computer and retry":
+    "Se desinstaló el servicio remoto, pero no se pudo eliminar el paquete codexhost. Revisa los permisos de npm en el equipo remoto y vuelve a intentarlo",
+  "Remote Node.js is unsupported. Select Node.js 22.19 or later, except 23.x":
+    "La versión remota de Node.js no es compatible. Selecciona Node.js 22.19 o posterior, excepto 23.x",
+  "npm installation failed. Check network access and global installation permissions":
+    "La instalación con npm falló. Revisa el acceso a la red y los permisos de instalación global",
+  "Remote service configuration failed. Check Codex CLI and the remote desktop login":
+    "Falló la configuración del servicio remoto. Revisa Codex CLI y el inicio de sesión del escritorio remoto",
+  "Remote service could not stop. Check the remote service before retrying":
+    "No se pudo detener el servicio remoto. Revisa el servicio remoto antes de volver a intentarlo",
+  "Remote connection configuration could not be removed. Check file permissions":
+    "No se pudo eliminar la configuración de la conexión remota. Revisa los permisos de archivo",
+  "The remote codexhost platform package is missing or incomplete. Reinstall @codexhost/cli on the remote computer, then retry":
+    "El paquete de plataforma remoto de codexhost falta o está incompleto. Reinstala @codexhost/cli en el equipo remoto y vuelve a intentarlo",
+  "Another remote installation is in progress. Wait and check again":
+    "Hay otra instalación remota en curso. Espera y vuelve a comprobar",
+  "Remote service was installed but could not start. Check the remote service and retry connecting":
+    "El servicio remoto se instaló, pero no pudo iniciarse. Revisa el servicio remoto y vuelve a intentar conectarte",
+  "SSH failed. Check the address, key authentication and trusted host key":
+    "SSH falló. Revisa la dirección, la autenticación con clave y la clave de host de confianza",
+  "Unexpected SSH inspection response": "Respuesta de inspección SSH inesperada",
+  "SSH installation failed; check the remote computer and retry":
+    "La instalación mediante SSH falló; revisa el equipo remoto y vuelve a intentarlo",
+  "SSH installation helper is unavailable. Update local codexhost and restart.":
+    "El asistente de instalación SSH no está disponible. Actualiza codexhost local y reinicia.",
+  "SSH installation must run from the local computer":
+    "La instalación SSH debe ejecutarse desde el equipo local",
+  "An SSH operation is already running for this connection":
+    "Ya hay una operación SSH en ejecución para esta conexión",
+
+  // Remote service: updating or restarting itself.
+  "Another codexhost update is active; finish it before retrying":
+    "Hay otra actualización de codexhost activa; finalízala antes de volver a intentarlo",
+  "The remote installation changed before the update acquired its lock; refresh and retry":
+    "La instalación remota cambió antes de que la actualización adquiriera su bloqueo; actualiza y vuelve a intentarlo",
+  "Could not identify the global npm installation":
+    "No se pudo identificar la instalación global de npm",
+  "npm uses a different global installation; update this remote manually":
+    "npm usa una instalación global diferente; actualiza este equipo remoto manualmente",
+  "The requested release is unavailable or npm cannot reach the registry":
+    "La versión solicitada no está disponible o npm no puede acceder al registro",
+  "npm installation failed; check remote network access and write permissions":
+    "La instalación con npm falló; revisa el acceso a la red remota y los permisos de escritura",
+  "Installed remote version does not match the requested version":
+    "La versión remota instalada no coincide con la versión solicitada",
+  "The remote platform package is missing; reinstall codexhost on the remote computer":
+    "Falta el paquete de plataforma remoto; reinstala codexhost en el equipo remoto",
+  "Remote stop failed": "No se pudo detener el servicio remoto",
+  "Remote install failed": "Error en la instalación remota",
+  "Remote start failed": "Error en el inicio remoto",
+  "The previous remote update was interrupted; retry the update":
+    "La actualización remota anterior se interrumpió; reintenta la actualización",
+  "Remote updater did not start": "El actualizador remoto no se inició",
+  "Remote updater could not be started": "No se pudo iniciar el actualizador remoto",
+  "Remote updater is unavailable": "El actualizador remoto no está disponible",
+  "Another remote update is already pending": "Ya hay otra actualización remota pendiente",
+  "Remote update requires an npm installation with the current updater":
+    "La actualización remota requiere una instalación de npm con el actualizador actual",
+  "Remote downgrades are not automatic; update this computer first":
+    "Volver a una versión anterior en remoto no es automático; actualiza este equipo primero",
+  "The remote installation changed; refresh versions before retrying":
+    "La instalación remota cambió; actualiza las versiones antes de reintentar",
+  "Remote service is updating; reconnect shortly":
+    "El servicio remoto se está actualizando; vuelve a conectarte en breve",
+  "Runtime version management is unavailable in this build":
+    "La gestión de versiones en tiempo de ejecución no está disponible en esta compilación",
+
+  // This window's bridge to the remote service.
+  "Remote service did not respond; reconnect and retry":
+    "El servicio remoto no respondió; vuelve a conectarte y reintenta",
+  "SSH installation is unavailable; update local codexhost and restart":
+    "La instalación SSH no está disponible; actualiza codexhost local y reinicia",
+  "Version management is unavailable; update codexhost on this host and reconnect":
+    "La gestión de versiones no está disponible; actualiza codexhost en este Host y vuelve a conectarte",
+  "Remote update is unavailable; update this remote once and reconnect":
+    "La actualización remota no está disponible; actualiza este equipo remoto una vez y vuelve a conectarte",
+
+  // Codex SSH bridge: reading and saving connections.
+  "Codex SSH settings are unavailable in this window":
+    "La configuración de SSH de Codex no está disponible en esta ventana",
+  "Codex SSH request failed; check the native Connections settings":
+    "Error en la solicitud SSH de Codex; revisa la configuración nativa de Conexiones",
+  "Invalid Codex SSH response": "Respuesta SSH de Codex no válida",
+  "Codex SSH request timed out; refresh before retrying":
+    "Se agotó el tiempo de espera de la solicitud SSH de Codex; actualiza antes de reintentar",
+  "Invalid Codex SSH connection list": "Lista de conexiones SSH de Codex no válida",
+  "This Codex version uses an unsupported SSH configuration; open native settings":
+    "Esta versión de Codex usa una configuración SSH no compatible; abre la configuración nativa",
+  "This connection changed in Codex. Refresh and edit it again.":
+    "Esta conexión cambió en Codex. Actualiza y vuelve a editarla.",
+  "Enter a name, SSH hostname (or alias), and a port between 1 and 65535":
+    "Ingresa un nombre, un nombre de host SSH (o alias) y un puerto entre 1 y 65535",
+  "A connection with this name already exists": "Ya existe una conexión con este nombre",
+  "Edit SSH-config connection details in native Codex settings":
+    "Edita los detalles de la conexión de configuración SSH en la configuración nativa de Codex",
+  "Invalid Codex connection state": "Estado de conexión de Codex no válido",
+});
+
 /** Shows a known failure in the page's language; unknown text is returned unchanged. */
 export function localizeRemoteFailure(message: string, t: RemoteText): string {
   // Failures recorded with String(error) carry the error's class name.
   const text = message.replace(/^Error:\s*/u, "");
   const detail = text.indexOf(": ");
-  const chinese =
-    REMOTE_FAILURE_CHINESE[text] ??
-    (detail > 0 ? REMOTE_FAILURE_CHINESE[text.slice(0, detail)] : undefined);
-  return chinese ? t(chinese, text) : text;
+  const key = Object.hasOwn(REMOTE_FAILURE_CHINESE, text)
+    ? text
+    : detail > 0
+      ? text.slice(0, detail)
+      : text;
+  if (!Object.hasOwn(REMOTE_FAILURE_CHINESE, key)) return text;
+  return t(REMOTE_FAILURE_CHINESE[key] ?? text, text, REMOTE_FAILURE_SPANISH[key] ?? text);
 }

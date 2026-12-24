@@ -42,9 +42,10 @@
 在运行 codexhost 的主机上执行，SSH 终端和无头服务器均可使用。
 
 ```sh
-# 交互终端下启动双语远程配对向导（支持官方中转 / 自建中转 / 局域网 / 自定义公网地址）
+# 交互终端下启动远程配对向导（中文、英文、西班牙语，支持官方中转 / 自建中转 / 局域网 / 自定义公网地址）
 codexhost web pair
 codexhost web pair --lang zh
+codexhost web pair --lang es
 
 # 非交互 / 脚本模式
 codexhost web --pair --json
@@ -55,7 +56,7 @@ codexhost web pair --public-url https://code.example.com --trusted-proxy 127.0.0
 
 命令确保后台 Web 和共享 Host 已运行，并通过仅当前用户可读的一次性临时文件（Unix `0600`，读取后立即删除）传递本机凭据，从而保留交互终端的 `stdin`。无图形会话（含 SSH 连接的 macOS、Linux、Windows）下执行普通 `codexhost web` 时，终端会提示 `codexhost web pair` 入口，并在交互 TTY 下支持直接按回车进入配对向导。
 
-- **交互向导：** 当标准输入/输出均为 TTY，且未指定 `--json`、`--non-interactive`、`--yes`、目标连接方式或 `CI=true` 时，首屏提供中/英文语言选择（默认跟随 `CODEXHOST_UI_LOCALE` / `LC_ALL` / `LC_MESSAGES` / `LANG`，可用 `--lang zh|en` 跳过首屏），随后进入 4 选 1 连接方式菜单（含实时状态与预估地址预览）：
+- **交互向导：** 当标准输入/输出均为 TTY，且未指定 `--json`、`--non-interactive`、`--yes`、目标连接方式或 `CI=true` 时，首屏提供中文、英文和西班牙语选项（默认跟随 `CODEXHOST_UI_LOCALE` / `LC_ALL` / `LC_MESSAGES` / `LANG`，可用 `--lang zh|en|es` 跳过首屏），随后进入 4 选 1 连接方式菜单（含实时状态与预估地址预览）：
   1. **官方加密中转（推荐）：** 预览已分配地址并等待连通和证书签发（最长 60 秒）；遇到官方中转要求邀请码（`invite`）或地址名被占用（`name-taken`）时，可直接按提示输入并重试。
   2. **自建加密中转：** 回显已保存控制主机名（回车复用），与当前启用中转冲突时先确认再关闭旧中转并切换。
   3. **局域网直连 (LAN)：** 当前仅监听本机（`127.0.0.1`）时，说明将开启全网卡监听并尽量在进程内热切换保留既有连接（旧服务或回退路径会原位重启 Web 约 1–2 秒，均不影响共享 Host 正在运行的任务），确认后调用 `codexhost/lanSet` 并在需要重启时等待重连；多张非虚拟内网网卡可供挑选，输出附 HTTP 明文内网提示。

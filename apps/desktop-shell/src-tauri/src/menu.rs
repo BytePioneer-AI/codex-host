@@ -129,20 +129,41 @@ fn menu_command(app: &AppHandle, command_id: &str) {
 
 /// Build and install the macOS application menu bar, localized by `locale`.
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
-    let label = |zh: &'static str, en: &'static str| if locale.starts_with("zh") { zh } else { en };
+    let label = super::menu_labels(locale);
     let item = |id: &'static str, text: &'static str, accelerator: Option<&'static str>| {
         MenuItem::with_id(app, id, text, true, accelerator)
     };
 
     // Application menu (macOS shows this as the app name).
-    let about =
-        PredefinedMenuItem::about(app, Some(label("关于 CodexHost", "About CodexHost")), None)?;
-    let settings = item("settings", label("设置…", "Settings…"), Some("Cmd+,"))?;
-    let hide = PredefinedMenuItem::hide(app, Some(label("隐藏 CodexHost", "Hide CodexHost")))?;
-    let hide_others = PredefinedMenuItem::hide_others(app, Some(label("隐藏其他", "Hide Others")))?;
+    let about = PredefinedMenuItem::about(
+        app,
+        Some(label(
+            "关于 CodexHost",
+            "About CodexHost",
+            "Acerca de CodexHost",
+        )),
+        None,
+    )?;
+    let settings = item(
+        "settings",
+        label("设置…", "Settings…", "Configuración…"),
+        Some("Cmd+,"),
+    )?;
+    let hide = PredefinedMenuItem::hide(
+        app,
+        Some(label(
+            "隐藏 CodexHost",
+            "Hide CodexHost",
+            "Ocultar CodexHost",
+        )),
+    )?;
+    let hide_others = PredefinedMenuItem::hide_others(
+        app,
+        Some(label("隐藏其他", "Hide Others", "Ocultar los demás")),
+    )?;
     let quit_item = item(
         "quit",
-        label("退出 CodexHost", "Quit CodexHost"),
+        label("退出 CodexHost", "Quit CodexHost", "Salir de CodexHost"),
         Some("Cmd+Q"),
     )?;
     let app_menu = Submenu::with_items(
@@ -162,20 +183,24 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     )?;
 
     // File menu.
-    let new_chat = item("new-chat", label("新聊天", "New Chat"), Some("Cmd+N"))?;
+    let new_chat = item(
+        "new-chat",
+        label("新聊天", "New Chat", "Nuevo chat"),
+        Some("Cmd+N"),
+    )?;
     let open_folder = item(
         "open-folder",
-        label("打开文件夹…", "Open Folder…"),
+        label("打开文件夹…", "Open Folder…", "Abrir carpeta…"),
         Some("Cmd+O"),
     )?;
     let close_window = item(
         "close-window",
-        label("关闭窗口", "Close Window"),
+        label("关闭窗口", "Close Window", "Cerrar ventana"),
         Some("Cmd+W"),
     )?;
     let file_menu = Submenu::with_items(
         app,
-        label("文件", "File"),
+        label("文件", "File", "Archivo"),
         true,
         &[
             &new_chat,
@@ -188,39 +213,58 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     // Edit menu.
     let edit_menu = Submenu::with_items(
         app,
-        label("编辑", "Edit"),
+        label("编辑", "Edit", "Edición"),
         true,
         &[
-            &PredefinedMenuItem::undo(app, Some(label("撤销", "Undo")))?,
-            &PredefinedMenuItem::redo(app, Some(label("重做", "Redo")))?,
+            &PredefinedMenuItem::undo(app, Some(label("撤销", "Undo", "Deshacer")))?,
+            &PredefinedMenuItem::redo(app, Some(label("重做", "Redo", "Rehacer")))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, Some(label("剪切", "Cut")))?,
-            &PredefinedMenuItem::copy(app, Some(label("拷贝", "Copy")))?,
-            &PredefinedMenuItem::paste(app, Some(label("粘贴", "Paste")))?,
+            &PredefinedMenuItem::cut(app, Some(label("剪切", "Cut", "Cortar")))?,
+            &PredefinedMenuItem::copy(app, Some(label("拷贝", "Copy", "Copiar")))?,
+            &PredefinedMenuItem::paste(app, Some(label("粘贴", "Paste", "Pegar")))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::select_all(app, Some(label("全选", "Select All")))?,
+            &PredefinedMenuItem::select_all(
+                app,
+                Some(label("全选", "Select All", "Seleccionar todo")),
+            )?,
         ],
     )?;
 
     // View menu.
     let view_menu = Submenu::with_items(
         app,
-        label("视图", "View"),
+        label("视图", "View", "Ver"),
         true,
         &[
-            &item("zoom-in", label("放大", "Zoom In"), Some("Cmd+="))?,
-            &item("zoom-out", label("缩小", "Zoom Out"), Some("Cmd+-"))?,
+            &item(
+                "zoom-in",
+                label("放大", "Zoom In", "Acercar"),
+                Some("Cmd+="),
+            )?,
+            &item(
+                "zoom-out",
+                label("缩小", "Zoom Out", "Alejar"),
+                Some("Cmd+-"),
+            )?,
             &item(
                 "zoom-reset",
-                label("实际大小", "Actual Size"),
+                label("实际大小", "Actual Size", "Tamaño real"),
                 Some("Cmd+0"),
             )?,
             &PredefinedMenuItem::separator(app)?,
-            &item("reload", label("重新加载", "Reload"), Some("Cmd+R"))?,
+            &item(
+                "reload",
+                label("重新加载", "Reload", "Volver a cargar"),
+                Some("Cmd+R"),
+            )?,
             &PredefinedMenuItem::separator(app)?,
             &item(
                 "return-home",
-                label("返回本机", "Return to This Computer"),
+                label(
+                    "返回本机",
+                    "Return to This Computer",
+                    "Volver a este equipo",
+                ),
                 None,
             )?,
         ],
@@ -229,22 +273,22 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     // Window menu.
     let window_menu = Submenu::with_items(
         app,
-        label("窗口", "Window"),
+        label("窗口", "Window", "Ventana"),
         true,
         &[
-            &PredefinedMenuItem::minimize(app, Some(label("最小化", "Minimize")))?,
-            &PredefinedMenuItem::maximize(app, Some(label("缩放", "Zoom")))?,
+            &PredefinedMenuItem::minimize(app, Some(label("最小化", "Minimize", "Minimizar")))?,
+            &PredefinedMenuItem::maximize(app, Some(label("缩放", "Zoom", "Zoom")))?,
         ],
     )?;
 
     // Help menu.
     let help_menu = Submenu::with_items(
         app,
-        label("帮助", "Help"),
+        label("帮助", "Help", "Ayuda"),
         true,
         &[&item(
             "update",
-            label("检查更新", "Check for Updates"),
+            label("检查更新", "Check for Updates", "Buscar actualizaciones"),
             None,
         )?],
     )?;

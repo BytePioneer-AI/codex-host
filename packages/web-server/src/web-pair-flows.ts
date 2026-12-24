@@ -66,7 +66,8 @@ function describeCurrentRelay(
   locale: PairLocale,
 ): string {
   if (relay.kind === "official") {
-    const label = locale === "zh" ? "官方中转" : "Official Relay";
+    const label =
+      locale === "zh" ? "官方中转" : locale === "es" ? "Relay oficial" : "Official Relay";
     if (relay.protocol === "v2") {
       return `${label} · ${relay.v2OfficialUrl ?? OFFICIAL_RELAY_V2_URL}`;
     }
@@ -74,7 +75,8 @@ function describeCurrentRelay(
       ? `${label} · ${relay.officialHostname}`
       : `${label} · ${relay.officialHost}`;
   }
-  const label = locale === "zh" ? "自建中转" : "Self-hosted Relay";
+  const label =
+    locale === "zh" ? "自建中转" : locale === "es" ? "Relay autohospedado" : "Self-hosted Relay";
   const target =
     relay.protocol === "v2" ? (relay.v2CustomUrl ?? relay.customHost) : relay.customHost;
   return target ? `${label} · ${target}` : label;
@@ -294,7 +296,9 @@ export async function pairExplicitRelayInteractive(
       ? describeCurrentRelay(relay, locale)
       : locale === "zh"
         ? "当前配置"
-        : "current configuration";
+        : locale === "es"
+          ? "configuración actual"
+          : "current configuration";
     const choice = await selectMenu<"reuse" | "switch" | "cancel">({
       prompt: msg.relayConflictPrompt(currentDesc, host),
       options: [

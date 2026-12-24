@@ -5,7 +5,7 @@
   "connecting": "Conectando…",
   "control": "Tomar el control",
   "creating": "Iniciando…",
-  "description": "Ejecuta comandos en el espacio de trabajo de la Session",
+  "description": "Ejecuta comandos en el espacio de trabajo de la sesión",
   "disconnected": "Desconectado.",
   "exited": "Proceso finalizado ({code})",
   "failed": "Error de terminal: {message}",
@@ -46,7 +46,7 @@
   "shell": "Elegir shell",
   "shellEmpty": "No hay shells disponibles",
   "shellLoading": "Cargando shells…",
-  "shortcut.noSession": "Selecciona una Session primero",
+  "shortcut.noSession": "Selecciona una sesión primero",
   "terminalLimit": "Se alcanzó el límite de terminales. Cierra las terminales sin uso y reintenta. Las terminales finalizadas también cuentan.",
   "title": "Terminal",
   "unavailable": "No disponible"

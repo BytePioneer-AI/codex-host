@@ -20,6 +20,7 @@
       return "en";
     }
     var trimmed = raw.trim().toLowerCase();
+    if (/^es(?:[-_]|$)/.test(trimmed)) return "es";
     if (trimmed === "zh" || trimmed.indexOf("zh-") === 0 || trimmed.indexOf("zh_") === 0) {
       return "zh-CN";
     }
@@ -263,21 +264,25 @@
     var options = toggleEl.querySelectorAll("[data-lang]");
     for (var i = 0; i < options.length; i += 1) {
       var opt = options[i];
+      opt.setAttribute("aria-pressed", String(opt.getAttribute("data-lang") === locale));
       opt.setAttribute("data-active", opt.getAttribute("data-lang") === locale ? "true" : "false");
     }
     toggleEl.setAttribute(
       "aria-label",
-      locale === "zh-CN" ? "切换界面语言为英文" : "Switch interface language to Chinese",
+      locale === "zh-CN"
+        ? "界面语言"
+        : locale === "es"
+          ? "Idioma de la interfaz"
+          : "Interface language",
     );
   }
 
-  function bindLocaleToggle(toggleEl, getLocale, onToggle) {
-    if (!toggleEl) {
-      return;
-    }
-    toggleEl.addEventListener("click", function () {
-      var nextLocale = getLocale() === "zh-CN" ? "en" : "zh-CN";
-      onToggle(nextLocale);
+  function bindLocaleToggle(toggleEl, onToggle) {
+    if (!toggleEl) return;
+    toggleEl.querySelectorAll("[data-lang]").forEach(function (option) {
+      option.addEventListener("click", function () {
+        onToggle(option.getAttribute("data-lang"));
+      });
     });
   }
 

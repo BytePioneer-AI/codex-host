@@ -9,6 +9,7 @@ import java.security.GeneralSecurityException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManager
@@ -59,6 +60,7 @@ internal data class ParsedContentType(
 internal class PinnedWebResourceLoader(
     val pinnedOrigin: Origin,
     val expectedPin: String,
+    clientKeyManager: KeyManager? = null,
     clientBuilder: OkHttpClient.Builder? = null,
 ) {
     private class ResponseClosingInputStream(
@@ -93,8 +95,9 @@ internal class PinnedWebResourceLoader(
             "Invalid SPKI pin"
         }
         val trustManager = SpkiPinVerifier.createPinnedTrustManager(expectedPin)
+        val keyManagers = clientKeyManager?.let { arrayOf(it) }
         val sslContext = SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(trustManager), null)
+            init(keyManagers, arrayOf<TrustManager>(trustManager), null)
         }
         client = (clientBuilder ?: OkHttpClient.Builder())
             .dispatcher(dispatcher)
@@ -320,13 +323,18 @@ internal class PinnedWebResourceLoader(
             "content-length",
         )
 
-        fun forProfile(relayOrigin: Origin?, pin: String?): PinnedWebResourceLoader? {
+        fun forProfile(
+            relayOrigin: Origin?,
+            pin: String?,
+            clientKeyManager: KeyManager? = null,
+        ): PinnedWebResourceLoader? {
             if (relayOrigin == null || pin == null) return null
             if (!SpkiPinVerifier.isValidPin(pin)) return null
             if (!SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)) return null
             return PinnedWebResourceLoader(
                 pinnedOrigin = relayOrigin,
                 expectedPin = pin,
+                clientKeyManager = clientKeyManager,
             )
         }
 

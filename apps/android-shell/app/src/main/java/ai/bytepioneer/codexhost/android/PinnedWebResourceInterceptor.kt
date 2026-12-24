@@ -64,7 +64,7 @@ internal class PinnedWebResourceInterceptor(
             return if (targetOrigin != null && targetOrigin != loader.pinnedOrigin) {
                 emptyErrorResponse(403, "Forbidden", syntheticError = false)
             } else {
-                emptyErrorResponse(502, "Bad Gateway")
+                emptyErrorResponse(502, "Bad Gateway", syntheticError = false)
             }
         }
         return try {
@@ -78,7 +78,7 @@ internal class PinnedWebResourceInterceptor(
             )
         } catch (_: IllegalArgumentException) {
             success.close()
-            emptyErrorResponse(502, "Bad Gateway")
+            emptyErrorResponse(502, "Bad Gateway", syntheticError = false)
         }
     }
 

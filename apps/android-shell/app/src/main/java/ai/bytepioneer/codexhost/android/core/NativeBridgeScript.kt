@@ -112,6 +112,8 @@ internal object NativeBridgeScript {
               invokeHandler(handlers, "onError", event.payload);
             } else if (event.kind === "close") {
               invokeHandler(handlers, "onClose", event.payload);
+            } else if (event.kind === "buffered") {
+              invokeHandler(handlers, "onBuffered", event.payload);
             }
           }
 
@@ -219,6 +221,22 @@ internal object NativeBridgeScript {
                     wasClean: Boolean(msg.wasClean)
                   }
                 });
+              } else if (msg.event === "buffered") {
+                var bufferedState = sockets.get(msg.id);
+                if (bufferedState && bufferedState.subscribers.length > 0) {
+                  var bufferedPayload = {
+                    processedFrames: typeof msg.processedFrames === "number" && isFinite(msg.processedFrames)
+                      ? Math.max(0, Math.trunc(msg.processedFrames))
+                      : 0,
+                    queueSize: typeof msg.queueSize === "number" && isFinite(msg.queueSize)
+                      ? Math.max(0, Math.trunc(msg.queueSize))
+                      : 0
+                  };
+                  var bufferedSnapshot = bufferedState.subscribers.slice();
+                  for (var bi = 0; bi < bufferedSnapshot.length; bi++) {
+                    invokeHandler(bufferedSnapshot[bi], "onBuffered", bufferedPayload);
+                  }
+                }
               }
             }
           }
@@ -463,6 +481,29 @@ internal object NativeBridgeScript {
                 return table;
               })();
 
+              function utf8ByteLength(str) {
+                var bytes = 0;
+                for (var i = 0; i < str.length; i++) {
+                  var code = str.charCodeAt(i);
+                  if (code < 0x80) {
+                    bytes += 1;
+                  } else if (code < 0x800) {
+                    bytes += 2;
+                  } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+                    var next = str.charCodeAt(i + 1);
+                    if (next >= 0xdc00 && next <= 0xdfff) {
+                      bytes += 4;
+                      i++;
+                    } else {
+                      bytes += 3;
+                    }
+                  } else {
+                    bytes += 3;
+                  }
+                }
+                return bytes;
+              }
+
               function encodeBase64(input) {
                 var bytes = input instanceof Uint8Array
                   ? input
@@ -546,7 +587,13 @@ internal object NativeBridgeScript {
                   super();
                   this._url = matchedUrl;
                   this._readyState = 0;
-                  this._bufferedAmount = 0;
+                  this._sendQueue = [];
+                  this._queuedBytes = 0;
+                  this._inFlightSizes = [];
+                  this._inFlightBytes = 0;
+                  this._nativeQueueBytes = 0;
+                  this._ackedFrames = 0;
+                  this._pendingClose = null;
                   this._extensions = "";
                   this._protocol = "";
                   this._binaryType = "blob";
@@ -601,9 +648,30 @@ internal object NativeBridgeScript {
                     onError: function (ev) {
                       self._emitError(ev && typeof ev.message === "string" ? ev.message : "Native WebSocket error");
                     },
+                    onBuffered: function (ev) {
+                      if (self._readyState === 3 || !ev) return;
+                      var processed = typeof ev.processedFrames === "number" && isFinite(ev.processedFrames)
+                        ? Math.max(0, Math.trunc(ev.processedFrames))
+                        : 0;
+                      var acked = processed - self._ackedFrames;
+                      while (acked > 0 && self._inFlightSizes.length > 0) {
+                        self._inFlightBytes = Math.max(0, self._inFlightBytes - self._inFlightSizes.shift());
+                        self._ackedFrames++;
+                        acked--;
+                      }
+                      if (typeof ev.queueSize === "number" && isFinite(ev.queueSize)) {
+                        self._nativeQueueBytes = Math.max(0, Math.trunc(ev.queueSize));
+                      }
+                    },
                     onClose: function (ev) {
                       if (self._readyState === 3) return;
                       self._readyState = 3;
+                      self._sendQueue.length = 0;
+                      self._queuedBytes = 0;
+                      self._inFlightSizes.length = 0;
+                      self._inFlightBytes = 0;
+                      self._nativeQueueBytes = 0;
+                      self._pendingClose = null;
                       self._cleanupSubscription();
                       var code = ev && typeof ev.code === "number" ? ev.code : 1006;
                       var reason = ev && typeof ev.reason === "string" ? ev.reason : "";
@@ -642,7 +710,7 @@ internal object NativeBridgeScript {
                 get CLOSED() { return 3; }
                 get url() { return this._url; }
                 get readyState() { return this._readyState; }
-                get bufferedAmount() { return this._bufferedAmount; }
+                get bufferedAmount() { return this._queuedBytes + this._inFlightBytes + this._nativeQueueBytes; }
                 get extensions() { return this._extensions; }
                 get protocol() { return this._protocol; }
                 get binaryType() { return this._binaryType; }
@@ -684,6 +752,45 @@ internal object NativeBridgeScript {
                   this.dispatchEvent(event);
                 }
 
+                _flushSendQueue() {
+                  while (this._sendQueue.length > 0 && this._sendQueue[0].ready) {
+                    var entry = this._sendQueue.shift();
+                    this._queuedBytes = Math.max(0, this._queuedBytes - entry.bytes);
+                    if (this._readyState === 3 || !this._socketId) {
+                      this._sendQueue.length = 0;
+                      this._queuedBytes = 0;
+                      this._pendingClose = null;
+                      return;
+                    }
+                    if (entry.failed) {
+                      this._emitError("Failed to read Blob payload");
+                      continue;
+                    }
+                    this._inFlightSizes.push(entry.bytes);
+                    this._inFlightBytes += entry.bytes;
+                    if (entry.kind === "text") {
+                      bridge.sendWebSocketText(this._socketId, entry.data);
+                    } else {
+                      bridge.sendWebSocketBinary(this._socketId, entry.base64);
+                    }
+                  }
+                  if (this._sendQueue.length === 0 && this._pendingClose !== null) {
+                    var closeArgs = this._pendingClose;
+                    this._pendingClose = null;
+                    this._sendCloseCommand(closeArgs.code, closeArgs.reason);
+                  }
+                }
+
+                _sendCloseCommand(code, reason) {
+                  if (!this._socketId || this._readyState === 3) return;
+                  try {
+                    bridge.closeWebSocket(this._socketId, code, reason);
+                  } catch (_e) {
+                    this._readyState = 3;
+                    this._cleanupSubscription();
+                  }
+                }
+
                 send(data) {
                   if (this._readyState !== 1 || !this._socketId) {
                     if (typeof DOMException === "function") {
@@ -691,37 +798,44 @@ internal object NativeBridgeScript {
                     }
                     throw new Error("WebSocket is not open");
                   }
+                  var entry;
                   if (typeof data === "string") {
-                    bridge.sendWebSocketText(this._socketId, data);
+                    entry = { kind: "text", data: data, bytes: utf8ByteLength(data), ready: true, failed: false };
                   } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-                    bridge.sendWebSocketBinary(this._socketId, encodeBase64(data));
+                    entry = { kind: "binary", base64: encodeBase64(data), bytes: data.byteLength, ready: true, failed: false };
                   } else if (typeof Blob !== "undefined" && data instanceof Blob) {
                     var self = this;
+                    entry = { kind: "binary", base64: "", bytes: data.size, ready: false, failed: false };
                     void data.arrayBuffer().then(function (buf) {
-                      if (self._readyState === 1 && self._socketId) {
-                        bridge.sendWebSocketBinary(self._socketId, encodeBase64(buf));
-                      }
-                    }).catch(function () {});
+                      if (self._readyState === 3 || !self._socketId) return;
+                      entry.base64 = encodeBase64(buf);
+                      entry.ready = true;
+                      self._flushSendQueue();
+                    }).catch(function () {
+                      if (self._readyState === 3 || !self._socketId) return;
+                      entry.failed = true;
+                      entry.ready = true;
+                      self._flushSendQueue();
+                    });
                   } else {
-                    bridge.sendWebSocketText(this._socketId, String(data));
+                    var text = String(data);
+                    entry = { kind: "text", data: text, bytes: utf8ByteLength(text), ready: true, failed: false };
                   }
+                  this._sendQueue.push(entry);
+                  this._queuedBytes += entry.bytes;
+                  this._flushSendQueue();
                 }
 
                 close(code, reason) {
                   if (this._readyState === 2 || this._readyState === 3) return;
                   this._readyState = 2;
-                  if (this._socketId) {
-                    try {
-                      bridge.closeWebSocket(
-                        this._socketId,
-                        code === undefined ? 1000 : code,
-                        reason === undefined ? "" : reason
-                      );
-                    } catch (_e) {
-                      this._readyState = 3;
-                      this._cleanupSubscription();
-                    }
+                  var closeCode = code === undefined ? 1000 : code;
+                  var closeReason = reason === undefined ? "" : reason;
+                  if (this._sendQueue.length > 0) {
+                    this._pendingClose = { code: closeCode, reason: closeReason };
+                    return;
                   }
+                  this._sendCloseCommand(closeCode, closeReason);
                 }
               }
 

@@ -20,6 +20,7 @@ import java.util.TimeZone
 import java.util.zip.GZIPOutputStream
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
 import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -65,10 +66,10 @@ class PinnedWebResourceLoaderTest {
                     assertEquals("OK", res.reasonPhrase)
                     assertEquals("text/html", res.mimeType)
                     assertEquals("utf-8", res.encoding)
-                    assertEquals("no-cache", res.headers["Cache-Control"])
-                    assertEquals("default-src 'self'", res.headers["Content-Security-Policy"])
-                    assertEquals("\"v1\"", res.headers["ETag"])
-                    assertEquals("Accept-Encoding, Accept", res.headers["Vary"])
+                    assertEquals("no-cache", res.headers.headerValue("Cache-Control"))
+                    assertEquals("default-src 'self'", res.headers.headerValue("Content-Security-Policy"))
+                    assertEquals("\"v1\"", res.headers.headerValue("ETag"))
+                    assertEquals("Accept-Encoding, Accept", res.headers.headerValue("Vary"))
                     assertEquals(
                         "<!doctype html><html><body>relay</body></html>",
                         res.body!!.bufferedReader(Charsets.UTF_8).readText(),
@@ -231,7 +232,7 @@ class PinnedWebResourceLoaderTest {
                     result.use { res ->
                         assertEquals(302, res.statusCode)
                         assertEquals("Found", res.reasonPhrase)
-                        assertEquals(targetServer.url("/stolen").toString(), res.headers["Location"])
+                        assertEquals(targetServer.url("/stolen").toString(), res.headers.headerValue("Location"))
                     }
                     assertEquals(1, pinnedServer.requestCount)
                     assertEquals(0, targetServer.requestCount)
@@ -331,7 +332,7 @@ class PinnedWebResourceLoaderTest {
         // Unsupported methods on pinned origin return 405 locally without touching network.
         val postResult = loader.load("https://127.0.0.1:$closedPort/api", method = "POST") as PinnedResourceResult.Success
         assertEquals(405, postResult.statusCode)
-        assertEquals("GET, HEAD", postResult.headers["Allow"])
+        assertEquals("GET, HEAD", postResult.headers.headerValue("Allow"))
         assertNull(postResult.body)
 
         // Unreachable port maps to NETWORK_ERROR.
@@ -372,6 +373,47 @@ class PinnedWebResourceLoaderTest {
         assertEquals("Custom OK", PinnedWebResourceLoader.normalizeReasonPhrase("Custom OK", 200))
     }
 
+    @Test fun `presents client certificate when pinned origin requires mTLS`() {
+        val clientBundle = createSelfSignedCert(cn = "android-client")
+        val serverBundle = createSelfSignedCert(cn = "127.0.0.1", trustedClientCert = clientBundle.certificate)
+        val pin = SpkiPinVerifier.computePin(serverBundle.certificate)
+
+        MockWebServer().use { server ->
+            server.useHttps(serverBundle.sslContext.socketFactory, false)
+            server.requireClientAuth()
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("mtls-ok"))
+
+            val origin = Origin.parse("https://127.0.0.1:${server.port}")!!
+            val loaderWithoutCert = PinnedWebResourceLoader.forProfile(origin, pin)!!
+            try {
+                val failure = loaderWithoutCert.load("https://127.0.0.1:${server.port}/")
+                assertEquals(PinnedResourceResult.Failure(PinnedResourceFailure.TLS_UNTRUSTED), failure)
+            } finally {
+                loaderWithoutCert.destroy()
+            }
+
+            val clientKeyManager = RelayClientKeyManager(
+                origin,
+                clientBundle.keyPair.private,
+                arrayOf(clientBundle.certificate),
+            )
+            val loaderWithCert = PinnedWebResourceLoader.forProfile(origin, pin, clientKeyManager)!!
+            try {
+                val result = loaderWithCert.load("https://127.0.0.1:${server.port}/") as PinnedResourceResult.Success
+                result.use { res ->
+                    assertEquals(200, res.statusCode)
+                    assertEquals("mtls-ok", res.body!!.bufferedReader(Charsets.UTF_8).readText())
+                }
+            } finally {
+                loaderWithCert.destroy()
+            }
+        }
+    }
+
+    private fun Map<String, String>.headerValue(name: String): String? =
+        entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
     private data class SelfSignedCertBundle(
         val keyPair: KeyPair,
         val certificate: X509Certificate,
@@ -388,6 +430,7 @@ class PinnedWebResourceLoaderTest {
         cn: String,
         notBefore: Date = Date(System.currentTimeMillis() - 3600_000L),
         notAfter: Date = Date(System.currentTimeMillis() + 86_400_000L),
+        trustedClientCert: X509Certificate? = null,
     ): SelfSignedCertBundle {
         val keyPair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
@@ -430,8 +473,17 @@ class PinnedWebResourceLoaderTest {
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
             init(keyStore, charArrayOf())
         }
+        val trustManagers = trustedClientCert?.let { clientCert ->
+            val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setCertificateEntry("client", clientCert)
+            }
+            TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(trustStore)
+            }.trustManagers
+        }
         val sslContext = SSLContext.getInstance("TLS").apply {
-            init(kmf.keyManagers, null, SecureRandom())
+            init(kmf.keyManagers, trustManagers, SecureRandom())
         }
         return SelfSignedCertBundle(keyPair, certificate, sslContext)
     }

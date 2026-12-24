@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.View
@@ -20,6 +21,7 @@ import android.webkit.ClientCertRequest
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ServiceWorkerClient
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -39,16 +41,17 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
-import androidx.webkit.ServiceWorkerClientCompat
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
 import ai.bytepioneer.codexhost.android.core.InitialNotificationOnboardingAction
+import ai.bytepioneer.codexhost.android.core.LazyRelayClientKeyManager
 import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.PinnedWebResourceLoader
+import ai.bytepioneer.codexhost.android.core.RelayClientKeyManager
 import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
@@ -61,11 +64,14 @@ import ai.bytepioneer.codexhost.android.core.WebChromeThemeSessionState
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
+import java.security.Principal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -779,8 +785,24 @@ internal class SessionWebActivity : NativeActivity() {
         }
         val extraSubresourceOrigins =
             if (relayOrigin != null && relayOrigin != selected) setOf(relayOrigin) else emptySet()
+        val pinnedKeyManager = if (relayV2 != null && relayOrigin != null && pinnedPin != null) {
+            val cached = TaskNotifications.relayClientCertificates.get(id, relayOrigin)?.let {
+                RelayClientKeyManager(relayOrigin, it.privateKey, it.chain)
+            }
+            LazyRelayClientKeyManager(
+                expectedOrigin = relayOrigin,
+                initialManager = cached,
+                resolveManager = { keyTypes, issuers ->
+                    selectPinnedClientCertificate(view, relayOrigin, keyTypes, issuers)?.let {
+                        RelayClientKeyManager(relayOrigin, it.privateKey, it.chain)
+                    }
+                },
+            )
+        } else {
+            null
+        }
         val loader = if (relayV2 != null) {
-            PinnedWebResourceLoader.forProfile(relayOrigin, relayV2.pin)
+            PinnedWebResourceLoader.forProfile(relayOrigin, relayV2.pin, clientKeyManager = pinnedKeyManager)
         } else {
             null
         }
@@ -811,7 +833,8 @@ internal class SessionWebActivity : NativeActivity() {
             pinnedServiceWorkerOwner = swOwner
             BrowserBoundary.installPinnedServiceWorkerClient(
                 session = swOwner,
-                client = object : ServiceWorkerClientCompat() {
+                profileId = id,
+                client = object : ServiceWorkerClient() {
                     override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
                         blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
                         return interceptor.intercept(request, isServiceWorker = true)
@@ -1097,6 +1120,53 @@ internal class SessionWebActivity : NativeActivity() {
             }
             return true
         }
+    }
+
+    private fun selectPinnedClientCertificate(
+        ownerView: WebView,
+        relayOrigin: Origin,
+        keyTypes: Array<out String>?,
+        issuers: Array<out Principal>?,
+    ): RelayClientCertificate? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        if (isFinishing || isDestroyed || failed || web !== ownerView) return null
+        val requestedKeyTypes = keyTypes?.let { src -> Array<String>(src.size) { src[it] } }
+        val requestedPrincipals = issuers?.let { src -> Array<Principal>(src.size) { src[it] } }
+        val result = CompletableDeferred<RelayClientCertificate?>()
+        runOnUiThread {
+            if (isFinishing || isDestroyed || failed || web !== ownerView || clientCertJob?.isActive == true) {
+                result.complete(null)
+                return@runOnUiThread
+            }
+            val job = lifecycleScope.launch {
+                val identity = try {
+                    chooseRelayClientCertificate(
+                        activity = this@SessionWebActivity,
+                        keyTypes = requestedKeyTypes,
+                        principals = requestedPrincipals,
+                        host = relayOrigin.url.host,
+                        port = relayOrigin.url.port,
+                    )
+                } catch (cancelled: CancellationException) {
+                    result.complete(null)
+                    throw cancelled
+                }
+                if (identity != null && web === ownerView && !failed && !isFinishing && !isDestroyed) {
+                    TaskNotifications.rememberClientCertificate(
+                        this@SessionWebActivity,
+                        id,
+                        relayOrigin,
+                        identity,
+                    )
+                    result.complete(identity)
+                } else {
+                    result.complete(null)
+                }
+            }
+            clientCertJob = job
+            job.invokeOnCompletion { result.complete(null) }
+        }
+        return runBlocking { result.await() }
     }
 
     private fun blockForeignRequest(

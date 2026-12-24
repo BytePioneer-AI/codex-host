@@ -89,19 +89,7 @@ internal class RelayClientKeyManager(
     override fun getPrivateKey(alias: String?): PrivateKey? =
         if (alias == ALIAS) privateKey else null
 
-    private fun extractPeer(socket: Socket?): Pair<String, Int>? {
-        val session = (socket as? SSLSocket)?.handshakeSession
-        val sessionHost = session?.peerHost
-        val sessionPort = session?.peerPort ?: -1
-        if (!sessionHost.isNullOrBlank() && sessionPort > 0) {
-            return sessionHost to sessionPort
-        }
-        val remote = socket?.remoteSocketAddress as? InetSocketAddress ?: return null
-        val host = remote.hostString
-        val port = remote.port
-        if (host.isNullOrBlank() || port <= 0) return null
-        return host to port
-    }
+    private fun extractPeer(socket: Socket?): Pair<String, Int>? = extractRelayPeer(socket)
 
     private fun selectAlias(
         host: String,
@@ -145,6 +133,91 @@ internal class RelayClientKeyManager(
 
     companion object {
         internal const val ALIAS = "relay-client"
+    }
+}
+
+internal fun extractRelayPeer(socket: Socket?): Pair<String, Int>? {
+    val session = (socket as? SSLSocket)?.handshakeSession
+    val sessionHost = session?.peerHost
+    val sessionPort = session?.peerPort ?: -1
+    if (!sessionHost.isNullOrBlank() && sessionPort > 0) {
+        return sessionHost to sessionPort
+    }
+    val remote = socket?.remoteSocketAddress as? InetSocketAddress ?: return null
+    val host = remote.hostString
+    val port = remote.port
+    if (host.isNullOrBlank() || port <= 0) return null
+    return host to port
+}
+
+/**
+ * TLS client [X509ExtendedKeyManager] strictly scoped to [expectedOrigin]'s host and port
+ * that lazily resolves an identity at most once per instance when no cached certificate exists.
+ */
+internal class LazyRelayClientKeyManager(
+    private val expectedOrigin: Origin,
+    initialManager: RelayClientKeyManager? = null,
+    private val resolveManager: (keyTypes: Array<out String>?, issuers: Array<out Principal>?) -> RelayClientKeyManager?,
+) : X509ExtendedKeyManager() {
+    private val lock = Any()
+
+    @Volatile
+    private var delegate: RelayClientKeyManager? = initialManager
+    private var prompted = false
+
+    init {
+        require(expectedOrigin.secure) { "Client certificates require an HTTPS/WSS origin" }
+    }
+
+    override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? =
+        delegate?.getClientAliases(keyType, issuers)
+
+    override fun chooseClientAlias(
+        keyType: Array<out String>?,
+        issuers: Array<out Principal>?,
+        socket: Socket?,
+    ): String? {
+        val (host, port) = extractRelayPeer(socket) ?: return null
+        if (!expectedOrigin.matchesClientCertRequest(host, port)) return null
+        return ensureDelegate(keyType, issuers)?.chooseClientAlias(keyType, issuers, socket)
+    }
+
+    override fun chooseEngineClientAlias(
+        keyType: Array<out String>?,
+        issuers: Array<out Principal>?,
+        engine: SSLEngine?,
+    ): String? {
+        val host = engine?.peerHost ?: return null
+        val port = engine.peerPort
+        if (port <= 0 || !expectedOrigin.matchesClientCertRequest(host, port)) return null
+        return ensureDelegate(keyType, issuers)?.chooseEngineClientAlias(keyType, issuers, engine)
+    }
+
+    override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+
+    override fun chooseServerAlias(
+        keyType: String?,
+        issuers: Array<out Principal>?,
+        socket: Socket?,
+    ): String? = null
+
+    override fun getCertificateChain(alias: String?): Array<X509Certificate>? =
+        delegate?.getCertificateChain(alias)
+
+    override fun getPrivateKey(alias: String?): PrivateKey? =
+        delegate?.getPrivateKey(alias)
+
+    private fun ensureDelegate(
+        keyTypes: Array<out String>?,
+        issuers: Array<out Principal>?,
+    ): RelayClientKeyManager? {
+        delegate?.let { return it }
+        synchronized(lock) {
+            delegate?.let { return it }
+            if (prompted) return null
+            prompted = true
+            return resolveManager(keyTypes, issuers)?.also { delegate = it }
+        }
     }
 }
 

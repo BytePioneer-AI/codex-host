@@ -21,6 +21,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
@@ -52,6 +53,8 @@ internal class NativeRelayTransportBridge(
         @Volatile
         var webSocket: WebSocket? = null
         val closedEmitted = AtomicBoolean(false)
+        val processedFrames = AtomicLong(0L)
+        val drainPollScheduled = AtomicBoolean(false)
     }
 
     private class PinnedSpkiTrustManager(
@@ -213,11 +216,35 @@ internal class NativeRelayTransportBridge(
                 handleWsOpen(command, replyProxy)
             }
             is RelayBridgeCommand.WsSendText -> {
-                sockets[command.id]?.webSocket?.send(command.data)
+                val managed = sockets[command.id] ?: return
+                val ws = managed.webSocket ?: return
+                managed.processedFrames.incrementAndGet()
+                val accepted = ws.send(command.data)
+                if (!accepted && !managed.closedEmitted.get()) {
+                    postToJs(
+                        RelayTransportPolicy.encodeWsError(managed.id, "WebSocket send rejected"),
+                        managed.replyProxy,
+                    )
+                }
+                scheduleDrainPoll(managed)
             }
             is RelayBridgeCommand.WsSendBinary -> {
-                val decoded = runCatching { Base64.getDecoder().decode(command.base64Data) }.getOrNull() ?: return
-                sockets[command.id]?.webSocket?.send(decoded.toByteString())
+                val managed = sockets[command.id] ?: return
+                val ws = managed.webSocket ?: return
+                managed.processedFrames.incrementAndGet()
+                val decoded = runCatching { Base64.getDecoder().decode(command.base64Data) }.getOrNull()
+                if (decoded == null) {
+                    scheduleDrainPoll(managed)
+                    return
+                }
+                val accepted = ws.send(decoded.toByteString())
+                if (!accepted && !managed.closedEmitted.get()) {
+                    postToJs(
+                        RelayTransportPolicy.encodeWsError(managed.id, "WebSocket send rejected"),
+                        managed.replyProxy,
+                    )
+                }
+                scheduleDrainPoll(managed)
             }
             is RelayBridgeCommand.WsClose -> {
                 val managed = sockets[command.id] ?: return
@@ -446,6 +473,37 @@ internal class NativeRelayTransportBridge(
             .build()
     }
 
+    private fun scheduleDrainPoll(managed: ManagedSocket) {
+        if (destroyed || managed.closedEmitted.get()) return
+        if (!managed.drainPollScheduled.compareAndSet(false, true)) return
+        mainHandler.postDelayed(object : Runnable {
+            override fun run() {
+                if (destroyed || managed.closedEmitted.get() || activeReplyProxy !== managed.replyProxy) {
+                    managed.drainPollScheduled.set(false)
+                    return
+                }
+                val processed = managed.processedFrames.get()
+                val queueSize = managed.webSocket?.queueSize() ?: 0L
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    runCatching {
+                        managed.replyProxy.postMessage(
+                            RelayTransportPolicy.encodeWsBuffered(managed.id, processed, queueSize),
+                        )
+                    }
+                }
+                if (queueSize > 0L || managed.processedFrames.get() != processed) {
+                    mainHandler.postDelayed(this, DRAIN_POLL_INTERVAL_MS)
+                } else {
+                    managed.drainPollScheduled.set(false)
+                    val latestQueue = managed.webSocket?.queueSize() ?: 0L
+                    if (latestQueue > 0L || managed.processedFrames.get() != processed) {
+                        scheduleDrainPoll(managed)
+                    }
+                }
+            }
+        }, DRAIN_POLL_INTERVAL_MS)
+    }
+
     private fun cancelAllSocketsSilently() {
         val active = sockets.values.toList()
         sockets.clear()
@@ -453,6 +511,10 @@ internal class NativeRelayTransportBridge(
             managed.closedEmitted.set(true)
             managed.webSocket?.cancel()
         }
+    }
+
+    companion object {
+        private const val DRAIN_POLL_INTERVAL_MS = 16L
     }
 
     private fun postToJs(payload: String, targetProxy: JavaScriptReplyProxy) {

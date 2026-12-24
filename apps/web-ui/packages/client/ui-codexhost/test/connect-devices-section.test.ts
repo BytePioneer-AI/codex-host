@@ -1170,11 +1170,12 @@ describe("RemotePeersPanel upgrade display state", () => {
   });
 });
 
-describe("Self-hosted Relay v2 outdated version gentle hint", () => {
+describe("Self-hosted Relay v2 1-click update & fallback hint", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
   afterEach(() => {
+    vi.useRealTimers();
     if (root) {
       act(() => root!.unmount());
       root = null;
@@ -1194,16 +1195,19 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
     );
   }) as Parameters<typeof RelayControl>[0]["t"];
 
-  it("only flags major/minor lag and safely ignores patch diffs, newer servers, and non-semver strings", () => {
+  it("compares full core semver against v2LatestVersion and safely ignores equal/newer/non-semver strings", () => {
     expect(isSelfHostedRelayOutdated("0.53.0", "0.60.0")).toEqual({
       serverVersion: "0.53.0",
       targetVersion: "0.60.0",
+    });
+    expect(isSelfHostedRelayOutdated("0.60.0", "0.60.1")).toEqual({
+      serverVersion: "0.60.0",
+      targetVersion: "0.60.1",
     });
     expect(isSelfHostedRelayOutdated("v0.59.4+abc123", "1.0.0")).toEqual({
       serverVersion: "0.59.4",
       targetVersion: "1.0.0",
     });
-    expect(isSelfHostedRelayOutdated("0.60.0", "0.60.2")).toBeNull();
     expect(isSelfHostedRelayOutdated("0.60.0", "0.60.0")).toBeNull();
     expect(isSelfHostedRelayOutdated("0.61.0", "0.60.0")).toBeNull();
     expect(isSelfHostedRelayOutdated(undefined, "0.60.0")).toBeNull();
@@ -1212,7 +1216,7 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
     expect(isSelfHostedRelayOutdated("dev-snapshot", "0.60.0")).toBeNull();
   });
 
-  it("renders the gentle upgrade hint and copies install.sh only when self-hosted v2 is connected and outdated", async () => {
+  it("shows fallback copy command (--upgrade) when remoteSelfUpdateSupported is false/omitted", async () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1252,7 +1256,8 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
                 officialHost: "relay.chost.dev",
                 v2CustomUrl: "https://relay.example.com",
                 v2CustomServerVersion: "0.53.0",
-                appVersion: "0.60.0",
+                v2LatestVersion: "0.60.0",
+                v2CustomRemoteSelfUpdateSupported: false,
                 ...overrides,
               },
             }),
@@ -1261,11 +1266,11 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
       });
     };
 
-    // Outdated self-hosted v2 shows the gentle hint and copies the upgrade command on click.
     renderControl("self-hosted");
     const hint = container.querySelector("[data-self-relay-v2-upgrade-hint]");
     expect(hint).not.toBeNull();
-    expect(hint?.textContent).toContain("0.53.0 → 0.60.0");
+    expect(hint?.textContent).toContain("v0.53.0 → v0.60.0");
+    expect(container.querySelector("[data-self-relay-v2-upgrade-trigger]")).toBeNull();
 
     const copyBtn = container.querySelector(
       "[data-self-relay-v2-upgrade-copy]",
@@ -1275,11 +1280,11 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
       copyBtn!.click();
     });
     expect(copyText).toHaveBeenCalledWith(
-      "curl -fsSL https://app.chost.dev/install.sh | sudo bash",
+      "curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --upgrade",
     );
 
-    // Up-to-date or patch-only diff hides the hint completely.
-    renderControl("self-hosted", { v2CustomServerVersion: "0.60.0", appVersion: "0.60.1" });
+    // Up-to-date hides the hint completely.
+    renderControl("self-hosted", { v2CustomServerVersion: "0.60.0", v2LatestVersion: "0.60.0" });
     expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
 
     // Unknown version hides the hint completely.
@@ -1287,7 +1292,111 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
     expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
 
     // Official mode never shows the self-hosted hint even if fields are present.
-    renderControl("official", { v2CustomServerVersion: "0.53.0", appVersion: "0.60.0" });
+    renderControl("official", {
+      v2CustomServerVersion: "0.53.0",
+      v2LatestVersion: "0.60.0",
+      v2CustomRemoteSelfUpdateSupported: true,
+    });
     expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+  });
+
+  it("shows 1-click Update relay button when remoteSelfUpdateSupported is true, polls onRefresh, and surfaces fallback on error", async () => {
+    vi.useFakeTimers();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const updateSelfHostedRelay = vi.fn(async () => ({
+      status: "updating" as const,
+      currentVersion: "0.53.0",
+      targetVersion: "0.60.0",
+    }));
+    const onRefresh = vi.fn();
+    const copyText = vi.fn(async () => {});
+    const adapter = {
+      ...webConnectDevicesHostAdapter,
+      copyText,
+      accessToken: {
+        ...webConnectDevicesHostAdapter.accessToken,
+        updateSelfHostedRelay,
+      },
+    };
+
+    const renderRelay = (
+      overrides: Partial<NonNullable<Parameters<typeof RelayControl>[0]["relay"]>> = {},
+    ) => {
+      act(() => {
+        root!.render(
+          createElement(
+            ConnectDevicesAdapterProvider,
+            { adapter },
+            createElement(RelayControl, {
+              kind: "self-hosted",
+              protocol: "v2",
+              busy: false,
+              onChange: () => {},
+              onRefresh,
+              t,
+              relay: {
+                state: {
+                  status: "connected",
+                  protocol: "v2",
+                  url: "https://relay.example.com/#v=2&host=abc",
+                  relayUrl: "https://relay.example.com",
+                },
+                enabled: true,
+                kind: "self-hosted",
+                protocol: "v2",
+                officialHost: "relay.chost.dev",
+                v2CustomUrl: "https://relay.example.com",
+                v2CustomServerVersion: "0.53.0",
+                v2LatestVersion: "0.60.0",
+                v2CustomRemoteSelfUpdateSupported: true,
+                ...overrides,
+              },
+            }),
+          ),
+        );
+      });
+    };
+
+    renderRelay();
+    const triggerBtn = container.querySelector(
+      "[data-self-relay-v2-upgrade-trigger]",
+    ) as HTMLButtonElement | null;
+    expect(triggerBtn).not.toBeNull();
+    expect(triggerBtn?.textContent).toContain("更新中转");
+    expect(container.querySelector("[data-self-relay-v2-upgrade-copy]")).toBeNull();
+
+    await act(async () => {
+      triggerBtn!.click();
+    });
+    expect(updateSelfHostedRelay).toHaveBeenCalledTimes(1);
+    expect(triggerBtn?.disabled).toBe(true);
+    expect(container.textContent).toContain("正在更新中转");
+
+    // Polls onRefresh every 2s while waiting for reconnect with updated version.
+    await act(async () => {
+      vi.advanceTimersByTime(4_100);
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    // Once reconnected with target version, updating banner hides cleanly.
+    renderRelay({ v2CustomServerVersion: "0.60.0", v2LatestVersion: "0.60.0" });
+    expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+
+    // When remote update fails, displays calm error + fallback copy command.
+    updateSelfHostedRelay.mockRejectedValueOnce(new Error("sudoers missing"));
+    renderRelay({ v2CustomServerVersion: "0.53.0", v2LatestVersion: "0.60.0" });
+    const retryBtn = container.querySelector(
+      "[data-self-relay-v2-upgrade-trigger]",
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      retryBtn!.click();
+    });
+    expect(container.querySelector("[data-self-relay-v2-update-error]")?.textContent).toContain(
+      "sudoers missing",
+    );
+    expect(container.querySelector("[data-self-relay-v2-upgrade-copy]")).not.toBeNull();
   });
 });

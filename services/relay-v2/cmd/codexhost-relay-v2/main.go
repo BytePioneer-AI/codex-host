@@ -52,6 +52,7 @@ func runSelfUpdate(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&opts.ServiceName, "service-name", opts.ServiceName, "systemd service name to restart after updating")
 	fs.StringVar(&opts.BinaryPath, "binary-path", "", "override target binary path (defaults to current executable)")
 	fs.BoolVar(&opts.NoRestart, "no-restart", false, "replace binary without restarting the systemd service")
+	fs.BoolVar(&opts.ApplyDetached, "apply-detached", false, "launch self-update inside a detached transient systemd unit via systemd-run")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -150,6 +151,8 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&cfg.APNSTopic, "apns-topic", cfg.APNSTopic, "APNs bundle identifier topic")
 	fs.BoolVar(&cfg.APNSAllowSandbox, "apns-allow-sandbox", cfg.APNSAllowSandbox, "allow APNs sandbox environment requests")
 	fs.StringVar(&cfg.APNSAuthToken, "apns-auth-token", "", "optional bearer token protecting POST /v2/push/apns")
+	fs.BoolVar(&cfg.RemoteSelfUpdate, "remote-self-update", false, "enable authenticated POST /v2/admin/self-update for 1-click UI updates (requires access key and sudoers rule)")
+	fs.StringVar(&cfg.RemoteSelfUpdateService, "remote-self-update-service", cfg.RemoteSelfUpdateService, "systemd service name used by --remote-self-update")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {

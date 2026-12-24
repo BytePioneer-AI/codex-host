@@ -979,6 +979,12 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   if (relay.isOfficialV2DirectoryAllowed()) {
     void relay.refreshV2Nodes(options?.forceRefresh === true);
   }
+  if (relay.access.enabled && relay.access.kind === "self-hosted") {
+    await Promise.race([
+      relay.ensureLatestRelayV2Version(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1_500).unref()),
+    ]);
+  }
   return {
     host,
     access: {

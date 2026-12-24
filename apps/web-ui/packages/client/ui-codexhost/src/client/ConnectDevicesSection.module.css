@@ -734,12 +734,18 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-settings-subpanel-fill);
 }
-.v2SelfUpgradeNotice > .meta {
+.v2SelfUpgradeCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   flex: 1 1 200px;
+  min-width: 0;
+}
+.v2SelfUpgradeCopy > .meta {
   color: var(--dsw-alias-label-secondary);
 }
 @keyframes connectSpin {

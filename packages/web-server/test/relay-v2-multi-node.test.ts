@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   computeRelayV2NodeScore,
   DEFAULT_OFFICIAL_NODE,
@@ -22,7 +24,18 @@ import {
   type RelayV2DirectoryNode,
   type RelayV2TransportMode,
 } from "../src/remote-relay-v2/nodes.ts";
-import { createRelayV2WsOptions, parseRelayV2PeerLink } from "../src/remote-relay-v2/links.ts";
+import {
+  computeSpkiPin,
+  createRelayV2WsOptions,
+  parseRelayV2PeerLink,
+  triggerRelayV2RemoteSelfUpdate,
+} from "../src/remote-relay-v2/links.ts";
+import {
+  fetchLatestRelayV2Version,
+  parseLatestRelayV2Version,
+  RelayV2LatestVersionCache,
+} from "../src/remote-relay-v2/latest-version.ts";
+import { registerRelayRpc } from "../src/remote-relay/rpc.ts";
 import { RemoteRelay } from "../src/remote-relay/state.ts";
 import {
   relayV2WebEntryUrl,
@@ -3264,7 +3277,7 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     assert.equal(parsed?.relayUrl, "https://hk-1.n.chost.dev");
   });
 
-  it("projects self-hosted Relay v2 server version from /v2/info and clears it on close", async (t) => {
+  it("projects self-hosted Relay v2 server version, remoteSelfUpdateSupported, and event-driven v2LatestVersion", async (t) => {
     const { data, cleanup } = makeTempDataDir();
     t.after(cleanup);
     const server = createServer();
@@ -3274,10 +3287,17 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     const trust = new RequestTrust(undefined);
     const tokens = new AccessTokenStore(data);
 
+    let nowMs = 1_000_000;
+    let latestFetchCalls = 0;
     let capturedOpts: ConnectRelayV2Options | undefined;
     const relay = new RemoteRelay(data, true, server, trust, undefined, {
       appVersion: "0.60.0",
       accessTokens: tokens,
+      latestVersionNow: () => nowMs,
+      fetchLatestVersion: async () => {
+        latestFetchCalls += 1;
+        return latestFetchCalls === 1 ? "0.60.0" : "0.61.0";
+      },
       connectV2: (opts): RelayV2ClientHandle => {
         capturedOpts = opts;
         return {
@@ -3294,24 +3314,43 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       kind: "self-hosted",
       protocol: "v2",
       relayUrl: "https://relay.example.com",
+      accessKey: "chrv2_test_key",
     });
     assert.ok(capturedOpts);
 
-    // Before connected, v2CustomServerVersion must not leak.
-    capturedOpts.serverVersionUpdated?.("0.53.0");
+    // Before connected, v2CustomServerVersion & remoteSelfUpdateSupported must not leak.
+    capturedOpts.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
 
-    // Once connected, v2CustomServerVersion and appVersion are projected.
+    // Wait a tick for Event 1 fire-and-forget latest-version fetch to settle.
+    await relay.ensureLatestRelayV2Version();
+    assert.equal(latestFetchCalls, 1);
+
+    // Once connected, server version, remoteSelfUpdateSupported, and v2LatestVersion are projected.
     capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
     assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
-    assert.equal(relay.access.appVersion, "0.60.0");
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, true);
+    assert.equal(relay.access.v2LatestVersion, "0.60.0");
 
-    // Closing clears live server version.
+    // Repeated ensure within 24h TTL uses in-memory cache with zero extra fetches.
+    nowMs += 60 * 60 * 1_000;
+    assert.equal(await relay.ensureLatestRelayV2Version(), "0.60.0");
+    assert.equal(latestFetchCalls, 1);
+
+    // After 24h TTL expires, next event-driven ensure fetches fresh latest version.
+    nowMs += 24 * 60 * 60 * 1_000;
+    assert.equal(await relay.ensureLatestRelayV2Version(), "0.61.0");
+    assert.equal(latestFetchCalls, 2);
+    assert.equal(relay.access.v2LatestVersion, "0.61.0");
+
+    // Closing clears live server version & capability flag.
     relay.close();
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
   });
 
-  it("never projects v2CustomServerVersion in official Relay v2 mode", async (t) => {
+  it("never projects self-hosted fields or fetches latest.json in official Relay v2 mode", async (t) => {
     const { data, cleanup } = makeTempDataDir();
     t.after(cleanup);
     const server = createServer();
@@ -3321,10 +3360,15 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     const trust = new RequestTrust(undefined);
     const tokens = new AccessTokenStore(data);
 
+    let latestFetchCalls = 0;
     let capturedOpts: ConnectRelayV2Options | undefined;
     const relay = new RemoteRelay(data, true, server, trust, undefined, {
       appVersion: "0.60.0",
       accessTokens: tokens,
+      fetchLatestVersion: async () => {
+        latestFetchCalls += 1;
+        return "0.60.0";
+      },
       connectV2: (opts): RelayV2ClientHandle => {
         capturedOpts = opts;
         return {
@@ -3340,11 +3384,51 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
     assert.ok(capturedOpts);
     capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
-    capturedOpts.serverVersionUpdated?.("0.53.0");
+    capturedOpts.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+    assert.equal(await relay.ensureLatestRelayV2Version(), undefined);
+    assert.equal(latestFetchCalls, 0);
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
+    assert.equal(relay.access.v2LatestVersion, undefined);
   });
 
-  it("delivers /v2/info version through connectRelayV2 serverVersionUpdated callback", async (t) => {
+  it("dedups single-flight latest-version fetches and fails silently when offline", async () => {
+    assert.equal(parseLatestRelayV2Version({ version: "v0.60.1" }), "0.60.1");
+    assert.equal(parseLatestRelayV2Version({ version: "not-semver" }), undefined);
+    assert.equal(
+      await fetchLatestRelayV2Version({
+        url: "http://dl.chost.dev/relay-v2/latest.json",
+      }),
+      undefined,
+    );
+
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const cache = new RelayV2LatestVersionCache({
+      fetcher: async () => {
+        calls += 1;
+        await gate;
+        return "0.60.0";
+      },
+    });
+    const p1 = cache.ensure();
+    const p2 = cache.ensure();
+    release();
+    assert.deepEqual(await Promise.all([p1, p2]), ["0.60.0", "0.60.0"]);
+    assert.equal(calls, 1);
+
+    const offlineCache = new RelayV2LatestVersionCache({
+      fetcher: async () => {
+        throw new Error("ENETUNREACH");
+      },
+    });
+    assert.equal(await offlineCache.ensure(), undefined);
+  });
+
+  it("delivers /v2/info version and remoteSelfUpdateSupported through connectRelayV2", async (t) => {
     const { data, cleanup } = makeTempDataDir();
     t.after(cleanup);
 
@@ -3356,6 +3440,7 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
             protocol: 2,
             version: "0.53.0",
             features: ["compact-link"],
+            remoteSelfUpdateSupported: true,
           }),
         );
         return;
@@ -3385,8 +3470,9 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     });
     const port = (httpSrv.address() as { port: number }).port;
 
-    let observedVersion: string | undefined;
-    const versionPromise = new Promise<void>((resolve) => {
+    let observedInfo:
+      { version?: string | undefined; remoteSelfUpdateSupported?: boolean | undefined } | undefined;
+    const infoPromise = new Promise<void>((resolve) => {
       const handle = connectRelayV2({
         relayUrl: `http://127.0.0.1:${String(port)}`,
         identity: relayIdentity(data),
@@ -3397,15 +3483,119 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
         connecting: () => {},
         registered: () => {},
         stopped: () => {},
-        serverVersionUpdated: (version) => {
-          observedVersion = version;
+        serverInfoUpdated: (info) => {
+          observedInfo = info;
           resolve();
         },
       });
       t.after(() => handle.close());
     });
 
-    await waitWithTimeout(versionPromise, 5_000, "serverVersionUpdated");
-    assert.equal(observedVersion, "0.53.0");
+    await waitWithTimeout(infoPromise, 5_000, "serverInfoUpdated");
+    assert.deepEqual(observedInfo, { version: "0.53.0", remoteSelfUpdateSupported: true });
+  });
+
+  it("triggers SPKI-pinned POST /v2/admin/self-update via codexhost/relayUpdateSelfHosted and preserves cached version until reconnect", async (t) => {
+    const cert = readFileSync(fileURLToPath(new URL("./fixtures/relay/cert.pem", import.meta.url)));
+    const key = readFileSync(fileURLToPath(new URL("./fixtures/relay/key.pem", import.meta.url)));
+    const validPin = computeSpkiPin(cert);
+    const wrongPin = "B".repeat(43);
+
+    let receivedAuth: string | undefined;
+    let receivedMethod: string | undefined;
+    const httpsSrv = createHttpsServer({ cert, key }, (req, res) => {
+      if (req.url === "/v2/admin/self-update") {
+        receivedAuth = req.headers.authorization;
+        receivedMethod = req.method;
+        if (req.headers.authorization !== "Bearer chrv2_pin_secret") {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unauthorized" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "updating",
+            currentVersion: "0.53.0",
+            targetVersion: "0.60.0",
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    httpsSrv.listen(0, "127.0.0.1");
+    await once(httpsSrv, "listening");
+    t.after(() => httpsSrv.close());
+    const httpsPort = (httpsSrv.address() as { port: number }).port;
+    const relayUrl = `https://127.0.0.1:${String(httpsPort)}`;
+
+    // Wrong SPKI pin must fail TLS verification before sending the request.
+    await assert.rejects(
+      () =>
+        triggerRelayV2RemoteSelfUpdate(relayUrl, {
+          accessKey: "chrv2_pin_secret",
+          pin: wrongPin,
+        }),
+      /SPKI pin mismatch/i,
+    );
+
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      accessTokens: tokens,
+      fetchLatestVersion: async () => "0.60.0",
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, {
+      kind: "self-hosted",
+      protocol: "v2",
+      relayUrl,
+      accessKey: "chrv2_pin_secret",
+      pin: validPin,
+    });
+    capturedOpts?.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    capturedOpts?.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+
+    const rpc = new RpcRegistry();
+    registerRelayRpc(rpc, tokens, relay);
+    const reply = await rpc.dispatch(
+      "codexhost/relayUpdateSelfHosted",
+      { args: {} },
+      { credential: LOCAL_CREDENTIAL, local: true },
+    );
+
+    assert.equal(receivedMethod, "POST");
+    assert.equal(receivedAuth, "Bearer chrv2_pin_secret");
+    assert.deepEqual(reply, {
+      ok: true,
+      value: {
+        status: "updating",
+        currentVersion: "0.53.0",
+        targetVersion: "0.60.0",
+      },
+    });
+    // Cached version stays 0.53.0 until the relay reconnects and reports the new /v2/info version.
+    assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
+    capturedOpts?.serverInfoUpdated?.({ version: "0.60.0", remoteSelfUpdateSupported: true });
+    assert.equal(relay.access.v2CustomServerVersion, "0.60.0");
   });
 });

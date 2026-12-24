@@ -5,6 +5,7 @@ import {
   FlashIcon,
   Key01Icon,
   LinkSquare02Icon,
+  RefreshIcon,
   ShutDownIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -33,10 +34,19 @@ import css from "./ConnectDevicesSection.module.css";
 export { parseRelayHealthHistory };
 
 const SELF_HOSTED_V2_INSTALL_CMD = "curl -fsSL https://app.chost.dev/install.sh | sudo bash";
+const SELF_HOSTED_V2_UPGRADE_CMD =
+  "curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --upgrade";
 const SELF_HOSTED_DOCS_URL =
   "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md";
+const SELF_HOSTED_UPDATE_POLL_INTERVAL_MS = 2_000;
+const SELF_HOSTED_UPDATE_MAX_POLLS = 15;
 
 type RelayState = NonNullable<WebAccessState["relay"]>["state"];
+type SelfHostedUpdateState =
+  | { readonly phase: "idle" }
+  | { readonly phase: "updating"; readonly targetVersion: string }
+  | { readonly phase: "failed"; readonly message: string };
+
 const CORE_SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export function parseCoreSemVer(raw: string | undefined): readonly [number, number, number] | null {
@@ -57,23 +67,26 @@ export function parseCoreSemVer(raw: string | undefined): readonly [number, numb
 }
 
 /**
- * Returns formatted versions only when a connected self-hosted Relay v2 server is strictly
- * behind the local codexhost major/minor version (e.g. `0.53.0 < 0.60.0`). Patch-only diffs,
- * unknown versions, or non-semver strings return `null` to avoid noisy upgrade prompts.
+ * Returns formatted versions when a connected self-hosted Relay v2 server is strictly behind
+ * the authoritative latest Relay v2 release from R2 `latest.json` (full core semver `server < latest`).
+ * Unknown or non-semver strings return `null`.
  */
 export function isSelfHostedRelayOutdated(
   serverVersion: string | undefined,
-  localAppVersion: string | undefined,
+  latestVersion: string | undefined,
 ): { readonly serverVersion: string; readonly targetVersion: string } | null {
   const server = parseCoreSemVer(serverVersion);
-  const local = parseCoreSemVer(localAppVersion);
-  if (server === null || local === null) return null;
-  if (local[0] === 0 && local[1] === 0 && local[2] === 0) return null;
-  const behindMajorMinor = server[0] < local[0] || (server[0] === local[0] && server[1] < local[1]);
-  if (!behindMajorMinor) return null;
+  const latest = parseCoreSemVer(latestVersion);
+  if (server === null || latest === null) return null;
+  if (latest[0] === 0 && latest[1] === 0 && latest[2] === 0) return null;
+  const behind =
+    server[0] < latest[0] ||
+    (server[0] === latest[0] && server[1] < latest[1]) ||
+    (server[0] === latest[0] && server[1] === latest[1] && server[2] < latest[2]);
+  if (!behind) return null;
   return {
     serverVersion: `${String(server[0])}.${String(server[1])}.${String(server[2])}`,
-    targetVersion: `${String(local[0])}.${String(local[1])}.${String(local[2])}`,
+    targetVersion: `${String(latest[0])}.${String(latest[1])}.${String(latest[2])}`,
   };
 }
 
@@ -187,6 +200,7 @@ export function RelayControl({
   );
   const [installCmdCopied, setInstallCmdCopied] = useState<"idle" | "copied" | "failed">("idle");
   const [upgradeCmdCopied, setUpgradeCmdCopied] = useState<"idle" | "copied" | "failed">("idle");
+  const [selfUpdateState, setSelfUpdateState] = useState<SelfHostedUpdateState>({ phase: "idle" });
   const v2UrlInputId = useId();
   const v2UrlHint = useId();
   const v2PinHint = useId();
@@ -202,6 +216,35 @@ export function RelayControl({
     const timer = setTimeout(() => setUpgradeCmdCopied("idle"), 2_000);
     return () => clearTimeout(timer);
   }, [upgradeCmdCopied]);
+
+  useEffect(() => {
+    if (selfUpdateState.phase !== "updating") return;
+    if (
+      state.status === "connected" &&
+      parseCoreSemVer(relay.v2CustomServerVersion) !== null &&
+      isSelfHostedRelayOutdated(relay.v2CustomServerVersion, selfUpdateState.targetVersion) === null
+    ) {
+      setSelfUpdateState({ phase: "idle" });
+    }
+  }, [selfUpdateState, state.status, relay.v2CustomServerVersion]);
+
+  useEffect(() => {
+    if (selfUpdateState.phase !== "updating") return;
+    let polls = 0;
+    const timer = setInterval(() => {
+      polls += 1;
+      if (polls > SELF_HOSTED_UPDATE_MAX_POLLS) {
+        clearInterval(timer);
+        setSelfUpdateState({
+          phase: "failed",
+          message: t("connectDevices.selfRelay.v2UpdateTimeout"),
+        });
+        return;
+      }
+      onRefresh();
+    }, SELF_HOSTED_UPDATE_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [selfUpdateState.phase, onRefresh, t]);
 
   const trimmedV2Url = v2UrlInput.trim();
   const parsedV2 = parseRelayV2Input(trimmedV2Url);
@@ -226,8 +269,43 @@ export function RelayControl({
   const usable = state.status === "connected" && !paused && quotaUntil === undefined;
   const selfHostedUpgradeHint =
     !official && isV2 && current && state.status === "connected"
-      ? isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.appVersion)
+      ? isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.v2LatestVersion)
       : null;
+  const canRemoteSelfUpdate =
+    relay.v2CustomRemoteSelfUpdateSupported === true &&
+    adapter.accessToken.updateSelfHostedRelay !== undefined;
+  const showSelfHostedUpgradeBar =
+    !official &&
+    isV2 &&
+    current &&
+    (selfHostedUpgradeHint !== null || selfUpdateState.phase === "updating");
+
+  const handleTriggerSelfHostedUpdate = (): void => {
+    const updateFn = adapter.accessToken.updateSelfHostedRelay;
+    if (!updateFn || selfUpdateState.phase === "updating") return;
+    const initialTarget = selfHostedUpgradeHint?.targetVersion ?? relay.v2LatestVersion ?? "";
+    setSelfUpdateState({ phase: "updating", targetVersion: initialTarget });
+    void updateFn().then(
+      (result) => {
+        if (result.status === "up-to-date") {
+          setSelfUpdateState({ phase: "idle" });
+          onRefresh();
+          return;
+        }
+        setSelfUpdateState({
+          phase: "updating",
+          targetVersion: result.targetVersion ?? initialTarget,
+        });
+      },
+      (cause: unknown) => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        setSelfUpdateState({
+          phase: "failed",
+          message: t("connectDevices.selfRelay.v2UpdateFailed", { message: detail }),
+        });
+      },
+    );
+  };
 
   const message =
     quotaUntil !== undefined
@@ -315,48 +393,85 @@ export function RelayControl({
             <span>{message}</span>
           </p>
         )}
-        {selfHostedUpgradeHint !== null && (
+        {showSelfHostedUpgradeBar && (
           <div className={css.v2SelfUpgradeNotice} data-self-relay-v2-upgrade-hint="">
-            <p className={`${css.meta} ${css.tabular}`}>
-              {t("connectDevices.selfRelay.v2OutdatedHint", {
-                current: selfHostedUpgradeHint.serverVersion,
-                target: selfHostedUpgradeHint.targetVersion,
-              })}
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              data-self-relay-v2-upgrade-copy=""
-              onClick={() => {
-                void adapter.copyText(SELF_HOSTED_V2_INSTALL_CMD).then(
-                  () => setUpgradeCmdCopied("copied"),
-                  () => setUpgradeCmdCopied("failed"),
-                );
-              }}
-            >
-              <span
-                key={upgradeCmdCopied === "copied" ? "check" : "copy"}
-                className={css.copyIconPop}
-                aria-hidden="true"
-              >
-                {upgradeCmdCopied === "copied" ? (
-                  <UiIcon icon={Tick02Icon} size={13} />
-                ) : (
-                  <UiIcon icon={Copy01Icon} size={13} />
-                )}
-              </span>
-              <span>
-                {t(
-                  upgradeCmdCopied === "copied"
-                    ? "connectDevices.copied"
-                    : upgradeCmdCopied === "failed"
-                      ? "connectDevices.copyFailed"
-                      : "connectDevices.selfRelay.v2CopyUpgradeCmd",
-                )}
-              </span>
-            </Button>
+            <div className={css.v2SelfUpgradeCopy}>
+              <p className={`${css.meta} ${css.tabular}`}>
+                {selfHostedUpgradeHint !== null
+                  ? t("connectDevices.selfRelay.v2OutdatedHint", {
+                      current: selfHostedUpgradeHint.serverVersion,
+                      target: selfHostedUpgradeHint.targetVersion,
+                    })
+                  : selfUpdateState.phase === "updating"
+                    ? t("connectDevices.selfRelay.v2UpdatingRelay")
+                    : null}
+              </p>
+              {selfUpdateState.phase === "failed" && (
+                <p className={css.error} role="alert" data-self-relay-v2-update-error="">
+                  {selfUpdateState.message}
+                </p>
+              )}
+            </div>
+            <div className={css.actions}>
+              {canRemoteSelfUpdate && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={busy || selfUpdateState.phase === "updating"}
+                  aria-busy={selfUpdateState.phase === "updating"}
+                  data-self-relay-v2-upgrade-trigger=""
+                  onClick={handleTriggerSelfHostedUpdate}
+                >
+                  {selfUpdateState.phase === "updating" && (
+                    <UiIcon icon={RefreshIcon} size={13} className={css.spin} />
+                  )}
+                  <span>
+                    {t(
+                      selfUpdateState.phase === "updating"
+                        ? "connectDevices.selfRelay.v2UpdatingRelay"
+                        : "connectDevices.selfRelay.v2UpdateRelay",
+                    )}
+                  </span>
+                </Button>
+              )}
+              {(!canRemoteSelfUpdate || selfUpdateState.phase === "failed") && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  data-self-relay-v2-upgrade-copy=""
+                  onClick={() => {
+                    void adapter.copyText(SELF_HOSTED_V2_UPGRADE_CMD).then(
+                      () => setUpgradeCmdCopied("copied"),
+                      () => setUpgradeCmdCopied("failed"),
+                    );
+                  }}
+                >
+                  <span
+                    key={upgradeCmdCopied === "copied" ? "check" : "copy"}
+                    className={css.copyIconPop}
+                    aria-hidden="true"
+                  >
+                    {upgradeCmdCopied === "copied" ? (
+                      <UiIcon icon={Tick02Icon} size={13} />
+                    ) : (
+                      <UiIcon icon={Copy01Icon} size={13} />
+                    )}
+                  </span>
+                  <span>
+                    {t(
+                      upgradeCmdCopied === "copied"
+                        ? "connectDevices.copied"
+                        : upgradeCmdCopied === "failed"
+                          ? "connectDevices.copyFailed"
+                          : "connectDevices.selfRelay.v2CopyUpgradeCmd",
+                    )}
+                  </span>
+                </Button>
+              )}
+            </div>
           </div>
         )}
         {quotaUntil !== undefined && (

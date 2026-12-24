@@ -552,3 +552,263 @@ func TestSelfUpdateManifestFallbackAndVersionSelfCheckMismatch(t *testing.T) {
 		t.Fatalf("original binary must remain untouched when --version self-check fails")
 	}
 }
+
+func TestSelfUpdateApplyDetachedInvokesSystemdRun(t *testing.T) {
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "codexhost-relay-v2")
+	if err := os.WriteFile(binPath, makeFakeRelayScript("0.59.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolvedBinPath, err := filepath.EvalSymlinks(binPath)
+	if err != nil {
+		resolvedBinPath = binPath
+	}
+
+	var gotArgs []string
+	var stdout bytes.Buffer
+	res, err := RunSelfUpdate(context.Background(), SelfUpdateOptions{
+		CurrentVersion:  "0.59.0",
+		ApplyDetached:   true,
+		ServiceName:     "codexhost-relay-v2.service",
+		BinaryPath:      binPath,
+		Stdout:          &stdout,
+		IsContainer:     func() bool { return false },
+		IsSystemdActive: func() bool { return true },
+		RunSystemdRun: func(_ context.Context, args ...string) error {
+			gotArgs = append([]string(nil), args...)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyDetached returned error: %v", err)
+	}
+	if !res.Detached {
+		t.Fatalf("expected Detached=true, got %+v", res)
+	}
+	wantArgs := []string{
+		"--no-block",
+		"--collect",
+		"--unit=codexhost-relay-v2-self-update",
+		"--description=CodexHost Relay v2 Self-Update",
+		resolvedBinPath,
+		"self-update",
+		"--service-name",
+		"codexhost-relay-v2",
+	}
+	if len(gotArgs) != len(wantArgs) {
+		t.Fatalf("systemd-run args = %v, want %v", gotArgs, wantArgs)
+	}
+	for i := range wantArgs {
+		if gotArgs[i] != wantArgs[i] {
+			t.Fatalf("systemd-run arg[%d] = %q, want %q (all=%v)", i, gotArgs[i], wantArgs[i], gotArgs)
+		}
+	}
+}
+
+func TestRemoteSelfUpdateEndpointAndInfo(t *testing.T) {
+	newTestServer := func(t *testing.T, mutate func(cfg *Config)) *Server {
+		t.Helper()
+		cfg := DefaultConfig()
+		cfg.DataDir = t.TempDir()
+		cfg.AccessKey = "chrv2_test_secret_key"
+		if mutate != nil {
+			mutate(&cfg)
+		}
+		srv, err := NewServer(cfg)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = srv.stopBackgroundAndSave()
+		})
+		return srv
+	}
+
+	fetchInfo := func(t *testing.T, srv *Server) InfoResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v2/info", nil)
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v2/info status = %d, want 200", rec.Code)
+		}
+		var info InfoResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+			t.Fatalf("decode /v2/info: %v", err)
+		}
+		return info
+	}
+
+	t.Run("disabled by default and in open mode", func(t *testing.T) {
+		disabledSrv := newTestServer(t, nil)
+		if info := fetchInfo(t, disabledSrv); info.RemoteSelfUpdateSupported {
+			t.Fatalf("expected remoteSelfUpdateSupported=false when flag is off")
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+		req.Header.Set("Authorization", "Bearer chrv2_test_secret_key")
+		disabledSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("disabled POST /v2/admin/self-update status = %d, want 404", rec.Code)
+		}
+
+		openSrv := newTestServer(t, func(cfg *Config) {
+			cfg.Open = true
+			cfg.AccessKey = ""
+			cfg.RemoteSelfUpdate = true
+		})
+		if info := fetchInfo(t, openSrv); info.RemoteSelfUpdateSupported {
+			t.Fatalf("expected remoteSelfUpdateSupported=false in --open mode")
+		}
+		recOpen := httptest.NewRecorder()
+		reqOpen := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+		openSrv.ServeHTTP(recOpen, reqOpen)
+		if recOpen.Code != http.StatusNotFound {
+			t.Fatalf("open mode POST /v2/admin/self-update status = %d, want 404", recOpen.Code)
+		}
+	})
+
+	t.Run("auth, method check, up-to-date, updating, trigger failure, and 409 single-flight/cooldown", func(t *testing.T) {
+		now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+		checkRes := SelfUpdateResult{
+			CurrentVersion: "0.53.0",
+			LatestVersion:  "0.53.0",
+			UpdateAvail:    false,
+		}
+		var checkBlock chan struct{}
+		var triggerErr error
+		var triggerCalls int
+		var gotExe, gotService string
+
+		srv := newTestServer(t, func(cfg *Config) {
+			cfg.RemoteSelfUpdate = true
+			cfg.RemoteSelfUpdateService = "codexhost-relay-v2"
+			cfg.RemoteSelfUpdateExePath = "/usr/local/bin/codexhost-relay-v2"
+			cfg.Now = func() time.Time { return now }
+			cfg.RemoteSelfUpdateCheck = func(ctx context.Context) (SelfUpdateResult, error) {
+				if checkBlock != nil {
+					<-checkBlock
+				}
+				return checkRes, nil
+			}
+			cfg.RemoteSelfUpdateTrigger = func(_ context.Context, exePath, serviceName string) error {
+				triggerCalls++
+				gotExe = exePath
+				gotService = serviceName
+				return triggerErr
+			}
+		})
+
+		if info := fetchInfo(t, srv); !info.RemoteSelfUpdateSupported {
+			t.Fatalf("expected remoteSelfUpdateSupported=true when enabled with access key")
+		}
+
+		// Method check
+		recGet := httptest.NewRecorder()
+		srv.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/v2/admin/self-update", nil))
+		if recGet.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET status = %d, want 405", recGet.Code)
+		}
+
+		// Missing and wrong Bearer auth
+		for _, authHeader := range []string{"", "Basic abc", "Bearer wrong_key"} {
+			recAuth := httptest.NewRecorder()
+			reqAuth := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+			if authHeader != "" {
+				reqAuth.Header.Set("Authorization", authHeader)
+			}
+			srv.ServeHTTP(recAuth, reqAuth)
+			if recAuth.Code != http.StatusUnauthorized {
+				t.Fatalf("Authorization=%q status = %d, want 401", authHeader, recAuth.Code)
+			}
+		}
+
+		// Up-to-date returns 200 without invoking trigger
+		recUpToDate := httptest.NewRecorder()
+		reqUpToDate := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+		reqUpToDate.Header.Set("Authorization", "Bearer chrv2_test_secret_key")
+		srv.ServeHTTP(recUpToDate, reqUpToDate)
+		if recUpToDate.Code != http.StatusOK {
+			t.Fatalf("up-to-date status = %d, want 200 (%s)", recUpToDate.Code, recUpToDate.Body.String())
+		}
+		var upToDateResp RemoteSelfUpdateResponse
+		if err := json.Unmarshal(recUpToDate.Body.Bytes(), &upToDateResp); err != nil {
+			t.Fatalf("decode up-to-date: %v", err)
+		}
+		if upToDateResp.Status != "up-to-date" || upToDateResp.CurrentVersion != "0.53.0" || upToDateResp.TargetVersion != "0.53.0" || triggerCalls != 0 {
+			t.Fatalf("unexpected up-to-date response: %+v (triggerCalls=%d)", upToDateResp, triggerCalls)
+		}
+
+		// Trigger failure returns 500 and does NOT lock cooldown
+		checkRes = SelfUpdateResult{
+			CurrentVersion: "0.53.0",
+			LatestVersion:  "0.60.0",
+			UpdateAvail:    true,
+		}
+		triggerErr = errors.New("sudo: a password is required")
+		recFail := httptest.NewRecorder()
+		reqFail := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+		reqFail.Header.Set("Authorization", "Bearer chrv2_test_secret_key")
+		srv.ServeHTTP(recFail, reqFail)
+		if recFail.Code != http.StatusInternalServerError {
+			t.Fatalf("trigger failure status = %d, want 500", recFail.Code)
+		}
+		triggerErr = nil
+
+		// Concurrent in-flight request gets 409 Conflict
+		checkBlock = make(chan struct{})
+		doneFirst := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+			req.Header.Set("Authorization", "Bearer chrv2_test_secret_key")
+			srv.ServeHTTP(rec, req)
+			doneFirst <- rec
+		}()
+		// Wait until first request holds selfUpdateInFlight
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			srv.selfUpdateMu.Lock()
+			inFlight := srv.selfUpdateInFlight
+			srv.selfUpdateMu.Unlock()
+			if inFlight {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		recConflict := httptest.NewRecorder()
+		reqConflict := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+		reqConflict.Header.Set("Authorization", "Bearer chrv2_test_secret_key")
+		srv.ServeHTTP(recConflict, reqConflict)
+		if recConflict.Code != http.StatusConflict {
+			t.Fatalf("concurrent request status = %d, want 409", recConflict.Code)
+		}
+		close(checkBlock)
+		checkBlock = nil
+
+		recUpdating := <-doneFirst
+		if recUpdating.Code != http.StatusOK {
+			t.Fatalf("updating status = %d, want 200 (%s)", recUpdating.Code, recUpdating.Body.String())
+		}
+		var updatingResp RemoteSelfUpdateResponse
+		if err := json.Unmarshal(recUpdating.Body.Bytes(), &updatingResp); err != nil {
+			t.Fatalf("decode updating: %v", err)
+		}
+		if updatingResp.Status != "updating" || updatingResp.CurrentVersion != "0.53.0" || updatingResp.TargetVersion != "0.60.0" {
+			t.Fatalf("unexpected updating response: %+v", updatingResp)
+		}
+		if gotExe != "/usr/local/bin/codexhost-relay-v2" || gotService != "codexhost-relay-v2" {
+			t.Fatalf("trigger called with (%q, %q)", gotExe, gotService)
+		}
+
+		// Subsequent request within 30s cooldown also returns 409 Conflict
+		now = now.Add(10 * time.Second)
+		recCooldown := httptest.NewRecorder()
+		reqCooldown := httptest.NewRequest(http.MethodPost, "/v2/admin/self-update", nil)
+		reqCooldown.Header.Set("Authorization", "Bearer chrv2_test_secret_key")
+		srv.ServeHTTP(recCooldown, reqCooldown)
+		if recCooldown.Code != http.StatusConflict {
+			t.Fatalf("cooldown request status = %d, want 409", recCooldown.Code)
+		}
+	})
+}

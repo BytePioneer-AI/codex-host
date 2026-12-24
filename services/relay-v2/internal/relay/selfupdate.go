@@ -32,12 +32,13 @@ const (
 	defaultR2BaseURL     = "https://dl.chost.dev/relay-v2"
 	defaultGitHubBaseURL = "https://github.com/BytePioneer-AI/codex-host/releases"
 
-	defaultMinBinaryBytes int64 = 1024 * 1024       // 1 MiB
-	defaultMaxBinaryBytes int64 = 128 * 1024 * 1024 // 128 MiB
-	maxManifestBytes      int64 = 1024 * 1024       // 1 MiB
-	defaultVerifyDelay          = 4 * time.Second
-	defaultHTTPTimeout          = 2 * time.Minute
-	defaultVersionTimeout       = 10 * time.Second
+	defaultMinBinaryBytes    int64 = 1024 * 1024       // 1 MiB
+	defaultMaxBinaryBytes    int64 = 128 * 1024 * 1024 // 128 MiB
+	maxManifestBytes         int64 = 1024 * 1024       // 1 MiB
+	defaultVerifyDelay             = 4 * time.Second
+	defaultHTTPTimeout             = 2 * time.Minute
+	defaultVersionTimeout          = 10 * time.Second
+	remoteSelfUpdateCooldown       = 30 * time.Second
 )
 
 // DefaultSelfUpdateAllowedHosts restricts manifest and binary downloads (including redirects)
@@ -70,6 +71,7 @@ type SelfUpdateOptions struct {
 	CurrentVersion string
 	CheckOnly      bool
 	NoRestart      bool
+	ApplyDetached  bool
 	ManifestURL    string
 	ServiceName    string
 	BinaryPath     string
@@ -88,6 +90,7 @@ type SelfUpdateOptions struct {
 	IsContainer          func() bool
 	IsSystemdActive      func() bool
 	RunSystemctl         func(ctx context.Context, args ...string) error
+	RunSystemdRun        func(ctx context.Context, args ...string) error
 	VerifyBinaryVersion  func(ctx context.Context, binPath string) (string, error)
 	FallbackManifestURLs []string
 }
@@ -98,6 +101,7 @@ type SelfUpdateResult struct {
 	SkipReason     string
 	Updated        bool
 	UpdateAvail    bool
+	Detached       bool
 	CurrentVersion string
 	LatestVersion  string
 	ManifestSource string
@@ -345,6 +349,35 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 		res.Skipped = true
 		res.SkipReason = "non-systemd"
 		fmt.Fprintln(stdout, "self-update skipped: systemd is not active on this host")
+		return res, nil
+	}
+
+	if opts.ApplyDetached {
+		binPath, err := resolveTargetBinaryPath(opts.BinaryPath)
+		if err != nil {
+			return res, err
+		}
+		cleanService := cleanServiceUnitName(opts.ServiceName)
+		unitName := cleanService + "-self-update"
+		runSystemdRun := opts.RunSystemdRun
+		if runSystemdRun == nil {
+			runSystemdRun = defaultRunSystemdRun
+		}
+		args := []string{
+			"--no-block",
+			"--collect",
+			"--unit=" + unitName,
+			"--description=CodexHost Relay v2 Self-Update",
+			binPath,
+			"self-update",
+			"--service-name",
+			cleanService,
+		}
+		if err := runSystemdRun(ctx, args...); err != nil {
+			return res, fmt.Errorf("launch detached self-update unit %s: %w", unitName, err)
+		}
+		res.Detached = true
+		fmt.Fprintf(stdout, "scheduled detached self-update unit %s\n", unitName)
 		return res, nil
 	}
 
@@ -884,15 +917,200 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 	return nil
 }
 
-func normalizeServiceUnitName(name string) string {
+func cleanServiceUnitName(name string) string {
 	trimmed := strings.TrimSpace(name)
+	trimmed = strings.TrimSuffix(trimmed, ".service")
 	if trimmed == "" {
-		trimmed = DefaultSelfUpdateServiceName
-	}
-	if !strings.HasSuffix(trimmed, ".service") {
-		trimmed += ".service"
+		return DefaultSelfUpdateServiceName
 	}
 	return trimmed
+}
+
+func normalizeServiceUnitName(name string) string {
+	return cleanServiceUnitName(name) + ".service"
+}
+
+func defaultRunSystemdRun(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, "systemd-run", args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(out.String())
+		if detail != "" {
+			return fmt.Errorf("systemd-run %s: %w (%s)", strings.Join(args, " "), err, detail)
+		}
+		return fmt.Errorf("systemd-run %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func defaultTriggerRemoteSelfUpdate(ctx context.Context, exePath, serviceName string) error {
+	cleanService := cleanServiceUnitName(serviceName)
+	cmd := exec.CommandContext(
+		ctx,
+		"sudo",
+		"-n",
+		exePath,
+		"self-update",
+		"--service-name",
+		cleanService,
+		"--apply-detached",
+	)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(out.String())
+		if detail != "" {
+			return fmt.Errorf("sudo self-update: %w (%s)", err, detail)
+		}
+		return fmt.Errorf("sudo self-update: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) canRemoteSelfUpdate() bool {
+	return s.cfg.RemoteSelfUpdate && s.accessKeyRequired
+}
+
+func (s *Server) currentTime() time.Time {
+	if s.cfg.Now != nil {
+		return s.cfg.Now()
+	}
+	return time.Now()
+}
+
+func parseBearerToken(header string) (string, bool) {
+	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
+		return "", false
+	}
+	token := strings.TrimSpace(parts[1])
+	if token == "" {
+		return "", false
+	}
+	return token, true
+}
+
+func writeSelfUpdateJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) handleRemoteSelfUpdate(w http.ResponseWriter, r *http.Request) {
+	if !s.canRemoteSelfUpdate() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST, OPTIONS")
+		writeSelfUpdateJSON(w, http.StatusMethodNotAllowed, map[string]string{
+			"error": "method not allowed",
+		})
+		return
+	}
+
+	token, ok := parseBearerToken(r.Header.Get("Authorization"))
+	if !ok || !ConstantTimeAccessKeyMatch(token, s.accessKey) {
+		writeSelfUpdateJSON(w, http.StatusUnauthorized, map[string]string{
+			"error": "unauthorized",
+		})
+		return
+	}
+
+	now := s.currentTime()
+	s.selfUpdateMu.Lock()
+	if s.selfUpdateInFlight || (!s.selfUpdateTriggeredAt.IsZero() && now.Sub(s.selfUpdateTriggeredAt) < remoteSelfUpdateCooldown) {
+		s.selfUpdateMu.Unlock()
+		writeSelfUpdateJSON(w, http.StatusConflict, map[string]string{
+			"error": "update already in progress",
+		})
+		return
+	}
+	s.selfUpdateInFlight = true
+	s.selfUpdateMu.Unlock()
+
+	triggered := false
+	defer func() {
+		s.selfUpdateMu.Lock()
+		s.selfUpdateInFlight = false
+		if triggered {
+			s.selfUpdateTriggeredAt = s.currentTime()
+		}
+		s.selfUpdateMu.Unlock()
+	}()
+
+	checkFn := s.cfg.RemoteSelfUpdateCheck
+	if checkFn == nil {
+		checkFn = func(ctx context.Context) (SelfUpdateResult, error) {
+			return RunSelfUpdate(ctx, SelfUpdateOptions{CheckOnly: true})
+		}
+	}
+	res, err := checkFn(r.Context())
+	if err != nil {
+		writeSelfUpdateJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": fmt.Sprintf("check for updates failed: %v", err),
+		})
+		return
+	}
+	if res.Skipped {
+		writeSelfUpdateJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": fmt.Sprintf("self-update unavailable: %s", res.SkipReason),
+		})
+		return
+	}
+
+	currentVer := strings.TrimPrefix(strings.TrimSpace(res.CurrentVersion), "v")
+	if currentVer == "" {
+		currentVer = strings.TrimPrefix(strings.TrimSpace(Version), "v")
+	}
+	targetVer := strings.TrimPrefix(strings.TrimSpace(res.LatestVersion), "v")
+
+	if !res.UpdateAvail {
+		writeSelfUpdateJSON(w, http.StatusOK, RemoteSelfUpdateResponse{
+			Status:         "up-to-date",
+			CurrentVersion: currentVer,
+			TargetVersion:  targetVer,
+		})
+		return
+	}
+
+	exePath, err := resolveTargetBinaryPath(s.cfg.RemoteSelfUpdateExePath)
+	if err != nil {
+		writeSelfUpdateJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": fmt.Sprintf("resolve relay binary path failed: %v", err),
+		})
+		return
+	}
+	serviceName := cleanServiceUnitName(s.cfg.RemoteSelfUpdateService)
+	triggerFn := s.cfg.RemoteSelfUpdateTrigger
+	if triggerFn == nil {
+		triggerFn = defaultTriggerRemoteSelfUpdate
+	}
+	if err := triggerFn(r.Context(), exePath, serviceName); err != nil {
+		writeSelfUpdateJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": fmt.Sprintf("start self-update failed: %v", err),
+		})
+		return
+	}
+
+	triggered = true
+	writeSelfUpdateJSON(w, http.StatusOK, RemoteSelfUpdateResponse{
+		Status:         "updating",
+		CurrentVersion: currentVer,
+		TargetVersion:  targetVer,
+	})
 }
 
 func defaultRunSystemctl(ctx context.Context, args ...string) error {

@@ -89,6 +89,7 @@ import type {
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
+  WebRelaySelfUpdateResult,
   WebRelayState,
   WebRelayV2Node,
   WebTailscaleState,
@@ -738,6 +739,8 @@ export const accessTokenApi = {
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
   probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
     call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
+  updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
+    call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,

@@ -80,6 +80,10 @@ type Server struct {
 
 	adminPolicyMu sync.Mutex
 
+	selfUpdateMu          sync.Mutex
+	selfUpdateInFlight    bool
+	selfUpdateTriggeredAt time.Time
+
 	embeddedMu    sync.RWMutex
 	embeddedCache map[string]*cachedEmbeddedAsset
 }
@@ -578,6 +582,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v2/push/apns":
 		s.handleAPNSPush(w, r)
 		return
+	case p == "/v2/admin/self-update":
+		s.handleRemoteSelfUpdate(w, r)
+		return
 	case p == "/v2/host":
 		s.handleHost(w, r)
 		return
@@ -766,15 +773,16 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := InfoResponse{
-		Protocol:          ProtocolVersion,
-		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"},
-		AccessKeyRequired: s.accessKeyRequired,
-		CDNBaseURL:        s.cfg.CDNBaseURL,
-		Regions:           s.nodes.Regions(),
-		QuotaDraining:     s.isMonthlyQuotaDraining(),
-		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
-		APNSPushSupported: s.apns != nil,
+		Protocol:                  ProtocolVersion,
+		Version:                   Version,
+		Features:                  []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"},
+		AccessKeyRequired:         s.accessKeyRequired,
+		CDNBaseURL:                s.cfg.CDNBaseURL,
+		Regions:                   s.nodes.Regions(),
+		QuotaDraining:             s.isMonthlyQuotaDraining(),
+		QuotaExceeded:             s.isMonthlyQuotaExceeded(),
+		APNSPushSupported:         s.apns != nil,
+		RemoteSelfUpdateSupported: s.canRemoteSelfUpdate(),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

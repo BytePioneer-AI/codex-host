@@ -39,7 +39,8 @@ import {
   webConnectDevicesHostAdapter,
   type ConnectDevicesHostAdapter,
 } from "./connect-devices-host-adapter.ts";
-import { relayPreparing } from "./RelayControl.tsx";
+import { isSelfHostedRelayOutdated, relayPreparing } from "./RelayControl.tsx";
+import { setSelfHostedRelayUpdateAvailable } from "./update-badge-store.ts";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
 import { ConnectionCard } from "./ConnectionCard.tsx";
@@ -192,6 +193,18 @@ function ShareThisComputerPanel({
   }, [adapter, onWebNotRunning]);
   const relayState = view.kind === "ready" ? view.data.relay?.state : undefined;
   const relaySettling = relayState !== undefined && relayPreparing(relayState);
+  useEffect(() => {
+    if (view.kind !== "ready") return;
+    const relay = view.data.relay;
+    const outdated =
+      relay !== undefined &&
+      relay.enabled &&
+      relay.kind === "self-hosted" &&
+      relay.protocol === "v2" &&
+      relay.state.status === "connected" &&
+      isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.v2LatestVersion) !== null;
+    setSelfHostedRelayUpdateAvailable(outdated);
+  }, [view]);
   const connectedLegacyRelayV1 =
     view.kind === "ready" &&
     view.data.relay?.enabled === true &&

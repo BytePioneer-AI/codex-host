@@ -105,6 +105,12 @@ export interface ConnectRelayV2Options {
   stopped(reason: RelayV2StopReason): void;
   featuresUpdated?: ((features: readonly string[]) => void) | undefined;
   serverVersionUpdated?: ((version: string) => void) | undefined;
+  serverInfoUpdated?:
+    | ((info: {
+        version?: string | undefined;
+        remoteSelfUpdateSupported?: boolean | undefined;
+      }) => void)
+    | undefined;
   quotaWarning?:
     ((info: { retryAfterMs: number; reason?: string | undefined }) => void) | undefined;
   attemptFailed?:
@@ -882,6 +888,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         if (
           options.featuresUpdated === undefined &&
           options.serverVersionUpdated === undefined &&
+          options.serverInfoUpdated === undefined &&
           standbyDisabled
         ) {
           return;
@@ -896,6 +903,12 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           }
           if (info?.version) {
             options.serverVersionUpdated?.(info.version);
+          }
+          if (info !== undefined) {
+            options.serverInfoUpdated?.({
+              version: info.version,
+              remoteSelfUpdateSupported: info.remoteSelfUpdateSupported,
+            });
           }
           if (quotaDraining || quotaExceeded || standbyDisabled) return;
           if (!info?.features.includes("standby-pool")) return;

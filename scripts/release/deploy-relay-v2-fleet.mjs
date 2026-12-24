@@ -132,11 +132,8 @@ export function parseAndValidateFleetConfig(rawInput) {
     }
     try {
       parsed = JSON.parse(rawInput);
-    } catch (error) {
-      throw new Error(
-        `RELAY_V2_DEPLOY_FLEET_JSON is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
+    } catch {
+      throw new Error("RELAY_V2_DEPLOY_FLEET_JSON is not valid JSON");
     }
   }
 
@@ -440,14 +437,33 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchWithTimeout(url, options, fetchImpl, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS) {
+async function fetchWithTimeout(
+  url,
+  options,
+  fetchImpl,
+  timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+  consumeResponse = async (response) => response,
+) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetchImpl(url, {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`request to ${url} timed out after ${timeoutMs}ms`);
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+  });
+  const work = (async () => {
+    const response = await fetchImpl(url, {
       ...options,
       signal: controller.signal,
     });
+    return await consumeResponse(response);
+  })();
+  // Avoid unhandled rejections if timeoutPromise wins while fetch or body reading rejects later.
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, timeoutPromise]);
   } finally {
     clearTimeout(timer);
   }
@@ -458,20 +474,22 @@ export async function fetchRelayInfo(
   { fetchImpl = fetch, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS } = {},
 ) {
   const url = `${publicUrl}/v2/info`;
-  const response = await fetchWithTimeout(
+  return await fetchWithTimeout(
     url,
     { method: "GET", headers: { Accept: "application/json" } },
     fetchImpl,
     timeoutMs,
+    async (response) => {
+      if (response.status !== 200) {
+        throw new Error(`GET ${url} returned HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      if (!data || typeof data !== "object" || typeof data.version !== "string") {
+        throw new Error(`GET ${url} returned invalid JSON payload without string version`);
+      }
+      return data;
+    },
   );
-  if (response.status !== 200) {
-    throw new Error(`GET ${url} returned HTTP ${response.status}`);
-  }
-  const data = await response.json();
-  if (!data || typeof data !== "object" || typeof data.version !== "string") {
-    throw new Error(`GET ${url} returned invalid JSON payload without string version`);
-  }
-  return data;
 }
 
 export async function fetchRelayHealthz(
@@ -479,20 +497,22 @@ export async function fetchRelayHealthz(
   { fetchImpl = fetch, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS } = {},
 ) {
   const url = `${publicUrl}/healthz?format=json`;
-  const response = await fetchWithTimeout(
+  return await fetchWithTimeout(
     url,
     { method: "GET", headers: { Accept: "application/json" } },
     fetchImpl,
     timeoutMs,
+    async (response) => {
+      if (response.status !== 200) {
+        throw new Error(`GET ${url} returned HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      if (!data || typeof data !== "object") {
+        throw new Error(`GET ${url} returned invalid JSON payload`);
+      }
+      return data;
+    },
   );
-  if (response.status !== 200) {
-    throw new Error(`GET ${url} returned HTTP ${response.status}`);
-  }
-  const data = await response.json();
-  if (!data || typeof data !== "object") {
-    throw new Error(`GET ${url} returned invalid JSON payload`);
-  }
-  return data;
 }
 
 export async function verifyPublicAsset({
@@ -511,17 +531,28 @@ export async function verifyPublicAsset({
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      const response = await fetchWithTimeout(url, { method: "GET" }, fetchImpl, timeoutMs);
-      if (response.status !== 200) {
-        throw new Error(`expected HTTP 200 for ${url}, got ${response.status}`);
-      }
-      const cacheControl = response.headers.get("cache-control") ?? "";
-      if (requireNoCache && !hasNoCacheDirective(cacheControl)) {
-        throw new Error(
-          `expected Cache-Control containing no-cache for ${url}, got "${cacheControl}"`,
-        );
-      }
-      const bodyBytes = Buffer.from(await response.arrayBuffer());
+      const { status, cacheControl, bodyBytes } = await fetchWithTimeout(
+        url,
+        { method: "GET" },
+        fetchImpl,
+        timeoutMs,
+        async (response) => {
+          if (response.status !== 200) {
+            throw new Error(`expected HTTP 200 for ${url}, got ${response.status}`);
+          }
+          const headerValue = response.headers.get("cache-control") ?? "";
+          if (requireNoCache && !hasNoCacheDirective(headerValue)) {
+            throw new Error(
+              `expected Cache-Control containing no-cache for ${url}, got "${headerValue}"`,
+            );
+          }
+          return {
+            status: response.status,
+            cacheControl: headerValue,
+            bodyBytes: Buffer.from(await response.arrayBuffer()),
+          };
+        },
+      );
       const actualSha256 = sha256Buffer(bodyBytes);
       if (actualSha256 !== expectedSha256) {
         throw new Error(
@@ -530,7 +561,7 @@ export async function verifyPublicAsset({
       }
       return {
         url,
-        status: response.status,
+        status,
         cacheControl,
         sha256: actualSha256,
         bytes: bodyBytes.byteLength,

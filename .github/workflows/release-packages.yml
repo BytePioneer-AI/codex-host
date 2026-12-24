@@ -887,6 +887,9 @@ jobs:
       needs.prepare.outputs.prerelease != 'true' &&
       !(github.event_name == 'workflow_dispatch' && inputs.github_prerelease)
     needs: [prepare, relay-v2-binaries]
+    concurrency:
+      group: release-relay-v2-fleet
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -915,6 +918,15 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Checkout pinned Relay v2 rollout scripts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.automation_sha }}
+          path: .release-automation
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
       - name: Setup Node.js
         if: steps.check.outputs.configured == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -925,17 +937,26 @@ jobs:
         if: steps.check.outputs.configured == 'true'
         id: detect
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           ROLLOUT_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.relay_v2_rollout || 'auto' }}
         run: |
           set -euo pipefail
-          node scripts/release/detect-relay-v2-rollout.mjs \
-            --commit "$COMMIT_SHA" \
-            --tag "$RELEASE_TAG" \
-            --override "$ROLLOUT_OVERRIDE" \
-            --github-output "$GITHUB_OUTPUT" \
+          DETECT_ARGS=(
+            --commit "$COMMIT_SHA"
+            --tag "$RELEASE_TAG"
+            --override "$ROLLOUT_OVERRIDE"
+            --github-output "$GITHUB_OUTPUT"
             --output-json "${RUNNER_TEMP}/relay-v2-rollout-plan.json"
+          )
+          if [[ "$ROLLOUT_OVERRIDE" != "skip" ]]; then
+            RELEASES_FILE="${RUNNER_TEMP}/relay-v2-published-releases.json"
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq '[.[][] | {tag_name, draft, prerelease, published_at}]' > "$RELEASES_FILE"
+            DETECT_ARGS+=(--published-releases-json "$RELEASES_FILE")
+          fi
+          node .release-automation/scripts/release/detect-relay-v2-rollout.mjs "${DETECT_ARGS[@]}"
 
       - name: Record skipped rollout summary
         if: steps.check.outputs.configured == 'true' && steps.detect.outputs.mode == 'none'
@@ -943,7 +964,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          node scripts/release/deploy-relay-v2-fleet.mjs \
+          node .release-automation/scripts/release/deploy-relay-v2-fleet.mjs \
             --mode none \
             --version "$VERSION" \
             --plan-json "${RUNNER_TEMP}/relay-v2-rollout-plan.json" \
@@ -995,7 +1016,7 @@ jobs:
             DEPLOY_ARGS+=(--binary "$AMD64_BIN")
           fi
 
-          node scripts/release/deploy-relay-v2-fleet.mjs "${DEPLOY_ARGS[@]}"
+          node .release-automation/scripts/release/deploy-relay-v2-fleet.mjs "${DEPLOY_ARGS[@]}"
 
   publish-release:
     name: Publish GitHub Release

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   classifyRelayV2Changes,
   detectRelayV2Rollout,
+  extractPublishedStableReleaseTags,
   parseDetectArguments,
   selectPreviousStableTag,
   writeGithubOutput,
@@ -64,6 +65,30 @@ describe("scripts/release/detect-relay-v2-rollout.mjs", () => {
       expect(selectPreviousStableTag([], "v0.1.0")).toBeNull();
       expect(selectPreviousStableTag(["v0.1.0", "v0.1.0-rc.1"], "v0.1.0")).toBeNull();
       expect(selectPreviousStableTag(["v0.2.0-rc.1", "invalid"], "v0.2.0")).toBeNull();
+    });
+
+    it("excludes stable-format GitHub prereleases, drafts, and unpublished tags when publishedReleases is provided", () => {
+      const tags = ["v0.58.0", "v0.59.0", "v0.59.1", "v0.59.2", "v0.60.0"];
+      const publishedReleases = [
+        {
+          tag_name: "v0.58.0",
+          draft: false,
+          prerelease: false,
+          published_at: "2026-12-01T00:00:00Z",
+        },
+        {
+          tag_name: "v0.59.0",
+          draft: false,
+          prerelease: true,
+          published_at: "2026-12-05T00:00:00Z",
+        },
+        { tag_name: "v0.59.1", draft: true, prerelease: false, published_at: null },
+        // v0.59.2 has a git tag only (no GitHub Release, e.g. failed release).
+      ];
+
+      expect([...extractPublishedStableReleaseTags(publishedReleases)]).toEqual(["v0.58.0"]);
+      expect(selectPreviousStableTag(tags, "v0.60.0", { publishedReleases })).toBe("v0.58.0");
+      expect(selectPreviousStableTag(tags, "v0.60.0", { publishedReleases: [] })).toBeNull();
     });
   });
 
@@ -258,6 +283,50 @@ describe("scripts/release/detect-relay-v2-rollout.mjs", () => {
       });
       expect(binaryResult.prevTag).toBe("v0.59.0");
       expect(binaryResult.mode).toBe("binary");
+
+      // When v0.59.0 was published as a GitHub Prerelease and v0.60.0 only changes unrelated files,
+      // comparing against published stable release v0.58.0 still catches v0.59.0's changes.
+      await writeFile(path.join(repoDir, "README.md"), "docs update\n");
+      git(repoDir, ["add", "README.md"]);
+      git(repoDir, ["commit", "-m", "docs only"]);
+      git(repoDir, ["tag", "v0.60.0"]);
+      const docsOnlySha = git(repoDir, ["rev-parse", "HEAD"]).trim();
+      const caughtUpResult = await detectRelayV2Rollout({
+        commit: docsOnlySha,
+        tag: "v0.61.0",
+        override: "auto",
+        publishedReleases: [
+          {
+            tag_name: "v0.58.0",
+            draft: false,
+            prerelease: false,
+            published_at: "2026-12-01T00:00:00Z",
+          },
+          {
+            tag_name: "v0.59.0",
+            draft: false,
+            prerelease: true,
+            published_at: "2026-12-05T00:00:00Z",
+          },
+          {
+            tag_name: "v0.60.0",
+            draft: false,
+            prerelease: true,
+            published_at: "2026-12-06T00:00:00Z",
+          },
+        ],
+        cwd: repoDir,
+      });
+      expect(caughtUpResult.prevTag).toBe("v0.58.0");
+      expect(caughtUpResult.mode).toBe("binary");
+
+      const skipResult = await detectRelayV2Rollout({
+        commit: docsOnlySha,
+        tag: "v0.61.0",
+        override: "skip",
+        cwd: repoDir,
+      });
+      expect(skipResult).toMatchObject({ mode: "none", reason: "override:skip" });
     });
 
     it("parses CLI arguments and rejects unknown flags", () => {
@@ -268,6 +337,8 @@ describe("scripts/release/detect-relay-v2-rollout.mjs", () => {
         "v0.59.0",
         "--override",
         "web-shell",
+        "--published-releases-json",
+        "/tmp/releases.json",
         "--github-output",
         "/tmp/out",
       ]);
@@ -275,6 +346,7 @@ describe("scripts/release/detect-relay-v2-rollout.mjs", () => {
         commit: "abc123",
         tag: "v0.59.0",
         override: "web-shell",
+        publishedReleasesJson: path.resolve("/tmp/releases.json"),
         githubOutput: "/tmp/out",
       });
 

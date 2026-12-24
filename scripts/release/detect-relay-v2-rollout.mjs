@@ -5,7 +5,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { appendFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -73,11 +73,39 @@ export function compareSemverAscending(left, right) {
 }
 
 /**
+ * Extracts stable semver tags from GitHub Release records that are published
+ * (non-draft, non-prerelease, and published_at present when included).
+ */
+export function extractPublishedStableReleaseTags(releases) {
+  if (!Array.isArray(releases)) {
+    throw new Error("published releases data must be a JSON array");
+  }
+  const stableTags = new Set();
+  for (const release of releases) {
+    if (!release || typeof release !== "object" || Array.isArray(release)) continue;
+    if (release.draft !== false || release.prerelease !== false) continue;
+    if (release.published_at !== undefined && !release.published_at) continue;
+    if (typeof release.tag_name !== "string") continue;
+    const tag = release.tag_name.trim();
+    if (isStableSemverTag(tag)) {
+      stableTags.add(tag);
+    }
+  }
+  return stableTags;
+}
+
+/**
  * Selects the newest stable release tag (`vX.Y.Z`, excluding prereleases and
  * `currentTag` itself) strictly older than `currentTag` when `currentTag` is valid semver.
+ * When `publishedReleases` is provided, restricts candidates to published non-draft,
+ * non-prerelease GitHub Releases.
  */
-export function selectPreviousStableTag(tags, currentTag = "") {
+export function selectPreviousStableTag(tags, currentTag = "", { publishedReleases = null } = {}) {
   if (!Array.isArray(tags) || tags.length === 0) return null;
+  const publishedStableTags =
+    publishedReleases === null ? null : extractPublishedStableReleaseTags(publishedReleases);
+  if (publishedStableTags && publishedStableTags.size === 0) return null;
+
   const normalizedCurrent = typeof currentTag === "string" ? currentTag.trim() : "";
   const currentParsed = parseSemverTag(normalizedCurrent);
 
@@ -87,6 +115,7 @@ export function selectPreviousStableTag(tags, currentTag = "") {
     const tag = rawTag.trim();
     if (!tag || tag === normalizedCurrent) continue;
     if (!isStableSemverTag(tag)) continue;
+    if (publishedStableTags && !publishedStableTags.has(tag)) continue;
     const parsed = parseSemverTag(tag);
     if (!parsed) continue;
     if (currentParsed && compareSemverAscending(parsed, currentParsed) >= 0) {
@@ -236,6 +265,7 @@ export async function detectRelayV2Rollout({
   commit = "HEAD",
   tag = "",
   override = "auto",
+  publishedReleases = null,
   cwd = process.cwd(),
   gitRunner = runGit,
 } = {}) {
@@ -244,6 +274,9 @@ export async function detectRelayV2Rollout({
     throw new Error(
       `invalid --override value "${override}": expected one of auto, binary, web-shell, skip`,
     );
+  }
+  if (normalizedOverride === "skip") {
+    return classifyRelayV2Changes([], { override: "skip", prevTag: null });
   }
   const normalizedCommit = typeof commit === "string" ? commit.trim() : "";
   if (!normalizedCommit) {
@@ -258,7 +291,7 @@ export async function detectRelayV2Rollout({
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-  const prevTag = selectPreviousStableTag(mergedTags, tag);
+  const prevTag = selectPreviousStableTag(mergedTags, tag, { publishedReleases });
 
   let changedFiles = [];
   if (prevTag) {
@@ -299,6 +332,7 @@ export function parseDetectArguments(argv) {
     commit: "HEAD",
     tag: "",
     override: "auto",
+    publishedReleasesJson: "",
     githubOutput: "",
     outputJson: "",
     cwd: process.cwd(),
@@ -323,6 +357,9 @@ export function parseDetectArguments(argv) {
       case "--override":
         options.override = next();
         break;
+      case "--published-releases-json":
+        options.publishedReleasesJson = path.resolve(next());
+        break;
       case "--github-output":
         options.githubOutput = next();
         break;
@@ -345,12 +382,31 @@ export function parseDetectArguments(argv) {
   return options;
 }
 
+async function loadPublishedReleasesJson(filePath) {
+  const raw = await readFile(filePath, "utf8");
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`--published-releases-json is not valid JSON: ${filePath}`, { cause: error });
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(`--published-releases-json must contain a JSON array: ${filePath}`);
+  }
+  return parsed;
+}
+
 async function main(argv) {
   const options = parseDetectArguments(argv);
+  const publishedReleases =
+    options.override !== "skip" && options.publishedReleasesJson
+      ? await loadPublishedReleasesJson(options.publishedReleasesJson)
+      : null;
   const result = await detectRelayV2Rollout({
     commit: options.commit,
     tag: options.tag,
     override: options.override,
+    publishedReleases,
     cwd: options.cwd,
   });
 

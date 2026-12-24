@@ -9,10 +9,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createWebShellTarGz,
   deployRelayV2Fleet,
+  fetchRelayHealthz,
+  fetchRelayInfo,
   hasNoCacheDirective,
   isMatchingRelayVersion,
   parseAndValidateFleetConfig,
   renderStepSummary,
+  verifyPublicAsset,
 } from "../../scripts/release/deploy-relay-v2-fleet.mjs";
 
 const tempDirs = [];
@@ -138,6 +141,16 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
     it("rejects missing fields, invalid URLs, invalid nodeIds, invalid sshHosts, and role mismatches", () => {
       expect(() => parseAndValidateFleetConfig("")).toThrow(/empty/);
       expect(() => parseAndValidateFleetConfig("{bad")).toThrow(/not valid JSON/);
+      let malformedConfigError = null;
+      try {
+        parseAndValidateFleetConfig("{'entrySshHost':'10.0.0.99'}");
+      } catch (error) {
+        malformedConfigError = error;
+      }
+      expect(malformedConfigError).toBeInstanceOf(Error);
+      expect(malformedConfigError.message).toBe("RELAY_V2_DEPLOY_FLEET_JSON is not valid JSON");
+      expect(malformedConfigError.message).not.toContain("10.0.0.99");
+      expect(malformedConfigError.cause).toBeUndefined();
 
       const badUrl = makeSampleFleet();
       badUrl.entryUrl = "http://app.chost.dev";
@@ -479,6 +492,57 @@ describe("scripts/release/deploy-relay-v2-fleet.mjs", () => {
         "198.51.100.10:set-node-healthy hk-1 false",
         `198.51.100.11:deploy-binary 0.59.0 ${fixture.binarySha}`,
       ]);
+    });
+
+    it("aborts HTTP requests when response body reading stalls past timeoutMs", async () => {
+      const makeStalledFetch = (bodyKind) => {
+        let capturedSignal = null;
+        const fetchImpl = async (_url, options) => {
+          capturedSignal = options.signal;
+          return {
+            status: 200,
+            headers: {
+              get: (name) => (name.toLowerCase() === "cache-control" ? "no-cache" : null),
+            },
+            [bodyKind]: () =>
+              new Promise((_resolve, reject) => {
+                options.signal.addEventListener(
+                  "abort",
+                  () => reject(options.signal.reason ?? new Error("aborted")),
+                  { once: true },
+                );
+              }),
+          };
+        };
+        return { fetchImpl, wasAborted: () => capturedSignal?.aborted === true };
+      };
+
+      const infoReq = makeStalledFetch("json");
+      await expect(
+        fetchRelayInfo("https://ws.chost.dev", { fetchImpl: infoReq.fetchImpl, timeoutMs: 20 }),
+      ).rejects.toThrow(/timed out after 20ms/);
+      expect(infoReq.wasAborted()).toBe(true);
+
+      const healthzReq = makeStalledFetch("json");
+      await expect(
+        fetchRelayHealthz("https://ws.chost.dev", {
+          fetchImpl: healthzReq.fetchImpl,
+          timeoutMs: 20,
+        }),
+      ).rejects.toThrow(/timed out after 20ms/);
+      expect(healthzReq.wasAborted()).toBe(true);
+
+      const assetReq = makeStalledFetch("arrayBuffer");
+      await expect(
+        verifyPublicAsset({
+          url: "https://app.chost.dev/",
+          expectedSha256: "a".repeat(64),
+          fetchImpl: assetReq.fetchImpl,
+          timeoutMs: 20,
+          maxAttempts: 1,
+        }),
+      ).rejects.toThrow(/timed out after 20ms/);
+      expect(assetReq.wasAborted()).toBe(true);
     });
   });
 });

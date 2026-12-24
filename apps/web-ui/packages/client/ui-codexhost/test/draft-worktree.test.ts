@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { resolveWorktreeAvailability } from "../src/client/git/draft-worktree-api.ts";
 import { shouldFlipWorktreePopoverUp } from "../src/client/git/DraftWorktreeDock.tsx";
 import { formatWorktreeBranchLabel } from "../src/client/git/SessionWorktreeBadge.tsx";
-import { en, zh } from "../src/client/git/git-locales.ts";
+import en from "../src/client/git/locales/en.json";
+import zh from "../src/client/git/locales/zh.json";
 
 describe("single-chat worktree client helpers", () => {
   it("classifies worktree availability from directory inspection", () => {

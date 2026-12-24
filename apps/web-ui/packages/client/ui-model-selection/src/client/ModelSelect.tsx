@@ -69,7 +69,18 @@ import type { ModelSelectInjected } from "./slots.ts";
 import css from "./ModelSelect.module.css";
 import { orderModelProviders } from "./provider-order.ts";
 import { isModelRoute, modelRowSelection } from "./fast-model.ts";
-import { en, type ModelKey } from "./locales.ts";
+import type { ModelKey } from "./locales.ts";
+
+const CODEX_EFFORT_KEYS: ReadonlySet<string> = new Set([
+  "codex.effort.none",
+  "codex.effort.minimal",
+  "codex.effort.low",
+  "codex.effort.medium",
+  "codex.effort.high",
+  "codex.effort.xhigh",
+  "codex.effort.max",
+  "codex.effort.ultra",
+]);
 
 /** The primary Thinking card stays mounted while its Model sibling is open. */
 type Pane = "root" | "model";
@@ -242,7 +253,7 @@ export function ModelSelect({
                 key: `effort:${effort.id}`,
                 effort: effort.id,
                 label:
-                  currentChoice?.group.id === "codex" && Object.hasOwn(en, key)
+                  currentChoice?.group.id === "codex" && CODEX_EFFORT_KEYS.has(key)
                     ? t(key)
                     : effort.name,
               };

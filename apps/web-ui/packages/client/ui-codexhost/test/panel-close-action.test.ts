@@ -8,12 +8,13 @@ import type { HostExtensionInstallation } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { RolesPage, type RolesPageStoreState } from "../src/client/roles/RolesPage.tsx";
 import { ROLES_PANEL_ID, RolesAction } from "../src/client/roles/RolesIcon.tsx";
-import { en as rolesEn, type RolesLocaleKey } from "../src/client/roles/locales.ts";
+import rolesEn from "../src/client/roles/locales/en.json";
+import { type RolesLocaleKey } from "../src/client/roles/locales.ts";
 import { PluginsAction } from "../src/client/PluginsIcon.tsx";
 import { PluginsSection } from "../src/client/PluginsSection.tsx";
 import { PLUGINS_PANEL_ID, type PluginsNavigation } from "../src/client/plugins-navigation.ts";
 import { ImportPage } from "../src/client/ImportPage.tsx";
-import { en as importEn, type ImportLocaleKey } from "../src/client/locales.ts";
+import { en as importEn, type ImportLocaleKey } from "./locale-test-dicts.ts";
 import type { SessionImportHostAdapter } from "../src/client/session-import-host-adapter.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

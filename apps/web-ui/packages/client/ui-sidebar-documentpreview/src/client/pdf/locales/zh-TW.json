@@ -1,0 +1,17 @@
+{
+  "failed": "無法顯示 PDF：{message}",
+  "loading": "檔案渲染中...",
+  "pageImage": "PDF 第 {page} 頁",
+  "password": "此 PDF 需要密碼，暫不支援預覽",
+  "rendering": "正在繪製頁面…",
+  "retry": "重試",
+  "title": "PDF",
+  "unsupported": "PDF 預覽需要完整檔案內容",
+  "workerFailed": "PDF 渲染程式無法繼續，請重試",
+  "zoomControls": "縮放控制元件",
+  "zoomFitWidth": "適應寬度",
+  "zoomIn": "放大",
+  "zoomMenu": "選擇縮放比例",
+  "zoomOut": "縮小",
+  "zoomValue": "{percent}%"
+}

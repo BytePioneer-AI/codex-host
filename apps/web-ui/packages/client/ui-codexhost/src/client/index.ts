@@ -55,7 +55,7 @@ import { ROLES_PANEL_ID, RolesAction, type RolesActionFace } from "./roles/Roles
 import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
-import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
+import { loaders as rolesLoaders, type RolesLocaleKey } from "./roles/locales.ts";
 import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
@@ -76,7 +76,7 @@ import {
 } from "./groups/ReturnToGroupBanner.tsx";
 import type { GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
 import { LazyGroupOverlays } from "./groups/LazyGroupOverlays.tsx";
-import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/locales.ts";
+import { loaders as groupsLoaders, type GroupsLocaleKey } from "./groups/locales.ts";
 import {
   registerSchedules,
   SCHEDULES_NS,
@@ -130,16 +130,14 @@ import {
   parseRelatedDeepLink,
 } from "./related-threads/related-threads-deeplink.ts";
 import {
-  en as relatedThreadsEn,
+  loaders as relatedThreadsLoaders,
   RELATED_THREADS_LOCALE_NS,
-  zh as relatedThreadsZh,
 } from "./related-threads/related-threads-locales.ts";
 import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
 import { parseWatchSetsChangedEvent } from "./watch-sets/watch-sets-api.ts";
 import {
-  en as watchSetsEn,
+  loaders as watchSetsLoaders,
   WATCH_SETS_LOCALE_NS,
-  zh as watchSetsZh,
 } from "./watch-sets/watch-sets-locales.ts";
 import { bindWatchSetsReconnect, WatchSetsStore } from "./watch-sets/watch-sets-store.ts";
 import {
@@ -291,7 +289,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { registerCommandPalette } from "./command-palette/register-command-palette.ts";
 import type { CommandPaletteLocaleKey } from "./command-palette/locales.ts";
-import { en, zh, type ImportLocaleKey } from "./locales.ts";
+import { coreLoaders, deferredLoaders, type ImportLocaleKey } from "./locales.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
@@ -415,13 +413,16 @@ const HOST_SETTINGS_PAGES = [
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-codexhost: dictionaries");
   ctx.effect(
-    () => ctx.locale.register(ROLES_NS, { zh: rolesZh, en: rolesEn }),
+    () => ctx.locale.registerTieredLazy(NS, { core: coreLoaders, deferred: deferredLoaders }),
+    "ui-codexhost: dictionaries",
+  );
+  ctx.effect(
+    () => ctx.locale.registerLazy(ROLES_NS, rolesLoaders, { defer: "post-paint" }),
     "ui-codexhost: roles dictionaries",
   );
   ctx.effect(
-    () => ctx.locale.register(GROUPS_NS, { zh: groupsZh, en: groupsEn }),
+    () => ctx.locale.registerLazy(GROUPS_NS, groupsLoaders, { defer: "post-paint" }),
     "ui-codexhost: groups dictionaries",
   );
   registerComposerSuggestion(ctx, NS);
@@ -720,11 +721,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
   const relatedStore = new RelatedThreadsStore();
   ctx.effect(
-    () =>
-      ctx.locale.register(RELATED_THREADS_LOCALE_NS, {
-        zh: relatedThreadsZh,
-        en: relatedThreadsEn,
-      }),
+    () => ctx.locale.registerLazy(RELATED_THREADS_LOCALE_NS, relatedThreadsLoaders),
     "ui-codexhost: related-threads early dictionaries",
   );
   const relatedLifetime = new AbortController();
@@ -767,11 +764,7 @@ export function apply(ctx: ClientContext): void {
   );
   const watchSetsStore = new WatchSetsStore();
   ctx.effect(
-    () =>
-      ctx.locale.register(WATCH_SETS_LOCALE_NS, {
-        zh: watchSetsZh,
-        en: watchSetsEn,
-      }),
+    () => ctx.locale.registerLazy(WATCH_SETS_LOCALE_NS, watchSetsLoaders),
     "ui-codexhost: watch-sets dictionaries",
   );
   ctx.effect(() => () => watchSetsStore.dispose(), "ui-codexhost: watch-sets store");

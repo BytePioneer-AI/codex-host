@@ -16,7 +16,8 @@ import {
   stepSelectionIndex,
   type CommandPaletteSources,
 } from "../src/client/command-palette/model.ts";
-import { en, zh } from "../src/client/command-palette/locales.ts";
+import en from "../src/client/command-palette/locales/en.json";
+import zh from "../src/client/command-palette/locales/zh.json";
 import { createCommandPaletteController } from "../src/client/command-palette/store.ts";
 import {
   createImeGuard,

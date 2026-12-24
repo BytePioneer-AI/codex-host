@@ -16,7 +16,9 @@ import {
   remoteWorkspacePreviewBlockKey,
 } from "../src/client/failure-line.ts";
 import { createFileResourceProvider } from "../../../api/workspace-files/src/client/provider.ts";
-import { en, zh, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
+import { type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
 import { markdownImageUrl } from "../src/client/markdown/path-images.ts";
 import {
   fileMentionAccess,

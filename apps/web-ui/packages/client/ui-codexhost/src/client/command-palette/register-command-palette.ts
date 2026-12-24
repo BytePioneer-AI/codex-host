@@ -14,7 +14,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 import { PLUGINS_PANEL_ID } from "../plugins-navigation.ts";
-import { COMMAND_PALETTE_LOCALE_NS, en, zh } from "./locales.ts";
+import { COMMAND_PALETTE_LOCALE_NS, loaders as localeLoaders } from "./locales.ts";
 import {
   COMMAND_PALETTE_MODAL_ID,
   shouldTriggerWebModK,
@@ -246,7 +246,7 @@ export function registerCommandPalette(
   options: RegisterCommandPaletteOptions,
 ): void {
   ctx.effect(
-    () => ctx.locale.register(COMMAND_PALETTE_LOCALE_NS, { zh, en }),
+    () => ctx.locale.registerLazy(COMMAND_PALETTE_LOCALE_NS, localeLoaders),
     "ui-codexhost: global search dictionaries",
   );
 

@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { en } from "../src/client/related-threads/related-threads-locales.ts";
+import en from "../src/client/related-threads/locales/en.json";
 import { RelatedThreadsApiError } from "../src/client/related-threads/related-threads-api.ts";
 import {
   SideChatComposer,

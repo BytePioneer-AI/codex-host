@@ -13,7 +13,8 @@ import {
 } from "../src/client/document-find.ts";
 import { DocumentFindBar } from "../src/client/DocumentFindBar.tsx";
 import { useDocumentFind } from "../src/client/use-document-find.ts";
-import { zh, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
+import zh from "../src/client/locales/zh.json";
+import { type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

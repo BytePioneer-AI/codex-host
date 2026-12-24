@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
 import { GitSourceControl, selectWorktreeRepos } from "../src/client/git/GitSourceControl.tsx";
 import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
-import { en, zh } from "../src/client/git/git-locales.ts";
+import en from "../src/client/git/locales/en.json";
+import zh from "../src/client/git/locales/zh.json";
 import {
   WEB_GIT_ERROR_CODES,
   type GitRepoDescriptor,

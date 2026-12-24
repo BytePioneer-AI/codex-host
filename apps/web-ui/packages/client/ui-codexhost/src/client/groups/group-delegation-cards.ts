@@ -1,0 +1,434 @@
+/**
+ * Pure derivations for workbench-style delegation cards in lightweight Group Chat rooms.
+ * Combines Host `WatchSetProgress` waves owned by the room leader with `deriveRoomDelegatedThreads`
+ * so parallel `delegate start` + `thread watch-all` batches and standalone delegations render
+ * inline in the main timeline without introducing a parallel orchestration protocol.
+ */
+import type {
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
+  ThreadRoleSnapshot,
+  WatchSetDeliveryState,
+  WatchSetMemberState,
+  WatchSetProgress,
+  WatchSetProgressMember,
+} from "@codexhost/shared-contracts";
+import {
+  localThreadId,
+  threadReferenceUri,
+} from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import { foldingLeaderId } from "./collaboration-folds.ts";
+import type { GroupDelegatedThreadItem, GroupSubsessionPendingKind } from "./subsessions.ts";
+
+export type GroupDelegationCardTone = "warning" | "error" | "active" | "done" | "muted";
+
+export interface GroupDelegationCardItem {
+  readonly threadId: string;
+  readonly hostId?: string | undefined;
+  readonly title: string;
+  readonly state: WatchSetMemberState;
+  readonly pendingKind?: GroupSubsessionPendingKind | undefined;
+  readonly startedAt?: number | undefined;
+  readonly durationMs?: number | undefined;
+  readonly note?: string | undefined;
+  readonly harnessId?: string | undefined;
+  readonly roleSnapshot?: ThreadRoleSnapshot | GroupMember["roleSnapshot"] | undefined;
+  readonly memberDisplayName?: string | undefined;
+  readonly ownerMember?: GroupMember | undefined;
+}
+
+export interface GroupDelegationCardCounts {
+  readonly total: number;
+  readonly needsInput: number;
+  readonly error: number;
+  readonly running: number;
+  readonly completed: number;
+}
+
+export interface GroupDelegationCard {
+  readonly id: string;
+  readonly source: "watch-set" | "delegated";
+  readonly items: readonly GroupDelegationCardItem[];
+  readonly counts: GroupDelegationCardCounts;
+  readonly tone: GroupDelegationCardTone;
+  readonly deliveryState?: WatchSetDeliveryState | undefined;
+  readonly reportedToLeader: boolean;
+  /** Attention-first default: auto-expand when any item needs input or failed. */
+  readonly defaultExpanded: boolean;
+  readonly startedAt: number;
+  readonly updatedAt: number;
+  readonly durationMs: number | undefined;
+  readonly firstNeedsInputThreadId?: string | undefined;
+}
+
+export interface GroupDelegationCardPlacement {
+  readonly cards: readonly GroupDelegationCard[];
+  readonly byAfterMessageId: ReadonlyMap<string, readonly GroupDelegationCard[]>;
+  readonly trailingCards: readonly GroupDelegationCard[];
+}
+
+const EMPTY_BY_AFTER: ReadonlyMap<string, readonly GroupDelegationCard[]> = new Map();
+const EMPTY_PLACEMENT: GroupDelegationCardPlacement = Object.freeze({
+  cards: Object.freeze([]),
+  byAfterMessageId: EMPTY_BY_AFTER,
+  trailingCards: Object.freeze([]),
+});
+
+/** Window for grouping standalone delegated threads that did not use `thread watch-all`. */
+const STANDALONE_GROUP_WINDOW_MS = 2 * 60 * 1000;
+
+/** SuperHive-inspired priority: needs input > error > running/pending > completed > cancelled. */
+function itemPriorityRank(state: WatchSetMemberState): number {
+  switch (state) {
+    case "needsInput":
+      return 0;
+    case "failed":
+    case "unreadable":
+    case "notFound":
+      return 1;
+    case "timedOut":
+    case "interrupted":
+      return 2;
+    case "running":
+      return 3;
+    case "pending":
+      return 4;
+    case "completed":
+      return 5;
+    case "cancelled":
+      return 6;
+  }
+}
+
+export function isDelegationErrorState(state: WatchSetMemberState): boolean {
+  return (
+    state === "failed" ||
+    state === "timedOut" ||
+    state === "interrupted" ||
+    state === "unreadable" ||
+    state === "notFound"
+  );
+}
+
+export function isDelegationActiveState(state: WatchSetMemberState): boolean {
+  return state === "running" || state === "pending";
+}
+
+function mapDelegatedStatusToWatchState(
+  item: Pick<GroupDelegatedThreadItem, "status">,
+): WatchSetMemberState {
+  switch (item.status) {
+    case "needsYou":
+      return "needsInput";
+    case "running":
+      return "running";
+    case "failed":
+      return "failed";
+    case "completed":
+      return "completed";
+  }
+}
+
+function parseTimestampMs(iso: string | null | undefined): number | undefined {
+  if (!iso) return undefined;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function computeDurationMs(
+  startedAt: number | undefined,
+  endedAt: number | undefined,
+  active: boolean,
+  nowMs: number,
+): number | undefined {
+  if (startedAt === undefined || !Number.isFinite(startedAt)) return undefined;
+  const target = active ? nowMs : endedAt;
+  if (target === undefined || !Number.isFinite(target)) return undefined;
+  const delta = Math.max(0, target - startedAt);
+  // Adopted WatchSets reconstruct start times from lastObservedAt, yielding 0ms for settled items.
+  if (!active && delta < 1_000) return undefined;
+  return delta;
+}
+
+export function formatDelegationDuration(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
+  const totalSec = Math.floor(ms / 1_000);
+  if (totalSec < 60) return `${String(totalSec)}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${String(min)}m ${String(sec)}s` : `${String(min)}m`;
+  const hrs = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${String(hrs)}h ${String(remMin)}m` : `${String(hrs)}h`;
+}
+
+function summarizeCard(
+  id: string,
+  source: "watch-set" | "delegated",
+  rawItems: readonly GroupDelegationCardItem[],
+  meta: {
+    readonly startedAt: number;
+    readonly updatedAt: number;
+    readonly deliveryState?: WatchSetDeliveryState | undefined;
+    readonly nowMs: number;
+  },
+): GroupDelegationCard {
+  const items = [...rawItems].sort((left, right) => {
+    const rankDiff = itemPriorityRank(left.state) - itemPriorityRank(right.state);
+    if (rankDiff !== 0) return rankDiff;
+    return (
+      (left.startedAt ?? 0) - (right.startedAt ?? 0) || left.threadId.localeCompare(right.threadId)
+    );
+  });
+
+  let needsInput = 0;
+  let error = 0;
+  let running = 0;
+  let completed = 0;
+  let firstNeedsInputThreadId: string | undefined;
+
+  for (const item of items) {
+    if (item.state === "needsInput") {
+      needsInput += 1;
+      firstNeedsInputThreadId ??= item.threadId;
+    } else if (isDelegationErrorState(item.state)) {
+      error += 1;
+    } else if (isDelegationActiveState(item.state)) {
+      running += 1;
+    } else if (item.state === "completed") {
+      completed += 1;
+    }
+  }
+
+  const tone: GroupDelegationCardTone =
+    needsInput > 0
+      ? "warning"
+      : error > 0 || meta.deliveryState === "undeliverable"
+        ? "error"
+        : running > 0
+          ? "active"
+          : completed > 0
+            ? "done"
+            : "muted";
+
+  const allCompleted = items.length > 0 && completed === items.length;
+  const reportedToLeader =
+    source === "watch-set"
+      ? (meta.deliveryState === "delivered" || meta.deliveryState === "settled") && allCompleted
+      : allCompleted;
+
+  const isRunning = running > 0 || meta.deliveryState === "watching";
+  const durationMs = computeDurationMs(meta.startedAt, meta.updatedAt, isRunning, meta.nowMs);
+
+  return {
+    id,
+    source,
+    items,
+    counts: { total: items.length, needsInput, error, running, completed },
+    tone,
+    deliveryState: meta.deliveryState,
+    reportedToLeader,
+    defaultExpanded: needsInput > 0 || error > 0,
+    startedAt: meta.startedAt,
+    updatedAt: meta.updatedAt,
+    durationMs,
+    ...(firstNeedsInputThreadId !== undefined ? { firstNeedsInputThreadId } : {}),
+  };
+}
+
+export interface BuildGroupDelegationCardsInput {
+  readonly room: Pick<GroupRoom, "lightweightMode" | "leaderMemberId" | "members" | "remote">;
+  readonly watchSets: readonly WatchSetProgress[];
+  readonly delegatedItems: readonly GroupDelegatedThreadItem[];
+  readonly timelineRows: readonly GroupMessage[];
+  readonly nowMs?: number | undefined;
+}
+
+/** Resolve a WatchSet member's client-side session identity (projecting remote peers like WatchSetProgressDock). */
+export function resolveWatchSetMemberSessionId(
+  member: Pick<WatchSetProgressMember, "threadId" | "hostId">,
+): string {
+  const hostId = member.hostId?.trim();
+  if (hostId && hostId !== "local") {
+    const href = threadReferenceUri({ threadId: member.threadId, hostId, title: "" });
+    return localThreadId(href) ?? member.threadId;
+  }
+  return member.threadId;
+}
+
+/**
+ * Build and anchor workbench delegation cards for a lightweight room.
+ * Returns an empty placement when lightweight mode or leader mode is off.
+ */
+export function buildGroupDelegationCards({
+  room,
+  watchSets,
+  delegatedItems,
+  timelineRows,
+  nowMs = Date.now(),
+}: BuildGroupDelegationCardsInput): GroupDelegationCardPlacement {
+  const leaderMemberId = foldingLeaderId(room);
+  if (leaderMemberId === undefined) return EMPTY_PLACEMENT;
+
+  const delegatedByThreadId = new Map<string, GroupDelegatedThreadItem>();
+  for (const item of delegatedItems) {
+    delegatedByThreadId.set(String(item.threadId), item);
+  }
+
+  const coveredThreadIds = new Set<string>();
+  const cards: GroupDelegationCard[] = [];
+
+  // 1. Primary source: Host WatchSets owned by the room leader (parallel `watch-all` batches).
+  for (const ws of watchSets) {
+    const isWatchingWave = ws.deliveryState === "watching";
+    const items: GroupDelegationCardItem[] = ws.members.map((member) => {
+      const sessionThreadId = resolveWatchSetMemberSessionId(member);
+      coveredThreadIds.add(sessionThreadId);
+      const sub = delegatedByThreadId.get(sessionThreadId);
+      const normalizedHostId =
+        member.hostId !== undefined &&
+        member.hostId.trim() !== "" &&
+        member.hostId.trim() !== "local"
+          ? member.hostId.trim()
+          : sub?.hostId;
+      // Preserve member snapshots on settled waves so a later `thread send` turn on the same
+      // child thread never overwrites a historical wave's completed state.
+      const liveState: WatchSetMemberState =
+        isWatchingWave && isDelegationActiveState(member.state) && sub?.status === "needsYou"
+          ? "needsInput"
+          : member.state;
+      const startedAt = member.startedAt ?? ws.startedAt;
+      const endedAt = parseTimestampMs(member.lastObservedAt) ?? ws.updatedAt;
+      return {
+        threadId: sessionThreadId,
+        ...(normalizedHostId !== undefined ? { hostId: normalizedHostId } : {}),
+        title: sub?.title || member.label,
+        state: liveState,
+        ...(liveState === "needsInput" && sub?.pendingKind !== undefined
+          ? { pendingKind: sub.pendingKind }
+          : {}),
+        startedAt,
+        durationMs: computeDurationMs(
+          startedAt,
+          endedAt,
+          isDelegationActiveState(liveState),
+          nowMs,
+        ),
+        ...(member.note !== undefined ? { note: member.note } : {}),
+        ...(sub?.threadHarnessId !== undefined || sub?.harnessId !== undefined
+          ? { harnessId: sub.threadHarnessId ?? sub.harnessId }
+          : {}),
+        ...(sub?.threadRoleSnapshot !== undefined || sub?.roleSnapshot !== undefined
+          ? { roleSnapshot: sub.threadRoleSnapshot ?? sub.roleSnapshot }
+          : {}),
+        ...(sub?.displayName !== undefined ? { memberDisplayName: sub.displayName } : {}),
+        ...(sub?.member !== undefined ? { ownerMember: sub.member } : {}),
+      };
+    });
+    if (items.length === 0) continue;
+    cards.push(
+      summarizeCard(`watch-set:${ws.watchSetId}`, "watch-set", items, {
+        startedAt: ws.startedAt,
+        updatedAt: ws.updatedAt,
+        deliveryState: ws.deliveryState,
+        nowMs,
+      }),
+    );
+  }
+
+  // 2. Fallback source: standalone delegated threads owned by the room leader not in any watchSet.
+  const standalone = delegatedItems
+    .filter(
+      (item) =>
+        item.memberId === leaderMemberId &&
+        item.depth === 1 &&
+        !coveredThreadIds.has(String(item.threadId)),
+    )
+    .sort(
+      (a, b) => a.updatedAt - b.updatedAt || String(a.threadId).localeCompare(String(b.threadId)),
+    );
+
+  let batch: GroupDelegatedThreadItem[] = [];
+  const flushStandalone = (): void => {
+    const first = batch[0];
+    const last = batch.at(-1);
+    if (first === undefined || last === undefined) return;
+    const items: GroupDelegationCardItem[] = batch.map((sub) => {
+      const state = mapDelegatedStatusToWatchState(sub);
+      return {
+        threadId: String(sub.threadId),
+        ...(sub.hostId !== undefined ? { hostId: sub.hostId } : {}),
+        title: sub.title,
+        state,
+        ...(sub.pendingKind !== undefined ? { pendingKind: sub.pendingKind } : {}),
+        startedAt: sub.updatedAt,
+        ...(sub.threadHarnessId !== undefined || sub.harnessId !== undefined
+          ? { harnessId: sub.threadHarnessId ?? sub.harnessId }
+          : {}),
+        ...(sub.threadRoleSnapshot !== undefined || sub.roleSnapshot !== undefined
+          ? { roleSnapshot: sub.threadRoleSnapshot ?? sub.roleSnapshot }
+          : {}),
+        memberDisplayName: sub.displayName,
+        ownerMember: sub.member,
+      };
+    });
+    cards.push(
+      summarizeCard(`delegated:${String(first.threadId)}`, "delegated", items, {
+        startedAt: first.updatedAt,
+        updatedAt: last.updatedAt,
+        nowMs,
+      }),
+    );
+    batch = [];
+  };
+
+  for (const item of standalone) {
+    const prev = batch.at(-1);
+    if (prev !== undefined && item.updatedAt - prev.updatedAt > STANDALONE_GROUP_WINDOW_MS) {
+      flushStandalone();
+    }
+    batch.push(item);
+  }
+  flushStandalone();
+
+  if (cards.length === 0) return EMPTY_PLACEMENT;
+  cards.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+
+  // 3. Anchor cards inline in the timeline (after the latest visible row at or before startedAt),
+  // keeping live/unsettled cards or cards newer than the latest row at the tail.
+  const rowTimestamps = timelineRows.map((row) => ({
+    messageId: row.messageId,
+    ts: parseTimestampMs(row.createdAt) ?? 0,
+  }));
+  const latestRowTs = rowTimestamps.at(-1)?.ts;
+
+  const byAfter = new Map<string, GroupDelegationCard[]>();
+  const trailingCards: GroupDelegationCard[] = [];
+
+  for (const card of cards) {
+    const isLiveCard = card.counts.running > 0 || card.counts.needsInput > 0;
+    if (isLiveCard || latestRowTs === undefined || card.startedAt >= latestRowTs) {
+      trailingCards.push(card);
+      continue;
+    }
+    let anchorId: string | undefined;
+    for (const row of rowTimestamps) {
+      if (row.ts <= card.startedAt) anchorId = row.messageId;
+      else break;
+    }
+    if (anchorId === undefined) {
+      trailingCards.push(card);
+      continue;
+    }
+    const existing = byAfter.get(anchorId);
+    if (existing !== undefined) existing.push(card);
+    else byAfter.set(anchorId, [card]);
+  }
+
+  return {
+    cards,
+    byAfterMessageId: byAfter,
+    trailingCards,
+  };
+}

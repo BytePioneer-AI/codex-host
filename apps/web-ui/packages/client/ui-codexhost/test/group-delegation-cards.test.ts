@@ -1,0 +1,315 @@
+import type {
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
+  WatchSetProgress,
+} from "@codexhost/shared-contracts";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { describe, expect, it } from "vitest";
+import {
+  buildGroupDelegationCards,
+  formatDelegationDuration,
+  resolveWatchSetMemberSessionId,
+} from "../src/client/groups/group-delegation-cards.ts";
+import { remoteSessionHostIdOf } from "../src/client/groups/derive.ts";
+import type { GroupDelegatedThreadItem } from "../src/client/groups/subsessions.ts";
+
+const LEAD: GroupMember = {
+  memberId: "lead",
+  handle: "lead",
+  displayName: "Lead",
+  harnessId: "codex",
+  threadId: "thread-lead",
+  status: "active",
+  showInSidebar: false,
+  lastDeliveredSeq: 1,
+  lastRosterVersion: 1,
+  lastMemoryVersion: 0,
+  joinedAtSeq: 0,
+  createdAt: "2026-12-24T06:00:00.000Z",
+};
+
+const ROOM: Pick<GroupRoom, "lightweightMode" | "leaderMemberId" | "members" | "remote"> = {
+  lightweightMode: true,
+  leaderMemberId: "lead",
+  members: [LEAD],
+  remote: undefined,
+};
+
+const msg = (seq: number, iso: string): GroupMessage =>
+  ({
+    roomId: "room",
+    messageId: `m${seq}`,
+    seq,
+    senderType: seq % 2 === 1 ? "user" : "agent",
+    senderMemberId: seq % 2 === 0 ? "lead" : undefined,
+    content: `msg ${seq}`,
+    mentionedMemberIds: [],
+    hopCount: 0,
+    createdAt: iso,
+  }) as GroupMessage;
+
+const subItem = (
+  threadId: string,
+  overrides: Partial<GroupDelegatedThreadItem> = {},
+): GroupDelegatedThreadItem => ({
+  threadId: threadId as SessionId,
+  title: `Task ${threadId}`,
+  status: "completed",
+  updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+  member: LEAD,
+  memberId: "lead",
+  displayName: "Lead",
+  harnessId: "claude-code",
+  depth: 1,
+  ...overrides,
+});
+
+describe("group delegation cards", () => {
+  it("returns empty when lightweight mode or leader mode is off", () => {
+    const ws: WatchSetProgress = {
+      watchSetId: "ws-1",
+      revision: 1,
+      completedCount: 1,
+      startedAt: Date.parse("2026-12-24T06:01:30.000Z"),
+      updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+      deliveryState: "delivered",
+      members: [
+        {
+          threadId: "t1",
+          label: "Build API",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:02:00.000Z",
+        },
+      ],
+    };
+    expect(
+      buildGroupDelegationCards({
+        room: { ...ROOM, lightweightMode: undefined },
+        watchSets: [ws],
+        delegatedItems: [],
+        timelineRows: [msg(1, "2026-12-24T06:01:00.000Z")],
+      }).cards,
+    ).toHaveLength(0);
+    expect(
+      buildGroupDelegationCards({
+        room: { ...ROOM, leaderMemberId: undefined },
+        watchSets: [ws],
+        delegatedItems: [],
+        timelineRows: [msg(1, "2026-12-24T06:01:00.000Z")],
+      }).cards,
+    ).toHaveLength(0);
+  });
+
+  it("orders items by attention priority, deduplicates across sources, and sets defaultExpanded", () => {
+    const startedAt = Date.parse("2026-12-24T06:01:30.000Z");
+    const ws: WatchSetProgress = {
+      watchSetId: "ws-attn",
+      revision: 3,
+      completedCount: 1,
+      startedAt,
+      updatedAt: startedAt + 30_000,
+      deliveryState: "watching",
+      members: [
+        {
+          threadId: "t-done",
+          label: "Audit done",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:01:45.000Z",
+          startedAt,
+        },
+        {
+          threadId: "t-run",
+          label: "Run tests",
+          state: "running",
+          lastObservedAt: null,
+          startedAt,
+        },
+        {
+          threadId: "t-fail",
+          label: "Migrate schema",
+          state: "failed",
+          lastObservedAt: "2026-12-24T06:01:55.000Z",
+          startedAt,
+        },
+        {
+          threadId: "t-ask",
+          label: "Confirm API shape",
+          state: "needsInput",
+          lastObservedAt: "2026-12-24T06:01:50.000Z",
+          startedAt,
+        },
+      ],
+    };
+
+    const result = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [ws],
+      delegatedItems: [
+        subItem("t-ask", {
+          title: "Confirm public API shape",
+          status: "needsYou",
+          pendingKind: "question",
+        }),
+        subItem("t-done", { title: "Audit finished" }),
+      ],
+      timelineRows: [msg(1, "2026-12-24T06:01:00.000Z")],
+      nowMs: startedAt + 42_000,
+    });
+
+    expect(result.cards).toHaveLength(1);
+    const card = result.cards[0]!;
+    expect(card.items.map((item) => item.threadId)).toEqual(["t-ask", "t-fail", "t-run", "t-done"]);
+    expect(card.items[0]?.title).toBe("Confirm public API shape");
+    expect(card.items[0]?.pendingKind).toBe("question");
+    expect(card.tone).toBe("warning");
+    expect(card.defaultExpanded).toBe(true);
+    expect(card.firstNeedsInputThreadId).toBe("t-ask");
+    expect(card.durationMs).toBe(42_000);
+    expect(result.trailingCards).toHaveLength(1);
+    expect(result.byAfterMessageId.size).toBe(0);
+  });
+
+  it("anchors settled historical batches inline between user request and leader synthesis", () => {
+    const tUser1 = "2026-12-24T06:01:00.000Z";
+    const tLead1 = "2026-12-24T06:03:00.000Z";
+    const tUser2 = "2026-12-24T06:05:00.000Z";
+
+    const settled: WatchSetProgress = {
+      watchSetId: "ws-settled",
+      revision: 2,
+      completedCount: 2,
+      startedAt: Date.parse("2026-12-24T06:01:20.000Z"),
+      updatedAt: Date.parse("2026-12-24T06:02:40.000Z"),
+      deliveryState: "delivered",
+      members: [
+        {
+          threadId: "t1",
+          label: "Frontend",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:02:20.000Z",
+        },
+        {
+          threadId: "t2",
+          label: "Tests",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:02:40.000Z",
+        },
+      ],
+    };
+
+    const standaloneRunning = subItem("t-live", {
+      title: "Benchmark latency",
+      status: "running",
+      updatedAt: Date.parse("2026-12-24T06:05:30.000Z"),
+    });
+
+    const result = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [settled],
+      delegatedItems: [standaloneRunning],
+      timelineRows: [msg(1, tUser1), msg(2, tLead1), msg(3, tUser2)],
+      nowMs: Date.parse("2026-12-24T06:06:00.000Z"),
+    });
+
+    expect(result.cards).toHaveLength(2);
+    const anchored = result.byAfterMessageId.get("m1");
+    expect(anchored?.map((c) => c.id)).toEqual(["watch-set:ws-settled"]);
+    expect(anchored?.[0]?.reportedToLeader).toBe(true);
+    expect(anchored?.[0]?.defaultExpanded).toBe(false);
+    expect(anchored?.[0]?.tone).toBe("done");
+    expect(result.trailingCards.map((c) => c.id)).toEqual(["delegated:t-live"]);
+    expect(result.trailingCards[0]?.defaultExpanded).toBe(false);
+
+    // Adopted WatchSets reconstruct start times from lastObservedAt (delta = 0ms); omit "0s".
+    const adopted = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [
+        {
+          ...settled,
+          watchSetId: "ws-adopted",
+          members: [
+            {
+              threadId: "t-adopted",
+              label: "Adopted item",
+              state: "completed",
+              startedAt: Date.parse("2026-12-24T06:02:20.000Z"),
+              lastObservedAt: "2026-12-24T06:02:20.000Z",
+            },
+          ],
+        },
+      ],
+      delegatedItems: [],
+      timelineRows: [msg(1, tUser1)],
+    });
+    expect(adopted.cards[0]?.items[0]?.durationMs).toBeUndefined();
+  });
+
+  it("formats compact durations cleanly", () => {
+    expect(formatDelegationDuration(undefined)).toBeUndefined();
+    expect(formatDelegationDuration(9_400)).toBe("9s");
+    expect(formatDelegationDuration(85_000)).toBe("1m 25s");
+    expect(formatDelegationDuration(120_000)).toBe("2m");
+    expect(formatDelegationDuration(3_720_000)).toBe("1h 2m");
+  });
+
+  it("projects remote WatchSet member identities and keeps settled wave snapshots intact", () => {
+    const remoteClientId = resolveWatchSetMemberSessionId({
+      threadId: "child-remote",
+      hostId: "remote-peer:lab",
+    });
+    expect(remoteClientId).not.toBe("child-remote");
+    expect(remoteClientId.startsWith("web-remote:")).toBe(true);
+    expect(remoteSessionHostIdOf(remoteClientId)).toBe("remote-peer:lab");
+
+    const settled: WatchSetProgress = {
+      watchSetId: "ws-remote-settled",
+      revision: 2,
+      completedCount: 1,
+      startedAt: Date.parse("2026-12-24T06:01:20.000Z"),
+      updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+      deliveryState: "delivered",
+      members: [
+        {
+          threadId: "child-remote",
+          hostId: "remote-peer:lab",
+          label: "Remote build",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:02:00.000Z",
+        },
+      ],
+    };
+
+    // A later `thread send` turn on the same remote child triggers `needsYou`, which must NOT
+    // overwrite the settled historical wave or produce a duplicate standalone card.
+    const reusedChild = subItem(remoteClientId, {
+      hostId: "remote-peer:lab",
+      title: "Remote build (revised)",
+      status: "needsYou",
+      pendingKind: "question",
+      updatedAt: Date.parse("2026-12-24T06:04:00.000Z"),
+    });
+
+    const result = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [settled],
+      delegatedItems: [reusedChild],
+      timelineRows: [msg(1, "2026-12-24T06:01:00.000Z"), msg(2, "2026-12-24T06:03:00.000Z")],
+      nowMs: Date.parse("2026-12-24T06:05:00.000Z"),
+    });
+
+    expect(result.cards).toHaveLength(1);
+    const card = result.cards[0]!;
+    expect(card.reportedToLeader).toBe(true);
+    expect(card.tone).toBe("done");
+    expect(card.defaultExpanded).toBe(false);
+    expect(card.items[0]?.threadId).toBe(remoteClientId);
+    expect(card.items[0]?.hostId).toBe("remote-peer:lab");
+    expect(card.items[0]?.state).toBe("completed");
+    expect(card.items[0]?.pendingKind).toBeUndefined();
+    expect(result.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+      "watch-set:ws-remote-settled",
+    ]);
+    expect(result.trailingCards).toHaveLength(0);
+  });
+});

@@ -1720,6 +1720,7 @@ export function apply(ctx: ClientContext): void {
             openWorkspaceSidebar: openGroupWorkspace,
             openWorkspaceGit: openGroupWorkspaceGit,
             gitStore,
+            watchSetsStore,
             sharedMemoryActive: sharedMemorySidebarActive,
             openSharedMemory: openGroupSharedMemory,
             voice,

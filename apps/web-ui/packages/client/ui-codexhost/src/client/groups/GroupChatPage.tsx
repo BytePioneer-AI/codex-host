@@ -2,7 +2,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -65,11 +64,9 @@ import {
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
-import {
-  GroupMemberPreview,
-  type MemberPreviewControl,
-  type PreviewSlot,
-} from "./GroupMemberPreview.tsx";
+import { GroupMemberPreview, type PreviewSlot } from "./GroupMemberPreview.tsx";
+import { useGroupWorkbenchPreview } from "./use-group-workbench-preview.ts";
+import type { WatchSetsStore } from "../watch-sets/watch-sets-store.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
 import { GroupMemberActionModals } from "./GroupMemberActionModals.tsx";
@@ -159,6 +156,7 @@ export interface GroupChatPageFace {
   readonly gitStore?: GitSummaryStoreLike | undefined;
   readonly sharedMemoryActive?: HostObservable<boolean> | undefined;
   readonly openSharedMemory?: ((roomId: string) => Promise<boolean> | boolean) | undefined;
+  readonly watchSetsStore?: WatchSetsStore | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
   readonly voice?: VoiceInputLike | undefined;
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
@@ -234,6 +232,7 @@ export function GroupChatPage({
   openWorkspaceSidebar,
   openWorkspaceGit,
   gitStore,
+  watchSetsStore,
   sharedMemoryActive,
   openSharedMemory,
   hideLocalFileActions,
@@ -400,49 +399,29 @@ export function GroupChatPage({
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
-  const previewId = useId();
-  const [preview, setPreview] = useState<{
-    roomId: string;
-    memberId: string;
-    threadId: string;
-  } | null>(null);
-  const previewMember =
-    isPanelActive && preview && preview.roomId === activeRoomId
-      ? room?.members.find(
-          (m) =>
-            m.status !== "removed" &&
-            m.memberId === preview.memberId &&
-            m.threadId === preview.threadId,
-        )
-      : undefined;
-  // A reset or handoff must never put the previous member's history under a new binding.
-  useEffect(() => {
-    if (preview && !previewMember) setPreview(null);
-  }, [preview, previewMember]);
-  const togglePreview = useCallback(
-    (member: GroupMember) => {
-      if (!activeRoomId) return;
-      setPreview((prev) =>
-        prev?.roomId === activeRoomId &&
-        prev.memberId === member.memberId &&
-        prev.threadId === member.threadId
-          ? null
-          : {
-              roomId: activeRoomId,
-              memberId: member.memberId,
-              threadId: member.threadId,
-            },
-      );
-    },
-    [activeRoomId],
-  );
-  const previewControl = useMemo<MemberPreviewControl | undefined>(
+  const delegatedThreads = useMemo(
     () =>
-      sessions && renderSlot && SessionProvider
-        ? { panelId: previewId, memberId: previewMember?.memberId, toggle: togglePreview }
-        : undefined,
-    [sessions, renderSlot, SessionProvider, previewId, previewMember?.memberId, togglePreview],
+      room === undefined
+        ? undefined
+        : deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
+    [room, sessionList, sessionStatuses],
   );
+  const {
+    previewId,
+    previewTarget,
+    previewControl,
+    previewDelegatedItem,
+    collapsePreview,
+    leaderWatchSets,
+    delegationNowMs,
+  } = useGroupWorkbenchPreview({
+    activeRoomId,
+    room,
+    isPanelActive,
+    sessionsAvailable: Boolean(sessions && renderSlot && SessionProvider),
+    watchSetsStore,
+    delegatedItems: delegatedThreads?.items,
+  });
   const roomRef = useRef<GroupRoom | undefined>(room);
   roomRef.current = room;
   const sessionListRef = useRef(sessionList);
@@ -904,14 +883,6 @@ export function GroupChatPage({
     roomMemoryVersion,
     groupStore,
   ]);
-
-  const delegatedThreads = useMemo(
-    () =>
-      room === undefined
-        ? undefined
-        : deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
-    [room, sessionList, sessionStatuses],
-  );
 
   const gitBackingSessionId = useMemo(() => {
     if (room === undefined || room.remote !== undefined) return undefined;
@@ -1981,7 +1952,7 @@ export function GroupChatPage({
             ref={bodyRef}
             className={css.pageBody}
             style={pageBodyStyle}
-            data-preview-open={previewMember ? "" : undefined}
+            data-preview-open={previewTarget ? "" : undefined}
           >
             <GroupWidthControls containerRef={bodyRef} widthHostRef={pageMainRef} />
             {roomErrorVisible ? (
@@ -2009,6 +1980,10 @@ export function GroupChatPage({
                 room={room}
                 messages={messages}
                 steerReceiptsBySeq={state.steerReceiptsByRoom[room.roomId]}
+                watchSets={leaderWatchSets}
+                delegatedItems={delegatedThreads?.items}
+                delegationNowMs={delegationNowMs}
+                onPreviewDelegated={previewDelegatedItem}
                 hasMore={hasMore}
                 loadingOlder={loadingOlder}
                 liveObserver={liveObserver}
@@ -2036,19 +2011,29 @@ export function GroupChatPage({
               />
             )}
 
-            {previewMember && sessions && renderSlot && SessionProvider && (
+            {previewTarget && sessions && renderSlot && SessionProvider && (
               <GroupMemberPreview
-                key={JSON.stringify([room.roomId, previewMember.memberId, previewMember.threadId])}
+                key={previewTarget.key}
                 panelId={previewId}
-                member={previewMember}
+                member={previewTarget.member}
+                threadId={previewTarget.threadId}
+                hostId={previewTarget.hostId}
+                displayName={previewTarget.displayName}
+                roleSnapshot={previewTarget.roleSnapshot}
                 sessions={sessions}
                 offline={
                   remotePeerOffline ||
-                  isMemberHostOffline(previewMember, room, workspacesSnapshot, remotePeersByHostId)
+                  (previewTarget.member !== undefined &&
+                    isMemberHostOffline(
+                      previewTarget.member,
+                      room,
+                      workspacesSnapshot,
+                      remotePeersByHostId,
+                    ))
                 }
                 renderSlot={renderSlot}
                 SessionProvider={SessionProvider}
-                onCollapse={() => setPreview(null)}
+                onCollapse={collapsePreview}
                 onJumpThread={handleJumpThread}
                 t={t}
               />

@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown01Icon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import type { GroupMember } from "@codexhost/shared-contracts";
+import type { GroupMember, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { PropsRenderSlots, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, RoleAvatar, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { remoteSessionHostIdOf } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import type { GroupDelegationCardItem } from "./group-delegation-cards.ts";
 import css from "./GroupMemberPreview.module.css";
 
 export type PreviewSlot = PropsRenderSlots<"conversation.chat.preview">;
@@ -14,12 +16,18 @@ export type PreviewSlot = PropsRenderSlots<"conversation.chat.preview">;
 export interface MemberPreviewControl {
   readonly panelId: string;
   readonly memberId?: string | undefined;
+  readonly threadId?: string | undefined;
   readonly toggle: (member: GroupMember) => void;
+  readonly toggleDelegated?: ((item: GroupDelegationCardItem) => void) | undefined;
 }
 
 interface Props extends PreviewSlot {
   readonly panelId: string;
-  readonly member: GroupMember;
+  readonly member?: GroupMember | undefined;
+  readonly threadId?: string | undefined;
+  readonly hostId?: string | undefined;
+  readonly displayName?: string | undefined;
+  readonly roleSnapshot?: ThreadRoleSnapshot | GroupMember["roleSnapshot"] | undefined;
   readonly sessions: ISessions;
   readonly offline: boolean;
   readonly onCollapse: () => void;
@@ -27,10 +35,14 @@ interface Props extends PreviewSlot {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-/** Mounted for one seat and one binding only. Never select the thread as the main conversation. */
+/** Mounted for one seat or delegated child only. Never select the thread as the main conversation. */
 export function GroupMemberPreview({
   panelId,
   member,
+  threadId,
+  hostId,
+  displayName,
+  roleSnapshot,
   sessions,
   offline,
   onCollapse,
@@ -39,7 +51,10 @@ export function GroupMemberPreview({
   renderSlot,
   t,
 }: Props): ReactNode {
-  const id = SessionId(member.threadId);
+  const id = SessionId(threadId ?? member?.threadId ?? "");
+  const name = displayName ?? member?.displayName ?? String(id);
+  const resolvedHostId =
+    hostId !== undefined && hostId !== "local" ? hostId : remoteSessionHostIdOf(String(id));
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const opener = document.activeElement;
@@ -72,7 +87,7 @@ export function GroupMemberPreview({
     return () => ref.release();
   }, [sessions, id, offline, attempt]);
 
-  const label = t("member.previewTitle", { name: member.displayName });
+  const label = t("member.previewTitle", { name });
   const loading = (
     <div className={css.message} role="status">
       {t("member.previewLoading")}
@@ -100,7 +115,7 @@ export function GroupMemberPreview({
       tabIndex={-1}
       className={css.panel}
       aria-label={label}
-      data-group-member-preview={member.memberId}
+      data-group-member-preview={member?.memberId ?? String(id)}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -109,8 +124,17 @@ export function GroupMemberPreview({
       }}
     >
       <div className={css.header}>
-        <MemberAvatar member={member} size={20} />
-        <strong className={css.name}>{member.displayName}</strong>
+        {member !== undefined ? (
+          <MemberAvatar member={member} size={20} />
+        ) : roleSnapshot !== undefined ? (
+          <RoleAvatar
+            avatar={roleSnapshot.avatar}
+            hostId={resolvedHostId}
+            accentColor={roleSnapshot.accentColor}
+            size={20}
+          />
+        ) : null}
+        <strong className={css.name}>{name}</strong>
         <span className={css.readOnly}>{t("member.previewReadOnly")}</span>
         <Tooltip portal label={t("member.openThread")}>
           <button

@@ -1561,6 +1561,13 @@
   }
 }
 
+.trailingDelegationStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 16px;
+}
+
 .emptyTimeline,
 .centerState {
   flex: 1 1 auto;

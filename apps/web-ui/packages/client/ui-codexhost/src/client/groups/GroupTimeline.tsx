@@ -18,6 +18,7 @@ import type {
   GroupMember,
   GroupMessage,
   GroupRoom,
+  WatchSetProgress,
 } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -50,6 +51,13 @@ import {
   useCollaborationFolds,
   useCollaborationFoldScrollEffects,
 } from "./use-collaboration-folds.ts";
+import {
+  buildGroupDelegationCards,
+  type GroupDelegationCard as DelegationCardModel,
+  type GroupDelegationCardItem,
+} from "./group-delegation-cards.ts";
+import { GroupDelegationCard } from "./GroupDelegationCard.tsx";
+import type { GroupDelegatedThreadItem } from "./subsessions.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -131,6 +139,10 @@ export interface GroupTimelineProps {
   readonly messages: readonly GroupMessage[];
   readonly steerReceiptsBySeq?:
     Readonly<Record<number, readonly GroupSteerReceiptRecord[]>> | undefined;
+  readonly watchSets?: readonly WatchSetProgress[] | undefined;
+  readonly delegatedItems?: readonly GroupDelegatedThreadItem[] | undefined;
+  readonly delegationNowMs?: number | undefined;
+  readonly onPreviewDelegated?: ((item: GroupDelegationCardItem) => void) | undefined;
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
@@ -159,6 +171,8 @@ export interface GroupTimelineProps {
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
 /** Header (24px on fine pointers, 44px on coarse pointers) plus the 20px row gap. */
 const MAX_FOLD_SENDER_NAMES = 3;
+const EMPTY_WATCH_SETS: readonly WatchSetProgress[] = [];
+const EMPTY_DELEGATED_ITEMS: readonly GroupDelegatedThreadItem[] = [];
 
 /** Delay the loading label by 200ms so fast local pages finish silently without flicker. */
 function DelayedOlderLoadingLabel({ label }: { readonly label: string }): ReactNode {
@@ -207,6 +221,10 @@ export const GroupTimeline = memo(function GroupTimeline({
   room,
   messages,
   steerReceiptsBySeq,
+  watchSets = EMPTY_WATCH_SETS,
+  delegatedItems = EMPTY_DELEGATED_ITEMS,
+  delegationNowMs,
+  onPreviewDelegated,
   hasMore,
   loadingOlder,
   liveEntries,
@@ -261,7 +279,36 @@ export const GroupTimeline = memo(function GroupTimeline({
     messageBySeq,
     groupStore,
   });
-  const { folds, displayMessages, fixedRowSize, rowKey, toggleFold } = foldCtrl;
+  const { folds, displayMessages, rowKey, toggleFold } = foldCtrl;
+  const delegationPlacement = useMemo(
+    () =>
+      isFilterActive
+        ? buildGroupDelegationCards({
+            room: { ...room, lightweightMode: undefined },
+            watchSets: EMPTY_WATCH_SETS,
+            delegatedItems: EMPTY_DELEGATED_ITEMS,
+            timelineRows: displayMessages,
+          })
+        : buildGroupDelegationCards({
+            room,
+            watchSets,
+            delegatedItems,
+            timelineRows: displayMessages,
+            nowMs: delegationNowMs,
+          }),
+    [isFilterActive, room, watchSets, delegatedItems, displayMessages, delegationNowMs],
+  );
+  const [delegationExpandedOverrides, setDelegationExpandedOverrides] = useState<
+    ReadonlyMap<string, boolean>
+  >(() => new Map());
+  const fixedRowSize = useCallback(
+    (msg: GroupMessage) =>
+      delegationPlacement.byAfterMessageId.get(msg.messageId) === undefined
+        ? foldCtrl.fixedRowSize(msg)
+        : undefined,
+    [foldCtrl, delegationPlacement.byAfterMessageId],
+  );
+  const trailingDelegationRef = useRef<HTMLDivElement | null>(null);
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -284,6 +331,22 @@ export const GroupTimeline = memo(function GroupTimeline({
     onFollowingTailChange,
   });
   const handleFoldToggle = useCollaborationFoldScrollEffects(foldCtrl, scroll, groupStore);
+
+  const trailingDelegationCount = delegationPlacement.trailingCards.length;
+  useEffect(() => {
+    const el = trailingDelegationRef.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    let prevHeight = el.getBoundingClientRect().height;
+    if (prevHeight > 0) scroll.notifyTailGrowth();
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries.at(-1);
+      const nextHeight = entry?.contentRect.height ?? el.getBoundingClientRect().height;
+      if (nextHeight > prevHeight + 0.5) scroll.notifyTailGrowth();
+      prevHeight = nextHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [trailingDelegationCount, scroll.notifyTailGrowth]);
 
   const showToast = useCallback(
     (text: string) => {
@@ -830,6 +893,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   useEffect(() => {
     pendingRevealRef.current = null;
+    setDelegationExpandedOverrides(new Map());
     return () => {
       if (revealHoverTimerRef.current !== null) {
         window.clearTimeout(revealHoverTimerRef.current);
@@ -1038,6 +1102,40 @@ export const GroupTimeline = memo(function GroupTimeline({
     );
   };
 
+  const handleDelegationCardToggle = (card: DelegationCardModel): void => {
+    const currentlyExpanded = delegationExpandedOverrides.get(card.id) ?? card.defaultExpanded;
+    const scrollTop = scroll.scrollRef.current?.scrollTop;
+    const markIds = [`delegation-card:${card.id}`];
+    if (!currentlyExpanded) {
+      if (scroll.followingTail && scrollTop !== undefined) {
+        scroll.scrollToNavigationTop(scrollTop);
+        groupCollaborationFoldState.markResumeFollow(room.roomId, markIds);
+      } else {
+        groupCollaborationFoldState.clearResumeFollow(room.roomId);
+      }
+    } else if (groupCollaborationFoldState.consumeResumeFollow(room.roomId, markIds)) {
+      scroll.returnToBottom();
+    }
+    setDelegationExpandedOverrides((prev) => {
+      const next = new Map(prev);
+      next.set(card.id, !currentlyExpanded);
+      return next;
+    });
+  };
+
+  const renderDelegationCard = (card: DelegationCardModel): ReactNode => (
+    <GroupDelegationCard
+      key={card.id}
+      card={card}
+      expanded={delegationExpandedOverrides.get(card.id) ?? card.defaultExpanded}
+      activePreviewThreadId={preview?.threadId}
+      onToggleExpanded={handleDelegationCardToggle}
+      onPreviewItem={onPreviewDelegated}
+      onJumpThread={onJumpThread}
+      t={t}
+    />
+  );
+
   const renderFoldHeader = (fold: CollaborationFold): ReactNode => {
     const names = foldSenderNames(fold, (msg) =>
       msg.senderMemberId === undefined
@@ -1160,6 +1258,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                   const msg = displayMessages[virtualItem.index];
                   if (msg === undefined) return null;
                   const fold = folds.foldByRowId.get(msg.messageId);
+                  const anchoredCards = delegationPlacement.byAfterMessageId.get(msg.messageId);
                   return (
                     <div
                       key={virtualItem.key}
@@ -1177,6 +1276,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                     >
                       {fold !== undefined && renderFoldHeader(fold)}
                       {fold?.expanded !== false && renderMessageRow(msg)}
+                      {anchoredCards?.map(renderDelegationCard)}
                     </div>
                   );
                 })}
@@ -1184,6 +1284,16 @@ export const GroupTimeline = memo(function GroupTimeline({
                   <div style={{ height: afterSpacerHeight }} aria-hidden="true" />
                 )}
               </>
+            )}
+
+            {delegationPlacement.trailingCards.length > 0 && (
+              <div
+                ref={trailingDelegationRef}
+                className={css.trailingDelegationStack}
+                data-group-delegation-trailing=""
+              >
+                {delegationPlacement.trailingCards.map(renderDelegationCard)}
+              </div>
             )}
 
             <GroupLiveStack

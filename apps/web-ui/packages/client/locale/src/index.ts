@@ -19,7 +19,7 @@ export {
 
 /** Runtime preferences projected to the browser. */
 export interface Config {
-  /** Explicit locale; omission follows the browser. */
+  /** Explicit locale; Web defaults to Simplified Chinese. */
   preference: Volatile<string | undefined>;
 }
 

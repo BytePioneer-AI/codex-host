@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { en, zh } from "../src/client/locales.ts";
 import {
   getSidebarCookieImportBridge,
   getTauriSidebarBrowserBridge,
@@ -10,10 +11,18 @@ import {
 } from "../src/client/tauri/bridge.ts";
 import {
   buildInitialSelection,
+  defaultKeychainItem,
   extractSiteFromUrl,
+  formatRelativeUsageLabel,
+  isValidIconDataUrl,
   orderSitesForDisplay,
+  pickDefaultProfile,
   pickPreferredBrowserSource,
   shortBrowserLabel,
+  siteTileLetter,
+  siteTileToneIndex,
+  sortBrowserSourcesForDisplay,
+  totalSourceSiteCount,
 } from "../src/client/view/cookie-import-helpers.ts";
 
 function makeBaseBridge(
@@ -100,7 +109,6 @@ describe("sidebar browser cookie import bridge", () => {
         sites: [],
         skippedGoogleCount: 0,
       })),
-      // missing importSites / cancel / listImported / removeImportedSite
     });
     const host = {
       location: { hostname: "127.0.0.1" },
@@ -115,7 +123,7 @@ describe("sidebar browser cookie import bridge", () => {
     expect(incompleteBridge.navigate).toHaveBeenCalledWith("tab-1", "https://github.com");
   });
 
-  it("preserves optional findOffer when provided as a function and degrades cleanly otherwise", async () => {
+  it("preserves optional findOffer and optional v3 contract fields", async () => {
     const sampleOffer: SidebarBrowserCookieOffer = {
       site: "github.com",
       browserId: "chrome",
@@ -123,6 +131,8 @@ describe("sidebar browser cookie import bridge", () => {
       profileId: "Default",
       profileName: "Default",
       requiresKeychain: true,
+      keychainItem: "Chrome Safe Storage",
+      iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
       cookieCount: 8,
     };
     const withFindOffer: SidebarBrowserCookieImportBridge = {
@@ -163,7 +173,13 @@ describe("sidebar browser cookie import bridge", () => {
   });
 });
 
-describe("shortBrowserLabel and pickPreferredBrowserSource", () => {
+describe("locale parity", () => {
+  it("keeps zh and en keys 100% aligned", () => {
+    expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort());
+  });
+});
+
+describe("browser selection, sorting, and keychain helpers", () => {
   it("shortens verbose browser names while preserving concise labels", () => {
     expect(shortBrowserLabel("Google Chrome")).toBe("Chrome");
     expect(shortBrowserLabel("  Google Chrome  ")).toBe("Chrome");
@@ -172,7 +188,61 @@ describe("shortBrowserLabel and pickPreferredBrowserSource", () => {
     expect(shortBrowserLabel("Arc")).toBe("Arc");
   });
 
-  it("prefers the first available browser with profiles, then falls back to the first source", () => {
+  it("validates icon data URLs strictly", () => {
+    expect(isValidIconDataUrl("data:image/png;base64,abc")).toBe(true);
+    expect(isValidIconDataUrl("data:image/webp;base64,abc")).toBe(true);
+    expect(isValidIconDataUrl("https://example.com/icon.png")).toBe(false);
+    expect(isValidIconDataUrl("javascript:alert(1)")).toBe(false);
+    expect(isValidIconDataUrl(undefined)).toBe(false);
+  });
+
+  it("resolves defaultKeychainItem from explicit value or browserId", () => {
+    expect(defaultKeychainItem("chrome", "Custom Storage")).toBe("Custom Storage");
+    expect(defaultKeychainItem("chrome", "   ")).toBe("Chrome Safe Storage");
+    expect(defaultKeychainItem("chrome")).toBe("Chrome Safe Storage");
+    expect(defaultKeychainItem("arc")).toBe("Arc Safe Storage");
+    expect(defaultKeychainItem("edge")).toBe("Microsoft Edge Safe Storage");
+    expect(defaultKeychainItem("brave")).toBe("Brave Safe Storage");
+  });
+
+  it("prefers the highest siteCount browser source and sorts available browsers first", () => {
+    const unavailableSafari: SidebarCookieBrowserSource = {
+      browserId: "safari",
+      label: "Safari",
+      available: false,
+      requiresKeychain: false,
+      unavailableReason: "safari_fda",
+      profiles: [],
+    };
+    const chromeLight: SidebarCookieBrowserSource = {
+      browserId: "chrome",
+      label: "Google Chrome",
+      available: true,
+      requiresKeychain: true,
+      profiles: [
+        { id: "Default", name: "Personal", isDefault: true, siteCount: 5 },
+        { id: "Profile 1", name: "Work", email: "dev@example.com", siteCount: 3 },
+      ],
+    };
+    const arcHeavy: SidebarCookieBrowserSource = {
+      browserId: "arc",
+      label: "Arc",
+      available: true,
+      requiresKeychain: true,
+      profiles: [{ id: "Default", name: "Default", isDefault: true, siteCount: 19 }],
+    };
+
+    expect(totalSourceSiteCount(chromeLight)).toBe(8);
+    expect(totalSourceSiteCount(unavailableSafari)).toBeUndefined();
+    expect(pickPreferredBrowserSource([unavailableSafari, chromeLight, arcHeavy])).toBe(arcHeavy);
+    expect(
+      sortBrowserSourcesForDisplay([unavailableSafari, chromeLight, arcHeavy]).map(
+        (source) => source.browserId,
+      ),
+    ).toEqual(["arc", "chrome", "safari"]);
+  });
+
+  it("keeps original order in pickPreferredBrowserSource when siteCount is absent", () => {
     const unavailableChrome: SidebarCookieBrowserSource = {
       browserId: "chrome",
       label: "Google Chrome",
@@ -201,6 +271,55 @@ describe("shortBrowserLabel and pickPreferredBrowserSource", () => {
       readyFirefox,
     );
     expect(pickPreferredBrowserSource([unavailableChrome, emptyArc])).toBe(unavailableChrome);
+  });
+
+  it("picks default profile or falls back to richest profile when default is empty", () => {
+    const source: SidebarCookieBrowserSource = {
+      browserId: "chrome",
+      label: "Google Chrome",
+      available: true,
+      requiresKeychain: true,
+      profiles: [
+        { id: "Default", name: "Default", isDefault: true, siteCount: 0 },
+        { id: "Profile 1", name: "Work", siteCount: 14 },
+      ],
+    };
+    expect(pickDefaultProfile(source)?.id).toBe("Profile 1");
+    expect(pickDefaultProfile(source, "Default")?.id).toBe("Default");
+  });
+});
+
+describe("siteTileLetter, siteTileToneIndex, and formatRelativeUsageLabel", () => {
+  it("extracts primary domain monogram letters while skipping www and subdomains", () => {
+    expect(siteTileLetter("github.com")).toBe("G");
+    expect(siteTileLetter("linear.app")).toBe("L");
+    expect(siteTileLetter("accounts.google.com")).toBe("G");
+    expect(siteTileLetter("www.notion.so")).toBe("N");
+    expect(siteTileLetter("news.bbc.co.uk")).toBe("B");
+    expect(siteTileLetter("localhost")).toBe("L");
+    expect(siteTileLetter("")).toBe("?");
+  });
+
+  it("maps site domains deterministically into [0, 8)", () => {
+    const first = siteTileToneIndex("github.com");
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(8);
+    expect(siteTileToneIndex("GITHUB.COM.")).toBe(first);
+    expect(siteTileToneIndex("linear.app")).toBeGreaterThanOrEqual(0);
+    expect(siteTileToneIndex("linear.app")).toBeLessThan(8);
+  });
+
+  it("formats relative usage timestamps into today, yesterday, days, lastWeek, weeks, months, years", () => {
+    const now = new Date(2026, 5, 15, 14, 0, 0).getTime();
+    const day = 86_400_000;
+    expect(formatRelativeUsageLabel(0, now)).toBeNull();
+    expect(formatRelativeUsageLabel(now - 3_600_000, now)).toEqual({ kind: "today" });
+    expect(formatRelativeUsageLabel(now - day, now)).toEqual({ kind: "yesterday" });
+    expect(formatRelativeUsageLabel(now - 3 * day, now)).toEqual({ kind: "days", n: 3 });
+    expect(formatRelativeUsageLabel(now - 9 * day, now)).toEqual({ kind: "lastWeek" });
+    expect(formatRelativeUsageLabel(now - 21 * day, now)).toEqual({ kind: "weeks", n: 3 });
+    expect(formatRelativeUsageLabel(now - 75 * day, now)).toEqual({ kind: "months", n: 2 });
+    expect(formatRelativeUsageLabel(now - 400 * day, now)).toEqual({ kind: "years", n: 1 });
   });
 });
 
@@ -242,6 +361,7 @@ describe("buildInitialSelection and orderSitesForDisplay", () => {
     {
       site: "mail.proton.me",
       group: "sensitive",
+      sensitiveKind: "email",
       cookieCount: 4,
       lastUsedAt: 1_699_998_000_000,
       alreadyImported: false,

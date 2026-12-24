@@ -10,7 +10,7 @@ import type {
   SidebarCookieBrowserSource,
 } from "../tauri/bridge.ts";
 import { pickPreferredBrowserSource, shortBrowserLabel } from "./cookie-import-helpers.ts";
-import type { CookieImportTranslator } from "./CookieImportPanels.tsx";
+import { BrowserIcon, type CookieImportTranslator } from "./CookieImportParts.tsx";
 import css from "./Browser.module.css";
 
 const ICON_STROKE = 1.7;
@@ -113,7 +113,7 @@ function parseHttpOrigin(rawUrl: string | undefined): string | undefined {
 export interface BrowserEmptySignInOfferProps {
   readonly bridge: SidebarBrowserCookieImportBridge;
   readonly refreshVersion: number;
-  readonly onOpenModal: () => void;
+  readonly onOpenModal: (initialView?: "wizard" | "imported") => void;
   readonly t: CookieImportTranslator;
 }
 
@@ -163,7 +163,9 @@ export function BrowserEmptySignInOffer({
           size="sm"
           className={css.emptyOfferBtn}
           icon={<KeyRound size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-          onClick={onOpenModal}
+          onClick={() => {
+            onOpenModal("imported");
+          }}
         >
           <span className={css.emptyOfferBtnText}>
             {t("cookieImport.emptyOffer.manage", { count: String(importedCount) })}
@@ -176,17 +178,27 @@ export function BrowserEmptySignInOffer({
   const preferred = pickPreferredBrowserSource(sources);
   if (preferred !== undefined && preferred.available && preferred.profiles.length > 0) {
     const browser = shortBrowserLabel(preferred.label);
+    const title = t("cookieImport.emptyOffer.title", { browser });
+    const description = t("cookieImport.emptyOffer.description");
     return (
       <div className={css.emptyOfferWrap}>
-        <button type="button" className={css.offerCard} onClick={onOpenModal}>
-          <span className={css.offerIconBadge} aria-hidden="true">
-            <KeyRound size={15} strokeWidth={ICON_STROKE} />
+        <button
+          type="button"
+          className={css.offerCard}
+          onClick={() => {
+            onOpenModal("wizard");
+          }}
+        >
+          <span className={css.offerIconSlot} aria-hidden="true">
+            <BrowserIcon iconDataUrl={preferred.iconDataUrl} size={20} fallback="key" />
           </span>
           <span className={css.offerCopy}>
-            <span className={css.offerTitle}>
-              {t("cookieImport.emptyOffer.title", { browser })}
+            <span className={css.offerTitle} title={title}>
+              {title}
             </span>
-            <span className={css.offerDesc}>{t("cookieImport.emptyOffer.description")}</span>
+            <span className={css.offerDesc} title={description}>
+              {description}
+            </span>
           </span>
           <ChevronRight
             size={15}
@@ -206,7 +218,9 @@ export function BrowserEmptySignInOffer({
         size="sm"
         className={css.emptyOfferBtn}
         icon={<KeyRound size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-        onClick={onOpenModal}
+        onClick={() => {
+          onOpenModal("wizard");
+        }}
       >
         <span className={css.emptyOfferBtnText}>{t("cookieImport.emptyOffer.unavailable")}</span>
       </Button>
@@ -285,11 +299,11 @@ export function AddressBarSignInChip({
             onOpenOffer(offer);
           }}
         >
-          <KeyRound
-            size={12}
-            strokeWidth={ICON_STROKE}
+          <BrowserIcon
+            iconDataUrl={offer.iconDataUrl}
+            size={13}
+            fallback="key"
             className={css.signInChipIcon}
-            aria-hidden="true"
           />
           <span className={css.signInChipLabel}>{label}</span>
         </button>

@@ -153,9 +153,9 @@
 .signInChip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 8px;
   color: var(--dsw-alias-button-tinted-label);
   font: var(--dsw-font-xxxs-strong-11);
   background: var(--dsw-alias-button-tinted-fill);
@@ -163,9 +163,21 @@
   border-radius: var(--dsw-radius-xs);
   cursor: pointer;
   white-space: nowrap;
+  animation: signInChipEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
     transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+@keyframes signInChipEnter {
+  from {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 .signInChip:hover {
@@ -184,6 +196,7 @@
 
 .signInChipIcon {
   flex: 0 0 auto;
+  color: currentColor;
 }
 
 .signInChipLabel {
@@ -191,7 +204,7 @@
   text-overflow: ellipsis;
 }
 
-@container (max-width: 279px) {
+@container (max-width: 319px) {
   .signInChip {
     justify-content: center;
     width: 22px;
@@ -320,14 +333,14 @@
   display: flex;
   box-sizing: border-box;
   align-items: center;
-  gap: 12px;
-  width: min(100%, 336px);
-  padding: 12px 14px;
+  gap: 10px;
+  width: min(100%, 312px);
+  padding: 10px 10px 10px 12px;
   color: var(--dsw-alias-label-primary);
   text-align: left;
   background: var(--dsw-alias-bg-layer-1);
   border: 0;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-alias-settings-card-radius);
   box-shadow: var(--dsw-elevation-soft);
   cursor: pointer;
   transition:
@@ -353,36 +366,40 @@
   outline-offset: 2px;
 }
 
-.offerIconBadge {
+.offerIconSlot {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  color: var(--dsw-alias-button-tinted-label);
-  background: var(--dsw-alias-button-tinted-fill);
-  border-radius: var(--dsw-radius-sm);
+  width: 24px;
+  height: 24px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .offerCopy {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
 .offerTitle {
+  min-width: 0;
+  overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .offerDesc {
+  min-width: 0;
+  overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
   font: var(--dsw-font-xxs-12);
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .offerArrow {
@@ -400,6 +417,7 @@
 
 .emptyOfferBtn {
   max-width: 100%;
+  border-radius: var(--dsw-radius-pill);
   font-variant-numeric: tabular-nums;
 }
 
@@ -413,6 +431,7 @@
   .signInChip,
   .offerCard,
   .offerArrow {
+    animation: none;
     transition: none;
   }
 

@@ -8,10 +8,12 @@ import {
 import {
   allowNavigation,
   classifyNewWindow,
+  isLiveWebDocument,
   isSameWebOrigin,
   mainPageRecoveryUrl,
+  registerManagedSessionPermissions,
 } from "./security.js";
-import type { ShellPage } from "./types.js";
+import type { PendingHostSwitch, ShellPage } from "./types.js";
 import {
   WINDOW_HIDE_RECONCILE_DELAYS_MS,
   WindowVisibilityTracker,
@@ -75,6 +77,70 @@ export function getDisplayWorkAreas(): RectBounds[] {
   return areas;
 }
 
+export interface HostSwitchNavigationState {
+  readonly page: ShellPage;
+  readonly homeLogin: string | null;
+  readonly activeOrigin: string | null;
+  readonly pendingSwitch: PendingHostSwitch | null;
+}
+
+export function applyMainNavigationCommit(
+  state: HostSwitchNavigationState,
+  loadedUrl: string,
+): { activeOrigin: string | null; pendingSwitch: PendingHostSwitch | null } {
+  if (state.page.kind !== "web") {
+    return { activeOrigin: state.activeOrigin, pendingSwitch: null };
+  }
+  if (state.pendingSwitch && isLiveWebDocument(loadedUrl, state.pendingSwitch.origin)) {
+    const nextActiveOrigin =
+      state.pendingSwitch.isHome || (state.homeLogin && isSameWebOrigin(loadedUrl, state.homeLogin))
+        ? null
+        : state.pendingSwitch.origin;
+    return { activeOrigin: nextActiveOrigin, pendingSwitch: null };
+  }
+  if (state.homeLogin && isLiveWebDocument(loadedUrl, state.homeLogin)) {
+    return { activeOrigin: null, pendingSwitch: null };
+  }
+  return { activeOrigin: state.activeOrigin, pendingSwitch: state.pendingSwitch };
+}
+
+export function applyHostSwitchFailure(
+  state: HostSwitchNavigationState,
+  failingUrl: string | null,
+  currentUrl: string | null,
+  reason: string,
+): {
+  handled: boolean;
+  pendingSwitch: PendingHostSwitch | null;
+  sanitizedReason?: string;
+  recoveryUrl?: string;
+} {
+  if (!state.pendingSwitch) {
+    return { handled: false, pendingSwitch: null };
+  }
+  if (failingUrl && !isSameWebOrigin(failingUrl, state.pendingSwitch.origin)) {
+    return { handled: false, pendingSwitch: state.pendingSwitch };
+  }
+  const expectedOrigin = state.activeOrigin ?? state.homeLogin;
+  const stillOnPreviousPage = Boolean(
+    expectedOrigin && currentUrl && isLiveWebDocument(currentUrl, expectedOrigin),
+  );
+  return {
+    handled: true,
+    pendingSwitch: null,
+    sanitizedReason: sanitizeHostSwitchFailureReason(reason),
+    ...(!stillOnPreviousPage && expectedOrigin ? { recoveryUrl: expectedOrigin } : {}),
+  };
+}
+
+export function isAbortedLoadError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const record = error as { code?: unknown; errno?: unknown };
+  return record.code === "ERR_ABORTED" || record.errno === -3;
+}
+
 export interface MainWindowCallbacks {
   preloadPath: string;
   userAgent: string;
@@ -88,7 +154,7 @@ export interface MainWindowCallbacks {
   getPendingOrigin: () => string | null;
   getZoomFactor: () => number;
   isStopping: () => boolean;
-  onNavigationStarted: (loadedUrl: string) => void;
+  onNavigationCommitted: (loadedUrl: string) => void;
   onPendingSwitchFailed: (failingUrl: string | null, reason: string) => void;
   onRenderProcessGone: () => void;
   onCloseRequested: () => void;
@@ -99,6 +165,7 @@ export interface MainWindowCallbacks {
 export class MainWindowController {
   private win: BrowserWindow | null = null;
   private disposeOcclusion: (() => void) | null = null;
+  private disposePermissions: (() => void) | null = null;
   private reconcileTimers: NodeJS.Timeout[] = [];
 
   constructor(private readonly cb: MainWindowCallbacks) {}
@@ -248,10 +315,13 @@ export class MainWindowController {
 
     this.cb.windowState.restore(createGeometryAdapter(win), getDisplayWorkAreas());
 
-    wc.session.setPermissionRequestHandler((_webContents, permission, callback) => {
-      const allow = this.cb.getPage().kind === "web" && permission === "media";
-      callback(allow);
-    });
+    this.disposePermissions?.();
+    this.disposePermissions = registerManagedSessionPermissions(wc.session, wc.id, () => ({
+      page: this.cb.getPage(),
+      homeLogin: this.cb.getHomeLogin(),
+      activeOrigin: this.cb.getActiveOrigin(),
+      isMainWindow: true,
+    }));
 
     wc.on("will-navigate", (event, navUrl) => {
       const decision = allowNavigation(
@@ -270,11 +340,46 @@ export class MainWindowController {
       }
     });
 
+    wc.on("will-redirect", (event, navUrl, _isInPlace, isMainFrame) => {
+      const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event.isMainFrame;
+      if (!mainFrame) {
+        return;
+      }
+      const redirectUrl = typeof navUrl === "string" && navUrl.length > 0 ? navUrl : event.url;
+      const decision = allowNavigation(
+        this.cb.getPage(),
+        this.cb.getHomeLogin(),
+        this.cb.getActiveOrigin(),
+        this.cb.getPendingOrigin(),
+        redirectUrl,
+      );
+      if (decision === "embedded" || decision === "web" || decision === "web_preview_resource") {
+        return;
+      }
+      event.preventDefault();
+      const pendingOrigin = this.cb.getPendingOrigin();
+      if (pendingOrigin !== null) {
+        this.cb.onPendingSwitchFailed(pendingOrigin, "Redirect to unauthorized origin blocked");
+      }
+    });
+
     wc.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace) {
         return;
       }
-      this.cb.onNavigationStarted(url);
+      const recovery = mainPageRecoveryUrl(
+        this.cb.getPage(),
+        this.cb.getHomeLogin(),
+        this.cb.getActiveOrigin(),
+        url,
+      );
+      if (recovery && !win.isDestroyed()) {
+        void win.loadURL(recovery);
+      }
+    });
+
+    wc.on("did-navigate", (_event, url) => {
+      this.cb.onNavigationCommitted(url);
       const recovery = mainPageRecoveryUrl(
         this.cb.getPage(),
         this.cb.getHomeLogin(),
@@ -369,6 +474,8 @@ export class MainWindowController {
 
     win.on("closed", () => {
       this.teardownOcclusion();
+      this.disposePermissions?.();
+      this.disposePermissions = null;
       this.clearReconcileTimers();
       if (this.win === win) {
         this.win = null;
@@ -401,7 +508,12 @@ export class MainWindowController {
       return;
     }
     void win.loadURL(url).catch((error) => {
+      if (isAbortedLoadError(error)) {
+        return;
+      }
       console.error("CodexHost: could not navigate the desktop window:", error);
+      const reason = error instanceof Error ? error.message : String(error);
+      this.cb.onPendingSwitchFailed(url, reason || "Navigation failed");
     });
   }
 
@@ -421,6 +533,8 @@ export class MainWindowController {
   destroy(): void {
     const win = this.getWindow();
     this.teardownOcclusion();
+    this.disposePermissions?.();
+    this.disposePermissions = null;
     this.clearReconcileTimers();
     if (win && !win.isDestroyed()) {
       win.destroy();

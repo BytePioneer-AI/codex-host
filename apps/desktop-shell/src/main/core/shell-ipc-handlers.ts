@@ -331,21 +331,23 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       if (!homeLogin) {
         throw new Error("Home computer login is not available");
       }
-      const registeredOrigin = normalizeRegisteredOrigin(url.trim());
-      if (isSameWebOrigin(url.trim(), homeLogin)) {
+      if (!caller.isMainWindow || !isSameWebOrigin(caller.frameUrl, homeLogin)) {
+        throw new Error("Host switching is only allowed from the local home origin");
+      }
+      const trimmedUrl = url.trim();
+      const registeredOrigin = normalizeRegisteredOrigin(trimmedUrl);
+      if (isSameWebOrigin(trimmedUrl, homeLogin)) {
         ctx.setPendingSwitch({ origin: registeredOrigin, isHome: true });
         ctx.navigateMain(homeLogin);
         return;
       }
-      if (isSameWebOrigin(caller.frameUrl, homeLogin)) {
-        const homeMeta = ctx.getHomeMeta();
-        const nextName = sanitizeHomeMetaField(homeName, 120);
-        const nextPlatform = sanitizeHomeMetaField(homePlatform, 64);
-        if (nextName) homeMeta.name = nextName;
-        if (nextPlatform) homeMeta.platform = nextPlatform;
-      }
+      const homeMeta = ctx.getHomeMeta();
+      const nextName = sanitizeHomeMetaField(homeName, 120);
+      const nextPlatform = sanitizeHomeMetaField(homePlatform, 64);
+      if (nextName) homeMeta.name = nextName;
+      if (nextPlatform) homeMeta.platform = nextPlatform;
       ctx.setPendingSwitch({ origin: registeredOrigin, isHome: false });
-      ctx.navigateMain(url.trim());
+      ctx.navigateMain(trimmedUrl);
     },
 
     hostSwitchReturnHome: () => {

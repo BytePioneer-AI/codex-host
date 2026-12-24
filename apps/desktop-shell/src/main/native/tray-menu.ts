@@ -20,6 +20,7 @@ import type {
 } from "electron";
 
 import type { NativeTrayAndMenuController, ShellCoreHostContext } from "../../shared/contracts.js";
+import { resolveIconsDir } from "../core/shell-paths.js";
 import {
   formatBadgeLabel,
   formatTrayTooltip,
@@ -266,7 +267,7 @@ export interface TrayMenuElectron {
 export interface TrayMenuDeps {
   electron: TrayMenuElectron;
   platform: NodeJS.Platform;
-  iconsDir: string;
+  iconsDir?: string;
   locale: string;
   actions: ShellMenuActions;
   getMainWindow(): BrowserWindow | null;
@@ -407,8 +408,12 @@ export function createTrayAndMenuController(
 
   const loadTrayBase = () => {
     if (trayBase) return trayBase;
-    const file = path.join(deps.iconsDir, isMac ? "tray-macos.png" : "tray.png");
+    const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
+    const file = path.join(iconsDir, isMac ? "tray-macos.png" : "tray.png");
     const image = electron.nativeImage.createFromPath(file);
+    if (image.isEmpty()) {
+      console.error(`CodexHost: tray icon not found or empty at ${file}`);
+    }
     if (isMac) image.setTemplateImage(true);
     let rgba: Uint8Array | null = null;
     let width = 0;

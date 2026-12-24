@@ -35,8 +35,9 @@ import { registerShellIpcHandlers, type IpcCallerInfo } from "./ipc-router.js";
 import { LauncherBridge } from "./launcher-bridge.js";
 import {
   MainWindowController,
+  applyHostSwitchFailure,
+  applyMainNavigationCommit,
   createGeometryAdapter,
-  sanitizeHostSwitchFailureReason,
 } from "./main-window.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
@@ -47,8 +48,6 @@ import {
   ONBOARDING_PATH,
   applyHostRoute,
   embeddedUrl,
-  isLiveWebDocument,
-  isSameWebOrigin,
   mainPageRecoveryUrl,
   originString,
   shouldDispatchInPageRoute,
@@ -275,7 +274,7 @@ export class ShellApplication {
       getPendingOrigin: () => this.pendingSwitch?.origin ?? null,
       getZoomFactor: () => this.zoom.getFactor(),
       isStopping: () => this.launcher.isStopping(),
-      onNavigationStarted: (url) => this.handleMainNavigationStarted(url),
+      onNavigationCommitted: (url) => this.handleMainNavigationCommitted(url),
       onPendingSwitchFailed: (url, reason) => this.handleHostSwitchFailed(url, reason),
       onRenderProcessGone: () => this.handleRenderProcessGone(),
       onCloseRequested: () => this.setMainVisible(false),
@@ -688,38 +687,47 @@ export class ShellApplication {
     this.setMainVisible(true);
   }
 
-  private handleMainNavigationStarted(loadedUrl: string): void {
+  private handleMainNavigationCommitted(loadedUrl: string): void {
     this.memoryDraft = false;
     if (this.hibernate.isArmed()) this.scheduleHibernate();
     this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
-    if (this.page.kind !== "web") {
-      this.pendingSwitch = null;
-      return;
-    }
-    if (this.pendingSwitch && isLiveWebDocument(loadedUrl, this.pendingSwitch.origin)) {
-      const pending = this.pendingSwitch;
-      this.pendingSwitch = null;
-      this.activeOrigin =
-        pending.isHome || (this.homeLogin && isSameWebOrigin(loadedUrl, this.homeLogin))
-          ? null
-          : pending.origin;
-      return;
-    }
-    if (this.homeLogin && isLiveWebDocument(loadedUrl, this.homeLogin)) {
-      this.activeOrigin = null;
-    }
+    const next = applyMainNavigationCommit(
+      {
+        page: this.page,
+        homeLogin: this.homeLogin,
+        activeOrigin: this.activeOrigin,
+        pendingSwitch: this.pendingSwitch,
+      },
+      loadedUrl,
+    );
+    this.activeOrigin = next.activeOrigin;
+    this.pendingSwitch = next.pendingSwitch;
   }
 
   private handleHostSwitchFailed(failingUrl: string | null, reason: string): void {
-    if (!this.pendingSwitch || this.launcher.isStopping()) return;
-    if (failingUrl && !isSameWebOrigin(failingUrl, this.pendingSwitch.origin)) return;
-    this.pendingSwitch = null;
+    if (this.launcher.isStopping()) return;
+    const outcome = applyHostSwitchFailure(
+      {
+        page: this.page,
+        homeLogin: this.homeLogin,
+        activeOrigin: this.activeOrigin,
+        pendingSwitch: this.pendingSwitch,
+      },
+      failingUrl,
+      this.mainWindow.getCurrentUrl(),
+      reason,
+    );
+    if (!outcome.handled) return;
+    this.pendingSwitch = outcome.pendingSwitch;
     this.mainWindow.emitEvent({
       type: "host-switch-failed",
-      reason: sanitizeHostSwitchFailureReason(reason),
+      reason: outcome.sanitizedReason ?? "Navigation failed",
     });
+    if (outcome.recoveryUrl) {
+      this.navigateMain(outcome.recoveryUrl);
+    }
   }
 
   private handleRenderProcessGone(): void {

@@ -6,6 +6,7 @@ import {
   applyHostRoute,
   classifyNewWindow,
   isSameWebOrigin,
+  registerManagedSessionPermissions,
   validHostRoute,
 } from "./security.js";
 
@@ -137,6 +138,13 @@ export class SessionWindowManager {
     this.byLabel.set(label, entry);
     this.byWebContentsId.set(wc.id, entry);
 
+    const disposePermissions = registerManagedSessionPermissions(wc.session, wc.id, () => ({
+      page: { kind: "web" },
+      homeLogin: this.options.getHomeLogin(),
+      activeOrigin: entry.originUrl,
+      isMainWindow: false,
+    }));
+
     wc.on("will-navigate", (event, navUrl) => {
       const decision = allowNavigation(
         { kind: "web" },
@@ -153,6 +161,26 @@ export class SessionWindowManager {
       if (decision === "browser") {
         void shell.openExternal(navUrl);
       }
+    });
+
+    wc.on("will-redirect", (event, navUrl, _isInPlace, isMainFrame) => {
+      const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event.isMainFrame;
+      if (!mainFrame) {
+        return;
+      }
+      const redirectUrl = typeof navUrl === "string" && navUrl.length > 0 ? navUrl : event.url;
+      const decision = allowNavigation(
+        { kind: "web" },
+        this.options.getHomeLogin(),
+        entry.originUrl,
+        null,
+        redirectUrl,
+      );
+      if (decision === "web" || decision === "web_preview_resource") {
+        this.options.onShortcutRelease(label);
+        return;
+      }
+      event.preventDefault();
     });
 
     wc.setWindowOpenHandler(({ url }) => {
@@ -187,6 +215,7 @@ export class SessionWindowManager {
     });
 
     win.on("closed", () => {
+      disposePermissions();
       this.byLabel.delete(label);
       this.byWebContentsId.delete(wc.id);
       this.options.onShortcutRelease(label);

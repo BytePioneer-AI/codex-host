@@ -165,6 +165,12 @@ describe("preload main-world bridge contract", () => {
     expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
     expect(win.__CODEXHOST_NATIVE_SHELL__).toBe(true);
     expect(win.__codexhostDesktopHostSwitcher).toBeDefined();
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).navigate).toBe(
+      "function",
+    );
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).returnHome).toBe(
+      "function",
+    );
     expect(win.__codexhostZoom).toBeDefined();
     expect(win.__codexhostNotifications).toBeDefined();
     expect(win.__codexhostDownloads).toBeDefined();
@@ -298,6 +304,15 @@ describe("preload main-world bridge contract", () => {
     expect(win.__DSH_HOST_PATHS__).toBeUndefined();
     expect(win.__codexhostSetDraftInMemory).toBeUndefined();
     expect(win.__codexhostDesktopHostSwitcher).toBeDefined();
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).getState).toBe(
+      "function",
+    );
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).returnHome).toBe(
+      "function",
+    );
+    expect(
+      (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).navigate,
+    ).toBeUndefined();
     expect(typeof (win.__codexhostWindows as Record<string, unknown>).openSession).toBe("function");
     expect((win.__codexhostWindows as Record<string, unknown>).allowForeground).toBeUndefined();
   });

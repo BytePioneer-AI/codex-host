@@ -17,6 +17,7 @@ import {
   classifyNewWindow,
   classifyOriginTier,
   embeddedUrl,
+  isAllowedShellPermission,
   isInPageSessionRoute,
   normalizeRegisteredOrigin,
   shouldDispatchInPageRoute,
@@ -191,6 +192,7 @@ describe("three-tier origin IPC permission matrix", () => {
   const homeLogin = "http://127.0.0.1:4400/?token=secret";
   const remoteOrigin = "https://remote-peer.example.com/";
   const homePrivilegedCommands: ShellIpcCommand[] = [
+    "host_switch_navigate",
     "window_allow_foreground",
     "window_set_memory_draft",
     "resolve_host_route_dispatch",
@@ -267,11 +269,145 @@ describe("three-tier origin IPC permission matrix", () => {
     for (const cmd of homePrivilegedCommands) {
       expect(authorizeIpcCommand(cmd, remoteUrl, remoteCtx).ok, `must block ${cmd}`).toBe(false);
     }
-    // Host switcher and window chrome remain allowed on active_web
+    // Host switch state / return home and window chrome remain allowed on active_web
     expect(authorizeIpcCommand("host_switch_state", remoteUrl, remoteCtx).ok).toBe(true);
+    expect(authorizeIpcCommand("host_switch_navigate", remoteUrl, remoteCtx).ok).toBe(false);
     expect(authorizeIpcCommand("host_switch_return_home", remoteUrl, remoteCtx).ok).toBe(true);
     expect(authorizeIpcCommand("window_zoom_step", remoteUrl, remoteCtx).ok).toBe(true);
     expect(authorizeIpcCommand("window_open_session", remoteUrl, remoteCtx).ok).toBe(true);
+  });
+
+  it("enforces strict home_web main-frame audio-only browser permissions", () => {
+    const homeCtx = {
+      page: { kind: "web" } as const,
+      homeLogin,
+      activeOrigin: null,
+      isMainWindow: true,
+    };
+    const remoteCtx = {
+      page: { kind: "web" } as const,
+      homeLogin,
+      activeOrigin: remoteOrigin,
+      isMainWindow: true,
+    };
+    const homeUrl = "http://127.0.0.1:4400/?session=s1";
+    const remoteUrl = "https://remote-peer.example.com/?session=r1";
+
+    // Local home_web main frame audio capture is allowed
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        details: {
+          isMainFrame: true,
+          requestingUrl: homeUrl,
+          securityOrigin: "http://127.0.0.1:4400",
+          mediaTypes: ["audio"],
+        },
+        context: homeCtx,
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: {
+          isMainFrame: true,
+          mediaType: "audio",
+        },
+        context: homeCtx,
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedShellPermission({
+        permission: "audioCapture",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: { isMainFrame: true },
+        context: homeCtx,
+      }),
+    ).toBe(true);
+
+    // Video, mixed audio+video, subframes, and non-media permissions are denied even on home_web
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        details: {
+          isMainFrame: true,
+          requestingUrl: homeUrl,
+          mediaTypes: ["video"],
+        },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        details: {
+          isMainFrame: true,
+          requestingUrl: homeUrl,
+          mediaTypes: ["audio", "video"],
+        },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: { isMainFrame: true, mediaType: "video" },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: { isMainFrame: false, mediaTypes: ["audio"] },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "geolocation",
+        pageUrl: homeUrl,
+        requestingOrigin: "http://127.0.0.1:4400",
+        details: { isMainFrame: true },
+        context: homeCtx,
+      }),
+    ).toBe(false);
+
+    // Remote Peer active_web is denied all media permissions
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: remoteUrl,
+        requestingOrigin: "https://remote-peer.example.com",
+        details: {
+          isMainFrame: true,
+          requestingUrl: remoteUrl,
+          mediaTypes: ["audio"],
+        },
+        context: remoteCtx,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedShellPermission({
+        permission: "media",
+        pageUrl: remoteUrl,
+        requestingOrigin: "https://remote-peer.example.com",
+        details: {
+          isMainFrame: true,
+          mediaType: "audio",
+        },
+        context: remoteCtx,
+      }),
+    ).toBe(false);
   });
 
   it("restricts session windows and rejects untrusted / userinfo / preview media frames", () => {

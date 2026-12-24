@@ -53,6 +53,9 @@ func runSelfUpdate(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&opts.BinaryPath, "binary-path", "", "override target binary path (defaults to current executable)")
 	fs.BoolVar(&opts.NoRestart, "no-restart", false, "replace binary without restarting the systemd service")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	_, err := relay.RunSelfUpdate(context.Background(), opts)

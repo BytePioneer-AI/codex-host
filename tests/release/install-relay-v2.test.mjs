@@ -986,5 +986,60 @@ ExecStart=${fakeBinPath} --listen 127.0.0.1:9090 --data-dir /opt/relay-data --pu
     );
     expect(missingUnit.status).toBe(1);
     expect(missingUnit.stderr).toContain("not found");
+
+    // Verifies real main --upgrade fails cleanly when SERVICE_FILE is missing (no bash arithmetic syntax error)
+    const unameStub = path.join(binDir, "uname");
+    await writeFile(
+      unameStub,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "-s" ]]; then echo Linux; exit 0; fi
+if [[ "\${1:-}" == "-m" ]]; then echo x86_64; exit 0; fi
+exit 0
+`,
+      "utf8",
+    );
+    await chmodAsync(unameStub, 0o755);
+    const idStub = path.join(binDir, "id");
+    await writeFile(
+      idStub,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "-u" ]]; then echo 0; exit 0; fi
+/usr/bin/id "$@"
+`,
+      "utf8",
+    );
+    await chmodAsync(idStub, 0o755);
+    const mainMissingUnit = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      SERVICE_FILE="${fakeServiceFile}"
+      main --upgrade`,
+      { binDir },
+    );
+    expect(mainMissingUnit.status).toBe(1);
+    expect(mainMissingUnit.stderr).toContain(`Existing service file ${fakeServiceFile} not found.`);
+    expect(mainMissingUnit.stderr).not.toContain("syntax error");
+
+    // Verifies binary_supports_self_update requires exit code 0 from `self-update --help`
+    const helpFailBin = path.join(root, "codexhost-relay-v2-help-fail");
+    await writeFile(
+      helpFailBin,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "self-update" && "\${2:-}" == "--help" ]]; then
+  echo "Usage of codexhost-relay-v2 self-update:" >&2
+  exit 1
+fi
+exit 1
+`,
+      "utf8",
+    );
+    await chmodAsync(helpFailBin, 0o755);
+    const helpCheck = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      if binary_supports_self_update "${fakeBinPath}"; then echo "ok=1"; else echo "ok=0"; fi
+      if binary_supports_self_update "${helpFailBin}"; then echo "fail=1"; else echo "fail=0"; fi`,
+      { binDir },
+    );
+    expect(helpCheck.status, helpCheck.stderr).toBe(0);
+    expect(helpCheck.stdout.trim().split("\n")).toEqual(["ok=1", "fail=0"]);
   });
 });

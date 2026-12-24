@@ -484,6 +484,114 @@ func TestSelfUpdateSuccessAndRollbackOnUnhealthyRestart(t *testing.T) {
 			t.Fatalf("systemctl calls = %v, want %v", commands, wantCmds)
 		}
 	})
+
+	t.Run("rolls back when Restart=always crash-loops and NRestarts increases while is-active stays active", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		binPath := filepath.Join(tmpDir, "codexhost-relay-v2")
+		origPayload := makeFakeRelayScript("0.53.0")
+		if err := os.WriteFile(binPath, origPayload, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate an old NRestarts=4 before restart, reset to 0 on restart, then crash-loop to 2
+		// inside the verification window while is-active happens to return 0.
+		nRestartSeq := []string{"4", "0", "2"}
+		showIdx := 0
+		var commands []string
+		res, err := RunSelfUpdate(context.Background(), SelfUpdateOptions{
+			CurrentVersion:    "0.53.0",
+			ManifestURL:       srv.URL + "/latest.json",
+			BinaryPath:        binPath,
+			ServiceName:       "codexhost-relay-v2",
+			AllowedHosts:      []string{parsed.Hostname()},
+			AllowInsecureHTTP: true,
+			MinBinaryBytes:    1,
+			VerifyDelay:       10 * time.Millisecond,
+			GOOS:              "linux",
+			GOARCH:            "arm64",
+			IsContainer:       func() bool { return false },
+			IsSystemdActive:   func() bool { return true },
+			RunSystemctl: func(ctx context.Context, args ...string) error {
+				commands = append(commands, strings.Join(args, " "))
+				return nil
+			},
+			RunSystemctlOutput: func(ctx context.Context, args ...string) (string, error) {
+				commands = append(commands, strings.Join(args, " "))
+				if showIdx >= len(nRestartSeq) {
+					return nRestartSeq[len(nRestartSeq)-1], nil
+				}
+				val := nRestartSeq[showIdx]
+				showIdx++
+				return val, nil
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "NRestarts") || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("expected NRestarts rollback error, got: %v", err)
+		}
+		if res.Updated || !res.RolledBack {
+			t.Fatalf("expected RolledBack=true and Updated=false, got: %+v", res)
+		}
+		gotBin, err := os.ReadFile(binPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(gotBin, origPayload) {
+			t.Fatalf("binary was not restored from .bak on NRestarts rollback")
+		}
+		wantCmds := []string{
+			"show -p NRestarts --value codexhost-relay-v2.service",
+			"restart codexhost-relay-v2.service",
+			"show -p NRestarts --value codexhost-relay-v2.service",
+			"is-active --quiet codexhost-relay-v2.service",
+			"show -p NRestarts --value codexhost-relay-v2.service",
+			"restart codexhost-relay-v2.service",
+		}
+		if strings.Join(commands, "|") != strings.Join(wantCmds, "|") {
+			t.Fatalf("systemctl calls = %v, want %v", commands, wantCmds)
+		}
+	})
+
+	t.Run("rolls back immediately when NRestarts grows during systemctl restart", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		binPath := filepath.Join(tmpDir, "codexhost-relay-v2")
+		origPayload := makeFakeRelayScript("0.53.0")
+		if err := os.WriteFile(binPath, origPayload, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		nRestartSeq := []string{"0", "1"}
+		showIdx := 0
+		res, err := RunSelfUpdate(context.Background(), SelfUpdateOptions{
+			CurrentVersion:    "0.53.0",
+			ManifestURL:       srv.URL + "/latest.json",
+			BinaryPath:        binPath,
+			ServiceName:       "codexhost-relay-v2",
+			AllowedHosts:      []string{parsed.Hostname()},
+			AllowInsecureHTTP: true,
+			MinBinaryBytes:    1,
+			VerifyDelay:       10 * time.Millisecond,
+			GOOS:              "linux",
+			GOARCH:            "arm64",
+			IsContainer:       func() bool { return false },
+			IsSystemdActive:   func() bool { return true },
+			RunSystemctl: func(ctx context.Context, args ...string) error {
+				return nil
+			},
+			RunSystemctlOutput: func(ctx context.Context, args ...string) (string, error) {
+				val := nRestartSeq[showIdx]
+				if showIdx < len(nRestartSeq)-1 {
+					showIdx++
+				}
+				return val, nil
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "restarted during restart") || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("expected immediate restart rollback error, got: %v", err)
+		}
+		if res.Updated || !res.RolledBack {
+			t.Fatalf("expected RolledBack=true and Updated=false, got: %+v", res)
+		}
+	})
 }
 
 func TestSelfUpdateManifestFallbackAndVersionSelfCheckMismatch(t *testing.T) {

@@ -1357,7 +1357,7 @@ main() {
     die "curl is required. Install curl and retry."
   fi
 
-  if (( UPGRADE == 1 && ! -f "${SERVICE_FILE}" )); then
+  if (( UPGRADE == 1 )) && [[ ! -f "${SERVICE_FILE}" ]]; then
     die "Existing service file ${SERVICE_FILE} not found. Run without --upgrade for a fresh installation."
   fi
 

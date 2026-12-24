@@ -3315,16 +3315,20 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
     assert.equal(relay.access.appVersion, "0.60.0");
 
-    // Reconnecting clears stale server version so a timed-out /v2/info after upgrade won't show old prompts.
+    // Reconnecting clears stale server version and notifies listeners so a timed-out /v2/info after upgrade won't show old prompts.
     capturedOpts.connecting("unreachable");
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(stateChanges, 2);
+    // Repeated connecting while version is already cleared does not emit redundant notifications.
+    capturedOpts.connecting("unreachable");
+    assert.equal(stateChanges, 2);
     capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
     assert.equal(relay.access.v2CustomServerVersion, undefined);
 
     // Fresh async /v2/info updates version and fires onStateChanged without blocking registration.
     capturedOpts.serverVersionUpdated?.("0.54.0");
     assert.equal(relay.access.v2CustomServerVersion, "0.54.0");
-    assert.equal(stateChanges, 2);
+    assert.equal(stateChanges, 3);
 
     // Closing clears live server version.
     relay.close();
@@ -3377,12 +3381,15 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     assert.ok(capturedOpts);
     capturedOpts.connecting("unreachable");
     assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(stateChanges, 1);
+    capturedOpts.connecting("unreachable");
+    assert.equal(stateChanges, 1);
     capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
     assert.equal(relay.access.v2CustomServerVersion, undefined);
 
     capturedOpts.serverVersionUpdated?.("0.55.0");
     assert.equal(relay.access.v2CustomServerVersion, "0.55.0");
-    assert.equal(stateChanges, 1);
+    assert.equal(stateChanges, 2);
   });
 
   it("never projects v2CustomServerVersion in official Relay v2 mode", async (t) => {

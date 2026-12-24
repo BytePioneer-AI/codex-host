@@ -1359,6 +1359,7 @@ export class RemoteRelay {
       ) => {
         if (!isCurrent()) return;
         this.clearV2OptimizeTimer();
+        const hadCustomServerVersion = this.v2CustomServerVersion !== undefined;
         this.v2CustomServerVersion = undefined;
         this.state = {
           status: "connecting",
@@ -1367,6 +1368,9 @@ export class RemoteRelay {
           ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
           ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
         };
+        if (hadCustomServerVersion) {
+          this.v2Options?.onStateChanged?.();
+        }
       },
       registered: ({ hostId, quotaDraining, quotaExceeded }) => {
         if (!isCurrent()) return;
@@ -1666,8 +1670,12 @@ export class RemoteRelay {
           pending.serverVersion = undefined;
           pending.state = nextState;
         } else if (isPromotedActive()) {
+          const hadCustomServerVersion = this.v2CustomServerVersion !== undefined;
           this.v2CustomServerVersion = undefined;
           this.state = nextState;
+          if (hadCustomServerVersion) {
+            this.v2Options?.onStateChanged?.();
+          }
         }
       },
       registered: ({ hostId, quotaDraining, quotaExceeded }) => {

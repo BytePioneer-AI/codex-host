@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionCard } from "../src/client/ConnectionCard.tsx";
+import { ConnectDevicesSection } from "../src/client/ConnectDevicesSection.tsx";
 import { resetRelayHealthHistoryCache } from "../src/client/OfficialRelayNodesPanel.tsx";
 import {
   RelayControl,
@@ -12,7 +13,9 @@ import {
 import {
   ConnectDevicesAdapterProvider,
   webConnectDevicesHostAdapter,
+  type ConnectDevicesHostAdapter,
 } from "../src/client/connect-devices-host-adapter.ts";
+import { dispatchRelayStateChanged } from "../src/client/relay-migration-events.ts";
 import {
   resolveRemotePeerUpgradeDisplay,
   upgradePhaseLabel,
@@ -1289,5 +1292,168 @@ describe("Self-hosted Relay v2 outdated version gentle hint", () => {
     // Official mode never shows the self-hosted hint even if fields are present.
     renderControl("official", { v2CustomServerVersion: "0.53.0", appVersion: "0.60.0" });
     expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+  });
+});
+
+describe("ConnectDevicesSection response sequencing", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+  });
+
+  it("ignores stale relay-state-changed reads after token regeneration commits and after adapter changes", async () => {
+    const makeState = (secret: string) => ({
+      secret,
+      lastUsedAt: null,
+      networkUrls: [],
+      tailscale: { status: "not-installed" as const },
+    });
+
+    let resolveStaleEventRead!: (value: ReturnType<typeof makeState>) => void;
+    let markRegenerated!: () => void;
+    const regenerated = new Promise<void>((resolve) => {
+      markRegenerated = resolve;
+    });
+    let getCall = 0;
+    const copyText = vi.fn(async () => {});
+
+    const adapter1: ConnectDevicesHostAdapter = {
+      ...webConnectDevicesHostAdapter,
+      copyText,
+      runTokenRenewal: async (operation) => {
+        await operation();
+        markRegenerated();
+      },
+      readAuthStatus: async () => ({ authenticated: true, local: true }),
+      remotePeers: {
+        ...webConnectDevicesHostAdapter.remotePeers,
+        list: async () => ({ peers: [] }),
+      },
+      accessToken: {
+        ...webConnectDevicesHostAdapter.accessToken,
+        get: () => {
+          getCall += 1;
+          if (getCall === 1) return Promise.resolve(makeState("initial-secret"));
+          return new Promise((resolve) => {
+            resolveStaleEventRead = resolve;
+          });
+        },
+        regenerate: async () => makeState("regenerated-secret"),
+      },
+    };
+
+    const t = ((key: string) => zh[key as keyof typeof zh] ?? key) as Parameters<
+      typeof ConnectDevicesSection
+    >[0]["t"];
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(createElement(ConnectDevicesSection, { adapter: adapter1, t }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Trigger an event-driven refresh whose response stays pending across regeneration.
+    act(() => {
+      dispatchRelayStateChanged();
+    });
+    expect(getCall).toBe(2);
+
+    // Open regenerate confirmation modal and confirm.
+    const buttons = [...container.querySelectorAll("button")];
+    const openRegen = buttons.find((btn) =>
+      btn.textContent?.includes(zh["connectDevices.regenerate"]),
+    );
+    expect(openRegen).toBeTruthy();
+    await act(async () => {
+      openRegen!.click();
+      await Promise.resolve();
+    });
+    const confirmBtn = [...document.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === zh["connectDevices.regenerateConfirm"],
+    );
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => {
+      confirmBtn!.click();
+      await regenerated;
+      await Promise.resolve();
+    });
+
+    // Now resolve the older event-driven read with the old token.
+    await act(async () => {
+      resolveStaleEventRead(makeState("stale-old-secret"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const copyBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes(zh["connectDevices.copyToken"]),
+    );
+    expect(copyBtn).toBeTruthy();
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(copyText).toHaveBeenLastCalledWith("regenerated-secret");
+
+    // Switching adapter invalidates any in-flight event-driven read from the previous adapter.
+    let resolveOldAdapterRead!: (value: ReturnType<typeof makeState>) => void;
+    const adapter2: ConnectDevicesHostAdapter = {
+      ...adapter1,
+      accessToken: {
+        ...adapter1.accessToken,
+        get: () =>
+          new Promise((resolve) => {
+            resolveOldAdapterRead = resolve;
+          }),
+      },
+    };
+    await act(async () => {
+      root!.render(createElement(ConnectDevicesSection, { adapter: adapter2, t }));
+      await Promise.resolve();
+    });
+    act(() => {
+      dispatchRelayStateChanged();
+    });
+    const adapter3: ConnectDevicesHostAdapter = {
+      ...adapter1,
+      accessToken: {
+        ...adapter1.accessToken,
+        get: async () => makeState("adapter3-secret"),
+      },
+    };
+    await act(async () => {
+      root!.render(createElement(ConnectDevicesSection, { adapter: adapter3, t }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveOldAdapterRead(makeState("adapter2-stale-secret"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const copyBtn3 = [...container.querySelectorAll("button")].find(
+      (btn) =>
+        btn.textContent?.includes(zh["connectDevices.copyToken"]) ||
+        btn.textContent?.includes(zh["connectDevices.copied"]),
+    );
+    expect(copyBtn3).toBeTruthy();
+    await act(async () => {
+      copyBtn3!.click();
+      await Promise.resolve();
+    });
+    expect(copyText).toHaveBeenLastCalledWith("adapter3-secret");
   });
 });

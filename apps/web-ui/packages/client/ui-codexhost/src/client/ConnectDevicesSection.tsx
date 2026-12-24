@@ -4,6 +4,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -156,7 +157,27 @@ function ShareThisComputerPanel({
   const [tokenCopied, setTokenCopied] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const helpPanelId = useId();
-  const restored = useCallback((data: WebAccessState) => setView({ kind: "ready", data }), []);
+  const requestSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+  const restored = useCallback((data: WebAccessState) => {
+    appliedSeqRef.current = ++requestSeqRef.current;
+    setView({ kind: "ready", data });
+  }, []);
+  const applyIfLatest = useCallback((seq: number, data: WebAccessState) => {
+    if (seq > appliedSeqRef.current) {
+      appliedSeqRef.current = seq;
+      setView({ kind: "ready", data });
+    }
+  }, []);
+  const readLatest = useCallback(() => {
+    const seq = ++requestSeqRef.current;
+    void adapter.accessToken.get().then(
+      (data) => {
+        applyIfLatest(seq, data);
+      },
+      () => undefined,
+    );
+  }, [adapter, applyIfLatest]);
   const restart = useDirectRestart(restored, t("connectDevices.restartTimeout"));
   const working = busy || restart.target !== null;
 
@@ -168,6 +189,7 @@ function ShareThisComputerPanel({
 
   useEffect(() => {
     const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
     void adapter
       .readAuthStatus(controller.signal)
       .then((status) => {
@@ -176,10 +198,11 @@ function ShareThisComputerPanel({
       .catch(() => undefined);
     void adapter.accessToken.get().then(
       (data) => {
-        if (!controller.signal.aborted) setView({ kind: "ready", data });
+        if (!controller.signal.aborted) applyIfLatest(seq, data);
       },
       (cause: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq <= appliedSeqRef.current) return;
+        if (seq !== requestSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
           onWebNotRunning?.();
           return;
@@ -188,9 +211,10 @@ function ShareThisComputerPanel({
       },
     );
     return () => {
+      appliedSeqRef.current = ++requestSeqRef.current;
       controller.abort();
     };
-  }, [adapter, onWebNotRunning]);
+  }, [adapter, applyIfLatest, onWebNotRunning]);
   const relayState = view.kind === "ready" ? view.data.relay?.state : undefined;
   const relaySettling = relayState !== undefined && relayPreparing(relayState);
   const connectedLegacyRelayV1 =
@@ -225,18 +249,19 @@ function ShareThisComputerPanel({
     if (!relaySettling) return;
     // Registration and the first certificate finish in the background; follow them until they settle.
     const timer = setTimeout(() => {
-      void adapter.accessToken.get().then(restored, () => undefined);
+      readLatest();
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [adapter, relaySettling, view, restored]);
+  }, [relaySettling, view, readLatest]);
   useEffect(() => {
     return subscribeRelayStateChanged(() => {
-      void adapter.accessToken.get().then(restored, () => undefined);
+      readLatest();
     });
-  }, [adapter, restored]);
+  }, [readLatest]);
   const refresh = async (): Promise<WebAccessState> => {
+    const seq = ++requestSeqRef.current;
     const data = await adapter.accessToken.get();
-    restored(data);
+    applyIfLatest(seq, data);
     return data;
   };
   const run = async (action: () => Promise<void>): Promise<void> => {

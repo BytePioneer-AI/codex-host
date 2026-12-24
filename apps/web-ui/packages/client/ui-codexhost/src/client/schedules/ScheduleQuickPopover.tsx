@@ -249,12 +249,12 @@ export function ScheduleQuickPopover({
 
       <div className={css.footer}>
         {state.status !== "unsupported" && (
-          <Button variant="tinted" onClick={handleCreate}>
-            <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
+          <Button variant="outline" size="sm" className={css.createBtn} onClick={handleCreate}>
+            <Plus size={13} strokeWidth={1.7} aria-hidden="true" />
             <span>{newLabel}</span>
           </Button>
         )}
-        <Button variant="ghost" onClick={handleOpenAll}>
+        <Button variant="ghost" size="sm" className={css.manageAllBtn} onClick={handleOpenAll}>
           {t("quick.manageAll")}
         </Button>
       </div>

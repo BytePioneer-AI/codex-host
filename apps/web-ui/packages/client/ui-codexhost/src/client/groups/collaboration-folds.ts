@@ -243,6 +243,41 @@ export function resolveNewlyFoldedVisibleIds(
   return protectedIds;
 }
 
+export interface TopInViewAnchor {
+  readonly messageId: string;
+  readonly offsetInRow: number;
+}
+
+/** Capture the topmost message currently intersecting the scroll viewport and its pixel offset. */
+export function readTopInViewAnchor(
+  displayMessages: readonly GroupMessage[],
+  scrollEl: HTMLElement | null,
+  virtualizer: {
+    getVirtualItems: () => readonly {
+      readonly index: number;
+      readonly start: number;
+      readonly end: number;
+    }[];
+    getMeasurements?: () => readonly {
+      readonly index: number;
+      readonly start: number;
+      readonly end: number;
+    }[];
+  },
+): TopInViewAnchor | null {
+  if (scrollEl === null || displayMessages.length === 0) return null;
+  const offset = scrollEl.scrollTop;
+  const items = virtualizer.getMeasurements?.() ?? virtualizer.getVirtualItems();
+  for (const item of items) {
+    if (item.end <= offset) continue;
+    const row = displayMessages[item.index];
+    if (row !== undefined) {
+      return { messageId: row.messageId, offsetInRow: Math.max(0, offset - item.start) };
+    }
+  }
+  return null;
+}
+
 /** Return candidate message IDs currently intersecting the timeline viewport (or saved anchor). */
 export function readInViewMessageIds(
   candidateIds: ReadonlySet<string>,

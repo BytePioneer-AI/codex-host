@@ -11595,3 +11595,49 @@ it("wakes members of a lightweight room with only the messages routed to them", 
   await answer(await started(qa!.threadId, qaTurn1), 2, "done");
   expect(await inputOf(2, 1)).toMatch(/open question[\s\S]*open answer[\s\S]*follow up/u);
 });
+
+it("retains a muted fixed default member in lightweight recipientMemberIds without waking while muted", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    ["Lead", "Worker"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  // Set non-leader Worker as the fixed default member and mute them.
+  await call(GROUPS_UPDATE_METHOD, { roomId, unmentionedMemberId: worker!.memberId });
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "muted",
+  });
+
+  // Unmentioned message during mute must record Worker as recipient without waking them.
+  await post(roomId, "context while muted");
+  const messagesAfterMutePost = await read(roomId);
+  expect(messagesAfterMutePost.at(-1)?.recipientMemberIds).toEqual([worker!.memberId]);
+  const mutedSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  expect(mutedSnap.ok && mutedSnap.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(worker!.memberId);
+
+  // Unmute Worker and post another unmentioned message; Worker wakes with both messages in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "active",
+  });
+  await post(roomId, "wake after unmute");
+  const turn = await started(worker!.threadId);
+  await answer(turn, 1, "received both");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const input = snapshot.value.turns[0]?.input[0]?.text;
+  expect(input).toContain("context while muted");
+  expect(input).toContain("wake after unmute");
+});

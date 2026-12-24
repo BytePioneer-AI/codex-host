@@ -3884,7 +3884,20 @@ export class GroupRoomHost {
                   ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
                   : [];
     }
-    const recipientMemberIds = lightweightRecipientMemberIds(room, targets);
+    const recipientMemberIds = lightweightRecipientMemberIds({
+      room,
+      senderMemberId: sender?.memberId,
+      isAgentSender,
+      isPrivateUserMessage,
+      isPrivateAgentReply,
+      privateTargetIds: privateTargets.map((m) => m.memberId),
+      mentionAll,
+      namedMemberIds: named,
+      hasExplicitTarget,
+      replyToSeq: input.replyToSeq,
+      replyWake: input.replyWake,
+      replyTargetMemberId: replyTargetMember?.memberId,
+    });
     if (isAgentSender && !isPrivateAgentReply) {
       if (hasGroupNoReplyDirective(content)) {
         targets = [];

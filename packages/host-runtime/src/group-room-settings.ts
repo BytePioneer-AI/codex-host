@@ -39,12 +39,62 @@ export function initialGroupRoomOptionalSettings(
   };
 }
 
-/** Captured before delivery filters: a blocked or silenced target was still addressed. */
+export interface LightweightRecipientInput {
+  readonly room: Pick<
+    GroupRoom,
+    | "lightweightMode"
+    | "leaderMemberId"
+    | "unmentionedMemberId"
+    | "unmentionedPolicy"
+    | "lastSpeakerMemberId"
+    | "members"
+  >;
+  readonly senderMemberId: string | undefined;
+  readonly isAgentSender: boolean;
+  readonly isPrivateUserMessage: boolean;
+  readonly isPrivateAgentReply: boolean;
+  readonly privateTargetIds: readonly string[];
+  readonly mentionAll: boolean;
+  readonly namedMemberIds: ReadonlySet<string>;
+  readonly hasExplicitTarget: boolean;
+  readonly replyToSeq: number | undefined;
+  readonly replyWake: boolean | undefined;
+  readonly replyTargetMemberId: string | undefined;
+}
+
+/**
+ * Captured before active-only wake and delivery filters: a muted, blocked, or silenced member
+ * addressed by mention or default room routing still receives the message in context once later
+ * woken (without waking while muted).
+ */
 export function lightweightRecipientMemberIds(
-  room: Pick<GroupRoom, "lightweightMode" | "leaderMemberId">,
-  targets: readonly Pick<GroupMember, "memberId">[],
+  input: LightweightRecipientInput,
 ): string[] | undefined {
-  return room.lightweightMode === true && room.leaderMemberId !== undefined
-    ? targets.map((m) => m.memberId)
-    : undefined;
+  const { room } = input;
+  if (room.lightweightMode !== true || room.leaderMemberId === undefined) return undefined;
+  if (input.isPrivateAgentReply) return [];
+  if (input.isPrivateUserMessage) return [...input.privateTargetIds];
+
+  const present = room.members.filter(
+    (m) => m.status !== "removed" && m.memberId !== input.senderMemberId,
+  );
+  let addressed = present.filter((m) => input.mentionAll || input.namedMemberIds.has(m.memberId));
+  if (input.senderMemberId !== undefined && input.senderMemberId !== room.leaderMemberId) {
+    addressed = addressed.filter((m) => m.memberId === room.leaderMemberId);
+  }
+  if (!input.isAgentSender && !input.hasExplicitTarget) {
+    addressed =
+      input.replyToSeq !== undefined && input.replyWake === false
+        ? []
+        : input.replyTargetMemberId !== undefined
+          ? present.filter((m) => m.memberId === input.replyTargetMemberId)
+          : room.unmentionedMemberId !== undefined
+            ? present.filter((m) => m.memberId === room.unmentionedMemberId)
+            : room.unmentionedPolicy === "all"
+              ? present
+              : room.unmentionedPolicy === "last_speaker"
+                ? present.filter((m) => m.memberId === room.lastSpeakerMemberId)
+                : [];
+  }
+  return addressed.map((m) => m.memberId);
 }

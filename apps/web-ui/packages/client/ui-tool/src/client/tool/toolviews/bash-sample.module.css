@@ -187,6 +187,22 @@
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
 }
 
+.root[data-wrap-summary] {
+  height: auto;
+  align-items: flex-start;
+  min-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+
+.root[data-wrap-summary] .leading {
+  margin-top: 4px;
+}
+
+.root[data-wrap-summary] .summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
 /* Error row's collapsed summary: the failure's first line in the error color. */
 .errorSummary {
   color: var(--dsw-alias-state-error-primary);

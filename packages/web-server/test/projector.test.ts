@@ -213,7 +213,7 @@ describe("TurnProjector", () => {
     };
     const text = defined(resultData.message.content[0]).text;
     assert.equal(text, "a\nb\n\n[exit code: 2]");
-    assert.deepEqual(resultData.meta, { cwd: "/w" });
+    assert.deepEqual(resultData.meta, { cwd: "/w", commandExitCode: 2 });
     assert.deepEqual(result.sourceEventSeqs, [
       defined(log.events.find((event) => event.type === "tool/call")).seq,
     ]);

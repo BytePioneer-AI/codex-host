@@ -34,6 +34,7 @@ export type HostItem =
       type: "commandExecution";
       itemId: string;
       command: string;
+      commandActions?: readonly { kind: "read" | "search" | "directory"; target: string }[];
       cwd?: string;
       output?: string;
       exitCode?: number | null;
@@ -852,15 +853,26 @@ export class TurnProjector {
             this.options.cwd,
           )
         : undefined;
+    const commandMeta =
+      item.type === "commandExecution"
+        ? {
+            ...(commandCwd === undefined ? {} : { cwd: commandCwd }),
+            ...(item.exitCode != null && item.exitCode !== 0
+              ? { commandExitCode: item.exitCode }
+              : item.commandActions
+                ? { commandActions: item.commandActions }
+                : {}),
+          }
+        : undefined;
     const meta =
       item.type === "fileChange"
         ? { diffs: item.changes.map(diffTexts) }
         : item.type === "toolExecution" && item.browserUse
           ? { browserUse: true }
           : item.type === "commandExecution"
-            ? commandCwd === undefined
-              ? undefined
-              : { cwd: commandCwd }
+            ? commandMeta && Object.keys(commandMeta).length
+              ? commandMeta
+              : undefined
             : isError
               ? undefined
               : editMeta(tool.name, tool.args);

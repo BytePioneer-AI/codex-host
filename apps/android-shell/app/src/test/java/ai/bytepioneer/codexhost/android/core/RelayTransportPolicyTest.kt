@@ -381,4 +381,78 @@ class RelayTransportPolicyTest {
             )
         }
     }
+
+    @Test fun `persists and restores validated official catalog with 7-day ttl while keeping self-hosted isolated`() {
+        val officialEntry = Origin.parse("https://app.chost.dev")!!
+        val officialRelay = Origin.parse("https://ws.chost.dev")!!
+        val validPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
+        var stored: CachedOfficialCatalog? = null
+        val store = object : OfficialCatalogStore {
+            override fun load(): CachedOfficialCatalog? = stored
+            override fun save(bodyText: String, savedAtMillis: Long) {
+                stored = CachedOfficialCatalog(bodyText, savedAtMillis)
+            }
+        }
+        var clockMs = 1_700_000_000_000L
+        val catalogJson = """
+            {
+              "nodes": [
+                {"id": "hk-1", "url": "https://hk-1.n.chost.dev", "tier": "official", "healthy": true}
+              ],
+              "pinnedNodes": [
+                {"id": "cn-1", "url": "https://8.8.8.10:28443", "pin": "$validPin", "tier": "official", "healthy": true},
+                {"id": "bad-lan", "url": "https://192.168.1.5:28443", "pin": "$validPin", "tier": "official", "healthy": true}
+              ]
+            }
+        """.trimIndent()
+
+        val initialPolicy = RelayTransportPolicy(
+            entryOrigin = officialEntry,
+            pairedRelayOrigin = officialRelay,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
+        )
+        initialPolicy.startSession()
+        val req = initialPolicy.beginCatalogRequest()
+        assertTrue(initialPolicy.ingestOfficialNodesJson(catalogJson, req))
+        assertNotNull(stored)
+
+        // Cold start within 7-day TTL restores authorized official nodes & valid public pinned IP nodes.
+        clockMs += RelayTransportPolicy.CATALOG_CACHE_TTL_MS - 60_000L
+        val restoredPolicy = RelayTransportPolicy(
+            entryOrigin = officialEntry,
+            pairedRelayOrigin = officialRelay,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
+        )
+        assertNotNull(restoredPolicy.authorizeOpenWebSocket("wss://hk-1.n.chost.dev/v2/connect/host1"))
+        assertNotNull(restoredPolicy.authorizeOpenWebSocket("wss://8.8.8.10:28443/v2/connect/host1", validPin))
+        assertNull(restoredPolicy.authorizeOpenWebSocket("wss://8.8.8.10:28443/v2/connect/host1", null))
+        assertNull(restoredPolicy.authorizeOpenWebSocket("wss://192.168.1.5:28443/v2/connect/host1", validPin))
+
+        // Self-hosted entry never inherits persisted official catalog entries.
+        val selfEntry = Origin.parse("https://relay.example.com")!!
+        val selfPolicy = RelayTransportPolicy(
+            entryOrigin = selfEntry,
+            pairedRelayOrigin = selfEntry,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
+        )
+        assertNull(selfPolicy.authorizeOpenWebSocket("wss://hk-1.n.chost.dev/v2/connect/host1"))
+
+        // Expired catalog (> 7 days) is ignored on cold start.
+        clockMs += 120_000L
+        val expiredPolicy = RelayTransportPolicy(
+            entryOrigin = officialEntry,
+            pairedRelayOrigin = officialRelay,
+            pairedRelayPin = null,
+            catalogStore = store,
+            nowMillis = { clockMs },
+        )
+        assertNull(expiredPolicy.authorizeOpenWebSocket("wss://hk-1.n.chost.dev/v2/connect/host1"))
+        assertNull(expiredPolicy.authorizeOpenWebSocket("wss://8.8.8.10:28443/v2/connect/host1", validPin))
+    }
 }

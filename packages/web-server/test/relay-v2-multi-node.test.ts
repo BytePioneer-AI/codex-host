@@ -330,6 +330,23 @@ describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
       "https://eu-1.n.chost.dev",
     ]);
 
+    // P0-8: Official *.n.chost.dev node completely removed from nodes.json still discovers
+    // current healthy official siblings, while self-hosted/pinned/insecure URLs return [].
+    const removedOldCatalog: RelayV2DirectoryNode[] = [
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    assert.deepEqual(findSiblingRelayV2Nodes("https://hk-1.n.chost.dev", removedOldCatalog), [
+      "https://jp-1.n.chost.dev",
+    ]);
+    assert.deepEqual(
+      findSiblingRelayV2Nodes("https://hk-1.n.chost.dev", removedOldCatalog, {
+        pin: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+      }),
+      [],
+    );
+    assert.deepEqual(findSiblingRelayV2Nodes("http://hk-1.n.chost.dev", removedOldCatalog), []);
+
     // Private self-hosted relay never probes public directory nodes.
     assert.deepEqual(findSiblingRelayV2Nodes("https://relay.private.example", catalog), []);
   });
@@ -2549,6 +2566,87 @@ describe("PeerRelayV2Tunnel & PeerHostManager P1 fixes", () => {
         new Promise<void>((r) => peerLocalHttp.close(() => r())),
       ]);
       cleanup();
+    }
+  });
+
+  it("caps primary blackhole timeout and prefetches sibling directory so Peer failover succeeds within budget (P1-7)", async () => {
+    const hostId = "dddddddddddddddddddddddddd";
+    const token = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    // Primary relay accepts WebSocket but never sends `paired` (simulates network blackhole).
+    const blackholeSockets = new Set<import("ws").WebSocket>();
+    const blackholeWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    blackholeWss.on("connection", (ws) => {
+      blackholeSockets.add(ws);
+      ws.on("close", () => blackholeSockets.delete(ws));
+    });
+
+    // Healthy sibling completes pairing + E2EE handshake promptly.
+    const siblingWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    siblingWss.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "paired" }));
+      ws.once("message", (data, isBinary) => {
+        if (!isBinary) return;
+        const raw = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+        const hs = completeServerHandshake({
+          clientHelloFrame: raw,
+          hostId,
+          pskCandidates: [token],
+          appVersion: "0.60.0",
+        });
+        ws.send(hs.serverHelloFrame, { binary: true });
+      });
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => blackholeWss.once("listening", () => r())),
+      new Promise<void>((r) => siblingWss.once("listening", () => r())),
+    ]);
+    const primaryUrl = `http://127.0.0.1:${(blackholeWss.address() as { port: number }).port}`;
+    const siblingUrl = `http://127.0.0.1:${(siblingWss.address() as { port: number }).port}`;
+
+    let resolvedAt = 0;
+    let switchedTo = "";
+    const startedAt = Date.now();
+    // Simulate default 15s handshake vs 18s budget scaled down 15x (1000ms handshake, 1200ms budget):
+    // without capping primary to half the budget, primary would burn 1000ms + 250ms catalog fetch > 1200ms.
+    const tunnel = new PeerRelayV2Tunnel({
+      relayUrl: primaryUrl,
+      hostId,
+      token,
+      allowLoopback: true,
+      handshakeTimeoutMs: 1_000,
+      failoverBudgetMs: 1_200,
+      keepaliveIntervalMs: 0,
+      resolveFallbackRelayUrls: async (failed) => {
+        assert.equal(failed, primaryUrl);
+        await new Promise((r) => setTimeout(r, 250));
+        resolvedAt = Date.now();
+        return [siblingUrl];
+      },
+      onRelayUrlChanged: (nextUrl) => {
+        switchedTo = nextUrl;
+      },
+    });
+
+    try {
+      await tunnel.ensureConnected();
+      const elapsedMs = Date.now() - startedAt;
+      assert.equal(tunnel.connected, true);
+      assert.equal(tunnel.currentRelayUrl, siblingUrl);
+      assert.equal(switchedTo, siblingUrl);
+      assert.ok(resolvedAt > 0, "expected fallback catalog resolver to run");
+      assert.ok(
+        elapsedMs < 1_150,
+        `expected failover to finish within budget with capped primary + parallel prefetch, took ${elapsedMs}ms`,
+      );
+    } finally {
+      tunnel.close();
+      for (const s of blackholeSockets) s.terminate();
+      await Promise.all([
+        new Promise<void>((r) => blackholeWss.close(() => r())),
+        new Promise<void>((r) => siblingWss.close(() => r())),
+      ]);
     }
   });
 });

@@ -123,7 +123,22 @@ internal class SessionWebActivity : NativeActivity() {
                 handleOfficialRelayHint(hostId, nextRelayUrl)
             }
         }
+
+        @JavascriptInterface
+        fun notifySessionReady(hostId: String?, relayUrl: String?) {
+            if (hostId.isNullOrBlank()) return
+            runOnUiThread {
+                if (isFinishing || isDestroyed || failed || revoked || web !== ownerWebView) return@runOnUiThread
+                handleRelaySessionReady(hostId, relayUrl.orEmpty())
+            }
+        }
     }
+
+    private data class StagedRelayV2Session(
+        val targetProfileId: String,
+        val relayV2: RelayV2Profile,
+        val token: String,
+    )
 
     private fun handleOfficialRelayHint(reportedHostId: String, nextRelayUrl: String) {
         if (failed || revoked) return
@@ -141,6 +156,15 @@ internal class SessionWebActivity : NativeActivity() {
             val updatedV2 = currentV2.copy(relayUrl = validatedUrl, pin = null)
             activeRelayV2 = updatedV2
             activeRelayOrigin = Origin.parse(validatedUrl)
+            stagedRelayV2?.let { staged ->
+                if (staged.targetProfileId == id) {
+                    stagedRelayV2 = staged.copy(relayV2 = updatedV2)
+                }
+            }
+        }
+        if (stagedRelayV2?.targetProfileId == id) {
+            // Defer persisting until E2EE handshake succeeds (notifySessionReady).
+            return
         }
         val targetProfileId = id
         val targetHostId = currentV2.hostId
@@ -162,6 +186,67 @@ internal class SessionWebActivity : NativeActivity() {
             ) {
                 TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
             }
+        }
+    }
+
+    private fun handleRelaySessionReady(reportedHostId: String, reportedRelayUrl: String) {
+        if (failed || revoked) return
+        val selected = origin ?: return
+        val currentV2 = activeRelayV2 ?: return
+        if (reportedHostId.trim() != currentV2.hostId) return
+
+        val cachedNodes = relayTransportBridge?.currentOfficialNodes().orEmpty()
+        val validatedOfficialUrl = if (reportedRelayUrl.isNotBlank()) {
+            RelayTransportPolicy.validateOfficialRelayHint(
+                entryOrigin = selected,
+                currentRelayV2 = currentV2,
+                reportedHostId = reportedHostId,
+                nextRelayUrl = reportedRelayUrl,
+                cachedNodes = cachedNodes,
+            )
+        } else {
+            null
+        }
+        val committedV2 = if (validatedOfficialUrl != null) {
+            currentV2.copy(relayUrl = validatedOfficialUrl, pin = null)
+        } else {
+            currentV2
+        }
+        if (committedV2 != currentV2) {
+            activeRelayV2 = committedV2
+            activeRelayOrigin = Origin.parse(committedV2.relayUrl)
+        }
+
+        val pending = stagedRelayV2
+        val targetProfileId = id
+        if (pending != null && pending.targetProfileId == targetProfileId) {
+            stagedRelayV2 = null
+            lifecycleScope.launch {
+                val committed = withContext(Dispatchers.IO) {
+                    runCatching {
+                        store.commitVerifiedRelayV2Pairing(
+                            targetProfileId = targetProfileId,
+                            relayV2 = committedV2,
+                            token = pending.token,
+                        )
+                    }.getOrNull()
+                }
+                if (
+                    committed != null &&
+                    !isFinishing &&
+                    !isDestroyed &&
+                    !failed &&
+                    !revoked &&
+                    id == targetProfileId &&
+                    activeRelayV2?.hostId == committedV2.hostId
+                ) {
+                    TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
+                }
+            }
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { store.pruneVerifiedOfficialDuplicates(targetProfileId, committedV2.hostId) }
         }
     }
 
@@ -341,11 +426,33 @@ internal class SessionWebActivity : NativeActivity() {
     private var committedRelayPath: String? = null
     private var activeRelayV2: RelayV2Profile? = null
     private var activeRelayOrigin: Origin? = null
+    private var stagedRelayV2: StagedRelayV2Session? = null
     private var clientCertJob: Job? = null
+
+    private fun parseStagedRelayV2FromIntent(src: Intent): StagedRelayV2Session? {
+        val targetId = src.getStringExtra(EXTRA_ID).orEmpty()
+        val relayUrl = src.getStringExtra(EXTRA_STAGED_RELAY_URL).orEmpty()
+        val hostId = src.getStringExtra(EXTRA_STAGED_HOST_ID).orEmpty()
+        val token = src.getStringExtra(EXTRA_STAGED_TOKEN).orEmpty()
+        if (targetId.isBlank() || relayUrl.isBlank() || hostId.isBlank() || token.isBlank()) return null
+        val entryPath = src.getStringExtra(EXTRA_STAGED_ENTRY_PATH).orEmpty().ifBlank { "/" }
+        val pin = src.getStringExtra(EXTRA_STAGED_PIN)?.takeIf { it.isNotBlank() }
+        return StagedRelayV2Session(
+            targetProfileId = targetId,
+            relayV2 = RelayV2Profile(
+                relayUrl = relayUrl,
+                hostId = hostId,
+                entryPath = entryPath,
+                pin = pin,
+            ),
+            token = token,
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         id = intent.getStringExtra(EXTRA_ID).orEmpty()
+        stagedRelayV2 = parseStagedRelayV2FromIntent(intent)
         if (TaskNotifications.current != null && TaskNotifications.current != id) TaskNotifications.follow(this, null)
         setContentView(R.layout.activity_session_web)
 
@@ -421,6 +528,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun handleHostIntent(intent: Intent) {
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
         if (targetId.isBlank() || runCatching { store.get(targetId) }.getOrNull() == null) return
+        stagedRelayV2 = parseStagedRelayV2FromIntent(intent)
         notifications.delivery.reset()
         setIntent(intent)
         switchToHost(targetId)
@@ -609,7 +717,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     private fun switchToHost(targetId: String) {
         switcherSheet.dismiss()
-        if (targetId == id && !revoked && !failed) {
+        if (targetId == id && !revoked && !failed && stagedRelayV2 == null) {
             if (intent.data?.scheme != "codexhost") return
             if (activeRelayV2 != null && web != null) {
                 deliverPendingRelayNotification()
@@ -634,6 +742,7 @@ internal class SessionWebActivity : NativeActivity() {
             networkConfigured = false
         }
         if (targetId != id) {
+            stagedRelayV2 = null
             MobileHaptics.impact(rootContainer, "light")
             TaskNotifications.follow(this, null)
         }
@@ -676,7 +785,8 @@ internal class SessionWebActivity : NativeActivity() {
                 pillHostName.text = stored.profile.name
                 val selected = Origin.parse(stored.profile.origin)
                     ?: return@launch showError(R.string.storage_error, false)
-                val relayV2 = stored.profile.relayV2
+                val activeStaged = stagedRelayV2?.takeIf { it.targetProfileId == id }
+                val relayV2 = activeStaged?.relayV2 ?: stored.profile.relayV2
                 val relayOrigin = relayV2?.let { Origin.parse(it.relayUrl) }
                 if (relayV2 != null && relayOrigin == null) {
                     return@launch showError(R.string.storage_error, false)
@@ -690,7 +800,7 @@ internal class SessionWebActivity : NativeActivity() {
                 origin = selected
                 activeRelayV2 = relayV2
                 activeRelayOrigin = relayOrigin
-                val token = stored.token
+                val token = activeStaged?.token ?: stored.token
                 if (token == null) return@launch showRevoked()
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 BrowserBoundary.initialize(uiExecutor)
@@ -802,6 +912,7 @@ internal class SessionWebActivity : NativeActivity() {
         val pinnedPin = resolvePinnedRelayPin(relayV2, relayOrigin)
         if (RelayTransportPolicy.shouldExposeBridge(selected, relayV2 != null)) {
             val bridge = NativeRelayTransportBridge(
+                context = applicationContext,
                 entryOrigin = selected,
                 pairedRelayOrigin = relayOrigin,
                 pairedRelayPin = relayV2?.pin,
@@ -1560,8 +1671,26 @@ internal class SessionWebActivity : NativeActivity() {
 
     companion object {
         private const val EXTRA_ID = "hostId"
+        private const val EXTRA_STAGED_RELAY_URL = "stagedRelayUrl"
+        private const val EXTRA_STAGED_HOST_ID = "stagedHostId"
+        private const val EXTRA_STAGED_ENTRY_PATH = "stagedEntryPath"
+        private const val EXTRA_STAGED_PIN = "stagedPin"
+        private const val EXTRA_STAGED_TOKEN = "stagedToken"
         private const val FALLBACK_WAIT_MS = 1800L
         private const val COVER_FADE_DURATION_MS = 160L
         fun intent(context: Context, id: String) = Intent(context, SessionWebActivity::class.java).putExtra(EXTRA_ID, id)
+
+        fun stagedRelayV2Intent(
+            context: Context,
+            id: String,
+            relayV2: RelayV2Profile,
+            token: String,
+        ): Intent = Intent(context, SessionWebActivity::class.java)
+            .putExtra(EXTRA_ID, id)
+            .putExtra(EXTRA_STAGED_RELAY_URL, relayV2.relayUrl)
+            .putExtra(EXTRA_STAGED_HOST_ID, relayV2.hostId)
+            .putExtra(EXTRA_STAGED_ENTRY_PATH, relayV2.entryPath)
+            .putExtra(EXTRA_STAGED_PIN, relayV2.pin)
+            .putExtra(EXTRA_STAGED_TOKEN, token)
     }
 }

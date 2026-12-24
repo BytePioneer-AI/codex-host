@@ -294,7 +294,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
 
 **随时随地，实时接管。**
 
-浏览器打开同款界面，搭配 Android 原生 APK 与 iOS PWA，离开工位照样查看进度、审批命令与回复。
+浏览器打开同款界面，搭配 iOS 原生客户端（TestFlight）与 Android 原生 APK，离开电脑照样查看进度、审批命令与回复。
 
 </td>
 
@@ -316,7 +316,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-mobile-zh-light.png" />
     <img src="../imgs/readme-feat-mobile-zh-light.png" alt="CodexHost 手机端实景三联屏：工作区委派树侧栏、多 Agent 实时对话与回流、以及一键跨 Agent 上下文交接" width="100%" />
   </picture>
-  <sub><b>手机端随时掌控（Android APK / iOS PWA）</b> — 离开电脑照样查看工作区委派树、跟进多 Agent 汇报，并一键发起跨 Agent 交接与追问。</sub>
+  <sub><b>手机端随时掌控（iOS TestFlight &amp; Android APK）</b> — 离开电脑照样查看工作区委派树、跟进多 Agent 汇报，并一键发起跨 Agent 交接与追问。</sub>
 </p>
 
 <details>
@@ -449,7 +449,7 @@ CodexHost 基于 LGPL-3.0 完全免费开源，不绑定账号也不转卖额度
 <details>
 <summary><b>支持哪些系统和手机端？</b></summary>
 
-桌面端支持 macOS、Windows 和 Linux；浏览器可直接使用响应式 Web 端；手机端提供 Android 原生 APK 和 iOS PWA，离开电脑照样随时查看进度、审批和回复。
+桌面端支持 macOS、Windows 和 Linux；浏览器可直接使用响应式 Web 端；手机端提供 iOS 原生客户端（TestFlight）和 Android 原生 APK，离开电脑照样随时查看进度、审批和回复。
 
 </details>
 

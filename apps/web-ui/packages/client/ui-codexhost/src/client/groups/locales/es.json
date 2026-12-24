@@ -196,6 +196,7 @@
   "filter.tooltipActive": "Filtrado por {names} ({count})",
   "generalSettings.showGroups.description": "Muestra la sección y accesos de Chats grupales en la barra lateral",
   "generalSettings.showGroups.title": "Mostrar Chats grupales en la barra lateral",
+  "handoff.partialRebind": "Se actualizó el puesto en este grupo, pero no se pudieron actualizar automáticamente los demás grupos vinculados a esta sesión: {detail}",
   "header.addMember": "Agregar miembro",
   "header.addMemberRemoteOffline": "El Host remoto {host} está desconectado — reconecta para agregar miembros",
   "header.manageMembers": "Agregar o gestionar miembros",

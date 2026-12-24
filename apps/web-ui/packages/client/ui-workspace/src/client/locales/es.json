@@ -295,7 +295,7 @@
   "time.days": "{n}d",
   "time.hours": "{n}h",
   "time.minutes": "{n}min",
-  "time.months": "{n} m",
+  "time.months": "{n} mes",
   "time.now": "ahora",
   "time.years": "{n}a",
   "toast.archiveFailed": "Archivado no confirmado. Comprueba el estado de la sesión: {message}",

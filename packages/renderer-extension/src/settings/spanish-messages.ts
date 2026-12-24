@@ -87,6 +87,10 @@ const codexEngineSpanish: CodexEngineMessages = Object.freeze({
 });
 
 export const SPANISH_MESSAGES: RendererSettingsMessages = Object.freeze({
+  schedulesLabel: "Programaciones",
+  schedulesOpenFailed:
+    "No se pudo abrir la página oficial de programaciones. Reintenta o usa la barra lateral de escritorio.",
+  schedulesRetry: "Reintentar",
   codexEngine: codexEngineSpanish,
   credentialImports: credentialImportSpanish,
   harnessAuth: harnessAuthSpanish,

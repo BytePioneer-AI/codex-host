@@ -52,6 +52,7 @@ import {
   insertNativeTextAtSelection,
   type NativeTextRange,
 } from "./renderer-native-composer-controller.js";
+import { mentionLabels } from "./renderer-delegation-labels.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import { HASH_BOUNDARY, insideMarkdownCode } from "./renderer-reference-trigger.js";
 import { createSkillIcon, skillMention } from "./renderer-skill-reference.js";
@@ -185,26 +186,6 @@ export function harnessCommandDisplayName(label: string): string {
     .filter(Boolean)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
-}
-
-function rolesTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "角色" : locale === "es" ? "Roles" : "Roles";
-}
-
-function agentsTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN"
-    ? "委派给 Agent"
-    : locale === "es"
-      ? "Delegar en un agente"
-      : "Delegate to agent";
-}
-
-function commandsTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "命令" : locale === "es" ? "Comandos" : "Commands";
-}
-
-function skillsTitle(locale: RendererSettingsLocale): string {
-  return locale === "zh-CN" ? "技能" : locale === "es" ? "Skills" : "Skills";
 }
 
 function iconUrl(
@@ -862,41 +843,26 @@ export function installRendererDelegationMention(
     state: RendererDrillState,
     prevActiveIndex: number,
   ): void => {
+    const labels = mentionLabels[locale];
     const rows: HTMLElement[] = [];
     entries = [];
     optionElements = [];
     const needle = trigger.query.trim().toLowerCase();
-    const defaultLabelText =
-      locale === "zh-CN" ? "默认" : locale === "es" ? "Predeterminado" : "Default";
-    const selectThinkingText =
-      locale === "zh-CN"
-        ? "选择思考强度"
-        : locale === "es"
-          ? "Elegir nivel de razonamiento"
-          : "Select thinking";
+    const defaultLabelText = labels.defaultLabel;
+    const selectThinkingText = labels.selectThinking;
 
     if (state.kind === "model") {
       rows.push(
         breadcrumbBar([
           {
-            label: agentsTitle(locale),
+            label: labels.agents,
             onClick: () => stepBackDrill(),
           },
           { label: state.target.label },
         ]),
       );
-      const defaultModelTitle =
-        locale === "zh-CN"
-          ? `${state.target.label}（默认模型）`
-          : locale === "es"
-            ? `${state.target.label} (modelo predeterminado)`
-            : `${state.target.label} (default model)`;
-      const defaultModelDesc =
-        locale === "zh-CN"
-          ? "使用委派默认或原生默认"
-          : locale === "es"
-            ? "Usar la delegación o el valor predeterminado nativo"
-            : "Use delegation or native default";
+      const defaultModelTitle = labels.defaultModel(state.target.label);
+      const defaultModelDesc = labels.defaultModelDescription;
       if (
         needle === "" ||
         `${defaultModelTitle} ${defaultModelDesc} default`.toLowerCase().includes(needle)
@@ -918,31 +884,13 @@ export function installRendererDelegationMention(
         hint.className = `${ROW_CLASS} opacity-50`;
         hint.setAttribute("aria-disabled", "true");
         hint.setAttribute("data-codexhost-models-loading", "true");
-        hint.append(
-          rowContent(
-            null,
-            locale === "zh-CN"
-              ? "正在加载模型目录…"
-              : locale === "es"
-                ? "Cargando catálogo de modelos…"
-                : "Loading model catalog…",
-            "",
-          ),
-        );
+        hint.append(rowContent(null, labels.loadingModels, ""));
         rows.push(hint);
       } else if (catalog.status === "error") {
         rows.push(
           optionRow(
             { kind: "retryModels", target: state.target, scopeKey: state.scopeKey },
-            rowContent(
-              null,
-              locale === "zh-CN"
-                ? "重试加载模型目录"
-                : locale === "es"
-                  ? "Volver a cargar los modelos"
-                  : "Retry model catalog",
-              catalog.message,
-            ),
+            rowContent(null, labels.retryModels, catalog.message),
           ),
         );
       } else if (catalog.models.length === 0) {
@@ -950,17 +898,7 @@ export function installRendererDelegationMention(
           const hint = ownerDocument.createElement("div");
           hint.className = `${ROW_CLASS} opacity-50`;
           hint.setAttribute("aria-disabled", "true");
-          hint.append(
-            rowContent(
-              null,
-              locale === "zh-CN"
-                ? "未广播可选模型"
-                : locale === "es"
-                  ? "No se anunciaron modelos seleccionables"
-                  : "No selectable models advertised",
-              "",
-            ),
-          );
+          hint.append(rowContent(null, labels.noModels, ""));
           rows.push(hint);
         }
       } else {
@@ -1000,7 +938,7 @@ export function installRendererDelegationMention(
       rows.push(
         breadcrumbBar([
           {
-            label: agentsTitle(locale),
+            label: labels.agents,
             onClick: () => exitAllDrill(),
           },
           {
@@ -1010,18 +948,8 @@ export function installRendererDelegationMention(
           { label: state.model.label },
         ]),
       );
-      const defaultThinkingTitle =
-        locale === "zh-CN"
-          ? "默认思考强度"
-          : locale === "es"
-            ? "Razonamiento predeterminado"
-            : "Default thinking";
-      const defaultThinkingDesc =
-        locale === "zh-CN"
-          ? "使用模型默认档位"
-          : locale === "es"
-            ? "Usar el predeterminado del modelo"
-            : "Use model default";
+      const defaultThinkingTitle = labels.defaultThinking;
+      const defaultThinkingDesc = labels.defaultThinkingDescription;
       if (
         needle === "" ||
         `${defaultThinkingTitle} ${defaultThinkingDesc} default`.toLowerCase().includes(needle)
@@ -1106,20 +1034,20 @@ export function installRendererDelegationMention(
     } | null,
     prevActiveIndex: number,
   ): void => {
+    const labels = mentionLabels[locale];
     const rows: HTMLElement[] = [];
     entries = [];
     optionElements = [];
     if (roles.length > 0) {
-      rows.push(sectionHeader(rolesTitle(locale)));
+      rows.push(sectionHeader(labels.roles));
       for (const { role, avatarUrl } of roles) {
         rows.push(optionRow({ kind: "role", role }, roleRowContent(role, avatarUrl)));
       }
     }
     if (targets.length > 0) {
-      rows.push(sectionHeader(agentsTitle(locale)));
+      rows.push(sectionHeader(labels.agents));
       const canInspect = options.inspectTarget !== undefined;
-      const selectModelText =
-        locale === "zh-CN" ? "选择模型" : locale === "es" ? "Seleccionar modelo" : "Select model";
+      const selectModelText = labels.selectModel;
       for (const target of targets) {
         const content = rowContent(
           createRendererAgentIcon(target.agent, 16, ownerDocument, target.plugin),
@@ -1138,7 +1066,7 @@ export function installRendererDelegationMention(
     }
     if (commands) {
       if (commands.matches.length) {
-        rows.push(sectionHeader(commandsTitle(locale)));
+        rows.push(sectionHeader(labels.commands));
         for (const { command, reason } of commands.matches) {
           const presentation = rendererHarnessCommandPresentation(command, locale);
           const content = rowContent(
@@ -1162,7 +1090,7 @@ export function installRendererDelegationMention(
     const notice = commands?.source.pendingNotice;
     if (notice && (rows.length > 0 || trigger.query === "")) {
       if (!rows.some((row) => row.querySelector("[data-command-id]"))) {
-        rows.push(sectionHeader(commandsTitle(locale)));
+        rows.push(sectionHeader(labels.commands));
       }
       const hint = ownerDocument.createElement("div");
       hint.setAttribute("data-codexhost-command-notice", "");
@@ -1171,21 +1099,10 @@ export function installRendererDelegationMention(
       rows.push(hint);
     }
     if (skills) {
-      rows.push(sectionHeader(skillsTitle(locale)));
+      rows.push(sectionHeader(labels.skills));
       const { source: skillSource, matches } = skills;
       for (const skill of matches) {
-        const scope =
-          locale === "zh-CN"
-            ? skill.scope === "project"
-              ? "项目"
-              : "全局"
-            : locale === "es"
-              ? skill.scope === "project"
-                ? "Proyecto"
-                : "Global"
-              : skill.scope === "project"
-                ? "Project"
-                : "Global";
+        const scope = skill.scope === "project" ? labels.project : labels.global;
         const detail = `${scope} · ${skill.source} · ${skill.path}${skill.description ? ` — ${skill.description}` : ""}`;
         const content = rowContent(createSkillIcon(ownerDocument), skill.name, detail);
         content.setAttribute("data-skill-path", skill.path);
@@ -1204,35 +1121,12 @@ export function installRendererDelegationMention(
         rows.push(
           optionRow(
             { kind: "retrySkills", retry: skillSource.retry },
-            rowContent(
-              null,
-              locale === "zh-CN"
-                ? "重试 Skill 库"
-                : locale === "es"
-                  ? "Reintentar biblioteca de Skills"
-                  : "Retry Skill Library",
-              skillSource.error,
-            ),
+            rowContent(null, labels.retrySkills, skillSource.error),
           ),
         );
       } else if (skillSource.notice) hint(skillSource.notice);
-      else if (!matches.length)
-        hint(
-          locale === "zh-CN"
-            ? "未找到 Skill"
-            : locale === "es"
-              ? "No se encontraron Skills"
-              : "No Skills found",
-        );
-      if (skillSource.warning)
-        hint(
-          locale === "zh-CN"
-            ? "部分 Skill 无法读取"
-            : locale === "es"
-              ? "No se pudieron leer algunas Skills"
-              : "Some Skills could not be read",
-          skillSource.warning,
-        );
+      else if (!matches.length) hint(labels.noSkills);
+      if (skillSource.warning) hint(labels.unreadableSkills, skillSource.warning);
     }
     rowsRendered = rows.length;
     activeIndex = Math.min(activeIndex, Math.max(0, entries.length - 1));

@@ -129,7 +129,7 @@ fn menu_command(app: &AppHandle, command_id: &str) {
 
 /// Build and install the macOS application menu bar, localized by `locale`.
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
-    let label = super::menu_labels(locale);
+    let label = crate::tray::menu_labels(locale);
     let item = |id: &'static str, text: &'static str, accelerator: Option<&'static str>| {
         MenuItem::with_id(app, id, text, true, accelerator)
     };

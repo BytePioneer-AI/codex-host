@@ -790,7 +790,9 @@ export class ExtensionRightSidebarRegistry {
           }
           const nextErrorEl = host.ownerDocument.createElement("div");
           nextErrorEl.className = css.mount;
-          nextErrorEl.lang = toExtensionLocale(localeRef.current);
+          nextErrorEl.lang = localeRef.current.startsWith("es")
+            ? "es"
+            : toExtensionLocale(localeRef.current);
           renderTabErrorState(nextErrorEl, localeRef.current, error);
           errorEl = nextErrorEl;
           host.replaceChildren(nextErrorEl);

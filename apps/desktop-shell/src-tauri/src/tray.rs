@@ -1,3 +1,18 @@
+pub(crate) fn menu_labels(
+    locale: &str,
+) -> impl Fn(&'static str, &'static str, &'static str) -> &'static str {
+    let language = locale
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    move |zh, en, es| match language.as_str() {
+        "zh" => zh,
+        "es" => es,
+        _ => en,
+    }
+}
+
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -32,7 +47,7 @@ pub(crate) fn update(app: &AppHandle) {
     if shell.launcher.is_stopping() {
         return;
     }
-    let prompt = super::menu_labels(&shell.locale)(
+    let prompt = menu_labels(&shell.locale)(
         "检查并安装可用的 CodexHost 更新？",
         "Check for and install available CodexHost updates?",
         "¿Buscar e instalar las actualizaciones disponibles de CodexHost?",
@@ -86,7 +101,7 @@ pub(crate) fn quit(app: &AppHandle) {
 }
 
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
-    let label = super::menu_labels(locale);
+    let label = menu_labels(locale);
     let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
     let show = item(
         "show",

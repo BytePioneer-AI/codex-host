@@ -1,3 +1,4 @@
+import { COMPACT_COMMAND_LABELS } from "@codexhost/harness-adapter";
 import {
   harnessCommandCatalogSchema,
   type HarnessCommandCatalog,
@@ -8,13 +9,7 @@ export const KIRO_COMMANDS: HarnessCommandDescriptor[] = [
   {
     id: "kiro.compact" as HarnessCommandDescriptor["id"],
     invocation: "/compact",
-    localizations: {
-      es: {
-        label: "Compactar contexto",
-        description: "Compacta el contexto de la conversación actual",
-      },
-      "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
-    },
+    localizations: COMPACT_COMMAND_LABELS.localizations,
     label: "Compact Conversation",
     description: "Summarize conversation history to free context window",
     argumentMode: "none",

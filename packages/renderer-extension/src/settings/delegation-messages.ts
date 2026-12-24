@@ -127,8 +127,8 @@ export const delegationSpanish: DelegationMessages = Object.freeze({
   stateReturned: "Retornado",
   feedPending: "Esperando",
   feedRunning: "En ejecución…",
-  actionRead: "Leído",
-  actionReadDone: "Abierto",
+  actionRead: "Leer",
+  actionReadDone: "Leído",
   actionFollowUp: "Dar seguimiento",
   actionFollowUpDone: "Redactado",
   laneTasks: Object.freeze([

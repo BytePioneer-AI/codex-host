@@ -274,7 +274,6 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const spanish = /^\s*es\b/iu.test(request.headers["accept-language"] ?? "");
     if (!allowedHost(request.headers.host, port)) {
       sendJson(response, 421, { error: "Unexpected Host" });
       return;
@@ -394,7 +393,9 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
     if (route === "POST /api/stop") {
       if (stopping) {
         sendJson(response, 409, {
-          error: spanish ? "Se está deteniendo codexhost" : "正在停止 codexhost",
+          error: prefersSpanish(request.headers["accept-language"])
+            ? "Se está deteniendo codexhost"
+            : "正在停止 codexhost",
         });
         return;
       }
@@ -439,7 +440,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
           options.paths.dataDirectory,
           body.method,
           args as Record<string, unknown>,
-          spanish,
+          prefersSpanish(request.headers["accept-language"]),
         ),
       );
       return;
@@ -619,4 +620,24 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
 
 function headerValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
+}
+
+/** Use the highest-priority supported browser language, preserving order on ties. */
+function prefersSpanish(header: string | undefined): boolean {
+  let best = 0;
+  let spanish = false;
+  for (const entry of header?.split(",") ?? []) {
+    const [tag, weight] = entry
+      .trim()
+      .toLowerCase()
+      .split(/\s*;\s*q=/u);
+    const language = tag?.split("-")[0];
+    if (language !== "en" && language !== "es" && language !== "zh") continue;
+    const quality = weight === undefined ? 1 : Number(weight);
+    if (quality > best && quality <= 1) {
+      best = quality;
+      spanish = language === "es";
+    }
+  }
+  return spanish;
 }

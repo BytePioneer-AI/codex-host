@@ -30,6 +30,7 @@ import {
   mountRendererRailTooltip,
   type RendererRailTooltipPlacement,
 } from "./renderer-rail-tooltip.js";
+import { desktopLabels } from "./desktop-surface-labels.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./settings/release-announcement-dialog.js";
 import {
@@ -751,31 +752,6 @@ function createRolesSvgIcon(doc: Document): SVGSVGElement {
     svg.append(p);
   }
   return svg;
-}
-
-function desktopLabels(locale: RendererSettingsLocale): {
-  readonly roles: string;
-  readonly returnToGroup: (title: string) => string;
-  readonly dismiss: string;
-} {
-  if (locale === "es")
-    return {
-      roles: "Roles",
-      returnToGroup: (title) => `← Volver al grupo «${title}»`,
-      dismiss: "Cerrar barra de navegación",
-    };
-  if (locale === "zh-CN") {
-    return {
-      roles: "角色",
-      returnToGroup: (title) => `← 返回群聊「${title}」`,
-      dismiss: "关闭返回条",
-    };
-  }
-  return {
-    roles: "Roles",
-    returnToGroup: (title) => `← Back to “${title}”`,
-    dismiss: "Dismiss return banner",
-  };
 }
 
 interface RailTriggerHandle {

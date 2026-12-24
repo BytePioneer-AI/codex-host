@@ -70,7 +70,8 @@ const UPDATE_FAILURE_SPANISH: Readonly<Record<string, string>> = Object.freeze({
   "npm could not download the update": "npm no pudo descargar la actualización",
   "Could not identify the global npm installation":
     "No se pudo identificar la instalación global de npm",
-  "npm uses a different global installation than": "npm usa una instalación global diferente a",
+  "npm uses a different global installation than":
+    "npm usa una instalación global distinta de la de codexhost.",
   "Launcher did not exit before the update timeout":
     "El iniciador no se cerró antes de agotarse el tiempo de espera de actualización",
   "Launcher exited before the background Updater started":
@@ -86,14 +87,14 @@ const UPDATE_FAILURE_SPANISH: Readonly<Record<string, string>> = Object.freeze({
     "se agotó el tiempo de espera del cierre del servicio previo a la actualización",
   // While installing.
   "Background Updater stopped unexpectedly during":
-    "El actualizador en segundo plano se detuvo inesperadamente durante",
-  "npm update failed with": "la actualización de npm falló con",
+    "El actualizador en segundo plano se detuvo durante la instalación.",
+  "npm update failed with": "No se pudo completar la actualización de npm.",
   "npm update did not replace the platform package at":
-    "la actualización de npm no reemplazó el paquete de plataforma en",
+    "La actualización de npm no reemplazó el paquete de la plataforma.",
   "installed distribution metadata does not match":
     "los metadatos de la distribución instalada no coinciden",
   // While restarting.
-  "codexhost restart exited with": "el reinicio de codexhost finalizó con",
+  "codexhost restart exited with": "No se pudo reiniciar codexhost.",
   "codexhost services did not become ready after restart":
     "los servicios de codexhost no estuvieron listos después del reinicio",
   "another installation owns the running services":

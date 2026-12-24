@@ -45,6 +45,7 @@ export const kimiPermissionModeCatalog: HarnessPermissionModeCatalog =
         localizations: {
           en: { label: "Ask for approval" },
           es: {
+            label: "Pedir aprobación",
             description:
               "Las herramientas se ejecutan con normalidad y piden aprobación manual cuando hace falta.",
           },
@@ -57,7 +58,10 @@ export const kimiPermissionModeCatalog: HarnessPermissionModeCatalog =
         label: "计划模式",
         localizations: {
           en: { label: "Plan mode" },
-          es: { description: "Planificación de solo lectura; no ejecuta herramientas." },
+          es: {
+            label: "Modo de planificación",
+            description: "Planificación de solo lectura; no ejecuta herramientas.",
+          },
           "zh-CN": { description: "只读规划，不执行工具。" },
         },
         description: "Read-only planning; no tool execution.",
@@ -67,7 +71,10 @@ export const kimiPermissionModeCatalog: HarnessPermissionModeCatalog =
         label: "按需询问",
         localizations: {
           en: { label: "Ask as needed" },
-          es: { description: "Aprueba automáticamente las acciones seguras." },
+          es: {
+            label: "Preguntar cuando sea necesario",
+            description: "Aprueba automáticamente las acciones seguras.",
+          },
           "zh-CN": { description: "自动批准安全操作。" },
         },
         description: "Auto-approve safe operations.",
@@ -77,7 +84,10 @@ export const kimiPermissionModeCatalog: HarnessPermissionModeCatalog =
         label: "无需询问",
         localizations: {
           en: { label: "No approval prompts" },
-          es: { description: "Aprueba automáticamente todas las acciones." },
+          es: {
+            label: "Sin confirmación",
+            description: "Aprueba automáticamente todas las acciones.",
+          },
           "zh-CN": { description: "自动批准所有操作。" },
         },
         description: "Auto-approve everything.",

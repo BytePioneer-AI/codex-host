@@ -1,6 +1,17 @@
 import type { RendererSettingsLocale } from "../settings/localization.js";
 
 const ENGLISH = {
+  closedTitle: "codexhost stopped",
+  closedDetail:
+    "The console is also closed. Session data is kept. Start codexhost again when needed.",
+  openWeb: "Open Web",
+  remoteAccess: "Remote access (phone / other computers)",
+  stop: "Stop",
+  stopTitle: "Stop codexhost?",
+  stopDetail:
+    "Stop all codexhost services, including this console. Running tasks and Web terminals will be interrupted; session data is kept.",
+  webDetail:
+    "Use the same interface in a browser, or reach every local Agent from a phone or another computer.",
   title: "Console",
   settingsSection: "Settings",
   otherSection: "Other",
@@ -258,6 +269,17 @@ const ENGLISH = {
 };
 
 const SPANISH: ConsoleMessages = {
+  closedTitle: "codexhost se detuvo",
+  closedDetail:
+    "La consola también se cerró. Los datos de la sesión se conservan. Inicia codexhost de nuevo cuando lo necesites.",
+  openWeb: "Abrir Web",
+  remoteAccess: "Acceso remoto (teléfono / otros equipos)",
+  stop: "Detener",
+  stopTitle: "¿Detener codexhost?",
+  stopDetail:
+    "Detiene todos los servicios de codexhost, incluida esta consola. Se interrumpirán las tareas en ejecución y las terminales Web; los datos de sesión se conservan.",
+  webDetail:
+    "Usa la misma interfaz en un navegador o accede a cada agente local desde un teléfono u otro equipo.",
   title: "Consola",
   settingsSection: "Configuración",
   otherSection: "Otros",
@@ -519,6 +541,15 @@ const SPANISH: ConsoleMessages = {
 type ConsoleMessages = typeof ENGLISH;
 
 const CHINESE: ConsoleMessages = {
+  closedTitle: "codexhost 已停止",
+  closedDetail: "控制台也已关闭。会话数据保留；下次使用时重新启动 codexhost。",
+  openWeb: "打开 Web",
+  remoteAccess: "远程访问（手机 / 其他电脑）",
+  stop: "停止",
+  stopTitle: "停止 codexhost？",
+  stopDetail:
+    "将关闭所有 codexhost 服务，包括此控制台。运行中的任务和 Web 终端会被中断，会话数据保留。",
+  webDetail: "在浏览器里使用同样的界面，也可以用手机或其他电脑远程访问本机的所有 Agent。",
   title: "控制台",
   settingsSection: "设置",
   otherSection: "其他",

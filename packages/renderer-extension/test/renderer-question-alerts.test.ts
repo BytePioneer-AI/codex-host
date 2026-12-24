@@ -284,89 +284,98 @@ describe("renderer-question-alerts", () => {
     );
   });
 
-  it("fires native desktop notification and renders sidebar dot on live question update, then dismisses on clear", async () => {
-    const env = createTestEnv("zh-CN");
-    const row = createSidebarRow(env.doc, {
-      hostId: "local",
-      threadId: "thread-1",
-      title: "Build Plan",
-      unread: true,
-    });
-    env.sidebar.append(row);
+  it.each([
+    ["zh-CN", "zh-CN", "回答 2 个问题以继续。", "等待处理"],
+    ["en-US", "es", "Responde estas 2 preguntas para continuar.", "Esperando tu respuesta"],
+  ] as const)(
+    "shows and clears native notifications and sidebar indicators with document %s and selected locale %s",
+    async (lang, locale, body, waitingLabel) => {
+      const env = createTestEnv(lang);
+      const row = createSidebarRow(env.doc, {
+        hostId: "local",
+        threadId: "thread-1",
+        title: "Build Plan",
+        unread: true,
+      });
+      env.sidebar.append(row);
 
-    const local = createMockRoute("local");
-    const onUpdated = vi.fn();
-    const control = installRendererQuestionAlerts({
-      ownerWindow: env.win,
-      readRouting: () => createRouting({ local: local.route }),
-      readActiveThread: () => ({ hostId: "local", threadId: "other-thread" }),
-      resolveRowThreadId: (el) => el.getAttribute(SIDEBAR_THREAD_ID_ATTRIBUTE),
-      resolveNotifications: async () => env.notifications,
-      onThreadQuestionsUpdated: onUpdated,
-    });
-    await Promise.resolve();
+      const local = createMockRoute("local");
+      const onUpdated = vi.fn();
+      const control = installRendererQuestionAlerts({
+        ownerWindow: env.win,
+        readLocale: () => locale,
+        readRouting: () => createRouting({ local: local.route }),
+        readActiveThread: () => ({ hostId: "local", threadId: "other-thread" }),
+        resolveRowThreadId: (el) => el.getAttribute(SIDEBAR_THREAD_ID_ATTRIBUTE),
+        resolveNotifications: async () => env.notifications,
+        onThreadQuestionsUpdated: onUpdated,
+      });
+      await Promise.resolve();
 
-    const params = {
-      threadId: "thread-1",
-      threadTitle: "Deploy Check",
-      questions: [sampleSummary()],
-    };
-    env.win.dispatchEvent(
-      new env.dom.window.MessageEvent("message", {
-        source: env.win,
-        data: {
-          type: "mcp-notification",
-          hostId: "local",
-          method: THREAD_QUESTIONS_UPDATED_METHOD,
-          params,
-        },
-      }),
-    );
-    // Duplicate delivery via manager notification callback must not re-fire notification or callback.
-    local.emit({ method: THREAD_QUESTIONS_UPDATED_METHOD, params });
+      const params = {
+        threadId: "thread-1",
+        threadTitle: "Deploy Check",
+        questions: [sampleSummary()],
+      };
+      env.win.dispatchEvent(
+        new env.dom.window.MessageEvent("message", {
+          source: env.win,
+          data: {
+            type: "mcp-notification",
+            hostId: "local",
+            method: THREAD_QUESTIONS_UPDATED_METHOD,
+            params,
+          },
+        }),
+      );
+      // Duplicate delivery via manager notification callback must not re-fire notification or callback.
+      local.emit({ method: THREAD_QUESTIONS_UPDATED_METHOD, params });
 
-    await vi.waitFor(() => expect(env.showCalls).toHaveLength(1));
-    const shown = env.showCalls[0]!;
-    expect(shown.payload).toEqual({
-      id: questionNotificationId("local", "thread-1", "turn-1", "q-1"),
-      deduplicate: true,
-      kind: "question",
-      title: "Deploy Check",
-      body: "回答 2 个问题以继续。",
-      hostId: "local",
-      conversationId: "thread-1",
-      navigationPath: "/local/thread-1",
-    });
-    expect(shown.onAction?.({ id: null, type: "open", reply: null })).toEqual({
-      path: "/local/thread-1",
-    });
-    expect(shown.onAction?.({ id: null, type: "dismiss", reply: null })).toBeUndefined();
-    expect(env.disposedTokens).toContain(`show:${shown.payload.id}`);
-    expect(onUpdated).toHaveBeenCalledTimes(1);
-    expect(onUpdated).toHaveBeenCalledWith("local", "thread-1");
+      await vi.waitFor(() => expect(env.showCalls).toHaveLength(1));
+      const shown = env.showCalls[0]!;
+      expect(shown.payload).toEqual({
+        id: questionNotificationId("local", "thread-1", "turn-1", "q-1"),
+        deduplicate: true,
+        kind: "question",
+        title: "Deploy Check",
+        body,
+        hostId: "local",
+        conversationId: "thread-1",
+        navigationPath: "/local/thread-1",
+      });
+      expect(shown.onAction?.({ id: null, type: "open", reply: null })).toEqual({
+        path: "/local/thread-1",
+      });
+      expect(shown.onAction?.({ id: null, type: "dismiss", reply: null })).toBeUndefined();
+      expect(env.disposedTokens).toContain(`show:${shown.payload.id}`);
+      expect(onUpdated).toHaveBeenCalledTimes(1);
+      expect(onUpdated).toHaveBeenCalledWith("local", "thread-1");
 
-    // Sidebar dot is mounted inside the trailing rail even when the row starts with <span class="sr-only">.
-    expect(row.getAttribute(SIDEBAR_QUESTION_PENDING_ATTRIBUTE)).toBe("true");
-    const rail = row.querySelector<HTMLElement>(".trailing-rail")!;
-    expect(rail.getAttribute(SIDEBAR_QUESTION_RAIL_ATTRIBUTE)).toBe("true");
-    const indicator = rail.querySelector<HTMLElement>(`[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`);
-    expect(indicator).not.toBeNull();
-    expect(indicator?.getAttribute("aria-label")).toBe("等待处理");
+      // Sidebar dot is mounted inside the trailing rail even when the row starts with <span class="sr-only">.
+      expect(row.getAttribute(SIDEBAR_QUESTION_PENDING_ATTRIBUTE)).toBe("true");
+      const rail = row.querySelector<HTMLElement>(".trailing-rail")!;
+      expect(rail.getAttribute(SIDEBAR_QUESTION_RAIL_ATTRIBUTE)).toBe("true");
+      const indicator = rail.querySelector<HTMLElement>(
+        `[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`,
+      );
+      expect(indicator).not.toBeNull();
+      expect(indicator?.getAttribute("aria-label")).toBe(waitingLabel);
 
-    // Clearing the question synchronously hides the notification and removes all sidebar markers.
-    local.emit({
-      method: THREAD_QUESTIONS_UPDATED_METHOD,
-      params: { threadId: "thread-1", questions: [] },
-    });
-    expect(env.hideCalls).toEqual([{ notificationId: shown.payload.id }]);
-    expect(env.disposedTokens).toContain(`hide:${shown.payload.id}`);
-    expect(row.hasAttribute(SIDEBAR_QUESTION_PENDING_ATTRIBUTE)).toBe(false);
-    expect(rail.hasAttribute(SIDEBAR_QUESTION_RAIL_ATTRIBUTE)).toBe(false);
-    expect(row.querySelector(`[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`)).toBeNull();
-    expect(onUpdated).toHaveBeenCalledTimes(2);
+      // Clearing the question synchronously hides the notification and removes all sidebar markers.
+      local.emit({
+        method: THREAD_QUESTIONS_UPDATED_METHOD,
+        params: { threadId: "thread-1", questions: [] },
+      });
+      expect(env.hideCalls).toEqual([{ notificationId: shown.payload.id }]);
+      expect(env.disposedTokens).toContain(`hide:${shown.payload.id}`);
+      expect(row.hasAttribute(SIDEBAR_QUESTION_PENDING_ATTRIBUTE)).toBe(false);
+      expect(rail.hasAttribute(SIDEBAR_QUESTION_RAIL_ATTRIBUTE)).toBe(false);
+      expect(row.querySelector(`[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`)).toBeNull();
+      expect(onUpdated).toHaveBeenCalledTimes(2);
 
-    control.dispose();
-  });
+      control.dispose();
+    },
+  );
 
   it("keeps Desktop inline archive confirmation button visible inside trailing rail and scopes CSS to status indicators", () => {
     const env = createTestEnv("en-US");

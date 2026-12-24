@@ -69,7 +69,7 @@ pub(crate) fn classify_preview_navigation(
 }
 
 fn default_preview_title(locale: &str) -> &'static str {
-    super::menu_labels(locale)(
+    crate::tray::menu_labels(locale)(
         "图片预览 — CodexHost",
         "Image Preview — CodexHost",
         "Vista previa de imagen — CodexHost",

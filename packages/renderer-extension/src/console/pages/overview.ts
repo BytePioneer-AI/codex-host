@@ -94,7 +94,6 @@ export function createOverviewPage(
           start.disabled = launching || !overview.launchAvailable;
           actions.append(start);
         }
-        const chinese = locale.startsWith("zh");
         const actionError = h(document, "p", { role: "alert" });
         const openWeb = (target: HTMLButtonElement, connectDevices: boolean): void => {
           target.disabled = true;
@@ -107,41 +106,21 @@ export function createOverviewPage(
               target.disabled = false;
             });
         };
-        const web = button(
-          document,
-          chinese ? "打开 Web" : locale === "es" ? "Abrir Web" : "Open Web",
-          () => openWeb(web, false),
-          "primary",
-        );
+        const web = button(document, messages.openWeb, () => openWeb(web, false), "primary");
         const remote = button(
           document,
-          [
-            createRendererSettingsIcon("mobile", 14),
-            chinese
-              ? "远程访问（手机 / 其他电脑）"
-              : locale === "es"
-                ? "Acceso remoto (teléfono / otros equipos)"
-                : "Remote access (phone / other computers)",
-          ],
+          [createRendererSettingsIcon("mobile", 14), messages.remoteAccess],
           () => openWeb(remote, true),
         );
         web.className += " console-web__open";
         remote.className += " console-web__remote";
         actions.append(
-          button(document, chinese ? "停止" : locale === "es" ? "Detener" : "Stop", () => {
+          button(document, messages.stop, () => {
             confirmAction(
               context.content,
               context.signal,
-              chinese
-                ? "停止 codexhost？"
-                : locale === "es"
-                  ? "¿Detener codexhost?"
-                  : "Stop codexhost?",
-              chinese
-                ? "将关闭所有 codexhost 服务，包括此控制台。运行中的任务和 Web 终端会被中断，会话数据保留。"
-                : locale === "es"
-                  ? "Detiene todos los servicios de codexhost, incluida esta consola. Se interrumpirán las tareas en ejecución y las terminales Web; los datos de sesión se conservan."
-                  : "Stop all codexhost services, including this console. Running tasks and Web terminals will be interrupted; session data is kept.",
+              messages.stopTitle,
+              messages.stopDetail,
               async () => {
                 await consolePost("/api/stop");
                 state.markStopped();
@@ -253,16 +232,7 @@ export function createOverviewPage(
               "div",
               { className: "console-web__copy" },
               h(document, "div", { className: "console-hero__title" }, "Web"),
-              h(
-                document,
-                "div",
-                { className: "console-hero__detail" },
-                chinese
-                  ? "在浏览器里使用同样的界面，也可以用手机或其他电脑远程访问本机的所有 Agent。"
-                  : locale === "es"
-                    ? "Usa la misma interfaz en un navegador o accede a cada agente local desde un teléfono u otro equipo."
-                    : "Use the same interface in a browser, or reach every local Agent from a phone or another computer.",
-              ),
+              h(document, "div", { className: "console-hero__detail" }, messages.webDetail),
             ),
             h(document, "div", { className: "console-web__buttons" }, web, remote),
           ),

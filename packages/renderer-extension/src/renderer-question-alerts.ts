@@ -10,6 +10,7 @@ import {
   type ThreadQuestionSummary,
   type ThreadQuestionsUpdatedParams,
 } from "@codexhost/shared-contracts";
+import type { RendererSettingsLocale } from "./settings/localization.js";
 import { loadCodexNativeServices } from "./codex-native-services.js";
 import { desktopThreadRoutePath } from "./codex-schedule-navigation.js";
 import { isUnsupportedMethod } from "./renderer-request-sender.js";
@@ -68,6 +69,7 @@ export interface NativeAppServicesWithNotifications {
 export interface RendererQuestionAlertsOptions {
   readonly ownerWindow: Window;
   readonly readRouting: () => RendererHostRouting | undefined;
+  readonly readLocale?: () => RendererSettingsLocale;
   readonly readActiveThread?: () => { hostId: string; threadId: string } | null;
   readonly onThreadQuestionsUpdated?: (hostId: string, threadId: string) => void;
   readonly resolveRowThreadId?: (row: HTMLElement) => string | null;
@@ -168,8 +170,9 @@ export function questionNotificationId(
   return `codexhost-question-${hostId}-${threadId}-${turnId}-${interactionId}`;
 }
 
-function questionAlertCopy(doc: Document) {
-  const lang = doc.documentElement?.lang?.trim() || doc.defaultView?.navigator?.language || "";
+function questionAlertCopy(doc: Document, selected: RendererSettingsLocale | undefined) {
+  const lang =
+    selected ?? (doc.documentElement?.lang?.trim() || doc.defaultView?.navigator?.language || "");
   const locale = lang.split("-")[0]?.toLowerCase();
   const zh = locale === "zh";
   return {
@@ -462,7 +465,7 @@ export function installRendererQuestionAlerts(
           return;
         }
         if (isActiveFocusedThread(hostId, threadId)) return;
-        const copy = questionAlertCopy(doc);
+        const copy = questionAlertCopy(doc, options.readLocale?.());
         const title =
           threadTitle?.trim() ||
           readSidebarTitle(hostId, threadId) ||
@@ -545,7 +548,7 @@ export function installRendererQuestionAlerts(
       return;
     }
 
-    const copy = questionAlertCopy(doc);
+    const copy = questionAlertCopy(doc, options.readLocale?.());
     const matchedRows = new Set<HTMLElement>();
     if (pendingByThreadKey.size > 0) {
       for (const row of doc.querySelectorAll<HTMLElement>(SIDEBAR_THREAD_ROW_SELECTOR)) {

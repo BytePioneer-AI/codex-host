@@ -13,6 +13,7 @@ import type {
 } from "@opencode-ai/sdk/v2";
 
 import {
+  COMPACT_COMMAND_LABELS,
   unsupportedSteer,
   HarnessOutputChannel,
   validateHostApprovalResponse,
@@ -288,14 +289,7 @@ export const openCodeCommandCatalog = harnessCommandCatalogSchema.parse({
     {
       id: COMPACT_COMMAND_ID,
       invocation: "/compact",
-      localizations: {
-        es: {
-          label: "Compactar contexto",
-          description: "Compacta el contexto de la conversación actual",
-        },
-        "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
-      },
-      label: "Compact context",
+      ...COMPACT_COMMAND_LABELS,
       description: "Compact the current OpenCode Session context",
       argumentMode: "none",
     },

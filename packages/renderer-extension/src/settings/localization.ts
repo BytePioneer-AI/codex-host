@@ -266,6 +266,9 @@ const codexEngineChinese: CodexEngineMessages = Object.freeze({
 });
 
 export interface RendererSettingsMessages {
+  readonly schedulesLabel: string;
+  readonly schedulesOpenFailed: string;
+  readonly schedulesRetry: string;
   readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
   readonly harnessAuth: HarnessAuthMessages;
@@ -637,6 +640,10 @@ export interface RendererSettingsMessages {
 }
 
 const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
+  schedulesLabel: "Schedules",
+  schedulesOpenFailed:
+    "Could not open the official schedules page. Retry or use the Desktop sidebar.",
+  schedulesRetry: "Retry",
   codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
   harnessAuth: harnessAuthEnglish,
@@ -1134,6 +1141,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
 });
 
 const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
+  schedulesLabel: "定时任务",
+  schedulesOpenFailed: "无法打开官方定时任务页，请重试或从官方侧栏进入。",
+  schedulesRetry: "重试",
   codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
   harnessAuth: harnessAuthChinese,

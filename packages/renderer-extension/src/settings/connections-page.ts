@@ -463,7 +463,6 @@ function renderConnectionInspector(
   }
 
   if (item.agentSnapshot?.availability === "notInstalled") {
-    const zh = messages.locale === "zh-CN";
     const busy = item.availability === "installing" || item.availability === "checking";
     const note = (text: string): void => {
       const paragraph = document.createElement("p");
@@ -491,11 +490,7 @@ function renderConnectionInspector(
     check.type = "button";
     check.className = "settings-command-button";
     check.dataset.connectionAction = "check-install";
-    check.textContent = zh
-      ? "重新检测"
-      : messages.locale === "es"
-        ? "Comprobar de nuevo"
-        : "Check again";
+    check.textContent = messages.harnessAuth.recheck;
     check.disabled = busy;
     check.addEventListener("click", () => {
       check.disabled = true;

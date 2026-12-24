@@ -1,3 +1,4 @@
+import { COMPACT_COMMAND_LABELS } from "@codexhost/harness-adapter";
 import type { AvailableCommand } from "@agentclientprotocol/sdk";
 import type { HarnessCommandInvocation, HarnessResult } from "@codexhost/harness-adapter";
 import {
@@ -46,13 +47,7 @@ export function buildKimiCommandCatalog(
       rawDesc === KIMI_COMPACT_COMMAND.description &&
       command.input?.hint === KIMI_COMPACT_COMMAND.input?.hint
         ? {
-            localizations: {
-              es: {
-                label: "Compactar contexto",
-                description: "Compacta el contexto de la conversación actual",
-              },
-              "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
-            },
+            localizations: COMPACT_COMMAND_LABELS.localizations,
           }
         : {}),
     });

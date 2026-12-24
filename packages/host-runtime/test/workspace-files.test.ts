@@ -1,5 +1,13 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { lstat, open, readdir, readlink, realpath, stat } from "node:fs/promises";
+import {
+  mkdtempSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { lstat, open, opendir, readdir, readlink, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -524,6 +532,50 @@ describe("confined read-only workspace file RPCs", () => {
       reason: "not-raster-image",
       fallbackAction: "open-external",
     });
+
+    // Indeterminate prefix (4096+ spaces, boundary-split tag, or >16 XML comments) must still be sniffed on full bounded content
+    writeFileSync(path.join(root, "padded-svg"), `${" ".repeat(4096)}<svg/>`, "utf8");
+    writeFileSync(path.join(root, "split-svg"), `${" ".repeat(4094)}<svg/>`, "utf8");
+    writeFileSync(
+      path.join(root, "many-comments.xml"),
+      `${"<!-- c -->".repeat(20)}<svg><rect/></svg>`,
+      "utf8",
+    );
+    writeFileSync(path.join(root, "padded-text"), `${" ".repeat(4096)}plain text body`, "utf8");
+    writeFileSync(path.join(root, "Component.tsx"), "export const Icon = () => <svg/>;\n", "utf8");
+
+    for (const file of ["padded-svg", "split-svg", "many-comments.xml"]) {
+      const res = (
+        (await rpc(WORKSPACE_FILES_READ_METHOD, { scope, path: file, mode: "auto" })) as {
+          result: Record<string, unknown>;
+        }
+      ).result;
+      expect(res, `expected unsafe-inline-format for ${file}`).toMatchObject({
+        kind: "unsupported",
+        reason: "unsafe-inline-format",
+        format: "svg",
+        fallbackAction: "open-external",
+      });
+      expect("text" in res).toBe(false);
+    }
+    expect(
+      (
+        (await rpc(WORKSPACE_FILES_READ_METHOD, { scope, path: "padded-text", mode: "auto" })) as {
+          result: Record<string, unknown>;
+        }
+      ).result,
+    ).toMatchObject({ kind: "text", text: `${" ".repeat(4096)}plain text body` });
+    expect(
+      (
+        (await rpc(WORKSPACE_FILES_READ_METHOD, {
+          scope,
+          path: "Component.tsx",
+          mode: "auto",
+        })) as {
+          result: Record<string, unknown>;
+        }
+      ).result,
+    ).toMatchObject({ kind: "text", text: "export const Icon = () => <svg/>;" });
   });
 
   it("rejects path traversal, arbitrary absolute paths, UNC/device paths, control chars, ADS, and kind mismatches", async () => {
@@ -984,6 +1036,104 @@ describe("confined read-only workspace file RPCs", () => {
     ).rejects.toSatisfy(
       (error: unknown) => workspaceFilesErrorReasonOf(error) === "CONCURRENT_CHANGE",
     );
+
+    // Ancestor directory swap after intermediate lstat and restore after open must never return outside content
+    const swapSub = path.join(root, "swap-sub");
+    const swapSubBackup = path.join(parent, "swap-sub-backup");
+    mkdirSync(swapSub);
+    writeFileSync(path.join(swapSub, "note.txt"), "inside", "utf8");
+    writeFileSync(path.join(outside, "note.txt"), "outside", "utf8");
+
+    expect(
+      await readWorkspaceFile({ workspaceRoot: root, path: "swap-sub/note.txt" }),
+    ).toMatchObject({ kind: "text", text: "inside" });
+
+    const realSwapSub = await realpath(swapSub);
+    let swappedSub = false;
+    let restoredSub = false;
+    const swapAndRestoreFsOps: WorkspaceFilesFsOps = {
+      lstat: (async (
+        targetPath: Parameters<typeof lstat>[0],
+        opts?: Parameters<typeof lstat>[1],
+      ) => {
+        const result = await lstat(targetPath, opts as never);
+        if (!swappedSub && String(targetPath) === realSwapSub) {
+          swappedSub = true;
+          renameSync(swapSub, swapSubBackup);
+          expect(createSymlinkOrSkip(outside, swapSub, "dir")).toBe(true);
+        }
+        return result;
+      }) as typeof lstat,
+      stat,
+      open: (async (targetPath: Parameters<typeof open>[0], flags?: Parameters<typeof open>[1]) => {
+        const handle = await open(targetPath, flags);
+        if (swappedSub && !restoredSub) {
+          restoredSub = true;
+          rmSync(swapSub, { recursive: true, force: true });
+          renameSync(swapSubBackup, swapSub);
+        }
+        return handle;
+      }) as typeof open,
+      opendir,
+      realpath,
+      readdir,
+      readlink,
+      platform: process.platform,
+    };
+    try {
+      await expect(
+        readWorkspaceFile({
+          workspaceRoot: root,
+          path: "swap-sub/note.txt",
+          fsOps: swapAndRestoreFsOps,
+        }),
+      ).rejects.toSatisfy((error: unknown) => {
+        const reason = workspaceFilesErrorReasonOf(error);
+        return reason === "OUTSIDE_WORKSPACE" || reason === "CONCURRENT_CHANGE";
+      });
+    } finally {
+      if (swappedSub && !restoredSub) {
+        rmSync(swapSub, { recursive: true, force: true });
+        renameSync(swapSubBackup, swapSub);
+      }
+    }
+
+    // Bounded opendir scan cap stops scanning oversized directories early and marks truncated: true
+    const scanDir = path.join(root, "many-files");
+    mkdirSync(scanDir);
+    for (let index = 0; index < 12; index++) {
+      writeFileSync(path.join(scanDir, `f-${String(index).padStart(2, "0")}.txt`), "x", "utf8");
+    }
+    let readCalls = 0;
+    const countingFsOps: WorkspaceFilesFsOps = {
+      lstat,
+      stat,
+      open,
+      opendir: (async (targetPath: Parameters<typeof opendir>[0]) => {
+        const dir = await opendir(targetPath);
+        return {
+          read: async () => {
+            readCalls += 1;
+            return dir.read();
+          },
+          close: () => dir.close(),
+        } as unknown as Awaited<ReturnType<typeof opendir>>;
+      }) as typeof opendir,
+      realpath,
+      readdir,
+      readlink,
+      platform: process.platform,
+    };
+    const cappedList = await listWorkspaceDirectory({
+      workspaceRoot: root,
+      path: "many-files",
+      limit: 3,
+      maxScanEntries: 5,
+      fsOps: countingFsOps,
+    });
+    expect(cappedList.entries).toHaveLength(3);
+    expect(cappedList.truncated).toBe(true);
+    expect(readCalls).toBeLessThanOrEqual(6);
   });
 
   it("enforces scope authorization across multi-worktree members, room switches, revocation, empty workspaces, and remote rejection", async () => {

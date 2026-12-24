@@ -28,6 +28,7 @@ import {
   pinWorkspaceRoot,
   resolveConfinedTarget,
   sameFileIdentity,
+  samePlatformPath,
   statKind,
   versionOf,
   workspaceFileError,
@@ -49,6 +50,7 @@ const SVG_EXTENSIONS = new Set([".svg", ".svgz"]);
 const HTML_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".mhtml", ".mht"]);
 const PROBE_BYTES = 4_096;
 const READ_CHUNK_BYTES = 64 * 1024;
+const DEFAULT_MAX_DIRECTORY_SCAN_ENTRIES = 10_000;
 const OPEN_READONLY_FLAGS =
   constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
@@ -56,7 +58,86 @@ export interface ListWorkspaceDirectoryInput {
   readonly workspaceRoot: string;
   readonly path?: string | undefined;
   readonly limit?: number | undefined;
+  readonly maxScanEntries?: number | undefined;
   readonly fsOps?: WorkspaceFilesFsOps | undefined;
+}
+
+async function readBoundedDirectoryEntries(
+  dirPath: string,
+  maxScanEntries: number,
+  fsOps: WorkspaceFilesFsOps,
+): Promise<{ readonly dirents: Dirent<string>[]; readonly scanTruncated: boolean }> {
+  const dirents: Dirent<string>[] = [];
+  if (fsOps.opendir) {
+    const dir = await fsOps.opendir(dirPath);
+    let scanTruncated = false;
+    try {
+      while (true) {
+        const dirent = await dir.read();
+        if (dirent === null) break;
+        if (!dirent.name || dirent.name === "." || dirent.name === "..") continue;
+        if (dirents.length >= maxScanEntries) {
+          scanTruncated = true;
+          break;
+        }
+        dirents.push(dirent as Dirent<string>);
+      }
+    } finally {
+      await dir.close();
+    }
+    return { dirents, scanTruncated };
+  }
+
+  const allDirents = await fsOps.readdir(dirPath, { withFileTypes: true, encoding: "utf8" });
+  let scanTruncated = false;
+  for (const dirent of allDirents) {
+    if (!dirent.name || dirent.name === "." || dirent.name === "..") continue;
+    if (dirents.length >= maxScanEntries) {
+      scanTruncated = true;
+      break;
+    }
+    dirents.push(dirent);
+  }
+  return { dirents, scanTruncated };
+}
+
+async function resolveConfinedChildSymlinkEntry(
+  pinned: PinnedWorkspaceRoot,
+  childFullPath: string,
+  fsOps: WorkspaceFilesFsOps,
+): Promise<Pick<WorkspaceFilesDirectoryEntry, "type" | "size">> {
+  const linkTarget = await fsOps.realpath(childFullPath).catch(() => null);
+  if (
+    linkTarget === null ||
+    !isPathWithinRoot(linkTarget, pinned.realRoot, pinned.platform, true)
+  ) {
+    return { type: "other" };
+  }
+  const info = await fsOps.lstat(linkTarget, { bigint: true }).catch(() => undefined);
+  if (!info || info.isSymbolicLink()) {
+    return { type: "other" };
+  }
+  // Re-verify child link target and identity after lstat so concurrent swaps cannot leak outside metadata.
+  const [recheckChild, recheckTarget] = await Promise.all([
+    fsOps.realpath(childFullPath).catch(() => null),
+    fsOps.realpath(linkTarget).catch(() => null),
+  ]);
+  if (
+    recheckChild === null ||
+    recheckTarget === null ||
+    !samePlatformPath(recheckChild, linkTarget, pinned.platform) ||
+    !samePlatformPath(recheckTarget, linkTarget, pinned.platform) ||
+    !isPathWithinRoot(recheckTarget, pinned.realRoot, pinned.platform, true)
+  ) {
+    return { type: "other" };
+  }
+  const recheckInfo = await fsOps.lstat(recheckTarget, { bigint: true }).catch(() => undefined);
+  if (!recheckInfo || recheckInfo.isSymbolicLink() || !sameFileIdentity(recheckInfo, info)) {
+    return { type: "other" };
+  }
+  if (info.isDirectory()) return { type: "directory" };
+  if (info.isFile()) return { type: "file", size: Number(info.size) };
+  return { type: "other" };
 }
 
 /**
@@ -103,24 +184,31 @@ export async function listWorkspaceDirectory(
       path: target.relativePath,
     });
   }
-  await assertTargetStillConfined(pinned, target, true, fsOps);
-
-  let dirents: Dirent<string>[];
-  try {
-    dirents = await fsOps.readdir(target.realTarget, { withFileTypes: true, encoding: "utf8" });
-  } catch (error) {
-    mapWorkspaceFsErrno(error, target.relativePath);
-  }
+  await assertTargetStillConfined(pinned, target, true, fsOps, preStat);
 
   const effectiveLimit = Math.min(
     input.limit ?? WORKSPACE_FILES_MAX_DIRECTORY_ENTRIES,
     WORKSPACE_FILES_MAX_DIRECTORY_ENTRIES,
   );
-  const sorted = [...dirents].sort((left, right) =>
-    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  const maxScanEntries = Math.max(
+    effectiveLimit,
+    input.maxScanEntries ?? DEFAULT_MAX_DIRECTORY_SCAN_ENTRIES,
   );
-  const truncated = sorted.length > effectiveLimit;
-  const bounded = sorted.slice(0, effectiveLimit);
+  let dirents: Dirent<string>[];
+  let scanTruncated: boolean;
+  try {
+    ({ dirents, scanTruncated } = await readBoundedDirectoryEntries(
+      target.realTarget,
+      maxScanEntries,
+      fsOps,
+    ));
+  } catch (error) {
+    mapWorkspaceFsErrno(error, target.relativePath);
+  }
+
+  dirents.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  const truncated = scanTruncated || dirents.length > effectiveLimit;
+  const bounded = dirents.slice(0, effectiveLimit);
   const entries: WorkspaceFilesDirectoryEntry[] = [];
 
   for (const dirent of bounded) {
@@ -140,23 +228,13 @@ export async function listWorkspaceDirectory(
         ...(info?.isFile() ? { size: info.size } : {}),
       });
     } else if (dirent.isSymbolicLink()) {
-      const linkTarget = await fsOps.realpath(childFullPath).catch(() => null);
-      // Enforce the same workspace-root boundary on child symlinks so outside targets never leak type or size.
-      if (
-        linkTarget !== null &&
-        isPathWithinRoot(linkTarget, pinned.realRoot, pinned.platform, true)
-      ) {
-        const info = await fsOps.lstat(linkTarget).catch(() => undefined);
-        if (info?.isDirectory()) {
-          entries.push({ name: dirent.name, path: childRelPath, type: "directory" });
-        } else if (info?.isFile()) {
-          entries.push({ name: dirent.name, path: childRelPath, type: "file", size: info.size });
-        } else {
-          entries.push({ name: dirent.name, path: childRelPath, type: "other" });
-        }
-      } else {
-        entries.push({ name: dirent.name, path: childRelPath, type: "other" });
-      }
+      const resolvedChild = await resolveConfinedChildSymlinkEntry(pinned, childFullPath, fsOps);
+      entries.push({
+        name: dirent.name,
+        path: childRelPath,
+        type: resolvedChild.type,
+        ...(resolvedChild.size !== undefined ? { size: resolvedChild.size } : {}),
+      });
     } else {
       entries.push({ name: dirent.name, path: childRelPath, type: "other" });
     }
@@ -175,7 +253,7 @@ export async function listWorkspaceDirectory(
       path: target.relativePath,
     });
   }
-  await assertTargetStillConfined(pinned, target, true, fsOps);
+  await assertTargetStillConfined(pinned, target, true, fsOps, preStat);
 
   return {
     contractVersion: WORKSPACE_FILES_CONTRACT_VERSION,
@@ -201,7 +279,7 @@ export async function statWorkspaceEntry(
     allowRoot: true,
   });
   const target = await resolveConfinedTarget(pinned, normalized, true, fsOps);
-  await assertTargetStillConfined(pinned, target, true, fsOps);
+  await assertTargetStillConfined(pinned, target, true, fsOps, target.finalStat);
 
   const kind = statKind(target.finalStat);
   const type: WorkspaceFilesEntryType =
@@ -256,29 +334,41 @@ function hasRasterMagicBytes(probe: Buffer): boolean {
   );
 }
 
-function sniffUnsafeInlineContent(probe: Buffer): "svg" | "html" | undefined {
-  if (probe.length === 0 || probe.includes(0)) return undefined;
-  let text = new TextDecoder("utf-8", { fatal: false }).decode(probe);
-  if (text.startsWith("\uFEFF")) text = text.slice(1);
-  for (let step = 0; step < 16; step++) {
-    text = text.trimStart();
-    if (text.startsWith("<?")) {
-      const end = text.indexOf("?>");
-      if (end === -1) return undefined;
-      text = text.slice(end + 2);
+type UnsafeInlineClassification = "svg" | "html" | "safe" | "indeterminate";
+
+function classifyUnsafeInlineText(text: string): UnsafeInlineClassification {
+  let index = text.startsWith("\uFEFF") ? 1 : 0;
+  const length = text.length;
+  while (index < length) {
+    while (index < length && /\s/u.test(text[index] ?? "")) index++;
+    if (index >= length) return "indeterminate";
+    if (text.startsWith("<?", index)) {
+      const end = text.indexOf("?>", index + 2);
+      if (end === -1) return "indeterminate";
+      index = end + 2;
       continue;
     }
-    if (text.startsWith("<!--")) {
-      const end = text.indexOf("-->");
-      if (end === -1) return undefined;
-      text = text.slice(end + 3);
+    if (text.startsWith("<!--", index)) {
+      const end = text.indexOf("-->", index + 4);
+      if (end === -1) return "indeterminate";
+      index = end + 3;
       continue;
     }
     break;
   }
-  if (/^(?:<!doctype\s+svg(?=[\s>]|$)|<svg(?=[\s/>]|$))/iu.test(text)) return "svg";
-  if (/^(?:<!doctype\s+html(?=[\s>]|$)|<html(?=[\s/>]|$))/iu.test(text)) return "html";
-  return undefined;
+  if (index >= length) return "indeterminate";
+  const head = text.slice(index, index + 32);
+  if (/^(?:<!doctype\s+svg(?=[\s>]|$)|<svg(?=[\s/>]|$))/iu.test(head)) return "svg";
+  if (/^(?:<!doctype\s+html(?=[\s>]|$)|<html(?=[\s/>]|$))/iu.test(head)) return "html";
+  if (length - index < 32 && head.startsWith("<")) return "indeterminate";
+  return "safe";
+}
+
+function sniffUnsafeInlineProbe(probe: Buffer): UnsafeInlineClassification {
+  if (probe.length === 0) return "indeterminate";
+  if (probe.includes(0)) return "safe";
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(probe);
+  return classifyUnsafeInlineText(text);
 }
 
 function isBinaryProbe(probe: Buffer): boolean {
@@ -375,7 +465,27 @@ async function verifyPostReadIntegrity(
       { path: target.relativePath },
     );
   }
-  await assertTargetStillConfined(pinned, target, false, fsOps);
+  await assertTargetStillConfined(pinned, target, false, fsOps, openedStat);
+}
+
+async function assertLinuxHandleConfined(
+  handle: FileHandle,
+  pinned: PinnedWorkspaceRoot,
+  target: ResolvedConfinedTarget,
+  fsOps: WorkspaceFilesFsOps,
+): Promise<void> {
+  if (pinned.platform !== "linux" || typeof handle.fd !== "number" || !fsOps.readlink) return;
+  const fdPath = await fsOps.readlink(`/proc/self/fd/${handle.fd}`, "utf8").catch(() => undefined);
+  if (typeof fdPath !== "string" || fdPath.length === 0) return;
+  const cleanPath = fdPath.endsWith(" (deleted)") ? fdPath.slice(0, -" (deleted)".length) : fdPath;
+  if (!isPathWithinRoot(cleanPath, pinned.realRoot, pinned.platform, false)) {
+    workspaceFileError(
+      "CONFLICT",
+      "CONCURRENT_CHANGE",
+      `"${target.relativePath}" changed while opening.`,
+      { path: target.relativePath },
+    );
+  }
 }
 
 export interface ReadWorkspaceFileInput {
@@ -466,7 +576,8 @@ export async function readWorkspaceFile(
         { path: target.relativePath },
       );
     }
-    await assertTargetStillConfined(pinned, target, false, fsOps);
+    await assertLinuxHandleConfined(handle, pinned, target, fsOps);
+    await assertTargetStillConfined(pinned, target, false, fsOps, openedStat);
 
     const size = Number(openedStat.size);
     const base = {
@@ -588,9 +699,10 @@ export async function readWorkspaceFile(
       resolvedExt === "" ||
       resolvedExt === ".xml" ||
       isRasterExt;
+    let needsFullInlineSniff = false;
     if (shouldSniffInline) {
-      const sniffed = sniffUnsafeInlineContent(probe);
-      if (sniffed !== undefined) {
+      const sniffed = sniffUnsafeInlineProbe(probe);
+      if (sniffed === "svg" || sniffed === "html") {
         return {
           ...base,
           kind: "unsupported",
@@ -598,6 +710,9 @@ export async function readWorkspaceFile(
           format: sniffed,
           fallbackAction: "open-external",
         };
+      }
+      if (!probeReachedEof && sniffed === "indeterminate") {
+        needsFullInlineSniff = true;
       }
     }
 
@@ -671,6 +786,18 @@ export async function readWorkspaceFile(
         reason: "binary-content",
         fallbackAction: "open-external",
       };
+    }
+    if (needsFullInlineSniff) {
+      const fullSniff = classifyUnsafeInlineText(decoded);
+      if (fullSniff === "svg" || fullSniff === "html") {
+        return {
+          ...base,
+          kind: "unsupported",
+          reason: "unsafe-inline-format",
+          format: fullSniff,
+          fallbackAction: "open-external",
+        };
+      }
     }
     const sliced = sliceTextLines(decoded, offset, limit);
     return {

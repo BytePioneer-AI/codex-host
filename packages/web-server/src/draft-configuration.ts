@@ -119,6 +119,7 @@ export interface DraftCwdCalibrationHandle {
   readonly recalibrate: Promise<HarnessInspection>;
   readonly savedPermissionModeId: string | undefined;
   readonly settle: () => Promise<void>;
+  readonly syncPreferenceAfter: (rememberPromise: Promise<unknown> | undefined) => Promise<void>;
 }
 
 export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
@@ -130,6 +131,7 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
   isStillActive: () => boolean;
   readPreferredPermissionModeId: () => Promise<string | undefined>;
   publish: (fresh: Extract<HarnessInspection, { status: "ready" }>) => Promise<void>;
+  persistPermission?: (permissionModeId: string) => Promise<void> | undefined;
 }): DraftCwdCalibrationHandle {
   const {
     draft,
@@ -140,16 +142,61 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
     isStillActive,
     readPreferredPermissionModeId,
     publish,
+    persistPermission,
   } = options;
   const beforePermission = draft.permissionModeId;
   let done = false;
   let inFlight: Promise<void> | undefined;
+  let shouldPersist = false;
+  let pendingRemember: Promise<unknown> | undefined;
+  let calibratedModeId: string | undefined;
+  let persisted = false;
+  let persistPromise: Promise<void> | undefined;
   const canUpdateDraft = (allowCreating: boolean) =>
     isStillActive() &&
     !draft.canonicalId &&
     !draft.started &&
     (allowCreating || !draft.creating) &&
     draft.selection.provider === provider;
+  const flushPersistedPermission = async (): Promise<void> => {
+    if (persistPromise) {
+      await persistPromise;
+      return;
+    }
+    if (
+      persisted ||
+      !shouldPersist ||
+      !persistPermission ||
+      !calibratedModeId ||
+      calibratedModeId === savedPermissionModeId ||
+      draft.roleSlug !== undefined ||
+      draft.selection.provider !== provider ||
+      !isStillActive() ||
+      draft.canonicalId !== undefined
+    ) {
+      return;
+    }
+    const modeId = calibratedModeId;
+    const waitRemember = pendingRemember;
+    if (waitRemember) await waitRemember.catch(() => undefined);
+    if (persistPromise) {
+      await persistPromise;
+      return;
+    }
+    if (
+      persisted ||
+      !shouldPersist ||
+      draft.roleSlug !== undefined ||
+      draft.selection.provider !== provider ||
+      !isStillActive() ||
+      draft.canonicalId !== undefined
+    ) {
+      return;
+    }
+    persisted = true;
+    persistPromise = persistPermission(modeId)?.catch(() => undefined);
+    await persistPromise;
+  };
   const apply = async (fresh: HarnessInspection, allowCreating: boolean): Promise<void> => {
     if (done || !canUpdateDraft(allowCreating)) return;
     if (fresh.status !== "ready") {
@@ -169,17 +216,24 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
       fresh,
       preferredPermissionModeId,
     });
-    if (!diff.changed) return;
     if (samePermission) {
-      if (diff.permissionModeId) draft.permissionModeId = diff.permissionModeId;
-      else delete draft.permissionModeId;
+      calibratedModeId = diff.permissionModeId;
     }
-    if (diff.stripReasoningEffort) {
-      const { reasoningEffort: _unsupported, ...rest } = draft.selection;
-      draft.selection = rest;
+    if (diff.changed) {
+      if (samePermission) {
+        if (diff.permissionModeId) draft.permissionModeId = diff.permissionModeId;
+        else delete draft.permissionModeId;
+      }
+      if (diff.stripReasoningEffort) {
+        const { reasoningEffort: _unsupported, ...rest } = draft.selection;
+        draft.selection = rest;
+      }
+      if (samePermission || diff.stripReasoningEffort || baseline === undefined) {
+        await publish(fresh);
+      }
     }
-    if (samePermission || diff.stripReasoningEffort || baseline === undefined) {
-      await publish(fresh);
+    if (samePermission) {
+      await flushPersistedPermission();
     }
   };
   const background = recalibrate
@@ -205,7 +259,85 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
           });
       }
     },
+    syncPreferenceAfter: async (rememberPromise) => {
+      shouldPersist = true;
+      pendingRemember = rememberPromise;
+      await rememberPromise?.catch(() => undefined);
+      if (done && calibratedModeId) {
+        await flushPersistedPermission();
+      } else if (persistPromise) {
+        await persistPromise;
+      }
+    },
   };
+}
+
+export function scheduleDraftCalibrationWithPreferences<D extends CalibratableDraft>(options: {
+  draft: D;
+  provider: string;
+  baseline: HarnessInspection | undefined;
+  recalibrate: Promise<HarnessInspection>;
+  savedPermissionModeId: string | undefined;
+  preferences:
+    | {
+        configuration(
+          provider: string,
+        ): Promise<{ permissionModeId?: string | undefined } | undefined>;
+        remember(
+          provider: string,
+          config: {
+            model: HarnessModelRef;
+            thinkingOptionId?: string | undefined;
+            permissionModeId?: string | undefined;
+          },
+        ): Promise<void>;
+      }
+    | undefined;
+  events: { emit(name: string, payload: unknown): void };
+  isStillActive: () => boolean;
+  publish: (fresh: Extract<HarnessInspection, { status: "ready" }>) => Promise<void>;
+}): DraftCwdCalibrationHandle {
+  const { draft, provider, preferences, events } = options;
+  return runDraftCwdCalibration({
+    ...options,
+    readPreferredPermissionModeId: async () =>
+      (await preferences?.configuration(provider))?.permissionModeId,
+    persistPermission: (modeId) =>
+      rememberDraftPreference(
+        preferences,
+        events,
+        provider,
+        harnessModelRefFromKey(draft.selection.model),
+        draft.selection.reasoningEffort,
+        modeId,
+      ),
+  });
+}
+
+export function rememberDraftPreference(
+  preferences:
+    | {
+        remember(
+          provider: string,
+          config: {
+            model: HarnessModelRef;
+            thinkingOptionId?: string | undefined;
+            permissionModeId?: string | undefined;
+          },
+        ): Promise<void>;
+      }
+    | undefined,
+  events: { emit(name: string, payload: unknown): void },
+  provider: string,
+  model: HarnessModelRef,
+  thinkingOptionId: string | undefined,
+  permissionModeId: string | undefined,
+): Promise<void> | undefined {
+  return preferences
+    ?.remember(provider, { model, thinkingOptionId, permissionModeId })
+    .catch(() => {
+      events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
+    });
 }
 
 export function resolveDraftSelectionPermissionState(input: {

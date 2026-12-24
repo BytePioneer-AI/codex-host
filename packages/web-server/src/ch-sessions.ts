@@ -12,9 +12,10 @@ import {
   hasCodexPlanCollaborationModes,
   publishDraftSelectionUpdate,
   pushDraftProjections,
+  rememberDraftPreference,
   resolveDraftReasoningEffort,
   resolveDraftSelectionPermissionState,
-  runDraftCwdCalibration,
+  scheduleDraftCalibrationWithPreferences,
   type DraftConfiguration,
   type DraftCwdCalibrationHandle,
 } from "./draft-configuration.ts";
@@ -2108,21 +2109,18 @@ export class ChSessions {
     if (!recalibrate || this.draftCalibrations.get(draft)?.recalibrate === recalibrate) return;
     this.draftCalibrations.set(
       draft,
-      runDraftCwdCalibration({
+      scheduleDraftCalibrationWithPreferences({
         draft,
         provider,
         baseline,
         recalibrate,
         savedPermissionModeId,
+        preferences: this.preferences,
+        events: this.events,
         isStillActive: () => !this.closed && this.drafts.get(draft.id) === draft,
-        readPreferredPermissionModeId: async () =>
-          (await this.preferences?.configuration(provider))?.permissionModeId,
         publish: async (fresh) => {
-          pushDraftProjections(
-            this.controls,
-            draft.id,
-            (await this.draftSummary(draft, true, false, fresh)).projections.values,
-          );
+          const summary = await this.draftSummary(draft, true, false, fresh);
+          pushDraftProjections(this.controls, draft.id, summary.projections.values);
         },
       }),
     );
@@ -4016,20 +4014,19 @@ export class ChSessions {
         );
         if (providerChanged) this.events.emit("commands/change");
         // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
-        const rememberPromise = !draft.roleSlug
-          ? this.preferences
-              ?.remember(request.provider, {
-                model,
-                thinkingOptionId: nextSelection.reasoningEffort,
-                permissionModeId: rememberPermissionModeId,
-              })
-              .catch(() =>
-                this.events.emit(
-                  "codexhost/preferences-error",
-                  "New session defaults could not be saved.",
-                ),
-              )
-          : undefined;
+        const rememberPromise = draft.roleSlug
+          ? undefined
+          : rememberDraftPreference(
+              this.preferences,
+              this.events,
+              request.provider,
+              model,
+              nextSelection.reasoningEffort,
+              rememberPermissionModeId,
+            );
+        const syncRemember = draft.roleSlug
+          ? undefined
+          : this.draftCalibrations.get(draft)?.syncPreferenceAfter(rememberPromise);
         const publishPromise = publishDraftSelectionUpdate({
           draft,
           controls: this.controls,
@@ -4040,7 +4037,7 @@ export class ChSessions {
             this.draftSummary(draft, includeControls, cleared, resolved),
           emitAdded: (summary) => this.events.emit("api-session/added", summary),
         });
-        await Promise.all([rememberPromise, publishPromise]);
+        await Promise.all([rememberPromise, syncRemember, publishPromise]);
         return {};
       }
       const owner = await this.owner(request.sessionId);

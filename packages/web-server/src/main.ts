@@ -691,14 +691,18 @@ const stopHarnessAccountsChanged = chHost.realtime?.subscribe((event) => {
   );
 });
 let stateVectorRealtimeInitialized = false;
-const stopComposerSuggestions = chHost.realtime?.subscribe((event) => {
-  if (event.type !== "composer-suggestion") return;
-  events.emit(COMPOSER_SUGGESTION_EVENT, {
-    threadId: event.threadId,
-    sourceTurnId: event.sourceTurnId,
-    text: event.text,
-  });
-});
+const stopComposerSuggestions = chHost.realtime?.subscribe(
+  (event) => {
+    if (event.type !== "composer-suggestion") return;
+    events.emit(COMPOSER_SUGGESTION_EVENT, {
+      threadId: event.threadId,
+      sourceTurnId: event.sourceTurnId,
+      text: event.text,
+    });
+  },
+  undefined,
+  { composerSuggestion: true },
+);
 const stopStateVectorRealtime = chHost.realtime?.subscribe((event) => {
   if (event.type === "hello") {
     if (stateVectorRealtimeInitialized) stateVector.bumpAll();

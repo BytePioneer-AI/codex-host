@@ -16,6 +16,7 @@ import {
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
+  COMPOSER_SUGGESTION_CAPABILITY,
   REASONING_TRANSCRIPT_COMMAND,
   RELATED_THREADS_CHANGED_CAPABILITY,
   WATCH_SETS_CHANGED_CAPABILITY,
@@ -2151,6 +2152,83 @@ describe("bounded invalidation recovery", () => {
         offset: 0,
         delta: "hello",
       });
+    } finally {
+      legacyController.abort();
+      optInController.abort();
+      hub.clear();
+      await server.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("gates composerSuggestionV1 composer-suggestion delivery on GET /v1/events", async () => {
+    const hub = new ClientChannelEvents(16);
+    const directory = mkdtempSync(path.join(tmpdir(), "codexhost-composer-suggestion-"));
+    const server = await startClientChannelServer({
+      directory,
+      environment: {},
+      target: {
+        clientEvents: hub,
+        handleClientRequest: async () => ({ result: {} }),
+        clientSnapshot: async () => {
+          throw new Error("unused");
+        },
+        respondClient: async () => ({ resolved: true }),
+      },
+    });
+    const legacyController = new AbortController();
+    const optInController = new AbortController();
+    try {
+      const base = `http://127.0.0.1:${server.descriptor.port}/v1/events`;
+      const readFirstLines = async (
+        url: string,
+        count: number,
+        signal: AbortSignal,
+      ): Promise<ClientChannelEvent[]> => {
+        const res = await fetch(url, {
+          headers: { authorization: `Bearer ${server.descriptor.token}` },
+          signal,
+        });
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        const events: ClientChannelEvent[] = [];
+        while (events.length < count) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true });
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (line) events.push(clientChannelEventSchema.parse(JSON.parse(line)));
+          }
+        }
+        return events;
+      };
+      const legacyPromise = readFirstLines(base, 2, legacyController.signal);
+      const optInPromise = readFirstLines(
+        `${base}?${COMPOSER_SUGGESTION_CAPABILITY}=1`,
+        3,
+        optInController.signal,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      hub.composerSuggestion({ threadId: "t1", sourceTurnId: "turn-1", text: "Next step" });
+      hub.changed("t1", "turn/completed");
+
+      const [legacyEvents, optInEvents] = await Promise.all([legacyPromise, optInPromise]);
+      expect(legacyEvents.map((e) => e.type)).toEqual(["hello", "changed"]);
+      expect(optInEvents.map((e) => e.type)).toEqual(["hello", "composer-suggestion", "changed"]);
+      expect(optInEvents[1]).toMatchObject({
+        type: "composer-suggestion",
+        cursor: { epoch: hub.cursor.epoch, sequence: 0 },
+        threadId: "t1",
+        sourceTurnId: "turn-1",
+        text: "Next step",
+      });
+      expect(optInEvents[1]?.cursor.sequence).toBe(0);
+      expect(optInEvents[2]?.cursor.sequence).toBe(1);
+      expect(hub.cursor.sequence).toBe(1);
     } finally {
       legacyController.abort();
       optInController.abort();

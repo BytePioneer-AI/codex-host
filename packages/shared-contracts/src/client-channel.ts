@@ -124,6 +124,7 @@ export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
 export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
 export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
+export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({

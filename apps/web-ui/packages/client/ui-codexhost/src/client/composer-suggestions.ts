@@ -12,8 +12,10 @@ let feedAbort: AbortController | undefined;
 let feedReady = false;
 let feedTimer: ReturnType<typeof setTimeout> | undefined;
 let feedBackoffMs = 1_000;
+let feedSeq = 0;
+let feedConsumerId: string | undefined;
 
-/** Per-document consumer id shared with the `/api/ch/v1/events` stream lifecycle. */
+/** Per-document consumer id used as the prefix/fallback for connection-scoped feed ids. */
 export function composerSuggestionConsumerId(): string {
   if (typeof document !== "undefined") {
     const holder = document as Document & { [CONSUMER_ID]?: string };
@@ -68,29 +70,44 @@ export function subscribeComposerSuggestions(listener: () => void): () => void {
   };
 }
 
+function activeConsumerId(): string {
+  return feedConsumerId ?? composerSuggestionConsumerId();
+}
+
 async function postSubscription(
   threadId: string,
   action: "subscribe" | "unsubscribe",
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await fetch("api/ch/v1/rpc", {
+    const response = await fetch("api/ch/v1/rpc", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         method: COMPOSER_SUGGESTION_METHOD,
-        params: { threadId, consumerId: composerSuggestionConsumerId(), action },
+        params: { threadId, consumerId: activeConsumerId(), action },
       }),
       ...(signal === undefined ? {} : { signal }),
     });
+    return response.ok;
   } catch {
     // Suggestions are optional; a lost response must not surface as an error.
+    return false;
+  }
+}
+
+async function subscribeThread(threadId: string, signal?: AbortSignal): Promise<void> {
+  const feedId = feedConsumerId;
+  const ok = await postSubscription(threadId, "subscribe", signal);
+  if (!ok && activeThreads.has(threadId) && feedConsumerId === feedId) {
+    closeFeed();
+    scheduleFeedReconnect();
   }
 }
 
 function subscribeAllActive(): void {
-  for (const threadId of activeThreads) void postSubscription(threadId, "subscribe");
+  for (const threadId of activeThreads) void subscribeThread(threadId);
 }
 
 function scheduleFeedReconnect(): void {
@@ -107,7 +124,8 @@ async function connectFeed(): Promise<void> {
   if (activeThreads.size === 0 || feedAbort !== undefined) return;
   const controller = new AbortController();
   feedAbort = controller;
-  const params = new URLSearchParams({ consumerId: composerSuggestionConsumerId() });
+  feedConsumerId = `${composerSuggestionConsumerId()}-${++feedSeq}`;
+  const params = new URLSearchParams({ consumerId: feedConsumerId });
   try {
     const response = await fetch(`api/ch/v1/events?${params.toString()}`, {
       method: "GET",
@@ -151,6 +169,8 @@ function closeFeed(): void {
 export function resetComposerSuggestionStreamForTest(): void {
   activeThreads.clear();
   closeFeed();
+  feedConsumerId = undefined;
+  feedSeq = 0;
 }
 
 export function composerSuggestionFor(threadId: string): ComposerSuggestion | undefined {
@@ -186,6 +206,6 @@ export async function updateComposerSuggestionSubscription(
   }
   if (activeThreads.has(threadId)) return;
   activeThreads.add(threadId);
-  if (feedReady) await postSubscription(threadId, "subscribe", signal);
+  if (feedReady) await subscribeThread(threadId, signal);
   else void connectFeed();
 }

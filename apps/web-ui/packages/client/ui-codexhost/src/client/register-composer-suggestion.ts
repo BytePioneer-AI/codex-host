@@ -10,14 +10,18 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import { ComposerSuggestion, ComposerSuggestionSetting } from "./ComposerSuggestion.tsx";
-import { clearAllComposerSuggestions, setComposerSuggestion } from "./composer-suggestions.ts";
+import {
+  clearAllComposerSuggestions,
+  composerSuggestionsEnabled,
+  setComposerSuggestion,
+} from "./composer-suggestions.ts";
 
 /** Wires the inline next-step suggestion event stream, slot, and Settings row. */
 export function registerComposerSuggestion(ctx: ClientContext, namespace: "codexhostImport"): void {
   ctx.effect(
     () =>
       ctx.remote.$on(COMPOSER_SUGGESTION_EVENT, (payload) => {
-        setComposerSuggestion(payload);
+        if (composerSuggestionsEnabled()) setComposerSuggestion(payload);
       }),
     "ui-codexhost: composer suggestion event",
   );

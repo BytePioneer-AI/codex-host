@@ -25,7 +25,9 @@ function sourceReply(method: string): NativeClientReply | undefined {
 it("projects native prediction updates as composer-suggestion events after a subscribed Turn completes", async () => {
   const events = new ClientChannelEvents();
   const received: ClientChannelEvent[] = [];
-  events.subscribe((event) => received.push(event));
+  const legacyReceived: ClientChannelEvent[] = [];
+  events.subscribe((event) => legacyReceived.push(event));
+  events.subscribe((event) => received.push(event), undefined, { composerSuggestion: true });
   const requests: Array<{ method: string; params: JsonObject }> = [];
   const channel = new NativeClientChannel({
     events,
@@ -70,6 +72,7 @@ it("projects native prediction updates as composer-suggestion events after a sub
       text: "Next step",
     },
   ]);
+  expect(legacyReceived.filter((event) => event.type === "composer-suggestion")).toEqual([]);
 });
 
 it("uses the native request id to cancel an in-flight sample on unsubscribe", async () => {

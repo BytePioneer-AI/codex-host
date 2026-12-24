@@ -93,7 +93,7 @@ export interface ChHostClient {
     subscribe(
       listener: (event: HostClientUpdate) => void,
       after?: ClientChannelCursor,
-      options?: { liveDelta?: boolean },
+      options?: { liveDelta?: boolean; composerSuggestion?: boolean },
     ): () => void;
     request<T = unknown>(
       method: string,

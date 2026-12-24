@@ -109,7 +109,8 @@ function createInteractiveMockHost(options?: {
     string,
     Array<{ id: string; label: string; dangerous?: boolean }>
   >;
-  rejectPermissionStartWithHostCode?: number;
+  hangPermissionInspection?: boolean;
+  rejectPermissionModeStart?: boolean;
 }) {
   const threads = new Map<string, MockThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -228,6 +229,7 @@ function createInteractiveMockHost(options?: {
       }
 
       if (method === "codexhost/thread/inspect") {
+        if (options?.hangPermissionInspection) return new Promise<never>(() => {}) as T;
         const mode = options?.threadPermissionModes?.[String(params.threadId)];
         return {
           owner: "external",
@@ -253,9 +255,9 @@ function createInteractiveMockHost(options?: {
             model?: { id?: string };
             permissionModeId?: string;
           };
-          if (options?.rejectPermissionStartWithHostCode && parsed.permissionModeId) {
+          if (options?.rejectPermissionModeStart && parsed.permissionModeId) {
             throw new RpcError("host/rejected", "Permission mode unavailable", {
-              hostCode: options.rejectPermissionStartWithHostCode,
+              hostCode: -32602,
             });
           }
           harnessId = parsed.harnessId ?? "claude";
@@ -766,11 +768,11 @@ it("inherits dangerous permission intent on cross-Harness Side Chats with safe f
     { permissionModeId: "bypassPermissions", startCount: 1 },
   );
 
-  // If the native session rejects the inherited mode, retry without it instead of failing create.
+  // A rejected inherited mode must fail without retrying thread/start (no orphan native session).
   const rejectMock = createInteractiveMockHost({
     threadPermissionModes: { "p-bypass-all": "dangerously-skip-permissions" },
     harnessPermissionModes: harnessModes,
-    rejectPermissionStartWithHostCode: -32602,
+    rejectPermissionModeStart: true,
   });
   rejectMock.add("p-bypass-all", {
     owner: "external",
@@ -783,37 +785,42 @@ it("inherits dangerous permission intent on cross-Harness Side Chats with safe f
       },
     ],
   });
-  assert.deepEqual(
-    await startModeFor(rejectMock, { parentId: "p-bypass-all", harnessId: "workbuddy-cn" }),
-    { permissionModeId: undefined, startCount: 2 },
-  );
-
-  // Non-parameter failures must not retry thread/start and risk duplicate Threads.
-  const offlineMock = createInteractiveMockHost({
-    threadPermissionModes: { "p-bypass-all": "dangerously-skip-permissions" },
-    harnessPermissionModes: harnessModes,
-    rejectPermissionStartWithHostCode: -32078,
-  });
-  offlineMock.add("p-bypass-all", {
-    owner: "external",
-    harnessId: "claude",
-    turns: [],
-  });
-  const rpc = new RpcRegistry();
-  const service = new RelatedThreadsService({ host: offlineMock.host, debounceMs: 5 });
-  service.register(rpc, new CapturingStreams());
+  const rejectRpc = new RpcRegistry();
+  const rejectService = new RelatedThreadsService({ host: rejectMock.host, debounceMs: 5 });
+  rejectService.register(rejectRpc, new CapturingStreams());
   try {
     await assert.rejects(() =>
-      callRpc(rpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
+      callRpc(rejectRpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
         hostId: "local",
         parentId: "p-bypass-all",
         harnessId: "workbuddy-cn",
       }),
     );
-    assert.equal(offlineMock.requests.filter((entry) => entry.method === "thread/start").length, 1);
+    assert.equal(rejectMock.requests.filter((entry) => entry.method === "thread/start").length, 1);
   } finally {
-    service.close();
+    rejectService.close();
   }
+
+  // Hanging inspection must not block Side Chat creation: fall back to native default after timeout.
+  const slowMock = createInteractiveMockHost({
+    hangPermissionInspection: true,
+    rejectPermissionModeStart: true,
+  });
+  slowMock.add("p-bypass-all", {
+    owner: "external",
+    harnessId: "claude",
+    turns: [
+      {
+        id: "t-slow",
+        status: "completed",
+        items: [{ id: "u-slow", type: "userMessage", content: [{ type: "text", text: "go" }] }],
+      },
+    ],
+  });
+  assert.deepEqual(
+    await startModeFor(slowMock, { parentId: "p-bypass-all", harnessId: "workbuddy-cn" }),
+    { permissionModeId: undefined, startCount: 1 },
+  );
 });
 
 it("never retries an external Side Chat deletion through an older Host's generic delete", async () => {

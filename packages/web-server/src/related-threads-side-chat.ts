@@ -23,6 +23,7 @@ import { readSafeRelatedHistoryPage } from "./related-threads-history.ts";
 import { RpcError } from "./transport.ts";
 import type { WebImages } from "./web-images.ts";
 
+const SIDE_CHAT_PERMISSION_INHERIT_TIMEOUT_MS = 2_000;
 const MAX_SUMMARY_TURNS = 10;
 const MAX_SUMMARY_CHARS = 16_000;
 const MAX_TURN_SNIPPET_CHARS = 2_400;
@@ -351,7 +352,8 @@ async function inheritedSideChatPermissionMode(input: {
   parentHarnessId: string;
   targetHarnessId: string;
 }): Promise<HarnessPermissionModeId | undefined> {
-  try {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = async (): Promise<HarnessPermissionModeId | undefined> => {
     const inspectHarness = async (harnessId: string) =>
       harnessModesOf(
         await input.host.request("codexhost/harness/inspect", {
@@ -378,8 +380,18 @@ async function inheritedSideChatPermissionMode(input: {
       targetModes[0]?.id;
     const parsed = harnessPermissionModeIdSchema.safeParse(chosen);
     return parsed.success ? parsed.data : undefined;
+  };
+  try {
+    return await Promise.race([
+      check(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), SIDE_CHAT_PERMISSION_INHERIT_TIMEOUT_MS);
+      }),
+    ]);
   } catch {
     return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -413,24 +425,15 @@ async function startAttachedExternalSideChat(input: {
     parentHarnessId: input.parentHarnessId,
     targetHarnessId,
   });
-  const startSession = async (includePermission: boolean) =>
-    host.request<{ thread?: ChThread }>("thread/start", {
-      cwd: parentThread.cwd,
-      model: encodeHarnessPluginRoute(
-        includePermission && permissionModeId ? { ...route.data, permissionModeId } : route.data,
-      ),
-      ephemeral: false,
-      historyMode: "paginated",
-      attachedToThreadId: parentThread.id,
-    });
-  let started: { thread?: ChThread };
-  try {
-    started = await startSession(true);
-  } catch (error) {
-    const invalidParams = hostErrorCode(error) === -32602;
-    if (!permissionModeId || !invalidParams) throw error;
-    started = await startSession(false);
-  }
+  const started = await host.request<{ thread?: ChThread }>("thread/start", {
+    cwd: parentThread.cwd,
+    model: encodeHarnessPluginRoute(
+      permissionModeId ? { ...route.data, permissionModeId } : route.data,
+    ),
+    ephemeral: false,
+    historyMode: "paginated",
+    attachedToThreadId: parentThread.id,
+  });
   const child = started?.thread;
   const childId = nonEmptyString(child?.id);
   if (!child || !childId || childId === parentThread.id) {

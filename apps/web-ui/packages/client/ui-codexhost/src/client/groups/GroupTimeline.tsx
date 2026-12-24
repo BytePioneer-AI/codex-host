@@ -280,24 +280,53 @@ export const GroupTimeline = memo(function GroupTimeline({
     groupStore,
   });
   const { folds, displayMessages, rowKey, toggleFold } = foldCtrl;
-  const delegationPlacement = useMemo(
-    () =>
-      isFilterActive
-        ? buildGroupDelegationCards({
-            room: { ...room, lightweightMode: undefined },
-            watchSets: EMPTY_WATCH_SETS,
-            delegatedItems: EMPTY_DELEGATED_ITEMS,
-            timelineRows: displayMessages,
-          })
-        : buildGroupDelegationCards({
-            room,
-            watchSets,
-            delegatedItems,
-            timelineRows: displayMessages,
-            nowMs: delegationNowMs,
-          }),
-    [isFilterActive, room, watchSets, delegatedItems, displayMessages, delegationNowMs],
-  );
+  // Freeze first-observed anchor timestamps for active standalone delegated cards per room so later
+  // non-active `updatedAt` bumps never drag settled historical cards back to the timeline tail,
+  // while clearing entries for threads no longer shown as standalone (so future reused turns start fresh).
+  const standaloneAnchorsRef = useRef<{ roomId: string; map: Map<string, number> }>({
+    roomId: room.roomId,
+    map: new Map(),
+  });
+  const delegationPlacement = useMemo(() => {
+    if (standaloneAnchorsRef.current.roomId !== room.roomId) {
+      standaloneAnchorsRef.current = { roomId: room.roomId, map: new Map() };
+    }
+    if (isFilterActive) {
+      return buildGroupDelegationCards({
+        room: { ...room, lightweightMode: undefined },
+        watchSets: EMPTY_WATCH_SETS,
+        delegatedItems: EMPTY_DELEGATED_ITEMS,
+        timelineRows: displayMessages,
+      });
+    }
+    const anchorMap = standaloneAnchorsRef.current.map;
+    const placement = buildGroupDelegationCards({
+      room,
+      watchSets,
+      delegatedItems,
+      timelineRows: displayMessages,
+      standaloneAnchorAtByThreadId: anchorMap,
+      nowMs: delegationNowMs,
+    });
+    const activeStandaloneIds = new Set<string>();
+    const updatedById = new Map(
+      delegatedItems.map((item) => [String(item.threadId), item.updatedAt]),
+    );
+    for (const card of placement.cards) {
+      if (card.source !== "delegated") continue;
+      for (const item of card.items) {
+        activeStandaloneIds.add(item.threadId);
+        if (!anchorMap.has(item.threadId)) {
+          const ts = updatedById.get(item.threadId);
+          if (ts !== undefined) anchorMap.set(item.threadId, ts);
+        }
+      }
+    }
+    for (const key of anchorMap.keys()) {
+      if (!activeStandaloneIds.has(key)) anchorMap.delete(key);
+    }
+    return placement;
+  }, [isFilterActive, room, watchSets, delegatedItems, displayMessages, delegationNowMs]);
   const [delegationExpandedOverrides, setDelegationExpandedOverrides] = useState<
     ReadonlyMap<string, boolean>
   >(() => new Map());

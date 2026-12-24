@@ -422,4 +422,123 @@ describe("group delegation cards", () => {
     ]);
     expect(delivered.byAfterMessageId.get("m1")?.[0]?.reportedToLeader).toBe(true);
   });
+
+  it("clears stale needsInput on delivered waves once answered, retains newer reused-turn outcomes, and freezes standalone anchors", () => {
+    const rows = [
+      msg(1, "2026-12-24T06:01:00.000Z"),
+      msg(2, "2026-12-24T06:03:00.000Z"),
+      msg(3, "2026-12-24T06:05:00.000Z"),
+    ];
+
+    // 1. Delivered WatchSet ended on needsInput, then user answered and child resumed running:
+    // historical wave loses active warning/CTA and anchors inline, while live running card sits at tail.
+    const answeredWave: WatchSetProgress = {
+      watchSetId: "ws-answered",
+      revision: 2,
+      completedCount: 0,
+      startedAt: Date.parse("2026-12-24T06:01:20.000Z"),
+      updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+      deliveryState: "delivered",
+      members: [
+        {
+          threadId: "t-reused",
+          label: "Build step",
+          state: "needsInput",
+          lastObservedAt: "2026-12-24T06:02:00.000Z",
+        },
+      ],
+    };
+    const afterAnswer = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [answeredWave],
+      delegatedItems: [
+        subItem("t-reused", {
+          status: "running",
+          updatedAt: Date.parse("2026-12-24T06:04:00.000Z"),
+        }),
+      ],
+      timelineRows: rows,
+    });
+    expect(afterAnswer.cards).toHaveLength(2);
+    const histAnswered = afterAnswer.byAfterMessageId.get("m1")?.[0];
+    expect(histAnswered?.id).toBe("watch-set:ws-answered");
+    expect(histAnswered?.counts.needsInput).toBe(0);
+    expect(histAnswered?.firstNeedsInputThreadId).toBeUndefined();
+    expect(histAnswered?.defaultExpanded).toBe(false);
+    expect(histAnswered?.items[0]?.staleNeedsInput).toBe(true);
+    expect(afterAnswer.trailingCards.map((c) => c.id)).toEqual(["delegated:t-reused"]);
+    expect(afterAnswer.trailingCards[0]?.counts.running).toBe(1);
+
+    // 2. Reused thread after a settled completed WatchSet finishes with `failed` or a newer `completed`:
+    // both new-turn terminal outcomes stay surfaced without overwriting the historical wave.
+    const completedWave: WatchSetProgress = {
+      watchSetId: "ws-done-earlier",
+      revision: 2,
+      completedCount: 1,
+      startedAt: Date.parse("2026-12-24T06:01:20.000Z"),
+      updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+      deliveryState: "delivered",
+      members: [
+        {
+          threadId: "t-follow",
+          label: "Initial run",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:02:00.000Z",
+        },
+      ],
+    };
+    const reusedFailed = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [completedWave],
+      delegatedItems: [
+        subItem("t-follow", {
+          status: "failed",
+          updatedAt: Date.parse("2026-12-24T06:02:02.000Z"),
+        }),
+      ],
+      timelineRows: rows,
+    });
+    expect(reusedFailed.cards).toHaveLength(2);
+    expect(reusedFailed.cards.find((c) => c.id === "delegated:t-follow")?.tone).toBe("error");
+    expect(reusedFailed.cards.find((c) => c.id === "watch-set:ws-done-earlier")?.tone).toBe("done");
+
+    const reusedCompleted = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [completedWave],
+      delegatedItems: [
+        subItem("t-follow", {
+          status: "completed",
+          updatedAt: Date.parse("2026-12-24T06:04:00.000Z"),
+        }),
+      ],
+      timelineRows: rows,
+    });
+    expect(reusedCompleted.cards).toHaveLength(2);
+    expect(reusedCompleted.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+      "watch-set:ws-done-earlier",
+    ]);
+    expect(reusedCompleted.byAfterMessageId.get("m2")?.map((c) => c.id)).toEqual([
+      "delegated:t-follow",
+    ]);
+
+    // 3. Frozen standalone anchors prevent a later non-active `updatedAt` bump from dragging a
+    // completed standalone card to the timeline tail.
+    const frozenAnchors = new Map([["t-standalone", Date.parse("2026-12-24T06:01:30.000Z")]]);
+    const bumpedStandalone = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [],
+      delegatedItems: [
+        subItem("t-standalone", {
+          status: "completed",
+          updatedAt: Date.parse("2026-12-24T06:08:00.000Z"),
+        }),
+      ],
+      timelineRows: rows,
+      standaloneAnchorAtByThreadId: frozenAnchors,
+    });
+    expect(bumpedStandalone.trailingCards).toHaveLength(0);
+    expect(bumpedStandalone.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+      "delegated:t-standalone",
+    ]);
+  });
 });

@@ -28,6 +28,8 @@ export interface GroupDelegationCardItem {
   readonly hostId?: string | undefined;
   readonly title: string;
   readonly state: WatchSetMemberState;
+  /** True when a settled historical WatchSet recorded `needsInput` that the user has already answered. */
+  readonly staleNeedsInput?: boolean | undefined;
   readonly pendingKind?: GroupSubsessionPendingKind | undefined;
   readonly startedAt?: number | undefined;
   readonly durationMs?: number | undefined;
@@ -77,10 +79,15 @@ const EMPTY_PLACEMENT: GroupDelegationCardPlacement = Object.freeze({
 
 /** Window for grouping standalone delegated threads that did not use `thread watch-all`. */
 const STANDALONE_GROUP_WINDOW_MS = 2 * 60 * 1000;
+/** Tolerance for same-turn session persistence skew when detecting reused-thread follow-up completions. */
+const REUSED_TURN_SETTLED_GRACE_MS = 5_000;
 
-/** SuperHive-inspired priority: needs input > error > running/pending > completed > cancelled. */
-function itemPriorityRank(state: WatchSetMemberState): number {
-  switch (state) {
+/** SuperHive-inspired priority: active needsInput > error > running/pending > completed/answered > cancelled. */
+function itemPriorityRank(
+  item: Pick<GroupDelegationCardItem, "state" | "staleNeedsInput">,
+): number {
+  if (item.state === "needsInput" && item.staleNeedsInput === true) return 5;
+  switch (item.state) {
     case "needsInput":
       return 0;
     case "failed":
@@ -176,7 +183,7 @@ function summarizeCard(
   },
 ): GroupDelegationCard {
   const items = [...rawItems].sort((left, right) => {
-    const rankDiff = itemPriorityRank(left.state) - itemPriorityRank(right.state);
+    const rankDiff = itemPriorityRank(left) - itemPriorityRank(right);
     if (rankDiff !== 0) return rankDiff;
     return (
       (left.startedAt ?? 0) - (right.startedAt ?? 0) || left.threadId.localeCompare(right.threadId)
@@ -190,7 +197,7 @@ function summarizeCard(
   let firstNeedsInputThreadId: string | undefined;
 
   for (const item of items) {
-    if (item.state === "needsInput") {
+    if (item.state === "needsInput" && item.staleNeedsInput !== true) {
       needsInput += 1;
       firstNeedsInputThreadId ??= item.threadId;
     } else if (isDelegationErrorState(item.state)) {
@@ -248,6 +255,8 @@ export interface BuildGroupDelegationCardsInput {
   readonly watchSets: readonly WatchSetProgress[];
   readonly delegatedItems: readonly GroupDelegatedThreadItem[];
   readonly timelineRows: readonly GroupMessage[];
+  /** Optional first-observed anchor timestamps frozen per standalone thread ID so mutable `updatedAt` never drags settled cards to the tail. */
+  readonly standaloneAnchorAtByThreadId?: ReadonlyMap<string, number> | undefined;
   readonly nowMs?: number | undefined;
 }
 
@@ -272,6 +281,7 @@ export function buildGroupDelegationCards({
   watchSets,
   delegatedItems,
   timelineRows,
+  standaloneAnchorAtByThreadId,
   nowMs = Date.now(),
 }: BuildGroupDelegationCardsInput): GroupDelegationCardPlacement {
   const leaderMemberId = foldingLeaderId(room);
@@ -282,7 +292,15 @@ export function buildGroupDelegationCards({
     delegatedByThreadId.set(String(item.threadId), item);
   }
 
-  const coveredByThreadId = new Map<string, { hasLive: boolean; hasNeedsInput: boolean }>();
+  const coveredByThreadId = new Map<
+    string,
+    {
+      hasLive: boolean;
+      hasActiveNeedsInput: boolean;
+      hasFailed: boolean;
+      latestSettledAt: number;
+    }
+  >();
   const cards: GroupDelegationCard[] = [];
 
   // 1. Primary source: Host WatchSets owned by the room leader (parallel `watch-all` batches).
@@ -307,21 +325,34 @@ export function buildGroupDelegationCards({
         isWatchingWave && isDelegationActiveState(member.state) && sub?.status === "needsYou"
           ? "needsInput"
           : member.state;
-      const coverage = coveredByThreadId.get(sessionThreadId) ?? {
-        hasLive: false,
-        hasNeedsInput: false,
-      };
-      if (isLiveWave) coverage.hasLive = true;
-      if (liveState === "needsInput") coverage.hasNeedsInput = true;
-      coveredByThreadId.set(sessionThreadId, coverage);
+      // When a settled wave ended on `needsInput` and the user already answered it (live subsession
+      // is no longer `needsYou`), keep the historical record without treating it as an active prompt.
+      const staleNeedsInput =
+        !isLiveWave && liveState === "needsInput" && sub !== undefined && sub.status !== "needsYou";
+      const activeNeedsInput = liveState === "needsInput" && !staleNeedsInput;
       const startedAt = member.startedAt ?? ws.startedAt;
       const endedAt = parseTimestampMs(member.lastObservedAt) ?? ws.updatedAt;
+      const coverage = coveredByThreadId.get(sessionThreadId) ?? {
+        hasLive: false,
+        hasActiveNeedsInput: false,
+        hasFailed: false,
+        latestSettledAt: 0,
+      };
+      if (isLiveWave) {
+        coverage.hasLive = true;
+      } else {
+        coverage.latestSettledAt = Math.max(coverage.latestSettledAt, endedAt, ws.updatedAt);
+      }
+      if (activeNeedsInput) coverage.hasActiveNeedsInput = true;
+      if (isDelegationErrorState(liveState)) coverage.hasFailed = true;
+      coveredByThreadId.set(sessionThreadId, coverage);
       return {
         threadId: sessionThreadId,
         ...(normalizedHostId !== undefined ? { hostId: normalizedHostId } : {}),
         title: sub?.title || member.label,
         state: liveState,
-        ...(liveState === "needsInput" && sub?.pendingKind !== undefined
+        ...(staleNeedsInput ? { staleNeedsInput: true } : {}),
+        ...(activeNeedsInput && sub?.pendingKind !== undefined
           ? { pendingKind: sub.pendingKind }
           : {}),
         startedAt,
@@ -356,7 +387,10 @@ export function buildGroupDelegationCards({
 
   // 2. Fallback source: standalone delegated threads owned by the room leader not actively
   // covered by a watchSet. Settled waves keep their historical snapshot, so a subsequent
-  // `thread send` turn that enters `needsYou` or `running` still surfaces as a live tail card.
+  // `thread send` turn still surfaces whether running, needing input, failed, or newly completed.
+  const anchorAtOf = (item: GroupDelegatedThreadItem): number =>
+    standaloneAnchorAtByThreadId?.get(String(item.threadId)) ?? item.updatedAt;
+
   const standalone = delegatedItems
     .filter((item) => {
       if (item.memberId !== leaderMemberId || item.depth !== 1) return false;
@@ -364,10 +398,14 @@ export function buildGroupDelegationCards({
       if (coverage === undefined) return true;
       if (coverage.hasLive) return false;
       if (item.status === "running") return true;
-      return item.status === "needsYou" && !coverage.hasNeedsInput;
+      if (item.status === "needsYou") return !coverage.hasActiveNeedsInput;
+      const isNewerTurn = item.updatedAt > coverage.latestSettledAt + REUSED_TURN_SETTLED_GRACE_MS;
+      if (item.status === "failed") return !coverage.hasFailed || isNewerTurn;
+      return isNewerTurn;
     })
     .sort(
-      (a, b) => a.updatedAt - b.updatedAt || String(a.threadId).localeCompare(String(b.threadId)),
+      (a, b) =>
+        anchorAtOf(a) - anchorAtOf(b) || String(a.threadId).localeCompare(String(b.threadId)),
     );
 
   let batch: GroupDelegatedThreadItem[] = [];
@@ -395,7 +433,7 @@ export function buildGroupDelegationCards({
     });
     cards.push(
       summarizeCard(`delegated:${String(first.threadId)}`, "delegated", items, {
-        startedAt: first.updatedAt,
+        startedAt: anchorAtOf(first),
         updatedAt: last.updatedAt,
         nowMs,
       }),
@@ -405,7 +443,7 @@ export function buildGroupDelegationCards({
 
   for (const item of standalone) {
     const prev = batch.at(-1);
-    if (prev !== undefined && item.updatedAt - prev.updatedAt > STANDALONE_GROUP_WINDOW_MS) {
+    if (prev !== undefined && anchorAtOf(item) - anchorAtOf(prev) > STANDALONE_GROUP_WINDOW_MS) {
       flushStandalone();
     }
     batch.push(item);

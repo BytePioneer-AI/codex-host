@@ -207,8 +207,9 @@ export function GroupDelegationCard({
           {card.items.map((item) => {
             const itemDuration = formatDelegationDuration(item.durationMs);
             const isActivePreview = activePreviewThreadId === item.threadId;
+            const isActiveNeedsInput = item.state === "needsInput" && item.staleNeedsInput !== true;
             const handleRowClick = (): void => {
-              if (item.state === "needsInput" || onPreviewItem === undefined) {
+              if (isActiveNeedsInput || onPreviewItem === undefined) {
                 onJumpThread(item.threadId);
               } else {
                 onPreviewItem(item);
@@ -226,9 +227,7 @@ export function GroupDelegationCard({
                   type="button"
                   className={css.itemMain}
                   aria-pressed={
-                    item.state !== "needsInput" && onPreviewItem !== undefined
-                      ? isActivePreview
-                      : undefined
+                    !isActiveNeedsInput && onPreviewItem !== undefined ? isActivePreview : undefined
                   }
                   onClick={handleRowClick}
                 >

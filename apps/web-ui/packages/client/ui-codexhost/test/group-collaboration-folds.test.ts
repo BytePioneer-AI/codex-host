@@ -4,11 +4,13 @@ import { describe, expect, it } from "vitest";
 import {
   collaborationFoldRowKey,
   CollaborationFoldUiState,
+  collectVisiblePendingTriggerIds,
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
   observeUserTimelineScroll,
   resolveHiddenSavedFoldAnchorId,
+  resolveNewlyFoldedVisibleIds,
 } from "../src/client/groups/collaboration-folds.ts";
 
 const user = (seq: number, extra: Partial<GroupMessage> = {}) =>
@@ -341,5 +343,51 @@ describe("collaboration folds", () => {
       scrollEl.dispatchEvent(new Event("scroll"));
       expect(cleared()).toBe(1);
     });
+  });
+
+  it("protects in-view pending-trigger replies when loading earlier history reclassifies them into a fold", () => {
+    const initialWindow = [
+      agent(82, "amy", { triggerSeq: 70 }),
+      agent(83, "bob", { triggerSeq: 70 }),
+      agent(84, "lead", { triggerSeq: 83 }),
+    ];
+    const initialBySeq = new Map(initialWindow.map((m) => [m.seq, m]));
+    const initialFolds = foldCollaboration(initialWindow, "lead", initialBySeq, new Set());
+    const pendingVisible = collectVisiblePendingTriggerIds(
+      initialFolds.rows,
+      initialFolds.foldByRowId,
+      "lead",
+      initialBySeq,
+    );
+    expect([...pendingVisible]).toEqual(["m82", "m83"]);
+
+    // Prepending older history brings in leader message 70, reclassifying 82 & 83 as a fold.
+    const withEarlier = [
+      agent(70, "lead", { mentionedMemberIds: ["amy", "bob"] }),
+      ...initialWindow,
+    ];
+    const withEarlierBySeq = new Map(withEarlier.map((m) => [m.seq, m]));
+    const protectedIds = resolveNewlyFoldedVisibleIds(
+      ["m83"],
+      withEarlier,
+      "lead",
+      withEarlierBySeq,
+      new Set(),
+    );
+    expect(protectedIds).toEqual(["m83"]);
+
+    const keptOpen = foldCollaboration(
+      withEarlier,
+      "lead",
+      withEarlierBySeq,
+      new Set(protectedIds),
+    );
+    expect(keptOpen.rows.map((m) => m.seq)).toEqual([70, 82, 83, 84]);
+    expect(keptOpen.foldByRowId.get("m70")?.expanded).toBe(true);
+
+    // Filter mode (no folding leader) returns no protection entries.
+    expect(
+      resolveNewlyFoldedVisibleIds(["m83"], withEarlier, undefined, withEarlierBySeq, new Set()),
+    ).toEqual([]);
   });
 });

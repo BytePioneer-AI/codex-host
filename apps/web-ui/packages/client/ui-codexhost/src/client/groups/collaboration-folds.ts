@@ -176,6 +176,93 @@ export function resolveHiddenSavedFoldAnchorId(
     : undefined;
 }
 
+/**
+ * Collect message IDs currently rendered as standalone replies only because their `triggerSeq`
+ * lies before the loaded history window. Used to preserve in-view reading continuity if loading
+ * earlier history subsequently reclassifies them into a collaboration fold.
+ */
+export function collectVisiblePendingTriggerIds(
+  displayMessages: readonly GroupMessage[],
+  foldByRowId: ReadonlyMap<string, CollaborationFold>,
+  leaderMemberId: string | undefined,
+  messageBySeq: ReadonlyMap<number, GroupMessage>,
+): ReadonlySet<string> {
+  if (leaderMemberId === undefined) return EMPTY_SET;
+  const ids = new Set<string>();
+  for (const msg of displayMessages) {
+    if (foldByRowId.get(msg.messageId)?.expanded === false) continue;
+    if (hasUnloadedAgentTrigger(msg, leaderMemberId, messageBySeq)) {
+      ids.add(msg.messageId);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Given previously visible pending-trigger message IDs (for example those inside the current
+ * viewport before prepending older history), return any IDs that would now disappear into a
+ * collapsed collaboration fold after earlier messages loaded.
+ */
+export function resolveNewlyFoldedVisibleIds(
+  visibleCandidateIds: readonly string[],
+  messages: readonly GroupMessage[],
+  leaderMemberId: string | undefined,
+  messageBySeq: ReadonlyMap<number, GroupMessage>,
+  expandedIds: ReadonlySet<string>,
+): readonly string[] {
+  if (leaderMemberId === undefined || visibleCandidateIds.length === 0) return [];
+  const next = foldCollaboration(messages, leaderMemberId, messageBySeq, expandedIds);
+  const collapsedIds = new Set<string>();
+  for (const fold of next.foldByRowId.values()) {
+    if (fold.expanded) continue;
+    for (const msg of fold.messages) collapsedIds.add(msg.messageId);
+  }
+  if (collapsedIds.size === 0) return [];
+  const protectedIds: string[] = [];
+  for (const id of visibleCandidateIds) {
+    if (collapsedIds.has(id) && !expandedIds.has(id)) protectedIds.push(id);
+  }
+  return protectedIds;
+}
+
+/** Return pending-trigger IDs currently intersecting the timeline viewport (or saved anchor). */
+export function readInViewPendingIds(
+  pendingIds: ReadonlySet<string>,
+  displayMessages: readonly GroupMessage[],
+  scrollEl: HTMLElement | null,
+  virtualizer: {
+    readonly scrollOffset: number | null;
+    getVirtualItems: () => readonly {
+      readonly index: number;
+      readonly start: number;
+      readonly end: number;
+    }[];
+    getMeasurements?: () => readonly {
+      readonly index: number;
+      readonly start: number;
+      readonly end: number;
+    }[];
+  },
+  savedAnchorKey: string | undefined,
+): readonly string[] {
+  if (pendingIds.size === 0) return [];
+  if (scrollEl !== null && displayMessages.length > 0) {
+    const offset = scrollEl.scrollTop;
+    const bottom = offset + scrollEl.clientHeight;
+    const items = virtualizer.getMeasurements?.() ?? virtualizer.getVirtualItems();
+    const inView: string[] = [];
+    for (const item of items) {
+      if (item.end <= offset || item.start >= bottom) continue;
+      const row = displayMessages[item.index];
+      if (row !== undefined && pendingIds.has(row.messageId)) inView.push(row.messageId);
+    }
+    if (inView.length > 0) return inView;
+  }
+  return savedAnchorKey !== undefined && pendingIds.has(savedAnchorKey) ? [savedAnchorKey] : [];
+}
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
 interface RoomFoldUiState {
   expanded: ReadonlySet<string>;
   resumeFollowIds?: ReadonlySet<string> | undefined;

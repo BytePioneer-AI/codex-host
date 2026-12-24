@@ -97,7 +97,11 @@ export function parseApprovalRequest(
     (toolName === "Bash" || toolName === "PowerShell") && typeof input.command === "string"
       ? input.command.trim()
       : "";
-  let description = boundedDisplayText(options.description, APPROVAL_DESCRIPTION_MAX_LENGTH);
+  // A shell approval shares one preview limit between the command and the SDK description.
+  let description = boundedDisplayText(
+    options.description,
+    command ? Number.POSITIVE_INFINITY : APPROVAL_DESCRIPTION_MAX_LENGTH,
+  );
   if (command) {
     description =
       description && description !== command && description !== toolTitle

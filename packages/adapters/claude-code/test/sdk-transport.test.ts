@@ -2307,10 +2307,16 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       command: `Write-Output ${"x".repeat(600)}`,
       displayedCommand: `Write-Output ${"x".repeat(486)}…`,
     },
+    {
+      shell: "Bash",
+      command: "ls",
+      sdkDescription: "x".repeat(600),
+      displayedCommand: `ls\n\n${"x".repeat(495)}…`,
+    },
   ];
 
   it.each(shellApprovalCases)("$shell approvals show the command", async (example) => {
-    const { shell, command, displayedCommand } = example;
+    const { shell, command, sdkDescription, displayedCommand } = example;
     const value = fixture();
     await value.transport.start();
     const canUseTool = options(value).canUseTool;
@@ -2345,6 +2351,7 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
         signal: new AbortController().signal,
         toolUseID: "native-bash-tool",
         requestId: "native-bash-control",
+        ...(sdkDescription ? { description: sdkDescription } : {}),
       },
     );
 

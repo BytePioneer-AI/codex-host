@@ -1,13 +1,21 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { ComposerVoiceActivity } from "../LazyVoiceControls.tsx";
+import type { LazyVoiceInput } from "../voice-input-loader.ts";
+import type { VoiceTray } from "../voice-status-store.ts";
 import {
   RealtimeVoiceButton,
   RealtimeVoiceEndAction,
-  type RealtimeVoiceFace,
+  RealtimeVoiceStatus,
 } from "./RealtimeVoiceButton.tsx";
 import type { RealtimeVoice } from "./realtime-voice.ts";
 
-export function registerRealtimeVoice(ctx: Context, realtimeVoice: RealtimeVoice): void {
+export function registerRealtimeVoice(
+  ctx: Context,
+  realtimeVoice: RealtimeVoice,
+  voice: LazyVoiceInput,
+  tray: VoiceTray,
+): void {
   const canUseRealtimeVoice = (id: SessionId) => {
     const row = ctx.sessions.list.getSnapshot().byId[id];
     const projection = row?.projectionValues;
@@ -28,7 +36,11 @@ export function registerRealtimeVoice(ctx: Context, realtimeVoice: RealtimeVoice
     return scope?.get("conversation")?.input.for(scope);
   };
   const toggleRealtimeVoice = (id: SessionId) => {
-    if (realtimeVoice.snapshot(id).phase === "idle" && !canUseRealtimeVoice(id)) return;
+    if (
+      realtimeVoice.snapshot(id).phase === "idle" &&
+      (voice.isCapturing() || !canUseRealtimeVoice(id))
+    )
+      return;
     realtimeVoice.toggle(id, (error) => {
       const text =
         error instanceof Error && error.name === "NotAllowedError"
@@ -69,13 +81,36 @@ export function registerRealtimeVoice(ctx: Context, realtimeVoice: RealtimeVoice
         name: "conversation.input.right",
         id: "codexhost.realtime-voice",
         locale: "codexhostImport",
-        inject: (): RealtimeVoiceFace => ({
+        inject: () => ({
           realtimeVoice,
+          voice,
           canUseRealtimeVoice,
           toggleRealtimeVoice,
         }),
       },
       RealtimeVoiceButton,
+    ),
+  );
+  ctx.slots.inject("conversation.input.activity", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.activity",
+        id: "codexhost.voice-activity",
+        locale: "codexhostImport",
+        inject: () => ({ voice, tray, realtimeVoice, toggleRealtimeVoice }),
+      },
+      ComposerVoiceActivity,
+    ),
+  );
+  ctx.slots.inject("conversation.input.notice", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.notice",
+        id: "codexhost.realtime-voice-status",
+        locale: "codexhostImport",
+        inject: () => ({ realtimeVoice }),
+      },
+      RealtimeVoiceStatus,
     ),
   );
   ctx.slots.inject("conversation.input.emptyAction", () =>

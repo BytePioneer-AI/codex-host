@@ -225,7 +225,6 @@ export const InputBar = memo(function InputBar({
   const [activity, setActivity] = useState(false);
   const [workspaceFileDropActive, setWorkspaceFileDropActive] = useState(false);
   useEffect(() => {
-    setActivity(false);
     setWorkspaceFileDropActive(false);
   }, [sessionId]);
   const promptError = useSession((s) => s.promptError) ?? null;
@@ -1421,6 +1420,7 @@ export const InputBar = memo(function InputBar({
                 {!hasInput || sessionId === undefined ? null : (
                   <div className={activity ? css.activityExpanded : css.activity}>
                     {renderSlot("conversation.input.activity", {
+                      phone: toolbarLayout.phone,
                       locked: locked || attachmentReplaceBlocked,
                       onActiveChange: setActivity,
                     })}

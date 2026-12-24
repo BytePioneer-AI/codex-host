@@ -111,9 +111,8 @@ import {
   watchVoiceStatusLifecycle,
   VoiceTray,
 } from "./voice-status-store.ts";
-import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
+import type { VoiceFace } from "./VoiceInput.tsx";
 import {
-  LazyVoiceActivity,
   LazyVoiceInputButton,
   LazyVoiceNotice,
   type VoiceButtonFace,
@@ -554,7 +553,9 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   let activeGroupStore: GroupStoreCore | undefined;
+  const realtimeVoice = new RealtimeVoice();
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
+    isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
       const id = sessionId as SessionId;
@@ -989,7 +990,6 @@ export function apply(ctx: ClientContext): void {
       ),
     );
   });
-  const realtimeVoice = new RealtimeVoice();
   ctx.inject(["conversation"], (scope) => {
     const screenshot = new DesktopScreenshot(
       desktopScreenshotApi.capture,
@@ -1020,7 +1020,7 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotButton,
       ),
     );
-    registerRealtimeVoice(scope, realtimeVoice);
+    registerRealtimeVoice(scope, realtimeVoice, voice, tray);
     scope.slots.inject("conversation.input.notice", () =>
       scope.slots.register(
         {
@@ -1040,22 +1040,13 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): VoiceButtonFace => ({
             voice,
+            realtimeVoice,
             blocks: scope.conversation.blocks,
             tray,
             registerSource,
           }),
         },
         LazyVoiceInputButton,
-      ),
-    );
-    scope.slots.inject("conversation.input.activity", () =>
-      scope.slots.register(
-        {
-          name: "conversation.input.activity",
-          locale: NS,
-          inject: (): VoiceActivityFace => ({ voice, tray }),
-        },
-        LazyVoiceActivity,
       ),
     );
     scope.slots.inject("conversation.input.notice", () =>

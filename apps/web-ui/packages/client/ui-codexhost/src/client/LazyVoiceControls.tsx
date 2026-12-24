@@ -34,6 +34,15 @@ import {
   VOICE_SHORTCUT_KEYS,
 } from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
+import {
+  RealtimeVoiceControls,
+  useRealtimeVoice,
+  type RealtimeVoiceFace,
+} from "./codex-realtime-voice/RealtimeVoiceButton.tsx";
+import {
+  isRealtimeVoiceActive,
+  type RealtimeVoice,
+} from "./codex-realtime-voice/realtime-voice.ts";
 
 const NON_RETRYABLE_AUDIO_ERRORS = new Set([
   "audio-empty",
@@ -252,11 +261,13 @@ function keepDesktopFocus(event: MouseEvent<HTMLButtonElement>): void {
 }
 
 export interface VoiceButtonFace extends VoiceInputFace {
+  realtimeVoice: RealtimeVoice;
   registerSource?: InputTriggerServiceContract["registerSource"];
 }
 
 export function LazyVoiceInputButton({
   voice,
+  realtimeVoice,
   blocks,
   tray,
   sessionId,
@@ -274,7 +285,8 @@ export function LazyVoiceInputButton({
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
   const live = isVoiceLive(state);
-  const visible = live || (available && state.phase === "idle");
+  const inCall = isRealtimeVoiceActive(useRealtimeVoice(realtimeVoice, sessionId));
+  const visible = live || (available && state.phase === "idle" && !inCall);
   const block = useMemo(() => blocks.storeFor(sessionId), [blocks, sessionId]);
   const blocked = useSyncExternalStore(block.subscribe, block.getSnapshot) !== undefined;
   const busy = useInput((s) => s.phase !== "plain");
@@ -391,19 +403,51 @@ export function LazyVoiceInputButton({
   );
 }
 
-export function LazyVoiceActivity({
+const compactVoiceQuery = "(max-width: 600px), (pointer: coarse)";
+
+function subscribeCompactVoice(listener: () => void): () => void {
+  const query = window.matchMedia(compactVoiceQuery);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+}
+
+export function ComposerVoiceActivity({
   voice,
   tray,
+  realtimeVoice,
+  toggleRealtimeVoice,
   sessionId,
+  phone,
   onActiveChange,
   t,
-}: PropsRuntime<"conversation.input.activity"> & Locale & VoiceActivityFace): ReactNode {
+}: PropsRuntime<"conversation.input.activity"> &
+  Locale &
+  VoiceActivityFace &
+  RealtimeVoiceFace): ReactNode {
   const state = useVoiceState(voice, sessionId);
   const stacked = useVoiceTray(tray, sessionId);
-  const active = stacked && isVoiceLive(state);
+  const call = useRealtimeVoice(realtimeVoice, sessionId);
+  const compact = useSyncExternalStore(
+    subscribeCompactVoice,
+    () => window.matchMedia(compactVoiceQuery).matches,
+  );
+  const showCall = (phone || compact) && isRealtimeVoiceActive(call);
+  const showRecorder = stacked && isVoiceLive(state);
+  const active = showCall || showRecorder;
   useLayoutEffect(() => onActiveChange(active), [active, onActiveChange]);
   useLayoutEffect(() => () => onActiveChange(false), [onActiveChange]);
-  if (!active) return null;
+  if (showCall) {
+    return (
+      <RealtimeVoiceControls
+        realtimeVoice={realtimeVoice}
+        toggleRealtimeVoice={toggleRealtimeVoice}
+        sessionId={sessionId}
+        state={call}
+        t={t}
+      />
+    );
+  }
+  if (!showRecorder) return null;
   return (
     <VoiceLazyBoundary
       resetKey={`${sessionId}:${state.phase}`}

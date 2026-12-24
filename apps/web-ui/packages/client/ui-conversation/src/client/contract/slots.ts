@@ -704,6 +704,8 @@ export interface InputControlOwnerProps {
 
 /** A toolbar activity hides ordinary accessory controls while expanded; its occupant must release expansion on unmount. */
 export interface InputActivityOwnerProps extends InputControlOwnerProps {
+  /** Whether the composer is in the shell's phone layout. */
+  phone: boolean;
   /** @param active - whether the occupant needs the toolbar width before the submit action. */
   onActiveChange: (active: boolean) => void;
 }

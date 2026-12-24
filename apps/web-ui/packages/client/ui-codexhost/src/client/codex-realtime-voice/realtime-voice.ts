@@ -3,32 +3,46 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { realtimeVoiceApi } from "../api.ts";
 
 type Phase = "idle" | "connecting" | "connected" | "ending" | "stopFailed";
-type VoiceState = Readonly<{ phase: Phase; microphoneMuted: boolean; speakerMuted: boolean }>;
-const idleState: VoiceState = { phase: "idle", microphoneMuted: false, speakerMuted: false };
-const connectingState: VoiceState = { ...idleState, phase: "connecting" };
-const endingState: VoiceState = { ...idleState, phase: "ending" };
-const stopFailedState: VoiceState = { ...idleState, phase: "stopFailed" };
+export type RealtimeVoiceState = Readonly<{
+  phase: Phase;
+  microphoneMuted: boolean;
+  speakerMuted: boolean;
+}>;
+const idleState: RealtimeVoiceState = {
+  phase: "idle",
+  microphoneMuted: false,
+  speakerMuted: false,
+};
+const connectingState: RealtimeVoiceState = { ...idleState, phase: "connecting" };
+const endingState: RealtimeVoiceState = { ...idleState, phase: "ending" };
+const stopFailedState: RealtimeVoiceState = { ...idleState, phase: "stopFailed" };
 type StopTarget = { sessionId: SessionId; voiceSessionId: string };
 type StartRequest = { status: "pending"; reply: Promise<unknown> } | { status: "settled" };
 type Call = {
-  state: VoiceState;
+  state: RealtimeVoiceState;
   peer?: RTCPeerConnection;
   mic?: MediaStream;
   player?: HTMLAudioElement;
   startRequest?: StartRequest;
   timer?: ReturnType<typeof setTimeout>;
 } & StopTarget;
-type EndingCall = StopTarget & { state: VoiceState };
+type EndingCall = StopTarget & { state: RealtimeVoiceState };
+
+export function isRealtimeVoiceActive({ phase }: RealtimeVoiceState): boolean {
+  return phase === "connecting" || phase === "connected";
+}
 
 export class RealtimeVoice {
   #call: Call | undefined;
   readonly #ending = new Map<SessionId, EndingCall>();
   readonly #listeners = new Set<() => void>();
 
-  snapshot = (sessionId: SessionId): VoiceState =>
+  snapshot = (sessionId: SessionId): RealtimeVoiceState =>
     this.#call?.sessionId === sessionId
       ? this.#call.state
       : (this.#ending.get(sessionId)?.state ?? idleState);
+
+  hasActiveCall = (): boolean => this.#call !== undefined;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -39,7 +53,7 @@ export class RealtimeVoice {
     for (const listener of this.#listeners) listener();
   }
 
-  #publish(call: Call, change: Partial<VoiceState>): void {
+  #publish(call: Call, change: Partial<RealtimeVoiceState>): void {
     call.state = { ...call.state, ...change };
     this.#notify();
   }

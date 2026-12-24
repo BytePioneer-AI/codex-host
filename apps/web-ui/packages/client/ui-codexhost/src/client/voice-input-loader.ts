@@ -30,6 +30,8 @@ export class LazyVoiceInput implements VoiceInputLike {
   private instance: VoiceInput | null = null;
   private loading: Promise<VoiceInput | null> | null = null;
   private disposed = false;
+  private capturing = false;
+  private readonly captureListeners = new Set<() => void>();
   private audioFormat: VoiceAudioFormat = "native";
   private readonly pendingBindings = new Map<string, Set<PendingVoiceBinding>>();
   private readonly mountOrder: string[] = [];
@@ -40,8 +42,15 @@ export class LazyVoiceInput implements VoiceInputLike {
       audio: Blob,
       signal: AbortSignal,
     ) => Promise<VoiceTranscribeResult>,
-    private readonly options: VoiceInputOptions = {},
+    private readonly options: Omit<VoiceInputOptions, "onMicrophoneCaptureChange"> = {},
   ) {}
+
+  isCapturing = (): boolean => this.capturing;
+
+  subscribeCapture = (listener: () => void): (() => void) => {
+    this.captureListeners.add(listener);
+    return () => this.captureListeners.delete(listener);
+  };
 
   preload = (): void => {
     if (this.disposed || this.instance !== null || this.loading !== null) return;
@@ -58,7 +67,13 @@ export class LazyVoiceInput implements VoiceInputLike {
             this.loading = null;
             return null;
           }
-          const created = new VoiceInputCtor(this.transcribe, this.options);
+          const created = new VoiceInputCtor(this.transcribe, {
+            ...this.options,
+            onMicrophoneCaptureChange: (capturing) => {
+              this.capturing = capturing;
+              for (const listener of this.captureListeners) listener();
+            },
+          });
           created.setAudioFormat(this.audioFormat);
           this.instance = created;
           this.loading = null;
@@ -266,6 +281,7 @@ export class LazyVoiceInput implements VoiceInputLike {
     if (this.disposed) return;
     this.disposed = true;
     this.pendingSubs.clear();
+    this.captureListeners.clear();
     this.pendingBindings.clear();
     this.mountOrder.length = 0;
     this.instance?.dispose();

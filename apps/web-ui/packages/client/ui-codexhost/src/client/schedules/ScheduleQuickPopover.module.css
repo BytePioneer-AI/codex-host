@@ -100,10 +100,31 @@
 }
 
 .popover {
+  --dsw-menu-surface-fill: var(--dsw-alias-bg-layer-1);
+  /* ui-style-allow: align solid popover ring with FloatingSummaryIsland */
+  --csp-ring: rgb(15 23 42 / 7.5%);
+  /* ui-style-allow: align solid popover shadow with FloatingSummaryIsland */
+  --csp-shadow:
+    0 1px 2px rgb(15 23 42 / 3%), 0 8px 24px -4px rgb(15 23 42 / 6.5%),
+    0 16px 36px -12px rgb(15 23 42 / 5%);
   z-index: 1040;
   width: min(360px, calc(100vw - 24px));
-  box-shadow: var(--dsw-elevation-prominent);
+  border: 0;
+  /* ui-style-allow: align solid popover radius with FloatingSummaryIsland */
+  border-radius: 16px;
+  background: var(--dsw-alias-bg-layer-1);
+  /* ui-style-allow: align solid popover ring/shadow with FloatingSummaryIsland */
+  box-shadow:
+    0 0 0 1px var(--csp-ring),
+    var(--csp-shadow);
   overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  /* ui-style-allow: align dark solid popover ring with FloatingSummaryIsland */
+  --csp-ring: rgb(255 255 255 / 9%);
+  /* ui-style-allow: align dark solid popover shadow with FloatingSummaryIsland */
+  --csp-shadow: 0 2px 6px rgb(0 0 0 / 28%), 0 12px 32px -4px rgb(0 0 0 / 42%);
 }
 
 .popoverHeader,

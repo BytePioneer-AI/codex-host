@@ -5,7 +5,8 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { ScheduleRecord, ScheduleTarget } from "@codexhost/shared-contracts/schedules";
+import type { ScheduleTarget } from "@codexhost/shared-contracts/schedules";
+import { resolveSessionHeaderSchedules } from "./header-visibility.ts";
 import type { SchedulesLocaleSource } from "./SchedulesPage.tsx";
 import { ScheduleQuickPopover } from "./ScheduleQuickPopover.tsx";
 import type { SchedulesStore } from "./store.ts";
@@ -19,8 +20,6 @@ export interface SessionScheduleButtonInjected {
 type SessionScheduleButtonProps = PropsRuntime<"conversation.session.header.utilities"> &
   InjectFace<SessionScheduleButtonInjected> &
   PropsLocale<"codexhostSchedules">;
-
-const EMPTY_SCHEDULES: readonly ScheduleRecord[] = [];
 
 export function SessionScheduleButton({
   sessionId,
@@ -42,9 +41,18 @@ export function SessionScheduleButton({
     () => locale.get(),
   );
 
+  const scheduleRefId = summary?.projectionValues?.sessionListMetadata?.scheduleRef?.scheduleId;
   const threadSchedules = useMemo(
-    () => state.byThreadId.get(String(sessionId)) ?? EMPTY_SCHEDULES,
-    [state.byThreadId, sessionId],
+    () =>
+      resolveSessionHeaderSchedules({
+        sessionId: String(sessionId),
+        sessionBlank,
+        status: state.status,
+        scheduleRefId,
+        byId: state.byId,
+        byThreadId: state.byThreadId,
+      }),
+    [sessionId, sessionBlank, state.status, scheduleRefId, state.byId, state.byThreadId],
   );
 
   const presetTarget = useMemo<ScheduleTarget>(() => {
@@ -56,8 +64,7 @@ export function SessionScheduleButton({
     };
   }, [sessionId, summary?.displayTitle, summary?.title]);
 
-  // Hide on provisional unsaved drafts and when Host does not support Schedules.
-  if (sessionBlank || String(sessionId).startsWith("draft-") || state.status === "unsupported") {
+  if (threadSchedules.length === 0) {
     return null;
   }
 

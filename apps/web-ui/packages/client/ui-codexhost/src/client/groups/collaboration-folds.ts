@@ -269,3 +269,83 @@ export class CollaborationFoldUiState {
 }
 
 export const groupCollaborationFoldState = new CollaborationFoldUiState();
+
+const USER_SCROLL_INTENT_WINDOW_MS = 400;
+const USER_SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+]);
+
+/**
+ * Invoke `onUserScroll` when real user scrolling occurs on `scrollEl`, ignoring programmatic
+ * scroll writes (fold hold or room restore) and Space toggles on disclosure headers.
+ */
+export function observeUserTimelineScroll(
+  scrollEl: HTMLElement,
+  isEditableTarget: (target: EventTarget | null) => boolean,
+  onUserScroll: () => void,
+): () => void {
+  let intentUntil = 0;
+  let pointerHeld = false;
+  const armIntent = (): void => {
+    intentUntil = Date.now() + USER_SCROLL_INTENT_WINDOW_MS;
+  };
+  const onWheel = (event: WheelEvent): void => {
+    if (event.deltaY !== 0) armIntent();
+  };
+  const onTouchMove = (): void => {
+    armIntent();
+  };
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.target instanceof Element && event.target.closest("[data-disclosure-row]") !== null) {
+      return;
+    }
+    pointerHeld = true;
+    armIntent();
+  };
+  const onPointerEnd = (): void => {
+    pointerHeld = false;
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (
+      event.defaultPrevented ||
+      !USER_SCROLL_KEYS.has(event.key) ||
+      isEditableTarget(event.target)
+    ) {
+      return;
+    }
+    if (
+      event.key === " " &&
+      event.target instanceof Element &&
+      event.target.closest("[data-disclosure-row]") !== null
+    ) {
+      return;
+    }
+    armIntent();
+  };
+  const onScroll = (): void => {
+    if (!pointerHeld && Date.now() > intentUntil) return;
+    onUserScroll();
+  };
+  scrollEl.addEventListener("wheel", onWheel, { passive: true });
+  scrollEl.addEventListener("touchmove", onTouchMove, { passive: true });
+  scrollEl.addEventListener("pointerdown", onPointerDown, { passive: true });
+  window.addEventListener("pointerup", onPointerEnd, { passive: true });
+  window.addEventListener("pointercancel", onPointerEnd, { passive: true });
+  window.addEventListener("keydown", onKeyDown);
+  scrollEl.addEventListener("scroll", onScroll, { passive: true });
+  return () => {
+    scrollEl.removeEventListener("wheel", onWheel);
+    scrollEl.removeEventListener("touchmove", onTouchMove);
+    scrollEl.removeEventListener("pointerdown", onPointerDown);
+    window.removeEventListener("pointerup", onPointerEnd);
+    window.removeEventListener("pointercancel", onPointerEnd);
+    window.removeEventListener("keydown", onKeyDown);
+    scrollEl.removeEventListener("scroll", onScroll);
+  };
+}

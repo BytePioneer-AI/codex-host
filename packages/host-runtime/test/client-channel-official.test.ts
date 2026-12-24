@@ -27,7 +27,10 @@ import {
 } from "../src/native-client-channel.js";
 import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "../src/codex-runtime/official-work-gate.js";
-import { CODEX_APPROVE_FOR_ME_MODE } from "../src/codex-runtime/native-permission-presets.js";
+import {
+  CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+} from "../src/codex-runtime/native-permission-presets.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -608,6 +611,41 @@ it("uses official profiles and waits for settings confirmation; forwards command
     permissions: ":workspace",
     approvalsReviewer: "user",
   });
+
+  for (const permissionModeId of [":workspace", ":read-only"]) {
+    const fullAccess = selectPermission(CODEX_DANGER_FULL_ACCESS_PROFILE);
+    await vi.waitFor(() => expect(updates[0]?.permissions).toBe(CODEX_DANGER_FULL_ACCESS_PROFILE));
+    expect(updates.shift()).toMatchObject({ approvalPolicy: "never" });
+    settings = {
+      ...settings,
+      activePermissionProfile: { id: CODEX_DANGER_FULL_ACCESS_PROFILE },
+      approvalPolicy: "never",
+    };
+    notifySettings();
+    await expect(fullAccess).resolves.toMatchObject({
+      result: { effectivePermissionModeId: CODEX_DANGER_FULL_ACCESS_PROFILE },
+    });
+
+    let confirmed = false;
+    const restricted = selectPermission(permissionModeId).then((reply) => {
+      confirmed = true;
+      return reply;
+    });
+    await vi.waitFor(() => expect(updates[0]?.permissions).toBe(permissionModeId));
+    expect(updates.shift()).toMatchObject({
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+    });
+    settings = { ...settings, activePermissionProfile: { id: permissionModeId } };
+    notifySettings();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(confirmed).toBe(false);
+    settings = { ...settings, approvalPolicy: "on-request", approvalsReviewer: "user" };
+    notifySettings();
+    await expect(restricted).resolves.toMatchObject({
+      result: { effectivePermissionModeId: permissionModeId },
+    });
+  }
 });
 
 it("keeps writer-conflicted snapshots readable and falls back to queue IDs for missing client message IDs", async () => {

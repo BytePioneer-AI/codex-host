@@ -19,7 +19,7 @@ import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-chann
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
-  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  CODEX_APPROVE_FOR_ME_MODE,
   nativePermissionSettings,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
@@ -881,7 +881,7 @@ export class NativeClientChannel {
       const applied = resultObject(reply);
       if (!applied || !nativePermissionSettingsMatch(selectedPermissionSettings, applied)) {
         let message =
-          permissionMode === ":codexhost-approve-for-me"
+          permissionMode === CODEX_APPROVE_FOR_ME_MODE
             ? "Codex did not confirm Approve for me on the new Thread"
             : "Codex did not confirm the selected Permission Mode on the new Thread";
         const unusedThreadId = stringValue(resultThread(reply)?.id);

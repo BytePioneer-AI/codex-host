@@ -602,9 +602,10 @@ import {
   CODEX_APPROVE_FOR_ME_MODE,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_WORKSPACE_PROFILE,
-  codexApproveForMeSettings,
-  nativePermissionSettings,
+  codexFullAccessSettings,
   isAutomaticCodexReviewer,
+  nativePermissionSettings,
+  nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
   nativeThreadConfiguration,
@@ -10844,17 +10845,28 @@ export class AppServerHost {
         await this.#writer.json(rpcEnvelope(request, { error: resumed.error }));
         return;
       }
-      const useUserReviewer =
+      const selectsManualPermissions =
         (settings.permissions === CODEX_WORKSPACE_PROFILE ||
           settings.permissions === ":read-only") &&
-        settings.approvalsReviewer === undefined &&
-        isRecord(resumed.result) &&
-        isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
+        settings.approvalsReviewer === undefined;
+      const current = isRecord(resumed.result) ? resumed.result : undefined;
+      // The native server keeps the approval policy when only the permission profile changes.
+      const restoreApproval =
+        selectsManualPermissions &&
+        current &&
+        nativePermissionSettingsMatch(codexFullAccessSettings, current);
+      const useUserReviewer =
+        selectsManualPermissions &&
+        (restoreApproval || isAutomaticCodexReviewer(current?.approvalsReviewer));
       const applied = await updateNativeThreadSettings(
         (method, params) => this.#requestOfficial(method, params),
         this.#nativeSettingsNotifications,
         threadId,
-        useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
+        {
+          ...settings,
+          ...(restoreApproval ? { approvalPolicy: "on-request" } : {}),
+          ...(useUserReviewer ? { approvalsReviewer: "user" } : {}),
+        },
       );
       await this.#writer.json(
         rpcEnvelope(request, { result: jsonValueSchema.parse(nativeThreadConfiguration(applied)) }),
@@ -11178,9 +11190,7 @@ export class AppServerHost {
       await this.#selectOfficialThreadSettings(
         request,
         params.data.threadId,
-        params.data.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-          ? codexApproveForMeSettings
-          : nativePermissionSettings(params.data.permissionModeId),
+        nativePermissionSettings(params.data.permissionModeId),
       );
       return;
     }

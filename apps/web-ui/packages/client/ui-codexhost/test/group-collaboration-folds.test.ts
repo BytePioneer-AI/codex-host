@@ -267,63 +267,79 @@ describe("collaboration folds", () => {
   });
 
   it("clears tail-return on real user scroll (including Tab) while ignoring zoom and programmatic scroll", () => {
-    const scrollEl = new EventTarget();
-    const fakeWindow = new EventTarget();
-    const prevWindow = globalThis.window;
-    Object.defineProperty(globalThis, "window", {
-      value: fakeWindow,
-      configurable: true,
-      writable: true,
-    });
-    let cleared = 0;
-    const editableTarget = new EventTarget();
-    const detach = observeUserTimelineScroll(
-      scrollEl as unknown as HTMLElement,
-      (target) => target === editableTarget,
-      () => {
-        cleared += 1;
-      },
-    );
-    try {
-      // Programmatic scroll without prior user input is ignored.
-      scrollEl.dispatchEvent(new Event("scroll"));
-      expect(cleared).toBe(0);
+    const withObserver = (
+      run: (ctx: {
+        scrollEl: EventTarget;
+        fakeWindow: EventTarget;
+        editableTarget: EventTarget;
+        detach: () => void;
+        cleared: () => number;
+      }) => void,
+    ) => {
+      const scrollEl = new EventTarget();
+      const fakeWindow = new EventTarget();
+      const editableTarget = new EventTarget();
+      const prevWindow = globalThis.window;
+      Object.defineProperty(globalThis, "window", {
+        value: fakeWindow,
+        configurable: true,
+        writable: true,
+      });
+      let clearedCount = 0;
+      const detach = observeUserTimelineScroll(
+        scrollEl as unknown as HTMLElement,
+        (target) => target === editableTarget,
+        () => {
+          clearedCount += 1;
+        },
+      );
+      try {
+        run({ scrollEl, fakeWindow, editableTarget, detach, cleared: () => clearedCount });
+      } finally {
+        detach();
+        Object.defineProperty(globalThis, "window", {
+          value: prevWindow,
+          configurable: true,
+          writable: true,
+        });
+      }
+    };
 
-      // Ctrl+wheel (browser zoom) does not arm scroll intent even if reflow triggers a scroll.
+    // Programmatic scroll and Ctrl+wheel browser zoom do not arm user scroll intent.
+    withObserver(({ scrollEl, cleared }) => {
+      scrollEl.dispatchEvent(new Event("scroll"));
+      expect(cleared()).toBe(0);
+
       const zoomWheel = new Event("wheel");
       Object.assign(zoomWheel, { deltaY: -120, ctrlKey: true });
       scrollEl.dispatchEvent(zoomWheel);
       scrollEl.dispatchEvent(new Event("scroll"));
-      expect(cleared).toBe(0);
+      expect(cleared()).toBe(0);
+    });
 
-      // Tab without an actual scroll does not clear, while Tab causing scroll (even from an editor) does.
+    // Tab without an actual scroll does not clear, while Tab causing scroll (even from an editor) does.
+    withObserver(({ scrollEl, fakeWindow, editableTarget, cleared }) => {
       const tabFromEditor = new Event("keydown");
       Object.assign(tabFromEditor, { key: "Tab" });
       Object.defineProperty(tabFromEditor, "target", { value: editableTarget });
       fakeWindow.dispatchEvent(tabFromEditor);
-      expect(cleared).toBe(0);
+      expect(cleared()).toBe(0);
       scrollEl.dispatchEvent(new Event("scroll"));
-      expect(cleared).toBe(1);
+      expect(cleared()).toBe(1);
+    });
 
-      // Regular wheel scroll clears the mark.
+    // Regular wheel scroll clears the mark on a fresh observer, and detach cleans up listeners.
+    withObserver(({ scrollEl, detach, cleared }) => {
       const userWheel = new Event("wheel");
       Object.assign(userWheel, { deltaY: -120, ctrlKey: false });
       scrollEl.dispatchEvent(userWheel);
       scrollEl.dispatchEvent(new Event("scroll"));
-      expect(cleared).toBe(2);
+      expect(cleared()).toBe(1);
 
-      // Detach cleans up all listeners.
       detach();
       scrollEl.dispatchEvent(userWheel);
       scrollEl.dispatchEvent(new Event("scroll"));
-      expect(cleared).toBe(2);
-    } finally {
-      detach();
-      Object.defineProperty(globalThis, "window", {
-        value: prevWindow,
-        configurable: true,
-        writable: true,
-      });
-    }
+      expect(cleared()).toBe(1);
+    });
   });
 });

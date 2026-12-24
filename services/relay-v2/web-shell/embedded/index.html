@@ -1498,6 +1498,10 @@ ws.close(CLOSE_CODE_BAD_REQUEST, "protocol error");
 };
 const armHandshakeTimeout = () => {
 if (this._handshakeTimer) clearTimeout(this._handshakeTimer);
+const timeoutMs =
+opened && preserveSession && this._disconnectedAt > 0
+? Math.max(0, this._resumeGraceMs - (Date.now() - this._disconnectedAt))
+: HANDSHAKE_TIMEOUT_MS;
 this._handshakeTimer = setTimeout(() => {
 if (this._ws === ws && phase !== "ready") {
 const reason = "handshake timeout";
@@ -1509,7 +1513,7 @@ if (this._ws !== ws) return; // close() already delivered the real event.
 timeoutFailover = new AbortController();
 handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
 }
-}, HANDSHAKE_TIMEOUT_MS);
+}, timeoutMs);
 };
 const startFullHandshake = () => {
 phase = "handshaking";
@@ -1826,7 +1830,7 @@ nodeFailoverEligible: false,
 this._rejectReadyWaiters(err);
 return;
 }
-if (drainDelayMs !== null) {
+if (drainDelayMs !== null && event.code !== CLOSE_CODE_TOO_MANY) {
 const waitMs = Math.max(250, drainDelayMs);
 this._scheduleReconnect(waitMs, "draining", {
 code: event.code,

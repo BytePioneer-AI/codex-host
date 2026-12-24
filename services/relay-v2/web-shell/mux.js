@@ -696,6 +696,13 @@ export class RelayV2MuxSession {
 
     const armHandshakeTimeout = () => {
       if (this._handshakeTimer) clearTimeout(this._handshakeTimer);
+      // An upgraded retry can still deliver the original relay's policy close. In particular,
+      // closing an iOS socket locally loses that verdict. Keep this single socket readable
+      // until the existing resume deadline; pairing or a new hello must not extend it.
+      const timeoutMs =
+        opened && preserveSession && this._disconnectedAt > 0
+          ? Math.max(0, this._resumeGraceMs - (Date.now() - this._disconnectedAt))
+          : HANDSHAKE_TIMEOUT_MS;
       this._handshakeTimer = setTimeout(() => {
         if (this._ws === ws && phase !== "ready") {
           const reason = "handshake timeout";
@@ -710,7 +717,7 @@ export class RelayV2MuxSession {
           timeoutFailover = new AbortController();
           handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
         }
-      }, HANDSHAKE_TIMEOUT_MS);
+      }, timeoutMs);
     };
 
     const startFullHandshake = () => {
@@ -1057,7 +1064,7 @@ export class RelayV2MuxSession {
         return;
       }
 
-      if (drainDelayMs !== null) {
+      if (drainDelayMs !== null && event.code !== CLOSE_CODE_TOO_MANY) {
         const waitMs = Math.max(250, drainDelayMs);
         this._scheduleReconnect(waitMs, "draining", {
           code: event.code,

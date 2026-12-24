@@ -87,6 +87,20 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         return Self.isUnpinnedOfficialRelayV2(entryOrigin: parsedOrigin, profile: v2)
     }
 
+    public func matchesLogicalIdentity(_ other: HostProfile) -> Bool {
+        guard let otherV2 = other.relayV2 else {
+            return relayV2 == nil && origin == other.origin
+        }
+        guard let currentV2 = relayV2 else { return false }
+        guard origin == other.origin, currentV2.hostId == otherV2.hostId else {
+            return false
+        }
+        if isUnpinnedOfficialRelayV2 && other.isUnpinnedOfficialRelayV2 {
+            return true
+        }
+        return currentV2.relayUrl == otherV2.relayUrl && currentV2.pin == otherV2.pin
+    }
+
     public func matches(_ link: PairingLink) -> Bool {
         guard let linkV2 = link.relayV2 else {
             return relayV2 == nil && origin == link.origin.address
@@ -131,9 +145,47 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         name.hasPrefix("\(officialWebEntryHost) · ")
     }
 
+    private static func pickMergedWinner(
+        _ candidates: [HostProfile],
+        hasToken: (UUID) -> Bool
+    ) -> HostProfile {
+        let winner = candidates.max { lhs, rhs in
+            let lhsToken = hasToken(lhs.id)
+            let rhsToken = hasToken(rhs.id)
+            if lhsToken != rhsToken { return !lhsToken && rhsToken }
+
+            switch (lhs.lastOpenedAt, rhs.lastOpenedAt) {
+            case (let l?, let r?):
+                if l != r { return l < r }
+            case (nil, _?):
+                return true
+            case (_?, nil):
+                return false
+            case (nil, nil):
+                break
+            }
+
+            let lhsDefault = isDefaultRelayV2DisplayName(lhs.name)
+            let rhsDefault = isDefaultRelayV2DisplayName(rhs.name)
+            if lhsDefault != rhsDefault { return lhsDefault && !rhsDefault }
+            return false
+        }!
+
+        var merged = winner
+        merged.lastOpenedAt = candidates.compactMap(\.lastOpenedAt).max()
+        if isDefaultRelayV2DisplayName(merged.name),
+           let customCandidate = candidates.first(where: { !isDefaultRelayV2DisplayName($0.name) }) {
+            merged.name = customCandidate.name
+        }
+        return merged
+    }
+
+    /// Losslessly deduplicates official profiles ONLY when they share the exact same key (or
+    /// when an entry has no token alongside a tokenized entry). Distinct non-empty keys for the
+    /// same official `hostId` are NEVER dropped or returned in `removedIds`.
     public static func deduplicateOfficialProfiles(
         _ profiles: [HostProfile],
-        hasToken: (UUID) -> Bool = { _ in true }
+        tokenFor: (UUID) -> String?
     ) -> (profiles: [HostProfile], removedIds: [UUID]) {
         struct OfficialGroupKey: Hashable {
             let origin: String
@@ -152,43 +204,57 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
             result.append(profile)
         }
 
+        let hasNonEmptyToken: (UUID) -> Bool = { id in
+            guard let tok = tokenFor(id) else { return false }
+            return !tok.isEmpty
+        }
+
         var dropIndices = Set<Int>()
         for (_, indices) in groupIndices where indices.count > 1 {
-            let candidates = indices.map { result[$0] }
-            let winner = candidates.max { lhs, rhs in
-                let lhsToken = hasToken(lhs.id)
-                let rhsToken = hasToken(rhs.id)
-                if lhsToken != rhsToken { return !lhsToken && rhsToken }
+            var tokenOrder: [String] = []
+            var byToken: [String: [Int]] = [:]
+            var emptyTokenIndices: [Int] = []
 
-                switch (lhs.lastOpenedAt, rhs.lastOpenedAt) {
-                case (let l?, let r?):
-                    if l != r { return l < r }
-                case (nil, _?):
-                    return true
-                case (_?, nil):
-                    return false
-                case (nil, nil):
-                    break
+            for idx in indices {
+                if let tok = tokenFor(result[idx].id), !tok.isEmpty {
+                    if byToken[tok] == nil {
+                        tokenOrder.append(tok)
+                    }
+                    byToken[tok, default: []].append(idx)
+                } else {
+                    emptyTokenIndices.append(idx)
                 }
-
-                let lhsDefault = isDefaultRelayV2DisplayName(lhs.name)
-                let rhsDefault = isDefaultRelayV2DisplayName(rhs.name)
-                if lhsDefault != rhsDefault { return lhsDefault && !rhsDefault }
-                return false
-            }!
-
-            var merged = winner
-            merged.lastOpenedAt = candidates.compactMap(\.lastOpenedAt).max()
-            if isDefaultRelayV2DisplayName(merged.name),
-               let customCandidate = candidates.first(where: { !isDefaultRelayV2DisplayName($0.name) }) {
-                merged.name = customCandidate.name
             }
 
-            let keepIndex = indices.first { result[$0].id == winner.id } ?? indices[0]
-            result[keepIndex] = merged
-            for idx in indices where idx != keepIndex {
-                dropIndices.insert(idx)
-                allRemovedIds.append(result[idx].id)
+            if tokenOrder.isEmpty {
+                let merged = pickMergedWinner(emptyTokenIndices.map { result[$0] }, hasToken: hasNonEmptyToken)
+                let keepIndex = emptyTokenIndices.first { result[$0].id == merged.id } ?? emptyTokenIndices[0]
+                result[keepIndex] = merged
+                for idx in emptyTokenIndices where idx != keepIndex {
+                    dropIndices.insert(idx)
+                    allRemovedIds.append(result[idx].id)
+                }
+                continue
+            }
+
+            var attachedEmpty = false
+            for tok in tokenOrder {
+                guard let sameKeyIndices = byToken[tok] else { continue }
+                let combined: [Int]
+                if !attachedEmpty && !emptyTokenIndices.isEmpty {
+                    attachedEmpty = true
+                    combined = sameKeyIndices + emptyTokenIndices
+                } else {
+                    combined = sameKeyIndices
+                }
+                guard combined.count > 1 else { continue }
+                let merged = pickMergedWinner(combined.map { result[$0] }, hasToken: hasNonEmptyToken)
+                let keepIndex = combined.first { result[$0].id == merged.id } ?? combined[0]
+                result[keepIndex] = merged
+                for idx in combined where idx != keepIndex {
+                    dropIndices.insert(idx)
+                    allRemovedIds.append(result[idx].id)
+                }
             }
         }
 
@@ -197,6 +263,71 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         }
         let filtered = result.enumerated().compactMap { dropIndices.contains($0.offset) ? nil : $0.element }
         return (filtered, allRemovedIds)
+    }
+
+    /// Collapses official entries sharing `(origin, hostId)` into one logical card for UI display
+    /// without deleting distinct-key records or their Keychain tokens from storage.
+    public static func foldOfficialProfilesForDisplay(
+        _ profiles: [HostProfile],
+        tokenFor: (UUID) -> String? = { _ in nil }
+    ) -> [HostProfile] {
+        struct OfficialGroupKey: Hashable {
+            let origin: String
+            let hostId: String
+        }
+
+        var result = deduplicateOfficialProfiles(profiles, tokenFor: tokenFor).profiles
+        var groupIndices: [OfficialGroupKey: [Int]] = [:]
+        for (idx, profile) in result.enumerated() {
+            if profile.isUnpinnedOfficialRelayV2, let v2 = profile.relayV2 {
+                let key = OfficialGroupKey(origin: profile.origin, hostId: v2.hostId)
+                groupIndices[key, default: []].append(idx)
+            }
+        }
+
+        let hasNonEmptyToken: (UUID) -> Bool = { id in
+            guard let tok = tokenFor(id) else { return false }
+            return !tok.isEmpty
+        }
+
+        var dropIndices = Set<Int>()
+        for (_, indices) in groupIndices where indices.count > 1 {
+            let merged = pickMergedWinner(indices.map { result[$0] }, hasToken: hasNonEmptyToken)
+            let keepIndex = indices.first { result[$0].id == merged.id } ?? indices[0]
+            result[keepIndex] = merged
+            for idx in indices where idx != keepIndex {
+                dropIndices.insert(idx)
+            }
+        }
+
+        if dropIndices.isEmpty {
+            return result
+        }
+        return result.enumerated().compactMap { dropIndices.contains($0.offset) ? nil : $0.element }
+    }
+
+    /// Returns all profile IDs sharing the same logical host identity as `targetId` for folded
+    /// official cards so deleting a folded card deletes the entire underlying group without
+    /// resurrecting historical duplicates. Self-hosted/direct profiles are never folded and remain
+    /// isolated per profile ID so deleting one key entry cannot destroy a preserved backup key.
+    public static func idsMatchingLogicalIdentity(in profiles: [HostProfile], targetId: UUID) -> [UUID] {
+        guard let target = profiles.first(where: { $0.id == targetId }) else {
+            return [targetId]
+        }
+        guard target.isUnpinnedOfficialRelayV2 else {
+            return [targetId]
+        }
+        var seen = Set<UUID>()
+        var ids: [UUID] = []
+        if seen.insert(targetId).inserted {
+            ids.append(targetId)
+        }
+        for profile in profiles where target.matchesLogicalIdentity(profile) {
+            if seen.insert(profile.id).inserted {
+                ids.append(profile.id)
+            }
+        }
+        return ids
     }
 
     private static let officialRelayV2Host = "ws.chost.dev"

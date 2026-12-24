@@ -59,6 +59,7 @@
     <string name="host_rejected">The computer did not return a valid codexhost sign-in.</string>
     <string name="storage_error">Could not read or update the secure computer list.</string>
     <string name="webview_unsupported">Update or enable Android System WebView to open a protected session.</string>
+    <string name="webview_pinned_relay_unsupported">Update Android System WebView to connect to a self-hosted relay using a custom certificate.</string>
     <string name="cookie_error">Could not save the session cookie. Try again.</string>
     <string name="session_connecting">Connecting…</string>
     <string name="connecting_subtitle">Establishing an isolated encrypted session…</string>

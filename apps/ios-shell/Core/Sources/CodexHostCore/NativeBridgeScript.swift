@@ -20,9 +20,13 @@ public enum NativeBridgeScript {
         allowedOrigins: [Origin],
         observeAuthStatus401: Bool = true,
         enableNativeRelayTransport: Bool = false,
-        initialNotificationRegistrationJSON: String? = nil
+        initialNotificationRegistrationJSON: String? = nil,
+        stagedAttemptId: String? = nil
     ) -> String {
         let encodedHostName = jsonStringLiteral(initialHostName)
+        let encodedStagedAttemptId = jsonStringLiteral(
+            stagedAttemptId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        )
         let allowedWsOriginsJson = jsonStringArrayLiteral(
             allowedOrigins.map { origin in
                 let wsScheme = origin.secure ? "wss" : "ws"
@@ -49,6 +53,7 @@ public enum NativeBridgeScript {
           if (window.top !== window) return;
 
           var currentHostName = \(encodedHostName);
+          var stagedAttemptId = \(encodedStagedAttemptId);
           var handlerName = \(handlerName);
           var allowedWsOrigins = new Set(\(allowedWsOriginsJson));
 
@@ -71,6 +76,19 @@ public enum NativeBridgeScript {
           var bridge = Object.freeze({
             getCurrentHostName: function () {
               return currentHostName;
+            },
+            getStagedAttemptId: function () {
+              return stagedAttemptId;
+            },
+            clearStagedAttempt: function (attemptId) {
+              if (typeof attemptId !== "string" || !attemptId) return;
+              if (stagedAttemptId === attemptId) {
+                stagedAttemptId = "";
+              }
+              postToNative({
+                action: "clearStagedAttempt",
+                attemptId: attemptId
+              });
             },
             openHostSwitcher: function () {
               postToNative({ action: "openHostSwitcher" });
@@ -96,6 +114,21 @@ public enum NativeBridgeScript {
                 hostId: hostId,
                 nextRelayUrl: nextRelayUrl
               });
+            },
+            notifySessionReady: function (hostId, relayUrl, attemptId) {
+              if (typeof hostId !== "string") return;
+              var payload = {
+                action: "notifySessionReady",
+                hostId: hostId,
+                relayUrl: typeof relayUrl === "string" ? relayUrl : ""
+              };
+              if (typeof attemptId === "string" && attemptId) {
+                payload.attemptId = attemptId;
+                if (stagedAttemptId === attemptId) {
+                  stagedAttemptId = "";
+                }
+              }
+              postToNative(payload);
             }
           });
 

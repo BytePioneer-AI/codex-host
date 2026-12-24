@@ -1,7 +1,10 @@
 package ai.bytepioneer.codexhost.android.core
 
+import java.net.URI
+import java.util.Locale
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object NativeBridgeScript {
     const val HOST_SWITCHER_BRIDGE_NAME: String = "__codexhostAndroidHostSwitcher"
@@ -437,17 +440,67 @@ internal object NativeBridgeScript {
         })();
     """.trimIndent()
 
-    // Main-frame WebSocket shim for legacy pre-#2832 self-hosted Relay v2 shells that call
-    // `new window.WebSocket("wss://<relayOrigin>/v2/...")` directly instead of the native bridge.
-    fun pinnedRelayWebSocketShimScript(relayOrigin: Origin, pin: String): String {
+    private data class NormalizedPinnedRelayTarget(
+        val expectedHost: String,
+        val expectedBasePath: String,
+    )
+
+    private fun parsePinnedRelayTarget(relayUrl: String): NormalizedPinnedRelayTarget {
+        val trimmed = relayUrl.trim()
+        require(trimmed.isNotEmpty() && trimmed.none { it.isWhitespace() || it.isISOControl() || it == '\\' }) {
+            "Invalid Relay v2 URL"
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+            ?: throw IllegalArgumentException("Invalid Relay v2 URL")
+        require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+            "Relay v2 base URL must not contain credentials, query, or fragment"
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        val httpsUri = when (scheme) {
+            "https" -> uri
+            "wss" -> runCatching { URI("https:${uri.rawSchemeSpecificPart}") }.getOrNull()
+                ?: throw IllegalArgumentException("Invalid Relay v2 URL")
+            else -> throw IllegalArgumentException("Pinned WebSocket shim requires an HTTPS/WSS Relay URL")
+        }
+        val relayOrigin = Origin.parseUri(httpsUri)
+            ?: throw IllegalArgumentException("Invalid Relay v2 origin")
         require(SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)) {
             "Pinned WebSocket shim is only supported for non-official HTTPS origins"
         }
+        val rawPath = uri.rawPath.orEmpty()
+        val pathWithLeadingSlash = when {
+            rawPath.isEmpty() -> "/"
+            rawPath.startsWith('/') -> rawPath
+            else -> "/$rawPath"
+        }
+        val normalizedUrl = "${relayOrigin.address}$pathWithLeadingSlash".toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Invalid Relay v2 URL path")
+        require(Origin.parse(normalizedUrl.toString()) == relayOrigin) {
+            "Relay v2 URL origin mismatch"
+        }
+        val expectedHost = (
+            if (relayOrigin.url.port == 443) {
+                relayOrigin.socketHost
+            } else {
+                "${relayOrigin.socketHost}:${relayOrigin.url.port}"
+            }
+            ).lowercase(Locale.ROOT)
+        val expectedBasePath = normalizedUrl.encodedPath.trimEnd('/')
+        return NormalizedPinnedRelayTarget(
+            expectedHost = expectedHost,
+            expectedBasePath = expectedBasePath,
+        )
+    }
+
+    // Main-frame WebSocket shim for legacy pre-#2832 self-hosted Relay v2 shells that call
+    // `new window.WebSocket("wss://<relayHost><basePath>/v2/...")` directly instead of the native bridge.
+    fun pinnedRelayWebSocketShimScript(relayUrl: String, pin: String): String {
+        val target = parsePinnedRelayTarget(relayUrl)
         require(SpkiPinVerifier.isValidPin(pin)) {
             "Invalid SPKI pin"
         }
-        val expectedHost = relayOrigin.address.removePrefix("https://").lowercase(java.util.Locale.ROOT)
-        val encodedHost = Json.encodeToString(expectedHost)
+        val encodedHost = Json.encodeToString(target.expectedHost)
+        val encodedBasePath = Json.encodeToString(target.expectedBasePath)
         val encodedPin = Json.encodeToString(pin)
         return """
             (function () {
@@ -473,6 +526,7 @@ internal object NativeBridgeScript {
               }
 
               var EXPECTED_HOST = $encodedHost;
+              var EXPECTED_BASE_PATH = $encodedBasePath;
               var EXPECTED_PIN = $encodedPin;
               var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
               var B64_DECODE = (function () {
@@ -564,7 +618,7 @@ internal object NativeBridgeScript {
                   if (parsed.protocol !== "wss:") return null;
                   if (parsed.username || parsed.password) return null;
                   if (parsed.host.toLowerCase() !== EXPECTED_HOST) return null;
-                  if (parsed.pathname.indexOf("/v2/") !== 0) return null;
+                  if (parsed.pathname.indexOf(EXPECTED_BASE_PATH + "/v2/") !== 0) return null;
                   return parsed.href;
                 } catch (_e) {
                   return null;

@@ -23,14 +23,26 @@ import {
 import { imageViewProjectionKey, type ChThreadView, type ChTurn } from "./ch-thread-view.ts";
 import type { WebFiles } from "./web-files.ts";
 import type { WireEvent } from "./session-log.ts";
-import { GENERATED_IMAGE_PREFIX, readGeneratedImage } from "./generated-images.ts";
+import {
+  GENERATED_IMAGE_PREFIX,
+  readGeneratedImage,
+  readGeneratedImageBytes,
+} from "./generated-images.ts";
 import { RpcError } from "./transport.ts";
 
-interface ImageRef extends WebImageRef {
+export interface AuthorizedImageRef extends WebImageRef {
   name: string;
   /** Captured at projection time, never supplied by the browser during a read. */
   fingerprint?: string;
 }
+
+export interface AuthorizedBinaryAttachment<Ref extends WebImageRef = AuthorizedImageRef> {
+  readonly attachment: Ref;
+  readonly bytes: Buffer;
+  readonly etag?: string;
+}
+
+type ImageRef = AuthorizedImageRef;
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -404,29 +416,33 @@ export class ChAttachments {
     return unavailable();
   }
 
-  /** Async attachment read used by HTTP/RPC handlers to keep large file reads off the event loop. */
-  async readAsync(
+  /** Async binary attachment read shared by HTTP and RPC handlers without base64 round-trips. */
+  async readBytesAsync(
     view: ChThreadView,
     attachmentId: string,
     queuedInputs?: readonly (readonly unknown[])[],
-  ): Promise<{ attachment: ImageRef; data: string }> {
+  ): Promise<AuthorizedBinaryAttachment<ImageRef>> {
     if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
-      return readGeneratedImage(view, this.assistantAttachment(view.log.events, attachmentId));
+      return readGeneratedImageBytes(view, this.assistantAttachment(view.log.events, attachmentId));
     const imageView = this.imageView(view, attachmentId);
     if (imageView !== undefined) {
       const expected = this.assistantAttachment(view.log.events, attachmentId);
       if (!expected?.fingerprint) return unavailable();
       const captured = this.viewedImages.get(attachmentId);
       if (captured?.ref.fingerprint === expected.fingerprint)
-        return { attachment: expected, data: captured.bytes.toString("base64") };
-      return this.readSourceAsync(
+        return {
+          attachment: expected,
+          bytes: captured.bytes,
+          etag: `"${expected.fingerprint}"`,
+        };
+      return this.readSourceBytesAsync(
         imageView,
         expected,
         attachmentId,
         this.nativeViewCwd?.(view.thread.id),
       );
     }
-    const history = await this.tryReadInputsAsync(
+    const history = await this.tryReadInputsBytesAsync(
       view.thread.id,
       view.thread.turns.map((turn) =>
         turn.items
@@ -440,7 +456,7 @@ export class ChAttachments {
     if (queuedInputs?.length) {
       const inbox = view.log.projections.inbox as
         { "next-turn"?: ReadonlyArray<{ content?: unknown[] }> } | undefined;
-      const queued = await this.tryReadInputsAsync(
+      const queued = await this.tryReadInputsBytesAsync(
         view.thread.id,
         queuedInputs,
         this.messageFromContents(
@@ -454,12 +470,22 @@ export class ChAttachments {
     return unavailable();
   }
 
-  private async readSourceAsync(
+  /** Async attachment read used by legacy JSON-RPC handlers. */
+  async readAsync(
+    view: ChThreadView,
+    attachmentId: string,
+    queuedInputs?: readonly (readonly unknown[])[],
+  ): Promise<{ attachment: ImageRef; data: string }> {
+    const result = await this.readBytesAsync(view, attachmentId, queuedInputs);
+    return { attachment: result.attachment, data: result.bytes.toString("base64") };
+  }
+
+  private async readSourceBytesAsync(
     source: NativeImageSource,
     expected: ImageRef,
     attachmentId: string,
     nativeViewCwd?: string,
-  ): Promise<{ attachment: ImageRef; data: string }> {
+  ): Promise<AuthorizedBinaryAttachment<ImageRef>> {
     try {
       const image = await this.bytesAsync(source, nativeViewCwd);
       if (expected.fingerprint && expected.fingerprint !== image.leaf) {
@@ -469,7 +495,8 @@ export class ChAttachments {
       }
       return {
         attachment: { ...expected, ...image.ref, attachmentId, fingerprint: image.leaf },
-        data: image.bytes.toString("base64"),
+        bytes: image.bytes,
+        etag: `"${image.leaf}"`,
       };
     } catch (error) {
       if (
@@ -483,12 +510,12 @@ export class ChAttachments {
     }
   }
 
-  private async tryReadInputsAsync(
+  private async tryReadInputsBytesAsync(
     threadId: string,
     inputs: readonly (readonly unknown[])[],
     message: ImageRef[] | undefined,
     attachmentId: string,
-  ): Promise<{ attachment: ImageRef; data: string } | undefined> {
+  ): Promise<AuthorizedBinaryAttachment<ImageRef> | undefined> {
     const expected = message?.find((ref) => ref.attachmentId === attachmentId);
     if (!expected) return undefined;
     let source: NativeImage | undefined;
@@ -500,7 +527,7 @@ export class ChAttachments {
       if (source) break;
     }
     if (!source) return undefined;
-    return this.readSourceAsync(source.source, expected, attachmentId);
+    return this.readSourceBytesAsync(source.source, expected, attachmentId);
   }
 
   private imageView(view: ChThreadView, attachmentId: string): NativeImageSource | undefined {

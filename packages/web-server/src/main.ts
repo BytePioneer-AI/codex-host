@@ -157,6 +157,7 @@ import { nativeProjectCommands } from "./ch-project-commands.ts";
 import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
+import { SESSION_ATTACHMENT_HTTP_PATH, serveSessionAttachment } from "./session-attachment-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
@@ -1165,6 +1166,10 @@ const server = createWebServer((request, response) => {
       await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
         resolveLocalWorkspaceRoot(response, id),
       );
+      return;
+    }
+    if (pathname === SESSION_ATTACHMENT_HTTP_PATH) {
+      await serveSessionAttachment({ sessions, remoteSessions }, trust, request, response);
       return;
     }
     if (pathname === "/api/file" && (request.method === "GET" || request.method === "HEAD")) {

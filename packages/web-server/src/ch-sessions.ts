@@ -122,6 +122,7 @@ import { findInLocalSession, searchLocalSessions } from "./session-find-in.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
+import { toBase64AttachmentResponse } from "./session-attachment-http.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerWorkspaceFileWrite } from "./workspace-file-write.ts";
@@ -2738,6 +2739,16 @@ export class ChSessions {
     this.fileReferences.setRemoteSearch(search);
   }
 
+  async readAttachmentBytes(sessionId: string, attachmentId: string) {
+    const view = await this.view(sessionId, true);
+    if (!this.attachments)
+      throw new RpcError("session/attachment-not-found", "Image previews are unavailable.");
+    return this.attachments.readBytesAsync(
+      view,
+      attachmentId,
+      view.ownerSnapshot?.queue?.items.map((item) => item.input),
+    );
+  }
   uploadFile(
     id: string,
     chunks: AsyncIterable<Uint8Array>,
@@ -4347,14 +4358,7 @@ export class ChSessions {
       const { sessionId, attachmentId } = requestOf<{ sessionId: string; attachmentId: string }>(
         args,
       );
-      const view = await this.view(sessionId, true);
-      if (!this.attachments)
-        throw new RpcError("session/attachment-not-found", "Image previews are unavailable.");
-      return this.attachments.readAsync(
-        view,
-        attachmentId,
-        view.ownerSnapshot?.queue?.items.map((item) => item.input),
-      );
+      return toBase64AttachmentResponse(await this.readAttachmentBytes(sessionId, attachmentId));
     });
     rpc.register("session/updateQueue", async (args) => {
       const request = requestOf<{

@@ -5784,6 +5784,43 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(selfMigrated?.relayUrl, "https://relay2.selfhosted.example");
       assert.equal(hinted.length, 0);
 
+      // Pinned ws.chost.dev profile keeps pin metadata across active ref, rename, bridge listing, and switch.
+      const pinnedPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+      const renamedPinned = renameHost(officialHostId, "https://ws.chost.dev", "Renamed Pinned", {
+        pin: pinnedPin,
+      });
+      assert.equal(renamedPinned?.label, "Renamed Pinned");
+      assert.equal(renamedPinned?.pin, pinnedPin);
+      assert.equal(
+        renameHost(officialHostId, "https://ws.chost.dev", "Renamed Pinned 2")?.label,
+        "Renamed Pinned 2",
+      );
+      const pinnedApp = new ShellApp({ WebSocketImpl: InertWs });
+      const pinnedProfile = {
+        hostId: officialHostId,
+        relayUrl: "https://ws.chost.dev",
+        key: "pinned-key",
+        pin: pinnedPin,
+        label: "Renamed Pinned 2",
+        customLabel: true,
+      };
+      pinnedApp.activeProfile = pinnedProfile;
+      const pinnedListed = pinnedApp.listSavedHostsForBridge();
+      assert.equal(pinnedListed.length, 3);
+      assert.equal(pinnedListed.filter((item) => item.active).length, 1);
+      const origWinForPinned = globalThis.window;
+      globalThis.window = { location: { replace: () => {} } };
+      pinnedApp.appMounted = true;
+      try {
+        pinnedApp.activeProfile = mergedOfficial;
+        assert.equal(pinnedApp.connectSavedHost(officialHostId, "https://ws.chost.dev"), true);
+        const activeAfterPinnedConnect = JSON.parse(store.get("codexhost.relayV2.activeHost.v1"));
+        assert.equal(activeAfterPinnedConnect.pin, pinnedPin);
+        assert.equal(activeAfterPinnedConnect.relayUrl, "https://ws.chost.dev");
+      } finally {
+        globalThis.window = origWinForPinned;
+      }
+
       // 2) Catalog persistence fallback: successful fetch persists to localStorage, and cold-cache
       //    offline fetch falls back to persisted catalog instead of returning [].
       globalThis.fetch = async () => ({

@@ -53,6 +53,13 @@ class HostProfileTest {
         val unpinned = profileA.copy(relayV2 = linkA.relayV2!!.copy(pin = null))
         assertFalse(restored.sameConnectionAs(StoredHost(unpinned, linkA.token)))
 
+        val rotatedPin = "1111111111111111111111111111111111111111111"
+        val linkRotatedPin = PairingLinkParser.parse(
+            "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$hostA&key=secretA&pin=$rotatedPin",
+        )!!
+        assertTrue(profileA.matches(linkRotatedPin))
+        assertEquals(rotatedPin, profileA.withUpdatedLink(linkRotatedPin).relayV2?.pin)
+
         assertTrue(profileA.matches(linkA))
         assertFalse(profileA.matches(linkB))
         assertEquals("app.chost.dev · aaaaaaaa…", profileA.displayAddress)

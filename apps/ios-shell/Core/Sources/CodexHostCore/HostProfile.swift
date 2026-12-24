@@ -99,7 +99,10 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
             && Self.isUnpinnedOfficialRelayV2(entryOrigin: link.origin, profile: linkV2) {
             return true
         }
-        return currentV2.relayUrl == linkV2.relayUrl && currentV2.pin == linkV2.pin
+        let currentHasPin = currentV2.pin.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let linkHasPin = linkV2.pin.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let pinsCompatible = currentV2.pin == linkV2.pin || (currentHasPin && linkHasPin)
+        return currentV2.relayUrl == linkV2.relayUrl && pinsCompatible
     }
 
     public func updating(with link: PairingLink) -> HostProfile {

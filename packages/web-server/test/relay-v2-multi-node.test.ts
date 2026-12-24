@@ -32,7 +32,12 @@ import { AccessTokenStore } from "../src/access-tokens.ts";
 import type { ConnectRelayV2Options, RelayV2ClientHandle } from "../src/remote-relay-v2/client.ts";
 import { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
-import { PeerHostStore } from "../src/peer-host-store.ts";
+import {
+  isOfficialRelayV2Config,
+  parseConnectionLink,
+  PeerHostStore,
+  validateRelayV2ShareOrigin,
+} from "../src/peer-host-store.ts";
 import { EventHub, RpcRegistry } from "../src/transport.ts";
 import { LOCAL_CREDENTIAL } from "../src/auth.ts";
 import {
@@ -2391,6 +2396,44 @@ describe("PeerRelayV2Tunnel & PeerHostManager P1 fixes", () => {
       assert.equal(allSaved.length, 2);
       assert.equal(allSaved[0]?.peerId, officialPeerId);
       assert.equal(allSaved[1]?.relayV2?.trustDomain, "self-hosted");
+
+      // 5) Legacy Relay v2 configs without trustDomain stay unresolved (not stamped "self-hosted")
+      //    so catalog-only official nodes retain failover recognition, while explicit self-hosted and pinned stay isolated.
+      const catalogOnlyUrl = "https://relay-catalog-only.example.net";
+      const catalog: RelayV2DirectoryNode[] = [
+        { id: "cat-1", url: catalogOnlyUrl, tier: "official", healthy: true },
+      ];
+      const parsedLegacy = parseConnectionLink({
+        origin: `relay-v2://${hostId}@relay-catalog-only.example.net`,
+        token,
+        relayV2: { relayUrl: catalogOnlyUrl, hostId },
+      });
+      assert.equal(parsedLegacy.relayV2?.trustDomain, undefined);
+      assert.equal(isOfficialRelayV2Config(parsedLegacy.relayV2, catalog), true);
+
+      const validatedFallback = validateRelayV2ShareOrigin({
+        origin: `relay-v2://${hostId}@relay-catalog-only.example.net`,
+        kind: "relay",
+        relayV2: { relayUrl: catalogOnlyUrl, hostId },
+      });
+      assert.equal(validatedFallback?.relayV2?.trustDomain, undefined);
+      assert.equal(isOfficialRelayV2Config(validatedFallback?.relayV2, catalog), true);
+
+      const parsedExplicitSelf = parseConnectionLink({
+        origin: `relay-v2://${hostId}@relay-catalog-only.example.net`,
+        token,
+        relayV2: { relayUrl: catalogOnlyUrl, hostId, trustDomain: "self-hosted" },
+      });
+      assert.equal(parsedExplicitSelf.relayV2?.trustDomain, "self-hosted");
+      assert.equal(isOfficialRelayV2Config(parsedExplicitSelf.relayV2, catalog), false);
+
+      const parsedPinned = parseConnectionLink({
+        origin: `relay-v2://${hostId}@relay-catalog-only.example.net`,
+        token,
+        relayV2: { relayUrl: catalogOnlyUrl, hostId, pin: selfPin, trustDomain: "official" },
+      });
+      assert.equal(parsedPinned.relayV2?.trustDomain, "self-hosted");
+      assert.equal(isOfficialRelayV2Config(parsedPinned.relayV2, catalog), false);
     } finally {
       manager.close();
       peerLocalHttp.closeAllConnections();

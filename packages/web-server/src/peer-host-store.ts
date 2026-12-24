@@ -141,6 +141,7 @@ export function matchesLocalRelayV2Origin(
         relayUrl: parsed.relayUrl,
         pin: parsed.pin,
         webEntryOrigin: parsed.webEntryOrigin,
+        catalog,
       });
       if (
         sameRelayV2Identity(
@@ -148,7 +149,7 @@ export function matchesLocalRelayV2Origin(
             relayUrl: parsed.relayUrl,
             hostId: parsed.hostId,
             ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
-            trustDomain,
+            ...(trustDomain !== undefined ? { trustDomain } : {}),
           },
           relayV2,
           catalog,
@@ -446,16 +447,17 @@ function inferRelayV2TrustDomain(params: {
   pin?: string | undefined;
   webEntryOrigin?: string | undefined;
   explicit?: "official" | "self-hosted" | undefined;
-}): "official" | "self-hosted" {
+  catalog?: readonly RelayV2DirectoryNode[] | undefined;
+}): "official" | "self-hosted" | undefined {
   if (params.pin) return "self-hosted";
   if (params.explicit !== undefined) return params.explicit;
-  if (
-    params.webEntryOrigin !== undefined &&
-    params.webEntryOrigin.toLowerCase() === OFFICIAL_RELAY_V2_WEB_ENTRY_URL.toLowerCase()
-  ) {
-    return "official";
+  if (params.webEntryOrigin !== undefined) {
+    if (params.webEntryOrigin.toLowerCase() === OFFICIAL_RELAY_V2_WEB_ENTRY_URL.toLowerCase()) {
+      return "official";
+    }
+    return isKnownOfficialRelayV2Url(params.relayUrl, params.catalog) ? "official" : "self-hosted";
   }
-  return isKnownOfficialRelayV2Url(params.relayUrl) ? "official" : "self-hosted";
+  return isKnownOfficialRelayV2Url(params.relayUrl, params.catalog) ? "official" : undefined;
 }
 
 export function normalizeRelayV2ShareOrigin(
@@ -510,7 +512,7 @@ export function validateRelayV2ShareOrigin(
       relayUrl: parsed.relayUrl,
       hostId: parsed.hostId,
       ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
-      trustDomain,
+      ...(trustDomain !== undefined ? { trustDomain } : {}),
     });
     if (entry.relayV2 !== undefined) {
       const advertised = remotePeerRelayV2ConfigSchema.parse(entry.relayV2);
@@ -544,7 +546,7 @@ export function validateRelayV2ShareOrigin(
       relayUrl: normalizedRelayUrl,
       hostId: entry.relayV2.hostId,
       ...(entry.relayV2.pin !== undefined ? { pin: entry.relayV2.pin } : {}),
-      trustDomain,
+      ...(trustDomain !== undefined ? { trustDomain } : {}),
     });
     validateRelayV2UrlPolicy(relayV2.relayUrl, options);
     return {
@@ -585,7 +587,11 @@ export function parseConnectionLink(
       pin: p.relayV2.pin,
       explicit: p.relayV2.trustDomain,
     });
-    const relayV2 = remotePeerRelayV2ConfigSchema.parse({ ...p.relayV2, trustDomain });
+    const { trustDomain: _prevTrustDomain, ...relayV2Base } = p.relayV2;
+    const relayV2 = remotePeerRelayV2ConfigSchema.parse({
+      ...relayV2Base,
+      ...(trustDomain !== undefined ? { trustDomain } : {}),
+    });
     return {
       origin: formatRelayV2PeerOrigin(relayV2),
       token,
@@ -600,15 +606,16 @@ export function parseConnectionLink(
     validateRelayV2UrlPolicy(parsedRelayV2.relayUrl, options);
     const token = p.token ?? parsedRelayV2.key;
     if (!token || token.length > 2048 || /\s/u.test(token)) throw Error("Invalid peer token");
+    const parsedTrustDomain = inferRelayV2TrustDomain({
+      relayUrl: parsedRelayV2.relayUrl,
+      pin: parsedRelayV2.pin,
+      webEntryOrigin: parsedRelayV2.webEntryOrigin,
+    });
     const relayV2: RemotePeerRelayV2Config = remotePeerRelayV2ConfigSchema.parse({
       relayUrl: parsedRelayV2.relayUrl,
       hostId: parsedRelayV2.hostId,
       ...(parsedRelayV2.pin !== undefined ? { pin: parsedRelayV2.pin } : {}),
-      trustDomain: inferRelayV2TrustDomain({
-        relayUrl: parsedRelayV2.relayUrl,
-        pin: parsedRelayV2.pin,
-        webEntryOrigin: parsedRelayV2.webEntryOrigin,
-      }),
+      ...(parsedTrustDomain !== undefined ? { trustDomain: parsedTrustDomain } : {}),
     });
     return {
       origin: formatRelayV2PeerOrigin(relayV2),

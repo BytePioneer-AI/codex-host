@@ -217,16 +217,38 @@ public final class KeychainHostStore: @unchecked Sendable {
     }
 
     public func delete(id: UUID) async throws {
-        try await WKWebsiteDataStore.remove(forIdentifier: id)
-        try clearToken(for: id)
-        try removeProfileMetadata(id: id)
+        let targetIds = deletionIds(for: id)
+        for targetId in targetIds {
+            try await WKWebsiteDataStore.remove(forIdentifier: targetId)
+            try clearToken(for: targetId)
+        }
+        try removeProfileMetadata(ids: Set(targetIds))
     }
 
-    private func removeProfileMetadata(id: UUID) throws {
+    private func deletionIds(for id: UUID) -> [UUID] {
+        lock.lock()
+        defer { lock.unlock() }
+        let profiles = loadProfilesLocked()
+        guard let target = profiles.first(where: { $0.id == id }),
+              target.isUnpinnedOfficialRelayV2,
+              let targetHostId = target.relayV2?.hostId else {
+            return [id]
+        }
+        let grouped = profiles
+            .filter {
+                $0.isUnpinnedOfficialRelayV2 &&
+                    $0.origin == target.origin &&
+                    $0.relayV2?.hostId == targetHostId
+            }
+            .map(\.id)
+        return grouped.contains(id) ? grouped : grouped + [id]
+    }
+
+    private func removeProfileMetadata(ids: Set<UUID>) throws {
         lock.lock()
         defer { lock.unlock() }
         var profiles = loadProfilesLocked()
-        profiles.removeAll { $0.id == id }
+        profiles.removeAll { ids.contains($0.id) }
         try persistProfilesLocked(profiles)
     }
 

@@ -94,20 +94,38 @@ internal class HostStore private constructor(context: Context) {
         if (changed) DirectNotificationService.stop(app, profile.id)
     }
 
-    fun updateOfficialRelayHint(id: String, hostId: String, nextRelayUrl: String) {
-        synchronized(lock) {
-            val record = getLocked(id) ?: return@synchronized
-            val currentV2 = record.profile.relayV2 ?: return@synchronized
-            if (!record.profile.isUnpinnedOfficialRelayV2() || currentV2.hostId != hostId) {
-                return@synchronized
+    private fun unpinnedOfficialGroupIdsLocked(id: String): List<String> {
+        val target = getLocked(id)?.profile ?: return listOf(id)
+        if (!target.isUnpinnedOfficialRelayV2()) return listOf(id)
+        val targetHostId = target.relayV2?.hostId ?: return listOf(id)
+        val groupedIds = hostsLocked()
+            .filter {
+                it.profile.isUnpinnedOfficialRelayV2() &&
+                    it.profile.origin == target.origin &&
+                    it.profile.relayV2?.hostId == targetHostId
             }
-            if (currentV2.relayUrl == nextRelayUrl) return@synchronized
+            .map { it.profile.id }
+        return if (id in groupedIds) groupedIds else groupedIds + id
+    }
+
+    fun deletionIds(id: String): List<String> = synchronized(lock) {
+        unpinnedOfficialGroupIdsLocked(id)
+    }
+
+    fun updateOfficialRelayHint(id: String, hostId: String, nextRelayUrl: String): Boolean =
+        synchronized(lock) {
+            val record = getLocked(id) ?: return@synchronized false
+            val currentV2 = record.profile.relayV2 ?: return@synchronized false
+            if (!record.profile.isUnpinnedOfficialRelayV2() || currentV2.hostId != hostId) {
+                return@synchronized false
+            }
+            if (currentV2.relayUrl == nextRelayUrl) return@synchronized false
             writeLocked(
                 record.profile.copy(relayV2 = currentV2.copy(relayUrl = nextRelayUrl)),
                 record.token,
             )
+            true
         }
-    }
 
     fun rename(id: String, name: String) {
         synchronized(lock) { editLocked(id) { it.profile.copy(name = name) } }
@@ -122,8 +140,18 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun delete(id: String) {
-        DirectNotificationService.stop(app, id)
-        synchronized(lock) { check(entries.edit().remove(id).commit()) }
+        val targetIds = synchronized(lock) {
+            val ids = unpinnedOfficialGroupIdsLocked(id)
+            val editor = entries.edit()
+            for (targetId in ids) {
+                editor.remove(targetId)
+            }
+            check(editor.commit())
+            ids
+        }
+        for (targetId in targetIds) {
+            DirectNotificationService.stop(app, targetId)
+        }
     }
 
     companion object {

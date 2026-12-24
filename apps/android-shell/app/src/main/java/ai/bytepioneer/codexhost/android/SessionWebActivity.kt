@@ -137,8 +137,24 @@ internal class SessionWebActivity : NativeActivity() {
         }
         val targetProfileId = id
         val targetHostId = currentV2.hostId
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { store.updateOfficialRelayHint(targetProfileId, targetHostId, validatedUrl) }
+        lifecycleScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.updateOfficialRelayHint(targetProfileId, targetHostId, validatedUrl)
+                }.getOrDefault(false)
+            }
+            if (
+                updated &&
+                !isFinishing &&
+                !isDestroyed &&
+                !failed &&
+                !revoked &&
+                id == targetProfileId &&
+                activeRelayV2?.hostId == targetHostId &&
+                activeRelayV2?.relayUrl == validatedUrl
+            ) {
+                TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
+            }
         }
     }
 
@@ -1257,7 +1273,10 @@ internal class SessionWebActivity : NativeActivity() {
                             }
                         }
                         BrowserBoundary.initialize(uiExecutor)
-                        BrowserBoundary.deleteProfileData(applicationContext, profile.id)
+                        val deleteIds = withContext(Dispatchers.IO) { store.deletionIds(profile.id) }
+                        for (targetId in deleteIds) {
+                            BrowserBoundary.deleteProfileData(applicationContext, targetId)
+                        }
                         store.delete(profile.id)
                         val remaining = store.list()
                         if (deletingCurrent) {

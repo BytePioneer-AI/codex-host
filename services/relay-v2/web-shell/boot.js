@@ -1529,7 +1529,29 @@ function upsertHost(profile) {
   return entry;
 }
 
-export function renameHost(hostId, relayUrl, nextLabel) {
+function buildHostIdentityRef(hostId, relayUrl, profileMeta = null) {
+  return {
+    hostId,
+    relayUrl,
+    ...(hasPin(profileMeta) ? { pin: profileMeta.pin.trim() } : {}),
+    ...(profileMeta?.trustDomain ? { trustDomain: profileMeta.trustDomain } : {}),
+  };
+}
+
+function findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta = null) {
+  const hasExplicitMeta = hasPin(profileMeta) || Boolean(profileMeta?.trustDomain);
+  const targetRef = buildHostIdentityRef(hostId, relayUrl, profileMeta);
+  if (hasExplicitMeta) {
+    return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+  }
+  if (relayUrl) {
+    const exactIdx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === relayUrl);
+    if (exactIdx >= 0) return exactIdx;
+  }
+  return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+}
+
+export function renameHost(hostId, relayUrl, nextLabel, profileMeta = null) {
   const cleaned = String(nextLabel || "")
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
     .trim()
@@ -1537,8 +1559,7 @@ export function renameHost(hostId, relayUrl, nextLabel) {
     .trim();
   if (!cleaned) return null;
   const hosts = loadSavedHosts();
-  const targetRef = { hostId, relayUrl };
-  const idx = hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+  const idx = findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta);
   if (idx < 0) return null;
   const updated = {
     ...hosts[idx],
@@ -1575,11 +1596,7 @@ function saveActiveHostRef(profile) {
       localStorage.removeItem(ACTIVE_HOST_KEY);
       return;
     }
-    const payload = {
-      hostId: profile.hostId,
-      relayUrl: profile.relayUrl,
-      ...(profile.trustDomain ? { trustDomain: profile.trustDomain } : {}),
-    };
+    const payload = buildHostIdentityRef(profile.hostId, profile.relayUrl, profile);
     localStorage.setItem(ACTIVE_HOST_KEY, JSON.stringify(payload));
   } catch {
     // ignore
@@ -1587,12 +1604,7 @@ function saveActiveHostRef(profile) {
 }
 
 function removeHost(hostId, relayUrl, profileMeta = null) {
-  const targetRef = {
-    hostId,
-    relayUrl,
-    ...(profileMeta?.pin ? { pin: profileMeta.pin } : {}),
-    ...(profileMeta?.trustDomain ? { trustDomain: profileMeta.trustDomain } : {}),
-  };
+  const targetRef = buildHostIdentityRef(hostId, relayUrl, profileMeta);
   const hosts = loadSavedHosts().filter((h) => !matchesHostIdentity(h, targetRef));
   saveHosts(hosts);
   const active = loadActiveHostRef();
@@ -6344,7 +6356,8 @@ export class ShellApp {
       disconnect: () => app.switchHost(),
       switchHost: () => app.switchHost(),
       listSavedHosts: () => app.listSavedHostsForBridge(),
-      connectSavedHost: (hostId, relayUrl) => app.connectSavedHost(hostId, relayUrl),
+      connectSavedHost: (hostId, relayUrl, profileMeta) =>
+        app.connectSavedHost(hostId, relayUrl, profileMeta),
       signOut: () => app.signOut(),
       updateCurrentHostKey: (nextSecret) => app.updateCurrentHostKey(nextSecret),
       getCurrentHostName: () =>
@@ -6467,7 +6480,7 @@ export class ShellApp {
       ...(host.platform ? { platform: host.platform } : {}),
       active: Boolean(active && matchesHostIdentity(active, host)),
     }));
-    if (active && !saved.some((item) => matchesHostIdentity(item, active))) {
+    if (active && !saved.some((item) => item.active)) {
       saved.unshift({
         hostId: active.hostId,
         relayUrl: active.relayUrl,
@@ -6479,14 +6492,17 @@ export class ShellApp {
     return saved;
   }
 
-  connectSavedHost(hostId, relayUrl) {
+  connectSavedHost(hostId, relayUrl, profileMeta = null) {
     const targetHostId = typeof hostId === "string" ? hostId.trim() : "";
     const targetRelayUrl = typeof relayUrl === "string" ? relayUrl.trim() : "";
     if (!targetHostId) return false;
-    const targetRef = { hostId: targetHostId, relayUrl: targetRelayUrl };
-    const saved = loadSavedHosts().find((host) =>
-      targetRelayUrl ? matchesHostIdentity(host, targetRef) : host.hostId === targetHostId,
-    );
+    const savedHosts = loadSavedHosts();
+    const saved = targetRelayUrl
+      ? (() => {
+          const idx = findMatchingHostIndex(savedHosts, targetHostId, targetRelayUrl, profileMeta);
+          return idx >= 0 ? savedHosts[idx] : undefined;
+        })()
+      : savedHosts.find((host) => host.hostId === targetHostId);
     if (!saved) return false;
     if (this.activeProfile && matchesHostIdentity(this.activeProfile, saved)) {
       return true;
@@ -6526,8 +6542,8 @@ export class ShellApp {
     return true;
   }
 
-  renameSavedHost(hostId, relayUrl, nextLabel) {
-    const updated = renameHost(hostId, relayUrl, nextLabel);
+  renameSavedHost(hostId, relayUrl, nextLabel, profileMeta = null) {
+    const updated = renameHost(hostId, relayUrl, nextLabel, profileMeta);
     if (!updated) return null;
     if (this.activeProfile && matchesHostIdentity(this.activeProfile, updated)) {
       this.activeProfile = {
@@ -8778,7 +8794,7 @@ export class ShellApp {
         const host = loadSavedHosts()[idx];
         const nextVal = renameInput ? renameInput.value.trim() : this.editingDraft.trim();
         if (host && nextVal) {
-          this.renameSavedHost(host.hostId, host.relayUrl, nextVal);
+          this.renameSavedHost(host.hostId, host.relayUrl, nextVal, host);
         }
         this.editingHostKey = null;
         this.render();

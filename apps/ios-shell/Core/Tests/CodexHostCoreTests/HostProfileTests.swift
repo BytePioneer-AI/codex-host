@@ -71,6 +71,21 @@ struct HostProfileTests {
         #expect(!officialProfile.matches(linkSelfHosted))
         #expect(!officialProfile.matches(linkPinned))
 
+        let pinnedProfile = HostProfile(
+            name: "Pinned Host",
+            origin: linkPinned.origin.address,
+            relayV2: linkPinned.relayV2
+        )
+        let rotatedPin = "1111111111111111111111111111111111111111111"
+        let linkRotatedPin = try #require(
+            PairingLinkParser.parse(
+                "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=\(hostA)&key=secret5&pin=\(rotatedPin)"
+            )
+        )
+        #expect(pinnedProfile.matches(linkRotatedPin))
+        #expect(pinnedProfile.updating(with: linkRotatedPin).relayV2?.pin == rotatedPin)
+        #expect(!pinnedProfile.matches(linkWs))
+
         let hkProfile = HostProfile(
             name: "HK",
             origin: linkHk.origin.address,

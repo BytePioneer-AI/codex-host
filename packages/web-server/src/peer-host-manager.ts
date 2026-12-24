@@ -368,7 +368,6 @@ export class PeerHostManager {
         "Relay v2 peer is missing Relay v2 configuration",
       );
     }
-    const peerId = record.peerId;
     const isOfficialPeer = this.isOfficialRelayV2Peer(record.relayV2);
     const createdTunnel = new PeerRelayV2Tunnel({
       relayUrl: record.relayV2.relayUrl,
@@ -378,8 +377,9 @@ export class PeerHostManager {
       allowLoopback: this.allowLoopback,
       dnsLookup: this.dnsLookup,
       onConnectionStateChanged: () => {
-        if (this.relayV2Tunnels.get(peerId) !== createdTunnel) return;
-        const client = this.clients.get(peerId);
+        const ownerPeerId = this.findRelayV2TunnelOwner(createdTunnel);
+        if (ownerPeerId === undefined) return;
+        const client = this.clients.get(ownerPeerId);
         if (!client || client.state !== "connected") return;
         this.changed(client.hostId);
       },
@@ -389,8 +389,9 @@ export class PeerHostManager {
             onRelayUrlChanged: (nextRelayUrl) => {
               // Verify ownership against the currently installed tunnel instance before mutating
               // in-memory state and persisting atomically from live client records.
-              if (this.relayV2Tunnels.get(peerId) !== createdTunnel) return;
-              const client = this.clients.get(peerId);
+              const ownerPeerId = this.findRelayV2TunnelOwner(createdTunnel);
+              if (ownerPeerId === undefined) return;
+              const client = this.clients.get(ownerPeerId);
               if (!client || !client.record.relayV2) return;
               if (client.record.relayV2.relayUrl === nextRelayUrl) return;
               client.record = withRelayV2Url(client.record, nextRelayUrl, "official");
@@ -401,6 +402,13 @@ export class PeerHostManager {
         : {}),
     });
     return createdTunnel;
+  }
+
+  private findRelayV2TunnelOwner(target: PeerRelayV2Tunnel): string | undefined {
+    for (const [peerId, tunnel] of this.relayV2Tunnels) {
+      if (tunnel === target) return peerId;
+    }
+    return undefined;
   }
 
   private createClient(

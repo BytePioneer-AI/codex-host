@@ -67,7 +67,9 @@ internal data class HostProfile(
         if (isUnpinnedOfficialRelayV2() && isUnpinnedOfficialRelayV2(link.origin, linkV2)) {
             return true
         }
-        return currentV2.relayUrl == linkV2.relayUrl && currentV2.pin == linkV2.pin
+        val pinsCompatible = currentV2.pin == linkV2.pin ||
+            (!currentV2.pin.isNullOrBlank() && !linkV2.pin.isNullOrBlank())
+        return currentV2.relayUrl == linkV2.relayUrl && pinsCompatible
     }
 
     fun withUpdatedLink(link: PairingLink): HostProfile =

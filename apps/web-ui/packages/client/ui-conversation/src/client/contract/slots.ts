@@ -308,12 +308,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: EmptyWorkspaceOwnerProps;
     };
-    /** Brand mark shown before the blank-session headline. */
-    "conversation.hero.brand.mark": {
-      kind: "single";
-      scope: "root";
-      owner: HeroBrandMarkOwnerProps;
-    };
     /** Agent-preset control staged for a New Session. */
     "conversation.hero.agentPreset": {
       kind: "single";
@@ -412,7 +406,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
         "conversation.composer": { kind: "chain"; scope: "session" };
         "conversation.composer.bar": { kind: "single"; scope: "session-maybe" };
         "conversation.input.dock": { kind: "list"; scope: "session" };
-        "conversation.hero.brand.mark": { kind: "single"; scope: "root" };
         "conversation.hero.workspace": { kind: "single"; scope: "root" };
         "conversation.hero.agentPreset": { kind: "single"; scope: "session-maybe" };
         "conversation.hero.recent": { kind: "single"; scope: "root" };
@@ -737,14 +730,6 @@ export interface ComposerChainProps {
   session: SessionSnapshot | undefined;
   /** Effective business-owned interaction awaiting the user in this Session. */
   pendingInteraction: SessionPendingInteraction | undefined;
-}
-
-/** Presentation props supplied to the blank-session brand mark. */
-export interface HeroBrandMarkOwnerProps {
-  /** Requested square edge in pixels. */
-  size: number;
-  /** Host class preserving the surrounding mark geometry. */
-  className?: string | undefined;
 }
 
 /** Owner share of floating overlays anchored to the main Conversation root. */

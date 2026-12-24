@@ -11641,3 +11641,50 @@ it("retains a muted fixed default member in lightweight recipientMemberIds witho
   expect(input).toContain("context while muted");
   expect(input).toContain("wake after unmute");
 });
+
+it("retains an explicitly @mentioned muted member in lightweight recipientMemberIds without waking while muted", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    ["Lead", "Worker"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  const workerMention = formatGroupMemberMentionLink("Worker", worker!.memberId);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "muted",
+  });
+
+  // Explicit @mention while muted must record Worker as recipient without waking them.
+  await post(roomId, `${workerMention} muted mention task`);
+  const afterMention = (await read(roomId)).at(-1);
+  expect(afterMention?.recipientMemberIds).toEqual([worker!.memberId]);
+  expect(afterMention?.mentionedMemberIds).toEqual([]);
+
+  const mutedSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  expect(mutedSnap.ok && mutedSnap.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(worker!.memberId);
+
+  // Unmute Worker and @mention again: Worker wakes with the earlier muted-window message in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "active",
+  });
+  await post(roomId, `${workerMention} follow up after unmute`);
+  const nextTurn = await started(worker!.threadId);
+  await answer(nextTurn, 1, "caught up");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const input = snapshot.value.turns[0]?.input[0]?.text;
+  expect(input).toContain("muted mention task");
+  expect(input).toContain("follow up after unmute");
+});

@@ -1,6 +1,5 @@
 import {
   GROUP_MEMORY_MAX_BYTES,
-  type GroupMember,
   type GroupRoom,
   type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";

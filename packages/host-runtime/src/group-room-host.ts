@@ -3799,7 +3799,7 @@ export class GroupRoomHost {
         : !isAgentSender && /[@＠]!/u.test(input.content)
           ? canonicalizeAgentGroupMentions(input.content, room.members, undefined, true)
           : input.content;
-    const parsed = isPrivateAgentReply
+    const parsed: ReturnType<typeof parseGroupMentions> = isPrivateAgentReply
       ? { memberIds: [], mentionAll: false, addressed: false }
       : parseGroupMentions({
           content,
@@ -3817,6 +3817,13 @@ export class GroupRoomHost {
     const named = isPrivateAgentReply
       ? new Set<string>()
       : new Set([...parsed.memberIds, ...(input.targetMemberIds ?? [])]);
+    const addressedNamed = isPrivateAgentReply
+      ? new Set<string>()
+      : new Set([
+          ...parsed.memberIds,
+          ...(parsed.inactiveMemberIds ?? []),
+          ...(input.targetMemberIds ?? []),
+        ]);
     const mentioned = isPrivateAgentReply
       ? []
       : active.filter((m) => mentionAll || named.has(m.memberId));
@@ -3892,7 +3899,7 @@ export class GroupRoomHost {
       isPrivateAgentReply,
       privateTargetIds: privateTargets.map((m) => m.memberId),
       mentionAll,
-      namedMemberIds: named,
+      namedMemberIds: addressedNamed,
       hasExplicitTarget,
       replyToSeq: input.replyToSeq,
       replyWake: input.replyWake,

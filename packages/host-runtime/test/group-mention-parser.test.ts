@@ -70,12 +70,14 @@ it("broadcasts group-member://all only for humans and excludes self, muted, and 
   ].join(" ");
   expect(parseGroupMentions({ content, senderType: "user", members })).toMatchObject({
     memberIds: [pi.memberId, other.memberId],
+    inactiveMemberIds: [muted.memberId],
     mentionAll: true,
   });
   expect(
     parseGroupMentions({ content, senderType: "agent", senderMemberId: pi.memberId, members }),
   ).toMatchObject({
     memberIds: [],
+    inactiveMemberIds: [muted.memberId],
     mentionAll: false,
   });
 });

@@ -56,6 +56,7 @@ import {
   type GroupsInspectUsageResult,
   type GroupsListInteractionsParams,
   type GroupsListInteractionsResult,
+  type GroupsListParams,
   type GroupsOpenLocalFileParams,
   type GroupsOpenLocalFileResult,
   type GroupsPostMessageParams,
@@ -142,6 +143,7 @@ import {
   type GroupMemberUsageAccess,
 } from "./group-member-usage.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import { type ThreadSummaryReader, withThreadSummaries } from "./group-thread-summaries.js";
 import {
   deliveryWake,
   mergeWakes,
@@ -197,7 +199,7 @@ export interface GroupMemberInteractionsAccess {
   }): Promise<{ readonly resolved: boolean }>;
 }
 
-interface GroupRoomHostOptions extends GroupMemberThreads {
+interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
   store: GroupRoomStore;
   dataDir?: string | undefined;
   localFileOpener?: GroupLocalFileOpener | undefined;
@@ -266,7 +268,6 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     readonly silent: boolean;
     readonly failed?: boolean;
   }): void;
-  diagnose(error: unknown): void;
   now?: () => number;
 }
 type FinalTextValue = string | GroupTurnFinalResult | undefined;
@@ -1163,14 +1164,15 @@ export class GroupRoomHost {
     return saved;
   }
 
-  async list() {
+  async list(params: GroupsListParams = {}) {
     const snapshotRevision = this.#nextRoomIndexRevision;
     const rooms = await this.options.store.listGroupRooms();
     if (this.#closed) return { rooms };
     this.#syncRoomsFromListSnapshot(rooms, snapshotRevision);
     this.#compactionIndexLoaded = true;
     this.#flushUnresolvedCompactions();
-    return { rooms: rooms.map((room) => this.#withRuntimeState(room)) };
+    const listed = rooms.map((room) => this.#withRuntimeState(room));
+    return withThreadSummaries(listed, params, this.options);
   }
 
   async listForThread(threadId?: string, callerThreadId?: string): Promise<GroupCliListResult> {

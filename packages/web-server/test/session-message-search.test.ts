@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { GROUPS_LIST_METHOD, type GroupRoom } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import type { WebGroupsSidebarVisibility } from "../src/group-sidebar-visibility.ts";
 import { WebGroups } from "../src/groups.ts";
 import { RemoteSessions } from "../src/remote-sessions.ts";
 import {
@@ -698,9 +699,10 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
       },
     ],
   };
+  let groupRooms = [hiddenRoom];
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === GROUPS_LIST_METHOD) {
-      return { rooms: [hiddenRoom] } as T;
+      return { rooms: groupRooms } as T;
     }
     if (method === "codexhost/thread/catalog/read" && catalogPageMode === "partial-head") {
       // Simulate page 1 omitting archived-1 and page2-1 with non-null cursor.
@@ -816,6 +818,7 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
   const streams2 = new StreamRegistry();
   streams2.routeSessions = () => {};
   sessions2.register(rpc2, streams2);
+  groups2.register(rpc2);
   remote2.install(rpc2, streams2);
   await remote2.refresh();
 
@@ -851,6 +854,24 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
   });
   assert.ok(search2.ok);
   assert.equal((search2.value as { items: unknown[] }).items.length, 2);
+
+  // Make page 2 visible again between filtering a hit and the queued index cleanup.
+  groupRooms = [
+    { ...hiddenRoom, members: hiddenRoom.members.map((m) => ({ ...m, threadId: "page2-1" })) },
+  ];
+  assert.ok((await rpc2.dispatch(GROUPS_LIST_METHOD, {})).ok);
+  const pageQuery = { args: { request: { query: "second page context", scope: "messages" } } };
+  const denied = rpc2.dispatch("session/search", pageQuery);
+  groupRooms = [hiddenRoom];
+  const restored = rpc2.dispatch(GROUPS_LIST_METHOD, {});
+  assert.deepEqual(await denied, { ok: true, value: { items: [], hasMore: false } });
+  assert.ok((await restored).ok);
+  const visibleAgain = await rpc2.dispatch("session/search", pageQuery);
+  assert.ok(visibleAgain.ok);
+  assert.deepEqual(visibleAgain.value, {
+    items: items1.filter((item) => item.sessionId === "page2-1"),
+    hasMore: false,
+  });
 
   // Unscoped search with 20 local message hits must still surface remote matches!
   const quotaRes = await rpc2.dispatch("session/search", {
@@ -890,6 +911,112 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
     assert.ok(remainingIds.includes("page2-1"));
   } finally {
     checkDb.close();
+  }
+});
+
+it("rechecks stale hidden sessions after hydration and purges only those still hidden", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-visibility-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  const index = new SessionMessageSearchIndex(dbPath);
+  const host = new FakeChHost();
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    dbPath,
+  );
+  t.after(async () => {
+    await sessions.close();
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const ids = ["now-visible", "still-hidden"];
+  let current: WebGroupsSidebarVisibility = {
+    hiddenIds: new Set(ids),
+    visibleIds: new Set(),
+    stale: true,
+  };
+  const hydration = Promise.withResolvers<WebGroupsSidebarVisibility>();
+  let hydrate = () => hydration.promise;
+  sessions.setHiddenGroupVisibilityProvider(
+    () => current,
+    () => hydrate(),
+  );
+  for (const sessionId of ids) {
+    host.add(sessionId, root);
+    index.replaceSession(sessionId, [{ seq: 1, role: "user", body: "cached", createdAt: 1 }], 1);
+    assert.ok((await rpc.dispatch("session/projections", { args: { request: { sessionId } } })).ok);
+  }
+
+  // Inspect the index directly: session/search would filter hits and trigger its own cleanup.
+  const before = index.search("cached");
+  assert.deepEqual(before.items.map((hit) => hit.sessionId).sort(), ids);
+  hydration.resolve({ hiddenIds: new Set(ids), visibleIds: new Set() });
+  // A newer update makes one session visible before the hydration continuation runs.
+  current = { hiddenIds: new Set(["still-hidden"]), visibleIds: new Set(["now-visible"]) };
+  await hydration.promise;
+  assert.deepEqual(
+    index.search("cached").items,
+    before.items.filter((hit) => hit.sessionId === "now-visible"),
+  );
+
+  // Stale memberships cannot authorize a find, and refusing one must not purge the index.
+  const find = (sessionId: string) =>
+    rpc.dispatch("session/findIn", { args: { request: { sessionId, query: "cached" } } });
+  current = { ...current, stale: true };
+  const unavailable = await find("now-visible");
+  assert.ok(!unavailable.ok);
+  assert.equal(unavailable.error.code, "session/find-unavailable");
+  assert.equal(index.search("cached").items.length, 1);
+  current = { hiddenIds: new Set(["still-hidden"]), visibleIds: new Set(["now-visible"]) };
+  assert.ok((await find("now-visible")).ok);
+  assert.equal((await find("still-hidden")).ok, false);
+
+  // Groups change while a cold session is being read: use the refreshed membership, not the first one.
+  const request = host.request.bind(host);
+  for (const [sessionId, hiddenAfterRefresh] of [
+    ["hidden-mid-read", true],
+    ["visible-mid-read", false],
+  ] as const) {
+    host.add(sessionId, root).turns.push({
+      id: "t",
+      status: "completed",
+      items: [{ id: "u", type: "userMessage", content: [{ type: "text", text: "cached" }] }],
+    });
+    assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+    let changed = false;
+    host.request = async (method, params) => {
+      const result = await request(method, params);
+      if (!changed && (params as { threadId?: unknown }).threadId === sessionId) {
+        changed = true;
+        current = { hiddenIds: new Set(), visibleIds: new Set(), stale: true };
+        hydrate = async () =>
+          (current = {
+            hiddenIds: new Set(hiddenAfterRefresh ? [sessionId] : []),
+            visibleIds: new Set(),
+          });
+      }
+      return result;
+    };
+    const found = await find(sessionId);
+    assert.ok(changed);
+    if (hiddenAfterRefresh) {
+      assert.ok(!found.ok);
+      assert.equal(found.error.code, "session/not-found");
+    } else {
+      assert.ok(found.ok);
+      assert.equal((found.value as { totalMatches: number }).totalMatches, 1);
+    }
   }
 });
 

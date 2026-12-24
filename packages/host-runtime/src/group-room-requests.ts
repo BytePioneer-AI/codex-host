@@ -113,7 +113,7 @@ function endpoint<T>(
 }
 
 const handlers = {
-  [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups) => groups.list()),
+  [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups, params) => groups.list(params)),
   [GROUPS_GET_METHOD]: endpoint(groupsGetParamsSchema, (groups, params) => groups.get(params)),
   [GROUPS_CREATE_METHOD]: endpoint(groupsCreateParamsSchema, (groups, params) =>
     groups.create(params),

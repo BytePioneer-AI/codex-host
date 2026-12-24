@@ -140,7 +140,7 @@ import {
   computeThreadTreeDescendantCounts,
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
-import type { WebGroupsSidebarVisibility } from "./groups.ts";
+import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 
 const PREFIX = "web-remote:";
 

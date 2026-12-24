@@ -27,6 +27,7 @@ import {
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUPS_CHANGED_EVENT,
   GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_LIST_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
@@ -1562,7 +1563,14 @@ export function createRendererModelClient(
       ) {
         throw new Error("Group attachment payload exceeds the 10 MiB RPC limit");
       }
-      return (await manager.sendRequest(method, params)) as T;
+      try {
+        return (await manager.sendRequest(method, params)) as T;
+      } catch (error) {
+        if (method !== GROUPS_LIST_METHOD || !params.includeThreads || !isInvalidParams(error)) {
+          throw error;
+        }
+        return (await manager.sendRequest(method, {})) as T;
+      }
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
       const notifications = notificationTarget(source);
@@ -1641,5 +1649,5 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 function isInvalidParams(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === -32602;
+  return isRecord(error) && (error.code === -32602 || error.jsonRpcCode === -32602);
 }

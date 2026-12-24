@@ -157,7 +157,7 @@ import {
   computeThreadTreeDescendantCounts,
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
-import type { WebGroupsSidebarVisibility } from "./groups.ts";
+import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 
 type CatalogScope = NonNullable<ThreadCatalogReadParams["scope"]>;
 type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };
@@ -316,6 +316,7 @@ export class ChSessions {
   private hostEpoch: string | undefined;
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
   private ensureHiddenGroupVisibility?: (() => Promise<WebGroupsSidebarVisibility>) | undefined;
+  private pendingHiddenSearchCleanup: Set<string> | undefined;
   private fullArchivedScanned = false;
   private readonly pendingArchivedScanCursors = new Set<string>();
   constructor(
@@ -512,9 +513,49 @@ export class ChSessions {
   private isIndexableMainThread(thread: ChThread): boolean {
     if (thread.ephemeral === true) return false;
     if (thread.canAcceptDirectInput === false) return false;
-    if (classifyThreadVisibility(thread).visibility !== "ordinary") return false;
-    if (this.hiddenGroupVisibilityProvider?.().hiddenIds.has(thread.id) === true) return false;
-    return true;
+    return classifyThreadVisibility(thread).visibility === "ordinary";
+  }
+
+  private isVisibleIndexableThread(thread: ChThread): boolean {
+    return (
+      this.isIndexableMainThread(thread) &&
+      this.hiddenGroupVisibilityProvider?.().hiddenIds.has(thread.id) !== true
+    );
+  }
+
+  /** Hydrate, then read the latest snapshot: an update may supersede the one hydration returned. */
+  private async hydratedHiddenGroupVisibility(): Promise<WebGroupsSidebarVisibility | undefined> {
+    await this.ensureHiddenGroupVisibility?.();
+    return this.hiddenGroupVisibilityProvider?.();
+  }
+
+  private async recheckHiddenSearchSessions(id: string): Promise<void> {
+    if (!this.ensureHiddenGroupVisibility) return;
+    if (this.pendingHiddenSearchCleanup) {
+      this.pendingHiddenSearchCleanup.add(id);
+      return;
+    }
+    const pending = new Set([id]);
+    this.pendingHiddenSearchCleanup = pending;
+    try {
+      await this.ensureHiddenGroupVisibility();
+    } catch {
+      if (!this.closed) {
+        console.warn("[session/search] group visibility unavailable; skipping cleanup");
+      }
+      return;
+    } finally {
+      this.pendingHiddenSearchCleanup = undefined;
+    }
+    if (this.closed) return;
+    // A newer update may have superseded the snapshot returned by hydration.
+    const current = this.hiddenGroupVisibilityProvider?.();
+    if (!current || current.stale) return;
+    for (const sessionId of pending) {
+      if (!current.hiddenIds.has(sessionId)) continue;
+      this.fullyIndexedSessions.delete(sessionId);
+      this.messageSearch.deleteSession(sessionId);
+    }
   }
 
   private syncMessageSearch(
@@ -528,6 +569,13 @@ export class ChSessions {
     if (!this.isIndexableMainThread(row) || !this.isIndexableMainThread(view.thread)) {
       this.fullyIndexedSessions.delete(id);
       this.messageSearch.deleteSession(id);
+      return false;
+    }
+    const visibility = this.hiddenGroupVisibilityProvider?.();
+    if (visibility?.hiddenIds.has(id)) {
+      this.fullyIndexedSessions.delete(id);
+      if (visibility.stale) void this.recheckHiddenSearchSessions(id);
+      else this.messageSearch.deleteSession(id);
       return false;
     }
     const messages = extractIndexableMessages(view.log.events);
@@ -561,7 +609,7 @@ export class ChSessions {
   private async readAndCacheThreadForFind(id: string): Promise<ChThread> {
     const read = await this.readThread(id);
     guardHiddenDirectSessionLookup(read.thread);
-    if (!this.isIndexableMainThread(read.thread)) {
+    if (!this.isVisibleIndexableThread(read.thread)) {
       throw new RpcError("session/not-found", "Session is not available.");
     }
     this.rows.set(read.thread.id, read.thread);
@@ -4480,8 +4528,8 @@ export class ChSessions {
           fullyIndexedSessions: this.fullyIndexedSessions,
           rows: this.rows,
           isIndexableMainThread: (row) => this.isIndexableMainThread(row),
-          getHiddenGroupVisibility: async () =>
-            (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.(),
+          getHiddenGroupVisibility: () => this.hydratedHiddenGroupVisibility(),
+          currentHiddenGroupVisibility: () => this.hiddenGroupVisibilityProvider?.(),
           localArchivedSessionIds: () => this.workspaces.localArchivedSessionIds(),
           fullScanConfirmed: () => this.fullArchivedScanned && !this.catalogDirty,
         },
@@ -4497,12 +4545,11 @@ export class ChSessions {
           indexingSessions: this.indexingSessions,
           getDraft: (sessionId) => this.drafts.get(sessionId),
           resolveId: (sessionId) => this.id(sessionId),
-          getHiddenGroupVisibility: async () =>
-            (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.(),
+          getHiddenGroupVisibility: () => this.hydratedHiddenGroupVisibility(),
           getRow: (id) => this.rows.get(id),
           hasRow: (id) => this.rows.has(id),
           readAndCacheThread: (id) => this.readAndCacheThreadForFind(id),
-          isIndexableMainThread: (row) => this.isIndexableMainThread(row),
+          isIndexableMainThread: (row) => this.isVisibleIndexableThread(row),
           getLoadedView: (id) => this.threads.view(id),
           loadView: (id) => this.view(id, true, { deferUsage: true }),
           syncMessageSearch: (view, options) => this.syncMessageSearch(view, options),

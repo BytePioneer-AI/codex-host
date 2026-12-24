@@ -490,6 +490,7 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   const changes: string[] = [];
   const stopEvents = events.subscribe((event) => {
     if (event.type === "changed") changes.push(event.method);
+    if (event.type === "groups-changed") changes.push(event.type);
   });
   const release = Promise.withResolvers<void>();
   const watch = new ThreadTreeWatch({
@@ -512,21 +513,370 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   try {
     await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
     const pending = watch.readSnapshot();
+    const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+    const groupsChanged = () => events.groupsChanged();
+    const pendingSeat = watch.readNodes(seats, new Map(), groupsChanged);
     await vi.advanceTimersByTimeAsync(250);
     expect(threadTreeSnapshotSchema.parse(await pending).nodes).toHaveProperty(
       "child.status",
       "unknown",
     );
+    expect((await pendingSeat).seat?.status).toBe("unknown");
     release.resolve();
     await vi.advanceTimersByTimeAsync(0);
     // The Desktop push does not reach Web; only this event makes Web read the tree again.
     expect(changes).toContain("codexhost/thread/tree/changed");
+    expect(changes).toContain("groups-changed");
+    expect((await watch.readNodes(seats, new Map(), groupsChanged)).seat?.title).toBe("seat title");
     expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).toHaveProperty(
       "child.title",
       "child title",
     );
+
+    changes.length = 0;
+    const rename = (threadId: string, threadName: string) =>
+      watch.observe({ method: "thread/name/updated", params: { threadId, threadName } }, true);
+    rename("child", "Other title");
+    rename("seat", "Renamed seat");
+    rename("seat", "Renamed seat");
+    expect(changes).toEqual(["groups-changed"]);
+    expect((await watch.readNodes(seats, new Map(), groupsChanged)).seat?.title).toBe(
+      "Renamed seat",
+    );
   } finally {
     stopEvents();
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes groups only when a watched seat's visible state changes", async () => {
+  vi.useFakeTimers();
+  const treeRead = Promise.withResolvers<JsonObject>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) =>
+      id === "child" ? treeRead.promise : { result: { thread: { id, status: { type: "idle" } } } },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+  const updates: string[] = [];
+  const list = () => watch.readNodes(seats, new Map(), () => updates.push("groups-changed"));
+  const observe = (method: string, params: JsonObject = {}, id?: number) =>
+    watch.observe({ method, params: { threadId: "seat", ...params }, ...(id ? { id } : {}) }, true);
+  const expectUpdate = async (state: JsonObject) => {
+    expect(updates.splice(0)).toEqual(["groups-changed"]);
+    expect((await list()).seat).toMatchObject(state);
+  };
+  try {
+    const tree = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await tree;
+    expect((await list()).seat?.status).toBe("idle");
+    treeRead.resolve({ result: { thread: { id: "child", name: "Unrelated" } } });
+    await vi.advanceTimersByTimeAsync(1);
+    observe("thread/archived", { threadId: "child" });
+    observe("thread/status/changed", { status: { type: "idle" } });
+    expect(updates).toEqual([]);
+
+    observe("thread/status/changed", { status: { type: "active" } });
+    await vi.advanceTimersByTimeAsync(1);
+    observe("thread/status/changed", { status: { type: "active" } });
+    await expectUpdate({ status: "running" });
+    observe("thread/archived");
+    observe("thread/archived");
+    await expectUpdate({ archived: true });
+    observe("thread/unarchived");
+    await expectUpdate({ archived: false });
+    observe("thread/closed");
+    await expectUpdate({ status: "unknown" });
+
+    observe("turn/started", { turn: { id: "current" } });
+    observe("turn/completed", { turn: { id: "stale" } });
+    await expectUpdate({ status: "running" });
+    observe("item/commandExecution/requestApproval", {}, 1);
+    observe("item/tool/requestUserInput", {}, 2);
+    await expectUpdate({ status: "waiting" });
+    watch.resolveOfficial(1);
+    expect(updates).toEqual([]);
+    observe("serverRequest/resolved", { requestId: 2 });
+    watch.resolveOfficial(2);
+    await expectUpdate({ status: "running" });
+    observe("mcpServer/elicitation/request", {}, 3);
+    await expectUpdate({ status: "waiting" });
+    watch.resolveOfficial(3);
+    await expectUpdate({ status: "running" });
+    observe("turn/completed", { turn: { id: "current" } });
+    await expectUpdate({ status: "idle" });
+
+    observe("turn/started", { turn: { id: "interrupted" } });
+    await expectUpdate({ status: "running" });
+    watch.resetOfficial();
+    watch.resetOfficial();
+    watch.officialReady();
+    await expectUpdate({ status: "idle" });
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["missing tree", "missing seats", "failed seats", "reset", "closed"])(
+  "only wakes a live blocked reader when all four slots yield no metadata (%s)",
+  async (blocker) => {
+    vi.useFakeTimers();
+    const release = Promise.withResolvers<void>();
+    const events = new ClientChannelEvents();
+    const changes: string[] = [];
+    const stop = events.subscribe((event) => {
+      if (event.type === "groups-changed") changes.push(event.type);
+      if (event.type === "changed") changes.push(event.method);
+    });
+    const treeBusy = blocker === "missing tree";
+    const seats = new Map(["seat", "seat2", "seat3", "seat4"].map((id) => [id, undefined]));
+    const watch = new ThreadTreeWatch({
+      codexHome: path.resolve("fixture-codex-home"),
+      tree: {
+        readWithDelegations: async () => ({
+          delegations: {},
+          parents: { child: "parent", second: "parent", third: "parent" },
+        }),
+      },
+      repository: { listSummaries: async () => [] },
+      events,
+      externalOnly: true,
+      localStatus: () => undefined,
+      waiting: () => false,
+      readOfficial: async (id) => {
+        if (seats.has(id) !== treeBusy) {
+          await release.promise;
+          if (blocker === "failed seats") throw new Error("seat read failed");
+          return { error: { code: -32600, message: "Thread not found" } };
+        }
+        return { result: { thread: { id, name: `${id} title` } } };
+      },
+      send: async () => {},
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    const list = () => watch.readNodes(seats, new Map(), () => events.groupsChanged());
+    const readBlocked = async () =>
+      treeBusy ? (await list()).seat : (await watch.readSnapshot()).nodes.child;
+    try {
+      const busy = treeBusy ? watch.readSnapshot() : list();
+      await vi.advanceTimersByTimeAsync(200);
+      await busy;
+      expect((await readBlocked())?.status).toBe("unknown");
+      expect(changes).toEqual([]);
+
+      if (blocker === "reset") watch.resetOfficial();
+      if (blocker === "closed") watch.close();
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      if (blocker === "reset" || blocker === "closed") {
+        expect(changes).toEqual([]);
+        return;
+      }
+      expect(changes.splice(0)).toEqual([
+        treeBusy ? "groups-changed" : "codexhost/thread/tree/changed",
+      ]);
+      expect((await readBlocked())?.title).toBe(treeBusy ? "seat title" : "child title");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(changes).toEqual(blocker === "failed seats" ? ["groups-changed"] : []);
+    } finally {
+      release.resolve();
+      stop();
+      watch.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([
+  "transient",
+  "missing",
+  "reset",
+  "closed",
+  "cooldown",
+  "cooldown reset",
+  "cooldown closed",
+  "cooldown ready",
+])(
+  "wakes Web only for a retryable group read of the same Thread with free slots (%s)",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const seatRead = Promise.withResolvers<JsonObject>();
+    const cooldown = outcome.startsWith("cooldown");
+    const missing = { error: { code: -32600, message: "Thread not found" } };
+    const requests: string[] = [];
+    const events = new ClientChannelEvents();
+    const changes: string[] = [];
+    const stop = events.subscribe((event) => {
+      if (event.type === "changed" && event.method === "codexhost/thread/tree/changed") {
+        changes.push(event.threadId);
+      }
+    });
+    const watch = new ThreadTreeWatch({
+      codexHome: path.resolve("fixture-codex-home"),
+      tree: { readWithDelegations: async () => ({ delegations: {}, parents: { seat: "parent" } }) },
+      repository: { listSummaries: async () => [] },
+      events,
+      externalOnly: true,
+      localStatus: () => undefined,
+      waiting: () => false,
+      readOfficial: async (id) => {
+        if (id === "parent") {
+          if (cooldown && requests.length === 1) throw new Error("tree unavailable");
+          return missing;
+        }
+        requests.push(id);
+        if (requests.length === 1) return seatRead.promise;
+        return { result: { thread: { id, name: "Recovered" } } };
+      },
+      send: async () => {},
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    try {
+      const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+      const groups = watch.readNodes(seats, new Map(), () => events.groupsChanged());
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await groups).seat?.status).toBe("unknown");
+      expect(requests).toEqual(["seat"]);
+      expect((await watch.readSnapshot()).nodes.seat?.status).toBe("unknown");
+      expect(requests).toEqual(["seat"]);
+      expect(changes).toEqual([]);
+
+      // The parent's failure starts the tree cooldown before the shared group read fails.
+      if (cooldown) await vi.advanceTimersByTimeAsync(1_000);
+      if (outcome === "reset") watch.resetOfficial();
+      if (outcome === "closed") watch.close();
+      if (outcome === "missing") seatRead.resolve(missing);
+      else seatRead.reject(new Error("temporarily unavailable"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changes).toEqual(outcome === "transient" ? ["seat"] : []);
+      if (cooldown) {
+        if (outcome === "cooldown reset") watch.resetOfficial();
+        if (outcome === "cooldown closed") watch.close();
+        if (outcome === "cooldown ready") {
+          watch.officialReady();
+          watch.officialReady();
+          expect(changes).toEqual(["seat"]);
+        } else {
+          await vi.advanceTimersByTimeAsync(3_999);
+          expect(changes).toEqual([]);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(changes).toEqual(outcome === "cooldown" ? ["seat"] : []);
+        }
+      }
+      if (outcome === "transient" || outcome === "cooldown" || outcome === "cooldown ready") {
+        expect((await watch.readSnapshot()).nodes.seat?.title).toBe("Recovered");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(changes).toEqual(["seat"]);
+      }
+    } finally {
+      seatRead.resolve(missing);
+      stop();
+      watch.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("retries seat metadata after cooldown without backing off unrelated tree reads", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const changes: string[] = [];
+  const stop = events.subscribe((event) => {
+    if (event.type === "groups-changed") changes.push(event.type);
+  });
+  const failure = Promise.withResolvers<JsonObject>();
+  let available = false;
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events,
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      if (id === "seat" && !available) return failure.promise;
+      return { result: { thread: { id, name: `${id} title` } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+  const list = () => watch.readNodes(seats, new Map(), () => events.groupsChanged());
+  try {
+    const pending = list();
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await pending).seat?.status).toBe("unknown");
+    failure.reject(new Error("temporarily unavailable"));
+    await vi.advanceTimersByTimeAsync(0);
+    const tree = await watch.readSnapshot();
+    available = true;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect((await list()).seat?.title).toBeUndefined();
+    expect(changes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect({ title: tree.nodes.child?.title, changes: changes.splice(0) }).toEqual({
+      title: "child title",
+      changes: ["groups-changed"],
+    });
+    expect((await list()).seat?.title).toBe("seat title");
+
+    // A persistent failure must not drive a groups-changed / groups/list loop.
+    watch.resetOfficial();
+    expect(changes.splice(0)).toEqual(["groups-changed"]);
+    available = false;
+    await list();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(changes).toEqual(["groups-changed"]);
+    await list();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(changes).toEqual(["groups-changed"]);
+    changes.length = 0;
+    watch.officialReady();
+    watch.officialReady();
+    expect(changes).toEqual(["groups-changed"]);
+    await list();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(changes).toEqual(["groups-changed"]);
+
+    available = true;
+    watch.officialReady();
+    expect(changes).toEqual(["groups-changed", "groups-changed"]);
+    expect((await list()).seat?.title).toBe("seat title");
+    watch.resetOfficial();
+    available = false;
+    await list();
+    // A ready signal before the timer fires replaces, rather than duplicates, its refresh.
+    watch.officialReady();
+    expect(vi.getTimerCount()).toBe(0);
+    available = true;
+    expect((await list()).seat?.title).toBe("seat title");
+    watch.resetOfficial();
+    available = false;
+    await list();
+    expect(vi.getTimerCount()).toBe(1);
+    watch.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    stop();
     watch.close();
     vi.useRealTimers();
   }

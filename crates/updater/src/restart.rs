@@ -837,6 +837,19 @@ mod tests {
     fn npm_relaunch_accepts_the_cached_runtime_and_waits_for_a_new_runtime_version() {
         use std::os::unix::fs::PermissionsExt;
 
+        const MARKER: &str = "CODEXHOST_TEST_NPM_RUNTIME_ISOLATED";
+        const TEST: &str = "restart::tests::npm_relaunch_accepts_the_cached_runtime_and_waits_for_a_new_runtime_version";
+        if std::env::var_os(MARKER).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(MARKER, "1")
+                .env_remove(codexhost_platform::RUNTIME_CACHE_DIR_ENV)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
         let root = std::env::temp_dir().join(format!(
             "codexhost-npm-shell-runtime-{}",
             std::process::id()

@@ -10,9 +10,11 @@ import {
   MarkdownDelegateProvider,
   MarkdownText,
   clearControlledImageThumbnailCache,
+  detectAnimatedImageHeader,
   downsampleImageBlob,
   isAnimatedImageHeader,
   isControlledSameOriginImageUrl,
+  isMutableControlledImageUrl,
   resetControlledImageViewportObservers,
   sharedControlledImageThumbnailCache,
   type LightboxGalleryEntry,
@@ -260,9 +262,9 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
 
     // Pending raw-byte budget waiter blocks while queuedRawBytes + reservedRawBytes exceeds cap.
     let budgetAcquired = false;
-    const budgetPromise = queue.acquireRawByteBudget(800).then((release) => {
+    const budgetPromise = queue.acquireRawByteBudget(800).then((lease) => {
       budgetAcquired = true;
-      return release;
+      return lease;
     });
     await Promise.resolve();
     expect(budgetAcquired).toBe(false);
@@ -274,17 +276,91 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     resolvers.shift()?.();
     await expect(p2).resolves.toBe("ok");
 
-    const releaseBudget = await budgetPromise;
+    const budgetLease = await budgetPromise;
     expect(budgetAcquired).toBe(true);
-    releaseBudget();
+    budgetLease.release();
 
-    // Auto-detect mobile (coarse pointer / narrow viewport) caps concurrency at 1.
+    // Auto-detect mobile (coarse pointer / narrow viewport) caps decode at 1 and downloads at 2.
     vi.stubGlobal(
       "matchMedia",
       vi.fn((query: string) => ({ matches: query.includes("pointer: coarse") })),
     );
     const mobileQueue = new BoundedImageDecodeQueue();
     expect(mobileQueue.stats().maxConcurrency).toBe(1);
+    expect(mobileQueue.stats().maxConcurrentDownloads).toBe(2);
+  });
+
+  it("synchronously deducts raw-byte budget in drainBudgetWaiters so only fitting waiters wake, enforces download concurrency, and never leaks on abort", async () => {
+    const queue = new BoundedImageDecodeQueue({
+      maxConcurrency: 2,
+      maxConcurrentDownloads: 2,
+      maxQueuedRawBytes: 1_000,
+    });
+
+    const holder = await queue.acquireRawByteBudget(700);
+    expect(queue.stats().reservedRawBytes).toBe(700);
+    expect(queue.stats().activeDownloads).toBe(1);
+
+    const woken: string[] = [];
+    const w1 = queue.acquireRawByteBudget(600).then((lease) => {
+      woken.push("w1");
+      return lease;
+    });
+    const abortW2 = new AbortController();
+    const w2 = queue.acquireRawByteBudget(600, abortW2.signal).then((lease) => {
+      woken.push("w2");
+      return lease;
+    });
+    const w3 = queue.acquireRawByteBudget(600).then((lease) => {
+      woken.push("w3");
+      return lease;
+    });
+
+    // Release holder (700 -> 0): ONLY w1 (600) fits in 1000-byte budget; w2 and w3 must stay queued.
+    holder.release();
+    expect(queue.stats().reservedRawBytes).toBe(600);
+    expect(queue.stats().activeDownloads).toBe(1);
+
+    const lease1 = await w1;
+    await Promise.resolve();
+    expect(woken).toEqual(["w1"]);
+
+    // Abort w2 while waiting in queue -> does not leak or corrupt reservedRawBytes.
+    abortW2.abort();
+    await expect(w2).rejects.toMatchObject({ name: "AbortError" });
+    expect(queue.stats().reservedRawBytes).toBe(600);
+    expect(queue.stats().activeDownloads).toBe(1);
+
+    // Adjusting lease1 downward from 600 -> 300 frees enough room (300 + 600 <= 1000) to wake w3 immediately!
+    lease1.adjust(300);
+    expect(queue.stats().reservedRawBytes).toBe(900);
+    expect(queue.stats().activeDownloads).toBe(2);
+    const lease3 = await w3;
+    expect(woken).toEqual(["w1", "w3"]);
+
+    // Even if bytes would fit (900 + 50 <= 1000), maxConcurrentDownloads=2 blocks a 3rd download!
+    let w4Woken = false;
+    const abortW4 = new AbortController();
+    const w4 = queue.acquireRawByteBudget(50, abortW4.signal).then((lease) => {
+      w4Woken = true;
+      return lease;
+    });
+    await Promise.resolve();
+    expect(w4Woken).toBe(false);
+
+    // Release lease1 -> w4 is synchronously woken in drainBudgetWaiters, then aborted before microtask resumes.
+    lease1.release();
+    expect(queue.stats().reservedRawBytes).toBe(650);
+    expect(queue.stats().activeDownloads).toBe(2);
+    abortW4.abort();
+    await expect(w4).rejects.toMatchObject({ name: "AbortError" });
+    // Quota synchronously returned on post-wake abort!
+    expect(queue.stats().reservedRawBytes).toBe(600);
+    expect(queue.stats().activeDownloads).toBe(1);
+
+    lease3.release();
+    expect(queue.stats().reservedRawBytes).toBe(0);
+    expect(queue.stats().activeDownloads).toBe(0);
   });
 
   it("skips animated GIF/APNG/WebP and SVG, preserves alpha PNG fallback, and always closes ImageBitmap on abort", async () => {
@@ -354,6 +430,122 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     decodeGate.resolve();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(abortCloses).toBe(1);
+  });
+
+  it("uses three-state APNG probing beyond 64 KiB metadata and never falls back to JPEG for alpha-capable media types", async () => {
+    const buildPngWithMetadataBefore = (
+      metadataBytes: number,
+      trailingChunk: "acTL" | "IDAT",
+    ): Uint8Array => {
+      const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      const ihdr = [
+        0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0, 0, 0, 0,
+      ];
+      const metaHeader = [
+        (metadataBytes >>> 24) & 0xff,
+        (metadataBytes >>> 16) & 0xff,
+        (metadataBytes >>> 8) & 0xff,
+        metadataBytes & 0xff,
+        0x74,
+        0x45,
+        0x58,
+        0x74, // tEXt
+      ];
+      const metaCrc = [0, 0, 0, 0];
+      const trailing =
+        trailingChunk === "acTL"
+          ? [0, 0, 0, 8, 0x61, 0x63, 0x54, 0x4c, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+          : [0, 0, 0, 0, 0x49, 0x44, 0x41, 0x54, 0, 0, 0, 0];
+      const out = new Uint8Array(
+        signature.length +
+          ihdr.length +
+          metaHeader.length +
+          metadataBytes +
+          metaCrc.length +
+          trailing.length,
+      );
+      let cursor = 0;
+      out.set(signature, cursor);
+      cursor += signature.length;
+      out.set(ihdr, cursor);
+      cursor += ihdr.length;
+      out.set(metaHeader, cursor);
+      cursor += metaHeader.length;
+      cursor += metadataBytes;
+      out.set(metaCrc, cursor);
+      cursor += metaCrc.length;
+      out.set(trailing, cursor);
+      return out;
+    };
+
+    // 80 KiB metadata pushes trailing chunk past the 64 KiB header window.
+    const apngAfterLargeMeta = buildPngWithMetadataBefore(80 * 1024, "acTL");
+    const staticAfterLargeMeta = buildPngWithMetadataBefore(80 * 1024, "IDAT");
+    const hugeMetaBeyondProbeCap = buildPngWithMetadataBefore(600 * 1024, "IDAT");
+
+    // Prefix scan returns "unknown" (never falsely "static") when metadata exceeds 64 KiB.
+    expect(detectAnimatedImageHeader(apngAfterLargeMeta.subarray(0, 65_536), "image/png")).toBe(
+      "unknown",
+    );
+    expect(detectAnimatedImageHeader(buildMinimalPngHeader(true), "image/png")).toBe("animated");
+    expect(detectAnimatedImageHeader(buildMinimalPngHeader(false), "image/png")).toBe("static");
+
+    const { createImageBitmapMock } = stubCanvasAndBitmap({ width: 2000, height: 1200 });
+
+    // Bounded chunk stepping finds acTL at ~80 KiB and skips downsampling.
+    const apngRes = await downsampleImageBlob(
+      new Blob([apngAfterLargeMeta], { type: "image/png" }),
+      { targetMaxEdgePx: 480, knownWidth: 2000, knownHeight: 1200 },
+    );
+    expect(apngRes.isOriginal).toBe(true);
+    expect(createImageBitmapMock).not.toHaveBeenCalled();
+
+    // Metadata exceeding 512 KiB probe ceiling stays "unknown" and conservatively preserves original.
+    const hugeMetaRes = await downsampleImageBlob(
+      new Blob([hugeMetaBeyondProbeCap], { type: "image/png" }),
+      { targetMaxEdgePx: 480, knownWidth: 2000, knownHeight: 1200 },
+    );
+    expect(hugeMetaRes.isOriginal).toBe(true);
+    expect(createImageBitmapMock).not.toHaveBeenCalled();
+
+    // Bounded chunk stepping finds IDAT at ~80 KiB -> confirms static and downsamples.
+    const staticRes = await downsampleImageBlob(
+      new Blob([staticAfterLargeMeta], { type: "image/png" }),
+      { targetMaxEdgePx: 480, knownWidth: 2000, knownHeight: 1200 },
+    );
+    expect(staticRes.isOriginal).toBe(false);
+    expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+
+    // Alpha-capable sources (PNG / WebP / AVIF) MUST preserve original Blob when WebP + PNG fail, NEVER outputting JPEG.
+    const attemptedEncodings: string[] = [];
+    class AlphaFailCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === "2d" ? { drawImage: vi.fn() } : null;
+      }
+      async convertToBlob(encodeOpts?: ImageEncodeOptions): Promise<Blob> {
+        attemptedEncodings.push(encodeOpts?.type ?? "");
+        if (encodeOpts?.type === "image/webp" || encodeOpts?.type === "image/png") {
+          throw new Error(`${encodeOpts.type} encode failed`);
+        }
+        return new Blob([new Uint8Array(64)], { type: "image/jpeg" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", AlphaFailCanvas);
+
+    const alphaPng = new Blob([buildMinimalPngHeader(false)], { type: "image/png" });
+    const alphaRes = await downsampleImageBlob(alphaPng, {
+      targetMaxEdgePx: 480,
+      knownWidth: 2000,
+      knownHeight: 1200,
+    });
+    expect(alphaRes.isOriginal).toBe(true);
+    expect(alphaRes.blob).toBe(alphaPng);
+    expect(attemptedEncodings).toEqual(["image/webp", "image/png"]);
+    expect(attemptedEncodings).not.toContain("image/jpeg");
   });
 
   it("protects active thumbnail ObjectURL leases from premature LRU or host-switch revocation and deduplicates in-flight fetches", async () => {
@@ -447,6 +639,261 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
       cache.clear();
       expect(revoked).toEqual(["blob:ctrl-1", "blob:ctrl-2", "blob:ctrl-3"]);
     } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("revalidates mutable workspace paths with If-None-Match (304 reuse & 200 overwrite with pendingRevoke) while serving immutable routes directly from LRU", async () => {
+    let seq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:reval-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    try {
+      const { createImageBitmapMock } = stubCanvasAndBitmap({ width: 2000, height: 1200 });
+      const baseUri = "http://localhost:4400/";
+      const mutableUrl = "http://localhost:4400/api/file?path=%2Ftmp%2Fscreenshot.png";
+      const immutableUrl = "http://localhost:4400/api/codexhost/groups/image?id=web-image:abc";
+
+      expect(isMutableControlledImageUrl(mutableUrl, undefined, baseUri)).toBe(true);
+      expect(isMutableControlledImageUrl(mutableUrl, "v1", baseUri)).toBe(false);
+      expect(isMutableControlledImageUrl(immutableUrl, undefined, baseUri)).toBe(false);
+
+      let serverVersion: "v1" | "v2" = "v1";
+      const fetchMock = vi.fn(async (_input: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        const inm = headers.get("if-none-match");
+        const currentEtag = serverVersion === "v1" ? '"v1"' : '"v2"';
+        if (inm === currentEtag) {
+          return {
+            ok: false,
+            status: 304,
+            headers: new Headers({ etag: currentEtag }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/png", etag: currentEtag }),
+          blob: async () => new Blob([buildMinimalPngHeader(false)], { type: "image/png" }),
+        } as unknown as Response;
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const cache = new ControlledImageThumbnailCache({ maxEntries: 8 });
+
+      // 1. Initial load fetches v1 and decodes once.
+      const lease1 = await cache.acquire(mutableUrl, { baseUri, targetMaxEdgePx: 480 });
+      expect(lease1.url).toBe("blob:reval-1");
+      expect(lease1.etag).toBe('"v1"');
+      expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+
+      // 2. Subsequent acquire sends If-None-Match: "v1" -> 304 Not Modified reuses v1 without re-decoding.
+      const lease2 = await cache.acquire(mutableUrl, { baseUri, targetMaxEdgePx: 480 });
+      expect(lease2.url).toBe("blob:reval-1");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+        cache: "no-cache",
+        headers: { "If-None-Match": '"v1"' },
+      });
+      expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+
+      // 3. File overwritten on disk -> server returns 200 + ETag "v2": new thumbnail created,
+      //    old blob:reval-1 stays valid via pendingRevoke until lease1 & lease2 release!
+      serverVersion = "v2";
+      const lease3 = await cache.acquire(mutableUrl, { baseUri, targetMaxEdgePx: 480 });
+      expect(lease3.url).toBe("blob:reval-2");
+      expect(lease3.etag).toBe('"v2"');
+      expect(createImageBitmapMock).toHaveBeenCalledTimes(2);
+      expect(revoked).toEqual([]);
+
+      lease1.release();
+      expect(revoked).toEqual([]);
+      lease2.release();
+      expect(revoked).toEqual(["blob:reval-1"]);
+      lease3.release();
+
+      // 4. Immutable group attachment route hits LRU directly with zero extra fetch.
+      const imm1 = await cache.acquire(immutableUrl, { baseUri, targetMaxEdgePx: 480 });
+      const imm2 = await cache.acquire(immutableUrl, { baseUri, targetMaxEdgePx: 480 });
+      expect(imm1.url).toBe(imm2.url);
+      expect(fetchMock).toHaveBeenCalledTimes(4); // 3 for mutable + 1 for immutable
+      imm1.release();
+      imm2.release();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("starts a fresh request when a new acquire() arrives immediately after the last subscriber aborts", async () => {
+    let seq = 0;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:retry-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn();
+    try {
+      stubCanvasAndBitmap({ width: 1600, height: 1000 });
+      const deferred1 = Promise.withResolvers<Response>();
+      const deferred2 = Promise.withResolvers<Response>();
+      let callCount = 0;
+      const fetchMock = vi.fn((_input: string, init?: RequestInit) => {
+        callCount += 1;
+        const current = callCount === 1 ? deferred1 : deferred2;
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            current.reject(err);
+          },
+          { once: true },
+        );
+        return current.promise;
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const cache = new ControlledImageThumbnailCache();
+      const baseUri = "http://localhost:4400/";
+      const url = "http://localhost:4400/api/file?path=%2Ftmp%2Frace.png";
+
+      const ctrl1 = new AbortController();
+      const firstPromise = cache.acquire(url, {
+        baseUri,
+        targetMaxEdgePx: 480,
+        signal: ctrl1.signal,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Abort the only subscriber and synchronously acquire again on the very next line!
+      ctrl1.abort();
+      const secondPromise = cache.acquire(url, { baseUri, targetMaxEdgePx: 480 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await expect(firstPromise).rejects.toMatchObject({ name: "AbortError" });
+      deferred2.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "image/png", etag: '"fresh"' }),
+        blob: async () => new Blob([buildMinimalPngHeader(false)], { type: "image/png" }),
+      } as unknown as Response);
+
+      const lease = await secondPromise;
+      expect(lease.url).toBe("blob:retry-1");
+      expect(lease.etag).toBe('"fresh"');
+      lease.release();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("shows warm cached thumbnail immediately on mutable path remount while revalidating via If-None-Match and smoothly switching to updated v2", async () => {
+    const observer = installMockIntersectionObserver();
+    let seq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:ui-reval-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    stubCanvasAndBitmap({ width: 2000, height: 1200 });
+
+    const origin = window.location.origin;
+    const controlledUrl = `${origin}/api/file?path=%2Ftmp%2Flive-shot.png`;
+    const revalDeferred = Promise.withResolvers<Response>();
+    let fetchCount = 0;
+    const fetchMock = vi.fn((_input: string, init?: RequestInit) => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/png", etag: '"v1"' }),
+          blob: async () => new Blob([buildMinimalPngHeader(false)], { type: "image/png" }),
+        } as unknown as Response);
+      }
+      expect(new Headers(init?.headers).get("if-none-match")).toBe('"v1"');
+      return revalDeferred.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const renderMarkdown = (root: ReturnType<typeof createRoot>) =>
+      act(async () => {
+        root.render(
+          createElement(
+            MarkdownDelegateProvider,
+            {
+              fileImages: {
+                scopeKey: "sess-live-reval",
+                resolve: (p: string) => (p === "/tmp/live-shot.png" ? controlledUrl : undefined),
+                labels: previewLabels,
+              },
+            },
+            createElement(MarkdownText, {
+              text: "![live](file:///tmp/live-shot.png)",
+              labels: markdownLabels,
+            }),
+          ),
+        );
+      });
+
+    const container1 = document.createElement("div");
+    const container2 = document.createElement("div");
+    document.body.append(container1, container2);
+    const root1 = createRoot(container1);
+    const root2 = createRoot(container2);
+
+    try {
+      // First mount loads v1.
+      await renderMarkdown(root1);
+      await act(async () => {
+        observer.emit([{ target: container1.querySelector("button")!, isIntersecting: true }]);
+      });
+      await vi.waitFor(() => {
+        expect(container1.querySelector("img")?.getAttribute("src")).toBe("blob:ui-reval-1");
+      });
+      await act(async () => {
+        root1.unmount();
+      });
+
+      // Second mount hits warm cache -> immediately displays blob:ui-reval-1 (no white flash)
+      // while kicking off background If-None-Match revalidation.
+      await renderMarkdown(root2);
+      await act(async () => {
+        observer.emit([{ target: container2.querySelector("button")!, isIntersecting: true }]);
+      });
+      expect(container2.querySelector("img")?.getAttribute("src")).toBe("blob:ui-reval-1");
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+      // File was overwritten -> 200 with ETag "v2" -> smoothly switches to blob:ui-reval-2 and revokes blob:ui-reval-1!
+      await act(async () => {
+        revalDeferred.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/png", etag: '"v2"' }),
+          blob: async () => new Blob([buildMinimalPngHeader(false)], { type: "image/png" }),
+        } as unknown as Response);
+        await revalDeferred.promise;
+      });
+
+      await vi.waitFor(() => {
+        expect(container2.querySelector("img")?.getAttribute("src")).toBe("blob:ui-reval-2");
+      });
+      await vi.waitFor(() => {
+        expect(revoked).toEqual(["blob:ui-reval-1"]);
+      });
+    } finally {
+      await act(async () => {
+        root2.unmount();
+      });
+      container1.remove();
+      container2.remove();
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
     }

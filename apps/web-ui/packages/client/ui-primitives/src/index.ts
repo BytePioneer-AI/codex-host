@@ -97,12 +97,15 @@ export {
   currentDevicePixelRatio,
   currentImageCacheHostIdentity,
   defaultDecodeConcurrency,
+  defaultDownloadConcurrency,
+  detectAnimatedImageHeader,
   downsampleImageBlob,
   estimateDecodedImageBytes,
   isAbortError,
   isAnimatedImageHeader,
   isControlledSameOriginImageUrl,
   isMobileDecodeEnvironment,
+  isMutableControlledImageUrl,
   normalizeImageMediaType,
   normalizePositiveBytes,
   normalizePositiveDimension,
@@ -119,6 +122,7 @@ export {
 export { evictUnleasedControlledImageThumbnails } from "./image-downsample/thumbnail-cache.ts";
 export type {
   AcquireControlledImageOptions,
+  AnimatedImageHeaderStatus,
   BoundedImageDecodeQueueOptions,
   ControlledImageCacheOptions,
   ControlledImageCacheStats,
@@ -127,6 +131,7 @@ export type {
   DecodeQueueStats,
   ImageDownsampleOptions,
   PreparedImageBlob,
+  RawByteBudgetLease,
   UseControlledImagePreviewOptions,
 } from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";

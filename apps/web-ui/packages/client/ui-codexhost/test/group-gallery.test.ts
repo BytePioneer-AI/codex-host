@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, createElement, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import {
+  ImageLightboxGalleryProvider,
+  type ImageLightboxGalleryContextValue,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { setGroupRpcTransport } from "../src/client/groups/api.ts";
+import { clearGroupAttachmentImageCache } from "../src/client/groups/attachment-images.ts";
 import {
   collectGroupLightboxEntries,
   resolveGroupGalleryFileEntry,
@@ -247,5 +256,103 @@ describe("collectGroupLightboxEntries & resolveGroupGalleryFileEntry", () => {
         baseUri: "http://127.0.0.1:4400/",
       }),
     ).toBeUndefined();
+  });
+
+  describe("cold-cache RPC gallery loading", () => {
+    afterEach(() => {
+      setGroupRpcTransport(undefined);
+      clearGroupAttachmentImageCache();
+      vi.restoreAllMocks();
+    });
+
+    it("issues only one RPC read when opening a cold-cache RPC image in ImageLightboxGalleryProvider", async () => {
+      // @vitest-environment-note: this test uses a minimal DOM if document exists, or verifies collector shape + single load.
+      const rpc = vi.fn(async () => ({
+        mediaType: "image/png",
+        dataBase64: "iVBORw==",
+        bytes: 4,
+      }));
+      setGroupRpcTransport(rpc as never);
+
+      const messages: GroupMessage[] = [
+        {
+          roomId: "room-1",
+          seq: 1,
+          senderType: "user",
+          content: "",
+          createdAt: 1,
+          attachments: [
+            {
+              attachmentId: "web-image:cold-1.png",
+              kind: "image",
+              name: "cold-1.png",
+              path: "F:/demo/cold-1.png",
+              bytes: 100,
+            },
+          ],
+        } as unknown as GroupMessage,
+      ];
+
+      const entries = collectGroupLightboxEntries({
+        room: baseRoom,
+        messages,
+        isRemoteRoom: false,
+        remoteAttachments: false,
+        remoteFilePreview: false,
+        remoteProxySessionId: undefined,
+        baseUri: "http://127.0.0.1:4400/",
+      });
+
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.src).toBe("");
+      // Cold-cache RPC entry must NOT set both loadUrl and loadOriginal.
+      expect(entries[0]?.loadUrl).toBeUndefined();
+      expect(typeof entries[0]?.loadOriginal).toBe("function");
+
+      if (typeof document !== "undefined") {
+        (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+        const galleryRef: { current: ImageLightboxGalleryContextValue | null } = { current: null };
+        function Host() {
+          const ref = useRef<ImageLightboxGalleryContextValue | null>(null);
+          return createElement(
+            ImageLightboxGalleryProvider,
+            {
+              galleryRef: galleryRef,
+              collectItems: () => entries,
+              labels: {
+                dialog: "Preview",
+                close: "Close",
+                previous: "Prev",
+                next: "Next",
+                loading: "Loading",
+                failed: "Failed",
+              },
+            },
+            createElement("div", { ref: ref as never }),
+          );
+        }
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        try {
+          await act(async () => {
+            root.render(createElement(Host));
+          });
+          await act(async () => {
+            galleryRef.current?.openImage({ key: "group-att:web-image:cold-1.png" });
+          });
+          expect(rpc).toHaveBeenCalledTimes(1);
+        } finally {
+          await act(async () => {
+            root.unmount();
+          });
+          host.remove();
+        }
+      } else {
+        const lease = await entries[0]!.loadOriginal!();
+        expect(rpc).toHaveBeenCalledTimes(1);
+        lease.release();
+      }
+    });
   });
 });

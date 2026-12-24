@@ -291,6 +291,10 @@ export function apply(ctx: Context): void {
       {
         peek: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageUrl(sessionId, attachment),
+        peekLease: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.peekImageLease(sessionId, attachment),
+        acquireLease: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.acquireImageLease(sessionId, attachment),
         dimensions: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageDimensions(sessionId, attachment),
         loadOriginal: (attachment: ImageAttachmentRef) =>

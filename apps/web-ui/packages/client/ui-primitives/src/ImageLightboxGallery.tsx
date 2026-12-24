@@ -237,19 +237,24 @@ export function ImageLightboxGalleryProvider({
 
     if (matchIndex !== -1) {
       const matched = collected[matchIndex]!;
+      const nextSrc =
+        request.src && request.src !== ""
+          ? request.src
+          : resolvedFromPath?.src && resolvedFromPath.src !== ""
+            ? resolvedFromPath.src
+            : matched.src;
+      const nextLoadOriginal = request.fallbackEntry?.loadOriginal ?? matched.loadOriginal;
       const merged: LightboxGalleryEntry = {
         ...matched,
-        src:
-          request.src && request.src !== ""
-            ? request.src
-            : resolvedFromPath?.src && resolvedFromPath.src !== ""
-              ? resolvedFromPath.src
-              : matched.src,
+        src: nextSrc,
         alt: request.alt && request.alt !== "" ? request.alt : matched.alt,
         fileName: request.fileName ?? matched.fileName,
         returnFocusTarget: openerFocusTarget ?? matched.returnFocusTarget,
-        loadOriginal: request.fallbackEntry?.loadOriginal ?? matched.loadOriginal,
-        loadUrl: request.fallbackEntry?.loadUrl ?? matched.loadUrl ?? resolvedFromPath?.loadUrl,
+        loadOriginal: nextLoadOriginal,
+        loadUrl:
+          nextSrc === "" && nextLoadOriginal !== undefined
+            ? undefined
+            : (request.fallbackEntry?.loadUrl ?? matched.loadUrl ?? resolvedFromPath?.loadUrl),
       };
       const items = collected.slice();
       items[matchIndex] = merged;
@@ -368,6 +373,11 @@ export function ImageLightboxGalleryProvider({
     let urlLease: LightboxOriginalLease | null = null;
     let originalLease: LightboxOriginalLease | null = null;
 
+    const coldOriginalOnly =
+      activeEntry.src === "" &&
+      activeEntry.loadUrl === undefined &&
+      activeEntry.loadOriginal !== undefined;
+
     if (activeEntry.src === "" && activeEntry.loadUrl !== undefined) {
       setLoadStatus("loading");
       void activeEntry
@@ -391,6 +401,8 @@ export function ImageLightboxGalleryProvider({
           if (!alive) return;
           setLoadStatus("error");
         });
+    } else if (coldOriginalOnly) {
+      setLoadStatus("loading");
     } else if (activeEntry.src === "") {
       setLoadStatus("error");
     } else {
@@ -407,9 +419,16 @@ export function ImageLightboxGalleryProvider({
           }
           originalLease = resolved;
           setOriginalUrl(resolved.url);
+          if (coldOriginalOnly) {
+            setLoadStatus("idle");
+          }
         })
         .catch(() => {
-          // Keep thumbnail or base URL if original fetch fails.
+          if (!alive) return;
+          if (coldOriginalOnly) {
+            setLoadStatus("error");
+          }
+          // Otherwise keep thumbnail or base URL if original fetch fails.
         });
     }
 

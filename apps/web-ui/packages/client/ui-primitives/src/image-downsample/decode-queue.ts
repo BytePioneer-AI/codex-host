@@ -7,13 +7,27 @@
 
 const DESKTOP_MAX_CONCURRENT_DECODES = 2;
 const MOBILE_MAX_CONCURRENT_DECODES = 1;
+const DESKTOP_MAX_CONCURRENT_DOWNLOADS = 4;
+const MOBILE_MAX_CONCURRENT_DOWNLOADS = 2;
 const DEFAULT_MAX_CONCURRENT_DECODE_PIXELS = 12_000_000;
 const DEFAULT_MAX_QUEUED_RAW_BYTES = 16 * 1024 * 1024;
+const DEFAULT_RAW_BYTE_ESTIMATE = 256 * 1024;
 const MAX_THUMBNAIL_DPR = 2;
 const MAX_INLINE_LONG_EDGE_PX = 1280;
 const DECODED_BYTES_PER_PIXEL = 4;
 const UNKNOWN_DIMENSION_DECODED_MULTIPLIER = 8;
 const ANIMATION_HEADER_SCAN_BYTES = 65_536;
+const MAX_PNG_ANIMATION_PROBE_BYTES = 512 * 1024;
+const MAX_PNG_ANIMATION_PROBE_CHUNKS = 64;
+
+export type AnimatedImageHeaderStatus = "animated" | "static" | "unknown";
+
+export interface RawByteBudgetLease {
+  /** Update the accounted raw byte reservation once actual size (Content-Length or Blob size) is known. */
+  readonly adjust: (actualBytes: number) => void;
+  /** Release the download slot and reserved raw bytes (idempotent). */
+  readonly release: () => void;
+}
 
 export interface ImageDownsampleOptions {
   /** Logical CSS display width (px); multiplied by DPR (capped at 2x) unless `targetMaxEdgePx` is set. */
@@ -30,6 +44,8 @@ export interface ImageDownsampleOptions {
   readonly mediaType?: string | undefined;
   /** Optional abort signal to cancel pending or in-flight decode work. */
   readonly signal?: AbortSignal | undefined;
+  /** True when the caller already holds a `RawByteBudgetLease` for this Blob across decode. */
+  readonly rawBytesBudgeted?: boolean | undefined;
 }
 
 export interface PreparedImageBlob {
@@ -44,6 +60,8 @@ export interface PreparedImageBlob {
 export interface BoundedImageDecodeQueueOptions {
   /** Maximum concurrent decodes (auto-detected: 2 desktop, 1 narrow/touch mobile). */
   readonly maxConcurrency?: number | undefined;
+  /** Maximum concurrent raw image downloads/reads (auto-detected: 4 desktop, 2 mobile). */
+  readonly maxConcurrentDownloads?: number | undefined;
   /** Maximum sum of known source pixels decoded concurrently across active tasks. */
   readonly maxConcurrentPixels?: number | undefined;
   /** Maximum total raw Blob bytes waiting in the queue before gating new admissions. */
@@ -53,10 +71,12 @@ export interface BoundedImageDecodeQueueOptions {
 export interface DecodeQueueStats {
   readonly activeCount: number;
   readonly activePixels: number;
+  readonly activeDownloads: number;
   readonly queuedCount: number;
   readonly queuedRawBytes: number;
   readonly reservedRawBytes: number;
   readonly maxConcurrency: number;
+  readonly maxConcurrentDownloads: number;
 }
 
 export function createAbortError(signal?: AbortSignal): Error {
@@ -96,6 +116,12 @@ export function defaultDecodeConcurrency(): number {
   return isMobileDecodeEnvironment()
     ? MOBILE_MAX_CONCURRENT_DECODES
     : DESKTOP_MAX_CONCURRENT_DECODES;
+}
+
+export function defaultDownloadConcurrency(): number {
+  return isMobileDecodeEnvironment()
+    ? MOBILE_MAX_CONCURRENT_DOWNLOADS
+    : DESKTOP_MAX_CONCURRENT_DOWNLOADS;
 }
 
 export function normalizePositiveBytes(value: number | undefined): number {
@@ -220,22 +246,9 @@ function matchesAscii(bytes: Uint8Array, offset: number, text: string): boolean 
   return true;
 }
 
-/**
- * Detect animated PNG (APNG `acTL` chunk before `IDAT`) and animated WebP
- * (`VP8X` animation bit or `ANIM` chunk) from a header prefix without decoding.
- */
-export function isAnimatedImageHeader(bytes: Uint8Array, mediaType?: string): boolean {
-  const normalized = normalizeImageMediaType(mediaType);
-  if (normalized === "image/gif") return true;
-
-  // GIF signature fallback when MIME is missing/generic.
-  if (bytes.length >= 6 && (matchesAscii(bytes, 0, "GIF87a") || matchesAscii(bytes, 0, "GIF89a"))) {
-    return true;
-  }
-
-  // PNG / APNG: 8-byte signature followed by length(4) + type(4) + data(length) + crc(4).
-  if (
-    bytes.length >= 24 &&
+function isPngSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
     bytes[0] === 0x89 &&
     bytes[1] === 0x50 &&
     bytes[2] === 0x4e &&
@@ -244,29 +257,56 @@ export function isAnimatedImageHeader(bytes: Uint8Array, mediaType?: string): bo
     bytes[5] === 0x0a &&
     bytes[6] === 0x1a &&
     bytes[7] === 0x0a
-  ) {
+  );
+}
+
+/**
+ * Classify animated PNG (APNG `acTL` before `IDAT`) and animated WebP
+ * (`VP8X` animation bit or `ANIM` chunk) from a header prefix into three states:
+ * `"animated"`, `"static"`, or `"unknown"` (metadata exceeded the scanned prefix
+ * before reaching `acTL`/`IDAT`).
+ */
+export function detectAnimatedImageHeader(
+  bytes: Uint8Array,
+  mediaType?: string,
+): AnimatedImageHeaderStatus {
+  const normalized = normalizeImageMediaType(mediaType);
+  if (normalized === "image/gif") return "animated";
+
+  // GIF signature fallback when MIME is missing/generic.
+  if (bytes.length >= 6 && (matchesAscii(bytes, 0, "GIF87a") || matchesAscii(bytes, 0, "GIF89a"))) {
+    return "animated";
+  }
+
+  // PNG / APNG: 8-byte signature followed by length(4) + type(4) + data(length) + crc(4).
+  if (isPngSignature(bytes)) {
+    // A payload shorter than 24 bytes cannot even contain an IHDR + acTL chunk.
+    if (bytes.length < 24) return "static";
     let offset = 8;
     while (offset + 8 <= bytes.length) {
       const length = readUint32BE(bytes, offset);
-      if (matchesAscii(bytes, offset + 4, "acTL")) return true;
+      if (matchesAscii(bytes, offset + 4, "acTL")) return "animated";
       if (matchesAscii(bytes, offset + 4, "IDAT") || matchesAscii(bytes, offset + 4, "IEND")) {
-        return false;
+        return "static";
       }
       const next = offset + 12 + length;
-      if (!Number.isSafeInteger(next) || next <= offset) break;
+      if (!Number.isSafeInteger(next) || next <= offset) return "unknown";
       offset = next;
     }
-    return false;
+    return "unknown";
   }
 
   // RIFF / WEBP: check VP8X flags bit 1 (0x02) or ANIM chunk.
-  if (bytes.length >= 21 && matchesAscii(bytes, 0, "RIFF") && matchesAscii(bytes, 8, "WEBP")) {
-    if (matchesAscii(bytes, 12, "VP8X")) {
-      return (bytes[20]! & 0x02) !== 0;
+  if (bytes.length >= 12 && matchesAscii(bytes, 0, "RIFF") && matchesAscii(bytes, 8, "WEBP")) {
+    if (bytes.length >= 21 && matchesAscii(bytes, 12, "VP8X")) {
+      return (bytes[20]! & 0x02) !== 0 ? "animated" : "static";
     }
     let offset = 12;
     while (offset + 8 <= bytes.length) {
-      if (matchesAscii(bytes, offset, "ANIM")) return true;
+      if (matchesAscii(bytes, offset, "ANIM")) return "animated";
+      if (matchesAscii(bytes, offset, "VP8 ") || matchesAscii(bytes, offset, "VP8L")) {
+        return "static";
+      }
       const chunkSize =
         (bytes[offset + 4]! |
           (bytes[offset + 5]! << 8) |
@@ -275,15 +315,73 @@ export function isAnimatedImageHeader(bytes: Uint8Array, mediaType?: string): bo
         0;
       const padded = chunkSize + (chunkSize & 1);
       const next = offset + 8 + padded;
-      if (!Number.isSafeInteger(next) || next <= offset) break;
+      if (!Number.isSafeInteger(next) || next <= offset) return "unknown";
       offset = next;
     }
+    return "unknown";
   }
 
-  return false;
+  return "static";
 }
 
-async function isAnimatedBlob(blob: Blob, mediaType: string): Promise<boolean> {
+/**
+ * Detect animated PNG (APNG `acTL` chunk before `IDAT`) and animated WebP
+ * (`VP8X` animation bit or `ANIM` chunk) from a header prefix without decoding.
+ */
+export function isAnimatedImageHeader(bytes: Uint8Array, mediaType?: string): boolean {
+  return detectAnimatedImageHeader(bytes, mediaType) === "animated";
+}
+
+async function probePngAnimationBeyondPrefix(
+  blob: Blob,
+  prefix: Uint8Array,
+): Promise<AnimatedImageHeaderStatus> {
+  if (typeof blob.slice !== "function" || blob.size <= prefix.length) {
+    return "unknown";
+  }
+  let offset = 8;
+  let chunksScanned = 0;
+  while (offset + 8 <= prefix.length) {
+    const length = readUint32BE(prefix, offset);
+    if (matchesAscii(prefix, offset + 4, "acTL")) return "animated";
+    if (matchesAscii(prefix, offset + 4, "IDAT") || matchesAscii(prefix, offset + 4, "IEND")) {
+      return "static";
+    }
+    const next = offset + 12 + length;
+    if (!Number.isSafeInteger(next) || next <= offset) return "unknown";
+    offset = next;
+    chunksScanned += 1;
+    if (chunksScanned >= MAX_PNG_ANIMATION_PROBE_CHUNKS) return "unknown";
+  }
+
+  while (
+    chunksScanned < MAX_PNG_ANIMATION_PROBE_CHUNKS &&
+    offset < MAX_PNG_ANIMATION_PROBE_BYTES &&
+    offset + 8 <= blob.size
+  ) {
+    const headerSlice = blob.slice(offset, offset + 8);
+    if (typeof headerSlice.arrayBuffer !== "function") return "unknown";
+    const hdr = new Uint8Array(await headerSlice.arrayBuffer());
+    if (hdr.length < 8) return "unknown";
+    const length = readUint32BE(hdr, 0);
+    if (matchesAscii(hdr, 4, "acTL")) return "animated";
+    if (matchesAscii(hdr, 4, "IDAT") || matchesAscii(hdr, 4, "IEND")) {
+      return "static";
+    }
+    const next = offset + 12 + length;
+    if (!Number.isSafeInteger(next) || next <= offset) return "unknown";
+    offset = next;
+    chunksScanned += 1;
+  }
+
+  return "unknown";
+}
+
+/**
+ * Determine whether downsampling should be skipped because the Blob is animated
+ * or its PNG/WebP header remains indeterminate within safe probe bounds.
+ */
+async function shouldSkipDownsampleForAnimation(blob: Blob, mediaType: string): Promise<boolean> {
   if (mediaType === "image/gif") return true;
   if (mediaType !== "image/png" && mediaType !== "image/webp" && mediaType !== "") {
     return false;
@@ -292,10 +390,18 @@ async function isAnimatedBlob(blob: Blob, mediaType: string): Promise<boolean> {
     const head =
       typeof blob.slice === "function" ? blob.slice(0, ANIMATION_HEADER_SCAN_BYTES) : blob;
     if (typeof head.arrayBuffer !== "function") return false;
-    const buffer = await head.arrayBuffer();
-    return isAnimatedImageHeader(new Uint8Array(buffer), mediaType);
+    const bytes = new Uint8Array(await head.arrayBuffer());
+    const status = detectAnimatedImageHeader(bytes, mediaType);
+    if (status === "animated") return true;
+    if (status === "static") return false;
+    if (isPngSignature(bytes)) {
+      const probed = await probePngAnimationBeyondPrefix(blob, bytes);
+      return probed !== "static";
+    }
+    // Conservatively skip downsampling when animation status remains unknown.
+    return true;
   } catch {
-    return false;
+    return mediaType === "image/png" || mediaType === "image/webp";
   }
 }
 
@@ -313,8 +419,13 @@ async function decodeBitmapForThumbnail(
   }
 }
 
+function mayHaveAlphaChannel(mediaType: string): boolean {
+  return mediaType === "image/png" || mediaType === "image/webp" || mediaType === "image/avif";
+}
+
 async function encodeOffscreenCanvas(canvas: OffscreenCanvas, mediaType: string): Promise<Blob> {
   const opaqueSource = mediaType === "image/jpeg";
+  const alphaCapable = mayHaveAlphaChannel(mediaType);
   try {
     const webp = await canvas.convertToBlob({ type: "image/webp" });
     if (webp.size > 0 && (webp.type === "image/webp" || webp.type === "")) {
@@ -335,8 +446,11 @@ async function encodeOffscreenCanvas(canvas: OffscreenCanvas, mediaType: string)
         return png;
       }
     } catch {
-      // Fall through to JPEG only if PNG encoding also fails.
+      // Fall through below when alpha channel preservation is not required.
     }
+  }
+  if (alphaCapable) {
+    throw new Error("Alpha-capable thumbnail encoding failed; preserving original Blob");
   }
   const jpeg = await canvas.convertToBlob({ type: "image/jpeg" });
   if (jpeg.size > 0 && (jpeg.type === "image/jpeg" || jpeg.type === "")) {
@@ -357,6 +471,7 @@ function htmlCanvasToBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob
 
 async function encodeHtmlCanvas(canvas: HTMLCanvasElement, mediaType: string): Promise<Blob> {
   const opaqueSource = mediaType === "image/jpeg";
+  const alphaCapable = mayHaveAlphaChannel(mediaType);
   const webp = await htmlCanvasToBlob(canvas, "image/webp");
   if (webp !== null && webp.size > 0 && (webp.type === "image/webp" || webp.type === "")) {
     return webp;
@@ -369,6 +484,9 @@ async function encodeHtmlCanvas(canvas: HTMLCanvasElement, mediaType: string): P
     if (png !== null && png.size > 0 && (png.type === "image/png" || png.type === "")) {
       return png;
     }
+  }
+  if (alphaCapable) {
+    throw new Error("Alpha-capable HTMLCanvasElement encoding failed; preserving original Blob");
   }
   const jpeg = await htmlCanvasToBlob(canvas, "image/jpeg");
   if (jpeg !== null && jpeg.size > 0 && (jpeg.type === "image/jpeg" || jpeg.type === "")) {
@@ -436,7 +554,7 @@ export async function downsampleImageBlob(
     mediaType !== "image/gif" &&
     supportsBrowserImageDownsample()
   ) {
-    if (await isAnimatedBlob(originalBlob, mediaType)) {
+    if (await shouldSkipDownsampleForAnimation(originalBlob, mediaType)) {
       if (signal?.aborted) throw createAbortError(signal);
       return {
         blob: originalBlob,
@@ -564,7 +682,7 @@ interface QueuedDecodeTask<T> {
 interface ByteBudgetWaiter {
   readonly estimatedBytes: number;
   readonly signal: AbortSignal | undefined;
-  readonly resolve: () => void;
+  readonly resolve: (lease: RawByteBudgetLease) => void;
   readonly reject: (reason?: unknown) => void;
   readonly onAbort?: (() => void) | undefined;
   settled: boolean;
@@ -573,18 +691,21 @@ interface ByteBudgetWaiter {
 /**
  * Bounded image decode scheduler enforcing:
  * - Concurrency ceiling (2 on desktop, 1 on narrow/touch mobile)
+ * - Raw download/read concurrency ceiling (4 on desktop, 2 on mobile)
  * - Concurrent decoded pixel budget when dimensions are known
- * - Queued raw Blob byte budget so network fetches cannot pile up ahead of decode
+ * - Queued raw Blob byte budget with synchronous waiter reservation
  * - AbortSignal cancellation while queued or in-flight
  */
 export class BoundedImageDecodeQueue {
   private readonly explicitMaxConcurrency: number | undefined;
+  private readonly explicitMaxConcurrentDownloads: number | undefined;
   private readonly maxConcurrentPixels: number;
   private readonly maxQueuedRawBytes: number;
   private readonly decodeQueue: Array<QueuedDecodeTask<unknown>> = [];
   private readonly budgetWaiters: ByteBudgetWaiter[] = [];
   private activeCount = 0;
   private activePixels = 0;
+  private activeDownloads = 0;
   private queuedRawBytes = 0;
   private reservedRawBytes = 0;
 
@@ -592,6 +713,10 @@ export class BoundedImageDecodeQueue {
     this.explicitMaxConcurrency =
       options.maxConcurrency !== undefined
         ? Math.max(1, Math.floor(options.maxConcurrency))
+        : undefined;
+    this.explicitMaxConcurrentDownloads =
+      options.maxConcurrentDownloads !== undefined
+        ? Math.max(1, Math.floor(options.maxConcurrentDownloads))
         : undefined;
     this.maxConcurrentPixels = Math.max(
       1,
@@ -607,62 +732,121 @@ export class BoundedImageDecodeQueue {
     return this.explicitMaxConcurrency ?? defaultDecodeConcurrency();
   }
 
+  private currentMaxConcurrentDownloads(): number {
+    return this.explicitMaxConcurrentDownloads ?? defaultDownloadConcurrency();
+  }
+
   stats(): DecodeQueueStats {
     return {
       activeCount: this.activeCount,
       activePixels: this.activePixels,
+      activeDownloads: this.activeDownloads,
       queuedCount: this.decodeQueue.length,
       queuedRawBytes: this.queuedRawBytes,
       reservedRawBytes: this.reservedRawBytes,
       maxConcurrency: this.currentMaxConcurrency(),
+      maxConcurrentDownloads: this.currentMaxConcurrentDownloads(),
     };
   }
 
   /**
-   * Gate a download/read step so pending raw Blobs cannot accumulate above
-   * `maxQueuedRawBytes` ahead of the bounded decode queue.
+   * Synchronously acquire raw-byte budget and a download slot when immediately available.
+   * Returns `undefined` when the caller must queue via `acquireRawByteBudget`.
    */
-  async acquireRawByteBudget(estimatedBytes: number, signal?: AbortSignal): Promise<() => void> {
+  tryAcquireRawByteBudget(
+    estimatedBytes: number,
+    signal?: AbortSignal,
+  ): RawByteBudgetLease | undefined {
     if (signal?.aborted) throw createAbortError(signal);
-    const bytes = Math.max(1, normalizePositiveBytes(estimatedBytes) || 256 * 1024);
-
-    if (!this.canReserveRawBytes(bytes)) {
-      await new Promise<void>((resolve, reject) => {
-        const waiter: ByteBudgetWaiter = {
-          estimatedBytes: bytes,
-          signal,
-          resolve,
-          reject,
-          settled: false,
-        };
-        if (signal !== undefined) {
-          const onAbort = (): void => {
-            if (waiter.settled) return;
-            waiter.settled = true;
-            const idx = this.budgetWaiters.indexOf(waiter);
-            if (idx !== -1) this.budgetWaiters.splice(idx, 1);
-            reject(createAbortError(signal));
-          };
-          (waiter as { onAbort?: () => void }).onAbort = onAbort;
-          signal.addEventListener("abort", onAbort, { once: true });
-        }
-        this.budgetWaiters.push(waiter);
-      });
+    const bytes = Math.max(1, normalizePositiveBytes(estimatedBytes) || DEFAULT_RAW_BYTE_ESTIMATE);
+    if (this.budgetWaiters.length > 0 || !this.canReserveRawBytes(bytes)) {
+      return undefined;
     }
+    this.reservedRawBytes += bytes;
+    this.activeDownloads += 1;
+    return this.createRawBudgetLease(bytes);
+  }
+
+  /**
+   * Gate a download/read + decode pipeline so raw Blobs cannot accumulate above
+   * `maxQueuedRawBytes` or exceed `maxConcurrentDownloads`.
+   * Quota is synchronously deducted at admission time (including inside `drainBudgetWaiters`)
+   * and owned exclusively by the returned `RawByteBudgetLease`.
+   */
+  async acquireRawByteBudget(
+    estimatedBytes: number,
+    signal?: AbortSignal,
+  ): Promise<RawByteBudgetLease> {
+    const immediate = this.tryAcquireRawByteBudget(estimatedBytes, signal);
+    if (immediate !== undefined) return immediate;
+
+    const bytes = Math.max(1, normalizePositiveBytes(estimatedBytes) || DEFAULT_RAW_BYTE_ESTIMATE);
+    const lease = await new Promise<RawByteBudgetLease>((resolve, reject) => {
+      const waiter: ByteBudgetWaiter = {
+        estimatedBytes: bytes,
+        signal,
+        resolve,
+        reject,
+        settled: false,
+      };
+      if (signal !== undefined) {
+        const onAbort = (): void => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          const idx = this.budgetWaiters.indexOf(waiter);
+          if (idx !== -1) this.budgetWaiters.splice(idx, 1);
+          reject(createAbortError(signal));
+        };
+        (waiter as { onAbort?: () => void }).onAbort = onAbort;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.budgetWaiters.push(waiter);
+    });
 
     if (signal?.aborted) {
-      this.drainBudgetWaiters();
+      lease.release();
       throw createAbortError(signal);
     }
+    return lease;
+  }
 
-    this.reservedRawBytes += bytes;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.reservedRawBytes = Math.max(0, this.reservedRawBytes - bytes);
-      this.drainBudgetWaiters();
-    };
+  /**
+   * Run an async download/read + decode pipeline under a `RawByteBudgetLease`.
+   * Starts synchronously when budget is immediately available so uncontended callers
+   * incur no extra microtask hop, and always releases the lease on settlement or error.
+   */
+  runWithRawByteBudget<T>(
+    estimatedBytes: number,
+    signal: AbortSignal | undefined,
+    fn: (lease: RawByteBudgetLease) => Promise<T>,
+  ): Promise<T> {
+    let syncLease: RawByteBudgetLease | undefined;
+    try {
+      syncLease = this.tryAcquireRawByteBudget(estimatedBytes, signal);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (syncLease !== undefined) {
+      const lease = syncLease;
+      try {
+        return Promise.resolve(fn(lease)).finally(() => {
+          lease.release();
+        });
+      } catch (error) {
+        lease.release();
+        return Promise.reject(error);
+      }
+    }
+    return this.acquireRawByteBudget(estimatedBytes, signal).then((lease) => {
+      try {
+        return Promise.resolve(fn(lease)).finally(() => {
+          lease.release();
+        });
+      } catch (error) {
+        lease.release();
+        throw error;
+      }
+    });
   }
 
   /** Schedule a decode task under concurrency, pixel, and queued raw-byte limits. */
@@ -718,16 +902,42 @@ export class BoundedImageDecodeQueue {
   /** Convenience helper: downsample a Blob through this bounded decode queue. */
   downsample(blob: Blob, options: ImageDownsampleOptions = {}): Promise<PreparedImageBlob> {
     return this.schedule(() => downsampleImageBlob(blob, options), {
-      rawBytes: blob.size,
+      rawBytes: options.rawBytesBudgeted ? 0 : blob.size,
       width: options.knownWidth,
       height: options.knownHeight,
       signal: options.signal,
     });
   }
 
+  private createRawBudgetLease(initialBytes: number): RawByteBudgetLease {
+    let accountedBytes = initialBytes;
+    let released = false;
+    return {
+      adjust: (actualBytes: number) => {
+        if (released) return;
+        const normalized = normalizePositiveBytes(actualBytes);
+        if (normalized <= 0 || normalized === accountedBytes) return;
+        const previousBytes = accountedBytes;
+        this.reservedRawBytes = Math.max(0, this.reservedRawBytes - previousBytes + normalized);
+        accountedBytes = normalized;
+        if (normalized < previousBytes) {
+          this.drainBudgetWaiters();
+        }
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        this.reservedRawBytes = Math.max(0, this.reservedRawBytes - accountedBytes);
+        this.activeDownloads = Math.max(0, this.activeDownloads - 1);
+        this.drainBudgetWaiters();
+      },
+    };
+  }
+
   private canReserveRawBytes(bytes: number): boolean {
+    if (this.activeDownloads >= this.currentMaxConcurrentDownloads()) return false;
     const inFlightRaw = this.queuedRawBytes + this.reservedRawBytes;
-    if (inFlightRaw === 0 && this.activeCount === 0) return true;
+    if (inFlightRaw === 0 && this.activeCount === 0 && this.activeDownloads === 0) return true;
     return inFlightRaw + bytes <= this.maxQueuedRawBytes;
   }
 
@@ -738,13 +948,25 @@ export class BoundedImageDecodeQueue {
         this.budgetWaiters.shift();
         continue;
       }
+      if (next.signal?.aborted) {
+        this.budgetWaiters.shift();
+        next.settled = true;
+        if (next.onAbort !== undefined) {
+          next.signal.removeEventListener("abort", next.onAbort);
+        }
+        next.reject(createAbortError(next.signal));
+        continue;
+      }
       if (!this.canReserveRawBytes(next.estimatedBytes)) break;
       this.budgetWaiters.shift();
       next.settled = true;
       if (next.signal !== undefined && next.onAbort !== undefined) {
         next.signal.removeEventListener("abort", next.onAbort);
       }
-      next.resolve();
+      this.reservedRawBytes += next.estimatedBytes;
+      this.activeDownloads += 1;
+      const lease = this.createRawBudgetLease(next.estimatedBytes);
+      next.resolve(lease);
     }
   }
 

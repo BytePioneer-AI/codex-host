@@ -41,16 +41,14 @@ function entryFromAttachment(
 ): LightboxGalleryEntry {
   const peeked = loadImage.peek?.(attachment) ?? "";
   const label = attachment.name || fallbackLabel;
+  const hasLoadOriginal = typeof loadImage.loadOriginal === "function";
   return {
     key: `att:${attachment.attachmentId}`,
     src: peeked,
     alt: label,
     fileName: label,
-    loadUrl: peeked !== "" ? undefined : () => loadImage(attachment),
-    loadOriginal:
-      typeof loadImage.loadOriginal === "function"
-        ? () => loadImage.loadOriginal!(attachment)
-        : undefined,
+    loadUrl: peeked !== "" || hasLoadOriginal ? undefined : () => loadImage(attachment),
+    loadOriginal: hasLoadOriginal ? () => loadImage.loadOriginal!(attachment) : undefined,
   };
 }
 

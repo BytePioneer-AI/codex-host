@@ -18,7 +18,7 @@ const DEFAULT_MAX_ENTRIES = 20;
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
 const DEFAULT_MAX_DECODED_BYTES = 96 * 1024 * 1024;
 const DEFAULT_GALLERY_DISPLAY_WIDTH_PX = 240;
-const DEFAULT_UPLOADED_SWAP_REVOKE_GRACE_MS = 2_000;
+const DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES = 512 * 1024;
 const WEB_IMAGE_PREFIX = "web-image:";
 
 /** Memory budget configuration for the shared browser image URL cache. */
@@ -28,7 +28,6 @@ export interface HistoricalImageCacheOptions {
   readonly maxDecodedBytes?: number;
   readonly galleryDisplayWidth?: number;
   readonly decodeQueue?: BoundedImageDecodeQueue;
-  readonly uploadedSwapRevokeGraceMs?: number;
 }
 
 /** Locally uploaded image bytes indexed for immediate post-send transcript reuse. */
@@ -47,6 +46,22 @@ export interface OriginalImageLease {
   readonly release: () => void;
 }
 
+/** Scoped lease over a cached preview/gallery image URL with live thumbnail-swap handoff. */
+export interface HistoricalImageLease {
+  /** Current browser URL pinned by this lease (updates when a background thumbnail replaces an upload). */
+  readonly url: string;
+  /** Subscribe to URL swaps on the leased slot. */
+  readonly subscribeUrlChange: (listener: (nextUrl: string) => void) => () => void;
+  /** Confirm the consumer has switched rendering to the latest URL, releasing any retired previous URL. */
+  readonly confirmUrlChange: () => void;
+  /** Release this consumer's hold on all leased URLs (idempotent). */
+  readonly release: () => void;
+}
+
+interface ActivePreviewLease {
+  readonly handleUrlSwap: (nextUrl: string) => void;
+}
+
 interface CacheRecord {
   url: string;
   bytes: number;
@@ -54,7 +69,9 @@ interface CacheRecord {
   naturalWidth: number | undefined;
   naturalHeight: number | undefined;
   isOriginal: boolean;
-  exposedOriginalUrl: boolean;
+  exposedWithoutLease: boolean;
+  readonly retiredExposedUrls: Set<string>;
+  readonly activeLeases: Set<ActivePreviewLease>;
   downsampleController: AbortController | null;
   readonly keys: Set<string>;
   readonly leafKeys: Set<string>;
@@ -75,15 +92,13 @@ export class HistoricalImageCache {
   private readonly maxDecodedBytes: number;
   private readonly galleryDisplayWidth: number;
   private readonly decodeQueue: BoundedImageDecodeQueue;
-  private readonly uploadedSwapRevokeGraceMs: number;
   private readonly lru = new Set<CacheRecord>();
   private readonly byKey = new Map<string, CacheRecord>();
   private readonly byLeaf = new Map<string, CacheRecord>();
   private readonly byNameBytes = new Map<string, Set<CacheRecord>>();
   private readonly byPendingName = new Map<string, Set<CacheRecord>>();
-  private readonly inflight = new Map<string, Promise<string>>();
+  private readonly inflight = new Map<string, Promise<CacheRecord>>();
   private readonly urlRefs = new Map<string, number>();
-  private readonly deferredRevokeTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly disposeController = new AbortController();
   private totalBytes = 0;
   private totalDecodedBytes = 0;
@@ -110,10 +125,6 @@ export class HistoricalImageCache {
       Math.floor(options.galleryDisplayWidth ?? DEFAULT_GALLERY_DISPLAY_WIDTH_PX),
     );
     this.decodeQueue = options.decodeQueue ?? sharedImageDecodeQueue;
-    this.uploadedSwapRevokeGraceMs = Math.max(
-      0,
-      Math.floor(options.uploadedSwapRevokeGraceMs ?? DEFAULT_UPLOADED_SWAP_REVOKE_GRACE_MS),
-    );
     ctx.effect(
       () => () => {
         this.dispose();
@@ -130,6 +141,44 @@ export class HistoricalImageCache {
    * @returns browser URL valid while retained in the bounded LRU cache.
    */
   resolve(sessionId: SessionId, attachment: ImageAttachmentRef): Promise<string> {
+    return this.resolveRecord(sessionId, attachment).then((record) => {
+      this.markExposedWithoutLease(record);
+      return record.url;
+    });
+  }
+
+  /**
+   * Resolve and lease one session-authorized gallery image URL. The lease protects
+   * its displayed ObjectURL from premature LRU or background-swap revocation and
+   * notifies the consumer when an uploaded original swaps to a downsampled thumbnail.
+   */
+  acquireLease(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): Promise<HistoricalImageLease> {
+    return this.resolveRecord(sessionId, attachment).then((record) =>
+      this.createPreviewLease(record),
+    );
+  }
+
+  /**
+   * Synchronously lease an already-cached preview URL without starting a read.
+   * Returns `undefined` on cache miss.
+   */
+  peekLease(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): HistoricalImageLease | undefined {
+    if (this.disposed || this.sessions.binding(sessionId) === undefined) return undefined;
+    const record = this.lookup(sessionId, attachment, true);
+    if (record === undefined) return undefined;
+    return this.createPreviewLease(record);
+  }
+
+  private resolveRecord(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): Promise<CacheRecord> {
     if (this.disposed) return Promise.reject(new Error("ui-conversation image cache is disposed"));
     const binding = this.sessions.binding(sessionId);
     if (binding === undefined) {
@@ -137,26 +186,29 @@ export class HistoricalImageCache {
     }
     const existing = this.lookup(sessionId, attachment, true);
     if (existing !== undefined) {
-      this.markExposedIfPendingDownsample(existing);
-      return Promise.resolve(existing.url);
+      return Promise.resolve(existing);
     }
 
     const key = cacheKey(sessionId, attachment.attachmentId);
     const pending = this.inflight.get(key);
     if (pending !== undefined) return pending;
 
-    const load = binding.session
-      .readAttachment(attachment.attachmentId)
-      .then(async (result) => {
+    const estimatedBytes =
+      normalizePositiveBytes(attachment.bytes) || DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES;
+
+    const load = this.decodeQueue
+      .runWithRawByteBudget(estimatedBytes, this.disposeController.signal, async (budgetLease) => {
+        const result = await binding.session.readAttachment(attachment.attachmentId);
         if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
         if (this.disposed) {
           throw new Error("ui-conversation image cache was disposed before loading completed");
         }
+        budgetLease.adjust(result.value.data.byteLength);
+
         const alreadyCachedBeforeDecode = this.byKey.get(key);
         if (alreadyCachedBeforeDecode !== undefined) {
           this.touch(alreadyCachedBeforeDecode);
-          this.markExposedIfPendingDownsample(alreadyCachedBeforeDecode);
-          return alreadyCachedBeforeDecode.url;
+          return alreadyCachedBeforeDecode;
         }
         const knownWidth = result.value.attachment.width ?? attachment.width;
         const knownHeight = result.value.attachment.height ?? attachment.height;
@@ -166,18 +218,9 @@ export class HistoricalImageCache {
           const naturalWidth = normalizePositiveDimension(knownWidth);
           const naturalHeight = normalizePositiveDimension(knownHeight);
           const decodedBytes = estimateDecodedImageBytes(size, naturalWidth, naturalHeight);
-          const record = this.insertRecord(
-            key,
-            url,
-            size,
-            decodedBytes,
-            naturalWidth,
-            naturalHeight,
-            true,
-          );
-          return record.url;
+          return this.insertRecord(key, url, size, decodedBytes, naturalWidth, naturalHeight, true);
         }
-        const originalBlob = new Blob([toBlobPart(result.value.data)], {
+        let originalBlob: Blob | undefined = new Blob([toBlobPart(result.value.data)], {
           type: result.value.attachment.mediaType,
         });
         const prepared = await this.decodeQueue.downsample(originalBlob, {
@@ -186,15 +229,16 @@ export class HistoricalImageCache {
           knownHeight,
           mediaType: result.value.attachment.mediaType,
           signal: this.disposeController.signal,
+          rawBytesBudgeted: true,
         });
+        originalBlob = undefined;
         if (this.disposed) {
           throw new Error("ui-conversation image cache was disposed before loading completed");
         }
         const alreadyCached = this.byKey.get(key);
         if (alreadyCached !== undefined) {
           this.touch(alreadyCached);
-          this.markExposedIfPendingDownsample(alreadyCached);
-          return alreadyCached.url;
+          return alreadyCached;
         }
         const url = URL.createObjectURL(prepared.blob);
         const size = normalizePositiveBytes(prepared.blob.size || result.value.data.byteLength);
@@ -203,7 +247,7 @@ export class HistoricalImageCache {
           prepared.decodedWidth,
           prepared.decodedHeight,
         );
-        const record = this.insertRecord(
+        return this.insertRecord(
           key,
           url,
           size,
@@ -212,7 +256,6 @@ export class HistoricalImageCache {
           prepared.naturalHeight,
           prepared.isOriginal,
         );
-        return record.url;
       })
       .finally(() => {
         if (this.inflight.get(key) === load) this.inflight.delete(key);
@@ -225,8 +268,8 @@ export class HistoricalImageCache {
   /**
    * Resolve a full-resolution original image URL on demand (for lightbox preview
    * or queue draft restoration). Reuses an already-cached original record via
-   * reference counting; otherwise reads the original bytes and revokes the
-   * temporary ObjectURL when `release()` is called.
+   * reference counting; otherwise reads the original bytes under the shared raw-byte
+   * budget and revokes the temporary ObjectURL when `release()` is called.
    */
   resolveOriginal(
     sessionId: SessionId,
@@ -248,28 +291,36 @@ export class HistoricalImageCache {
         }),
       });
     }
-    return binding.session.readAttachment(attachment.attachmentId).then((result) => {
-      if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
-      if (this.disposed) {
-        throw new Error("ui-conversation image cache was disposed before loading completed");
-      }
-      if (typeof URL.createObjectURL !== "function") {
+    const estimatedBytes =
+      normalizePositiveBytes(attachment.bytes) || DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES;
+    return this.decodeQueue.runWithRawByteBudget(
+      estimatedBytes,
+      this.disposeController.signal,
+      async (budgetLease) => {
+        const result = await binding.session.readAttachment(attachment.attachmentId);
+        if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
+        if (this.disposed) {
+          throw new Error("ui-conversation image cache was disposed before loading completed");
+        }
+        budgetLease.adjust(result.value.data.byteLength);
+        if (typeof URL.createObjectURL !== "function") {
+          return {
+            url: `data:${result.value.attachment.mediaType};base64,${bytesToBase64(result.value.data)}`,
+            release: () => {},
+          };
+        }
+        const originalUrl = URL.createObjectURL(
+          new Blob([toBlobPart(result.value.data)], { type: result.value.attachment.mediaType }),
+        );
+        this.retainUrl(originalUrl);
         return {
-          url: `data:${result.value.attachment.mediaType};base64,${bytesToBase64(result.value.data)}`,
-          release: () => {},
+          url: originalUrl,
+          release: createOnceRelease(() => {
+            this.releaseUrl(originalUrl);
+          }),
         };
-      }
-      const originalUrl = URL.createObjectURL(
-        new Blob([toBlobPart(result.value.data)], { type: result.value.attachment.mediaType }),
-      );
-      this.retainUrl(originalUrl);
-      return {
-        url: originalUrl,
-        release: createOnceRelease(() => {
-          this.releaseUrl(originalUrl);
-        }),
-      };
-    });
+      },
+    );
   }
 
   /**
@@ -282,7 +333,7 @@ export class HistoricalImageCache {
     if (this.disposed || this.sessions.binding(sessionId) === undefined) return undefined;
     const record = this.lookup(sessionId, attachment, true);
     if (record === undefined) return undefined;
-    this.markExposedIfPendingDownsample(record);
+    this.markExposedWithoutLease(record);
     return record.url;
   }
 
@@ -456,7 +507,6 @@ export class HistoricalImageCache {
           prepared.decodedHeight,
         );
         const prevUrl = record.url;
-        const shouldGraceRevoke = record.exposedOriginalUrl && this.uploadedSwapRevokeGraceMs > 0;
 
         this.totalBytes = Math.max(0, this.totalBytes - record.bytes + nextBytes);
         this.totalDecodedBytes = Math.max(
@@ -467,15 +517,17 @@ export class HistoricalImageCache {
         record.bytes = nextBytes;
         record.decodedBytes = nextDecodedBytes;
         record.isOriginal = false;
-        record.exposedOriginalUrl = false;
         this.retainUrl(nextUrl);
 
-        if (shouldGraceRevoke) {
-          const timer = setTimeout(() => {
-            this.deferredRevokeTimers.delete(timer);
-            if (!this.disposed) this.releaseUrl(prevUrl);
-          }, this.uploadedSwapRevokeGraceMs);
-          this.deferredRevokeTimers.add(timer);
+        // Hand off the replacement thumbnail URL to all active leases before dropping the record's ref on prevUrl.
+        // Each active lease keeps its own ref on prevUrl until it confirms the switch or releases.
+        for (const activeLease of [...record.activeLeases]) {
+          activeLease.handleUrlSwap(nextUrl);
+        }
+
+        if (record.exposedWithoutLease) {
+          // A non-lease caller observed prevUrl via peek()/resolve(); keep it alive until record eviction/dispose.
+          record.retiredExposedUrls.add(prevUrl);
         } else {
           this.releaseUrl(prevUrl);
         }
@@ -492,10 +544,71 @@ export class HistoricalImageCache {
       });
   }
 
-  private markExposedIfPendingDownsample(record: CacheRecord): void {
+  private markExposedWithoutLease(record: CacheRecord): void {
     if (record.isOriginal && record.downsampleController !== null) {
-      record.exposedOriginalUrl = true;
+      record.exposedWithoutLease = true;
     }
+  }
+
+  private createPreviewLease(record: CacheRecord): HistoricalImageLease {
+    let currentUrl = record.url;
+    const retiredUrls = new Set<string>();
+    const listeners = new Set<(nextUrl: string) => void>();
+    let released = false;
+
+    this.retainUrl(currentUrl);
+
+    const releaseRetired = (): void => {
+      for (const retiredUrl of [...retiredUrls]) {
+        retiredUrls.delete(retiredUrl);
+        this.releaseUrl(retiredUrl);
+      }
+    };
+
+    const entry: ActivePreviewLease = {
+      handleUrlSwap: (nextUrl: string) => {
+        if (released || nextUrl === currentUrl) return;
+        const previousUrl = currentUrl;
+        currentUrl = nextUrl;
+        this.retainUrl(nextUrl);
+        retiredUrls.add(previousUrl);
+        for (const listener of [...listeners]) {
+          try {
+            listener(nextUrl);
+          } catch {
+            // Isolate consumer callback failures from other subscribers.
+          }
+        }
+      },
+    };
+    record.activeLeases.add(entry);
+
+    return {
+      get url() {
+        return currentUrl;
+      },
+      subscribeUrlChange: (listener: (nextUrl: string) => void) => {
+        if (released) return () => {};
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      confirmUrlChange: () => {
+        if (released) return;
+        releaseRetired();
+      },
+      release: createOnceRelease(() => {
+        released = true;
+        listeners.clear();
+        record.activeLeases.delete(entry);
+        this.releaseUrl(currentUrl);
+        releaseRetired();
+        if (record.activeLeases.size === 0 && !this.disposed) {
+          this.enforceBudget();
+        }
+      }),
+    };
   }
 
   private lookup(
@@ -596,7 +709,9 @@ export class HistoricalImageCache {
       naturalWidth,
       naturalHeight,
       isOriginal,
-      exposedOriginalUrl: false,
+      exposedWithoutLease: false,
+      retiredExposedUrls: new Set(),
+      activeLeases: new Set(),
       downsampleController: null,
       keys: new Set([key]),
       leafKeys: new Set(),
@@ -628,15 +743,28 @@ export class HistoricalImageCache {
     this.lru.add(record);
   }
 
+  private isOverBudget(): boolean {
+    return (
+      this.lru.size > this.maxEntries ||
+      this.totalBytes > this.maxBytes ||
+      this.totalDecodedBytes > this.maxDecodedBytes
+    );
+  }
+
   private enforceBudget(protectedRecord?: CacheRecord): void {
-    for (const candidate of this.lru) {
-      if (
-        this.lru.size <= this.maxEntries &&
-        this.totalBytes <= this.maxBytes &&
-        this.totalDecodedBytes <= this.maxDecodedBytes
-      ) {
-        break;
-      }
+    if (!this.isOverBudget()) return;
+
+    // Pass 1: evict unleased entries first so actively displayed images stay cached.
+    for (const candidate of [...this.lru]) {
+      if (!this.isOverBudget()) return;
+      if (candidate === protectedRecord || candidate.activeLeases.size > 0) continue;
+      this.deleteRecord(candidate);
+    }
+
+    // Pass 2: if still over budget, drop oldest leased entries from LRU; their URLs remain
+    // valid via urlRefs until every active lease releases (pending-revoke semantics).
+    for (const candidate of [...this.lru]) {
+      if (!this.isOverBudget()) return;
       if (candidate === protectedRecord) continue;
       this.deleteRecord(candidate);
     }
@@ -671,6 +799,10 @@ export class HistoricalImageCache {
     record.nameBytesKeys.clear();
     this.clearPendingNameIndexes(record);
     this.releaseUrl(record.url);
+    for (const retiredUrl of [...record.retiredExposedUrls]) {
+      record.retiredExposedUrls.delete(retiredUrl);
+      this.releaseUrl(retiredUrl);
+    }
   }
 
   private retainUrl(url: string): void {
@@ -692,10 +824,6 @@ export class HistoricalImageCache {
     if (this.disposed) return;
     this.disposed = true;
     this.disposeController.abort();
-    for (const timer of this.deferredRevokeTimers) {
-      clearTimeout(timer);
-    }
-    this.deferredRevokeTimers.clear();
     this.inflight.clear();
     for (const url of this.urlRefs.keys()) revokeUrl(url);
     this.urlRefs.clear();

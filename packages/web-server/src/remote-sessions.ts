@@ -75,6 +75,15 @@ import { DesktopSshUploads } from "./desktop-ssh-uploads.ts";
 import type { WebFileRef } from "./web-files.ts";
 import { WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { IDLE_VIEW_MS } from "./web-thread-state.ts";
+import {
+  createViewPressureDiagnostics,
+  evictViewsUnderBudget,
+  resolveViewMemoryBudget,
+  selectPressureEvictions,
+  type PressureEvictionResult,
+  type ViewMemoryBudgetOptions,
+  type ViewPressureDiagnostics,
+} from "./view-memory-budget.ts";
 import type { WireEvent } from "./session-log.ts";
 import {
   applyRemoteControls,
@@ -286,6 +295,8 @@ interface Entry {
   peerReadDirty?: boolean;
   /** True once `followPeer` has warmed this live Peer view. */
   peerFollowedOnce?: boolean;
+  /** True once any browser follower has attached to this live remote view. */
+  followedOnce?: boolean;
   /** True while `reading` is a background SWR reconciliation for an already-loaded Peer view. */
   swrReading?: boolean;
   /** Last `api-session/status` running state published for this Thread. */
@@ -370,6 +381,9 @@ export class RemoteSessions {
   private readonly unfollowedSince = new WeakMap<ChThreadView, number>();
   /** Active `session/page` reads holding each view against idle eviction. */
   private readonly paging = new WeakMap<ChThreadView, number>();
+  private readonly viewCreatedAt = new WeakMap<ChThreadView, number>();
+  private readonly viewBudget: ReturnType<typeof resolveViewMemoryBudget>;
+  private readonly pressureDiagnostics = createViewPressureDiagnostics();
   private listing: Promise<void> | undefined;
   private archiveRevision = 0;
   private archiveWrites = 0;
@@ -412,7 +426,9 @@ export class RemoteSessions {
     private readonly peers?: RemotePeerProvider,
     private readonly attachments: RemotePeerAttachments = new RemotePeerAttachments(),
     private readonly sshFiles?: Pick<DesktopSshFiles, "connect" | "retain" | "close">,
+    viewBudget?: ViewMemoryBudgetOptions,
   ) {
+    this.viewBudget = resolveViewMemoryBudget(viewBudget);
     this.peerHandlers = {
       onThreadChanged: (hostId, threadId) => this.handlePeerThreadChanged(hostId, threadId),
       onThreadInteraction: (hostId, threadId) =>
@@ -443,7 +459,9 @@ export class RemoteSessions {
     }, 30_000);
     this.timer.unref();
     this.idleViewTimer = setInterval(() => {
-      this.discardIdleViews();
+      const now = Date.now();
+      this.discardIdleViews(now);
+      this.evictUnderPressure(now);
     }, 60_000);
     this.idleViewTimer.unref();
   }
@@ -3307,6 +3325,7 @@ export class RemoteSessions {
         if (!current.view || current.viewHarnessId !== harnessId) {
           if (current.view) this.retireView(current);
           current.view = this.createView(row, harnessId, current.viewOrigin, identity);
+          this.viewCreatedAt.set(current.view, Date.now());
           current.viewHarnessId = harnessId;
         }
         try {
@@ -3319,6 +3338,7 @@ export class RemoteSessions {
             throw error;
           this.retireView(current);
           current.view = this.createView(row, harnessId, current.viewOrigin, identity);
+          this.viewCreatedAt.set(current.view, Date.now());
           current.viewHarnessId = harnessId;
           current.view.update(row);
         }
@@ -3367,6 +3387,7 @@ export class RemoteSessions {
           this.events.emit("api-session/status", id, summary.running);
         }
         current.historyReadAt = Date.now();
+        this.evictUnderPressure();
         return current.view;
       } catch (error) {
         requireCurrent();
@@ -3557,6 +3578,7 @@ export class RemoteSessions {
             if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
           }
           current.view = history;
+          if (!this.viewCreatedAt.has(history)) this.viewCreatedAt.set(history, Date.now());
           if (hadHistoryError) {
             history.log.setProjection("remoteHistoryError", null);
             const clearedSummary = this.summary(id, current);
@@ -3741,6 +3763,7 @@ export class RemoteSessions {
             passSwr = false;
             continue;
           }
+          this.evictUnderPressure();
           return history;
         }
       } catch (error) {
@@ -3807,7 +3830,9 @@ export class RemoteSessions {
         : undefined;
     if (cachedView) {
       entry!.historyReadAt = Date.now();
+      entry!.followedOnce = true;
       this.unfollowedSince.delete(cachedView);
+      this.trackFollowClose(sessionId, cachedView, sink);
       // Push cached Peer history immediately (SWR) and reconcile in the background so
       // switching back to a recently visited Peer thread renders on tick 0.
       cachedView.log.follow(toolOutputSink(cachedView.log, sink), request);
@@ -3854,7 +3879,11 @@ export class RemoteSessions {
         return;
       }
       const latestEntry = this.entries.get(sessionId);
-      if (latestEntry?.view === view) latestEntry.peerFollowedOnce = true;
+      if (latestEntry?.view === view) {
+        latestEntry.peerFollowedOnce = true;
+        latestEntry.followedOnce = true;
+      }
+      this.trackFollowClose(sessionId, view, sink);
       view.log.follow(toolOutputSink(view.log, sink), request);
     } catch (error) {
       release();
@@ -4145,9 +4174,53 @@ export class RemoteSessions {
       }
     }
   }
+  private trackFollowClose(id: string, view: ChThreadView, sink: StreamSink): void {
+    sink.onClose(() => {
+      const current = this.entries.get(id);
+      if (current?.view === view) current.historyReadAt = Date.now();
+    });
+  }
+  viewPressureDiagnostics(): ViewPressureDiagnostics {
+    return { ...this.pressureDiagnostics };
+  }
+  /** Retire whole unprotected idle remote/Peer views oldest-`historyReadAt` first when over budget. */
+  evictUnderPressure(now = Date.now()): PressureEvictionResult {
+    if (this.closed) return selectPressureEvictions([], this.viewBudget);
+    return evictViewsUnderBudget(
+      this.entries,
+      (id, entry) => {
+        const { view } = entry;
+        if (!view) return undefined;
+        let createdAt = this.viewCreatedAt.get(view);
+        if (createdAt === undefined) this.viewCreatedAt.set(view, (createdAt = now));
+        const awaitingFirstFollow =
+          !entry.followedOnce &&
+          !entry.peerFollowedOnce &&
+          now - createdAt < this.viewBudget.openGraceMs;
+        return {
+          id,
+          bytes: view.estimatedBytes(),
+          lastAccessedAt: entry.historyReadAt ?? 0,
+          protected:
+            view.log.hasFollowers ||
+            Boolean(entry.reading) ||
+            (this.paging.get(view) ?? 0) > 0 ||
+            this.isEntryActive(id, entry, view) ||
+            awaitingFirstFollow,
+        };
+      },
+      (id) => {
+        const entry = this.entries.get(id);
+        if (entry?.view) this.retireView(entry);
+      },
+      this.viewBudget,
+      this.pressureDiagnostics,
+    );
+  }
   private retireView(entry: Entry, peerSource?: PeerThreadSource): void {
     if (!entry.view) return;
     this.unfollowedSince.delete(entry.view);
+    this.viewCreatedAt.delete(entry.view);
     entry.viewOrigin = Math.max(entry.viewOrigin ?? 0, entry.view.log.lastSeq + 2);
     entry.retiredCatalogProjections = captureCatalogFingerprints(entry.view.log.projections);
     if (typeof entry.view.log.projections.threadTreeParent === "string") {
@@ -4160,6 +4233,7 @@ export class RemoteSessions {
     delete entry.viewHarnessId;
     delete entry.historyReadAt;
     delete entry.peerFollowedOnce;
+    delete entry.followedOnce;
     delete entry.swrReading;
     delete entry.peerInspected;
     delete entry.usageRequest;
@@ -4648,7 +4722,13 @@ export class RemoteSessions {
         requestOf(args),
         this.followLifetime.signal,
         () => this.entries.get(threadId)?.historyError,
-        (view) => this.entries.get(threadId)?.view === view,
+        (view) => {
+          const entry = this.entries.get(threadId);
+          if (entry?.view !== view) return false;
+          entry.followedOnce = true;
+          this.trackFollowClose(threadId, view, sink);
+          return true;
+        },
         (view) => {
           const entry = this.entries.get(threadId);
           if (entry?.view === view) this.loadQueue(threadId, entry);

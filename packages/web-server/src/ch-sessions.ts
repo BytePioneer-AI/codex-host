@@ -1742,6 +1742,7 @@ export class ChSessions {
         view.log.setProjection("imageLimits", WEB_IMAGE_LIMITS);
       }
       this.threads.ensure(id).view = view;
+      this.threads.markViewInstalled(view, Date.now());
     }
     const wasLoaded = view.isLoaded;
     const previousStatus = wasLoaded ? view.thread.status.type : undefined;
@@ -1915,7 +1916,18 @@ export class ChSessions {
       this.events.emit("api-session/status", id, running);
     }
     this.syncMessageSearch(view);
+    this.evictIdleViewsUnderPressure();
     return view;
+  }
+  private isThreadRunningForEviction(id: string): boolean {
+    return (
+      this.rows.get(id)?.status.type === "active" ||
+      this.threads.view(id)?.thread.status.type === "active" ||
+      Boolean(this.interactions?.hasPending(id))
+    );
+  }
+  private evictIdleViewsUnderPressure(now = Date.now()): void {
+    this.threads.evictUnderPressure(now, (id) => this.isThreadRunningForEviction(id));
   }
   private loadUsage(view: ChThreadHistory, force: boolean): void {
     const id = view.thread.id;
@@ -4781,7 +4793,11 @@ export class ChSessions {
             return;
           this.loadUsage(targetView, false);
         });
-        sink.onClose(() => clearImmediate(usageTimer));
+        sink.onClose(() => {
+          clearImmediate(usageTimer);
+          const current = this.threads.get(threadId);
+          if (current?.view === targetView) current.historyReadAt = Date.now();
+        });
       };
       if (cachedView) {
         const followAt = Date.now();
@@ -4866,11 +4882,10 @@ export class ChSessions {
     }, 10000);
     this.timer.unref();
     this.idleViewTimer = setInterval(() => {
-      this.threads.discardIdleViews(
-        Date.now(),
-        (id) =>
-          this.rows.get(id)?.status.type === "active" || Boolean(this.interactions?.hasPending(id)),
-      );
+      const now = Date.now();
+      const running = (id: string) => this.isThreadRunningForEviction(id);
+      this.threads.discardIdleViews(now, running);
+      this.threads.evictUnderPressure(now, running);
     }, 60_000);
     this.idleViewTimer.unref();
   }

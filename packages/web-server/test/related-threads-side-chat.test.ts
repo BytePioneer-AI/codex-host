@@ -104,6 +104,12 @@ function createInteractiveMockHost(options?: {
   rejectInjectItems?: boolean;
   rejectModelSelect?: boolean;
   legacyDelete?: boolean;
+  threadPermissionModes?: Record<string, string>;
+  harnessPermissionModes?: Record<
+    string,
+    Array<{ id: string; label: string; dangerous?: boolean }>
+  >;
+  rejectPermissionStartWithHostCode?: number;
 }) {
   const threads = new Map<string, MockThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -221,6 +227,20 @@ function createInteractiveMockHost(options?: {
         return { thread: derived } as T;
       }
 
+      if (method === "codexhost/thread/inspect") {
+        const mode = options?.threadPermissionModes?.[String(params.threadId)];
+        return {
+          owner: "external",
+          ...(mode ? { effectivePermissionModeId: mode } : {}),
+        } as T;
+      }
+
+      if (method === "codexhost/harness/inspect") {
+        const modes = options?.harnessPermissionModes?.[String(params.harnessId)];
+        if (!modes) return { status: "unavailable" } as T;
+        return { status: "ready", permissionModes: { modes } } as T;
+      }
+
       if (method === "thread/start") {
         const modelStr = String(params.model ?? "");
         const isPlugin = modelStr.startsWith("codexhost/plugin-v1@");
@@ -231,7 +251,13 @@ function createInteractiveMockHost(options?: {
           const parsed = JSON.parse(Buffer.from(hex, "hex").toString("utf8")) as {
             harnessId?: string;
             model?: { id?: string };
+            permissionModeId?: string;
           };
+          if (options?.rejectPermissionStartWithHostCode && parsed.permissionModeId) {
+            throw new RpcError("host/rejected", "Permission mode unavailable", {
+              hostCode: options.rejectPermissionStartWithHostCode,
+            });
+          }
           harnessId = parsed.harnessId ?? "claude";
           const created = add(childId, {
             owner: "external",
@@ -648,6 +674,143 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
       (error: unknown) =>
         error instanceof RpcError && error.code === "related-thread/cross-harness-unsupported",
     );
+  } finally {
+    service.close();
+  }
+});
+
+it("inherits dangerous permission intent on cross-Harness Side Chats with safe fallbacks", async () => {
+  const harnessModes = {
+    claude: [
+      { id: "default", label: "Default" },
+      { id: "dangerously-skip-permissions", label: "Bypass", dangerous: true },
+    ],
+    "workbuddy-cn": [
+      { id: "default", label: "Default" },
+      { id: "bypassPermissions", label: "Bypass", dangerous: true },
+      { id: "fullAccess", label: "Full Access", dangerous: true },
+    ],
+    pi: [{ id: "default", label: "Default" }],
+  };
+
+  async function startModeFor(
+    mock: ReturnType<typeof createInteractiveMockHost>,
+    params: Record<string, unknown>,
+  ) {
+    const before = mock.requests.length;
+    const rpc = new RpcRegistry();
+    const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+    service.register(rpc, new CapturingStreams());
+    try {
+      const created = await callRpc<RelatedSideChatCreateResponse>(
+        rpc,
+        RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+        { hostId: "local", ...params },
+      );
+      assert.equal(created.contextMode, "summary");
+      const starts = mock.requests.slice(before).filter((entry) => entry.method === "thread/start");
+      const last = starts.at(-1);
+      return {
+        permissionModeId: decodeHarnessPluginRoute(last?.params.model)?.permissionModeId,
+        startCount: starts.length,
+      };
+    } finally {
+      service.close();
+    }
+  }
+
+  const mock = createInteractiveMockHost({
+    externalForkUnsupported: true,
+    threadPermissionModes: {
+      "p-bypass-all": "dangerously-skip-permissions",
+      "p-default": "default",
+      "p-bypass-permissions": "bypassPermissions",
+    },
+    harnessPermissionModes: harnessModes,
+  });
+  for (const id of ["p-bypass-all", "p-default", "p-bypass-permissions"]) {
+    mock.add(id, {
+      owner: "external",
+      harnessId: id === "p-bypass-permissions" ? "workbuddy-cn" : "claude",
+      turns: [
+        {
+          id: `t-${id}`,
+          status: "completed",
+          items: [{ id: `u-${id}`, type: "userMessage", content: [{ type: "text", text: "go" }] }],
+        },
+      ],
+    });
+  }
+
+  // Cross-Harness bypass intent maps to target's unrestricted mode rather than bypassPermissions.
+  assert.deepEqual(
+    await startModeFor(mock, { parentId: "p-bypass-all", harnessId: "workbuddy-cn" }),
+    {
+      permissionModeId: "fullAccess",
+      startCount: 1,
+    },
+  );
+  // Non-dangerous source modes keep target native default.
+  assert.deepEqual(await startModeFor(mock, { parentId: "p-default", harnessId: "workbuddy-cn" }), {
+    permissionModeId: undefined,
+    startCount: 1,
+  });
+  // Target without a dangerous mode keeps native default.
+  assert.deepEqual(await startModeFor(mock, { parentId: "p-bypass-all", harnessId: "pi" }), {
+    permissionModeId: undefined,
+    startCount: 1,
+  });
+  // Same-Harness non-fork fallback keeps the exact source mode.
+  assert.deepEqual(
+    await startModeFor(mock, { parentId: "p-bypass-permissions", harnessId: "workbuddy-cn" }),
+    { permissionModeId: "bypassPermissions", startCount: 1 },
+  );
+
+  // If the native session rejects the inherited mode, retry without it instead of failing create.
+  const rejectMock = createInteractiveMockHost({
+    threadPermissionModes: { "p-bypass-all": "dangerously-skip-permissions" },
+    harnessPermissionModes: harnessModes,
+    rejectPermissionStartWithHostCode: -32602,
+  });
+  rejectMock.add("p-bypass-all", {
+    owner: "external",
+    harnessId: "claude",
+    turns: [
+      {
+        id: "t-reject",
+        status: "completed",
+        items: [{ id: "u-reject", type: "userMessage", content: [{ type: "text", text: "go" }] }],
+      },
+    ],
+  });
+  assert.deepEqual(
+    await startModeFor(rejectMock, { parentId: "p-bypass-all", harnessId: "workbuddy-cn" }),
+    { permissionModeId: undefined, startCount: 2 },
+  );
+
+  // Non-parameter failures must not retry thread/start and risk duplicate Threads.
+  const offlineMock = createInteractiveMockHost({
+    threadPermissionModes: { "p-bypass-all": "dangerously-skip-permissions" },
+    harnessPermissionModes: harnessModes,
+    rejectPermissionStartWithHostCode: -32078,
+  });
+  offlineMock.add("p-bypass-all", {
+    owner: "external",
+    harnessId: "claude",
+    turns: [],
+  });
+  const rpc = new RpcRegistry();
+  const service = new RelatedThreadsService({ host: offlineMock.host, debounceMs: 5 });
+  service.register(rpc, new CapturingStreams());
+  try {
+    await assert.rejects(() =>
+      callRpc(rpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
+        hostId: "local",
+        parentId: "p-bypass-all",
+        harnessId: "workbuddy-cn",
+      }),
+    );
+    assert.equal(offlineMock.requests.filter((entry) => entry.method === "thread/start").length, 1);
   } finally {
     service.close();
   }

@@ -5,10 +5,12 @@
 import {
   encodeHarnessPluginRoute,
   harnessModelRefFromKey,
+  harnessPermissionModeIdSchema,
   harnessPluginRouteSchema,
   harnessThinkingOptionIdSchema,
   officialCodexModelSelection,
   type HarnessModelRef,
+  type HarnessPermissionModeId,
   type RelatedSideChatContextMode,
   type RelatedSideChatQuote,
   type ThreadOwnership,
@@ -329,10 +331,63 @@ async function applySideChatModelSelection(
   }
 }
 
+function harnessModesOf(inspection: unknown): Array<{ id: string; dangerous: boolean }> {
+  if (!isRecord(inspection) || inspection.status !== "ready") return [];
+  const modes = isRecord(inspection.permissionModes) ? inspection.permissionModes.modes : undefined;
+  if (!Array.isArray(modes)) return [];
+  return modes.flatMap((entry) => {
+    const id = isRecord(entry) ? nonEmptyString(entry.id) : undefined;
+    return id ? [{ id, dangerous: isRecord(entry) && entry.dangerous === true }] : [];
+  });
+}
+
+/**
+ * Permission mode IDs are Harness-specific; only carry the source's dangerous bypass intent to a
+ * target-advertised mode instead of copying raw IDs or mapping complex modes like plan/acceptEdits.
+ */
+async function inheritedSideChatPermissionMode(input: {
+  host: ChHostClient;
+  parentThread: ChThread;
+  parentHarnessId: string;
+  targetHarnessId: string;
+}): Promise<HarnessPermissionModeId | undefined> {
+  try {
+    const inspectHarness = async (harnessId: string) =>
+      harnessModesOf(
+        await input.host.request("codexhost/harness/inspect", {
+          harnessId,
+          ...(input.parentThread.cwd ? { cwd: input.parentThread.cwd } : {}),
+        }),
+      );
+    const threadInspection = await input.host.request<unknown>("codexhost/thread/inspect", {
+      threadId: input.parentThread.id,
+    });
+    const parentModeId = isRecord(threadInspection)
+      ? nonEmptyString(threadInspection.effectivePermissionModeId)
+      : undefined;
+    if (!parentModeId) return undefined;
+    const parentModes = await inspectHarness(input.parentHarnessId);
+    if (!parentModes.some((mode) => mode.id === parentModeId && mode.dangerous)) return undefined;
+    const targetModes = (await inspectHarness(input.targetHarnessId)).filter(
+      (mode) => mode.dangerous,
+    );
+    // bypassPermissions can still prompt on HIGH/CRITICAL actions; prefer fullAccess where offered.
+    const chosen =
+      (targetModes.some((mode) => mode.id === parentModeId) ? parentModeId : undefined) ??
+      targetModes.find((mode) => mode.id !== "bypassPermissions")?.id ??
+      targetModes[0]?.id;
+    const parsed = harnessPermissionModeIdSchema.safeParse(chosen);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function startAttachedExternalSideChat(input: {
   host: ChHostClient;
   parentThread: ChThread;
   parentOwner: ThreadOwnership;
+  parentHarnessId: string;
   targetHarnessId: string;
   modelRef?: HarnessModelRef;
   reasoningEffort?: string;
@@ -352,13 +407,30 @@ async function startAttachedExternalSideChat(input: {
     );
   }
   const summary = await buildParentSideChatContext(host, parentThread, parentOwner);
-  const started = await host.request<{ thread?: ChThread }>("thread/start", {
-    cwd: parentThread.cwd,
-    model: encodeHarnessPluginRoute(route.data),
-    ephemeral: false,
-    historyMode: "paginated",
-    attachedToThreadId: parentThread.id,
+  const permissionModeId = await inheritedSideChatPermissionMode({
+    host,
+    parentThread,
+    parentHarnessId: input.parentHarnessId,
+    targetHarnessId,
   });
+  const startSession = async (includePermission: boolean) =>
+    host.request<{ thread?: ChThread }>("thread/start", {
+      cwd: parentThread.cwd,
+      model: encodeHarnessPluginRoute(
+        includePermission && permissionModeId ? { ...route.data, permissionModeId } : route.data,
+      ),
+      ephemeral: false,
+      historyMode: "paginated",
+      attachedToThreadId: parentThread.id,
+    });
+  let started: { thread?: ChThread };
+  try {
+    started = await startSession(true);
+  } catch (error) {
+    const invalidParams = hostErrorCode(error) === -32602;
+    if (!permissionModeId || !invalidParams) throw error;
+    started = await startSession(false);
+  }
   const child = started?.thread;
   const childId = nonEmptyString(child?.id);
   if (!child || !childId || childId === parentThread.id) {
@@ -467,6 +539,7 @@ export async function createAttachedSideChat(input: {
         host,
         parentThread,
         parentOwner,
+        parentHarnessId,
         targetHarnessId,
         ...(modelRef ? { modelRef } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -536,6 +609,7 @@ export async function createAttachedSideChat(input: {
     host,
     parentThread,
     parentOwner,
+    parentHarnessId,
     targetHarnessId,
     ...(modelRef ? { modelRef } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),

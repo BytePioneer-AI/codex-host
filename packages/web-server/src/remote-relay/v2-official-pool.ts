@@ -176,6 +176,18 @@ export class OfficialV2AuxiliaryPool {
     }
   }
 
+  drain(): void {
+    this.generation += 1;
+    this.activeSession = undefined;
+    this.primaryUrlKey = undefined;
+    this.excludedUrls.clear();
+    for (const [key, slot] of [...this.slots.entries()]) {
+      this.slots.delete(key);
+      slot.detach();
+      this.drainHandle(slot.handle);
+    }
+  }
+
   stop(): void {
     this.generation += 1;
     this.activeSession = undefined;
@@ -204,6 +216,11 @@ export class OfficialV2AuxiliaryPool {
     if (this.activeSession !== session) {
       this.activeSession = session;
       this.excludedUrls.clear();
+      for (const [key, slot] of [...this.slots.entries()]) {
+        this.slots.delete(key);
+        slot.detach();
+        this.drainHandle(slot.handle);
+      }
     }
     this.primaryUrlKey = primaryUrl ? normalizeNodeUrlKey(primaryUrl) : undefined;
 

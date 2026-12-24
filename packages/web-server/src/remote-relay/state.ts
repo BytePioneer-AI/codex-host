@@ -14,6 +14,7 @@ import type { DataDir } from "../store.ts";
 import { relayIdentity } from "./identity.ts";
 import { connectRelay } from "./client.ts";
 import { Certificates } from "./certificates.ts";
+import { formatStagedRelayV2PairingUrl } from "./migration.ts";
 import {
   OFFICIAL_RELAY_HOST,
   OFFICIAL_RELAY_V2_URL,
@@ -987,7 +988,7 @@ export class RemoteRelay {
         this.drainHandleForCutover(oldSlot.handle);
       }
       this.clearV2OptimizeTimer();
-      this.v2AuxiliaryPool.stop();
+      this.v2AuxiliaryPool.drain();
       this.state = {
         status: "connecting",
         protocol: "v2",
@@ -1008,7 +1009,7 @@ export class RemoteRelay {
       }
       this.clearV2OptimizeTimer();
       if (allQuotaDraining) {
-        this.v2AuxiliaryPool.stop();
+        this.v2AuxiliaryPool.drain();
       } else if (this.v2AuxiliaryPool.isActiveForSession(session)) {
         this.v2AuxiliaryPool.sync(session, undefined, this.v2Catalog);
       }
@@ -1893,17 +1894,11 @@ export class RemoteRelay {
   migrationPairingUrl(secret: string): string | undefined {
     const pending = this.pendingV2Migration;
     if (pending && pending.state.status === "connected" && pending.hostId) {
-      return formatRelayV2AccessUrl({
-        webEntryUrl: pending.webEntryUrl,
-        relayUrl: pending.relayUrl,
-        hostId: pending.hostId,
-        key: secret,
-        pin: pending.pin,
-        ...(pending.kind === "official"
-          ? { officialNodeUrls: this.v2Catalog.map((n) => n.url) }
-          : {}),
-        ...(pending.supportsCompactLink ? { compact: true } : {}),
-      });
+      return formatStagedRelayV2PairingUrl(
+        { ...pending, hostId: pending.hostId },
+        secret,
+        this.v2Catalog.map((n) => n.url),
+      );
     }
     if (this.state.status === "connected" && this.state.protocol === "v2") {
       return this.pairingUrl(secret);

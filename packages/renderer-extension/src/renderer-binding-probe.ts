@@ -1850,6 +1850,7 @@ export function installRendererBindingProbe(
       mounted.accountBalance,
       mounted.handoffAvailable,
       mountedRole,
+      mounted.subagentRollup,
     );
     updateUsageGate(mounted, externalSubmissionReady);
     if (control.usage) {
@@ -2119,6 +2120,7 @@ export function installRendererBindingProbe(
       const result = await client.inspectThreadUsage({
         threadId,
         ...(refresh ? { refresh } : {}),
+        includeSubagents: true,
       });
       if (
         disposed ||
@@ -4778,6 +4780,7 @@ export function installRendererBindingProbe(
       threadConfiguration: inherited?.threadConfiguration,
       sessionCatalog: inherited?.sessionCatalog,
       usage: inherited?.usage ?? null,
+      subagentRollup: inherited?.subagentRollup ?? null,
       accountCredits: inherited?.accountCredits ?? null,
       accountBalance: inherited?.accountBalance ?? null,
       accountCreditsSupported: inherited?.accountCreditsSupported ?? false,

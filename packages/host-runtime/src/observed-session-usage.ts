@@ -1,9 +1,17 @@
-import { jsonObjectSchema, type JsonObject } from "@codexhost/shared-contracts";
-import { parseHostUsage, type HostUsage } from "@codexhost/harness-adapter";
+import {
+  jsonObjectSchema,
+  type JsonObject,
+  type ThreadUsageSubagentRollup,
+} from "@codexhost/shared-contracts";
+import { parseHostUsage, type HostUsage, type HostUsageRequest } from "@codexhost/harness-adapter";
 import type { HarnessSessionUsageCapability } from "@codexhost/harness-adapter/plugin";
 import type { UsageMeasurementsStore } from "./usage-measurements-store.js";
 import { UsageMeter } from "@codexhost/session-runtime/usage-metering";
 import type { ModelPriceCatalog } from "./model-prices.js";
+import {
+  buildThreadUsageSubagentRollup,
+  type ThreadSubagentRollupNodeInput,
+} from "./usage-subagent-rollup.js";
 
 interface State {
   provider: HarnessSessionUsageCapability;
@@ -162,6 +170,21 @@ export class ObservedSessionUsage {
     if (this.#pending.has(sessionId)) this.#invalidated.add(sessionId);
   }
 
+  ancestorSessionIds(sessionId: string): string[] {
+    if (this.#abort.signal.aborted) return [];
+    const ancestors = new Set<string>();
+    for (const provider of this.providers()) {
+      try {
+        for (const ancestor of provider.ancestorSessionIds?.(sessionId) ?? []) {
+          if (ancestor && ancestor !== sessionId) ancestors.add(ancestor);
+        }
+      } catch (error) {
+        this.diagnose(error);
+      }
+    }
+    return [...ancestors];
+  }
+
   async read(sessionId: string): Promise<HostUsage | null> {
     if (this.#abort.signal.aborted) return null;
     let pending = this.#pending.get(sessionId);
@@ -176,6 +199,102 @@ export class ObservedSessionUsage {
     const result = state.meter.derive(native, await this.prices.lookup());
     if (result?.unpricedModels?.length) this.prices.missing();
     return result;
+  }
+
+  async readSnapshot(sessionId: string): Promise<{
+    readonly usage: HostUsage | null;
+    readonly requests: readonly HostUsageRequest[];
+    readonly complete: boolean;
+  }> {
+    const usage = await this.read(sessionId);
+    const state = this.#states.get(sessionId);
+    if (!state || this.#abort.signal.aborted) return { usage: null, requests: [], complete: false };
+    const snapshot = state.meter.snapshotRequests();
+    return {
+      usage,
+      requests: snapshot.requests,
+      complete: snapshot.complete,
+    };
+  }
+
+  async readNativeSubagents(sessionId: string): Promise<ThreadSubagentRollupNodeInput[]> {
+    if (this.#abort.signal.aborted) return [];
+    const state = this.#states.get(sessionId);
+    const descendants: ThreadSubagentRollupNodeInput[] = [];
+    const seen = new Set<string>([sessionId]);
+    const providers = state ? [state.provider] : [...this.providers()];
+    for (const provider of providers) {
+      if (typeof provider.readSubagents !== "function") continue;
+      try {
+        const subagents = await provider.readSubagents(sessionId, this.#abort.signal);
+        if (this.#abort.signal.aborted) return [];
+        for (const sub of subagents) {
+          if (seen.has(sub.sessionId)) continue;
+          seen.add(sub.sessionId);
+          descendants.push({
+            threadId: sub.sessionId,
+            parentThreadId: sub.parentSessionId,
+            depth: sub.depth,
+            ...(sub.title ? { title: sub.title } : {}),
+            requests: sub.requests,
+            complete: sub.complete,
+          });
+        }
+        if (subagents.length > 0) break;
+      } catch (error) {
+        if (!this.#abort.signal.aborted) this.diagnose(error);
+      }
+    }
+    return descendants;
+  }
+
+  async readWithSubagents(
+    sessionId: string,
+    includeSubagents: boolean,
+    readExtraDescendants?: (
+      seenThreadIds: ReadonlySet<string>,
+      discoveredNative: readonly ThreadSubagentRollupNodeInput[],
+    ) => Promise<readonly ThreadSubagentRollupNodeInput[]>,
+  ): Promise<{
+    readonly usage: HostUsage | null;
+    readonly subagentRollup?: ThreadUsageSubagentRollup;
+  }> {
+    const usage = await this.read(sessionId);
+    if (!includeSubagents || this.#abort.signal.aborted) return { usage };
+    const state = this.#states.get(sessionId);
+    const prices = await this.prices.lookup();
+
+    const descendants = await this.readNativeSubagents(sessionId);
+    if (this.#abort.signal.aborted) return { usage };
+    const seen = new Set<string>([sessionId, ...descendants.map((sub) => sub.threadId)]);
+    if (readExtraDescendants) {
+      try {
+        const extra = await readExtraDescendants(seen, descendants);
+        for (const sub of extra) {
+          if (seen.has(sub.threadId)) continue;
+          seen.add(sub.threadId);
+          descendants.push(sub);
+        }
+      } catch (error) {
+        if (!this.#abort.signal.aborted) this.diagnose(error);
+      }
+    }
+    if (descendants.length === 0) return { usage };
+
+    const selfSnapshot = state?.meter.snapshotRequests() ?? {
+      requests: [],
+      complete: false,
+      metered: false,
+    };
+    const subagentRollup = buildThreadUsageSubagentRollup({
+      selfRequests: selfSnapshot.requests,
+      selfComplete: selfSnapshot.complete,
+      selfUsage: usage,
+      descendants,
+      prices,
+    });
+    if (subagentRollup?.unpricedModels?.length) this.prices.missing();
+    return subagentRollup ? { usage, subagentRollup } : { usage };
   }
 
   async #refreshUntilCurrent(sessionId: string): Promise<void> {

@@ -44,14 +44,18 @@ export function projectTokenUsage(usage: InputUsage | null) {
 
 /** Project one validated Host snapshot into the generic DSH meters and CH detail surface. */
 export function applyUsageProjections(log: SessionLog, value: ThreadUsageInspection): void {
-  const { usage, accountCredits, accountBalance } = value;
+  const { usage, accountCredits, accountBalance, subagentRollup } = value;
   log.setProjection(
     "codexhostUsage",
-    usage !== null || accountCredits !== undefined || accountBalance !== undefined
+    usage !== null ||
+      accountCredits !== undefined ||
+      accountBalance !== undefined ||
+      subagentRollup !== undefined
       ? {
           usage,
           ...(accountCredits === undefined ? {} : { accountCredits }),
           ...(accountBalance === undefined ? {} : { accountBalance }),
+          ...(subagentRollup === undefined ? {} : { subagentRollup }),
         }
       : null,
   );

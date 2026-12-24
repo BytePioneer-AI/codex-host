@@ -46,10 +46,11 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     signal: AbortSignal,
     limit?: number,
     ancestors: string[] = [],
+    includeInherited = true,
   ): Promise<CodexSessionHistory | null> => {
     if (ancestors.includes(sessionId) || ancestors.length >= 16)
       throw new Error("Invalid Codex history ancestry");
-    const key = JSON.stringify([sessionId, limit]);
+    const key = JSON.stringify([sessionId, limit, includeInherited]);
     const cached = cache.get(key);
     if (cached) {
       const matches = await Promise.all(
@@ -69,7 +70,7 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
         complete = false;
       },
       onInheritedHistory: (metadata) => {
-        inherited = metadata;
+        if (includeInherited) inherited = metadata;
       },
       onTokenCount: (info) => {
         snapshot = rolloutTokenSnapshot(info) ?? snapshot;
@@ -94,7 +95,7 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
       fingerprint: source.fingerprint,
     };
     const dependencies: Dependency[] = [selfDependency];
-    if (inherited) {
+    if (includeInherited && inherited) {
       const base = object(inherited.history_base);
       const parentId = base?.thread_id;
       const end = base?.end_ordinal_exclusive;
@@ -109,7 +110,7 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
         complete = false;
       else {
         try {
-          const parent = await read(parentId, signal, end, [...ancestors, sessionId]);
+          const parent = await read(parentId, signal, end, [...ancestors, sessionId], true);
           if (!parent) complete = false;
           else {
             complete &&= parent.complete;
@@ -179,5 +180,10 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     else cache.delete(key);
     return result;
   };
-  return { read: (sessionId: string, signal: AbortSignal) => read(sessionId, signal) };
+  return {
+    read: (sessionId: string, signal: AbortSignal) => read(sessionId, signal, undefined, [], true),
+    /** Own requests of this session only, excluding inherited parent history for subagent rollup. */
+    readOwn: (sessionId: string, signal: AbortSignal) =>
+      read(sessionId, signal, undefined, [], false),
+  };
 }

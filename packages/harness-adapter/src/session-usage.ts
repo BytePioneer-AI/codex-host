@@ -29,6 +29,25 @@ export interface HarnessSessionUsageCapability {
    * Must not launch a process or write native storage. Reject incomplete/unstable reads.
    */
   read(sessionId: string, signal: AbortSignal): Promise<HarnessSessionUsageHistory | null>;
+  /** Optional recursive own-usage readout for confirmed descendant subagents (never inherited
+   * parent prefixes or ordinary forks). Used for Usage popover rollup.
+   */
+  readSubagents?(
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<readonly HarnessSessionSubagentHistory[]>;
+  /** Optional cached lookup of confirmed ancestor session IDs for invalidation fan-out. */
+  ancestorSessionIds?(sessionId: string): readonly string[];
+}
+
+export interface HarnessSessionSubagentHistory {
+  sessionId: string;
+  parentSessionId: string;
+  depth: number;
+  title?: string;
+  /** Own requests of this subagent only, never inherited parent history. */
+  requests: readonly HostUsageRequest[];
+  complete: boolean;
 }
 
 export interface HarnessSessionUsageObservation {

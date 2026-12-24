@@ -9,6 +9,7 @@ import type {
   HarnessUsageEntry,
   HarnessUsageSource,
   HarnessUsageStatisticsCapability,
+  HarnessUsageSubagentEdge,
 } from "@codexhost/harness-adapter";
 import {
   HarnessUsageSourceChangedError,
@@ -20,6 +21,10 @@ import {
 } from "@codexhost/harness-adapter/usage-statistics";
 import { CodexCounters, object, usage } from "./counters.js";
 import { copyRelation, rolloutLines } from "./rollout-io.js";
+import {
+  createCodexSubagentEdgeReader,
+  extractCodexSpawnEdgeFromSessionMeta,
+} from "./subagent-edges.js";
 
 const ROLLOUT =
   /^rollout-.*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[_-][0-9a-f-]+)?\.jsonl(?:\.zst)?$/iu;
@@ -297,6 +302,7 @@ export interface SessionReadOptions {
   /** Native fork prefixes use exclusive per-Thread ordinals. */
   endOrdinalExclusive?: number;
   onInheritedHistory?: (metadata: Record<string, unknown>) => void;
+  onSubagentEdge?: (edge: HarnessUsageSubagentEdge) => void;
   onTurnId?: (id: string) => void;
   onTurnTiming?: (turnId: string, latencyMs: number, at: number) => void;
 }
@@ -368,6 +374,8 @@ export async function readCodexRollouts(
           if (!firstMeta) {
             if (text(p.id) !== thread)
               throw new Error("Codex rollout identity does not match its source");
+            const spawnEdge = extractCodexSpawnEdgeFromSessionMeta(thread, p);
+            if (spawnEdge) options.onSubagentEdge?.(spawnEdge);
             if (
               p.forked_from_id ||
               p.parent_thread_id ||
@@ -492,6 +500,7 @@ export function createCodexUsageStatistics(
     environment.CODEX_HOME ||
       path.join(environment.HOME || environment.USERPROFILE || os.homedir(), ".codex"),
   );
+  const subagentEdges = createCodexSubagentEdgeReader(environment);
   const groups = new Map<
     string,
     { thread: string; files: SourceFile[]; named: string | undefined }
@@ -525,6 +534,9 @@ export function createCodexUsageStatistics(
     }
   }
   return {
+    async readSubagentEdges(signal): Promise<readonly HarnessUsageSubagentEdge[]> {
+      return subagentEdges.read(signal, { scanRolloutsWhenNoDb: true });
+    },
     async listSources(signal): Promise<HarnessUsageSource[]> {
       const found = new Map<string, SourceFile[]>();
       async function visit(directory: string, depth: number): Promise<void> {
@@ -563,6 +575,9 @@ export function createCodexUsageStatistics(
       }
       await visit(path.join(home, "sessions"), 0);
       await visit(path.join(home, "archived_sessions"), 0);
+      if (!options.sessionId) {
+        subagentEdges.pruneObservedSessions(new Set(found.keys()));
+      }
       const indexNames = options.sessionId ? undefined : await threadNames(signal);
       const result: HarnessUsageSource[] = [];
       groups.clear();
@@ -609,7 +624,13 @@ export function createCodexUsageStatistics(
         kept.map(({ file }) => file),
         group.thread,
         signal,
-        options,
+        {
+          ...options,
+          onSubagentEdge: (edge) => {
+            subagentEdges.recordRolloutEdge(edge);
+            options.onSubagentEdge?.(edge);
+          },
+        },
       );
       // Do not cache a parse or prefix proof spanning an append/replacement.
       const currentStamps = await Promise.all(group.files.map(({ file }) => stamp(file)));

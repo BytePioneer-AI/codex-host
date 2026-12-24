@@ -1,6 +1,16 @@
-import type { ThreadUsageSnapshot } from "@codexhost/shared-contracts";
+import {
+  threadUsageInspectionParamsSchema,
+  threadUsageInspectionSchema,
+  type ThreadSubagentUsageEntry,
+  type ThreadUsageInspection,
+  type ThreadUsageInspectionParams,
+  type ThreadUsageSnapshot,
+  type ThreadUsageSubagentRollup,
+} from "@codexhost/shared-contracts";
 import createElement from "lucide/dist/esm/createElement.mjs";
 import Activity from "lucide/dist/esm/icons/activity.mjs";
+import ChevronDown from "lucide/dist/esm/icons/chevron-down.mjs";
+import ChevronRight from "lucide/dist/esm/icons/chevron-right.mjs";
 
 import type { RendererSettingsLocale } from "./settings/localization.js";
 
@@ -24,6 +34,33 @@ export interface RendererUsageControl {
   onOpen: (() => void) | null;
   dispose(): void;
   place(anchor: HTMLElement | null): boolean;
+}
+
+const SUBAGENT_PREF_KEY = "codexhost.usagePopover.includeSubagents";
+
+interface RendererUsageControlState {
+  usage: ThreadUsageSnapshot | null;
+  subagentRollup: ThreadUsageSubagentRollup | null;
+  includeSubagents: boolean;
+  breakdownExpanded: boolean;
+}
+
+const controlStates = new WeakMap<RendererUsageControl, RendererUsageControlState>();
+
+function readIncludeSubagentsPreference(): boolean {
+  try {
+    return window.localStorage.getItem(SUBAGENT_PREF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeIncludeSubagentsPreference(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(SUBAGENT_PREF_KEY, enabled ? "1" : "0");
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
 }
 
 interface RendererUsageMessages {
@@ -51,6 +88,13 @@ interface RendererUsageMessages {
   readonly threadUsageDetails: string;
   readonly tokensSummary: string;
   readonly tokensPerSecond: string;
+  readonly includeSubagents: string;
+  readonly breakdownLabel: string;
+  readonly thisSession: string;
+  readonly untitledSubagent: string;
+  readonly incompleteSubagents: string;
+  readonly incompleteNotice: string;
+  readonly incompleteBadge: string;
 }
 
 const ENGLISH_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
@@ -79,6 +123,13 @@ const ENGLISH_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
   threadUsageDetails: "Thread Usage details",
   tokensSummary: "tokens",
   tokensPerSecond: "tok/s",
+  includeSubagents: "Include subagents",
+  breakdownLabel: "Breakdown (self + {count} subagents)",
+  thisSession: "This session",
+  untitledSubagent: "Subagent",
+  incompleteSubagents: "Incomplete: {count} subagent(s) missing or partial",
+  incompleteNotice: "Incomplete totals (some usage or pricing is missing)",
+  incompleteBadge: "Incomplete",
 });
 
 const CHINESE_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
@@ -106,6 +157,13 @@ const CHINESE_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
   threadUsageDetails: "对话用量详情",
   tokensSummary: "Token",
   tokensPerSecond: "tok/s",
+  includeSubagents: "包含子代理",
+  breakdownLabel: "明细（当前会话 + {count} 个子代理）",
+  thisSession: "当前会话",
+  untitledSubagent: "子代理",
+  incompleteSubagents: "统计不完整：{count} 个子代理用量或价格缺失",
+  incompleteNotice: "统计不完整（部分用量或价格缺失）",
+  incompleteBadge: "不完整",
 });
 
 export function rendererUsageMessages(locale: RendererSettingsLocale): RendererUsageMessages {
@@ -250,7 +308,19 @@ export function formatRendererPlanWindow(
 }
 
 /** Whether a snapshot contains anything useful for the left Usage popover. */
-export function rendererUsageHasDisplayData(usage: ThreadUsageSnapshot | null): boolean {
+export function rendererUsageHasDisplayData(
+  usage: ThreadUsageSnapshot | null,
+  subagentRollup: ThreadUsageSubagentRollup | null = null,
+): boolean {
+  if (
+    subagentRollup &&
+    (subagentRollup.totalCostUsd !== undefined ||
+      subagentRollup.totalTokens !== undefined ||
+      subagentRollup.inputTokens !== undefined ||
+      subagentRollup.outputTokens !== undefined)
+  ) {
+    return true;
+  }
   return (
     usage?.cacheHitRatePercent !== undefined ||
     usage?.sessionCacheHitRatePercent !== undefined ||
@@ -373,18 +443,104 @@ function addGroup(parent: HTMLElement, label: string, rows: readonly DetailRow[]
   }
 }
 
+function formatRollupCost(costUsd: number, lowerBound: boolean): string {
+  const formatted = formatRendererCost(costUsd);
+  return lowerBound ? `≥${formatted}` : formatted;
+}
+
+function shortSubagentLabel(entry: ThreadSubagentUsageEntry, fallback: string): string {
+  if (entry.title) return entry.title;
+  const tail = entry.threadId.slice(-6);
+  return tail ? `${fallback} · ${tail}` : fallback;
+}
+
+function formatContributionSummary(
+  item: {
+    readonly totalCostUsd?: number | undefined;
+    readonly totalTokens?: number | undefined;
+    readonly unpricedModels?: readonly string[] | undefined;
+    readonly incomplete?: boolean | undefined;
+  },
+  messages: RendererUsageMessages,
+): string {
+  const parts: string[] = [];
+  if (item.totalCostUsd !== undefined) {
+    parts.push(
+      formatRollupCost(item.totalCostUsd, Boolean(item.incomplete || item.unpricedModels?.length)),
+    );
+  }
+  if (item.totalTokens !== undefined) {
+    parts.push(formatRendererTokenCount(item.totalTokens));
+  }
+  if (parts.length === 0) return item.incomplete ? messages.incompleteBadge : "-";
+  return parts.join(" · ");
+}
+
 function renderDetails(
-  popover: HTMLDivElement,
+  control: RendererUsageControl,
   usage: ThreadUsageSnapshot | null,
+  subagentRollup: ThreadUsageSubagentRollup | null,
+  state: RendererUsageControlState,
   messages: RendererUsageMessages,
   locale: RendererSettingsLocale,
 ): void {
+  const popover = control.popover;
+  const active = document.activeElement;
+  let restoreFocusSelector: string | null = null;
+  if (active instanceof HTMLElement && popover.contains(active)) {
+    if (active.hasAttribute("data-codexhost-usage-subagents-toggle")) {
+      restoreFocusSelector = "[data-codexhost-usage-subagents-toggle]";
+    } else if (active.hasAttribute("data-codexhost-usage-breakdown-toggle")) {
+      restoreFocusSelector = "[data-codexhost-usage-breakdown-toggle]";
+    }
+  }
+  const previousBreakdownScrollTop =
+    popover.querySelector<HTMLElement>("[data-codexhost-usage-breakdown]")?.scrollTop ?? null;
   popover.replaceChildren();
+  const header = document.createElement("div");
+  header.style.display = "flex";
+  header.style.alignItems = "center";
+  header.style.justifyContent = "space-between";
+  header.style.gap = "8px";
+  header.style.marginBottom = "6px";
+
   const heading = document.createElement("div");
   heading.textContent = messages.usage;
   heading.style.fontWeight = "600";
-  heading.style.marginBottom = "6px";
-  popover.append(heading);
+  header.append(heading);
+
+  const includeActive = state.includeSubagents && subagentRollup !== null;
+
+  if (subagentRollup !== null) {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.dataset.codexhostUsageSubagentsToggle = "";
+    toggle.setAttribute("aria-pressed", state.includeSubagents ? "true" : "false");
+    toggle.textContent = `${messages.includeSubagents} (${subagentRollup.subagentCount})`;
+    toggle.style.fontSize = "11px";
+    toggle.style.lineHeight = "16px";
+    toggle.style.padding = "2px 7px";
+    toggle.style.borderRadius = "999px";
+    toggle.style.cursor = "pointer";
+    toggle.style.fontVariantNumeric = "tabular-nums";
+    toggle.style.border = state.includeSubagents
+      ? "1px solid color-mix(in srgb, currentColor 28%, transparent)"
+      : "1px solid color-mix(in srgb, currentColor 16%, transparent)";
+    toggle.style.backgroundColor = state.includeSubagents
+      ? "color-mix(in srgb, currentColor 12%, transparent)"
+      : "transparent";
+    toggle.style.color = state.includeSubagents
+      ? "currentColor"
+      : "color-mix(in srgb, currentColor 68%, transparent)";
+    toggle.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.includeSubagents = !state.includeSubagents;
+      writeIncludeSubagentsPreference(state.includeSubagents);
+      renderRendererUsageControl(control, state.usage, control.locale, state.subagentRollup);
+    });
+    header.append(toggle);
+  }
+  popover.append(header);
 
   if (usage?.contextUsagePercent !== undefined) {
     addContextRow(
@@ -409,7 +565,7 @@ function renderDetails(
   }
 
   const session: DetailRow[] = [];
-  if (usage?.totalCostUsd !== undefined) {
+  if (!includeActive && usage?.totalCostUsd !== undefined) {
     const unpriced = usage.unpricedModels?.length
       ? `${messages.unpricedModels}${usage.unpricedModels.join(", ")}`
       : undefined;
@@ -461,25 +617,158 @@ function renderDetails(
   const tokens: DetailRow[] = [];
   const count = (value: number | undefined) =>
     value === undefined ? "-" : formatRendererTokenCount(value);
-  if (usage?.inputTokens !== undefined || usage?.outputTokens !== undefined) {
+  const tokenSource = includeActive ? subagentRollup : usage;
+  if (includeActive && subagentRollup.totalCostUsd !== undefined) {
+    const notes: string[] = [];
+    if (subagentRollup.unpricedModels?.length) {
+      notes.push(`${messages.unpricedModels}${subagentRollup.unpricedModels.join(", ")}`);
+    }
+    if (subagentRollup.incomplete) {
+      notes.push(
+        subagentRollup.incompleteSubagentCount && subagentRollup.incompleteSubagentCount > 0
+          ? messages.incompleteSubagents.replace(
+              "{count}",
+              String(subagentRollup.incompleteSubagentCount),
+            )
+          : messages.incompleteNotice,
+      );
+    }
+    tokens.push([
+      messages.sessionCostEstimate,
+      formatRollupCost(
+        subagentRollup.totalCostUsd,
+        Boolean(subagentRollup.incomplete || subagentRollup.unpricedModels?.length),
+      ),
+      notes.length > 0 ? notes.join(" · ") : undefined,
+    ]);
+  }
+  if (tokenSource?.inputTokens !== undefined || tokenSource?.outputTokens !== undefined) {
     tokens.push([
       messages.inputOutput,
-      `${count(usage.inputTokens)} / ${count(usage.outputTokens)}`,
+      `${count(tokenSource.inputTokens)} / ${count(tokenSource.outputTokens)}`,
     ]);
   }
   // Cache writes appear only when a Harness reports some; many never do.
-  if (usage?.cacheWriteInputTokens !== undefined && usage.cacheWriteInputTokens > 0) {
+  if (tokenSource?.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0) {
     tokens.push([
       messages.cacheReadWrite,
-      `${count(usage.cachedInputTokens)} / ${count(usage.cacheWriteInputTokens)}`,
+      `${count(tokenSource.cachedInputTokens)} / ${count(tokenSource.cacheWriteInputTokens)}`,
     ]);
-  } else if (usage?.cachedInputTokens !== undefined) {
-    tokens.push([messages.cacheRead, count(usage.cachedInputTokens)]);
+  } else if (tokenSource?.cachedInputTokens !== undefined) {
+    tokens.push([messages.cacheRead, count(tokenSource.cachedInputTokens)]);
   }
-  if (usage?.totalTokens !== undefined) {
-    tokens.push([messages.totalTokens, formatRendererTokenCount(usage.totalTokens)]);
+  if (tokenSource?.totalTokens !== undefined) {
+    tokens.push([messages.totalTokens, formatRendererTokenCount(tokenSource.totalTokens)]);
   }
   addGroup(popover, messages.tokensGroup, tokens);
+
+  if (includeActive && subagentRollup) {
+    if (subagentRollup.totalCostUsd === undefined && subagentRollup.incomplete) {
+      addNote(
+        popover,
+        subagentRollup.incompleteSubagentCount && subagentRollup.incompleteSubagentCount > 0
+          ? messages.incompleteSubagents.replace(
+              "{count}",
+              String(subagentRollup.incompleteSubagentCount),
+            )
+          : messages.incompleteNotice,
+      );
+    }
+    const disclosure = document.createElement("button");
+    disclosure.type = "button";
+    disclosure.dataset.codexhostUsageBreakdownToggle = "";
+    disclosure.setAttribute("aria-expanded", state.breakdownExpanded ? "true" : "false");
+    disclosure.style.display = "flex";
+    disclosure.style.alignItems = "center";
+    disclosure.style.gap = "4px";
+    disclosure.style.width = "100%";
+    disclosure.style.marginTop = "8px";
+    disclosure.style.padding = "4px 0";
+    disclosure.style.border = "0";
+    disclosure.style.borderTop = "1px solid color-mix(in srgb, currentColor 12%, transparent)";
+    disclosure.style.background = "transparent";
+    disclosure.style.color = "color-mix(in srgb, currentColor 72%, transparent)";
+    disclosure.style.font = "inherit";
+    disclosure.style.fontSize = "11.5px";
+    disclosure.style.fontWeight = "500";
+    disclosure.style.cursor = "pointer";
+    disclosure.style.textAlign = "left";
+    disclosure.append(
+      createElement(state.breakdownExpanded ? ChevronDown : ChevronRight, {
+        width: 13,
+        height: 13,
+        "aria-hidden": "true",
+      }),
+      document.createTextNode(
+        messages.breakdownLabel.replace("{count}", String(subagentRollup.subagentCount)),
+      ),
+    );
+    disclosure.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.breakdownExpanded = !state.breakdownExpanded;
+      renderRendererUsageControl(control, state.usage, control.locale, state.subagentRollup);
+    });
+    popover.append(disclosure);
+
+    if (state.breakdownExpanded) {
+      const list = document.createElement("div");
+      list.dataset.codexhostUsageBreakdown = "";
+      list.style.display = "grid";
+      list.style.gap = "3px";
+      list.style.marginTop = "4px";
+      list.style.maxHeight = "180px";
+      list.style.overflowY = "auto";
+
+      const addBreakdownRow = (label: string, value: string, depth: number, title?: string) => {
+        const row = document.createElement("div");
+        row.style.display = "grid";
+        row.style.gridTemplateColumns = "minmax(0, 1fr) auto";
+        row.style.gap = "10px";
+        row.style.fontSize = "11.5px";
+        row.style.padding = "2px 0";
+        if (depth > 0) row.style.paddingLeft = `${Math.min(5, depth) * 10}px`;
+        const left = document.createElement("span");
+        left.textContent = label;
+        if (title) left.title = title;
+        left.style.minWidth = "0";
+        left.style.overflow = "hidden";
+        left.style.textOverflow = "ellipsis";
+        left.style.whiteSpace = "nowrap";
+        left.style.color =
+          depth === 0 ? "currentColor" : "color-mix(in srgb, currentColor 72%, transparent)";
+        const right = document.createElement("span");
+        right.textContent = value;
+        right.style.fontVariantNumeric = "tabular-nums";
+        right.style.whiteSpace = "nowrap";
+        right.style.color = "color-mix(in srgb, currentColor 82%, transparent)";
+        row.append(left, right);
+        list.append(row);
+      };
+
+      addBreakdownRow(
+        messages.thisSession,
+        formatContributionSummary(subagentRollup.self, messages),
+        0,
+      );
+      for (const sub of subagentRollup.subagents) {
+        const name = shortSubagentLabel(sub, messages.untitledSubagent);
+        addBreakdownRow(
+          name,
+          formatContributionSummary(sub, messages),
+          sub.depth,
+          `${name} (${sub.threadId})`,
+        );
+      }
+      popover.append(list);
+      if (previousBreakdownScrollTop !== null) {
+        list.scrollTop = previousBreakdownScrollTop;
+      }
+    }
+  }
+
+  if (restoreFocusSelector) {
+    popover.querySelector<HTMLElement>(restoreFocusSelector)?.focus({ preventScroll: true });
+  }
 }
 
 function popoverIsOpen(popover: HTMLDivElement): boolean {
@@ -678,22 +967,46 @@ export function renderRendererUsageControl(
   control: RendererUsageControl,
   usage: ThreadUsageSnapshot | null,
   locale: RendererSettingsLocale = control.locale,
+  subagentRollup: ThreadUsageSubagentRollup | null = null,
 ): boolean {
   control.locale = locale;
+  let state = controlStates.get(control);
+  if (!state) {
+    state = {
+      usage,
+      subagentRollup,
+      includeSubagents: readIncludeSubagentsPreference(),
+      breakdownExpanded: false,
+    };
+    controlStates.set(control, state);
+  } else {
+    state.usage = usage;
+    state.subagentRollup = subagentRollup;
+  }
   const messages = rendererUsageMessages(locale);
   control.popover.setAttribute("aria-label", messages.threadUsageDetails);
+  const includeActive = state.includeSubagents && subagentRollup !== null;
   const cacheHitRatePercent = usage?.cacheHitRatePercent;
   const outputTokensPerSecond = usage?.outputTokensPerSecond;
-  const totalCostUsd = usage?.totalCostUsd;
+  const effectiveCostText =
+    includeActive && subagentRollup.totalCostUsd !== undefined
+      ? formatRollupCost(
+          subagentRollup.totalCostUsd,
+          Boolean(subagentRollup.incomplete || subagentRollup.unpricedModels?.length),
+        )
+      : usage && usage.totalCostUsd !== undefined
+        ? formatUsageCost({ ...usage, totalCostUsd: usage.totalCostUsd })
+        : null;
+  const tokenSource = includeActive ? subagentRollup : usage;
   const hasContext =
     usage?.contextUsedTokens !== undefined && usage.contextWindowTokens !== undefined;
   const hasTokenUsage =
-    usage?.totalTokens !== undefined ||
-    usage?.inputTokens !== undefined ||
-    usage?.cachedInputTokens !== undefined ||
-    usage?.cacheWriteInputTokens !== undefined ||
-    usage?.outputTokens !== undefined;
-  const visible = rendererUsageHasDisplayData(usage);
+    tokenSource?.totalTokens !== undefined ||
+    tokenSource?.inputTokens !== undefined ||
+    tokenSource?.cachedInputTokens !== undefined ||
+    tokenSource?.cacheWriteInputTokens !== undefined ||
+    tokenSource?.outputTokens !== undefined;
+  const visible = rendererUsageHasDisplayData(usage, subagentRollup);
   control.root.style.display = visible ? "inline-flex" : "none";
   if (!visible) {
     closePopover(control);
@@ -710,7 +1023,7 @@ export function renderRendererUsageControl(
       : usage?.apiOutputTokensPerSecond !== undefined
         ? `API ${formatRendererTokenRate(usage.apiOutputTokensPerSecond, locale)}`
         : null,
-    usage && totalCostUsd !== undefined ? formatUsageCost({ ...usage, totalCostUsd }) : null,
+    effectiveCostText,
   ].filter((value): value is string => value !== null);
   const contextPercent = usage?.contextUsagePercent;
   if (contextPercent !== undefined && summary.length === 0) summary.push(messages.usage);
@@ -724,12 +1037,12 @@ export function renderRendererUsageControl(
       formatRendererContextSummary(usage.contextUsedTokens ?? 0, usage.contextWindowTokens),
     );
   }
-  if (summary.length === 0 && usage?.totalTokens !== undefined) {
-    summary.push(`${formatRendererTokenCount(usage.totalTokens)} ${messages.tokensSummary}`);
+  if (summary.length === 0 && tokenSource?.totalTokens !== undefined) {
+    summary.push(`${formatRendererTokenCount(tokenSource.totalTokens)} ${messages.tokensSummary}`);
   }
   if (summary.length === 0 && hasTokenUsage) {
     summary.push(
-      `${formatRendererTokenCount((usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0))} ${messages.tokensSummary}`,
+      `${formatRendererTokenCount((tokenSource?.inputTokens ?? 0) + (tokenSource?.outputTokens ?? 0))} ${messages.tokensSummary}`,
     );
   }
   const compactSummary = summary.join(" · ") || messages.usage;
@@ -741,6 +1054,42 @@ export function renderRendererUsageControl(
   control.trigger.setAttribute("aria-label", accessibleSummary);
   control.trigger.title = accessibleSummary;
   control.label.textContent = compactSummary;
-  renderDetails(control.popover, usage, messages, locale);
+  renderDetails(control, usage, subagentRollup, state, messages, locale);
   return true;
+}
+
+const subagentInspectUnsupportedManagers = new WeakSet<object>();
+
+/**
+ * Calls `codexhost/thread/usage/inspect` and transparently falls back to legacy params when an
+ * older Host rejects the optional `includeSubagents` field with `-32602`.
+ */
+export async function sendRendererThreadUsageInspect(
+  manager: { sendRequest(method: string, params: unknown): Promise<unknown> },
+  method: string,
+  input: ThreadUsageInspectionParams,
+): Promise<ThreadUsageInspection> {
+  const omitSubagents = (value: ThreadUsageInspectionParams): ThreadUsageInspectionParams => {
+    const { includeSubagents: _omit, ...rest } = value;
+    void _omit;
+    return rest;
+  };
+  const params = threadUsageInspectionParamsSchema.parse(
+    subagentInspectUnsupportedManagers.has(manager) ? omitSubagents(input) : input,
+  );
+  try {
+    return threadUsageInspectionSchema.parse(await manager.sendRequest(method, params));
+  } catch (error) {
+    const invalidParams =
+      (typeof error === "object" && error !== null && "code" in error && error.code === -32602) ||
+      (error instanceof Error && error.message.includes("Invalid Thread Usage inspection params"));
+    if (params.includeSubagents && invalidParams) {
+      const fallback = threadUsageInspectionSchema.parse(
+        await manager.sendRequest(method, omitSubagents(params)),
+      );
+      subagentInspectUnsupportedManagers.add(manager);
+      return fallback;
+    }
+    throw error;
+  }
 }

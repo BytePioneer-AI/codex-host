@@ -4,6 +4,7 @@ import type {
   HostThreadId,
   ThreadUsageInspection,
   ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
 } from "@codexhost/shared-contracts";
 import type { RendererModelClient } from "./renderer-model-client.js";
 import { threadIdFromComposerModelTarget } from "./versioned-renderer-adapter.js";
@@ -14,7 +15,8 @@ interface ComposerTarget {
   modelTarget: readonly unknown[] | null;
 }
 
-type UsageSnapshot = ThreadUsageInspection["usage" | "accountCredits" | "accountBalance"];
+type UsageSnapshot =
+  ThreadUsageInspection["usage" | "subagentRollup" | "accountCredits" | "accountBalance"];
 
 // RPC snapshots are schema-parsed JSON. Include nested quota windows, balances and indicators.
 function sameUsageSnapshot(previous: UsageSnapshot, next: UsageSnapshot): boolean {
@@ -24,12 +26,14 @@ function sameUsageSnapshot(previous: UsageSnapshot, next: UsageSnapshot): boolea
 
 export interface ComposerUsage {
   usage: ThreadUsageSnapshot | null;
+  subagentRollup: ThreadUsageSubagentRollup | null;
   accountCredits: AccountCreditsSnapshot | null;
   accountBalance: AccountBalanceSnapshot | null;
 }
 
 export function clearComposerUsage(current: ComposerUsage): void {
   current.usage = null;
+  current.subagentRollup = null;
   current.accountCredits = null;
   current.accountBalance = null;
 }
@@ -38,14 +42,16 @@ export function updateComposerUsage(
   current: ComposerUsage,
   result: ThreadUsageInspection,
 ): boolean {
-  const { usage, accountCredits = null, accountBalance = null } = result;
+  const { usage, subagentRollup = null, accountCredits = null, accountBalance = null } = result;
   if (
     sameUsageSnapshot(current.usage, usage) &&
+    sameUsageSnapshot(current.subagentRollup, subagentRollup) &&
     sameUsageSnapshot(current.accountCredits, accountCredits) &&
     sameUsageSnapshot(current.accountBalance, accountBalance)
   )
     return false;
   current.usage = usage;
+  current.subagentRollup = subagentRollup;
   current.accountCredits = accountCredits;
   current.accountBalance = accountBalance;
   return true;

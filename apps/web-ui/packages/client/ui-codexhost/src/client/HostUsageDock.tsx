@@ -40,6 +40,15 @@ import {
   subscribeLiveQuota,
 } from "./live-quota-store.ts";
 import type { CodexHostUsageProjection, HostAccountCredits, HostThreadUsage } from "./usage.ts";
+import type { ThreadUsageSubagentRollup } from "@codexhost/shared-contracts";
+import {
+  formatRollupCostText,
+  HostUsageSubagentBreakdown,
+  readIncludeSubagentsPref,
+  rollupIncompleteNote,
+  UsagePopoverHeader,
+  writeIncludeSubagentsPref,
+} from "./HostUsageSubagentBreakdown.tsx";
 import css from "./HostUsageDock.module.css";
 
 type HostUsageDockProps = PropsLocale<"codexhostImport"> & { useProjection: UseProjection };
@@ -148,30 +157,46 @@ function quotaValue(used: number | undefined, limit: number | undefined, unit?: 
   return `${decimal(used, 2)} / ${decimal(limit, 2)}${unit ? ` ${unit}` : ""}`;
 }
 
-function summaryParts(usage: HostThreadUsage | null, t: Translate): string[] {
-  if (usage === null) return [];
+function summaryParts(
+  usage: HostThreadUsage | null,
+  rollup: ThreadUsageSubagentRollup | undefined,
+  t: Translate,
+): string[] {
+  const effectiveCost = rollup
+    ? formatRollupCostText(
+        rollup.totalCostUsd,
+        Boolean(rollup.incomplete || rollup.unpricedModels?.length),
+      )
+    : usage !== null
+      ? cost(usage)
+      : null;
+  if (usage === null && !rollup) return [];
   const result = [
-    usage.cacheHitRatePercent === undefined
+    usage?.cacheHitRatePercent === undefined
       ? null
       : `${t("usage.cache.short")} ${percent(usage.cacheHitRatePercent)}`,
-    usage.outputTokensPerSecond !== undefined
+    usage?.outputTokensPerSecond !== undefined
       ? tokenRate(usage.outputTokensPerSecond, t)
-      : usage.apiOutputTokensPerSecond !== undefined
+      : usage?.apiOutputTokensPerSecond !== undefined
         ? `API ${tokenRate(usage.apiOutputTokensPerSecond, t)}`
         : null,
-    cost(usage),
+    effectiveCost,
   ].filter((value): value is string => value !== null);
   if (result.length > 0) return result;
-  if (usage.sessionOutputTokensPerSecond !== undefined)
+  if (usage?.sessionOutputTokensPerSecond !== undefined)
     return [tokenRate(usage.sessionOutputTokensPerSecond, t)];
-  if (usage.totalTokens !== undefined)
-    return [`${tokenCount(usage.totalTokens)} ${t("usage.unit.tokens")}`];
-  const context = contextPercent(usage);
+  const totalTokens = rollup ? rollup.totalTokens : usage?.totalTokens;
+  if (totalTokens !== undefined) return [`${tokenCount(totalTokens)} ${t("usage.unit.tokens")}`];
+  const context = usage ? contextPercent(usage) : undefined;
   if (context !== undefined) return [`${t("usage.context")}: ${percent(context)}`];
   return [];
 }
 
-function usageGroups(usage: HostThreadUsage | null, t: Translate): DetailGroup[] {
+function usageGroups(
+  usage: HostThreadUsage | null,
+  rollup: ThreadUsageSubagentRollup | undefined,
+  t: Translate,
+): DetailGroup[] {
   const groups: DetailGroup[] = [];
   if (usage !== null) {
     const speed: DetailRow[] = [];
@@ -211,35 +236,53 @@ function usageGroups(usage: HostThreadUsage | null, t: Translate): DetailGroup[]
     if (usage.totalCredits !== undefined)
       session.push({ label: t("usage.credits"), value: credits(usage.totalCredits, t) });
     if (session.length) groups.push({ label: t("usage.group.session"), rows: session });
+  }
 
+  const tokenSource = rollup ?? usage;
+  if (tokenSource !== null) {
     const tokens: DetailRow[] = [];
-    const formattedCost = cost(usage);
-    if (formattedCost !== null)
-      tokens.push({
-        label: usage.costSource === "publicPrice" ? t("usage.cost.estimate") : t("usage.cost"),
-        value: formattedCost,
-        ...(usage.unpricedModels?.length
-          ? { note: `${t("usage.unpriced")}: ${usage.unpricedModels.join(", ")}` }
-          : {}),
-      });
-    if (usage.inputTokens !== undefined || usage.outputTokens !== undefined)
-      tokens.push({
-        label: t("usage.tokens.io"),
-        value: `${usage.inputTokens === undefined ? "—" : tokenCount(usage.inputTokens)} / ${usage.outputTokens === undefined ? "—" : tokenCount(usage.outputTokens)}`,
-      });
-    if (usage.cachedInputTokens !== undefined || usage.cacheWriteInputTokens !== undefined)
+    const formattedCost = rollup
+      ? formatRollupCostText(
+          rollup.totalCostUsd,
+          Boolean(rollup.incomplete || rollup.unpricedModels?.length),
+        )
+      : usage !== null
+        ? cost(usage)
+        : null;
+    if (formattedCost !== null) {
+      const note = rollup
+        ? rollupIncompleteNote(rollup, t)
+        : usage?.unpricedModels?.length
+          ? `${t("usage.unpriced")}: ${usage.unpricedModels.join(", ")}`
+          : undefined;
       tokens.push({
         label:
-          usage.cacheWriteInputTokens !== undefined && usage.cacheWriteInputTokens > 0
+          tokenSource.costSource === "publicPrice" ? t("usage.cost.estimate") : t("usage.cost"),
+        value: formattedCost,
+        ...(note ? { note } : {}),
+      });
+    }
+    if (tokenSource.inputTokens !== undefined || tokenSource.outputTokens !== undefined)
+      tokens.push({
+        label: t("usage.tokens.io"),
+        value: `${tokenSource.inputTokens === undefined ? "—" : tokenCount(tokenSource.inputTokens)} / ${tokenSource.outputTokens === undefined ? "—" : tokenCount(tokenSource.outputTokens)}`,
+      });
+    if (
+      tokenSource.cachedInputTokens !== undefined ||
+      tokenSource.cacheWriteInputTokens !== undefined
+    )
+      tokens.push({
+        label:
+          tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0
             ? t("usage.tokens.cacheReadWrite")
             : t("usage.tokens.cacheRead"),
         value:
-          usage.cacheWriteInputTokens !== undefined && usage.cacheWriteInputTokens > 0
-            ? `${usage.cachedInputTokens === undefined ? "—" : tokenCount(usage.cachedInputTokens)} / ${tokenCount(usage.cacheWriteInputTokens)}`
-            : tokenCount(usage.cachedInputTokens ?? 0),
+          tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0
+            ? `${tokenSource.cachedInputTokens === undefined ? "—" : tokenCount(tokenSource.cachedInputTokens)} / ${tokenCount(tokenSource.cacheWriteInputTokens)}`
+            : tokenCount(tokenSource.cachedInputTokens ?? 0),
       });
-    if (usage.totalTokens !== undefined)
-      tokens.push({ label: t("usage.tokens.total"), value: tokenCount(usage.totalTokens) });
+    if (tokenSource.totalTokens !== undefined)
+      tokens.push({ label: t("usage.tokens.total"), value: tokenCount(tokenSource.totalTokens) });
     if (tokens.length) groups.push({ label: t("usage.group.tokens"), rows: tokens });
   }
   return groups;
@@ -741,8 +784,19 @@ function HostUsageDockBody({
   t: Translate;
 }) {
   const usage = projection?.usage ?? null;
+  const subagentRollup = projection?.subagentRollup;
   const projectedAccount = projection?.accountCredits;
   const projectedBalance = projection?.accountBalance;
+  const [includeSubagents, setIncludeSubagents] = useState<boolean>(readIncludeSubagentsPref);
+  const [breakdownExpanded, setBreakdownExpanded] = useState(false);
+  const activeRollup = includeSubagents ? subagentRollup : undefined;
+  const handleToggleIncludeSubagents = useCallback(() => {
+    setIncludeSubagents((prev) => {
+      const next = !prev;
+      writeIncludeSubagentsPref(next);
+      return next;
+    });
+  }, []);
   const harnessId = harness?.id;
   const harnessName = harness?.name;
   const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(() =>
@@ -927,8 +981,8 @@ function HostUsageDockBody({
         }
       });
   }, [harnessName, resetPhase, t]);
-  const summary = useMemo(() => summaryParts(usage, t), [usage, t]);
-  const groups = useMemo(() => usageGroups(usage, t), [usage, t]);
+  const summary = useMemo(() => summaryParts(usage, activeRollup, t), [usage, activeRollup, t]);
+  const groups = useMemo(() => usageGroups(usage, activeRollup, t), [usage, activeRollup, t]);
   const quotas = useMemo(() => quotaGroups(usage, account, t, nowMs), [usage, account, t, nowMs]);
   const firstScopedIndex = useMemo(
     () => quotas.findIndex((group) => group.title !== undefined),
@@ -945,7 +999,16 @@ function HostUsageDockBody({
   const quotaFooterText = creditBalanceText ?? accountBalanceText;
   const quotaFooterLabel = creditBalanceText ? t("usage.creditBalance") : t("opsStrip.balance");
   const hasContext = usage !== null && contextPercent(usage) !== undefined;
-  const summaryText = summary.join(" · ");
+  const summaryText =
+    summary.length > 0
+      ? summary.join(" · ")
+      : subagentRollup !== undefined
+        ? activeRollup !== undefined
+          ? t("usage.subagents.incompleteBadge")
+          : t("usage.title")
+        : "";
+  const hasUsageControl =
+    (summary.length > 0 && (groups.length > 0 || hasContext)) || subagentRollup !== undefined;
   const hasQuotaControl = Boolean(primary || quotaFooterText);
   return (
     <>
@@ -1087,16 +1150,29 @@ function HostUsageDockBody({
         </UsagePopover>
       )}
       <ComposerIndicators indicators={indicators} t={t} />
-      {summary.length > 0 && (groups.length > 0 || hasContext) && (
+      {hasUsageControl && (
         <UsagePopover
           stat="codexhost-usage"
           label={`${t("usage.title")}: ${summaryText}`}
           title={t("usage.details")}
           trigger={<span className={css.label}>{summaryText}</span>}
         >
-          <header>{t("usage.title")}</header>
+          <UsagePopoverHeader
+            subagentRollup={subagentRollup}
+            includeSubagents={includeSubagents}
+            onToggle={handleToggleIncludeSubagents}
+            t={t}
+          />
           <ContextSummary usage={usage} t={t} />
           <DetailGroups groups={groups} />
+          {activeRollup && (
+            <HostUsageSubagentBreakdown
+              rollup={activeRollup}
+              expanded={breakdownExpanded}
+              onToggleExpand={() => setBreakdownExpanded((prev) => !prev)}
+              t={t}
+            />
+          )}
         </UsagePopover>
       )}
     </>

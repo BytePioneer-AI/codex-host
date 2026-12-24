@@ -1,4 +1,6 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 
 import {
   formatRendererContextSummary,
@@ -10,8 +12,11 @@ import {
   formatRendererPlanWindow,
   formatRendererTokenCount,
   formatRendererTokenRate,
+  mountRendererUsageControl,
+  renderRendererUsageControl,
   rendererUsageHasDisplayData,
   rendererUsageMessages,
+  sendRendererThreadUsageInspect,
 } from "../src/renderer-usage-control.js";
 
 describe("Renderer Usage localization", () => {
@@ -139,5 +144,167 @@ describe("Renderer Usage compact formats", () => {
     expect(formatRendererCost(12.232)).toBe("$12.23");
     expect(formatRendererCost(0.217)).toBe("$0.217");
     expect(formatRendererCacheHitRate(96.54)).toBe("96.5%");
+  });
+});
+
+describe("Renderer Usage subagent rollup toggle and breakdown", () => {
+  it("toggles rolled-up tokens and cost while keeping context, CH, TPS, and TTFT on the current session", () => {
+    window.localStorage.removeItem("codexhost.usagePopover.includeSubagents");
+    const control = mountRendererUsageControl("composer-subagent-test", "en");
+    document.body.append(control.root);
+    try {
+      const usage = {
+        inputTokens: 100_000,
+        cachedInputTokens: 80_000,
+        outputTokens: 20_000,
+        totalTokens: 120_000,
+        totalCostUsd: 10,
+        costSource: "publicPrice" as const,
+        cacheHitRatePercent: 95,
+        outputTokensPerSecond: 120,
+        timeToFirstOutputMs: 420,
+        contextUsedTokens: 40_000,
+        contextWindowTokens: 100_000,
+      };
+      const rollup = {
+        subagentCount: 2,
+        inputTokens: 180_000,
+        cachedInputTokens: 120_000,
+        outputTokens: 40_000,
+        totalTokens: 220_000,
+        totalCostUsd: 18,
+        costSource: "publicPrice" as const,
+        incomplete: false,
+        self: {
+          inputTokens: 100_000,
+          outputTokens: 20_000,
+          totalTokens: 120_000,
+          totalCostUsd: 10,
+          costSource: "publicPrice" as const,
+        },
+        subagents: [
+          {
+            threadId: "sub-a",
+            parentThreadId: "root",
+            depth: 1,
+            title: "Subagent A",
+            inputTokens: 50_000,
+            outputTokens: 12_000,
+            totalTokens: 62_000,
+            totalCostUsd: 5,
+            costSource: "publicPrice" as const,
+          },
+          {
+            threadId: "sub-b",
+            parentThreadId: "sub-a",
+            depth: 2,
+            title: "Subagent B",
+            inputTokens: 30_000,
+            outputTokens: 8_000,
+            totalTokens: 38_000,
+            totalCostUsd: 3,
+            costSource: "publicPrice" as const,
+          },
+        ],
+      };
+
+      renderRendererUsageControl(control, usage, "en", rollup);
+      control.trigger.click();
+      // jsdom does not implement `:popover-open`, so simulate an open popover's visibility for focus tests.
+      control.popover.style.display = "block";
+      expect(control.label.textContent).toBe("CH 95% · 120 tok/s · $10.00");
+      const toggle = control.popover.querySelector<HTMLButtonElement>(
+        "[data-codexhost-usage-subagents-toggle]",
+      );
+      expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+
+      toggle!.focus();
+      toggle!.click();
+      expect(document.activeElement).toBe(
+        control.popover.querySelector("[data-codexhost-usage-subagents-toggle]"),
+      );
+      expect(control.label.textContent).toBe("CH 95% · 120 tok/s · $18.00");
+      expect(control.popover.textContent).toContain("40% / 100K");
+      expect(control.popover.textContent).toContain("120 tok/s");
+      expect(control.popover.textContent).toContain("420ms");
+      expect(control.popover.textContent).toContain("220K");
+
+      const breakdownToggle = control.popover.querySelector<HTMLButtonElement>(
+        "[data-codexhost-usage-breakdown-toggle]",
+      );
+      expect(breakdownToggle?.getAttribute("aria-expanded")).toBe("false");
+      breakdownToggle!.focus();
+      breakdownToggle!.click();
+      expect(document.activeElement).toBe(
+        control.popover.querySelector("[data-codexhost-usage-breakdown-toggle]"),
+      );
+      const breakdown = control.popover.querySelector<HTMLElement>(
+        "[data-codexhost-usage-breakdown]",
+      );
+      expect(breakdown?.textContent).toContain("This session");
+      expect(breakdown?.textContent).toContain("$10.00");
+      expect(breakdown?.textContent).toContain("Subagent A");
+      expect(breakdown?.textContent).toContain("$5.00");
+      expect(breakdown?.textContent).toContain("Subagent B");
+      expect(breakdown?.textContent).toContain("$3.00");
+      breakdown!.scrollTop = 42;
+
+      renderRendererUsageControl(control, usage, "en", {
+        ...rollup,
+        totalCostUsd: 15,
+        incomplete: true,
+        incompleteSubagentCount: 1,
+        unpricedModels: ["mystery-model"],
+      });
+      expect(
+        control.popover.querySelector<HTMLElement>("[data-codexhost-usage-breakdown]")?.scrollTop,
+      ).toBe(42);
+      expect(document.activeElement).toBe(
+        control.popover.querySelector("[data-codexhost-usage-breakdown-toggle]"),
+      );
+      expect(control.label.textContent).toBe("CH 95% · 120 tok/s · ≥$15.00");
+      expect(control.popover.textContent).toContain("Incomplete: 1 subagent(s) missing or partial");
+      expect(control.popover.textContent).toContain("Not priced: mystery-model");
+    } finally {
+      window.localStorage.removeItem("codexhost.usagePopover.includeSubagents");
+      control.dispose();
+    }
+  });
+
+  it("only caches legacy Host fallback after the retry without includeSubagents succeeds", async () => {
+    const calls: unknown[] = [];
+    const modernManager = {
+      async sendRequest(_method: string, params: unknown) {
+        calls.push(params);
+        const record = params as { threadId: string; refresh?: string };
+        if (record.refresh === "exact") {
+          throw Object.assign(
+            new Error("Exact Usage refresh is only available for External Threads"),
+            {
+              code: -32602,
+            },
+          );
+        }
+        return { threadId: record.threadId, usage: null };
+      },
+    };
+    const threadId = hostThreadIdSchema.parse("official-thread");
+    await expect(
+      sendRendererThreadUsageInspect(modernManager, "codexhost/thread/usage/inspect", {
+        threadId,
+        refresh: "exact",
+        includeSubagents: true,
+      }),
+    ).rejects.toThrow(/Exact Usage refresh/);
+
+    await sendRendererThreadUsageInspect(modernManager, "codexhost/thread/usage/inspect", {
+      threadId,
+      includeSubagents: true,
+    });
+    expect(calls).toEqual([
+      { threadId: "official-thread", refresh: "exact", includeSubagents: true },
+      { threadId: "official-thread", refresh: "exact" },
+      { threadId: "official-thread", includeSubagents: true },
+    ]);
   });
 });

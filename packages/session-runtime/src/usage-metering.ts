@@ -73,6 +73,19 @@ export class UsageMeter {
     return this.#metered;
   }
 
+  /** Read-only snapshot of recorded requests and completeness for subagent rollup calculations. */
+  snapshotRequests(): {
+    readonly requests: readonly HostUsageRequest[];
+    readonly complete: boolean;
+    readonly metered: boolean;
+  } {
+    return {
+      requests: [...this.#requests.values()],
+      complete: this.#metered && this.#historyComplete && !this.#invalidRecord,
+      metered: this.#metered,
+    };
+  }
+
   /** Host-observed Turn timing; returns true when a displayed metric changes. */
   observeTurn(event: HostEvent, nowMs = Date.now()): boolean {
     switch (event.type) {

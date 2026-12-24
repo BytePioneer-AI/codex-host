@@ -16,6 +16,9 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 export const loaders = {
   en: () => import("./locales/en.json").then((m) => m.default),
   zh: () => import("./locales/zh.json").then((m) => m.default),
+  ja: () => import("./locales/ja.json").then((m) => m.default),
+  ko: () => import("./locales/ko.json").then((m) => m.default),
+  ru: () => import("./locales/ru.json").then((m) => m.default),
   "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
 } as const;
 // @i18n-loaders-end

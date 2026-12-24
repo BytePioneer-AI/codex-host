@@ -1,0 +1,15 @@
+{
+  "browser.cancel": "Отмена",
+  "browser.create": "Создать",
+  "browser.createIn": "Новая папка в «{name}»",
+  "browser.editPath": "Изменить путь",
+  "browser.folderName": "Имя папки",
+  "browser.home": "Домой",
+  "browser.loading": "Загрузка…",
+  "browser.newFolder": "Новая папка",
+  "browser.open": "Открыть",
+  "browser.showHidden": "Скрытые файлы",
+  "browser.title": "Выбор каталога пространства",
+  "browser.truncated": "Слишком много папок; показана только начальная часть.",
+  "browser.untitledFolder": "Безымянная папка"
+}

@@ -1,0 +1,13 @@
+{
+  "failed": "이 이미지를 표시할 수 없습니다.",
+  "loading": "이미지 불러오는 중...",
+  "preview": "이미지 미리보기: {name}",
+  "title": "이미지",
+  "unsupported": "이미지 미리보기에는 전체 파일 내용이 필요합니다.",
+  "zoomControls": "확대/축소 컨트롤",
+  "zoomFitWidth": "너비에 맞춤",
+  "zoomIn": "확대",
+  "zoomMenu": "확대/축소 비율 선택",
+  "zoomOut": "축소",
+  "zoomValue": "{percent}%"
+}

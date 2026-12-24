@@ -1,0 +1,14 @@
+{
+  "command": "コマンド",
+  "crumbs.aria": "フォルダーナビゲーション",
+  "drill.aria": "フォルダーを参照",
+  "drill.hint": "フォルダーを参照",
+  "drill.key": "Tab",
+  "loading": "読み込み中…",
+  "search.aria": "メニューを検索",
+  "search.empty": "一致項目なし",
+  "search.placeholder": "コマンド、スキル、Session、エージェントを検索…",
+  "skill": "スキル",
+  "subagent": "サブエージェント",
+  "suggestions.aria": "候補の提案"
+}

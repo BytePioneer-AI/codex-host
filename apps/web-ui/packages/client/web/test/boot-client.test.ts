@@ -204,6 +204,43 @@ describe("LocaleRuntime.registerLazy", () => {
     }
   });
 
+  it("maps ja-JP, ko-KR, and ru-RU browser tags to ja, ko, and ru and falls back to en on missing keys", async () => {
+    for (const [tag, expectedId, sampleText] of [
+      ["ja-JP", "ja", "こんにちは"],
+      ["ko-KR", "ko", "안녕하세요"],
+      ["ru-RU", "ru", "Привет"],
+    ] as const) {
+      const ctx = new Context();
+      const locale = new LocaleRuntime(ctx, undefined, { languages: [tag], preference: null });
+      expect(locale.getLocale().active).toBe(expectedId);
+
+      const targetLoader = vi.fn(async () => ({ present: sampleText }));
+      const enLoader = vi.fn(async () => ({
+        present: "Hello",
+        missingInTarget: "English fallback",
+      }));
+      const dispose = locale.registerLazy("intlNs", {
+        [expectedId]: targetLoader,
+        en: enLoader,
+      });
+      await locale.awaitReady();
+
+      expect(targetLoader).toHaveBeenCalledTimes(1);
+      expect(enLoader).not.toHaveBeenCalled();
+
+      const t = locale.bind("intlNs");
+      expect(t("present")).toBe(sampleText);
+      expect(t("missingInTarget")).toBe("missingInTarget");
+      await vi.waitFor(() => {
+        expect(t("missingInTarget")).toBe("English fallback");
+      });
+      expect(enLoader).toHaveBeenCalledTimes(1);
+
+      dispose();
+      await ctx.fiber.dispose();
+    }
+  });
+
   it("self-heals sparse derived dictionaries by loading the fallback locale on key miss", async () => {
     const ctx = new Context();
     const locale = new LocaleRuntime(ctx, undefined, { languages: ["zh-TW"], preference: null });

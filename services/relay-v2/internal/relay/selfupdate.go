@@ -331,6 +331,10 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 	}
 	res := SelfUpdateResult{CurrentVersion: currentVer}
 
+	if opts.ApplyDetached && opts.CheckOnly {
+		return res, errors.New("--apply-detached cannot be used with --check-only")
+	}
+
 	isContainer := opts.IsContainer
 	if isContainer == nil {
 		isContainer = DetectContainerEnvironment
@@ -373,6 +377,12 @@ func RunSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (SelfUpdateResul
 			"self-update",
 			"--service-name",
 			cleanService,
+		}
+		if opts.NoRestart {
+			args = append(args, "--no-restart")
+		}
+		if manifestURL := strings.TrimSpace(opts.ManifestURL); manifestURL != "" {
+			args = append(args, "--manifest-url", manifestURL)
 		}
 		if err := runSystemdRun(ctx, args...); err != nil {
 			return res, fmt.Errorf("launch detached self-update unit %s: %w", unitName, err)

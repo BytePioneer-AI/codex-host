@@ -5088,6 +5088,48 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       /SPKI pin mismatch/i,
     );
 
+    // Non-loopback plaintext http:/ws: URLs must be rejected before sending the access key.
+    for (const insecureUrl of [
+      "http://relay.example.com",
+      "ws://relay.example.com",
+      "http://198.51.100.10:18443",
+      "http://127.example.com",
+    ]) {
+      await assert.rejects(
+        () =>
+          triggerRelayV2RemoteSelfUpdate(insecureUrl, {
+            accessKey: "chrv2_pin_secret",
+          }),
+        /unencrypted connection/i,
+      );
+    }
+
+    // Loopback plaintext http:/ws: remains allowed for local testing.
+    const loopbackHttpSrv = createServer((req, res) => {
+      if (req.url === "/v2/admin/self-update" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "up-to-date",
+            currentVersion: "0.60.0",
+            targetVersion: "0.60.0",
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    loopbackHttpSrv.listen(0, "127.0.0.1");
+    await once(loopbackHttpSrv, "listening");
+    t.after(() => loopbackHttpSrv.close());
+    const loopbackPort = (loopbackHttpSrv.address() as { port: number }).port;
+    const loopbackResult = await triggerRelayV2RemoteSelfUpdate(
+      `ws://127.0.0.1:${String(loopbackPort)}`,
+      { accessKey: "chrv2_pin_secret" },
+    );
+    assert.equal(loopbackResult.status, "up-to-date");
+
     const { data, cleanup } = makeTempDataDir();
     t.after(cleanup);
     const server = createServer();

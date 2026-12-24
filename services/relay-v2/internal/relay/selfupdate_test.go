@@ -845,6 +845,62 @@ func TestSelfUpdateApplyDetachedInvokesSystemdRun(t *testing.T) {
 			t.Fatalf("systemd-run arg[%d] = %q, want %q (all=%v)", i, gotArgs[i], wantArgs[i], gotArgs)
 		}
 	}
+
+	// Forwarding --no-restart and --manifest-url to the detached child unit.
+	gotArgs = nil
+	res, err = RunSelfUpdate(context.Background(), SelfUpdateOptions{
+		CurrentVersion:  "0.59.0",
+		ApplyDetached:   true,
+		NoRestart:       true,
+		ManifestURL:     "https://dl.chost.dev/relay-v2/latest.json",
+		ServiceName:     "codexhost-relay-v2",
+		BinaryPath:      binPath,
+		Stdout:          &stdout,
+		IsContainer:     func() bool { return false },
+		IsSystemdActive: func() bool { return false },
+		RunSystemdRun: func(_ context.Context, args ...string) error {
+			gotArgs = append([]string(nil), args...)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyDetached with forwarded flags returned error: %v", err)
+	}
+	if !res.Detached {
+		t.Fatalf("expected Detached=true, got %+v", res)
+	}
+	wantForwardedArgs := append(append([]string(nil), wantArgs...), "--no-restart", "--manifest-url", "https://dl.chost.dev/relay-v2/latest.json")
+	if len(gotArgs) != len(wantForwardedArgs) {
+		t.Fatalf("forwarded systemd-run args = %v, want %v", gotArgs, wantForwardedArgs)
+	}
+	for i := range wantForwardedArgs {
+		if gotArgs[i] != wantForwardedArgs[i] {
+			t.Fatalf("forwarded systemd-run arg[%d] = %q, want %q (all=%v)", i, gotArgs[i], wantForwardedArgs[i], gotArgs)
+		}
+	}
+
+	// Rejecting conflicting --apply-detached + --check-only without calling systemd-run.
+	calledSystemdRun := false
+	_, err = RunSelfUpdate(context.Background(), SelfUpdateOptions{
+		CurrentVersion:  "0.59.0",
+		ApplyDetached:   true,
+		CheckOnly:       true,
+		ServiceName:     "codexhost-relay-v2",
+		BinaryPath:      binPath,
+		Stdout:          &stdout,
+		IsContainer:     func() bool { return false },
+		IsSystemdActive: func() bool { return true },
+		RunSystemdRun: func(_ context.Context, args ...string) error {
+			calledSystemdRun = true
+			return nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "--check-only") {
+		t.Fatalf("expected conflict error for --apply-detached + --check-only, got: %v", err)
+	}
+	if calledSystemdRun {
+		t.Fatalf("systemd-run must not be called when --apply-detached and --check-only conflict")
+	}
 }
 
 func TestRemoteSelfUpdateEndpointAndInfo(t *testing.T) {

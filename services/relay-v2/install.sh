@@ -11,7 +11,7 @@ BIN_PATH="${BIN_DIR}/${BIN_NAME}"
 SERVICE_NAME="codexhost-relay-v2"
 SERVICE_USER="codexhost-relay-v2"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-SUDOERS_FILE="/etc/sudoers.d/${SERVICE_NAME}-self-update"
+SUDOERS_FILE="${SUDOERS_FILE:-/etc/sudoers.d/${SERVICE_NAME}-self-update}"
 UPDATER_SERVICE_NAME="${SERVICE_NAME}-updater"
 UPDATER_SERVICE_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.service"
 UPDATER_TIMER_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.timer"
@@ -1151,6 +1151,20 @@ upgrade_relay() {
     die "curl is required. Install curl and retry."
   fi
 
+  local lock_file="${BIN_PATH}.update.lock"
+  local lock_held=0
+  if command -v flock >/dev/null 2>&1; then
+    if [[ ! -e "${lock_file}" ]]; then
+      (umask 077 && : >> "${lock_file}")
+    fi
+    exec 9>>"${lock_file}"
+    if ! flock -n 9; then
+      exec 9>&-
+      die "Another update is already in progress (lock: ${lock_file})."
+    fi
+    lock_held=1
+  fi
+
   local old_ver=""
   old_ver="$("${BIN_PATH}" --version 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
   old_ver="${old_ver#v}"
@@ -1215,6 +1229,10 @@ upgrade_relay() {
     printf '%s✓%s Upgraded %s v%s -> v%s\n' "${C_GREEN}" "${C_RESET}" "${BIN_NAME}" "${old_ver}" "${new_ver}"
   else
     printf '%s✓%s Upgraded %s to v%s\n' "${C_GREEN}" "${C_RESET}" "${BIN_NAME}" "${new_ver}"
+  fi
+
+  if (( lock_held == 1 )); then
+    exec 9>&-
   fi
 }
 

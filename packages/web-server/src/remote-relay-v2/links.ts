@@ -813,6 +813,20 @@ export function triggerRelayV2RemoteSelfUpdate(
       new RpcError("relay/self-update-failed", "Invalid self-hosted Relay v2 URL", {}),
     );
   }
+  const normalizedHostname = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  const isLoopback =
+    normalizedHostname === "localhost" ||
+    normalizedHostname === "127.0.0.1" ||
+    normalizedHostname === "::1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    return Promise.reject(
+      new RpcError(
+        "relay/self-update-failed",
+        "Refusing to send relay access key over unencrypted connection; use https:// or wss://",
+        {},
+      ),
+    );
+  }
   const timeoutMs = options.timeoutMs ?? 15_000;
 
   return new Promise((resolve, reject) => {

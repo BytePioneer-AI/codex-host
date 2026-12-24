@@ -463,6 +463,7 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     const binDir = path.join(root, "bin");
     const fakeSystemdDir = path.join(root, "run-systemd");
     const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeSudoersFile = path.join(root, "codexhost-relay-v2-self-update");
     const fakeBinPath = path.join(root, "codexhost-relay-v2");
     const fakeDataDir = path.join(root, "data");
     const callLog = path.join(root, "calls.log");
@@ -502,6 +503,7 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
       `source "${INSTALL_SCRIPT}"
       parse_args --uninstall --data-dir "${fakeDataDir}"
       SERVICE_FILE="${fakeServiceFile}"
+      SUDOERS_FILE="${fakeSudoersFile}"
       BIN_PATH="${fakeBinPath}"
       SYSTEMD_DIR="${fakeSystemdDir}"
       init_colors
@@ -579,6 +581,7 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     const binDir = path.join(root, "bin");
     const fakeSystemdDir = path.join(root, "run-systemd");
     const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeSudoersFile = path.join(root, "codexhost-relay-v2-self-update");
     const fakeBinPath = path.join(root, "codexhost-relay-v2");
     const fakeDataDir = path.join(root, "data");
 
@@ -634,6 +637,7 @@ esac
         `source "${INSTALL_SCRIPT}"
         parse_args --uninstall --data-dir "${fakeDataDir}"
         SERVICE_FILE="${fakeServiceFile}"
+        SUDOERS_FILE="${fakeSudoersFile}"
         BIN_PATH="${fakeBinPath}"
         SYSTEMD_DIR="${fakeSystemdDir}"
         init_colors
@@ -657,6 +661,7 @@ esac
       `source "${INSTALL_SCRIPT}"
       parse_args --uninstall --data-dir "${fakeDataDir}"
       SERVICE_FILE="${fakeServiceFile}"
+      SUDOERS_FILE="${fakeSudoersFile}"
       BIN_PATH="${fakeBinPath}"
       SYSTEMD_DIR="${fakeSystemdDir}"
       init_colors
@@ -968,5 +973,64 @@ exit 0
     );
     expect(badFlagsRes.status).toBe(1);
     expect(badFlagsRes.stderr).toContain("--upgrade preserves the existing service configuration");
+
+    // 4. --upgrade aborts before modifying binary or .bak when flock reports lock contention
+    const flockLog = path.join(root, "flock.log");
+    await writeFile(flockLog, "", "utf8");
+    const flockStub = path.join(binDir, "flock");
+    await writeFile(
+      flockStub,
+      `#!/usr/bin/env bash
+printf 'flock %s\\n' "$*" >> "${flockLog}"
+if [[ "\${FAKE_FLOCK_BUSY:-0}" == "1" ]]; then
+  exit 1
+fi
+exit 0
+`,
+      "utf8",
+    );
+    await chmodAsync(flockStub, 0o755);
+
+    await writeFile(fakeBinPath, oldBinary, "utf8");
+    await chmodAsync(fakeBinPath, 0o755);
+    await writeFile(`${fakeBinPath}.bak`, "sentinel-bak", "utf8");
+    await writeFile(systemctlLog, "", "utf8");
+
+    const lockedRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --upgrade
+      BIN_DIR="${fakeBinDir}"
+      BIN_PATH="${fakeBinPath}"
+      SERVICE_FILE="${fakeServiceFile}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      UPGRADE_HEALTH_WAIT_SEC=0
+      init_colors
+      upgrade_relay`,
+      { binDir, env: { FAKE_FLOCK_BUSY: "1" } },
+    );
+    expect(lockedRes.status).toBe(1);
+    expect(lockedRes.stderr).toContain("Another update is already in progress");
+    expect((await readFile(flockLog, "utf8")).trim()).toBe("flock -n 9");
+    expect(await readFile(fakeBinPath, "utf8")).toBe(oldBinary);
+    expect(await readFile(`${fakeBinPath}.bak`, "utf8")).toBe("sentinel-bak");
+    expect(await readFile(systemctlLog, "utf8")).toBe("");
+
+    // 5. --upgrade acquires flock -n 9 and completes when lock is available
+    const unlockedRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --upgrade
+      BIN_DIR="${fakeBinDir}"
+      BIN_PATH="${fakeBinPath}"
+      SERVICE_FILE="${fakeServiceFile}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      UPGRADE_HEALTH_WAIT_SEC=0
+      init_colors
+      upgrade_relay`,
+      { binDir },
+    );
+    expect(unlockedRes.status, unlockedRes.stderr).toBe(0);
+    expect(unlockedRes.stdout).toContain("✓ Upgraded codexhost-relay-v2 v0.53.0 -> v0.60.0");
+    expect(await readFile(fakeBinPath, "utf8")).toBe(newBinary);
+    expect(await readFile(`${fakeBinPath}.bak`, "utf8")).toBe(oldBinary);
   });
 });

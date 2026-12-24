@@ -41,9 +41,12 @@ import {
 } from "./api.ts";
 import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import {
+  collaborationFoldRowKey,
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
+  resolveSavedFoldAnchorId,
+  retainExpandedByRoom,
   type CollaborationFold,
 } from "./collaboration-folds.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
@@ -153,8 +156,11 @@ export interface GroupTimelineProps {
 }
 
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
-/** Header (24px) plus the row gap; a collapsed fold renders nothing else. */
+/** Header (24px on fine pointers, 44px on coarse pointers) plus the 20px row gap. */
 const COLLAPSED_FOLD_ROW_PX = 44;
+const COLLAPSED_FOLD_ROW_COARSE_PX = 64;
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
+const EMPTY_EXPANDED_IDS: ReadonlySet<string> = new Set();
 const MAX_FOLD_SENDER_NAMES = 3;
 
 /** Delay the loading label by 200ms so fast local pages finish silently without flicker. */
@@ -249,7 +255,44 @@ export const GroupTimeline = memo(function GroupTimeline({
     });
   }, [filteredMessages, t]);
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
-  const [expandedMessageIds, setExpandedMessageIds] = useState<ReadonlySet<string>>(new Set());
+  const [expandedByRoom, setExpandedByRoom] = useState<ReadonlyMap<string, ReadonlySet<string>>>(
+    () => new Map(),
+  );
+  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(COARSE_POINTER_QUERY).matches,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(COARSE_POINTER_QUERY);
+    const onChange = (): void => setIsCoarsePointer(mql.matches);
+    onChange();
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  const storedExpandedIds = expandedByRoom.get(room.roomId);
+  const savedScrollForSeed =
+    storedExpandedIds === undefined && !isFilterActive
+      ? groupStore.getScrollState(room.roomId)
+      : undefined;
+  const savedFoldAnchorId = resolveSavedFoldAnchorId(savedScrollForSeed, messageBySeq);
+  const seededExpandedIds = useMemo(
+    () => (savedFoldAnchorId === undefined ? EMPTY_EXPANDED_IDS : new Set([savedFoldAnchorId])),
+    [savedFoldAnchorId],
+  );
+  const expandedMessageIds = storedExpandedIds ?? seededExpandedIds;
+  // Lock a restored reading anchor into the room's expansion state so later scroll updates cannot
+  // silently re-collapse a fold the user is still reading.
+  useLayoutEffect(() => {
+    if (storedExpandedIds !== undefined || savedFoldAnchorId === undefined) return;
+    setExpandedByRoom((prev) =>
+      prev.has(room.roomId)
+        ? prev
+        : retainExpandedByRoom(prev, room.roomId, new Set([savedFoldAnchorId])),
+    );
+  }, [room.roomId, storedExpandedIds, savedFoldAnchorId]);
   // A sender filter is an explicit request for those messages, so it shows them unfolded.
   const foldLeaderId = isFilterActive ? undefined : foldingLeaderId(room);
   const folds = useMemo(
@@ -257,21 +300,29 @@ export const GroupTimeline = memo(function GroupTimeline({
     [conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds],
   );
   const displayMessages = folds.rows;
-  const toggleFold = useCallback((fold: CollaborationFold) => {
-    setExpandedMessageIds((prev) => {
-      const next = new Set(prev);
-      for (const msg of fold.messages) {
-        if (fold.expanded) next.delete(msg.messageId);
-        else next.add(msg.messageId);
-      }
-      return next;
-    });
-  }, []);
+  const toggleFold = useCallback(
+    (fold: CollaborationFold) => {
+      setExpandedByRoom((prev) => {
+        const next = new Set(prev.get(room.roomId) ?? seededExpandedIds);
+        for (const msg of fold.messages) {
+          if (fold.expanded) next.delete(msg.messageId);
+          else next.add(msg.messageId);
+        }
+        return retainExpandedByRoom(prev, room.roomId, next);
+      });
+    },
+    [room.roomId, seededExpandedIds],
+  );
   const resumeFollowRef = useRef(false);
+  const collapsedFoldRowPx = isCoarsePointer ? COLLAPSED_FOLD_ROW_COARSE_PX : COLLAPSED_FOLD_ROW_PX;
   const fixedRowSize = useCallback(
     (msg: GroupMessage) =>
-      folds.foldByRowId.get(msg.messageId)?.expanded === false ? COLLAPSED_FOLD_ROW_PX : undefined,
-    [folds.foldByRowId],
+      folds.foldByRowId.get(msg.messageId)?.expanded === false ? collapsedFoldRowPx : undefined,
+    [folds.foldByRowId, collapsedFoldRowPx],
+  );
+  const rowKey = useCallback(
+    (msg: GroupMessage) => collaborationFoldRowKey(msg, folds.foldByRowId, isCoarsePointer),
+    [folds.foldByRowId, isCoarsePointer],
   );
   const effectiveHasLiveEntries =
     hasLiveEntries ??
@@ -284,6 +335,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     messages: displayMessages,
     allMessages: messages,
     fixedRowSize,
+    rowKey,
     activeFilterIds,
     matchesFilter: matchesSenderFilter,
     hasMore,
@@ -839,7 +891,6 @@ export const GroupTimeline = memo(function GroupTimeline({
   useEffect(() => {
     pendingRevealRef.current = null;
     resumeFollowRef.current = false;
-    setExpandedMessageIds(new Set());
     return () => {
       if (revealHoverTimerRef.current !== null) {
         window.clearTimeout(revealHoverTimerRef.current);
@@ -1086,6 +1137,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         expandOnRowClick
         onToggle={() => handleFoldToggle(fold)}
         className={clsx(css.collaborationFold, fold.expanded && css.collaborationFoldOpen)}
+        rowClassName={css.collaborationFoldRow}
       />
     );
   };

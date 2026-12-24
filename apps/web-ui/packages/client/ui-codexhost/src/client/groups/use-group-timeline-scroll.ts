@@ -110,6 +110,8 @@ export interface GroupTimelineScrollInput {
   readonly allMessages: readonly GroupMessage[];
   /** Known height of a row that does not render its message, such as a collapsed fold. */
   readonly fixedRowSize?: ((msg: GroupMessage) => number | undefined) | undefined;
+  /** Optional representation-scoped row key so collapsed/expanded rows never reuse stale heights. */
+  readonly rowKey?: ((msg: GroupMessage) => string) | undefined;
   readonly activeFilterIds: ReadonlySet<string>;
   readonly matchesFilter: (msg: GroupMessage, filter: ReadonlySet<string>) => boolean;
   readonly hasMore: boolean;
@@ -168,6 +170,7 @@ export function useGroupTimelineScroll(
     isFilterActive,
     messages,
     allMessages,
+    rowKey,
     activeFilterIds,
     matchesFilter,
     hasMore,
@@ -404,7 +407,10 @@ export function useGroupTimelineScroll(
     [notifyFollowingTail, publishUiState],
   );
 
-  const rawRowKeys = useMemo(() => messages.map((msg) => msg.messageId), [messages]);
+  const rawRowKeys = useMemo(
+    () => messages.map((msg) => rowKey?.(msg) ?? msg.messageId),
+    [messages, rowKey],
+  );
   const stableRowKeys = useRetainedKeySequence(rawRowKeys);
 
   const getScrollElement = useCallback(() => scrollRef.current, []);
@@ -418,13 +424,10 @@ export function useGroupTimelineScroll(
   const estimateSize = useCallback((index: number) => {
     const msg = messagesRef.current[index];
     if (msg === undefined) return 88;
+    const key = inputRef.current.rowKey?.(msg) ?? msg.messageId;
     return (
       inputRef.current.fixedRowSize?.(msg) ??
-      groupRowSizeCache.getSize(
-        inputRef.current.viewKey,
-        msg.messageId,
-        lastColumnWidthRef.current,
-      ) ??
+      groupRowSizeCache.getSize(inputRef.current.viewKey, key, lastColumnWidthRef.current) ??
       estimateGroupMessageSize(msg)
     );
   }, []);

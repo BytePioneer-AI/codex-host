@@ -625,6 +625,114 @@ describe("OpenCode v2 Session lifecycle", () => {
       f.events.filter((e) => e.kind === "event" && e.event.type === "item.updated"),
     ).toHaveLength(1);
   });
+  it("replaces streamed text and reasoning with authoritative durable history", async () => {
+    const f = fixture();
+    await f.start();
+    await f.turn();
+    f.emit("session.step.started", { assistantMessageID: "assistant" });
+    for (const [type, delta] of [
+      ["reasoning", "Draft thought"],
+      ["text", "Draft answer"],
+    ] as const)
+      f.emit(`session.${type}.delta`, {
+        assistantMessageID: "assistant",
+        ordinal: 0,
+        delta,
+      });
+    await vi.waitFor(() => expect(JSON.stringify(f.events)).toContain("Draft answer"));
+    const message = assistant("Final answer.");
+    message.content.unshift({ type: "reasoning", text: "Final thought." });
+    f.messages.push(message);
+    f.emit("session.reasoning.ended", {
+      assistantMessageID: "assistant",
+      ordinal: 0,
+      text: "Final thought.",
+    });
+    f.emit("session.text.ended", {
+      assistantMessageID: "assistant",
+      ordinal: 0,
+      text: "Final answer.",
+    });
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          kind: "event",
+          event: expect.objectContaining({
+            type: "item.updated",
+            update: { type: "text.replace", text: "Final answer." },
+          }),
+        }),
+      ),
+    );
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.updated",
+          update: { type: "text.replace", text: "Final thought." },
+        }),
+      }),
+    );
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.completed()[0]).toMatchObject({ event: { outcome: { status: "succeeded" } } });
+    expect(f.events.some((e) => e.kind === "event" && e.event.type === "session.faulted")).toBe(
+      false,
+    );
+
+    const ui = new CodexTurnProjector({
+      threadId: "thread",
+      turnId: hostTurnIdSchema.parse("host-turn"),
+      cwd: "/workspace",
+      startedAtMs: 1,
+    });
+    const wire: unknown[] = [];
+    let completedTurn: unknown;
+    for (const output of f.events) {
+      if (output.kind !== "event") continue;
+      const event = output.event;
+      if (
+        event.type === "turn.started" ||
+        event.type === "item.started" ||
+        event.type === "item.updated" ||
+        event.type === "item.completed" ||
+        event.type === "turn.completed"
+      ) {
+        const projected = ui.project(event);
+        wire.push(...projected.messages);
+        completedTurn = projected.completedTurn;
+      }
+    }
+    expect(ui.completed).toBe(true);
+    expect(completedTurn).toMatchObject({
+      status: "completed",
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          id: "assistant:text:0",
+          type: "agentMessage",
+          text: "Final answer.",
+        }),
+        expect.objectContaining({
+          id: "assistant:reasoning:0",
+          type: "commandExecution",
+          aggregatedOutput: "Final thought.",
+        }),
+      ]),
+    });
+    expect(wire).toContainEqual(
+      expect.objectContaining({
+        method: "item/completed",
+        params: expect.objectContaining({
+          item: expect.objectContaining({
+            id: "assistant:text:0",
+            text: "Final answer.",
+          }),
+        }),
+      }),
+    );
+  });
+
   it("does not finish on interrupt acknowledgement and ignores late old-turn deltas", async () => {
     const f = fixture();
     await f.start();

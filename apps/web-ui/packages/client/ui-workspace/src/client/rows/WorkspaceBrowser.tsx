@@ -3078,7 +3078,7 @@ function WorkspaceBrowserContent({
   if (pendingPresetHostKeysRef.current === null) {
     const initialPending = new Set<string>();
     for (const hostKey of Object.keys(hostScopeFilter.perHost)) {
-      if (hostKey !== "local" && hostKey !== hostScopeFilter.selectedHost) {
+      if (hostKey !== "local") {
         initialPending.add(hostKey);
       }
     }

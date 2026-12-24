@@ -79,7 +79,8 @@ export class UsageMeter {
         this.turnStarted(event.turnId, nowMs);
         return false;
       case "item.updated":
-        return event.update.type === "text.append" && event.update.text.length > 0
+        return (event.update.type === "text.append" || event.update.type === "text.replace") &&
+          event.update.text.length > 0
           ? this.outputObserved(event.turnId, nowMs)
           : false;
       case "item.started":

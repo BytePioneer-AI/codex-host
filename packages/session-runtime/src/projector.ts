@@ -10,6 +10,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 
 import type { SessionLog, WireEvent } from "./session-log.js";
 
@@ -72,6 +73,8 @@ export interface HostToolOutput {
 
 export type HostItemUpdate =
   | { type: "text.append"; text: string }
+  /** Replaces append-only text when a durable snapshot is authoritative. */
+  | { type: "text.replace"; text: string }
   | { type: "output.append"; text: string }
   | { type: "output.replace"; output: HostToolOutput }
   | { type: "fileChanges.replace"; changes: HostFileChange[] }
@@ -312,16 +315,46 @@ function fileChangeCall(changes: HostFileChange[]): { name: string; args: unknow
       };
 }
 
+function isAbsolutePathString(value: string): boolean {
+  return (
+    value.startsWith("/") || /^[A-Za-z]:[/\\]/u.test(value) || /^\\\\[^\\]+\\[^\\]+/u.test(value)
+  );
+}
+
+function isWindowsAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[/\\]/u.test(value) || /^\\\\[^\\]+\\[^\\]+/u.test(value);
+}
+
+function resolveCommandMetaCwd(
+  itemCwd: string | undefined,
+  sessionCwd: string | undefined,
+): string | undefined {
+  const raw = itemCwd?.trim() ?? "";
+  const base = sessionCwd?.trim() ?? "";
+  if (raw !== "") {
+    if (isAbsolutePathString(raw)) return raw;
+    if (base !== "" && isAbsolutePathString(base)) {
+      return isWindowsAbsolutePath(base)
+        ? path.win32.resolve(base, raw)
+        : path.posix.resolve(base, raw);
+    }
+  }
+  if (base !== "" && isAbsolutePathString(base)) return base;
+  return undefined;
+}
+
 function toolCallOf(item: HostItem, cwd: string | undefined): { name: string; args: unknown } {
   switch (item.type) {
-    case "commandExecution":
+    case "commandExecution": {
+      const workdir = item.cwd?.trim();
       return {
         name: "bash",
         args: {
           command: item.command,
-          ...(item.cwd !== undefined && item.cwd !== cwd ? { workdir: item.cwd } : {}),
+          ...(workdir !== undefined && workdir !== "" && workdir !== cwd ? { workdir } : {}),
         },
       };
+    }
     case "fileChange":
       return fileChangeCall(item.changes);
     case "toolExecution":
@@ -666,6 +699,24 @@ export class TurnProjector {
     this.appendText(this.writableBlock(itemId), text);
   }
 
+  private replaceNarration(itemId: string, text: string): void {
+    const state = this.narration.get(itemId);
+    if (state === undefined) return;
+    const previous = state.text;
+    if (previous === "" && text !== "") {
+      this.appendNarration(itemId, text);
+      return;
+    }
+    state.text = text;
+    const block = this.blockByItem.get(itemId);
+    if (block !== undefined && !block.ended) {
+      // block-end carries the complete text and replaces streamed deltas.
+      block.text = text;
+      return;
+    }
+    if (text !== "") this.appendText(this.writableBlock(itemId), text);
+  }
+
   private startTool(item: HostItem): void {
     if (this.tools.has(item.itemId)) return;
     if (!this.stepOpen) this.openStep();
@@ -711,6 +762,7 @@ export class TurnProjector {
     if (this.finished) return;
     if (this.narration.has(itemId)) {
       if (update.type === "text.append") this.appendNarration(itemId, update.text);
+      else if (update.type === "text.replace") this.replaceNarration(itemId, update.text);
       return;
     }
     const tool = this.tools.get(itemId);
@@ -793,14 +845,25 @@ export class TurnProjector {
       if (image.type === "image")
         content.push({ type: "image", mediaType: image.mimeType, data: image.base64Data });
     }
+    const commandCwd =
+      item.type === "commandExecution"
+        ? resolveCommandMetaCwd(
+            item.cwd?.trim() || (tool.item.type === "commandExecution" ? tool.item.cwd : undefined),
+            this.options.cwd,
+          )
+        : undefined;
     const meta =
       item.type === "fileChange"
         ? { diffs: item.changes.map(diffTexts) }
         : item.type === "toolExecution" && item.browserUse
           ? { browserUse: true }
-          : isError
-            ? undefined
-            : editMeta(tool.name, tool.args);
+          : item.type === "commandExecution"
+            ? commandCwd === undefined
+              ? undefined
+              : { cwd: commandCwd }
+            : isError
+              ? undefined
+              : editMeta(tool.name, tool.args);
     this.log.append(
       "tool/result",
       {

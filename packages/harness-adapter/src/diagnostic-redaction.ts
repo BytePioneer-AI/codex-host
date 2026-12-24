@@ -14,8 +14,7 @@ const ARRAY_CREDENTIAL_VALUE = String.raw`\[(?:${QUOTED_CREDENTIAL_VALUE}|\\.|[^
 const SPANNED_CREDENTIAL_VALUE = String.raw`(?:${QUOTED_CREDENTIAL_VALUE}|${ARRAY_CREDENTIAL_VALUE})`;
 const CREDENTIAL_VALUE = String.raw`${CREDENTIAL_SCHEME}(?:${SPANNED_CREDENTIAL_VALUE}|[^\s,;]+)`;
 // Try the unbounded name and scheme patterns only at the start of a token.
-const FLAG_NAME = String.raw`(?:(?=[\w-]*--)[\w-]*[-_]${CREDENTIAL_KIND}|-${CREDENTIAL_NAME})`;
-const FLAG_ARGUMENT = String.raw`${FLAG_NAME}(?:[:=]\s*|\s+)`;
+const FLAG_ARGUMENT = String.raw`(?=[\w-]*--)[\w-]*[-_]${CREDENTIAL_KIND}(?:=|\s+)`;
 const CREDENTIAL_ASSIGNMENT = String.raw`((?<![\w-])(?:${FLAG_ARGUMENT}|${CREDENTIAL_NAME}\s*[:=]\s*)|["']${CREDENTIAL_NAME}["']\s*:\s*)`;
 const CREDENTIAL_ARGUMENT = String.raw`${CREDENTIAL_ASSIGNMENT}${CREDENTIAL_VALUE}`;
 const SENSITIVE_ARGUMENT = new RegExp(CREDENTIAL_ARGUMENT, "giu");

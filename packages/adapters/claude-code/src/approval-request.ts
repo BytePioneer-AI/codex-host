@@ -1,5 +1,6 @@
 import type { CanUseTool, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { redactMultilineSecrets } from "@codexhost/harness-adapter";
+import { redactShellApprovalCommand } from "./shell-approval-preview.js";
 import type { ClaudeApprovalRequest, ClaudeApprovalSuggestionScope } from "./transport.js";
 
 const APPROVAL_TITLE_MAX_LENGTH = 120;
@@ -94,27 +95,30 @@ export function parseApprovalRequest(
     .map((value) => boundedDisplayText(value, APPROVAL_TITLE_MAX_LENGTH))
     .find((value): value is string => value !== null);
   if (!toolTitle) return null;
-  const displayTitle = isShell ? redactMultilineSecrets(toolTitle).trim() || toolName : toolTitle;
+  const command = isShell && typeof input.command === "string" ? input.command.trim() : "";
+  const commandPreview = isShell && command ? redactShellApprovalCommand(command, toolName) : "";
+  // SDK display text can repeat the exact command, including the credentials hidden in its preview.
+  const redactSdkText = (text: string) =>
+    command
+      ? text.split(command).map(redactMultilineSecrets).join(commandPreview)
+      : redactMultilineSecrets(text);
+  const displayTitle = isShell ? redactSdkText(toolTitle).trim() || toolName : toolTitle;
   // Name the Workflow agent asking, since several agents may ask for the same tool at once.
   const title = previewPrefix(
     agentLabel ? `${agentLabel}: ${displayTitle}` : displayTitle,
     APPROVAL_TITLE_MAX_LENGTH,
   );
-  const command = isShell && typeof input.command === "string" ? input.command.trim() : "";
   // A shell approval shares one preview limit between the command and the SDK description.
   let description = boundedDisplayText(
     options.description,
     command ? Number.POSITIVE_INFINITY : APPROVAL_DESCRIPTION_MAX_LENGTH,
   );
-  if (command) {
+  if (isShell && description) description = redactSdkText(description);
+  if (commandPreview) {
     description =
-      description && description !== command && description !== toolTitle
-        ? `${command}\n\n${description}`
-        : command;
-  }
-  // Only a redacted display preview crosses the Adapter boundary; the pending input stays intact.
-  if (isShell && description) {
-    description = redactMultilineSecrets(description);
+      description && description !== commandPreview && description !== displayTitle
+        ? `${commandPreview}\n\n${description}`
+        : commandPreview;
   }
   if (description && description.length > APPROVAL_DESCRIPTION_MAX_LENGTH) {
     description = `${previewPrefix(description, APPROVAL_DESCRIPTION_MAX_LENGTH - 1)}…`;

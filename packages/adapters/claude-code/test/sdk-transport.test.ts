@@ -2331,10 +2331,59 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       command: "Invoke-Example -Token 'synthetic-token' -Password:'synthetic-password'",
       displayedCommand: "Invoke-Example -Token [redacted] -Password:[redacted]",
     },
+    {
+      shell: "Bash",
+      command:
+        "curl https://example.test/?x=one;printf done && curl https://example.test/?x=two&printf again",
+      displayedCommand:
+        "curl https://example.test/?x=[redacted];printf done && curl https://example.test/?x=[redacted]&printf again",
+    },
+    {
+      shell: "Bash",
+      command: "curl 'https://example.test/?x=one;y=two&z=three';printf done",
+      displayedCommand: "curl 'https://example.test/?x=[redacted]&z=[redacted]';printf done",
+    },
+    {
+      shell: "Bash",
+      command: "example-cli --token 'prefix''synthetic-secret' --password \\\n  synthetic-password",
+      displayedCommand: "example-cli --token [redacted] --password \\\n  [redacted]",
+    },
+    {
+      shell: "PowerShell",
+      command:
+        "Invoke-Example -Token 'prefix''synthetic-secret' -Password `\r\n  synthetic-password",
+      displayedCommand: "Invoke-Example -Token [redacted] -Password `\n  [redacted]",
+    },
+    {
+      shell: "PowerShell",
+      command:
+        "$env:API_TOKEN = 'synthetic-token'; $env:API_KEY= 'synthetic-key'; Write-Output done",
+      displayedCommand: "$env:API_TOKEN = [redacted]; $env:API_KEY= [redacted]; Write-Output done",
+    },
+    {
+      shell: "Bash",
+      command: "curl -u 'demo:synthetic-password' -Udemo:synthetic-proxy https://example.test/",
+      sdkDescription: "Use the -auth option before running",
+      displayedCommand:
+        "curl -u [redacted] -U[redacted] https://example.test/\n\nUse the -auth option before running",
+    },
+    {
+      shell: "Bash",
+      command: "curl -u demo:synthetic-password https://example.test/",
+      sdkTitle: "Run curl -u demo:synthetic-password https://example.test/",
+      displayedTitle: "Run curl -u [redacted] https://example.test/",
+      sdkDescription: "curl -u demo:synthetic-password https://example.test/",
+      displayedCommand: "curl -u [redacted] https://example.test/",
+    },
+    {
+      shell: "Bash",
+      command: "example-cli Bearer synthetic-token; printf done",
+      displayedCommand: "example-cli Bearer [redacted]; printf done",
+    },
   ];
 
   it.each(shellApprovalCases)("$shell approvals show the command", async (example) => {
-    const { shell, command, sdkDescription, displayedCommand } = example;
+    const { shell, command, sdkTitle, sdkDescription, displayedTitle, displayedCommand } = example;
     const value = fixture();
     await value.transport.start();
     const canUseTool = options(value).canUseTool;
@@ -2369,6 +2418,7 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
         signal: new AbortController().signal,
         toolUseID: "native-bash-tool",
         requestId: "native-bash-control",
+        title: sdkTitle ?? shell,
         ...(sdkDescription ? { description: sdkDescription } : {}),
       },
     );
@@ -2389,7 +2439,7 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       {
         type: "approval",
         requestId: "claude-approval-2",
-        title: shell,
+        title: displayedTitle ?? shell,
         description: displayedCommand,
       },
     ]);
@@ -2420,13 +2470,13 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     await value.transport.respondToInteraction({
       type: "approval",
       requestId: "claude-approval-2",
-      decision: "deny",
+      decision: "allowOnce",
     });
     await expect(shellPermission).resolves.toEqual({
-      behavior: "deny",
-      message: "User denied the Tool request",
+      behavior: "allow",
+      updatedInput: { command },
       toolUseID: "native-bash-tool",
-      decisionClassification: "user_reject",
+      decisionClassification: "user_temporary",
     });
     await value.transport.respondToInteraction({
       type: "approval",

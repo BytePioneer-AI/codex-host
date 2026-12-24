@@ -187,12 +187,17 @@
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
 }
 
-.root[aria-expanded="true"] {
+.root[data-wrap-summary] {
   height: auto;
+  align-items: flex-start;
   min-height: calc(24px + var(--dsh-content-font-delta, 0px));
 }
 
-.root[aria-expanded="true"] .summary {
+.root[data-wrap-summary] .leading {
+  margin-top: 4px;
+}
+
+.root[data-wrap-summary] .summary {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   text-overflow: clip;

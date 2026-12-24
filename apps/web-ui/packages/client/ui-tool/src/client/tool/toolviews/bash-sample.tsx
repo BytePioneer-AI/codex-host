@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, type KeyboardEvent } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useMemo, type KeyboardEvent } from "react";
 import {
   shellActions,
   commandBody,
@@ -32,6 +32,31 @@ import { formatToolBody, toolRowModel, type ToolRowState } from "../models/tool-
 import { CONVERSATION_NS as NS } from "../../locale.ts";
 import css from "./bash-sample.module.css";
 import { ToolOutputCopyButton } from "../components/ToolOutputCopyButton.tsx";
+
+// A capped process group uses column-reverse. Hold the clicked header in place
+// across this disclosure only, leaving streaming output and user scrolling alone.
+function useAnchoredToggle(open: boolean, toggle: () => void) {
+  const anchor = useRef<{ row: HTMLElement; body: HTMLElement; offset: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!anchor.current) return;
+    const { row, body, offset } = anchor.current;
+    anchor.current = null;
+    body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
+  }, [open]);
+  return useCallback(
+    (row: HTMLElement) => {
+      const body = row.closest<HTMLElement>("[data-process-scroll-reversed]");
+      if (body)
+        anchor.current = {
+          row,
+          body,
+          offset: row.getBoundingClientRect().top - body.getBoundingClientRect().top,
+        };
+      toggle();
+    },
+    [toggle],
+  );
+}
 
 type BashRowProps = ToolCallViewProps & PropsLocale<"conversation">;
 
@@ -145,13 +170,14 @@ export const BashRow = memo(function BashRow({
     "codexhostToolOutput",
   ) as Readonly<Record<string, string>> | undefined;
   const liveOutput = running ? liveOutputs?.[callId] : undefined;
+  const toggleRow = useAnchoredToggle(open, toggleExpand);
   const toggleFromKeyboard = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (!expandable || (event.key !== "Enter" && event.key !== " ")) return;
       event.preventDefault();
-      toggleExpand();
+      toggleRow(event.currentTarget);
     },
-    [expandable, toggleExpand],
+    [expandable, toggleRow],
   );
   const leading = open ? (
     <IconChevronUpOutlineRegular className={css.chevron} />
@@ -168,13 +194,14 @@ export const BashRow = memo(function BashRow({
       <div
         className={css.root}
         data-sample="bash"
+        data-wrap-summary={(open && !!summary && !settlementLine) || undefined}
         data-variant="bash"
         data-state={state}
         data-expandable={expandable || undefined}
         role={expandable ? "button" : undefined}
         tabIndex={expandable ? 0 : undefined}
         aria-expanded={expandable ? open : undefined}
-        onClick={expandable ? toggleExpand : undefined}
+        onClick={expandable ? (event) => toggleRow(event.currentTarget) : undefined}
         onKeyDown={expandable ? toggleFromKeyboard : undefined}
       >
         <span className={css.leading}>{leading}</span>

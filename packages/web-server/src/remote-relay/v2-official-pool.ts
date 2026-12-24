@@ -548,6 +548,7 @@ export class OfficialV2AuxiliaryPool {
     if (gen !== this.generation || session !== this.activeSession) return;
     const connectV2 = this.deps.getConnectV2();
     let detached = false;
+    let quotaRejected = false;
     const isCurrent = (): boolean =>
       !detached && gen === this.generation && session === this.activeSession;
     const handleRef: { current?: RelayV2ClientHandle } = {};
@@ -565,6 +566,14 @@ export class OfficialV2AuxiliaryPool {
       },
     };
 
+    const handleQuotaUnavailable = (): void => {
+      if (!isCurrent() || quotaRejected) return;
+      quotaRejected = true;
+      if (this.slots.get(urlKey) === slot) {
+        this.markNodeExcluded(node.url);
+      }
+    };
+
     const handle = connectV2({
       relayUrl: node.url,
       identity: this.deps.getIdentity(),
@@ -579,15 +588,22 @@ export class OfficialV2AuxiliaryPool {
       onDrained: () => {
         if (handleRef.current) this.drainingHandles.delete(handleRef.current);
       },
+      quotaWarning: () => {
+        handleQuotaUnavailable();
+      },
       connecting: () => {
         if (!isCurrent()) return;
         const wasConnected = slot.status === "connected";
         slot.status = "connecting";
         if (wasConnected) this.deps.onStatusChanged?.();
       },
-      registered: () => {
+      registered: ({ quotaDraining, quotaExceeded }) => {
         if (!isCurrent()) return;
         this.historicalRegisteredUrls.add(urlKey);
+        if (quotaDraining || quotaExceeded) {
+          handleQuotaUnavailable();
+          return;
+        }
         const wasConnected = slot.status === "connected";
         slot.status = "connected";
         if (!wasConnected) this.deps.onStatusChanged?.();
@@ -611,6 +627,12 @@ export class OfficialV2AuxiliaryPool {
     handleRef.current = handle;
     if (detached || gen !== this.generation || session !== this.activeSession) {
       handle.close();
+      return;
+    }
+    if (quotaRejected) {
+      slot.detach();
+      this.markNodeExcluded(node.url);
+      this.drainHandle(handle);
       return;
     }
     this.slots.set(urlKey, slot);

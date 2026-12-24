@@ -258,11 +258,10 @@ internal class SessionWebActivity : NativeActivity() {
                 reportedAttemptId == pending.attemptId &&
                 pending.targetProfileId == id &&
                 pending.expectedHostId == trimmedHostId
-            // Always clear pendingStagedAttempt on any ready callback: if attemptId is missing or
-            // mismatched (e.g. user switched back to an existing card in WebView), we MUST NOT
-            // commit or prune, and must also drop the superseded staged attempt.
-            pendingStagedAttempt = null
             if (!matchesAttempt) {
+                // Drop the superseded staged attempt if attemptId is missing or mismatched
+                // (e.g. user switched back to an existing card in WebView).
+                pendingStagedAttempt = null
                 return
             }
 
@@ -291,30 +290,12 @@ internal class SessionWebActivity : NativeActivity() {
             val targetProfileId = id
             when (pending) {
                 is PendingStagedAttempt.CommitReplacement -> {
-                    lifecycleScope.launch {
-                        val committed = withContext(Dispatchers.IO) {
-                            runCatching {
-                                store.commitVerifiedRelayV2Pairing(
-                                    targetProfileId = targetProfileId,
-                                    relayV2 = committedV2,
-                                    token = pending.token,
-                                )
-                            }.getOrNull()
-                        }
-                        if (
-                            committed != null &&
-                            !isFinishing &&
-                            !isDestroyed &&
-                            !failed &&
-                            !revoked &&
-                            id == targetProfileId &&
-                            activeRelayV2?.hostId == committedV2.hostId
-                        ) {
-                            TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
-                        }
-                    }
+                    val updatedPending = pending.copy(relayV2 = committedV2)
+                    pendingStagedAttempt = updatedPending
+                    commitStagedReplacement(targetProfileId, updatedPending, committedV2)
                 }
                 is PendingStagedAttempt.PruneSuperseded -> {
+                    pendingStagedAttempt = null
                     lifecycleScope.launch {
                         val removedIds = withContext(Dispatchers.IO) {
                             runCatching {
@@ -359,6 +340,75 @@ internal class SessionWebActivity : NativeActivity() {
         val targetProfileId = id
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { store.pruneVerifiedOfficialDuplicates(targetProfileId, committedV2.hostId) }
+        }
+    }
+
+    private fun commitStagedReplacement(
+        targetProfileId: String,
+        pending: PendingStagedAttempt.CommitReplacement,
+        committedV2: RelayV2Profile,
+    ) {
+        val updatedPending = pending.copy(relayV2 = committedV2)
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.commitVerifiedRelayV2Pairing(
+                        targetProfileId = targetProfileId,
+                        relayV2 = committedV2,
+                        token = updatedPending.token,
+                    )
+                }
+            }
+            result.onSuccess { committed ->
+                if (pendingStagedAttempt?.attemptId == updatedPending.attemptId) {
+                    pendingStagedAttempt = null
+                }
+                if (
+                    committed != null &&
+                    !isFinishing &&
+                    !isDestroyed &&
+                    !failed &&
+                    !revoked &&
+                    id == targetProfileId &&
+                    activeRelayV2?.hostId == committedV2.hostId
+                ) {
+                    followConnectedHost()
+                }
+            }.onFailure {
+                if (
+                    isFinishing ||
+                    isDestroyed ||
+                    failed ||
+                    revoked ||
+                    id != targetProfileId ||
+                    activeRelayV2?.hostId != committedV2.hostId
+                ) {
+                    return@onFailure
+                }
+                if (pendingStagedAttempt?.attemptId == updatedPending.attemptId) {
+                    pendingStagedAttempt = updatedPending
+                }
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    MaterialAlertDialogBuilder(this@SessionWebActivity)
+                        .setMessage(R.string.storage_error)
+                        .setPositiveButton(R.string.retry) { _, _ ->
+                            if (
+                                !isFinishing &&
+                                !isDestroyed &&
+                                !failed &&
+                                !revoked &&
+                                id == targetProfileId &&
+                                pendingStagedAttempt?.attemptId == updatedPending.attemptId
+                            ) {
+                                commitStagedReplacement(targetProfileId, updatedPending, committedV2)
+                            }
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                } else {
+                    tell(R.string.storage_error)
+                }
+            }
         }
     }
 

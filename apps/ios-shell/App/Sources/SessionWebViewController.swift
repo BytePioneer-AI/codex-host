@@ -1093,10 +1093,10 @@ final class SessionWebViewController: UIViewController {
                 cleanAttemptId == staged.attemptId &&
                 staged.targetProfileID == hostID &&
                 staged.expectedHostId == trimmedHostId
-            // Always drop stagedPairing on ready: if attemptId is missing or mismatched (e.g.
-            // user switched back to an existing valid card in WebView), never commit or prune.
-            stagedPairing = nil
             if !matchesAttempt {
+                // Drop stagedPairing if attemptId is missing or mismatched (e.g. user switched back
+                // to an existing valid card in WebView) without committing or pruning.
+                stagedPairing = nil
                 onStagedPairingCommitted?(staged.id)
                 return
             }
@@ -1132,17 +1132,14 @@ final class SessionWebViewController: UIViewController {
 
             switch staged.mode {
             case .commitReplacement(_, let token, let explicitCustomName):
-                if let updated = try? store.commitVerifiedRelayV2Pairing(
-                    targetProfileId: hostID,
-                    relayV2: committedV2,
+                commitVerifiedReplacement(
+                    staged: staged,
+                    committedV2: committedV2,
                     token: token,
                     explicitCustomName: explicitCustomName
-                ) {
-                    currentHostName = updated.name
-                    pillTitleLabel.text = updated.name
-                }
-                onStagedPairingCommitted?(staged.id)
+                )
             case .pruneSuperseded(_, let supersededIds):
+                stagedPairing = nil
                 let keepId = hostID
                 let stagedId = staged.id
                 Task { @MainActor [weak self] in
@@ -1186,6 +1183,64 @@ final class SessionWebViewController: UIViewController {
             activeRelayOrigin = committedV2.relayOrigin
         }
         try? store.pruneVerifiedOfficialDuplicates(id: hostID, hostId: committedV2.hostId)
+    }
+
+    private func commitVerifiedReplacement(
+        staged: AppState.StagedRelayV2Pairing,
+        committedV2: RelayV2Profile,
+        token: String,
+        explicitCustomName: String?
+    ) {
+        let updatedStaged = AppState.StagedRelayV2Pairing(
+            id: staged.id,
+            targetProfileID: staged.targetProfileID,
+            relayV2: committedV2,
+            token: token,
+            explicitCustomName: explicitCustomName
+        )
+        do {
+            let updated = try store.commitVerifiedRelayV2Pairing(
+                targetProfileId: hostID,
+                relayV2: committedV2,
+                token: token,
+                explicitCustomName: explicitCustomName
+            )
+            if let updated {
+                currentHostName = updated.name
+                pillTitleLabel.text = updated.name
+            }
+            if stagedPairing?.id == updatedStaged.id {
+                stagedPairing = nil
+            }
+            onStagedPairingCommitted?(updatedStaged.id)
+        } catch {
+            if stagedPairing?.id == updatedStaged.id {
+                stagedPairing = updatedStaged
+            }
+            guard !failed, !revoked, presentedViewController == nil else { return }
+            let alert = UIAlertController(
+                title: nil,
+                message: error.localizedDescription,
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: L10n.Common.cancel, style: .cancel))
+            alert.addAction(UIAlertAction(title: L10n.Common.retry, style: .default) { [weak self] _ in
+                guard let self,
+                      !self.failed,
+                      !self.revoked,
+                      self.hostID == updatedStaged.targetProfileID,
+                      self.stagedPairing?.id == updatedStaged.id else {
+                    return
+                }
+                self.commitVerifiedReplacement(
+                    staged: updatedStaged,
+                    committedV2: committedV2,
+                    token: token,
+                    explicitCustomName: explicitCustomName
+                )
+            })
+            present(alert, animated: true)
+        }
     }
 
     @objc private func handleOpenSwitcherTap() {

@@ -4373,4 +4373,358 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       cleanup();
     }
   });
+
+  it("excludes quota-draining/exceeded auxiliary slots on registered and quotaWarning while draining active bridges", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+
+    // Subcase A: direct pool checks for quotaDraining, quotaExceeded, and subsequent quotaWarning.
+    for (const mode of ["sync-quota-draining", "quota-exceeded", "quota-warning"] as const) {
+      let statusChanges = 0;
+      const handles: Array<{
+        opts: ConnectRelayV2Options;
+        drained: boolean;
+        closed: boolean;
+        bridges: number;
+      }> = [];
+      const pool = new OfficialV2AuxiliaryPool({
+        getIdentity: () => relayIdentity(data),
+        getAppVersion: () => "0.0.0-test",
+        getPeerId: () => undefined,
+        resolveLocalPort: () => undefined,
+        resolvePskCandidates: () => ["test-psk"],
+        isOfficialActive: () => true,
+        onStatusChanged: () => {
+          statusChanges += 1;
+        },
+        getConnectV2: () => (opts) => {
+          const record = { opts, drained: false, closed: false, bridges: 1 };
+          handles.push(record);
+          if (mode === "sync-quota-draining" && opts.relayUrl.includes("jp-1")) {
+            opts.registered({
+              hostId: opts.identity.id,
+              heartbeatIntervalMs: 25_000,
+              quotaDraining: true,
+            });
+          }
+          return {
+            close: () => {
+              record.closed = true;
+            },
+            drainForCutover: () => {
+              record.drained = true;
+            },
+            activeBridgeCount: () => record.bridges,
+            hasActiveTunnels: () => record.bridges > 0,
+            revokeInvalidSessions: () => {},
+          };
+        },
+        getProbeResults: () => new Map(),
+      });
+      t.after(() => pool.stop());
+
+      const catalog: RelayV2DirectoryNode[] = [
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+        { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+        {
+          id: "us-1",
+          url: "https://ws.chost.dev",
+          tier: "official",
+          healthy: false,
+          legacyConnect: false,
+        },
+      ];
+      pool.sync(1, "https://hk-1.n.chost.dev", catalog);
+      const jp = handles.find((h) => h.opts.relayUrl === "https://jp-1.n.chost.dev")!;
+      assert.ok(jp, mode);
+
+      if (mode === "quota-exceeded") {
+        jp.opts.registered({ hostId: jp.opts.identity.id, heartbeatIntervalMs: 25_000 });
+        assert.equal(pool.firstConnectedSlot()?.nodeId, "jp-1");
+        assert.equal(statusChanges, 1);
+        jp.opts.registered({
+          hostId: jp.opts.identity.id,
+          heartbeatIntervalMs: 25_000,
+          quotaExceeded: true,
+        });
+        assert.equal(statusChanges, 2);
+      } else if (mode === "quota-warning") {
+        jp.opts.registered({ hostId: jp.opts.identity.id, heartbeatIntervalMs: 25_000 });
+        assert.equal(pool.firstConnectedSlot()?.nodeId, "jp-1");
+        assert.equal(statusChanges, 1);
+        jp.opts.quotaWarning?.({ retryAfterMs: 30_000, reason: "quota_draining" });
+        assert.equal(statusChanges, 2);
+      }
+
+      assert.equal(pool.hasConnectedSlot(), false, mode);
+      assert.equal(pool.firstConnectedSlot(), undefined, mode);
+      assert.equal(jp.drained, true, mode);
+      assert.equal(jp.closed, false, mode);
+    }
+
+    // Subcase B: RemoteRelay transitions out of false connected state when the sole aux slot warns quota.
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+      {
+        id: "us-1",
+        url: "https://ws.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: false,
+      },
+    ];
+    let auxJpHandle: { opts: ConnectRelayV2Options; drained: boolean; closed: boolean } | undefined;
+    let primaryHkHandle: ConnectRelayV2Options | undefined;
+    let probeAllQuota = false;
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      failoverCooldownMs: 0,
+      allDrainingRetryMs: 60_000,
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) =>
+        probeAllQuota
+          ? {
+              reachable: true,
+              rttMs: 20,
+              accepting: false,
+              reason: "quota_draining",
+              successCount: 2,
+              totalCount: 2,
+            }
+          : {
+              reachable: true,
+              rttMs: url.includes("hk-1") ? 15 : 55,
+              accepting: true,
+              activeConns: 1,
+              capacity: 100,
+              successCount: 2,
+              totalCount: 2,
+            },
+      connectV2: (opts): RelayV2ClientHandle => {
+        const record = { opts, drained: false, closed: false };
+        if (opts.standbyPoolSize === 0 && opts.relayUrl.includes("jp-1")) {
+          auxJpHandle = record;
+        } else if (opts.standbyPoolSize !== 0 && opts.relayUrl.includes("hk-1")) {
+          primaryHkHandle = opts;
+        }
+        queueMicrotask(() => {
+          if (record.closed || record.drained) return;
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            record.closed = true;
+          },
+          drainForCutover: () => {
+            record.drained = true;
+          },
+          activeBridgeCount: () => 1,
+          hasActiveTunnels: () => true,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    const readyDeadline = Date.now() + 1_000;
+    while (
+      (relay.state.status !== "connected" ||
+        !relay.activeAuxiliaryV2Slots.some(
+          (s) => s.nodeId === "jp-1" && s.status === "connected",
+        )) &&
+      Date.now() < readyDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(primaryHkHandle && auxJpHandle);
+
+    // Primary drops to connecting while aux JP is still connected -> state stays connected via JP.
+    primaryHkHandle.connecting("unreachable");
+    assert.equal(relay.state.status, "connected");
+    assert.equal(
+      relay.state.protocol === "v2" ? relay.state.relayUrl : undefined,
+      "https://jp-1.n.chost.dev",
+    );
+
+    // Sole aux JP receives quota_warning -> excluded, drained (bridge preserved), relay becomes connecting.
+    probeAllQuota = true;
+    auxJpHandle.opts.quotaWarning?.({ retryAfterMs: 30_000, reason: "quota_draining" });
+    assert.equal(auxJpHandle.drained, true);
+    assert.equal(auxJpHandle.closed, false);
+    assert.equal(relay.state.status, "connecting");
+  });
+
+  it("ignores stale-session probeV2Nodes and selectOfficialV2Nodes results so new-session aux slots are not drained", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    let releaseStaleProbe: (() => void) | undefined;
+    let staleProbeStarted: (() => void) | undefined;
+    const staleStartedPromise = new Promise<void>((resolve) => {
+      staleProbeStarted = resolve;
+    });
+    let staleMode = false;
+    let jpAuxClosedOrDrained = false;
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      failoverCooldownMs: 0,
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => {
+        if (staleMode && url.includes("jp-1")) {
+          staleMode = false;
+          staleProbeStarted?.();
+          await new Promise<void>((resolve) => {
+            releaseStaleProbe = resolve;
+          });
+          return {
+            reachable: true,
+            rttMs: 20,
+            accepting: false,
+            reason: "quota_draining",
+            successCount: 2,
+            totalCount: 2,
+          };
+        }
+        return {
+          reachable: true,
+          rttMs: url.includes("hk-1") ? 15 : 55,
+          accepting: true,
+          activeConns: 1,
+          capacity: 100,
+          successCount: 2,
+          totalCount: 2,
+        };
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        const isAuxJp = opts.standbyPoolSize === 0 && opts.relayUrl.includes("jp-1");
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            if (isAuxJp) jpAuxClosedOrDrained = true;
+          },
+          drainForCutover: () => {
+            if (isAuxJp) jpAuxClosedOrDrained = true;
+          },
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    const waitReady = async (): Promise<void> => {
+      const deadline = Date.now() + 1_000;
+      while (
+        (relay.state.status !== "connected" ||
+          !relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1")) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+    await waitReady();
+
+    // Start a probeV2Nodes() in session 1 and stall it on jp-1.
+    staleMode = true;
+    const staleProbePromise = relay.probeV2Nodes();
+    await waitWithTimeout(staleStartedPromise, 1_000, "stale probe start");
+
+    // Start a new session 2 with healthy jp-1 aux slot, then let the stale session 1 probe resolve.
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    await waitReady();
+    jpAuxClosedOrDrained = false;
+    releaseStaleProbe?.();
+    await staleProbePromise;
+    assert.equal(jpAuxClosedOrDrained, false);
+    assert.ok(relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1"));
+
+    // Same guarantee for stale selectOfficialV2Nodes().
+    staleMode = true;
+    const selectInternal = (
+      relay as unknown as { selectOfficialV2Nodes: () => Promise<unknown> }
+    ).selectOfficialV2Nodes.bind(relay);
+    const staleSelectPromise = selectInternal();
+    await new Promise((r) => setTimeout(r, 20));
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    await waitReady();
+    jpAuxClosedOrDrained = false;
+    releaseStaleProbe?.();
+    await staleSelectPromise;
+    assert.equal(jpAuxClosedOrDrained, false);
+    assert.ok(relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1"));
+  });
+
+  it("retains the promoted official node in historicalRegisteredUrls after commitV2Migration syncs the new session", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    let catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => ({
+        reachable: true,
+        rttMs: url.includes("hk-1") ? 15 : 60,
+        accepting: true,
+        activeConns: 1,
+        capacity: 100,
+        successCount: 2,
+        totalCount: 2,
+      }),
+      connectV2: (opts): RelayV2ClientHandle => {
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {},
+          drainForCutover: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    await relay.beginV2Migration({ kind: "official" });
+    relay.commitV2Migration();
+
+    // Mark the migrated primary node healthy: false (without legacyConnect: false) and move primary to jp-1.
+    catalog = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: false },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    const pool = (relay as unknown as { v2AuxiliaryPool: OfficialV2AuxiliaryPool }).v2AuxiliaryPool;
+    const session = (relay as unknown as { v2Session: number }).v2Session;
+    pool.sync(session, "https://jp-1.n.chost.dev", catalog);
+    assert.ok(
+      pool.activeSlots.some((s) => s.relayUrl === "https://hk-1.n.chost.dev"),
+      "expected promoted node hk-1 to remain in historicalRegisteredUrls after commitV2Migration",
+    );
+  });
 });

@@ -538,18 +538,24 @@ export class RemoteRelay {
     if (healthyNodes.length > 0) {
       const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
       probed = await probeRelayV2Nodes(healthyNodes, probeFn);
-      for (const item of probed) {
-        if (item.probe) {
-          this.v2CatalogCache.probes.set(item.url, item.probe);
-          if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
-            this.v2AuxiliaryPool.markNodeExcluded(item.url);
-          } else if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
-            this.v2AuxiliaryPool.clearNodeExclusion(item.url);
+      if (session === this.v2Session) {
+        for (const item of probed) {
+          if (item.probe) {
+            this.v2CatalogCache.probes.set(item.url, item.probe);
+            if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
+              this.v2AuxiliaryPool.markNodeExcluded(item.url);
+            } else if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
+              this.v2AuxiliaryPool.clearNodeExclusion(item.url);
+            }
           }
         }
-      }
-      if (session === this.v2Session && this.v2AuxiliaryPool.isActiveForSession(session)) {
-        this.v2AuxiliaryPool.sync(session, this.v2ActiveSlot?.relayUrl, this.v2CatalogCache.nodes);
+        if (this.v2AuxiliaryPool.isActiveForSession(session)) {
+          this.v2AuxiliaryPool.sync(
+            session,
+            this.v2ActiveSlot?.relayUrl,
+            this.v2CatalogCache.nodes,
+          );
+        }
       }
     }
 
@@ -603,6 +609,7 @@ export class RemoteRelay {
     readonly fallbackCandidates: readonly RelayV2DirectoryNode[];
     readonly allQuotaDraining: boolean;
   }> {
+    const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(options.forceRefresh === true);
     const candidates = filterRelayV2CandidateNodes(catalog);
     if (candidates.length === 0) {
@@ -631,17 +638,19 @@ export class RemoteRelay {
 
     const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
     const probed = await probeRelayV2Nodes(candidates, probeFn);
-    for (const item of probed) {
-      if (item.probe) {
-        this.v2CatalogCache.probes.set(item.url, item.probe);
-        if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
-          this.v2AuxiliaryPool.markNodeExcluded(item.url);
-        } else if (
-          item.probe.reachable &&
-          !isRelayV2ProbeUnusableReason(item.probe.reason) &&
-          !excluded?.has(normalizeNodeUrlKey(item.url))
-        ) {
-          this.v2AuxiliaryPool.clearNodeExclusion(item.url);
+    if (session === this.v2Session) {
+      for (const item of probed) {
+        if (item.probe) {
+          this.v2CatalogCache.probes.set(item.url, item.probe);
+          if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
+            this.v2AuxiliaryPool.markNodeExcluded(item.url);
+          } else if (
+            item.probe.reachable &&
+            !isRelayV2ProbeUnusableReason(item.probe.reason) &&
+            !excluded?.has(normalizeNodeUrlKey(item.url))
+          ) {
+            this.v2AuxiliaryPool.clearNodeExclusion(item.url);
+          }
         }
       }
     }
@@ -1829,8 +1838,8 @@ export class RemoteRelay {
     if (pending.kind === "official") {
       this.scheduleOfficialV2Optimize(promotedSession);
       void this.v2PinnedChannel.syncCatalog(promotedSession, this.v2CatalogCache.pinnedNodes);
-      this.v2AuxiliaryPool.recordRegisteredOfficialNode(pending.relayUrl);
       this.v2AuxiliaryPool.sync(promotedSession, pending.relayUrl, this.v2CatalogCache.nodes);
+      this.v2AuxiliaryPool.recordRegisteredOfficialNode(pending.relayUrl);
     } else {
       this.v2PinnedChannel.stop();
       this.v2AuxiliaryPool.stop();

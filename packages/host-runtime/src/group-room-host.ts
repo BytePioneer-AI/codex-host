@@ -3,7 +3,6 @@ import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
-  GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
   formatRoleModel,
@@ -94,7 +93,11 @@ import {
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import { applyGroupRoomOptionalSettings } from "./group-room-settings.js";
+import {
+  applyGroupRoomOptionalSettings,
+  initialGroupRoomOptionalSettings,
+  lightweightRecipientMemberIds,
+} from "./group-room-settings.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import {
@@ -1735,10 +1738,7 @@ export class GroupRoomHost {
       lastSeq: 0,
       rosterVersion: 1,
       memoryVersion: 0,
-      ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
-        ? { memoryMaxBytes: input.memoryMaxBytes }
-        : {}),
-      ...(input.lightweightMode === true ? { lightweightMode: true } : {}),
+      ...initialGroupRoomOptionalSettings(input),
       humanEpoch: 0,
       relayPaused: false,
       pinned: false,
@@ -3821,6 +3821,7 @@ export class GroupRoomHost {
                   ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
                   : [];
     }
+    const recipientMemberIds = lightweightRecipientMemberIds(room, targets);
     if (isAgentSender && !isPrivateAgentReply) {
       if (hasGroupNoReplyDirective(content)) {
         targets = [];
@@ -3893,6 +3894,7 @@ export class GroupRoomHost {
       ...(publishOptions?.directTurn ? { source: "direct_turn" as const } : {}),
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(visibleToMemberIds !== undefined ? { visibleToMemberIds } : {}),
+      ...(recipientMemberIds !== undefined ? { recipientMemberIds } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
       ...(triggerSeq !== undefined ? { triggerSeq } : {}),
       ...(publishOptions?.schedule ? { schedule: publishOptions.schedule } : {}),
@@ -4308,6 +4310,7 @@ export class GroupRoomHost {
           fromSeq: member.lastDeliveredSeq + 1,
         });
         const { messages, supersededBySelfSeq } = wakeMessages(
+          room,
           unread,
           member,
           threadId,

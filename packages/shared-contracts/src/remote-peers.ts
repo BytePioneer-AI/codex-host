@@ -271,6 +271,7 @@ export const remotePeerUpgradeResultSchema = z.object({
 export type RemotePeerUpgradeResult = z.infer<typeof remotePeerUpgradeResultSchema>;
 
 export const remotePeerListResultSchema = z.object({
+  localNodeId: remotePeerNodeIdSchema.optional(),
   localHostname: z.string().max(255).optional(),
   localDefaultHostname: z.string().max(255).optional(),
   localCustomName: z.string().max(120).nullable().optional(),

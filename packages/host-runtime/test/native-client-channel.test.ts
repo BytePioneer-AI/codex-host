@@ -121,20 +121,48 @@ it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic re
   ).resolves.toHaveProperty("result.effectivePermissionModeId", CODEX_APPROVE_FOR_ME_MODE);
 });
 
-it("sets and confirms full access without approval prompts", async () => {
+it.each([
+  { name: "allowed", params: {}, policies: null, expected: "never" },
+  { name: "legacy sandbox", params: {}, policies: null, expected: "never", legacySandbox: true },
+  { name: "managed restriction", params: {}, policies: ["on-request"], expected: undefined },
+  { name: "older server", params: {}, policies: undefined, expected: undefined },
+  { name: "explicit policy", params: { approvalPolicy: "on-request" }, expected: "on-request" },
+  {
+    name: "explicit config policy",
+    params: { config: { approval_policy: "on-request" } },
+    expected: undefined,
+  },
+  {
+    name: "an ordinary profile with a legacy response",
+    params: { permissions: "custom-profile" },
+    expected: undefined,
+  },
+])("starts a native Thread with $name", async ({ params, policies, expected, legacySandbox }) => {
   const channel = new NativeClientChannel({
     events: new ClientChannelEvents(),
-    async request(method, params) {
+    async request(method, nativeParams) {
+      if (method === "configRequirements/read" && Object.keys(params).length === 0) {
+        if (policies === undefined) return { error: { code: -32601, message: "Unknown method" } };
+        return {
+          result: { requirements: policies ? { allowedApprovalPolicies: policies } : null },
+        };
+      }
       expect(method).toBe("thread/start");
-      expect(params).toMatchObject({
+      expect(nativeParams).toMatchObject({
         permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
-        approvalPolicy: "never",
+        ...params,
       });
+      expect(nativeParams.approvalPolicy).toBe(expected);
       return {
         result: {
           thread,
-          activePermissionProfile: { id: CODEX_DANGER_FULL_ACCESS_PROFILE },
-          approvalPolicy: "never",
+          ...(expected === "never" && !legacySandbox
+            ? { activePermissionProfile: { id: CODEX_DANGER_FULL_ACCESS_PROFILE } }
+            : {
+                sandbox: { type: params.permissions ? "workspaceWrite" : "dangerFullAccess" },
+                activePermissionProfile: null,
+              }),
+          approvalPolicy: expected ?? "on-request",
         },
       };
     },
@@ -142,7 +170,7 @@ it("sets and confirms full access without approval prompts", async () => {
   });
 
   await expect(
-    channel.request("thread/start", { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE }),
+    channel.request("thread/start", { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE, ...params }),
   ).resolves.toHaveProperty("result.thread.id", thread.id);
 });
 

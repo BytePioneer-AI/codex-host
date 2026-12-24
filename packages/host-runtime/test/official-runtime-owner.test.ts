@@ -1342,7 +1342,7 @@ describe("single official runtime owner", () => {
     }
   });
 
-  it("strips stale start config.model_reasoning_effort before backend-restart restore after thread/settings/updated", async () => {
+  it("restores confirmed permissions and effort after the backend restarts", async () => {
     const f = fixture();
     const a = f.attach();
     try {
@@ -1363,7 +1363,16 @@ describe("single official runtime owner", () => {
       await a.client.request("thread/start", {
         cwd: "/repo",
         model: "gpt-5.4",
-        config: { model_reasoning_effort: "low", futureSetting: true },
+        permissions: ":danger-full-access",
+        approvalPolicy: "never",
+        approvalsReviewer: "user",
+        config: {
+          model_reasoning_effort: "low",
+          approval_policy: "never",
+          default_permissions: ":danger-full-access",
+          sandbox_workspace_write: { writable_roots: ["/obsolete"] },
+          futureSetting: true,
+        },
       });
       f.connection(0).emit({
         method: "thread/settings/updated",
@@ -1372,6 +1381,9 @@ describe("single official runtime owner", () => {
           threadSettings: {
             model: "gpt-5.4",
             effort: "high",
+            activePermissionProfile: { id: ":read-only" },
+            approvalPolicy: "on-request",
+            approvalsReviewer: "user",
           },
         },
       });

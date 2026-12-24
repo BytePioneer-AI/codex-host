@@ -2,7 +2,10 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import { SCHEDULES_CHANGED_EVENT, hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { nativePermissionSettings } from "./codex-runtime/native-permission-presets.js";
+import {
+  resolveNativePermissionSettings,
+  type NativePermissionRequest,
+} from "./codex-runtime/native-permission-presets.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import {
   DelegationControlError,
@@ -17,9 +20,12 @@ import type { HarnessDelegationCoordinator } from "./harness-delegation-coordina
 import { ScheduleEngine } from "./schedule-engine.js";
 import type { ScheduleCliApi } from "./schedule-cli.js";
 
-export function officialDelegationPermissionSettings(permissionModeId: string | undefined) {
+export async function officialDelegationPermissionSettings(
+  permissionModeId: string | undefined,
+  request: NativePermissionRequest,
+) {
   return permissionModeId
-    ? nativePermissionSettings(permissionModeId)
+    ? resolveNativePermissionSettings(permissionModeId, request)
     : { approvalPolicy: "never", sandbox: "danger-full-access" };
 }
 

@@ -4,7 +4,7 @@ export const CODEX_WORKSPACE_PROFILE = ":workspace";
 export const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 export const CODEX_APPROVE_FOR_ME_MODE = ":codexhost-approve-for-me";
 
-export const codexFullAccessSettings = {
+const codexFullAccessSettings = {
   permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
   approvalPolicy: "never",
 };
@@ -15,12 +15,6 @@ export const codexApproveForMeSettings = {
   approvalsReviewer: "auto_review",
 };
 
-export function nativePermissionSettings(permissionModeId: string | undefined): JsonObject {
-  if (permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) return codexFullAccessSettings;
-  if (permissionModeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
-  return permissionModeId ? { permissions: permissionModeId } : {};
-}
-
 export function isAutomaticCodexReviewer(reviewer: unknown): boolean {
   return (
     reviewer === codexApproveForMeSettings.approvalsReviewer || reviewer === "guardian_subagent"
@@ -29,6 +23,45 @@ export function isAutomaticCodexReviewer(reviewer: unknown): boolean {
 
 function record(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export type NativePermissionRequest = (method: string, params: JsonObject) => Promise<unknown>;
+
+/** Keep the native approval policy if the server cannot confirm that it allows never. */
+export async function resolveNativePermissionSettings(
+  permissionModeId: string | undefined,
+  request: NativePermissionRequest,
+): Promise<JsonObject> {
+  if (permissionModeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
+  if (permissionModeId !== CODEX_DANGER_FULL_ACCESS_PROFILE) {
+    return permissionModeId ? { permissions: permissionModeId } : {};
+  }
+  const response = await request("configRequirements/read", {}).catch(() => undefined);
+  const requirements =
+    record(response) && record(response.result) ? response.result.requirements : undefined;
+  if (requirements === null) return codexFullAccessSettings;
+  if (record(requirements)) {
+    const allowed = requirements.allowedApprovalPolicies;
+    if (allowed == null || (Array.isArray(allowed) && allowed.includes("never"))) {
+      return codexFullAccessSettings;
+    }
+  }
+  return { permissions: permissionModeId };
+}
+
+export async function nativeThreadStartPermissionPreset(
+  params: JsonObject,
+  request: NativePermissionRequest,
+): Promise<JsonObject | undefined> {
+  if (params.permissions === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
+  if (
+    params.permissions !== CODEX_DANGER_FULL_ACCESS_PROFILE ||
+    params.approvalPolicy !== undefined ||
+    (record(params.config) && Object.hasOwn(params.config, "approval_policy"))
+  )
+    return undefined;
+  const settings = await resolveNativePermissionSettings(CODEX_DANGER_FULL_ACCESS_PROFILE, request);
+  return settings.approvalPolicy === "never" ? settings : undefined;
 }
 
 export function canSelectCodexApproveForMe(result: unknown): boolean {
@@ -47,10 +80,17 @@ export function canSelectCodexApproveForMe(result: unknown): boolean {
 }
 
 export function nativePermissionSettingsMatch(settings: JsonObject, applied: JsonObject): boolean {
+  const profile = applied.activePermissionProfile;
+  const sandbox = applied.sandboxPolicy ?? applied.sandbox;
+  const legacyFullAccess =
+    settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+    profile == null &&
+    record(sandbox) &&
+    sandbox.type === "dangerFullAccess";
   return (
     (settings.permissions === undefined ||
-      (record(applied.activePermissionProfile) &&
-        applied.activePermissionProfile.id === settings.permissions)) &&
+      (record(profile) && profile.id === settings.permissions) ||
+      legacyFullAccess) &&
     (settings.approvalPolicy === undefined || applied.approvalPolicy === settings.approvalPolicy) &&
     (settings.approvalsReviewer === undefined ||
       applied.approvalsReviewer === settings.approvalsReviewer)

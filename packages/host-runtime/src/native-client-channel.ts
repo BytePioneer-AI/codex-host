@@ -20,8 +20,8 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
   CODEX_APPROVE_FOR_ME_MODE,
-  nativePermissionSettings,
   nativePermissionSettingsMatch,
+  nativeThreadStartPermissionPreset,
 } from "./codex-runtime/native-permission-presets.js";
 import {
   canInheritOfficialForkModel,
@@ -850,13 +850,18 @@ export class NativeClientChannel {
         },
       );
     }
-    const permissionMode = typeof params.permissions === "string" ? params.permissions : undefined;
-    const nativeParams =
-      method === "thread/start" && permissionMode
-        ? { ...params, ...nativePermissionSettings(permissionMode) }
-        : method === "thread/resume"
-          ? { ...params, excludeTurns: true }
-          : params;
+    const selectedPermissionSettings =
+      method === "thread/start"
+        ? await nativeThreadStartPermissionPreset(params, (method, params) =>
+            this.#host.request(method, params),
+          )
+        : undefined;
+    if (generation !== this.#generationToken) return stale();
+    const nativeParams = selectedPermissionSettings
+      ? { ...params, ...selectedPermissionSettings }
+      : method === "thread/resume"
+        ? { ...params, excludeTurns: true }
+        : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
     if (
@@ -873,15 +878,11 @@ export class NativeClientChannel {
         return { result: { deleted: true } };
       }
     }
-    const selectedPermissionSettings =
-      method === "thread/start" && permissionMode
-        ? nativePermissionSettings(permissionMode)
-        : undefined;
     if (selectedPermissionSettings && "result" in reply) {
       const applied = resultObject(reply);
       if (!applied || !nativePermissionSettingsMatch(selectedPermissionSettings, applied)) {
         let message =
-          permissionMode === CODEX_APPROVE_FOR_ME_MODE
+          params.permissions === CODEX_APPROVE_FOR_ME_MODE
             ? "Codex did not confirm Approve for me on the new Thread"
             : "Codex did not confirm the selected Permission Mode on the new Thread";
         const unusedThreadId = stringValue(resultThread(reply)?.id);

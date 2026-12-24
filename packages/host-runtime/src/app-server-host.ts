@@ -602,10 +602,8 @@ import {
   CODEX_APPROVE_FOR_ME_MODE,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_WORKSPACE_PROFILE,
-  codexFullAccessSettings,
   isAutomaticCodexReviewer,
-  nativePermissionSettings,
-  nativePermissionSettingsMatch,
+  resolveNativePermissionSettings,
 } from "./codex-runtime/native-permission-presets.js";
 import {
   nativeThreadConfiguration,
@@ -7103,7 +7101,9 @@ export class AppServerHost {
       cwd,
       ...(parent.projectId ? { projectId: parent.projectId } : {}),
       ...nativeSelection,
-      ...officialDelegationPermissionSettings(input.permissionModeId),
+      ...(await officialDelegationPermissionSettings(input.permissionModeId, (method, params) =>
+        this.#requestOfficial(method, params),
+      )),
       ephemeral: false,
       historyMode: "paginated",
       ...(role ? { developerInstructions: roleInstructions(role) } : {}),
@@ -10851,10 +10851,7 @@ export class AppServerHost {
         settings.approvalsReviewer === undefined;
       const current = isRecord(resumed.result) ? resumed.result : undefined;
       // The native server keeps the approval policy when only the permission profile changes.
-      const restoreApproval =
-        selectsManualPermissions &&
-        current &&
-        nativePermissionSettingsMatch(codexFullAccessSettings, current);
+      const restoreApproval = selectsManualPermissions && current?.approvalPolicy === "never";
       const useUserReviewer =
         selectsManualPermissions &&
         (restoreApproval || isAutomaticCodexReviewer(current?.approvalsReviewer));
@@ -11190,7 +11187,9 @@ export class AppServerHost {
       await this.#selectOfficialThreadSettings(
         request,
         params.data.threadId,
-        nativePermissionSettings(params.data.permissionModeId),
+        await resolveNativePermissionSettings(params.data.permissionModeId, (method, params) =>
+          this.#requestOfficial(method, params),
+        ),
       );
       return;
     }

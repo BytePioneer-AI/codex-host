@@ -740,7 +740,7 @@ export class OfficialRuntimeOwner {
       }
       if (value.method === "thread/settings/updated" && object(value.params.threadSettings)) {
         this.#rememberModelSettings(value.params.threadId, value.params.threadSettings);
-        this.#clearStaleResumeReasoningEffort(value.params.threadId);
+        this.#clearStaleResumeOverrides(value.params.threadId);
       }
     }
     if (value.method === "serverRequest/resolved" && object(value.params)) {
@@ -1133,17 +1133,30 @@ export class OfficialRuntimeOwner {
     this.#threadModelSettings.set(threadId, confirmed);
   }
 
-  #clearStaleResumeReasoningEffort(threadId: string): void {
+  #clearStaleResumeOverrides(threadId: string): void {
     for (const attached of this.#clients) {
       const subscription = attached.threads.get(threadId);
-      if (!subscription || !object(subscription.params.config)) continue;
-      if (!Object.hasOwn(subscription.params.config, "model_reasoning_effort")) continue;
-      const nextConfig: JsonObject = { ...subscription.params.config };
-      delete nextConfig.model_reasoning_effort;
+      if (!subscription) continue;
+      // Codex persists confirmed settings. A later resume must not replay the startup permissions.
+      const params = subscription.params;
+      for (const key of ["approvalPolicy", "approvalsReviewer", "sandbox", "permissions"])
+        delete params[key];
+      if (!object(params.config)) continue;
+      const nextConfig = { ...params.config };
+      for (const key of [
+        "model_reasoning_effort",
+        "approval_policy",
+        "approvals_reviewer",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "default_permissions",
+      ]) {
+        delete nextConfig[key];
+      }
       if (Object.keys(nextConfig).length > 0) {
-        subscription.params.config = nextConfig;
+        params.config = nextConfig;
       } else {
-        delete subscription.params.config;
+        delete params.config;
       }
     }
   }

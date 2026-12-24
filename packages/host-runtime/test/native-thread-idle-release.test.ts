@@ -655,6 +655,10 @@ describe("AppServerHost native idle release wiring", () => {
               },
             });
         }
+        if (method === "configRequirements/read") {
+          writeRequest(fixture.official.stdout, { id: req.id, result: { requirements: null } });
+          continue;
+        }
         const result: JsonObject =
           method === "initialize"
             ? { userAgent: "codex-fixture" }
@@ -916,7 +920,7 @@ describe("AppServerHost native idle release wiring", () => {
         effort: changed ? "low" : "high",
         cwd: "/synthetic",
         activePermissionProfile: { id: changed ? ":read-only" : ":danger-full-access" },
-        approvalPolicy: "never",
+        approvalPolicy: changed ? "on-request" : "never",
         approvalsReviewer: "user",
       });
       expect(JSON.stringify(host.executions[0]!.input)).not.toContain("Synthetic role body");

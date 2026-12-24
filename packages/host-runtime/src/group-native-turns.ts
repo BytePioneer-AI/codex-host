@@ -7,8 +7,8 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import {
-  nativePermissionSettings,
   nativePermissionSettingsMatch,
+  resolveNativePermissionSettings,
 } from "./codex-runtime/native-permission-presets.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage } from "./desktop-rpc.js";
@@ -60,7 +60,7 @@ export async function createOfficialGroupThread(
   input: NewGroupThread,
   saveRole: (threadId: string, snapshot: ThreadRoleSnapshot, instructions: string) => Promise<void>,
 ) {
-  const permissionSettings = nativePermissionSettings(input.permissionModeId);
+  const permissionSettings = await resolveNativePermissionSettings(input.permissionModeId, request);
   const instructions = input.role && roleInstructions(input.role);
   const created = result(
     await request("thread/start", {

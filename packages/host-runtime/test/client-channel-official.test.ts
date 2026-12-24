@@ -612,7 +612,11 @@ it("uses official profiles and waits for settings confirmation; forwards command
     approvalsReviewer: "user",
   });
 
-  for (const permissionModeId of [":workspace", ":read-only"]) {
+  requirements = null;
+  for (const [permissionModeId, source] of [
+    [":workspace", "custom"],
+    [":read-only", "legacy"],
+  ]) {
     const fullAccess = selectPermission(CODEX_DANGER_FULL_ACCESS_PROFILE);
     await vi.waitFor(() => expect(updates[0]?.permissions).toBe(CODEX_DANGER_FULL_ACCESS_PROFILE));
     expect(updates.shift()).toMatchObject({ approvalPolicy: "never" });
@@ -625,6 +629,23 @@ it("uses official profiles and waits for settings confirmation; forwards command
     await expect(fullAccess).resolves.toMatchObject({
       result: { effectivePermissionModeId: CODEX_DANGER_FULL_ACCESS_PROFILE },
     });
+
+    if (source === "custom") {
+      const custom = selectPermission("custom-profile");
+      await vi.waitFor(() => expect(updates[0]?.permissions).toBe("custom-profile"));
+      expect(updates.shift()).not.toHaveProperty("approvalPolicy");
+      settings = { ...settings, activePermissionProfile: { id: "custom-profile" } };
+      notifySettings();
+      await expect(custom).resolves.toMatchObject({
+        result: { effectivePermissionModeId: "custom-profile" },
+      });
+    } else {
+      settings = {
+        ...settings,
+        activePermissionProfile: null,
+        sandbox: { type: "dangerFullAccess" },
+      };
+    }
 
     let confirmed = false;
     const restricted = selectPermission(permissionModeId).then((reply) => {

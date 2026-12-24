@@ -1052,19 +1052,27 @@ describe("ScheduleEngine & delivery integration", () => {
         }),
       ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 
-      // Verify official permission preset mapping (including :codexhost-approve-for-me)
-      expect(officialDelegationPermissionSettings(undefined)).toEqual({
+      const unrestrictedPolicy = async () => ({ result: { requirements: null } });
+      await expect(
+        officialDelegationPermissionSettings(undefined, unrestrictedPolicy),
+      ).resolves.toEqual({
         approvalPolicy: "never",
         sandbox: "danger-full-access",
       });
-      expect(officialDelegationPermissionSettings(":danger-full-access")).toEqual({
+      await expect(
+        officialDelegationPermissionSettings(":danger-full-access", unrestrictedPolicy),
+      ).resolves.toEqual({
         permissions: ":danger-full-access",
         approvalPolicy: "never",
       });
-      expect(officialDelegationPermissionSettings(":workspace")).toEqual({
+      await expect(
+        officialDelegationPermissionSettings(":workspace", unrestrictedPolicy),
+      ).resolves.toEqual({
         permissions: ":workspace",
       });
-      expect(officialDelegationPermissionSettings(":codexhost-approve-for-me")).toMatchObject({
+      await expect(
+        officialDelegationPermissionSettings(":codexhost-approve-for-me", unrestrictedPolicy),
+      ).resolves.toMatchObject({
         permissions: ":workspace",
         approvalPolicy: "on-request",
       });

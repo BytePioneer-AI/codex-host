@@ -583,7 +583,10 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
     ["cancels a pending handoff on a late daily quota close from the timed-out relay", "quota"],
     ["honors the source daily limit after an upgraded reconnect stalls", "source-daily"],
     ["switches on a source monthly close without waiting out the grace period", "source-monthly"],
-    ["recovers at the original resume deadline when an upgraded source stays silent", "source-silent"],
+    [
+      "recovers at the original resume deadline when an upgraded source stays silent",
+      "source-silent",
+    ],
   ]) {
     it(description, async (t) => {
       const upgraded = outcome.startsWith("source-");

@@ -11,7 +11,7 @@ import {
   formatDelegationDuration,
   resolveWatchSetMemberSessionId,
 } from "../src/client/groups/group-delegation-cards.ts";
-import { remoteSessionHostIdOf } from "../src/client/groups/derive.ts";
+import { isMemberHostOffline, remoteSessionHostIdOf } from "../src/client/groups/derive.ts";
 import type { GroupDelegatedThreadItem } from "../src/client/groups/subsessions.ts";
 
 const LEAD: GroupMember = {
@@ -220,6 +220,10 @@ describe("group delegation cards", () => {
     expect(anchored?.[0]?.tone).toBe("done");
     expect(result.trailingCards.map((c) => c.id)).toEqual(["delegated:t-live"]);
     expect(result.trailingCards[0]?.defaultExpanded).toBe(false);
+    // Standalone delegated threads have only mutable updatedAt, so duration and item startedAt stay omitted.
+    expect(result.trailingCards[0]?.durationMs).toBeUndefined();
+    expect(result.trailingCards[0]?.items[0]?.startedAt).toBeUndefined();
+    expect(result.trailingCards[0]?.items[0]?.durationMs).toBeUndefined();
 
     // Adopted WatchSets reconstruct start times from lastObservedAt (delta = 0ms); omit "0s".
     const adopted = buildGroupDelegationCards({
@@ -253,7 +257,7 @@ describe("group delegation cards", () => {
     expect(formatDelegationDuration(3_720_000)).toBe("1h 2m");
   });
 
-  it("projects remote WatchSet member identities and keeps settled wave snapshots intact", () => {
+  it("projects remote WatchSet identities, preserves settled snapshots, and surfaces reused-thread needsYou", () => {
     const remoteClientId = resolveWatchSetMemberSessionId({
       threadId: "child-remote",
       hostId: "remote-peer:lab",
@@ -280,8 +284,8 @@ describe("group delegation cards", () => {
       ],
     };
 
-    // A later `thread send` turn on the same remote child triggers `needsYou`, which must NOT
-    // overwrite the settled historical wave or produce a duplicate standalone card.
+    // A later `thread send` turn on the same remote child triggers `needsYou`: keep the settled
+    // historical wave's completed snapshot intact while surfacing the new follow-up question at tail.
     const reusedChild = subItem(remoteClientId, {
       hostId: "remote-peer:lab",
       title: "Remote build (revised)",
@@ -298,18 +302,124 @@ describe("group delegation cards", () => {
       nowMs: Date.parse("2026-12-24T06:05:00.000Z"),
     });
 
-    expect(result.cards).toHaveLength(1);
-    const card = result.cards[0]!;
-    expect(card.reportedToLeader).toBe(true);
-    expect(card.tone).toBe("done");
-    expect(card.defaultExpanded).toBe(false);
-    expect(card.items[0]?.threadId).toBe(remoteClientId);
-    expect(card.items[0]?.hostId).toBe("remote-peer:lab");
-    expect(card.items[0]?.state).toBe("completed");
-    expect(card.items[0]?.pendingKind).toBeUndefined();
-    expect(result.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
-      "watch-set:ws-remote-settled",
+    expect(result.cards).toHaveLength(2);
+    const historical = result.byAfterMessageId.get("m1")?.[0];
+    expect(historical?.id).toBe("watch-set:ws-remote-settled");
+    expect(historical?.reportedToLeader).toBe(true);
+    expect(historical?.tone).toBe("done");
+    expect(historical?.defaultExpanded).toBe(false);
+    expect(historical?.items[0]?.threadId).toBe(remoteClientId);
+    expect(historical?.items[0]?.hostId).toBe("remote-peer:lab");
+    expect(historical?.items[0]?.state).toBe("completed");
+    expect(historical?.items[0]?.pendingKind).toBeUndefined();
+
+    expect(result.trailingCards.map((c) => c.id)).toEqual([`delegated:${remoteClientId}`]);
+    const followUp = result.trailingCards[0]!;
+    expect(followUp.tone).toBe("warning");
+    expect(followUp.defaultExpanded).toBe(true);
+    expect(followUp.firstNeedsInputThreadId).toBe(remoteClientId);
+    expect(followUp.durationMs).toBeUndefined();
+    expect(followUp.items[0]?.state).toBe("needsInput");
+    expect(followUp.items[0]?.pendingKind).toBe("question");
+
+    // When the child stays completed (no new turn), deduplication avoids a second completed card.
+    const settledOnly = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [settled],
+      delegatedItems: [
+        subItem(remoteClientId, {
+          hostId: "remote-peer:lab",
+          status: "completed",
+          updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+        }),
+      ],
+      timelineRows: [msg(1, "2026-12-24T06:01:00.000Z"), msg(2, "2026-12-24T06:03:00.000Z")],
+    });
+    expect(settledOnly.cards).toHaveLength(1);
+    expect(settledOnly.trailingCards).toHaveLength(0);
+
+    // When a settled wave itself already carries the `needsInput` prompt, do not duplicate it.
+    const settledNeedsInput = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [
+        {
+          ...settled,
+          watchSetId: "ws-needs-input",
+          members: [{ ...settled.members[0]!, state: "needsInput" }],
+        },
+      ],
+      delegatedItems: [reusedChild],
+      timelineRows: [msg(1, "2026-12-24T06:01:00.000Z"), msg(2, "2026-12-24T06:03:00.000Z")],
+    });
+    expect(settledNeedsInput.cards).toHaveLength(1);
+    expect(settledNeedsInput.cards[0]?.firstNeedsInputThreadId).toBe(remoteClientId);
+
+    // Offline detection also covers member-less delegated preview targets on remote peers.
+    const offlinePeers = new Map([
+      [
+        "remote-peer:lab",
+        { hostId: "remote-peer:lab", displayName: "Lab", state: "offline", online: false },
+      ],
     ]);
-    expect(result.trailingCards).toHaveLength(0);
+    expect(
+      isMemberHostOffline(
+        { threadId: remoteClientId, hostId: "remote-peer:lab" },
+        ROOM,
+        undefined,
+        offlinePeers,
+      ),
+    ).toBe(true);
+    expect(
+      isMemberHostOffline(
+        { threadId: "local-child", hostId: undefined },
+        ROOM,
+        undefined,
+        offlinePeers,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps pendingDelivery and inFlight WatchSet waves at the timeline tail until delivered", () => {
+    const base: WatchSetProgress = {
+      watchSetId: "ws-pending-report",
+      revision: 2,
+      completedCount: 1,
+      startedAt: Date.parse("2026-12-24T06:01:20.000Z"),
+      updatedAt: Date.parse("2026-12-24T06:02:00.000Z"),
+      deliveryState: "pendingDelivery",
+      members: [
+        {
+          threadId: "t1",
+          label: "Audit",
+          state: "completed",
+          lastObservedAt: "2026-12-24T06:02:00.000Z",
+        },
+      ],
+    };
+    const rows = [msg(1, "2026-12-24T06:01:00.000Z"), msg(2, "2026-12-24T06:03:00.000Z")];
+
+    for (const deliveryState of ["pendingDelivery", "inFlight"] as const) {
+      const placed = buildGroupDelegationCards({
+        room: ROOM,
+        watchSets: [{ ...base, deliveryState }],
+        delegatedItems: [],
+        timelineRows: rows,
+      });
+      expect(placed.trailingCards.map((c) => c.id)).toEqual(["watch-set:ws-pending-report"]);
+      expect(placed.byAfterMessageId.size).toBe(0);
+      expect(placed.trailingCards[0]?.reportedToLeader).toBe(false);
+    }
+
+    const delivered = buildGroupDelegationCards({
+      room: ROOM,
+      watchSets: [{ ...base, deliveryState: "delivered" }],
+      delegatedItems: [],
+      timelineRows: rows,
+    });
+    expect(delivered.trailingCards).toHaveLength(0);
+    expect(delivered.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
+      "watch-set:ws-pending-report",
+    ]);
+    expect(delivered.byAfterMessageId.get("m1")?.[0]?.reportedToLeader).toBe(true);
   });
 });

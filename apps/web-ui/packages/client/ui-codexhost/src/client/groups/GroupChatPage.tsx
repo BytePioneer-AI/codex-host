@@ -420,7 +420,6 @@ export function GroupChatPage({
     isPanelActive,
     sessionsAvailable: Boolean(sessions && renderSlot && SessionProvider),
     watchSetsStore,
-    delegatedItems: delegatedThreads?.items,
   });
   const roomRef = useRef<GroupRoom | undefined>(room);
   roomRef.current = room;
@@ -2023,13 +2022,15 @@ export function GroupChatPage({
                 sessions={sessions}
                 offline={
                   remotePeerOffline ||
-                  (previewTarget.member !== undefined &&
-                    isMemberHostOffline(
-                      previewTarget.member,
-                      room,
-                      workspacesSnapshot,
-                      remotePeersByHostId,
-                    ))
+                  isMemberHostOffline(
+                    previewTarget.member ?? {
+                      threadId: previewTarget.threadId,
+                      hostId: previewTarget.hostId,
+                    },
+                    room,
+                    workspacesSnapshot,
+                    remotePeersByHostId,
+                  )
                 }
                 renderSlot={renderSlot}
                 SessionProvider={SessionProvider}

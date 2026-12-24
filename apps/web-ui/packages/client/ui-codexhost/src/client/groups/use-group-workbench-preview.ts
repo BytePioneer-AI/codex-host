@@ -9,7 +9,6 @@ import { isEligibleWatchSetThread, type WatchSetsStore } from "../watch-sets/wat
 import { foldingLeaderId } from "./collaboration-folds.ts";
 import { isDelegationActiveState, type GroupDelegationCardItem } from "./group-delegation-cards.ts";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
-import type { GroupDelegatedThreadItem } from "./subsessions.ts";
 
 export interface GroupPreviewTarget {
   readonly kind: "member" | "delegated";
@@ -43,14 +42,12 @@ export function useGroupWorkbenchPreview({
   isPanelActive,
   sessionsAvailable,
   watchSetsStore,
-  delegatedItems,
 }: {
   readonly activeRoomId: string | null;
   readonly room: GroupRoom | undefined;
   readonly isPanelActive: boolean;
   readonly sessionsAvailable: boolean;
   readonly watchSetsStore?: WatchSetsStore | undefined;
-  readonly delegatedItems?: readonly GroupDelegatedThreadItem[] | undefined;
 }): {
   readonly previewId: string;
   readonly previewTarget: GroupPreviewTarget | undefined;
@@ -190,19 +187,15 @@ export function useGroupWorkbenchPreview({
     getWatchSetsSnapshot,
   );
 
-  const leaderMemberId = useMemo(() => (room ? foldingLeaderId(room) : undefined), [room]);
-  const hasRunningDelegation = useMemo(() => {
-    const hasRunningWatchSet = leaderWatchSets.some(
-      (ws) =>
-        ws.deliveryState === "watching" ||
-        ws.members.some((member) => isDelegationActiveState(member.state)),
-    );
-    if (hasRunningWatchSet) return true;
-    if (leaderMemberId === undefined || delegatedItems === undefined) return false;
-    return delegatedItems.some(
-      (item) => item.memberId === leaderMemberId && item.depth === 1 && item.status === "running",
-    );
-  }, [leaderWatchSets, leaderMemberId, delegatedItems]);
+  const hasRunningDelegation = useMemo(
+    () =>
+      leaderWatchSets.some(
+        (ws) =>
+          ws.deliveryState === "watching" ||
+          ws.members.some((member) => isDelegationActiveState(member.state)),
+      ),
+    [leaderWatchSets],
+  );
   const [delegationNowMs, setDelegationNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!isPanelActive || !hasRunningDelegation) return;

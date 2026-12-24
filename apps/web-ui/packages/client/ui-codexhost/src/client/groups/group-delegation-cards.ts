@@ -170,6 +170,7 @@ function summarizeCard(
   meta: {
     readonly startedAt: number;
     readonly updatedAt: number;
+    readonly durationStartedAt?: number | undefined;
     readonly deliveryState?: WatchSetDeliveryState | undefined;
     readonly nowMs: number;
   },
@@ -219,7 +220,12 @@ function summarizeCard(
       : allCompleted;
 
   const isRunning = running > 0 || meta.deliveryState === "watching";
-  const durationMs = computeDurationMs(meta.startedAt, meta.updatedAt, isRunning, meta.nowMs);
+  const durationMs = computeDurationMs(
+    meta.durationStartedAt,
+    meta.updatedAt,
+    isRunning,
+    meta.nowMs,
+  );
 
   return {
     id,
@@ -276,15 +282,18 @@ export function buildGroupDelegationCards({
     delegatedByThreadId.set(String(item.threadId), item);
   }
 
-  const coveredThreadIds = new Set<string>();
+  const coveredByThreadId = new Map<string, { hasLive: boolean; hasNeedsInput: boolean }>();
   const cards: GroupDelegationCard[] = [];
 
   // 1. Primary source: Host WatchSets owned by the room leader (parallel `watch-all` batches).
   for (const ws of watchSets) {
     const isWatchingWave = ws.deliveryState === "watching";
+    const isLiveWave =
+      ws.deliveryState === "watching" ||
+      ws.deliveryState === "pendingDelivery" ||
+      ws.deliveryState === "inFlight";
     const items: GroupDelegationCardItem[] = ws.members.map((member) => {
       const sessionThreadId = resolveWatchSetMemberSessionId(member);
-      coveredThreadIds.add(sessionThreadId);
       const sub = delegatedByThreadId.get(sessionThreadId);
       const normalizedHostId =
         member.hostId !== undefined &&
@@ -298,6 +307,13 @@ export function buildGroupDelegationCards({
         isWatchingWave && isDelegationActiveState(member.state) && sub?.status === "needsYou"
           ? "needsInput"
           : member.state;
+      const coverage = coveredByThreadId.get(sessionThreadId) ?? {
+        hasLive: false,
+        hasNeedsInput: false,
+      };
+      if (isLiveWave) coverage.hasLive = true;
+      if (liveState === "needsInput") coverage.hasNeedsInput = true;
+      coveredByThreadId.set(sessionThreadId, coverage);
       const startedAt = member.startedAt ?? ws.startedAt;
       const endedAt = parseTimestampMs(member.lastObservedAt) ?? ws.updatedAt;
       return {
@@ -331,20 +347,25 @@ export function buildGroupDelegationCards({
       summarizeCard(`watch-set:${ws.watchSetId}`, "watch-set", items, {
         startedAt: ws.startedAt,
         updatedAt: ws.updatedAt,
+        durationStartedAt: ws.startedAt,
         deliveryState: ws.deliveryState,
         nowMs,
       }),
     );
   }
 
-  // 2. Fallback source: standalone delegated threads owned by the room leader not in any watchSet.
+  // 2. Fallback source: standalone delegated threads owned by the room leader not actively
+  // covered by a watchSet. Settled waves keep their historical snapshot, so a subsequent
+  // `thread send` turn that enters `needsYou` or `running` still surfaces as a live tail card.
   const standalone = delegatedItems
-    .filter(
-      (item) =>
-        item.memberId === leaderMemberId &&
-        item.depth === 1 &&
-        !coveredThreadIds.has(String(item.threadId)),
-    )
+    .filter((item) => {
+      if (item.memberId !== leaderMemberId || item.depth !== 1) return false;
+      const coverage = coveredByThreadId.get(String(item.threadId));
+      if (coverage === undefined) return true;
+      if (coverage.hasLive) return false;
+      if (item.status === "running") return true;
+      return item.status === "needsYou" && !coverage.hasNeedsInput;
+    })
     .sort(
       (a, b) => a.updatedAt - b.updatedAt || String(a.threadId).localeCompare(String(b.threadId)),
     );
@@ -362,7 +383,6 @@ export function buildGroupDelegationCards({
         title: sub.title,
         state,
         ...(sub.pendingKind !== undefined ? { pendingKind: sub.pendingKind } : {}),
-        startedAt: sub.updatedAt,
         ...(sub.threadHarnessId !== undefined || sub.harnessId !== undefined
           ? { harnessId: sub.threadHarnessId ?? sub.harnessId }
           : {}),
@@ -407,7 +427,12 @@ export function buildGroupDelegationCards({
   const trailingCards: GroupDelegationCard[] = [];
 
   for (const card of cards) {
-    const isLiveCard = card.counts.running > 0 || card.counts.needsInput > 0;
+    const isLiveCard =
+      card.counts.running > 0 ||
+      card.counts.needsInput > 0 ||
+      card.deliveryState === "watching" ||
+      card.deliveryState === "pendingDelivery" ||
+      card.deliveryState === "inFlight";
     if (isLiveCard || latestRowTs === undefined || card.startedAt >= latestRowTs) {
       trailingCards.push(card);
       continue;

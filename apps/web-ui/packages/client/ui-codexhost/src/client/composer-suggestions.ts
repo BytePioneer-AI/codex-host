@@ -2,9 +2,23 @@ import { COMPOSER_SUGGESTION_METHOD, type ComposerSuggestion } from "@codexhost/
 
 const STORAGE_KEY = "codexhost.composer-suggestions.enabled.v1";
 
+const CONSUMER_ID = Symbol.for("codexhost.composer-suggestion.consumer.v1");
+
 const listeners = new Set<() => void>();
 const suggestions = new Map<string, ComposerSuggestion>();
 let fallbackEnabled: boolean | undefined;
+let connectionRevision = 0;
+
+/** Per-document consumer id shared with the `/api/ch/v1/events` stream lifecycle. */
+export function composerSuggestionConsumerId(): string {
+  if (typeof document !== "undefined") {
+    const holder = document as Document & { [CONSUMER_ID]?: string };
+    holder[CONSUMER_ID] ??=
+      globalThis.crypto?.randomUUID?.() ?? `composer-${Math.random().toString(36).slice(2)}`;
+    return holder[CONSUMER_ID];
+  }
+  return "composer-ssr";
+}
 
 function notify(): void {
   for (const listener of [...listeners]) {
@@ -50,6 +64,15 @@ export function subscribeComposerSuggestions(listener: () => void): () => void {
   };
 }
 
+export function composerSuggestionConnectionRevision(): number {
+  return connectionRevision;
+}
+
+export function bumpComposerSuggestionConnection(): void {
+  connectionRevision += 1;
+  notify();
+}
+
 export function composerSuggestionFor(threadId: string): ComposerSuggestion | undefined {
   return suggestions.get(threadId);
 }
@@ -82,7 +105,7 @@ export async function updateComposerSuggestionSubscription(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         method: COMPOSER_SUGGESTION_METHOD,
-        params: { threadId, action },
+        params: { threadId, consumerId: composerSuggestionConsumerId(), action },
       }),
       ...(signal === undefined ? {} : { signal }),
     });

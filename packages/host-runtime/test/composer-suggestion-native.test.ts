@@ -39,7 +39,11 @@ it("projects native prediction updates as composer-suggestion events after a sub
     respond: async () => {},
   });
 
-  await channel.composerSuggestion({ threadId: "native-thread", action: "subscribe" });
+  await channel.composerSuggestion({
+    threadId: "native-thread",
+    action: "subscribe",
+    consumerId: "consumer-a",
+  });
   expect(requests).toEqual([]);
   channel.observeMessage({
     method: "turn/completed",
@@ -94,13 +98,21 @@ it("uses the native request id to cancel an in-flight sample on unsubscribe", as
     respond: async () => {},
   });
 
-  await channel.composerSuggestion({ threadId: "native-thread", action: "subscribe" });
+  await channel.composerSuggestion({
+    threadId: "native-thread",
+    action: "subscribe",
+    consumerId: "consumer-a",
+  });
   channel.observeMessage({
     method: "turn/completed",
     params: { threadId: "native-thread", turn: { id: "turn-1", status: "completed" } },
   });
   await vi.waitFor(() => expect(sample).toBeDefined());
-  await channel.composerSuggestion({ threadId: "native-thread", action: "unsubscribe" });
+  await channel.composerSuggestion({
+    threadId: "native-thread",
+    action: "unsubscribe",
+    consumerId: "consumer-a",
+  });
   expect(requests).toContainEqual({
     method: "thread/sample/cancel",
     params: { requestId: "codexhost:official:sample-id" },

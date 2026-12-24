@@ -14,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts/constants";
 import type { ClientChannelCursor } from "@codexhost/shared-contracts";
 import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
+import { composerSuggestionConsumerId } from "./composer-suggestions.ts";
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
 const PRIMARY_LIVENESS_WAIT_FALLBACK_MS = 2_000;
@@ -248,6 +249,7 @@ function createSharedEventStream(
       [THREAD_SECTION_CAPABILITY]: "1",
       [GROUP_ROOMS_CAPABILITY]: "1",
       [AGENT_ROLES_CAPABILITY]: "1",
+      consumerId: composerSuggestionConsumerId(),
     });
     if (cursor !== undefined) {
       params.set("epoch", cursor.epoch);

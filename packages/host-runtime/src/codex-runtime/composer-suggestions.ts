@@ -62,7 +62,8 @@ export class ComposerSuggestions {
   readonly #request: ComposerSuggestionRequest;
   readonly #isBusy: (threadId: string) => boolean;
   readonly #timeoutMs: number;
-  readonly #subscribed = new Set<string>();
+  readonly #subscriptions = new Map<string, Set<string>>();
+  readonly #consumerThreads = new Map<string, Set<string>>();
   readonly #attempts = new Map<string, Attempt>();
   readonly #pending = new Map<string, Pending>();
   #token = 0;
@@ -79,14 +80,47 @@ export class ComposerSuggestions {
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  /** Subscribes a Thread for future successful Turn completions; never backfills an old Turn. */
-  subscribe(threadId: string): void {
-    this.#subscribed.add(threadId);
+  /** Subscribes a consumer to a Thread; never backfills an old Turn. */
+  subscribe(threadId: string, consumerId: string): void {
+    let consumers = this.#subscriptions.get(threadId);
+    if (consumers === undefined) {
+      consumers = new Set();
+      this.#subscriptions.set(threadId, consumers);
+    }
+    consumers.add(consumerId);
+    let threads = this.#consumerThreads.get(consumerId);
+    if (threads === undefined) {
+      threads = new Set();
+      this.#consumerThreads.set(consumerId, threads);
+    }
+    threads.add(threadId);
   }
 
-  unsubscribe(threadId: string): void {
-    this.#subscribed.delete(threadId);
-    this.#invalidate(threadId);
+  unsubscribe(threadId: string, consumerId: string): void {
+    const consumers = this.#subscriptions.get(threadId);
+    if (consumers === undefined || !consumers.delete(consumerId)) return;
+    const threads = this.#consumerThreads.get(consumerId);
+    threads?.delete(threadId);
+    if (threads?.size === 0) this.#consumerThreads.delete(consumerId);
+    if (consumers.size === 0) {
+      this.#subscriptions.delete(threadId);
+      this.#invalidate(threadId);
+    }
+  }
+
+  /** Releases everything owned by one live stream consumer (connection closed). */
+  releaseConsumer(consumerId: string): void {
+    const threads = this.#consumerThreads.get(consumerId);
+    if (threads === undefined) return;
+    this.#consumerThreads.delete(consumerId);
+    for (const threadId of threads) {
+      const consumers = this.#subscriptions.get(threadId);
+      if (consumers === undefined || !consumers.delete(consumerId)) continue;
+      if (consumers.size === 0) {
+        this.#subscriptions.delete(threadId);
+        this.#invalidate(threadId);
+      }
+    }
   }
 
   invalidateThread(threadId: string): void {
@@ -94,7 +128,15 @@ export class ComposerSuggestions {
   }
 
   forget(threadId: string): void {
-    this.#subscribed.delete(threadId);
+    const consumers = this.#subscriptions.get(threadId);
+    if (consumers !== undefined) {
+      for (const consumerId of consumers) {
+        const threads = this.#consumerThreads.get(consumerId);
+        threads?.delete(threadId);
+        if (threads?.size === 0) this.#consumerThreads.delete(consumerId);
+      }
+      this.#subscriptions.delete(threadId);
+    }
     this.#invalidate(threadId);
   }
 
@@ -145,7 +187,7 @@ export class ComposerSuggestions {
     const completed = turn?.status === "completed" && sourceTurnId !== undefined;
     const cached = this.#attempts.get(threadId);
     this.#cancelPending(threadId);
-    if (!completed || !this.#subscribed.has(threadId)) {
+    if (!completed || (this.#subscriptions.get(threadId)?.size ?? 0) === 0) {
       this.#attempts.delete(threadId);
       return;
     }

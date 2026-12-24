@@ -342,8 +342,9 @@ export class ClientChannelHost {
       const input = composerSuggestionParamsSchema.safeParse(params);
       if (!input.success)
         return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      if (!this.#native) return { result: {} };
       if (
-        !this.#native ||
+        input.data.action !== "release" &&
         (await this.#host.locateExternalThread(input.data.threadId)).kind !== "official"
       )
         return { result: {} };

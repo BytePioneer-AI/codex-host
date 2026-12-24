@@ -10,8 +10,17 @@ const identifierSchema = z.string().refine((value) => value.trim().length > 0, {
 
 /** Eligibility subscription only; the Runtime owns generation timing. */
 export const composerSuggestionParamsSchema = z.discriminatedUnion("action", [
-  z.strictObject({ threadId: identifierSchema, action: z.literal("subscribe") }),
-  z.strictObject({ threadId: identifierSchema, action: z.literal("unsubscribe") }),
+  z.strictObject({
+    threadId: identifierSchema,
+    consumerId: identifierSchema,
+    action: z.literal("subscribe"),
+  }),
+  z.strictObject({
+    threadId: identifierSchema,
+    consumerId: identifierSchema,
+    action: z.literal("unsubscribe"),
+  }),
+  z.strictObject({ consumerId: identifierSchema, action: z.literal("release") }),
 ]);
 export type ComposerSuggestionParams = z.infer<typeof composerSuggestionParamsSchema>;
 

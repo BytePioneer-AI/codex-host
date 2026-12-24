@@ -643,8 +643,10 @@ export class NativeClientChannel {
   }
 
   async composerSuggestion(input: ComposerSuggestionParams): Promise<NativeClientReply> {
-    if (input.action === "subscribe") this.#suggestions.subscribe(input.threadId);
-    else this.#suggestions.unsubscribe(input.threadId);
+    if (input.action === "release") this.#suggestions.releaseConsumer(input.consumerId);
+    else if (input.action === "subscribe")
+      this.#suggestions.subscribe(input.threadId, input.consumerId);
+    else this.#suggestions.unsubscribe(input.threadId, input.consumerId);
     return { result: {} };
   }
 

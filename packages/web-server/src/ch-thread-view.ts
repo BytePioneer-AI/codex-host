@@ -44,6 +44,7 @@ import {
   TOOL_OUTPUT_LIMIT,
   TOOL_OUTPUT_PREVIEW,
   compactLogToolOutputs,
+  extractUncompactedToolOutput,
   previewToolText,
   resolveToolOutput,
 } from "./tool-output.ts";
@@ -765,19 +766,7 @@ export class ChThreadView {
       () => false,
     );
     temp.update({ ...this.thread, turns: [turn] });
-    for (const event of temp.log.events) {
-      if (event.type !== "tool/result") continue;
-      const data = event.data as {
-        message?: {
-          source?: { callId?: unknown };
-          content?: Array<{ type?: string; text?: unknown }>;
-        };
-      };
-      if (String(data.message?.source?.callId) !== callId) continue;
-      const block = data.message?.content?.[part];
-      return block?.type === "text" && typeof block.text === "string" ? block.text : undefined;
-    }
-    return undefined;
+    return extractUncompactedToolOutput(temp.log.events, callId, part);
   }
 
   /** Resolve full tool output for a verified reference, reloading the Turn from Host when compacted. */

@@ -213,8 +213,10 @@ export const webAccessStateSchema = z
         v2OfficialWebEntryUrl: z.string().optional(),
         v2CustomUrl: z.string().optional(),
         v2CustomPin: z.string().optional(),
+        v2CustomServerVersion: z.string().optional(),
         v2AccessKeyConfigured: z.boolean().optional(),
         v2Nodes: z.array(webRelayV2NodeSchema).optional(),
+        appVersion: z.string().optional(),
         quotaUntil: z.string().optional(),
       })
       .strict()

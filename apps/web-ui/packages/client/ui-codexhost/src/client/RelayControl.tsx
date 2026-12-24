@@ -43,6 +43,46 @@ const HEALTH_HISTORY_BUCKETS = 24;
 type RelayState = NonNullable<WebAccessState["relay"]>["state"];
 type HealthHistoryBucket = "ok" | "degraded" | "down" | "unknown";
 
+const CORE_SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function parseCoreSemVer(raw: string | undefined): readonly [number, number, number] | null {
+  if (typeof raw !== "string") return null;
+  const match = CORE_SEMVER_RE.exec(raw.trim());
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return null;
+  }
+  return [major, minor, patch] as const;
+}
+
+/**
+ * Returns formatted versions only when a connected self-hosted Relay v2 server is strictly
+ * behind the local codexhost major/minor version (e.g. `0.53.0 < 0.60.0`). Patch-only diffs,
+ * unknown versions, or non-semver strings return `null` to avoid noisy upgrade prompts.
+ */
+export function isSelfHostedRelayOutdated(
+  serverVersion: string | undefined,
+  localAppVersion: string | undefined,
+): { readonly serverVersion: string; readonly targetVersion: string } | null {
+  const server = parseCoreSemVer(serverVersion);
+  const local = parseCoreSemVer(localAppVersion);
+  if (server === null || local === null) return null;
+  if (local[0] === 0 && local[1] === 0 && local[2] === 0) return null;
+  const behindMajorMinor = server[0] < local[0] || (server[0] === local[0] && server[1] < local[1]);
+  if (!behindMajorMinor) return null;
+  return {
+    serverVersion: `${String(server[0])}.${String(server[1])}.${String(server[2])}`,
+    targetVersion: `${String(local[0])}.${String(local[1])}.${String(local[2])}`,
+  };
+}
+
 function normalizeHealthBucket(raw: unknown): HealthHistoryBucket {
   if (raw === "ok" || raw === "degraded" || raw === "down" || raw === "unknown") return raw;
   return "unknown";
@@ -217,6 +257,7 @@ export function RelayControl({
     () => state.status === "off" && state.reason === "unauthorized",
   );
   const [installCmdCopied, setInstallCmdCopied] = useState<"idle" | "copied" | "failed">("idle");
+  const [upgradeCmdCopied, setUpgradeCmdCopied] = useState<"idle" | "copied" | "failed">("idle");
   const v2UrlInputId = useId();
   const v2UrlHint = useId();
   const v2PinHint = useId();
@@ -334,6 +375,12 @@ export function RelayControl({
     return () => clearTimeout(timer);
   }, [installCmdCopied]);
 
+  useEffect(() => {
+    if (upgradeCmdCopied === "idle") return;
+    const timer = setTimeout(() => setUpgradeCmdCopied("idle"), 2_000);
+    return () => clearTimeout(timer);
+  }, [upgradeCmdCopied]);
+
   const trimmedV2Url = v2UrlInput.trim();
   const parsedV2 = parseRelayV2Input(trimmedV2Url);
   const validV2Url =
@@ -360,6 +407,10 @@ export function RelayControl({
   // Renewal runs while the current certificate still works, so only a pause needs the user.
   const paused = !isV2 && failure?.paused === true;
   const usable = state.status === "connected" && !paused && quotaUntil === undefined;
+  const selfHostedUpgradeHint =
+    !official && isV2 && current && state.status === "connected"
+      ? isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.appVersion)
+      : null;
 
   const message =
     quotaUntil !== undefined
@@ -542,6 +593,50 @@ export function RelayControl({
             {usable && <UiIcon icon={CheckmarkCircle02Icon} size={15} />}
             <span>{message}</span>
           </p>
+        )}
+        {selfHostedUpgradeHint !== null && (
+          <div className={css.v2SelfUpgradeNotice} data-self-relay-v2-upgrade-hint="">
+            <p className={`${css.meta} ${css.tabular}`}>
+              {t("connectDevices.selfRelay.v2OutdatedHint", {
+                current: selfHostedUpgradeHint.serverVersion,
+                target: selfHostedUpgradeHint.targetVersion,
+              })}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              data-self-relay-v2-upgrade-copy=""
+              onClick={() => {
+                void adapter.copyText(SELF_HOSTED_V2_INSTALL_CMD).then(
+                  () => setUpgradeCmdCopied("copied"),
+                  () => setUpgradeCmdCopied("failed"),
+                );
+              }}
+            >
+              <span
+                key={upgradeCmdCopied === "copied" ? "check" : "copy"}
+                className={css.copyIconPop}
+                aria-hidden="true"
+              >
+                {upgradeCmdCopied === "copied" ? (
+                  <UiIcon icon={Tick02Icon} size={13} />
+                ) : (
+                  <UiIcon icon={Copy01Icon} size={13} />
+                )}
+              </span>
+              <span>
+                {t(
+                  upgradeCmdCopied === "copied"
+                    ? "connectDevices.copied"
+                    : upgradeCmdCopied === "failed"
+                      ? "connectDevices.copyFailed"
+                      : "connectDevices.selfRelay.v2CopyUpgradeCmd",
+                )}
+              </span>
+            </Button>
+          </div>
         )}
         {quotaUntil !== undefined && (
           <p className={css.meta}>

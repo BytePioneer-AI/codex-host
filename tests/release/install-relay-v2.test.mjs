@@ -666,4 +666,132 @@ esac
     expect(repeatRes.status, repeatRes.stderr).toBe(0);
     expect(repeatRes.stdout.trim()).toBe("✓ Uninstalled codexhost-relay-v2");
   });
+
+  it("installs daily systemd updater timer by default, honors --no-auto-update, skips containers, and cleans up on uninstall", async () => {
+    const root = await makeTempWorkspace();
+    const binDir = path.join(root, "bin");
+    const fakeSystemdDir = path.join(root, "run-systemd");
+    const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeUpdaterService = path.join(root, "codexhost-relay-v2-updater.service");
+    const fakeUpdaterTimer = path.join(root, "codexhost-relay-v2-updater.timer");
+    const fakeBinPath = path.join(root, "codexhost-relay-v2");
+    const fakeBakPath = path.join(root, "codexhost-relay-v2.bak");
+    const fakeDataDir = path.join(root, "data");
+    const fakeDockerEnv = path.join(root, "dockerenv");
+    const callLog = path.join(root, "systemctl.log");
+
+    await mkdir(fakeSystemdDir, { recursive: true });
+    await mkdir(fakeDataDir, { recursive: true });
+    await writeFile(fakeServiceFile, "[Unit]\n", "utf8");
+    await writeFile(fakeBinPath, "binary", "utf8");
+    await writeFile(fakeBakPath, "old-binary", "utf8");
+    await writeFile(callLog, "", "utf8");
+
+    const systemctlStub = path.join(binDir, "systemctl");
+    await writeFile(
+      systemctlStub,
+      `#!/usr/bin/env bash\nprintf 'systemctl %s\\n' "$*" >> "${callLog}"\n`,
+      "utf8",
+    );
+    await chmodAsync(systemctlStub, 0o755);
+
+    // 1. Default systemd host creates updater service + daily randomized timer
+    const enableRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args
+      BIN_PATH="${fakeBinPath}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      DOCKERENV_FILE="${root}/nonexistent-dockerenv"
+      CONTAINERENV_FILE="${root}/nonexistent-containerenv"
+      CGROUP_FILE="${root}/nonexistent-cgroup"
+      container=""
+      configure_auto_update_timer
+      printf 'ACTIVE=%s|FLAG=%s\n' "$AUTO_UPDATE_ACTIVE" "$AUTO_UPDATE"`,
+      { binDir },
+    );
+    expect(enableRes.status, enableRes.stderr).toBe(0);
+    expect(enableRes.stdout.trim()).toBe("ACTIVE=1|FLAG=1");
+
+    const updaterServiceContent = await readFile(fakeUpdaterService, "utf8");
+    expect(updaterServiceContent).toContain("Type=oneshot");
+    expect(updaterServiceContent).toContain(
+      `ExecStart=${fakeBinPath} self-update --service-name codexhost-relay-v2`,
+    );
+
+    const updaterTimerContent = await readFile(fakeUpdaterTimer, "utf8");
+    expect(updaterTimerContent).toContain("OnCalendar=*-*-* 03:00:00");
+    expect(updaterTimerContent).toContain("RandomizedDelaySec=2h");
+    expect(updaterTimerContent).toContain("Persistent=true");
+
+    // 2. --no-auto-update disables and removes existing updater timer/service
+    const disableRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --no-auto-update
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      DOCKERENV_FILE="${root}/nonexistent-dockerenv"
+      CONTAINERENV_FILE="${root}/nonexistent-containerenv"
+      CGROUP_FILE="${root}/nonexistent-cgroup"
+      container=""
+      configure_auto_update_timer
+      printf 'ACTIVE=%s|FLAG=%s\n' "$AUTO_UPDATE_ACTIVE" "$AUTO_UPDATE"`,
+      { binDir },
+    );
+    expect(disableRes.status, disableRes.stderr).toBe(0);
+    expect(disableRes.stdout.trim()).toBe("ACTIVE=0|FLAG=0");
+    expect(
+      runSnippet(`test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}"`, { binDir })
+        .status,
+    ).toBe(0);
+
+    // 3. Container environment (/.dockerenv) skips timer creation completely
+    await writeFile(fakeDockerEnv, "", "utf8");
+    const containerRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      DOCKERENV_FILE="${fakeDockerEnv}"
+      CONTAINERENV_FILE="${root}/nonexistent-containerenv"
+      CGROUP_FILE="${root}/nonexistent-cgroup"
+      container=""
+      configure_auto_update_timer
+      printf 'ACTIVE=%s\n' "$AUTO_UPDATE_ACTIVE"`,
+      { binDir },
+    );
+    expect(containerRes.status, containerRes.stderr).toBe(0);
+    expect(containerRes.stdout.trim()).toBe("ACTIVE=0");
+    expect(
+      runSnippet(`test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}"`, { binDir })
+        .status,
+    ).toBe(0);
+
+    // 4. --uninstall stops/disables updater timer and deletes unit files + .bak
+    await writeFile(fakeUpdaterService, "[Unit]\n", "utf8");
+    await writeFile(fakeUpdaterTimer, "[Timer]\n", "utf8");
+    await writeFile(callLog, "", "utf8");
+    const uninstallRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --uninstall --data-dir "${fakeDataDir}"
+      SERVICE_FILE="${fakeServiceFile}"
+      UPDATER_SERVICE_FILE="${fakeUpdaterService}"
+      UPDATER_TIMER_FILE="${fakeUpdaterTimer}"
+      BIN_PATH="${fakeBinPath}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      init_colors
+      uninstall_relay`,
+      { binDir },
+    );
+    expect(uninstallRes.status, uninstallRes.stderr).toBe(0);
+    const calls = (await readFile(callLog, "utf8")).trim().split("\n");
+    expect(calls).toContain("systemctl stop codexhost-relay-v2-updater.timer");
+    expect(calls).toContain("systemctl disable codexhost-relay-v2-updater.timer");
+    expect(
+      runSnippet(
+        `test ! -e "${fakeUpdaterTimer}" && test ! -e "${fakeUpdaterService}" && test ! -e "${fakeBakPath}"`,
+        { binDir },
+      ).status,
+    ).toBe(0);
+  });
 });

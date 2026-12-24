@@ -11,7 +11,13 @@ BIN_PATH="${BIN_DIR}/${BIN_NAME}"
 SERVICE_NAME="codexhost-relay-v2"
 SERVICE_USER="codexhost-relay-v2"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+UPDATER_SERVICE_NAME="${SERVICE_NAME}-updater"
+UPDATER_SERVICE_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.service"
+UPDATER_TIMER_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.timer"
 SYSTEMD_DIR="/run/systemd/system"
+DOCKERENV_FILE="/.dockerenv"
+CONTAINERENV_FILE="/.containerenv"
+CGROUP_FILE="/proc/1/cgroup"
 
 DOMAIN=""
 PROXY_TARGET=""
@@ -20,6 +26,8 @@ PUBLIC_URL=""
 VERSION="latest"
 DATA_DIR="/var/lib/codexhost-relay-v2"
 ACME_EMAIL=""
+AUTO_UPDATE=1
+AUTO_UPDATE_ACTIVE=0
 UNINSTALL=0
 TMP_BIN=""
 WORK_DIR=""
@@ -73,7 +81,8 @@ Options:
   --acme-email <email>    Optional ACME contact email (used with --domain)
   --version <tag>         Release version tag to install (default: latest)
   --data-dir <dir>        Persistent data directory (default: /var/lib/codexhost-relay-v2)
-  --uninstall             Stop service and remove binary, unit file, data directory, and user
+  --no-auto-update        Disable the daily systemd auto-update timer (enabled by default)
+  --uninstall             Stop service and remove binary, unit files, data directory, and user
   -h, --help              Show this help message
 EOF
 }
@@ -100,6 +109,16 @@ init_colors() {
 
 is_systemd_active() {
   command -v systemctl >/dev/null 2>&1 && [[ -d "${SYSTEMD_DIR}" ]]
+}
+
+is_container_env() {
+  if [[ -n "${container:-}" || -f "${DOCKERENV_FILE}" || -f "${CONTAINERENV_FILE}" ]]; then
+    return 0
+  fi
+  if [[ -r "${CGROUP_FILE}" ]] && grep -qiE '(docker|kubepods|containerd|podman|lxc)' "${CGROUP_FILE}" 2>/dev/null; then
+    return 0
+  fi
+  return 1
 }
 
 warn() {
@@ -771,6 +790,10 @@ parse_args() {
         DATA_DIR="${1#*=}"
         shift
         ;;
+      --no-auto-update)
+        AUTO_UPDATE=0
+        shift
+        ;;
       --uninstall)
         UNINSTALL=1
         shift
@@ -947,9 +970,13 @@ uninstall_relay() {
       esac
     fi
     systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
+    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
+      systemctl stop "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl disable "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+    fi
   fi
 
-  rm -f "${SERVICE_FILE}" "${BIN_PATH}"
+  rm -f "${SERVICE_FILE}" "${UPDATER_SERVICE_FILE}" "${UPDATER_TIMER_FILE}" "${BIN_PATH}" "${BIN_PATH}.bak"
   rm -rf "${DATA_DIR}"
 
   if (( has_systemd == 1 )); then
@@ -1014,6 +1041,10 @@ print_summary() {
 
   if (( has_systemd == 1 )); then
     printf '  %sLogs:      journalctl -u %s -f%s\n' "${C_DIM}" "${SERVICE_NAME}" "${C_RESET}"
+    if (( AUTO_UPDATE_ACTIVE == 1 )); then
+      printf '  %sUpdates:   daily 03:00-05:00 (disable: systemctl disable --now %s.timer)%s\n' \
+        "${C_DIM}" "${UPDATER_SERVICE_NAME}" "${C_RESET}"
+    fi
   else
     printf '  %sStart:     %s%s\n' "${C_DIM}" "$(format_exec_start)" "${C_RESET}"
   fi
@@ -1022,6 +1053,46 @@ print_summary() {
   printf '  %sUninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall --data-dir %s%s\n' \
     "${C_DIM}" "${escaped_data_dir}" "${C_RESET}"
   return 0
+}
+
+configure_auto_update_timer() {
+  AUTO_UPDATE_ACTIVE=0
+  if is_container_env; then
+    return 0
+  fi
+  if (( AUTO_UPDATE == 0 )); then
+    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
+      systemctl disable --now "${UPDATER_SERVICE_NAME}.timer" >/dev/null 2>&1 || true
+      rm -f "${UPDATER_TIMER_FILE}" "${UPDATER_SERVICE_FILE}"
+    fi
+    return 0
+  fi
+
+  cat > "${UPDATER_SERVICE_FILE}" <<EOF
+[Unit]
+Description=CodexHost Relay v2 Auto Updater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${BIN_PATH} self-update --service-name ${SERVICE_NAME}
+EOF
+
+  cat > "${UPDATER_TIMER_FILE}" <<EOF
+[Unit]
+Description=Daily CodexHost Relay v2 Auto Update Check
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  AUTO_UPDATE_ACTIVE=1
 }
 
 main() {
@@ -1167,12 +1238,17 @@ LimitNOFILE=65536${cap_line}
 WantedBy=multi-user.target
 EOF
 
+    configure_auto_update_timer
+
     systemctl daemon-reload
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
       systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
       systemctl restart "${SERVICE_NAME}"
     else
       systemctl enable --now "${SERVICE_NAME}" >/dev/null 2>&1 || systemctl enable --now "${SERVICE_NAME}"
+    fi
+    if (( AUTO_UPDATE_ACTIVE == 1 )); then
+      systemctl enable --now "${UPDATER_SERVICE_NAME}.timer" >/dev/null 2>&1 || systemctl enable --now "${UPDATER_SERVICE_NAME}.timer"
     fi
     printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
 

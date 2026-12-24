@@ -104,6 +104,7 @@ export interface ConnectRelayV2Options {
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
   featuresUpdated?: ((features: readonly string[]) => void) | undefined;
+  serverVersionUpdated?: ((version: string) => void) | undefined;
   quotaWarning?:
     ((info: { retryAfterMs: number; reason?: string | undefined }) => void) | undefined;
   attemptFailed?:
@@ -875,9 +876,14 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           ...(quotaExceeded ? { quotaExceeded: true } : {}),
         });
 
-        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
+        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link")
+        // and the self-hosted server version without adding extra HTTP requests.
         const standbyDisabled = options.enableStandby === false || options.standbyPoolSize === 0;
-        if (options.featuresUpdated === undefined && standbyDisabled) {
+        if (
+          options.featuresUpdated === undefined &&
+          options.serverVersionUpdated === undefined &&
+          standbyDisabled
+        ) {
           return;
         }
         void fetchRelayV2Info(transportUrl, {
@@ -887,6 +893,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           if (closed || finished || attemptGeneration !== controlGeneration) return;
           if (info?.features) {
             options.featuresUpdated?.(info.features);
+          }
+          if (info?.version) {
+            options.serverVersionUpdated?.(info.version);
           }
           if (quotaDraining || quotaExceeded || standbyDisabled) return;
           if (!info?.features.includes("standby-pool")) return;

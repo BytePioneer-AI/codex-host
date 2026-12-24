@@ -90,6 +90,7 @@ export interface PendingRelayV2Migration {
   webEntryUrlProvided: boolean;
   handle?: RelayV2ClientHandle | undefined;
   supportsCompactLink?: boolean | undefined;
+  serverVersion?: string | undefined;
   state: WebRelayState;
   promotedSession?: number | undefined;
   detachCallbacks?: (() => void) | undefined;

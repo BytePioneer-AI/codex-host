@@ -3263,4 +3263,149 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     const parsed = parseRelayV2PeerLink(pairLink);
     assert.equal(parsed?.relayUrl, "https://hk-1.n.chost.dev");
   });
+
+  it("projects self-hosted Relay v2 server version from /v2/info and clears it on close", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      appVersion: "0.60.0",
+      accessTokens: tokens,
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, {
+      kind: "self-hosted",
+      protocol: "v2",
+      relayUrl: "https://relay.example.com",
+    });
+    assert.ok(capturedOpts);
+
+    // Before connected, v2CustomServerVersion must not leak.
+    capturedOpts.serverVersionUpdated?.("0.53.0");
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+
+    // Once connected, v2CustomServerVersion and appVersion are projected.
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
+    assert.equal(relay.access.appVersion, "0.60.0");
+
+    // Closing clears live server version.
+    relay.close();
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+  });
+
+  it("never projects v2CustomServerVersion in official Relay v2 mode", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      appVersion: "0.60.0",
+      accessTokens: tokens,
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    assert.ok(capturedOpts);
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    capturedOpts.serverVersionUpdated?.("0.53.0");
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+  });
+
+  it("delivers /v2/info version through connectRelayV2 serverVersionUpdated callback", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+
+    const httpSrv = createServer((req, res) => {
+      if (req.url === "/v2/info") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            protocol: 2,
+            version: "0.53.0",
+            features: ["compact-link"],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const wss = new WebSocketServer({ server: httpSrv, path: "/v2/host" });
+    wss.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "challenge", nonce: "nonce-version-test" }));
+      ws.once("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8")) as { hostId?: string };
+        ws.send(
+          JSON.stringify({
+            type: "registered",
+            hostId: msg.hostId ?? "host-1",
+            heartbeatIntervalMs: 25_000,
+          }),
+        );
+      });
+    });
+    httpSrv.listen(0, "127.0.0.1");
+    await once(httpSrv, "listening");
+    t.after(() => {
+      wss.close();
+      httpSrv.close();
+    });
+    const port = (httpSrv.address() as { port: number }).port;
+
+    let observedVersion: string | undefined;
+    const versionPromise = new Promise<void>((resolve) => {
+      const handle = connectRelayV2({
+        relayUrl: `http://127.0.0.1:${String(port)}`,
+        identity: relayIdentity(data),
+        appVersion: "0.60.0",
+        enableStandby: false,
+        localPort: () => 8080,
+        getPskCandidates: () => ["secret"],
+        connecting: () => {},
+        registered: () => {},
+        stopped: () => {},
+        serverVersionUpdated: (version) => {
+          observedVersion = version;
+          resolve();
+        },
+      });
+      t.after(() => handle.close());
+    });
+
+    await waitWithTimeout(versionPromise, 5_000, "serverVersionUpdated");
+    assert.equal(observedVersion, "0.53.0");
+  });
 });

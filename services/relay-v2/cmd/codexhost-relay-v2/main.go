@@ -28,10 +28,35 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
-	if len(args) > 0 && args[0] == "link" {
-		return runLink(args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "link":
+			return runLink(args[1:], stdout, stderr)
+		case "self-update":
+			return runSelfUpdate(args[1:], stdout, stderr)
+		}
 	}
 	return runServe(args, stdout, stderr)
+}
+
+func runSelfUpdate(args []string, stdout, stderr io.Writer) error {
+	opts := relay.SelfUpdateOptions{
+		ServiceName: relay.DefaultSelfUpdateServiceName,
+		Stdout:      stdout,
+		Stderr:      stderr,
+	}
+	fs := flag.NewFlagSet("codexhost-relay-v2 self-update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.BoolVar(&opts.CheckOnly, "check-only", false, "check whether a newer official release is available without downloading or restarting")
+	fs.StringVar(&opts.ManifestURL, "manifest-url", "", "override primary release manifest URL (must be an allowlisted HTTPS host)")
+	fs.StringVar(&opts.ServiceName, "service-name", opts.ServiceName, "systemd service name to restart after updating")
+	fs.StringVar(&opts.BinaryPath, "binary-path", "", "override target binary path (defaults to current executable)")
+	fs.BoolVar(&opts.NoRestart, "no-restart", false, "replace binary without restarting the systemd service")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_, err := relay.RunSelfUpdate(context.Background(), opts)
+	return err
 }
 
 func bindCommonFlags(fs *flag.FlagSet, cfg *relay.Config) {

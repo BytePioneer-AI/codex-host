@@ -785,6 +785,20 @@
 .v2NodesFooter > .meta {
   flex: 1 1 180px;
 }
+.v2SelfUpgradeNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-settings-subpanel-fill);
+}
+.v2SelfUpgradeNotice > .meta {
+  flex: 1 1 200px;
+  color: var(--dsw-alias-label-secondary);
+}
 @keyframes connectSpin {
   to {
     transform: rotate(360deg);

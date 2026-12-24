@@ -102,6 +102,7 @@ export class RemoteRelay {
   private readonly v2AuxiliaryPool: OfficialV2AuxiliaryPool;
   private readonly drainingV2Handles = new Set<RelayV2ClientHandle>();
   private v2SupportsCompactLink = false;
+  private v2CustomServerVersion: string | undefined;
   private v2Session = 0;
   private v2Catalog: readonly RelayV2DirectoryNode[] = [];
   private v2PinnedCatalog: readonly RelayV2PinnedDirectoryNode[] = [];
@@ -235,11 +236,21 @@ export class RemoteRelay {
       this.isOfficialV2DirectoryAllowed() && this.v2Catalog.length > 0
         ? toWebRelayV2Nodes(this.v2Catalog, this.v2NodeProbes, { connectedRelayUrl })
         : undefined;
+    const v2CustomServerVersion =
+      relayKind(saved) === "self-hosted" &&
+      this.state.status === "connected" &&
+      this.state.protocol === "v2"
+        ? this.v2CustomServerVersion
+        : undefined;
+    const rawAppVersion = this.v2Options?.appVersion?.trim();
+    const appVersion = rawAppVersion && rawAppVersion !== "0.0.0" ? rawAppVersion : undefined;
     return projectRelayAccess({
       saved,
       authenticated: this.authenticated,
       state: this.state,
       v2Nodes,
+      v2CustomServerVersion,
+      appVersion,
       quotaUntil: this.quotaUntil,
     });
   }
@@ -1240,6 +1251,7 @@ export class RemoteRelay {
     reason: "unauthorized" | "banned" | "replaced" | "unsupported-version",
   ): void {
     this.clearV2OptimizeTimer();
+    this.v2CustomServerVersion = undefined;
     this.v2PinnedChannel.stop();
     this.v2AuxiliaryPool.stop();
     if (reason === "unauthorized" || reason === "banned") {
@@ -1285,6 +1297,7 @@ export class RemoteRelay {
     } = params;
     const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
     this.v2SupportsCompactLink = false;
+    this.v2CustomServerVersion = undefined;
     let detached = false;
     const isCurrent = (): boolean => !detached && session === this.v2Session;
     const handleRef: { current?: RelayV2ClientHandle } = {};
@@ -1319,6 +1332,14 @@ export class RemoteRelay {
       featuresUpdated: (features) => {
         if (isCurrent()) {
           this.v2SupportsCompactLink = features.includes("compact-link");
+        }
+      },
+      serverVersionUpdated: (version) => {
+        if (isCurrent() && node === undefined) {
+          const trimmed = version.trim();
+          if (trimmed.length > 0) {
+            this.v2CustomServerVersion = trimmed;
+          }
         }
       },
       quotaWarning: (info) => {
@@ -1380,7 +1401,10 @@ export class RemoteRelay {
     this.disconnect = () => {
       slot.detach();
       handle?.close();
-      if (this.v2Handle === handle) this.v2Handle = undefined;
+      if (this.v2Handle === handle) {
+        this.v2Handle = undefined;
+        this.v2CustomServerVersion = undefined;
+      }
       if (this.v2ActiveSlot === slot) this.v2ActiveSlot = undefined;
     };
   }
@@ -1582,6 +1606,16 @@ export class RemoteRelay {
           pending.supportsCompactLink = supports;
         } else if (isPromotedActive()) {
           this.v2SupportsCompactLink = supports;
+        }
+      },
+      serverVersionUpdated: (version) => {
+        if (kind !== "self-hosted") return;
+        const trimmed = version.trim();
+        if (!trimmed) return;
+        if (this.pendingV2Migration === pending) {
+          pending.serverVersion = trimmed;
+        } else if (isPromotedActive()) {
+          this.v2CustomServerVersion = trimmed;
         }
       },
       quotaWarning: ({ retryAfterMs }) => {
@@ -1825,12 +1859,14 @@ export class RemoteRelay {
     this.v2Handle = handle;
     this.v2ActiveSlot = slot;
     this.v2SupportsCompactLink = Boolean(pending.supportsCompactLink);
+    this.v2CustomServerVersion = pending.kind === "self-hosted" ? pending.serverVersion : undefined;
     this.disconnect = () => {
       slot.detach();
       handle.close();
       if (this.v2Handle === handle) {
         this.v2Handle = undefined;
         this.v2SupportsCompactLink = false;
+        this.v2CustomServerVersion = undefined;
       }
       if (this.v2ActiveSlot === slot) {
         this.v2ActiveSlot = undefined;
@@ -1927,6 +1963,7 @@ export class RemoteRelay {
     this.v2ActiveSlot = undefined;
     this.v2Handle?.close();
     this.v2Handle = undefined;
+    this.v2CustomServerVersion = undefined;
     this.v2PinnedChannel.stop();
     this.v2AuxiliaryPool.stop();
     this.closeAllDrainingV2Handles();

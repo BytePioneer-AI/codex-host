@@ -74,9 +74,12 @@ export function projectRelayAccess(params: {
   authenticated: boolean;
   state: WebRelayState;
   v2Nodes?: WebRelayV2Node[] | undefined;
+  v2CustomServerVersion?: string | undefined;
+  appVersion?: string | undefined;
   quotaUntil?: string | undefined;
 }): NonNullable<WebAccessState["relay"]> {
-  const { saved, authenticated, state, v2Nodes, quotaUntil } = params;
+  const { saved, authenticated, state, v2Nodes, v2CustomServerVersion, appVersion, quotaUntil } =
+    params;
   const officialHostname = saved.relayRegistrations[OFFICIAL_RELAY_HOST]?.hostname;
   const customHostname = saved.relayHost
     ? saved.relayRegistrations[saved.relayHost]?.hostname
@@ -102,8 +105,10 @@ export function projectRelayAccess(params: {
           v2OfficialWebEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
           ...(saved.relayV2Url ? { v2CustomUrl: saved.relayV2Url } : {}),
           ...(saved.relayV2Pin ? { v2CustomPin: saved.relayV2Pin } : {}),
+          ...(v2CustomServerVersion ? { v2CustomServerVersion } : {}),
           ...(saved.relayV2AccessKey ? { v2AccessKeyConfigured: true } : {}),
           ...(v2Nodes ? { v2Nodes } : {}),
+          ...(appVersion ? { appVersion } : {}),
         }
       : {}),
     ...(quotaUntil ? { quotaUntil } : {}),

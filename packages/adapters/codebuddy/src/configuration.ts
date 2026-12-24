@@ -359,9 +359,8 @@ async function selectContextWindowVariant(
     );
   }
   // An idle-release reconnect may already run the base Model; only switch when it differs.
-  let confirmed = config;
   if (effectiveOptionValue(config, "model") !== baseId) {
-    confirmed = await confirmedConfiguration(
+    await confirmedConfiguration(
       await request("model", baseId),
       "model",
       baseId,

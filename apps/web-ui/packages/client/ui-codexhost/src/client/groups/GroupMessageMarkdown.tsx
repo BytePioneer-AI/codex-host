@@ -187,6 +187,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   const resolveRpcLocalImage = useGroupMarkdownRpcImages(roomId, useRpcLocalImages);
   const fileImages = useMemo(
     () => ({
+      scopeKey: roomId,
       resolve: (rawPath: string) => {
         if (useRpcLocalImages) {
           if (!isInlinePreviewableImagePath(rawPath)) return undefined;

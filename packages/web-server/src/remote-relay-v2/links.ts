@@ -113,6 +113,7 @@ export function createDirectConnectionOptions(parsed: URL): {
 export const OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev";
 export const OFFICIAL_RELAY_V2_WEB_ENTRY_URL = "https://app.chost.dev";
 const OFFICIAL_RELAY_V2_ENTRY_HOST = "app.chost.dev";
+const OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX = ".n.chost.dev";
 
 const HOST_ID_PATTERN = /^[a-z2-7]{26}$/;
 const CANONICAL_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -172,18 +173,59 @@ function toHttpRelayUrl(raw: string): string {
 
 function isOfficialEntryUrl(rawEntryUrl: string): boolean {
   try {
-    return new URL(rawEntryUrl).hostname.toLowerCase() === OFFICIAL_RELAY_V2_ENTRY_HOST;
+    return toHttpRelayUrl(rawEntryUrl).toLowerCase() === OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
   } catch {
     return false;
   }
 }
 
-function isOfficialRelayBaseUrl(rawRelayUrl: string): boolean {
+function isPublicOfficialDomainUrl(
+  rawRelayUrl: string,
+  officialNodeUrls?: readonly string[] | undefined,
+): boolean {
+  let normalized: string;
   try {
-    return toHttpRelayUrl(rawRelayUrl).toLowerCase() === OFFICIAL_RELAY_V2_URL;
+    normalized = toHttpRelayUrl(rawRelayUrl);
   } catch {
     return false;
   }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.port !== "") return false;
+  if (parsed.pathname !== "" && parsed.pathname !== "/") return false;
+  const hostname = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    isIP(hostname) !== 0
+  ) {
+    return false;
+  }
+  if (hostname === "ws.chost.dev") return true;
+  if (
+    hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX) &&
+    hostname.length > OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX.length
+  ) {
+    return true;
+  }
+  if (officialNodeUrls && officialNodeUrls.length > 0) {
+    const normalizedLower = normalized.toLowerCase();
+    for (const candidate of officialNodeUrls) {
+      try {
+        if (toHttpRelayUrl(candidate).toLowerCase() === normalizedLower) {
+          return true;
+        }
+      } catch {
+        // Ignore invalid catalog entry.
+      }
+    }
+  }
+  return false;
 }
 
 function encodeShortRelayParam(relayUrl: string): string {
@@ -221,6 +263,7 @@ export interface CompactRelayV2FragmentOptions {
   webEntryUrl?: string | undefined;
   pin?: string | undefined;
   name?: string | undefined;
+  officialNodeUrls?: readonly string[] | undefined;
 }
 
 /**
@@ -248,11 +291,13 @@ export function encodeCompactRelayV2Fragment(
     return undefined;
   }
 
+  const cleanPin = options.pin?.trim();
   const parts = [`2.${blob}`];
   if (options.relayUrl) {
     const normalizedRelay = toHttpRelayUrl(options.relayUrl);
     const normalizedEntry = options.webEntryUrl ? toHttpRelayUrl(options.webEntryUrl) : undefined;
-    const isOfficial = normalizedRelay.toLowerCase() === OFFICIAL_RELAY_V2_URL;
+    const isOfficial =
+      !cleanPin && isPublicOfficialDomainUrl(normalizedRelay, options.officialNodeUrls);
     const entryIsOfficial = normalizedEntry ? isOfficialEntryUrl(normalizedEntry) : true;
     const sameAsEntry = normalizedEntry !== undefined && normalizedRelay === normalizedEntry;
     const omitRelay = (isOfficial && entryIsOfficial) || sameAsEntry;
@@ -260,8 +305,8 @@ export function encodeCompactRelayV2Fragment(
       parts.push(`r=${encodeShortRelayParam(normalizedRelay)}`);
     }
   }
-  if (options.pin) {
-    const validatedPin = webRelayPinSchema.parse(options.pin);
+  if (cleanPin) {
+    const validatedPin = webRelayPinSchema.parse(cleanPin);
     parts.push(`p=${encodeURIComponent(validatedPin)}`);
   }
   const trimmedName = options.name?.trim();
@@ -389,13 +434,17 @@ export function formatRelayV2AccessUrl(options: {
   pin?: string | undefined;
   name?: string | undefined;
   compact?: boolean | undefined;
+  officialNodeUrls?: readonly string[] | undefined;
 }): string {
   const entry = new URL(toNavigableRelayWebEntryUrl(options.webEntryUrl));
   const basePath = entry.pathname.replace(/\/+$/u, "");
   const search = entry.search;
   const normalizedRelay = normalizeRelayV2BaseUrl(options.relayUrl);
+  const hasPin = Boolean(options.pin?.trim());
   const useCompact =
-    options.key !== undefined && (options.compact ?? isOfficialRelayBaseUrl(normalizedRelay));
+    options.key !== undefined &&
+    (options.compact ??
+      (!hasPin && isPublicOfficialDomainUrl(normalizedRelay, options.officialNodeUrls)));
   if (useCompact && options.key !== undefined) {
     const compactFragment = encodeCompactRelayV2Fragment({
       webEntryUrl: `${entry.origin}${basePath}`,
@@ -404,6 +453,7 @@ export function formatRelayV2AccessUrl(options: {
       key: options.key,
       pin: options.pin,
       name: options.name,
+      officialNodeUrls: options.officialNodeUrls,
     });
     if (compactFragment !== undefined) {
       return `${entry.origin}${basePath}/${search}#${compactFragment}`;

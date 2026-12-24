@@ -179,6 +179,9 @@ export function ConnectionCard({
           hostId: relay.state.hostId,
           secret,
           pin: relay.kind === "self-hosted" ? relay.v2CustomPin : undefined,
+          ...(relay.kind === "official" && relay.v2Nodes
+            ? { officialNodeUrls: relay.v2Nodes.map((node) => node.url) }
+            : {}),
         })
       : selected !== undefined
         ? `${selected.url}#token=${secret}`

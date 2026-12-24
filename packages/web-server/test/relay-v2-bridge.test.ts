@@ -2644,7 +2644,7 @@ it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hos
   const key = randomBytes(32).toString("base64url");
   const pin = randomBytes(32).toString("base64url");
 
-  // 1) Official Relay v2: exactly 89 chars, omits ws.chost.dev completely.
+  // 1) Official Relay v2: exactly 89 chars, omits ws.chost.dev AND *.n.chost.dev AND catalog official domain nodes completely.
   const officialUrl = formatRelayV2AccessUrl({
     webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
     relayUrl: OFFICIAL_RELAY_V2_URL,
@@ -2666,6 +2666,46 @@ it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hos
     transportKind: "relay-v2",
     encrypted: true,
     relayV2: { relayUrl: OFFICIAL_RELAY_V2_URL, hostId, trustDomain: "official" },
+  });
+
+  for (const [nodeRelayUrl, extraCatalog] of [
+    ["https://hk-1.n.chost.dev", undefined],
+    ["https://jp-1.n.chost.dev", undefined],
+    ["https://sg-1.custom-official.chost.dev", ["https://sg-1.custom-official.chost.dev"]],
+  ] as const) {
+    const nodeOfficialUrl = formatRelayV2AccessUrl({
+      webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+      relayUrl: nodeRelayUrl,
+      hostId,
+      key,
+      name: "My Mac",
+      officialNodeUrls: extraCatalog,
+    });
+    assert.match(nodeOfficialUrl, /^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}&n=My%20Mac$/);
+    assert.equal(nodeOfficialUrl.includes("&r="), false);
+    assert.deepEqual(parseRelayV2PeerLink(nodeOfficialUrl), {
+      relayUrl: OFFICIAL_RELAY_V2_URL,
+      hostId,
+      key,
+      name: "My Mac",
+      webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    });
+  }
+
+  // Backward-compatibility: legacy compact links with &r=hk-1.n.chost.dev / jp-1.n.chost.dev still parse cleanly.
+  const legacyHkFrag = `2.${officialUrl.split("#2.")[1]!}&r=hk-1.n.chost.dev`;
+  assert.deepEqual(parseRelayV2PeerLink(`https://app.chost.dev/#${legacyHkFrag}`), {
+    relayUrl: "https://hk-1.n.chost.dev",
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+  const legacyJpUrl = `https://app.chost.dev/#v=2&relay=${encodeURIComponent("https://jp-1.n.chost.dev")}&host=${hostId}&key=${key}`;
+  assert.deepEqual(parseRelayV2PeerLink(legacyJpUrl), {
+    relayUrl: "https://jp-1.n.chost.dev",
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
   });
 
   // 2) Self-hosted domain same-origin with compact: true omits &r=.

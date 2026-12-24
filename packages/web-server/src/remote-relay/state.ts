@@ -14,6 +14,7 @@ import type { DataDir } from "../store.ts";
 import { relayIdentity } from "./identity.ts";
 import { connectRelay } from "./client.ts";
 import { Certificates } from "./certificates.ts";
+import { formatStagedRelayV2PairingUrl } from "./migration.ts";
 import {
   OFFICIAL_RELAY_HOST,
   OFFICIAL_RELAY_V2_URL,
@@ -61,9 +62,15 @@ import {
   type RelayV2MigrationTarget,
   type RemoteRelayV2Options,
 } from "./v2-pinned-channel.ts";
+import {
+  createV2TokenRevocationHandler,
+  OfficialV2AuxiliaryPool,
+  type OfficialV2AuxiliarySlotInfo,
+} from "./v2-official-pool.ts";
 import { RpcError } from "../transport.ts";
 
 export type {
+  OfficialV2AuxiliarySlotInfo,
   OfficialV2PinnedSlotInfo,
   RelaySetConfiguration,
   RelayV2MigrationReady,
@@ -72,8 +79,6 @@ export type {
 };
 
 const DEFAULT_V2_MIGRATION_TIMEOUT_MS = 20_000;
-const V2_REVOCATION_DRAIN_MS = 250;
-const V2_REVOCATION_FALLBACK_MS = 5_000;
 const DEFAULT_V2_FAILOVER_COOLDOWN_MS = 15_000;
 const DEFAULT_V2_FAILOVER_FAILURE_THRESHOLD = 2;
 const DEFAULT_V2_CUTOVER_TIMEOUT_MS = 10_000;
@@ -94,6 +99,7 @@ export class RemoteRelay {
   private v2Handle: RelayV2ClientHandle | undefined;
   private v2ActiveSlot: ActiveV2Slot | undefined;
   private readonly v2PinnedChannel: OfficialV2PinnedChannel;
+  private readonly v2AuxiliaryPool: OfficialV2AuxiliaryPool;
   private readonly drainingV2Handles = new Set<RelayV2ClientHandle>();
   private v2SupportsCompactLink = false;
   private v2Session = 0;
@@ -148,7 +154,7 @@ export class RemoteRelay {
     }
     this.tls = new RelayTls(server, trust);
     this.certificates = new Certificates(data, this.tls, () => this.updateCertificateState());
-    this.v2PinnedChannel = new OfficialV2PinnedChannel({
+    const sharedChannelDeps = {
       getIdentity: () => relayIdentity(this.data),
       getAppVersion: () => this.v2Options?.appVersion ?? "0.0.0",
       getPeerId: () => this.v2Options?.peerId,
@@ -156,6 +162,9 @@ export class RemoteRelay {
       resolvePskCandidates: this.resolvePskCandidates,
       isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
       getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
+    };
+    this.v2PinnedChannel = new OfficialV2PinnedChannel({
+      ...sharedChannelDeps,
       getProbeNode: () => this.v2Options?.probeNode ?? probeRelayV2Node,
       hasMockedConnectWithoutProbe: () =>
         this.v2Options?.connectV2 !== undefined && this.v2Options.probeNode === undefined,
@@ -166,47 +175,21 @@ export class RemoteRelay {
       getAllDrainingRetryMs: () =>
         this.v2Options?.allDrainingRetryMs ?? DEFAULT_V2_ALL_DRAINING_RETRY_MS,
     });
-    this.v2Options?.accessTokens?.onRevoked((_id, context) => {
-      const revoke = (): void => {
+    this.v2AuxiliaryPool = new OfficialV2AuxiliaryPool({
+      ...sharedChannelDeps,
+      getProbeResults: () => this.v2NodeProbes,
+    });
+    this.v2Options?.accessTokens?.onRevoked(
+      createV2TokenRevocationHandler(this.v2RevocationTimers, () => {
         this.v2Handle?.revokeInvalidSessions();
         this.v2PinnedChannel.revokeInvalidSessions();
+        this.v2AuxiliaryPool.revokeInvalidSessions();
         this.pendingV2Migration?.handle?.revokeInvalidSessions();
         for (const draining of [...this.drainingV2Handles]) {
           draining.revokeInvalidSessions();
         }
-      };
-      if (!context?.afterResponse) {
-        revoke();
-        return;
-      }
-      let revoked = false;
-      let drainTimer: NodeJS.Timeout | undefined;
-      let fallbackTimer: NodeJS.Timeout | undefined;
-      const runOnce = (): void => {
-        if (revoked) return;
-        revoked = true;
-        if (drainTimer !== undefined) {
-          clearTimeout(drainTimer);
-          this.v2RevocationTimers.delete(drainTimer);
-          drainTimer = undefined;
-        }
-        if (fallbackTimer !== undefined) {
-          clearTimeout(fallbackTimer);
-          this.v2RevocationTimers.delete(fallbackTimer);
-          fallbackTimer = undefined;
-        }
-        revoke();
-      };
-      fallbackTimer = setTimeout(runOnce, V2_REVOCATION_FALLBACK_MS);
-      fallbackTimer.unref();
-      this.v2RevocationTimers.add(fallbackTimer);
-      context.afterResponse(() => {
-        if (revoked || drainTimer !== undefined) return;
-        drainTimer = setTimeout(runOnce, V2_REVOCATION_DRAIN_MS);
-        drainTimer.unref();
-        this.v2RevocationTimers.add(drainTimer);
-      });
-    });
+      }),
+    );
   }
 
   /** True while a v1 connection remains active alongside a staged Relay v2 bridge. */
@@ -222,6 +205,11 @@ export class RemoteRelay {
   /** Optional secondary SPKI-pinned bare-IP control channel state in official v2 mode. */
   get activePinnedV2Slot(): OfficialV2PinnedSlotInfo | undefined {
     return this.v2PinnedChannel.activeInfo;
+  }
+
+  /** Lightweight auxiliary control-plane slots maintained on sibling official nodes. */
+  get activeAuxiliaryV2Slots(): readonly OfficialV2AuxiliarySlotInfo[] {
+    return this.v2AuxiliaryPool.activeSlots;
   }
 
   /**
@@ -572,6 +560,9 @@ export class RemoteRelay {
     const active = protocol === "v2" && (status === "connecting" || status === "connected");
     if (active && session === this.v2Session) {
       void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
+      if (this.v2ActiveSlot !== undefined || this.v2AuxiliaryPool.isActiveForSession(session)) {
+        this.v2AuxiliaryPool.sync(session, this.v2ActiveSlot?.relayUrl, this.v2Catalog);
+      }
     }
     return catalog;
   }
@@ -647,6 +638,10 @@ export class RemoteRelay {
         if (item.probe) {
           this.v2NodeProbes.set(item.url, item.probe);
         }
+      }
+      if (session === this.v2Session && this.v2AuxiliaryPool.isActiveForSession(session)) {
+        this.v2AuxiliaryPool.clearExcludedNodes();
+        this.v2AuxiliaryPool.sync(session, this.v2ActiveSlot?.relayUrl, this.v2Catalog);
       }
     }
 
@@ -767,6 +762,7 @@ export class RemoteRelay {
 
     if (selfHosted) {
       this.v2PinnedChannel.stop();
+      this.v2AuxiliaryPool.stop();
       const url = relayV2Url(saved);
       if (!url) return;
       const dialUrl = relayV2DialUrl(saved);
@@ -888,6 +884,7 @@ export class RemoteRelay {
         }
       },
     });
+    this.v2AuxiliaryPool.sync(session, target.url, this.v2Catalog);
   }
 
   private requestOfficialV2Failover(
@@ -942,6 +939,7 @@ export class RemoteRelay {
     if (!params.gracefulCutover) {
       this.v2FailedFallbackUrls.add(normalizeNodeUrlKey(params.failedUrl));
     }
+    this.v2AuxiliaryPool.markNodeExcluded(params.failedUrl);
     const excludeUrls = new Set<string>([params.failedUrl]);
     const { ranked, fallbackCandidates, allQuotaDraining } = await this.selectOfficialV2Nodes({
       forceRefresh: true,
@@ -990,6 +988,7 @@ export class RemoteRelay {
         this.drainHandleForCutover(oldSlot.handle);
       }
       this.clearV2OptimizeTimer();
+      this.v2AuxiliaryPool.drain();
       this.state = {
         status: "connecting",
         protocol: "v2",
@@ -1009,6 +1008,11 @@ export class RemoteRelay {
         this.drainHandleForCutover(oldSlot.handle);
       }
       this.clearV2OptimizeTimer();
+      if (allQuotaDraining) {
+        this.v2AuxiliaryPool.drain();
+      } else if (this.v2AuxiliaryPool.isActiveForSession(session)) {
+        this.v2AuxiliaryPool.sync(session, undefined, this.v2Catalog);
+      }
       this.state = {
         status: "connecting",
         protocol: "v2",
@@ -1166,6 +1170,20 @@ export class RemoteRelay {
             }
             return;
           }
+          const buildConnectedState = (): WebRelayState => ({
+            status: "connected",
+            protocol: "v2",
+            url: formatRelayV2AccessUrl({
+              webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+              relayUrl: candidate.url,
+              hostId,
+              officialNodeUrls: this.v2Catalog.map((n) => n.url),
+            }),
+            hostId,
+            relayUrl: candidate.url,
+            ...(candidate.id !== "default" ? { nodeId: candidate.id } : {}),
+            ...(candidate.label ? { nodeLabel: candidate.label } : {}),
+          });
           if (!promoted) {
             promoted = true;
             this.v2FailedFallbackUrls.clear();
@@ -1184,37 +1202,14 @@ export class RemoteRelay {
               if (this.v2Handle === handleRef.current) this.v2Handle = undefined;
               if (this.v2ActiveSlot === slot) this.v2ActiveSlot = undefined;
             };
-            this.state = {
-              status: "connected",
-              protocol: "v2",
-              url: formatRelayV2AccessUrl({
-                webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
-                relayUrl: candidate.url,
-                hostId,
-              }),
-              hostId,
-              relayUrl: candidate.url,
-              ...(candidate.id !== "default" ? { nodeId: candidate.id } : {}),
-              ...(candidate.label ? { nodeLabel: candidate.label } : {}),
-            };
+            this.state = buildConnectedState();
+            this.v2AuxiliaryPool.sync(session, candidate.url, this.v2Catalog);
             this.scheduleOfficialV2Optimize(session);
             finish(true);
             return;
           }
           if (isActive()) {
-            this.state = {
-              status: "connected",
-              protocol: "v2",
-              url: formatRelayV2AccessUrl({
-                webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
-                relayUrl: candidate.url,
-                hostId,
-              }),
-              hostId,
-              relayUrl: candidate.url,
-              ...(candidate.id !== "default" ? { nodeId: candidate.id } : {}),
-              ...(candidate.label ? { nodeLabel: candidate.label } : {}),
-            };
+            this.state = buildConnectedState();
           }
         },
         stopped: (reason) => {
@@ -1246,6 +1241,7 @@ export class RemoteRelay {
   ): void {
     this.clearV2OptimizeTimer();
     this.v2PinnedChannel.stop();
+    this.v2AuxiliaryPool.stop();
     if (reason === "unauthorized" || reason === "banned") {
       this.setEnabled(false);
       this.state = { status: "off", protocol: "v2", reason };
@@ -1844,8 +1840,10 @@ export class RemoteRelay {
     if (pending.kind === "official") {
       this.scheduleOfficialV2Optimize(promotedSession);
       void this.v2PinnedChannel.syncCatalog(promotedSession, this.v2PinnedCatalog);
+      this.v2AuxiliaryPool.sync(promotedSession, pending.relayUrl, this.v2Catalog);
     } else {
       this.v2PinnedChannel.stop();
+      this.v2AuxiliaryPool.stop();
     }
 
     if (previousV2Handle && previousV2Handle !== handle) {
@@ -1896,14 +1894,11 @@ export class RemoteRelay {
   migrationPairingUrl(secret: string): string | undefined {
     const pending = this.pendingV2Migration;
     if (pending && pending.state.status === "connected" && pending.hostId) {
-      return formatRelayV2AccessUrl({
-        webEntryUrl: pending.webEntryUrl,
-        relayUrl: pending.relayUrl,
-        hostId: pending.hostId,
-        key: secret,
-        pin: pending.pin,
-        ...(pending.supportsCompactLink ? { compact: true } : {}),
-      });
+      return formatStagedRelayV2PairingUrl(
+        { ...pending, hostId: pending.hostId },
+        secret,
+        this.v2Catalog.map((n) => n.url),
+      );
     }
     if (this.state.status === "connected" && this.state.protocol === "v2") {
       return this.pairingUrl(secret);
@@ -1933,6 +1928,7 @@ export class RemoteRelay {
     this.v2Handle?.close();
     this.v2Handle = undefined;
     this.v2PinnedChannel.stop();
+    this.v2AuxiliaryPool.stop();
     this.closeAllDrainingV2Handles();
     this.hostname = undefined;
     this.state = { status: "off" };
@@ -2043,6 +2039,9 @@ export class RemoteRelay {
         hostId,
         key: secret,
         pin,
+        ...(relayKind(saved) === "official"
+          ? { officialNodeUrls: this.v2Catalog.map((n) => n.url) }
+          : {}),
         ...(this.v2SupportsCompactLink ? { compact: true } : {}),
       });
     }

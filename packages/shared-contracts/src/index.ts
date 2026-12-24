@@ -990,3 +990,5 @@ export type {
   SidebarBrowserTakeoverReason,
   SidebarBrowserTargetRect,
 } from "./sidebar-browser.js";
+export * from "./workspace-files-pure.js";
+export * from "./workspace-files.js";

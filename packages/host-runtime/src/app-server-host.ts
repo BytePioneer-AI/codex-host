@@ -192,6 +192,7 @@ import {
 } from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import * as uiCardsBridge from "./ui-cards-host-bridge.js";
+import { dispatchAppServerWorkspaceFilesRequest } from "./workspace-files-requests.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
 import {
   ensureOfficialThreadSubscribedForSend,
@@ -2653,6 +2654,16 @@ export class AppServerHost {
         writeJson: (value) => this.#writer.json(value),
         diagnose: (error) => this.#diagnose(error),
       }),
+      handleWorkspaceFilesRequest: (request) =>
+        dispatchAppServerWorkspaceFilesRequest(request, {
+          proxy: groupProxy,
+          requestParams: requestObject,
+          externalOnly: this.#options.externalOnly === true,
+          getGroupRoom: (roomId) => this.#repository.getGroupRoom(roomId),
+          locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
+          readLocalNativeThread: (threadId) => this.#readLocalNativeThread(threadId),
+          writeJson: (value) => this.#writer.json(value),
+        }),
       writeJson: (value) => this.#writer.json(value),
       dispatchReply: (request, run, threadId) => this.#dispatchDesktopReply(request, run, threadId),
       waitForPlugins: () => this.#waitForPlugins(),

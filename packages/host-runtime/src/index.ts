@@ -82,6 +82,29 @@ export {
   isManagedOfficialDeveloperInstructions,
   withFirstTurnUiCardsInjectedText,
 } from "./ui-cards-prompt.js";
+export {
+  handleWorkspaceFilesRequest,
+  resolveWorkspaceFileScopeRoot,
+} from "./workspace-files-requests.js";
+export type {
+  HandleWorkspaceFilesRequestOptions,
+  WorkspaceFilesScopeResolver,
+  WorkspaceThreadScopeResolution,
+} from "./workspace-files-requests.js";
+export {
+  isPathWithinRoot,
+  listWorkspaceDirectory,
+  normalizeWorkspaceRelativePath,
+  readWorkspaceFile,
+  statWorkspaceEntry,
+} from "./workspace-files.js";
+export type {
+  ListWorkspaceDirectoryInput,
+  NormalizedRelativePath,
+  ReadWorkspaceFileInput,
+  StatWorkspaceEntryInput,
+  WorkspaceFilesFsOps,
+} from "./workspace-files.js";
 export type {
   RemoteGroupHostStatus,
   RemoteGroupMemberBridge,

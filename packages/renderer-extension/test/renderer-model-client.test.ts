@@ -9,6 +9,10 @@ import {
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
   HOST_EXTENSIONS_RPC,
   WEB_CONNECT_DEVICES_METHOD,
+  WORKSPACE_FILES_LIST_METHOD,
+  WORKSPACE_FILES_READ_METHOD,
+  WORKSPACE_FILES_STAT_METHOD,
+  isUnsupportedWorkspaceFilesRpcError,
   harnessIdSchema,
   type HarnessAccountsChanged,
   harnessModelRefSchema,
@@ -1864,6 +1868,68 @@ describe("Renderer fixed Model request client", () => {
       name: "RendererMethodUnavailableError",
       code: -32601,
     });
+  });
+
+  it("allowlists read-only workspace file RPCs and surfaces legacy Host -32601 clearly", async () => {
+    const scope = { kind: "groupRoom", roomId: "11111111-1111-4111-8111-111111111111" };
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ contractVersion: 1, path: "", entries: [], truncated: false })
+      .mockResolvedValueOnce({
+        contractVersion: 1,
+        path: "README.md",
+        name: "README.md",
+        type: "file",
+        version: "1:1:5:1:1",
+        size: 5,
+        mtimeMs: 1_700_000_000_000,
+      })
+      .mockResolvedValueOnce({
+        contractVersion: 1,
+        path: "README.md",
+        size: 5,
+        version: "1:1:5:1:1",
+        mtimeMs: 1_700_000_000_000,
+        kind: "text",
+        offset: 1,
+        text: "hello",
+        lines: 1,
+        eof: true,
+      })
+      .mockRejectedValueOnce(Object.assign(new Error("Method not found"), { code: -32601 }));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(WORKSPACE_FILES_LIST_METHOD, { scope }),
+    ).resolves.toMatchObject({ contractVersion: 1, entries: [] });
+    await expect(
+      client.sendDesktopSurfaceRequest?.(WORKSPACE_FILES_STAT_METHOD, { scope, path: "README.md" }),
+    ).resolves.toMatchObject({ type: "file", size: 5 });
+    await expect(
+      client.sendDesktopSurfaceRequest?.(WORKSPACE_FILES_READ_METHOD, { scope, path: "README.md" }),
+    ).resolves.toMatchObject({ kind: "text", text: "hello" });
+
+    // Mutation/unlisted workspace file methods remain blocked by the Desktop surface allowlist
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/workspace/files/write", {
+        scope,
+        path: "a.txt",
+      }),
+    ).rejects.toThrow(/Unsupported Desktop surface method/u);
+
+    // Older Host returning -32601 is surfaced as RendererMethodUnavailableError
+    let unsupportedError: unknown;
+    try {
+      await client.sendDesktopSurfaceRequest?.(WORKSPACE_FILES_LIST_METHOD, { scope });
+    } catch (error) {
+      unsupportedError = error;
+    }
+    expect(unsupportedError).toMatchObject({
+      name: "RendererMethodUnavailableError",
+      code: -32601,
+    });
+    expect(isUnsupportedWorkspaceFilesRpcError(unsupportedError)).toBe(true);
   });
 
   it("reads an existing thread's cwd via metadata-only thread/read", async () => {

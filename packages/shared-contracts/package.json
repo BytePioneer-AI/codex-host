@@ -56,6 +56,10 @@
       "types": "./dist/schedules-pure.d.ts",
       "import": "./dist/schedules-pure.js"
     },
+    "./workspace-files": {
+      "types": "./dist/workspace-files-pure.d.ts",
+      "import": "./dist/workspace-files-pure.js"
+    },
     "./schemas": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

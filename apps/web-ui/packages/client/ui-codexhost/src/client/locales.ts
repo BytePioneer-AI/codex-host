@@ -1444,6 +1444,9 @@ export const en = {
   "notifications.enable": "Enable",
   "notifications.disable": "Turn off",
   "notifications.test": "Send test",
+  "notifications.muteChildren": "Mute child sessions",
+  "notifications.muteChildrenDescription":
+    "This also mutes approval requests and questions from child sessions.",
   "notifications.testing": "Sending…",
   "notifications.testTitle": "Test notification",
   "notifications.testBody": "Notifications are working on this device.",
@@ -2670,6 +2673,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "notifications.enable": "开启",
   "notifications.disable": "关闭",
   "notifications.test": "发送测试",
+  "notifications.muteChildren": "子会话不通知",
+  "notifications.muteChildrenDescription": "子会话的审批和提问也不会提醒。",
   "notifications.testing": "正在发送…",
   "notifications.testTitle": "通知测试",
   "notifications.testBody": "这台设备可以正常接收通知。",

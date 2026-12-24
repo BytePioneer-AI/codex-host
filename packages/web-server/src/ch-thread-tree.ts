@@ -15,7 +15,7 @@ export class ChThreadTree {
   private handoffs: Readonly<Record<string, { sourceThreadId: string; createdAtMs: number }>> = {};
   private continuations = new Map<string, string>();
   constructor(
-    private readonly host: ChHostClient,
+    private readonly host: Pick<ChHostClient, "request">,
     private readonly includeHandoffs = false,
   ) {}
 

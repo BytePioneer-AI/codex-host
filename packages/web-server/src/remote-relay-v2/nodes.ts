@@ -51,6 +51,12 @@ export interface RelayV2DirectoryNode {
   readonly label?: string | undefined;
   readonly tier: "official";
   readonly healthy: boolean;
+  readonly primaryEligible?: boolean | undefined;
+  readonly legacyConnect?: boolean | undefined;
+}
+
+export function isRelayV2NodePrimaryEligible(node: RelayV2DirectoryNode): boolean {
+  return node.tier === "official" && (node.primaryEligible ?? node.healthy);
 }
 
 export interface RelayV2PinnedDirectoryNode extends RelayV2DirectoryNode {
@@ -197,6 +203,9 @@ export function parseRelayV2NodesPayload(
     if (rawTier !== "official") continue;
 
     const healthy = typeof rec.healthy === "boolean" ? rec.healthy : true;
+    const primaryEligible =
+      typeof rec.primaryEligible === "boolean" ? rec.primaryEligible : undefined;
+    const legacyConnect = typeof rec.legacyConnect === "boolean" ? rec.legacyConnect : undefined;
     const region =
       typeof rec.region === "string" && rec.region.trim().length > 0
         ? rec.region.trim().slice(0, 64)
@@ -214,6 +223,8 @@ export function parseRelayV2NodesPayload(
       ...(label ? { label } : {}),
       tier: "official",
       healthy,
+      ...(primaryEligible !== undefined ? { primaryEligible } : {}),
+      ...(legacyConnect !== undefined ? { legacyConnect } : {}),
     });
   }
   return out;
@@ -559,19 +570,19 @@ export async function fetchRelayV2Nodes(
 export function filterRelayV2CandidateNodes(
   nodes: readonly RelayV2DirectoryNode[],
 ): RelayV2DirectoryNode[] {
-  const filtered = nodes.filter((node) => node.tier === "official" && node.healthy);
+  const filtered = nodes.filter((node) => isRelayV2NodePrimaryEligible(node));
   if (filtered.length > 0) return filtered;
 
   const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
   const defaultEntry = nodes.find(
     (node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
   );
-  if (defaultEntry && !defaultEntry.healthy) {
+  if (defaultEntry && !isRelayV2NodePrimaryEligible(defaultEntry)) {
     return [];
   }
   const hasAnyOfficialEntry = nodes.some((node) => node.tier === "official");
   if (hasAnyOfficialEntry) {
-    // Every advertised official node is explicitly marked unhealthy -> do not silently invent one.
+    // Every advertised official node is explicitly ineligible -> do not silently invent one.
     return [];
   }
   return [DEFAULT_OFFICIAL_NODE];
@@ -1131,7 +1142,7 @@ export function sortProbedRelayV2Nodes(
     : undefined;
 
   const eligible = probed.filter((item) => {
-    if (!item.healthy || item.tier !== "official") return false;
+    if (!isRelayV2NodePrimaryEligible(item)) return false;
     if (excluded?.has(item.url.toLowerCase())) return false;
     return true;
   });
@@ -1218,7 +1229,7 @@ function deriveNodeStatus(
   node: RelayV2DirectoryNode,
   probe?: RelayV2NodeProbeResult,
 ): WebRelayV2NodeStatus {
-  if (!node.healthy) return "unavailable";
+  if (!isRelayV2NodePrimaryEligible(node)) return "unavailable";
   if (!probe) return "healthy";
   if (!probe.reachable || isRelayV2ProbeUnusableReason(probe.reason)) return "unavailable";
   if (probe.accepting === false) return "busy";
@@ -1285,7 +1296,7 @@ export function findSiblingRelayV2Nodes(
   const seen = new Set<string>([normalizedFailed]);
 
   for (const node of catalog) {
-    if (node.tier !== "official" || !node.healthy) continue;
+    if (!isRelayV2NodePrimaryEligible(node)) continue;
     const key = node.url.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

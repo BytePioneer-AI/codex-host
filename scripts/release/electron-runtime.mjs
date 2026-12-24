@@ -2,7 +2,9 @@
  * Pure `node:*` metadata and manifest helpers for the prebuilt CodexHost Electron
  * desktop shell runtime skeletons and lightweight desktop-shell JS assets.
  */
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 export const ELECTRON_RUNTIME_CONFIG_PATH = path.resolve(
@@ -13,6 +15,8 @@ export const ELECTRON_RUNTIME_SCHEMA_VERSION = 1;
 export const ELECTRON_RUNTIME_TAG_PREFIX = "electron-runtime-";
 export const ELECTRON_RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
 export const ELECTRON_RUNTIME_APP_DIR_RELATIVE = "app/desktop-shell";
+export const DESKTOP_SHELL_VERSION_FILE = "shell-version.json";
+export const ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV = "CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME";
 export const WINDOWS_SHELL_DIR_RELATIVE = "libexec/codexhost-shell";
 export const WINDOWS_SHELL_EXECUTABLE_RELATIVE = `${WINDOWS_SHELL_DIR_RELATIVE}/codexhost-shell.exe`;
 
@@ -33,6 +37,7 @@ export const DESKTOP_SHELL_ICON_FILES = Object.freeze([
 
 export const DESKTOP_SHELL_REQUIRED_APP_PATHS = Object.freeze([
   `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/main.cjs`,
+  `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/${DESKTOP_SHELL_VERSION_FILE}`,
   `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/preload/main-preload.cjs`,
   `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/preload/extension-window-preload.cjs`,
   `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/runtime-installer.mjs`,
@@ -338,6 +343,183 @@ export function buildDesktopShellRuntimeManifest(
   };
 
   return validateDesktopShellRuntimeManifest(manifest, entry.key);
+}
+
+/**
+ * Inspects the pinned `sha256` and `size` for a target in `electron-runtime-config.json`.
+ * Rejects partially pinned or malformed entries so formal releases cannot silently accept broken locks.
+ */
+export function getPinnedElectronRuntimeIntegrity(
+  targetOrKey,
+  { config = loadElectronRuntimeConfig() } = {},
+) {
+  const entry = requireElectronRuntimeTarget(targetOrKey, config);
+  const rawSha256 = typeof entry.sha256 === "string" ? entry.sha256.trim() : "";
+  const rawSize = entry.size;
+  const hasSha256 = rawSha256.length > 0;
+  const hasSize = Number.isSafeInteger(rawSize) && rawSize > 0;
+
+  if (!hasSha256 && (!rawSize || rawSize === 0)) {
+    return {
+      pinned: false,
+      target: entry.key,
+      runtimeVersion: config.runtimeVersion,
+      assetName: entry.assetName,
+      size: 0,
+      sha256: "",
+    };
+  }
+
+  if (
+    !hasSha256 ||
+    !hasSize ||
+    !SHA256_HEX_PATTERN.test(rawSha256) ||
+    rawSha256.toLowerCase() === PLACEHOLDER_SHA256
+  ) {
+    throw new Error(
+      `electron-runtime-config.json has malformed or partially pinned integrity for '${entry.key}' (size=${String(rawSize)}, sha256=${JSON.stringify(rawSha256)})`,
+    );
+  }
+
+  return {
+    pinned: true,
+    target: entry.key,
+    runtimeVersion: config.runtimeVersion,
+    assetName: entry.assetName,
+    size: rawSize,
+    sha256: rawSha256.toLowerCase(),
+  };
+}
+
+/**
+ * Validates a runtime manifest and cross-checks it against `electron-runtime-config.json`.
+ * - When the config pins `sha256` and `size`, exact equality with `runtimeVersion`, `assetName`,
+ *   `size`, and `sha256` is always enforced.
+ * - When the config is unpinned (`sha256 === ""` / `size === 0`), `requirePinned: true` rejects
+ *   unless explicitly opted in via `allowUnpinned` / `CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME=1`.
+ */
+export function verifyElectronRuntimeAgainstPinnedConfig(
+  manifest,
+  targetOrKey,
+  {
+    config = loadElectronRuntimeConfig(),
+    requirePinned = false,
+    allowUnpinned = process.env[ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV] === "1",
+  } = {},
+) {
+  const entry = requireElectronRuntimeTarget(targetOrKey, config);
+  const validated = validateDesktopShellRuntimeManifest(manifest, entry.key);
+  const pinned = getPinnedElectronRuntimeIntegrity(entry.key, { config });
+
+  if (pinned.pinned) {
+    if (validated.runtimeVersion !== pinned.runtimeVersion) {
+      throw new Error(
+        `Electron runtime version mismatch for '${entry.key}': config pins '${pinned.runtimeVersion}', manifest has '${validated.runtimeVersion}'`,
+      );
+    }
+    if (validated.assetName !== pinned.assetName) {
+      throw new Error(
+        `Electron runtime assetName mismatch for '${entry.key}': config pins '${pinned.assetName}', manifest has '${validated.assetName}'`,
+      );
+    }
+    if (validated.size !== pinned.size) {
+      throw new Error(
+        `Electron runtime size mismatch for '${entry.key}': config pins ${pinned.size}, manifest has ${validated.size}`,
+      );
+    }
+    if (validated.sha256 !== pinned.sha256) {
+      throw new Error(
+        `Electron runtime sha256 mismatch for '${entry.key}': config pins ${pinned.sha256}, manifest has ${validated.sha256}`,
+      );
+    }
+    return { manifest: validated, pinned };
+  }
+
+  if (requirePinned && !allowUnpinned) {
+    throw new Error(
+      `Electron runtime integrity for '${entry.key}' is not pinned in scripts/release/electron-runtime-config.json (sha256 is empty). ` +
+        `Publish the skeleton with build-electron-runtime.yml and lock sha256/size in electron-runtime-config.json, ` +
+        `or set ${ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV}=1 for bootstrap/local testing.`,
+    );
+  }
+
+  return { manifest: validated, pinned };
+}
+
+async function computeFileSha256(filePath) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * Verifies a downloaded Electron runtime archive against both its accompanying manifest
+ * and the repository's pinned `electron-runtime-config.json` integrity values.
+ */
+export async function verifyElectronRuntimeArchive({
+  manifestPath,
+  archivePath,
+  targetOrKey,
+  config = loadElectronRuntimeConfig(),
+  requirePinned = false,
+  allowUnpinned = process.env[ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV] === "1",
+}) {
+  const rawManifest = JSON.parse(await readFile(path.resolve(manifestPath), "utf8"));
+  const { manifest, pinned } = verifyElectronRuntimeAgainstPinnedConfig(rawManifest, targetOrKey, {
+    config,
+    requirePinned,
+    allowUnpinned,
+  });
+
+  const resolvedArchive = path.resolve(archivePath);
+  const archiveStats = await stat(resolvedArchive);
+  const actualSha256 = await computeFileSha256(resolvedArchive);
+  if (archiveStats.size !== manifest.size) {
+    throw new Error(
+      `Electron runtime archive size mismatch for '${manifest.target}': manifest expects ${manifest.size}, archive has ${archiveStats.size}`,
+    );
+  }
+  if (actualSha256 !== manifest.sha256) {
+    throw new Error(
+      `Electron runtime archive sha256 mismatch for '${manifest.target}': manifest expects ${manifest.sha256}, archive has ${actualSha256}`,
+    );
+  }
+
+  return { manifest, pinned, size: archiveStats.size, sha256: actualSha256 };
+}
+
+/**
+ * Formats a copy-pasteable JSON snippet for locking published `size` and `sha256`
+ * back into `scripts/release/electron-runtime-config.json`.
+ */
+export function formatElectronRuntimeConfigPinSnippet(
+  manifests,
+  { config = loadElectronRuntimeConfig() } = {},
+) {
+  const list = Array.isArray(manifests) ? manifests : [manifests];
+  const targets = {};
+  for (const manifest of list) {
+    const validated = validateDesktopShellRuntimeManifest(manifest);
+    const entry = requireElectronRuntimeTarget(validated.target, config);
+    targets[validated.target] = {
+      releaseTargetId: entry.releaseTargetId,
+      electronZip:
+        validated.electronVersion === config.electronVersion
+          ? entry.electronZip
+          : `electron-v${validated.electronVersion}-${validated.target}.zip`,
+      assetName: validated.assetName,
+      archiveFormat: validated.archiveFormat,
+      bundleRoot: entry.bundleRoot,
+      executableRelativePath: validated.executableRelativePath,
+      size: validated.size,
+      sha256: validated.sha256,
+    };
+  }
+  const runtimeVersion = list[0]?.runtimeVersion ?? config.runtimeVersion;
+  const electronVersion = list[0]?.electronVersion ?? config.electronVersion;
+  return `${JSON.stringify({ runtimeVersion, electronVersion, targets }, null, 2)}\n`;
 }
 
 /** Allowlist check for lightweight desktop-shell JS/UI/icon resources inside npm packages. */

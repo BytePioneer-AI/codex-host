@@ -81,3 +81,34 @@ begin
     Result := 'Could not prepare codexhost installation: ' + GetExceptionMessage;
   end;
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AumidSubKey: String;
+  IconUri: String;
+  NormalizedIconUri: String;
+  AppPrefix: String;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  AumidSubKey := 'Software\Classes\AppUserModelId\com.codexhost.shell';
+  if not RegKeyExists(HKEY_CURRENT_USER, AumidSubKey) then
+    Exit;
+  IconUri := '';
+  if RegQueryStringValue(HKEY_CURRENT_USER, AumidSubKey, 'IconUri', IconUri) then begin
+    NormalizedIconUri := Trim(IconUri);
+    if CompareText(Copy(NormalizedIconUri, 1, 8), 'file:///') = 0 then
+      Delete(NormalizedIconUri, 1, 8);
+    StringChangeEx(NormalizedIconUri, '/', '\', True);
+  end else
+    NormalizedIconUri := '';
+  AppPrefix := AddBackslash(ExpandConstant('{app}'));
+  if (NormalizedIconUri = '') or
+     (CompareText(Copy(NormalizedIconUri, 1, Length(AppPrefix)), AppPrefix) = 0) then begin
+    if RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, AumidSubKey) then
+      Log('Removed HKCU\' + AumidSubKey)
+    else
+      Log('Could not remove HKCU\' + AumidSubKey);
+  end else
+    Log('Retained HKCU\' + AumidSubKey + ' because IconUri points outside this installation: ' + IconUri);
+end;

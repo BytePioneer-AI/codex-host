@@ -159,6 +159,7 @@ export async function validateSharedJsBundle({ outputRoot, targets, root = defau
     "app/web-modules/subprocess-runner.mjs",
     "app/web-modules/office-engines.json",
     "desktop-shell/main.cjs",
+    "desktop-shell/shell-version.json",
     "desktop-shell/preload/main-preload.cjs",
     "desktop-shell/preload/extension-window-preload.cjs",
     "desktop-shell/runtime-installer.mjs",
@@ -304,6 +305,7 @@ export async function buildSharedJsBundle({
     repositoryRoot: root,
     destinationDir: path.join(outputRoot, "desktop-shell"),
     includeRuntimeInstaller: true,
+    appVersion: version,
   });
 
   await writeInstallerThirdPartyNotices(root, installerNoticesRoot);

@@ -8,7 +8,7 @@
 
 ### Requirement: 图形安装包开箱内置与 npm 轻量化分层分发
 
-macOS 与 Windows 图形安装包 SHALL 直接内置经过品牌定制、安全加固与签名的桌面壳运行时骨架与壳业务代码，安装后可离线启动无需二次下载。`@codexhost/cli` 各平台 npm 包 MUST 仅携带轻量化壳业务代码与运行时清单元数据，不得将百兆级桌面运行时二进制打入 npm 平台包；Linux 无头归档包继续不内置桌面运行时。
+macOS 与 Windows 图形安装包 SHALL 直接内置经过品牌定制与安全加固的桌面壳运行时骨架与壳业务代码（含 `shell-version.json` 应用版本元数据），安装后可离线启动无需二次下载：其中 macOS 骨架 MUST 经 Apple Developer ID 深度签名、Hardened Runtime 公证并 staple（正式发布禁止退化为 ad-hoc 签名或跳过公证），Windows 骨架当前以 SHA-256 清单校验分发（待仓库配置 Authenticode 证书后在打包前启用代码签名与验签）。`@codexhost/cli` 各平台 npm 包 MUST 仅携带轻量化壳业务代码与运行时清单元数据，不得将百兆级桌面运行时二进制打入 npm 平台包；Linux 无头归档包继续不内置桌面运行时。
 
 #### Scenario: 通过 DMG 或 Windows 安装器安装后离线启动
 - **WHEN** 用户安装 macOS DMG 或 Windows 安装包并在断网环境下启动 `codexhost`
@@ -20,7 +20,7 @@ macOS 与 Windows 图形安装包 SHALL 直接内置经过品牌定制、安全�
 
 ### Requirement: npm 首次图形启动零询问自动下载并跨版本缓存
 
-在图形桌面环境下，通过 npm 安装的用户执行 `codexhost` 或 `codexhost app` 且本地尚未缓存对应版本的桌面运行时骨架时，系统 SHALL 不经交互确认直接输出简洁进度提示，自动从官方镜像源（含国内加速源与 GitHub 源）择优下载匹配平台与架构的预签骨架包，校验字节数与 SHA-256 摘要无误后原子解压至用户共享缓存目录并立即启动桌面窗口。后续 `codexhost` 升级只要声明的运行时版本不变，MUST 直接复用本地缓存而不重复下载。
+在图形桌面环境下，通过 npm 安装的用户执行 `codexhost` 或 `codexhost app` 且本地尚未缓存对应版本的桌面运行时骨架时，系统 SHALL 不经交互确认直接输出简洁进度提示，自动从官方镜像源（含国内加速源与 GitHub 源）择优下载匹配平台与架构的预定制骨架包（macOS 为 Apple Developer ID 深度签名、公证并 staple 的骨架，Windows 当前以 SHA-256 清单校验分发），校验字节数与 SHA-256 摘要无误后原子解压至用户共享缓存目录并立即启动桌面窗口。后续 `codexhost` 升级只要声明的运行时版本不变，MUST 直接复用本地缓存而不重复下载。
 
 #### Scenario: npm 用户首次在图形桌面执行启动命令
 - **WHEN** npm 用户在 macOS 或 Windows 图形会话首次运行 `codexhost` 或 `codexhost app`，且本地缓存中不存在清单要求的运行时版本
@@ -46,9 +46,9 @@ macOS 与 Windows 图形安装包 SHALL 直接内置经过品牌定制、安全�
 - **WHEN** 用户在 SSH 会话中通过 npm 安装版运行 `codexhost` 或 `codexhost web`
 - **THEN** 系统按既有无头规则输出本机访问链接，不尝试下载桌面运行时骨架包
 
-### Requirement: 运行时骨架包独立生命周期与镜像保留隔离
+### Requirement: 运行时骨架包独立生命周期、不可变发布与镜像保留隔离
 
-预定制桌面壳运行时骨架包 SHALL 以独立的运行时版本号发布并同步至 GitHub Releases 与官方镜像源（含国内加速镜像），其镜像存储路径或版本标签 MUST 与常规应用版本滚动清理策略隔离，避免高频日常发版误删当前受支持的运行时骨架包。
+预定制桌面壳运行时骨架包 SHALL 以独立的不可变运行时版本号（`electron-runtime-v<runtimeVersion>`）发布并同步至 GitHub Releases 与官方镜像源（含国内加速镜像），禁止覆盖已存在的正式骨架 Release 或同名资产（任何变更必须递增修订号如 `-2`）；常规应用发版 MUST 核验下载骨架与 `scripts/release/electron-runtime-config.json` 中锁定的 `sha256` 与 `size` 完全一致。其镜像存储路径与版本标签 MUST 与常规应用版本滚动清理策略隔离，避免高频日常发版误删当前受支持的运行时骨架包。
 
 #### Scenario: 常规应用发版滚动清理不误删活跃运行时包
 - **WHEN** 常规应用版本连续发布超过镜像保留窗口上限并执行旧版本清理

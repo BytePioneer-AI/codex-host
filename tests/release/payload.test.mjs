@@ -6,6 +6,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  buildDesktopShellRuntimeManifest,
+  loadElectronRuntimeConfig,
+} from "../../scripts/release/electron-runtime.mjs";
+import {
   expectedPayloadPaths,
   npmReleaseCommand,
   numericPackageVersion,
@@ -15,8 +19,12 @@ import {
   releaseBuildCommands,
   validatePayload,
 } from "../../scripts/release/prepare-payload.mjs";
+import {
+  stageDesktopShellAssets,
+  stageDesktopShellFromCheckout,
+} from "../../scripts/release/shared-js.mjs";
 import { linuxGlibcCargoArguments } from "../../scripts/release/linux-glibc.mjs";
-import { releaseTarget } from "../../scripts/release/targets.mjs";
+import { hostReleaseTarget, releaseTarget } from "../../scripts/release/targets.mjs";
 
 async function temporaryDirectory() {
   return mkdtemp(path.join(os.tmpdir(), "codexhost-payload-"));
@@ -141,6 +149,9 @@ describe("release Payload", () => {
       expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/AppIcon.icns");
       expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/app/bootstrap.cjs");
       expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/app/shell/main.cjs");
+      expect(paths).toContain(
+        "libexec/CodexHost.app/Contents/Resources/app/shell/shell-version.json",
+      );
       expect(paths).toContain("libexec/CodexHost.app/Contents/_CodeSignature/CodeResources");
       expect(paths).not.toContain("libexec/codexhost-shell");
       expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
@@ -151,6 +162,9 @@ describe("release Payload", () => {
       );
       expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
         "libexec/codexhost-shell/resources/app/shell/main.cjs",
+      );
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-shell/resources/app/shell/shell-version.json",
       );
       const linuxPaths = expectedPayloadPaths(releaseTarget("linux-arm64"));
       expect(linuxPaths).toContain("runtime/node");
@@ -381,4 +395,144 @@ describe("release Payload", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("writes shell-version.json alongside main.cjs without mutating skeleton package.json", async () => {
+    const work = await temporaryDirectory();
+    try {
+      const fakeRepo = path.join(work, "repo");
+      for (const relative of [
+        "apps/desktop-shell/dist/main/main.cjs",
+        "apps/desktop-shell/dist/preload/main-preload.cjs",
+        "apps/desktop-shell/dist/preload/extension-window-preload.cjs",
+        "apps/desktop-shell/ui/loading.html",
+        "apps/desktop-shell/ui/onboarding.html",
+        "apps/desktop-shell/icons/AppIcon.icns",
+        "apps/desktop-shell/icons/dock.png",
+        "apps/desktop-shell/icons/icon.ico",
+        "apps/desktop-shell/icons/tray-macos.png",
+        "apps/desktop-shell/icons/tray.png",
+      ]) {
+        const absolute = path.join(fakeRepo, ...relative.split("/"));
+        await mkdir(path.dirname(absolute), { recursive: true });
+        await writeFile(absolute, `fixture:${relative}\n`);
+      }
+
+      // Simulate both macOS and Windows skeleton layouts keeping skeleton version 45.8.2-1 in package.json.
+      for (const appRoot of [
+        path.join(work, "mac", "libexec/CodexHost.app/Contents/Resources/app"),
+        path.join(work, "win", "libexec/codexhost-shell/resources/app"),
+      ]) {
+        await mkdir(appRoot, { recursive: true });
+        await writeFile(
+          path.join(appRoot, "package.json"),
+          `${JSON.stringify({ name: "codexhost-desktop-shell", version: "45.8.2-1" }, null, 2)}\n`,
+        );
+        const shellDir = path.join(appRoot, "shell");
+        await stageDesktopShellFromCheckout({
+          repositoryRoot: fakeRepo,
+          destinationDir: shellDir,
+          includeRuntimeInstaller: false,
+          appVersion: "0.57.0",
+        });
+        expect(
+          JSON.parse(await readFile(path.join(shellDir, "shell-version.json"), "utf8")),
+        ).toEqual({
+          appVersion: "0.57.0",
+        });
+        expect(JSON.parse(await readFile(path.join(appRoot, "package.json"), "utf8")).version).toBe(
+          "45.8.2-1",
+        );
+      }
+
+      // Re-staging via stageDesktopShellAssets with a new appVersion updates shell-version.json cleanly.
+      const restagedDir = path.join(work, "restaged");
+      await stageDesktopShellAssets({
+        sourceDir: path.join(work, "mac", "libexec/CodexHost.app/Contents/Resources/app/shell"),
+        destinationDir: restagedDir,
+        appVersion: "0.58.1",
+      });
+      expect(
+        JSON.parse(await readFile(path.join(restagedDir, "shell-version.json"), "utf8")),
+      ).toEqual({ appVersion: "0.58.1" });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "linux")(
+    "enforces pinned Electron runtime manifest integrity during payload preparation",
+    async () => {
+      const work = await temporaryDirectory();
+      const target = hostReleaseTarget();
+      const baseConfig = loadElectronRuntimeConfig();
+      const targetKey =
+        target.hostPlatform === "darwin"
+          ? `darwin-${target.installerArchitecture}`
+          : `win32-${target.installerArchitecture}`;
+      try {
+        const fakeRepo = path.join(work, "repo");
+        await mkdir(path.join(fakeRepo, "target", target.rustTarget, "release"), {
+          recursive: true,
+        });
+        await writeFile(
+          path.join(fakeRepo, "package.json"),
+          `${JSON.stringify({ name: "codexhost", version: "0.57.0" }, null, 2)}\n`,
+        );
+        for (const bin of [
+          `codexhost${target.executableSuffix}`,
+          `codexhost-shim${target.executableSuffix}`,
+          `codexhost-updater${target.executableSuffix}`,
+          ...(target.hostPlatform === "win32"
+            ? ["codexhost-start.exe", "codexhost-node-repl.exe", "codexhost-screenshot.exe"]
+            : []),
+        ]) {
+          await writeFile(path.join(fakeRepo, "target", target.rustTarget, "release", bin), "bin");
+        }
+
+        const runtimeDir = path.join(work, "runtime");
+        await mkdir(runtimeDir, { recursive: true });
+        const downloadedManifest = buildDesktopShellRuntimeManifest(targetKey, {
+          config: baseConfig,
+          size: 54321,
+          sha256: "b".repeat(64),
+          requireIntegrity: true,
+        });
+        await writeFile(
+          path.join(runtimeDir, "desktop-shell-runtime.json"),
+          `${JSON.stringify(downloadedManifest, null, 2)}\n`,
+        );
+
+        const pinnedConfig = structuredClone(baseConfig);
+        pinnedConfig.targets[targetKey].size = 54321;
+        pinnedConfig.targets[targetKey].sha256 = "a".repeat(64);
+        await expect(
+          prepareReleasePayload({
+            target,
+            root: fakeRepo,
+            skipBuild: true,
+            electronRuntimeDir: runtimeDir,
+            requireRuntimeIntegrity: true,
+            electronRuntimeConfig: pinnedConfig,
+          }),
+        ).rejects.toThrow("sha256 mismatch");
+
+        const unpinnedConfig = structuredClone(baseConfig);
+        unpinnedConfig.targets[targetKey].size = 0;
+        unpinnedConfig.targets[targetKey].sha256 = "";
+        await expect(
+          prepareReleasePayload({
+            target,
+            root: fakeRepo,
+            skipBuild: true,
+            electronRuntimeDir: runtimeDir,
+            requireRuntimeIntegrity: true,
+            allowUnpinnedRuntime: false,
+            electronRuntimeConfig: unpinnedConfig,
+          }),
+        ).rejects.toThrow("is not pinned");
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    },
+  );
 });

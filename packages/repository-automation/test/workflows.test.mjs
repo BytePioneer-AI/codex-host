@@ -223,4 +223,50 @@ describe("workflow and form contracts", () => {
     expect(workflow).toContain("timeout-minutes: 35");
     expect(workflow).toContain("waitForCi: true");
   });
+
+  it("enforces immutable Electron skeleton releases, strict macOS signing/notarization gates, and digest-keyed runtime caching", async () => {
+    const [runtimeWorkflow, releaseWorkflow] = await Promise.all([
+      read(".github/workflows/build-electron-runtime.yml"),
+      read(".github/workflows/release-packages.yml"),
+    ]);
+
+    // P1-7: Never overwrite published Electron runtime skeletons with --clobber.
+    expect(runtimeWorkflow).not.toContain("--clobber");
+    expect(runtimeWorkflow).not.toContain("gh release upload");
+    expect(runtimeWorkflow).toContain('if gh release view "$RELEASE_TAG"');
+    expect(runtimeWorkflow).toContain("Published Electron runtime skeletons are immutable");
+    expect(runtimeWorkflow).toContain("formatElectronRuntimeConfigPinSnippet");
+
+    // P1-8: Formal macOS skeleton release forbids ad-hoc fallback and skip_notarize, and runs full verification.
+    expect(runtimeWorkflow).toContain(
+      'if [[ "$DRY_RUN" != "true" && "$SKIP_NOTARIZE" == "true" ]]',
+    );
+    expect(runtimeWorkflow).toContain(
+      'if [[ "$DRY_RUN" == "true" && "${#missing[@]}" -eq "${#required[@]}" ]]',
+    );
+    expect(runtimeWorkflow).toContain(
+      "CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID: ${{ !inputs.dry_run && runner.os == 'macOS' && '1' || '0' }}",
+    );
+    expect(runtimeWorkflow).toContain("if: ${{ !inputs.dry_run && !inputs.skip_notarize }}");
+    expect(runtimeWorkflow).toContain("xcrun notarytool submit");
+    expect(runtimeWorkflow).toContain('"$NOTARY_STATUS" != "Accepted"');
+    expect(runtimeWorkflow).toContain('xcrun stapler staple "$APP_BUNDLE"');
+    expect(runtimeWorkflow).toContain('xcrun stapler validate "$APP_BUNDLE"');
+    expect(runtimeWorkflow).toContain(
+      '/usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"',
+    );
+    expect(runtimeWorkflow).toContain('/usr/sbin/spctl --assess --type exec -vv "$APP_BUNDLE"');
+    expect(runtimeWorkflow).toContain("Authenticode signing not yet configured");
+
+    // P1-7: Release workflow verifies pinned sha256/size and keys Actions cache on digest + config hash.
+    expect(releaseWorkflow).toContain("getPinnedElectronRuntimeIntegrity");
+    expect(releaseWorkflow).toContain("verifyElectronRuntimeArchive");
+    expect(releaseWorkflow).toContain("requirePinned: true");
+    expect(releaseWorkflow).toContain(
+      "key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.runtime_key }}-${{ steps.electron-runtime.outputs.pinned_sha256 }}-${{ hashFiles('scripts/release/electron-runtime-config.json') }}",
+    );
+    expect(
+      releaseWorkflow.match(/CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"/gu),
+    ).toHaveLength(2);
+  });
 });

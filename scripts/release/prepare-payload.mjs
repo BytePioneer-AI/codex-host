@@ -19,7 +19,12 @@ import { pathToFileURL } from "node:url";
 import { isHostChunk, validateHostChunks } from "./host-chunks.mjs";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
+  DESKTOP_SHELL_VERSION_FILE,
+  ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV,
+  electronRuntimeTargetKey,
+  getPinnedElectronRuntimeIntegrity,
   isInstallerDesktopShellPath,
+  verifyElectronRuntimeAgainstPinnedConfig,
   WINDOWS_SHELL_DIR_RELATIVE,
   WINDOWS_SHELL_EXECUTABLE_RELATIVE,
 } from "./electron-runtime.mjs";
@@ -378,6 +383,7 @@ export function expectedPayloadPaths(target) {
             WINDOWS_SHELL_EXECUTABLE_RELATIVE,
             `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/bootstrap.cjs`,
             `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/main.cjs`,
+            `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/${DESKTOP_SHELL_VERSION_FILE}`,
             `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/preload/main-preload.cjs`,
             `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/preload/extension-window-preload.cjs`,
           ]),
@@ -555,7 +561,7 @@ async function copyDirectoryTreeNoSymlinks(sourceDir, destinationDir, label) {
   }
 }
 
-async function stageEmbeddedShellCode({ root, reuseSharedJs, destinationDir }) {
+async function stageEmbeddedShellCode({ root, reuseSharedJs, destinationDir, appVersion }) {
   const sharedDesktopShell = reuseSharedJs
     ? path.join(path.resolve(root, reuseSharedJs), "desktop-shell")
     : null;
@@ -564,6 +570,7 @@ async function stageEmbeddedShellCode({ root, reuseSharedJs, destinationDir }) {
       sourceDir: sharedDesktopShell,
       destinationDir,
       includeRuntimeInstaller: false,
+      appVersion,
     });
     return;
   }
@@ -571,7 +578,49 @@ async function stageEmbeddedShellCode({ root, reuseSharedJs, destinationDir }) {
     repositoryRoot: root,
     destinationDir,
     includeRuntimeInstaller: false,
+    appVersion,
   });
+}
+
+async function verifyStagedElectronRuntimeManifest({
+  runtimeDir,
+  target,
+  electronRuntimeManifest,
+  requireRuntimeIntegrity,
+  allowUnpinnedRuntime,
+  electronRuntimeConfig,
+}) {
+  const targetKey = electronRuntimeTargetKey(target);
+  const candidates = [];
+  if (electronRuntimeManifest) {
+    candidates.push(path.resolve(electronRuntimeManifest));
+  } else if (runtimeDir) {
+    const resolvedDir = path.resolve(runtimeDir);
+    candidates.push(
+      path.join(resolvedDir, "desktop-shell-runtime.json"),
+      path.join(resolvedDir, `desktop-shell-runtime-${targetKey}.json`),
+    );
+  }
+  const manifestPath = candidates.find((candidate) => existsSync(candidate));
+  if (manifestPath) {
+    const raw = JSON.parse(await readFile(manifestPath, "utf8"));
+    verifyElectronRuntimeAgainstPinnedConfig(raw, targetKey, {
+      config: electronRuntimeConfig,
+      requirePinned: requireRuntimeIntegrity,
+      allowUnpinned: allowUnpinnedRuntime,
+    });
+    return;
+  }
+  if (requireRuntimeIntegrity) {
+    const pinned = getPinnedElectronRuntimeIntegrity(targetKey, { config: electronRuntimeConfig });
+    if (!pinned.pinned && !allowUnpinnedRuntime) {
+      throw new Error(
+        `Electron runtime integrity for '${targetKey}' is not pinned in scripts/release/electron-runtime-config.json (sha256 is empty). ` +
+          `Publish the skeleton with build-electron-runtime.yml and lock sha256/size in electron-runtime-config.json, ` +
+          `or set ${ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV}=1 for bootstrap/local testing.`,
+      );
+    }
+  }
 }
 
 function resolveElectronRuntimeBundleSource(runtimeDir, target) {
@@ -606,6 +655,10 @@ export async function prepareReleasePayload({
   skipBuild = false,
   reuseSharedJs,
   electronRuntimeDir = process.env.CODEXHOST_ELECTRON_RUNTIME_DIR,
+  electronRuntimeManifest = process.env.CODEXHOST_ELECTRON_RUNTIME_MANIFEST,
+  requireRuntimeIntegrity = process.env.CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY === "1",
+  allowUnpinnedRuntime = process.env[ELECTRON_RUNTIME_ALLOW_UNPINNED_ENV] === "1",
+  electronRuntimeConfig,
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -668,6 +721,14 @@ export async function prepareReleasePayload({
     true,
   );
   if (target.hostPlatform === "darwin") {
+    await verifyStagedElectronRuntimeManifest({
+      runtimeDir: electronRuntimeDir,
+      target,
+      electronRuntimeManifest,
+      requireRuntimeIntegrity,
+      allowUnpinnedRuntime,
+      electronRuntimeConfig,
+    });
     const skeletonApp = resolveElectronRuntimeBundleSource(electronRuntimeDir, target);
     const destinationApp = path.join(payloadRoot, ...MACOS_SHELL_APP_RELATIVE.split("/"));
     await copyMacosAppBundle(skeletonApp, destinationApp);
@@ -675,6 +736,7 @@ export async function prepareReleasePayload({
       root,
       reuseSharedJs,
       destinationDir: path.join(destinationApp, "Contents", "Resources", "app", "shell"),
+      appVersion: version,
     });
     await writeFile(
       path.join(destinationApp, "Contents", "Info.plist"),
@@ -686,6 +748,14 @@ export async function prepareReleasePayload({
     stripLinuxDebugInfo({ packageRoot: payloadRoot });
     verifyLinuxGlibcBaseline({ packageRoot: payloadRoot });
   } else {
+    await verifyStagedElectronRuntimeManifest({
+      runtimeDir: electronRuntimeDir,
+      target,
+      electronRuntimeManifest,
+      requireRuntimeIntegrity,
+      allowUnpinnedRuntime,
+      electronRuntimeConfig,
+    });
     const skeletonDir = resolveElectronRuntimeBundleSource(electronRuntimeDir, target);
     const destinationShellDir = path.join(payloadRoot, ...WINDOWS_SHELL_DIR_RELATIVE.split("/"));
     await copyDirectoryTreeNoSymlinks(
@@ -697,6 +767,7 @@ export async function prepareReleasePayload({
       root,
       reuseSharedJs,
       destinationDir: path.join(destinationShellDir, "resources", "app", "shell"),
+      appVersion: version,
     });
   }
 

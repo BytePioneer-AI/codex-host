@@ -27,6 +27,8 @@ import {
 import {
   buildDesktopShellRuntimeManifest,
   ELECTRON_FUSES_CONFIG,
+  formatElectronRuntimeConfigPinSnippet,
+  getPinnedElectronRuntimeIntegrity,
   isElectronRuntimeR2Prefix,
   isElectronRuntimeTag,
   loadElectronRuntimeConfig,
@@ -34,6 +36,8 @@ import {
   shouldKeepChromiumLocale,
   SUPPORTED_ELECTRON_RUNTIME_TARGETS,
   validateDesktopShellRuntimeManifest,
+  verifyElectronRuntimeAgainstPinnedConfig,
+  verifyElectronRuntimeArchive,
 } from "../../scripts/release/electron-runtime.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -176,6 +180,7 @@ describe("Electron runtime skeleton config and builder", () => {
       "out/runtime",
       "--electron-zip",
       "/tmp/electron.zip",
+      "--require-developer-id",
       "--skip-fuses",
       "--skip-sign",
     ]);
@@ -184,10 +189,149 @@ describe("Electron runtime skeleton config and builder", () => {
       targetKey: "darwin-arm64",
       outputDir: "out/runtime",
       electronZipPath: "/tmp/electron.zip",
+      requireDeveloperId: true,
       skipFuses: true,
       sign: false,
     });
     expect(() => parseBuildElectronRuntimeArguments([])).toThrow("--target is required");
+  });
+
+  it("enforces pinned sha256/size verification and explicit unpinned opt-in semantics", async () => {
+    const baseConfig = loadElectronRuntimeConfig();
+    const digest = "a".repeat(64);
+    const otherDigest = "b".repeat(64);
+    const manifest = buildDesktopShellRuntimeManifest("darwin-arm64", {
+      config: baseConfig,
+      size: 4096,
+      sha256: digest,
+      requireIntegrity: true,
+    });
+
+    // Unpinned config: rejected when requirePinned is true, accepted when allowUnpinned or requirePinned is false.
+    const unpinned = structuredClone(baseConfig);
+    unpinned.targets["darwin-arm64"].size = 0;
+    unpinned.targets["darwin-arm64"].sha256 = "";
+    expect(getPinnedElectronRuntimeIntegrity("darwin-arm64", { config: unpinned }).pinned).toBe(
+      false,
+    );
+    expect(() =>
+      verifyElectronRuntimeAgainstPinnedConfig(manifest, "darwin-arm64", {
+        config: unpinned,
+        requirePinned: true,
+        allowUnpinned: false,
+      }),
+    ).toThrow("is not pinned");
+    expect(
+      verifyElectronRuntimeAgainstPinnedConfig(manifest, "darwin-arm64", {
+        config: unpinned,
+        requirePinned: true,
+        allowUnpinned: true,
+      }).manifest.sha256,
+    ).toBe(digest);
+    expect(
+      verifyElectronRuntimeAgainstPinnedConfig(manifest, "darwin-arm64", {
+        config: unpinned,
+        requirePinned: false,
+        allowUnpinned: false,
+      }).manifest.sha256,
+    ).toBe(digest);
+
+    // Partially pinned config is rejected.
+    const partial = structuredClone(baseConfig);
+    partial.targets["darwin-arm64"].size = 4096;
+    partial.targets["darwin-arm64"].sha256 = "";
+    expect(() => getPinnedElectronRuntimeIntegrity("darwin-arm64", { config: partial })).toThrow(
+      "malformed or partially pinned",
+    );
+
+    // Pinned config: exact match passes; sha256 or size drift fails even when allowUnpinned is true.
+    const pinned = structuredClone(baseConfig);
+    pinned.targets["darwin-arm64"].size = 4096;
+    pinned.targets["darwin-arm64"].sha256 = digest;
+    expect(
+      verifyElectronRuntimeAgainstPinnedConfig(manifest, "darwin-arm64", {
+        config: pinned,
+        requirePinned: true,
+        allowUnpinned: false,
+      }).pinned.sha256,
+    ).toBe(digest);
+
+    expect(() =>
+      verifyElectronRuntimeAgainstPinnedConfig(
+        { ...manifest, sha256: otherDigest },
+        "darwin-arm64",
+        {
+          config: pinned,
+          requirePinned: false,
+          allowUnpinned: true,
+        },
+      ),
+    ).toThrow("sha256 mismatch");
+    expect(() =>
+      verifyElectronRuntimeAgainstPinnedConfig({ ...manifest, size: 9999 }, "darwin-arm64", {
+        config: pinned,
+        requirePinned: false,
+        allowUnpinned: true,
+      }),
+    ).toThrow("size mismatch");
+
+    // End-to-end archive verification checks both archive-vs-manifest and manifest-vs-config.
+    const work = await makeTempDir("codexhost-verify-archive-");
+    const archivePath = path.join(work, manifest.assetName);
+    const archiveBytes = Buffer.from("synthetic-runtime-archive-bytes");
+    await writeFile(archivePath, archiveBytes);
+    const archiveDigest = sha256Hex(archiveBytes);
+    const archiveManifest = buildDesktopShellRuntimeManifest("darwin-arm64", {
+      config: baseConfig,
+      size: archiveBytes.length,
+      sha256: archiveDigest,
+      requireIntegrity: true,
+    });
+    const manifestPath = path.join(work, "desktop-shell-runtime-darwin-arm64.json");
+    await writeFile(manifestPath, `${JSON.stringify(archiveManifest, null, 2)}\n`);
+
+    const matchingPinned = structuredClone(baseConfig);
+    matchingPinned.targets["darwin-arm64"].size = archiveBytes.length;
+    matchingPinned.targets["darwin-arm64"].sha256 = archiveDigest;
+    const verified = await verifyElectronRuntimeArchive({
+      manifestPath,
+      archivePath,
+      targetOrKey: "darwin-arm64",
+      config: matchingPinned,
+      requirePinned: true,
+      allowUnpinned: false,
+    });
+    expect(verified.sha256).toBe(archiveDigest);
+    expect(verified.size).toBe(archiveBytes.length);
+
+    const snippet = JSON.parse(
+      formatElectronRuntimeConfigPinSnippet([archiveManifest], { config: baseConfig }),
+    );
+    expect(snippet.targets["darwin-arm64"]).toMatchObject({
+      size: archiveBytes.length,
+      sha256: archiveDigest,
+    });
+  });
+
+  it("forbids skipping code signing or ad-hoc identity on macOS when requireDeveloperId is enabled", async () => {
+    await expect(
+      buildElectronRuntime({
+        targetKey: "darwin-arm64",
+        root: repositoryRoot,
+        sign: false,
+        requireDeveloperId: true,
+      }),
+    ).rejects.toThrow("cannot skip code signing");
+
+    await expect(
+      buildElectronRuntime({
+        targetKey: "darwin-arm64",
+        root: repositoryRoot,
+        sign: true,
+        signIdentity: "-",
+        requireDeveloperId: true,
+      }),
+    ).rejects.toThrow("ad-hoc signing ('-') is not allowed");
   });
 
   it("prunes locales on disk for both Windows and macOS layouts", async () => {
@@ -406,5 +550,10 @@ describe("Electron runtime skeleton config and builder", () => {
     expect(result.manifest.executableRelativePath).toBe("codexhost-shell/codexhost-shell.exe");
     expect(result.manifest.size).toBeGreaterThan(0);
     expect(result.manifest.sha256).toMatch(/^[0-9a-f]{64}$/u);
+    const pinSnippet = JSON.parse(result.configPinSnippet);
+    expect(pinSnippet.targets["win32-x64"]).toMatchObject({
+      size: result.manifest.size,
+      sha256: result.manifest.sha256,
+    });
   });
 });

@@ -13,6 +13,7 @@ export const MACOS_SHELL_BUNDLE_PATHS = Object.freeze([
   `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/AppIcon.icns`,
   `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/bootstrap.cjs`,
   `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/main.cjs`,
+  `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/shell-version.json`,
   `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/preload/main-preload.cjs`,
   `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/preload/extension-window-preload.cjs`,
   MACOS_SHELL_SIGNATURE_PATH,

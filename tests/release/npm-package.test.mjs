@@ -17,7 +17,10 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { buildDesktopShellRuntimeManifest } from "../../scripts/release/electron-runtime.mjs";
+import {
+  buildDesktopShellRuntimeManifest,
+  loadElectronRuntimeConfig,
+} from "../../scripts/release/electron-runtime.mjs";
 import {
   NPM_MINIMUM_NODE_VERSION,
   NPM_NODE_ENGINE,
@@ -32,6 +35,7 @@ import {
   npmPackageOs,
   npmPackCommand,
   npmPlatformPackageName,
+  prepareNpmPackage,
   resolveRuntimeLicenseSource,
   writeThirdPartyNotices,
   npmReleaseBuildCommands,
@@ -46,7 +50,11 @@ import {
   expectedNpmMetaPackagePaths,
   validateNpmMetaPackage,
 } from "../../scripts/release/prepare-npm-meta.mjs";
-import { hostReleaseTargetId, releaseTarget } from "../../scripts/release/targets.mjs";
+import {
+  hostReleaseTarget,
+  hostReleaseTargetId,
+  releaseTarget,
+} from "../../scripts/release/targets.mjs";
 
 const launcherStdout =
   "Shared Host stopped; interrupted 2 running task(s)\nstartup:" + "x".repeat(1024 * 1024);
@@ -75,6 +83,10 @@ async function createNpmPackageFixture(root, target) {
           2,
         )}\n`,
       );
+      continue;
+    }
+    if (relative === "app/desktop-shell/shell-version.json") {
+      await writeFile(absolute, `${JSON.stringify({ appVersion: "0.1.0" }, null, 2)}\n`);
       continue;
     }
     await writeFile(absolute, `npm-package:${relative}\n`);
@@ -1145,11 +1157,24 @@ describe("npm package release", () => {
       expect(paths).toContain("libexec/codexhost-shim");
       expect(paths).toContain("app/desktop-shell-runtime.json");
       expect(paths).toContain("app/desktop-shell/main.cjs");
+      expect(paths).toContain("app/desktop-shell/shell-version.json");
       expect(paths).toContain("app/desktop-shell/preload/main-preload.cjs");
       expect(paths).toContain("app/desktop-shell/preload/extension-window-preload.cjs");
       expect(paths).toContain("app/desktop-shell/runtime-installer.mjs");
       expect(paths).toContain("app/desktop-shell/ui/loading.html");
       expect(paths).toContain("app/desktop-shell/icons/tray-macos.png");
+      // Reject shell-version.json when appVersion drifts from package.json version.
+      await writeFile(
+        path.join(root, "app/desktop-shell/shell-version.json"),
+        `${JSON.stringify({ appVersion: "45.8.2-1" }, null, 2)}\n`,
+      );
+      await expect(
+        validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("shell-version.json appVersion must match package version");
+      await writeFile(
+        path.join(root, "app/desktop-shell/shell-version.json"),
+        `${JSON.stringify({ appVersion: "0.1.0" }, null, 2)}\n`,
+      );
       // npm platform packages must NEVER embed Electron or desktop shell binaries.
       expect(paths.some((p) => p.includes("CodexHost.app"))).toBe(false);
       expect(paths.some((p) => p.includes("codexhost-shell"))).toBe(false);
@@ -1159,6 +1184,7 @@ describe("npm package release", () => {
       expect(winPaths).toContain("libexec/codexhost-screenshot.exe");
       expect(winPaths).toContain("app/desktop-shell-runtime.json");
       expect(winPaths).toContain("app/desktop-shell/main.cjs");
+      expect(winPaths).toContain("app/desktop-shell/shell-version.json");
       expect(winPaths).toContain("app/desktop-shell/runtime-installer.mjs");
       expect(winPaths.some((p) => p.includes("codexhost-shell"))).toBe(false);
       const linuxPaths = expectedNpmPackagePaths(releaseTarget("linux-x64"));
@@ -1337,4 +1363,207 @@ describe("npm package release", () => {
       "codexhost-cli-0.1.0-linux-arm64.tgz",
     );
   });
+
+  it.skipIf(process.platform === "linux")(
+    "enforces pinned Electron runtime sha256/size and writes shell-version.json in prepareNpmPackage",
+    async () => {
+      const work = await temporaryDirectory();
+      const target = hostReleaseTarget();
+      const targetKey =
+        target.hostPlatform === "darwin"
+          ? `darwin-${target.installerArchitecture}`
+          : `win32-${target.installerArchitecture}`;
+      const baseConfig = loadElectronRuntimeConfig();
+      const version = "0.57.0";
+      try {
+        const fakeRepo = path.join(work, "repo");
+        const rustDir = path.join(fakeRepo, "target", target.rustTarget, "release");
+        await mkdir(rustDir, { recursive: true });
+        await writeFile(
+          path.join(fakeRepo, "package.json"),
+          `${JSON.stringify({ name: "codexhost", version }, null, 2)}\n`,
+        );
+        for (const bin of [
+          `codexhost${target.executableSuffix}`,
+          `codexhost-shim${target.executableSuffix}`,
+          `codexhost-updater${target.executableSuffix}`,
+          ...(target.hostPlatform === "win32"
+            ? ["codexhost-node-repl.exe", "codexhost-screenshot.exe"]
+            : []),
+        ]) {
+          await writeFile(path.join(rustDir, bin), "bin");
+        }
+
+        // Minimal reusable payload with app/** and embedded desktop-shell.
+        const payloadRoot = path.join(work, "payload");
+        const platformKey = `${target.hostPlatform}-${target.installerArchitecture}`;
+        const ptyFile = target.hostPlatform === "win32" ? "conpty.node" : "pty.node";
+        for (const relative of [
+          "app/host-runtime.mjs",
+          "app/desktop-mcp-client.mjs",
+          "app/desktop-controller.mjs",
+          "app/console-server.mjs",
+          "app/renderer-extension.js",
+          "app/console-web.js",
+          "app/web-server.mjs",
+          "app/web/index.html",
+          "app/web/asset-integrity.json",
+          "app/web/plugins.json",
+          "app/web/client-runtime-versions.json",
+          "app/web-modules/server.mjs",
+          "app/web-modules/subprocess-runner.mjs",
+          "app/web-modules/office-engines.json",
+          "app/web-modules/node_modules/@deepseek-ai/libreoffice-kit/package.json",
+          "app/web-modules/node_modules/koffi/package.json",
+          "app/web-modules/node_modules/playwright-core/package.json",
+          "app/web-modules/node_modules/@xterm/headless/package.json",
+          "app/web-modules/node_modules/@xterm/addon-serialize/package.json",
+          `app/web-modules/node_modules/@koromix/koffi-${platformKey}/package.json`,
+          `app/web-modules/node_modules/node-pty/prebuilds/${platformKey}/${ptyFile}`,
+          ...(target.hostPlatform === "darwin"
+            ? [
+                `app/web-modules/node_modules/node-pty/prebuilds/${platformKey}/spawn-helper`,
+                `app/web-modules/node_modules/@koromix/koffi-${platformKey}/koffi.node`,
+              ]
+            : []),
+        ]) {
+          const full = path.join(payloadRoot, ...relative.split("/"));
+          await mkdir(path.dirname(full), { recursive: true });
+          await writeFile(full, `fixture:${relative}\n`);
+        }
+        for (const relative of expectedNpmPackagePaths(target).filter((item) =>
+          item.startsWith("app/plugins/"),
+        )) {
+          const full = path.join(payloadRoot, ...relative.split("/"));
+          await mkdir(path.dirname(full), { recursive: true });
+          await writeFile(full, `fixture:${relative}\n`);
+        }
+
+        const shellDir =
+          target.hostPlatform === "darwin"
+            ? path.join(payloadRoot, "libexec/CodexHost.app/Contents/Resources/app/shell")
+            : path.join(payloadRoot, "libexec/codexhost-shell/resources/app/shell");
+        for (const relative of [
+          "main.cjs",
+          "preload/main-preload.cjs",
+          "preload/extension-window-preload.cjs",
+          "ui/loading.html",
+          "ui/onboarding.html",
+          "icons/AppIcon.icns",
+          "icons/dock.png",
+          "icons/icon.ico",
+          "icons/tray-macos.png",
+          "icons/tray.png",
+        ]) {
+          const full = path.join(shellDir, ...relative.split("/"));
+          await mkdir(path.dirname(full), { recursive: true });
+          await writeFile(full, `shell:${relative}\n`);
+        }
+        await mkdir(path.join(fakeRepo, "apps/desktop-shell"), { recursive: true });
+        await writeFile(
+          path.join(fakeRepo, "apps/desktop-shell/runtime-installer.mjs"),
+          "// installer\n",
+        );
+        await symlink(
+          path.resolve(import.meta.dirname, "../../node_modules"),
+          path.join(fakeRepo, "node_modules"),
+        );
+        await symlink(
+          path.resolve(import.meta.dirname, "../../scripts"),
+          path.join(fakeRepo, "scripts"),
+        );
+
+        const runtimeManifestPath = path.join(work, "desktop-shell-runtime.json");
+        const manifest = buildDesktopShellRuntimeManifest(targetKey, {
+          config: baseConfig,
+          size: 98765,
+          sha256: "c".repeat(64),
+          requireIntegrity: true,
+        });
+        await writeFile(runtimeManifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+        // 1. Pinned sha256 mismatch -> rejected.
+        const mismatchConfig = structuredClone(baseConfig);
+        mismatchConfig.targets[targetKey].size = 98765;
+        mismatchConfig.targets[targetKey].sha256 = "d".repeat(64);
+        await expect(
+          prepareNpmPackage({
+            target,
+            version,
+            root: fakeRepo,
+            skipBuild: true,
+            reusePayload: payloadRoot,
+            electronRuntimeManifest: runtimeManifestPath,
+            requireRuntimeIntegrity: true,
+            electronRuntimeConfig: mismatchConfig,
+          }),
+        ).rejects.toThrow("sha256 mismatch");
+
+        // 2. Unpinned config in formal mode -> rejected.
+        const unpinnedConfig = structuredClone(baseConfig);
+        unpinnedConfig.targets[targetKey].size = 0;
+        unpinnedConfig.targets[targetKey].sha256 = "";
+        await expect(
+          prepareNpmPackage({
+            target,
+            version,
+            root: fakeRepo,
+            skipBuild: true,
+            reusePayload: payloadRoot,
+            electronRuntimeManifest: runtimeManifestPath,
+            requireRuntimeIntegrity: true,
+            allowUnpinnedRuntime: false,
+            electronRuntimeConfig: unpinnedConfig,
+          }),
+        ).rejects.toThrow("is not pinned");
+
+        // 3. Explicit allowUnpinnedRuntime opt-in -> succeeds and writes shell-version.json.
+        const allowed = await prepareNpmPackage({
+          target,
+          version,
+          root: fakeRepo,
+          skipBuild: true,
+          reusePayload: payloadRoot,
+          electronRuntimeManifest: runtimeManifestPath,
+          requireRuntimeIntegrity: true,
+          allowUnpinnedRuntime: true,
+          electronRuntimeConfig: unpinnedConfig,
+        });
+        expect(
+          JSON.parse(
+            await readFile(
+              path.join(allowed.packageRoot, "app/desktop-shell/shell-version.json"),
+              "utf8",
+            ),
+          ),
+        ).toEqual({ appVersion: version });
+
+        // 4. Pinned config matching manifest -> succeeds.
+        const matchingConfig = structuredClone(baseConfig);
+        matchingConfig.targets[targetKey].size = 98765;
+        matchingConfig.targets[targetKey].sha256 = "c".repeat(64);
+        const matched = await prepareNpmPackage({
+          target,
+          version,
+          root: fakeRepo,
+          skipBuild: true,
+          reusePayload: payloadRoot,
+          electronRuntimeManifest: runtimeManifestPath,
+          requireRuntimeIntegrity: true,
+          allowUnpinnedRuntime: false,
+          electronRuntimeConfig: matchingConfig,
+        });
+        expect(
+          JSON.parse(
+            await readFile(
+              path.join(matched.packageRoot, "app/desktop-shell-runtime.json"),
+              "utf8",
+            ),
+          ).sha256,
+        ).toBe("c".repeat(64));
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    },
+  );
 });

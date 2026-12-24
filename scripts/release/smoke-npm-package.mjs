@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  DESKTOP_SHELL_VERSION_FILE,
   ELECTRON_RUNTIME_APP_DIR_RELATIVE,
   ELECTRON_RUNTIME_MANIFEST_RELATIVE,
   WINDOWS_SHELL_DIR_RELATIVE,
@@ -141,6 +142,7 @@ export async function smokeNpmPackage({
       for (const required of [
         ELECTRON_RUNTIME_MANIFEST_RELATIVE,
         `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/main.cjs`,
+        `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/${DESKTOP_SHELL_VERSION_FILE}`,
         `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/runtime-installer.mjs`,
       ]) {
         if (!existsSync(path.join(packageRoot, ...required.split("/")))) {
@@ -148,6 +150,21 @@ export async function smokeNpmPackage({
             `npm platform package missing lightweight desktop shell asset: ${required}`,
           );
         }
+      }
+      const shellVersion = JSON.parse(
+        await readFile(
+          path.join(
+            packageRoot,
+            ...ELECTRON_RUNTIME_APP_DIR_RELATIVE.split("/"),
+            DESKTOP_SHELL_VERSION_FILE,
+          ),
+          "utf8",
+        ),
+      );
+      if (shellVersion?.appVersion !== version) {
+        throw new Error(
+          `npm platform package ${DESKTOP_SHELL_VERSION_FILE} reported '${shellVersion?.appVersion}', expected '${version}'`,
+        );
       }
     }
     const command = path.join(

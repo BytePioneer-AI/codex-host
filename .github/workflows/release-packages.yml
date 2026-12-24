@@ -242,20 +242,34 @@ jobs:
         if: runner.os != 'Linux'
         env:
           TARGET: ${{ matrix.target }}
+          CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const cfg = JSON.parse(fs.readFileSync("scripts/release/electron-runtime-config.json", "utf8"));
-            const map = { "macos-arm64": "darwin-arm64", "macos-x64": "darwin-x64", "windows-x64": "win32-x64", "windows-arm64": "win32-arm64" };
-            const key = map[process.env.TARGET];
-            const entry = cfg.targets[key];
-            const tag = `${cfg.releaseTagPrefix || "electron-runtime-v"}${cfg.runtimeVersion}`;
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import {
+              electronRuntimeTag,
+              getPinnedElectronRuntimeIntegrity,
+              loadElectronRuntimeConfig,
+              requireElectronRuntimeTarget,
+            } from "./scripts/release/electron-runtime.mjs";
+
+            const cfg = loadElectronRuntimeConfig();
+            const entry = requireElectronRuntimeTarget(process.env.TARGET, cfg);
+            const pinned = getPinnedElectronRuntimeIntegrity(entry.key, { config: cfg });
+            const allowUnpinned = process.env.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME === "1";
+            if (!pinned.pinned && !allowUnpinned) {
+              throw new Error(
+                `Electron runtime sha256/size for ${entry.key} is not pinned in scripts/release/electron-runtime-config.json. Publish the skeleton with build-electron-runtime.yml and pin its sha256/size before releasing (or set CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME=1 only for initial bootstrap).`,
+              );
+            }
+            const tag = electronRuntimeTag(cfg.runtimeVersion, { config: cfg });
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `runtime_version=${cfg.runtimeVersion}\n`);
-            fs.appendFileSync(out, `runtime_key=${key}\n`);
+            fs.appendFileSync(out, `runtime_key=${entry.key}\n`);
             fs.appendFileSync(out, `release_tag=${tag}\n`);
             fs.appendFileSync(out, `asset_name=${entry.assetName}\n`);
             fs.appendFileSync(out, `archive_format=${entry.archiveFormat}\n`);
+            fs.appendFileSync(out, `pinned_sha256=${pinned.pinned ? pinned.sha256 : "unpinned"}\n`);
           '
 
       - name: Cache Electron runtime skeleton archive
@@ -263,7 +277,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .codexhost/release-cache/electron-runtime/${{ steps.electron-runtime.outputs.runtime_version }}
-          key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.runtime_key }}
+          key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.runtime_key }}-${{ steps.electron-runtime.outputs.pinned_sha256 }}-${{ hashFiles('scripts/release/electron-runtime-config.json') }}
 
       - name: Fetch and unpack prebuilt Electron runtime skeleton
         if: runner.os != 'Linux'
@@ -276,6 +290,7 @@ jobs:
           ASSET_NAME: ${{ steps.electron-runtime.outputs.asset_name }}
           ARCHIVE_FORMAT: ${{ steps.electron-runtime.outputs.archive_format }}
           TARGET: ${{ matrix.target }}
+          CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
         run: |
           set -euo pipefail
           CACHE_DIR=".codexhost/release-cache/electron-runtime/${RUNTIME_VERSION}"
@@ -290,16 +305,16 @@ jobs:
               --dir "$CACHE_DIR" \
               --clobber
           fi
-          node -e '
-            const crypto = require("node:crypto");
-            const fs = require("node:fs");
-            const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const bytes = fs.readFileSync(process.argv[2]);
-            const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-            if (bytes.length !== manifest.size || sha256 !== manifest.sha256) {
-              throw new Error(`Electron runtime integrity mismatch for ${process.argv[2]}`);
-            }
-          ' "${CACHE_DIR}/${MANIFEST_NAME}" "${CACHE_DIR}/${ASSET_NAME}"
+          node --input-type=module -e '
+            import { verifyElectronRuntimeArchive } from "./scripts/release/electron-runtime.mjs";
+            await verifyElectronRuntimeArchive({
+              manifestPath: process.argv[1],
+              archivePath: process.argv[2],
+              targetOrKey: process.argv[3],
+              requirePinned: true,
+              allowUnpinned: process.env.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME === "1",
+            });
+          ' "${CACHE_DIR}/${MANIFEST_NAME}" "${CACHE_DIR}/${ASSET_NAME}" "${RUNTIME_KEY}"
           cp "${CACHE_DIR}/${MANIFEST_NAME}" "${EXTRACT_DIR}/desktop-shell-runtime.json"
           if [[ "$ARCHIVE_FORMAT" == "tar.gz" ]]; then
             /usr/bin/tar -xzf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
@@ -396,6 +411,9 @@ jobs:
 
       - name: Build installer package
         if: runner.os != 'Linux'
+        env:
+          CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"
+          CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
         run: >
           npm run release:package --
           --target ${{ matrix.target }}
@@ -407,6 +425,7 @@ jobs:
         shell: bash
         env:
           CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"
+          CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
         run: >
           npm run release:npm --
           --target ${{ matrix.target }}

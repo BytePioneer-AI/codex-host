@@ -1,0 +1,19 @@
+{
+  "chip.exitFailed": "Error al salir del modo plan",
+  "chip.label": "Plan",
+  "chip.on.aria": "Modo plan activado, pulsa para desactivar",
+  "chip.on.title": "Modo plan activado — haz clic para desactivar (/plan off)",
+  "preview.action": "Abrir",
+  "preview.document": "Plan · Markdown",
+  "preview.expired": "Esta vista previa temporal del plan expiró. Vuelve a abrirla desde la tarjeta de revisión pendiente.",
+  "preview.failed": "No se pudo cargar el plan",
+  "preview.full": "Ver plan completo",
+  "preview.historyUnavailable": "El historial de sesión no está disponible",
+  "preview.invalidAddress": "Dirección de plan no válida",
+  "preview.loading": "Cargando plan…",
+  "preview.notFound": "No se encontró este plan",
+  "preview.open": "Abrir plan en la barra lateral",
+  "preview.openNamed": "Abrir plan: {title}",
+  "preview.title": "Plan",
+  "preview.unavailable": "La vista previa del plan no está disponible"
+}

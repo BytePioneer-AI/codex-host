@@ -60,7 +60,7 @@ describe("readiness records, loginUrl validation, and state machine", () => {
     const dir = makeTempDir();
     const first = ShellReadyFile.write(dir, {
       pid: process.pid,
-      started_at_micros: 1000,
+      started_at_micros: "1000",
       executable: process.execPath,
       version: "0.57.0",
     });
@@ -72,7 +72,7 @@ describe("readiness records, loginUrl validation, and state machine", () => {
 
     const second = ShellReadyFile.write(dir, {
       pid: process.pid,
-      started_at_micros: 1001,
+      started_at_micros: "1001",
       executable: process.execPath,
       version: "0.57.0",
     });

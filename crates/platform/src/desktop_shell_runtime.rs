@@ -99,7 +99,7 @@ impl DesktopShellRuntimeManifest {
         }
         let relative = relative_inside(&record.executable_relative_path)?;
         let root = version_directory.canonicalize().ok()?;
-        let executable = root.join(relative).canonicalize().ok()?;
+        let executable = root.join(&relative).canonicalize().ok()?;
         let metadata = fs::metadata(&executable).ok()?;
         if !executable.starts_with(&root) || !metadata.is_file() {
             return None;
@@ -111,8 +111,53 @@ impl DesktopShellRuntimeManifest {
                 return None;
             }
         }
+        if !required_runtime_files(&relative)
+            .iter()
+            .all(|required| is_regular_file_inside(&root, required))
+        {
+            return None;
+        }
         Some(executable)
     }
+}
+
+/// Core runtime files that must exist alongside the executable for a cached
+/// runtime to be considered intact (fast existence checks, no full-tree hashing).
+fn required_runtime_files(executable_relative: &Path) -> Vec<PathBuf> {
+    if let Some(contents) = macos_app_contents_relative(executable_relative) {
+        return vec![
+            contents.join("Resources/app/bootstrap.cjs"),
+            contents.join("Resources/app/package.json"),
+            contents.join("Frameworks/Electron Framework.framework/Electron Framework"),
+        ];
+    }
+    let bundle_dir = executable_relative
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    vec![
+        bundle_dir.join("resources/app/bootstrap.cjs"),
+        bundle_dir.join("resources/app/package.json"),
+        bundle_dir.join("resources.pak"),
+        bundle_dir.join("icudtl.dat"),
+    ]
+}
+
+fn macos_app_contents_relative(executable_relative: &Path) -> Option<PathBuf> {
+    let macos = executable_relative.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app")
+        .then(|| contents.to_path_buf())
+}
+
+fn is_regular_file_inside(root: &Path, relative: &Path) -> bool {
+    let Ok(resolved) = root.join(relative).canonicalize() else {
+        return false;
+    };
+    resolved.starts_with(root) && fs::metadata(&resolved).is_ok_and(|meta| meta.is_file())
 }
 
 /// The shared runtime cache root: an absolute `CODEXHOST_RUNTIME_CACHE_DIR`,
@@ -263,6 +308,40 @@ mod tests {
         );
     }
 
+    fn write_macos_core_files(version: &Path) {
+        let contents = version.join("CodexHost.app/Contents");
+        let app_dir = contents.join("Resources/app");
+        let framework_dir = contents.join("Frameworks/Electron Framework.framework/Versions/A");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&framework_dir).unwrap();
+        fs::write(app_dir.join("bootstrap.cjs"), "module.exports = {};").unwrap();
+        fs::write(app_dir.join("package.json"), "{\"main\":\"bootstrap.cjs\"}").unwrap();
+        fs::write(framework_dir.join("Electron Framework"), "framework").unwrap();
+        #[cfg(unix)]
+        {
+            let link = contents.join("Frameworks/Electron Framework.framework/Electron Framework");
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink("Versions/A/Electron Framework", &link).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(
+                contents.join("Frameworks/Electron Framework.framework/Electron Framework"),
+                "framework",
+            )
+            .unwrap();
+        }
+    }
+
+    fn write_flat_core_files(bundle_dir: &Path) {
+        let app_dir = bundle_dir.join("resources/app");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("bootstrap.cjs"), "module.exports = {};").unwrap();
+        fs::write(app_dir.join("package.json"), "{\"main\":\"bootstrap.cjs\"}").unwrap();
+        fs::write(bundle_dir.join("resources.pak"), "pak").unwrap();
+        fs::write(bundle_dir.join("icudtl.dat"), "icu").unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn ready_executable_requires_matching_record_and_an_executable_inside_the_cache() {
@@ -276,6 +355,7 @@ mod tests {
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
         fs::write(&executable, "binary").unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        write_macos_core_files(&version);
         assert_eq!(manifest.ready_executable(&version), None, "no ready record");
 
         let mut record = json!({
@@ -320,5 +400,100 @@ mod tests {
         write(&record);
         assert_eq!(manifest.ready_executable(&version), None, "not executable");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_executable_rejects_cache_missing_core_runtime_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // macOS .app bundle: deleting bootstrap.cjs or Electron Framework invalidates cache
+        let macos_root = root("integrity-macos");
+        let manifest: DesktopShellRuntimeManifest =
+            serde_json::from_value(manifest_json()).unwrap();
+        let version = manifest.cache_directory(&macos_root);
+        let executable = version.join(&manifest.executable_relative_path);
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::write(&executable, "binary").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        write_macos_core_files(&version);
+        fs::write(
+            version.join(RUNTIME_READY_FILE),
+            json!({
+                "schemaVersion": 1, "runtimeVersion": "45.8.2-1", "electronVersion": "45.8.2",
+                "target": "darwin-arm64", "sha256": "ab".repeat(32),
+                "executableRelativePath": "CodexHost.app/Contents/MacOS/CodexHost",
+                "installedAt": "2026-12-23T16:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(manifest.ready_executable(&version).is_some());
+
+        let bootstrap = version.join("CodexHost.app/Contents/Resources/app/bootstrap.cjs");
+        fs::remove_file(&bootstrap).unwrap();
+        assert_eq!(
+            manifest.ready_executable(&version),
+            None,
+            "missing bootstrap.cjs must invalidate cache"
+        );
+        fs::write(&bootstrap, "module.exports = {};").unwrap();
+        assert!(manifest.ready_executable(&version).is_some());
+
+        fs::remove_file(
+            version.join(
+                "CodexHost.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.ready_executable(&version),
+            None,
+            "missing Electron Framework must invalidate cache"
+        );
+        fs::remove_dir_all(&macos_root).unwrap();
+
+        // Windows / flat layout: deleting bootstrap.cjs, resources.pak, or icudtl.dat invalidates cache
+        let win_root = root("integrity-flat");
+        let mut win_json = manifest_json();
+        win_json["target"] = json!("win32-x64");
+        win_json["executableRelativePath"] = json!("codexhost-shell/codexhost-shell.exe");
+        let win_manifest: DesktopShellRuntimeManifest = serde_json::from_value(win_json).unwrap();
+        let win_version = win_manifest.cache_directory(&win_root);
+        let win_exe = win_version.join(&win_manifest.executable_relative_path);
+        fs::create_dir_all(win_exe.parent().unwrap()).unwrap();
+        fs::write(&win_exe, "binary").unwrap();
+        fs::set_permissions(&win_exe, fs::Permissions::from_mode(0o755)).unwrap();
+        write_flat_core_files(win_exe.parent().unwrap());
+        fs::write(
+            win_version.join(RUNTIME_READY_FILE),
+            json!({
+                "schemaVersion": 1, "runtimeVersion": "45.8.2-1", "electronVersion": "45.8.2",
+                "target": "win32-x64", "sha256": "ab".repeat(32),
+                "executableRelativePath": "codexhost-shell/codexhost-shell.exe",
+                "installedAt": "2026-12-23T16:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(win_manifest.ready_executable(&win_version).is_some());
+
+        for missing in [
+            "codexhost-shell/resources/app/bootstrap.cjs",
+            "codexhost-shell/resources.pak",
+            "codexhost-shell/icudtl.dat",
+        ] {
+            let target = win_version.join(missing);
+            let saved = fs::read(&target).unwrap();
+            fs::remove_file(&target).unwrap();
+            assert_eq!(
+                win_manifest.ready_executable(&win_version),
+                None,
+                "missing {missing} must invalidate flat cache"
+            );
+            fs::write(&target, saved).unwrap();
+            assert!(win_manifest.ready_executable(&win_version).is_some());
+        }
+        fs::remove_dir_all(&win_root).unwrap();
     }
 }

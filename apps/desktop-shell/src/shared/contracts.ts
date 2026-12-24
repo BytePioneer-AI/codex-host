@@ -88,14 +88,14 @@ export type OriginTier = "embedded" | "active_web" | "home_web" | "untrusted";
 
 export interface ShellReadyRecord {
   pid: number;
-  started_at_micros: number;
+  started_at_micros: string;
   executable: string;
   version: string;
 }
 
 export interface ShellInstanceRecord {
   pid: number;
-  started_at_micros: number;
+  started_at_micros: string;
   port: number;
   nonce: string;
 }
@@ -128,7 +128,7 @@ export interface ShellActivationRequest {
 export interface ProcessIdentityResult {
   pid: number;
   parentPid: number;
-  startedAtMicros: number;
+  startedAtMicros: string;
   executable: string;
 }
 

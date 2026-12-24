@@ -27,7 +27,7 @@ function makeTempDir(): string {
   return dir;
 }
 
-function createFakeProcessIdentity(startedAtMicros = 123_456_789): ProcessIdentityProvider {
+function createFakeProcessIdentity(startedAtMicros = "123456789"): ProcessIdentityProvider {
   return {
     async getIdentity(pid: number) {
       if (pid === process.pid) {
@@ -40,7 +40,7 @@ function createFakeProcessIdentity(startedAtMicros = 123_456_789): ProcessIdenti
       }
       return null;
     },
-    async isSameInstance(pid: number, started: number) {
+    async isSameInstance(pid: number, started: string) {
       return pid === process.pid && started === startedAtMicros;
     },
   };
@@ -65,7 +65,7 @@ describe("instance TCP control server & single-instance forwarding", () => {
   it("writes 0o600 desktop-shell-instance.json, forwards traditional activations, and rejects bad nonces/routes", async () => {
     const dataDir = makeTempDir();
     const received: unknown[] = [];
-    const identity = createFakeProcessIdentity(987_654_321);
+    const identity = createFakeProcessIdentity("987654321");
 
     const server = new InstanceServer({
       dataDir,
@@ -111,7 +111,7 @@ describe("instance TCP control server & single-instance forwarding", () => {
 
   it("forwards extensionWindowOpen and extensionWindowClose to injected ExtensionWindowManager with validation", async () => {
     const dataDir = makeTempDir();
-    const identity = createFakeProcessIdentity(555_111);
+    const identity = createFakeProcessIdentity("555111");
     const opened: ExtensionWindowOpenPayload[] = [];
     const closed: string[] = [];
 
@@ -171,7 +171,7 @@ describe("instance TCP control server & single-instance forwarding", () => {
 
   it("does not remove desktop-shell-instance.json if overwritten by another process owner", async () => {
     const dataDir = makeTempDir();
-    const identity = createFakeProcessIdentity(777_001);
+    const identity = createFakeProcessIdentity("777001");
     const server = new InstanceServer({
       dataDir,
       processIdentity: identity,
@@ -183,7 +183,7 @@ describe("instance TCP control server & single-instance forwarding", () => {
     const recordPath = path.join(dataDir, SHELL_INSTANCE_FILE);
     fs.writeFileSync(
       recordPath,
-      JSON.stringify({ ...record, started_at_micros: record.started_at_micros + 99 }),
+      JSON.stringify({ ...record, started_at_micros: Number(record.started_at_micros) + 99 }),
     );
     await server.shutdown();
     expect(fs.existsSync(recordPath)).toBe(true);

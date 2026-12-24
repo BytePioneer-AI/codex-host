@@ -15,7 +15,7 @@ export function createExtensionWindows(
 
   type InstanceRecord = {
     pid: number;
-    started_at_micros: number;
+    started_at_micros: string;
     port: number;
     nonce: string;
   };
@@ -55,25 +55,57 @@ export function createExtensionWindows(
       return null;
     }
     if (!info.isFile() || info.size > MAX_RECORD_BYTES) return null;
+    const rawText = (() => {
+      try {
+        return readFileSync(recordPath, "utf8");
+      } catch {
+        return null;
+      }
+    })();
+    if (rawText === null) return null;
+    const byObject = new WeakMap<object, string>();
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(recordPath, "utf8"));
+      parsed = JSON.parse(rawText, function (
+        this: unknown,
+        key: string,
+        value: unknown,
+        context?: { source?: string },
+      ): unknown {
+        if (
+          key === "started_at_micros" &&
+          typeof value === "number" &&
+          context &&
+          typeof context.source === "string" &&
+          this !== null &&
+          typeof this === "object"
+        ) {
+          byObject.set(this, context.source);
+        }
+        return value;
+      } as (this: unknown, key: string, value: unknown) => unknown);
     } catch {
       return null;
     }
-    if (!parsed || typeof parsed !== "object") return null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const raw = parsed as Record<string, unknown>;
     const pid = raw.pid;
-    const startedAtMicros = raw.started_at_micros;
+    const startedAtMicros = byObject.get(parsed);
     const port = raw.port;
     const nonce = raw.nonce;
+    let validStartedAt = false;
+    if (typeof startedAtMicros === "string" && /^[1-9]\d*$/u.test(startedAtMicros)) {
+      try {
+        validStartedAt = BigInt(startedAtMicros) <= 18_446_744_073_709_551_615n;
+      } catch {
+        validStartedAt = false;
+      }
+    }
     if (
       typeof pid !== "number" ||
       !Number.isSafeInteger(pid) ||
       pid <= 0 ||
-      typeof startedAtMicros !== "number" ||
-      !Number.isSafeInteger(startedAtMicros) ||
-      startedAtMicros <= 0 ||
+      !validStartedAt ||
       typeof port !== "number" ||
       !Number.isInteger(port) ||
       port <= 0 ||
@@ -83,7 +115,7 @@ export function createExtensionWindows(
     )
       return null;
     if (!isProcessAlive(pid)) return null;
-    return { pid, started_at_micros: startedAtMicros, port, nonce };
+    return { pid, started_at_micros: startedAtMicros!, port, nonce };
   };
 
   const parseResponseLine = (rawLine: string): SendResult => {
@@ -262,7 +294,7 @@ export function createExtensionWindows(
 
     const child = launcherExecutable
       ? spawn(launcherExecutable, ["app", "--tray"], {
-          stdio: "ignore",
+          stdio: ["ignore", "ignore", "pipe"],
           windowsHide: true,
           detached: platform !== "win32",
           env: {
@@ -277,13 +309,26 @@ export function createExtensionWindows(
           env: { ...baseEnvironment },
         });
 
+    let stderrDetail = "";
+    if (child.stderr) {
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        stderrDetail = (stderrDetail + chunk).slice(-512);
+      });
+    }
+
     child.once("error", (error) => {
       spawnError = error instanceof Error ? error : new Error(String(error));
       wake();
     });
     child.once("exit", (code, signal) => {
       if ((code !== null && code !== 0) || signal !== null) {
-        exitError = new Error(`CodexHost Desktop Shell exited (${signal ?? code})`);
+        const detail = stderrDetail.trim();
+        exitError = new Error(
+          detail
+            ? `CodexHost Desktop Shell is unavailable: ${detail}`
+            : `CodexHost Desktop Shell exited (${signal ?? code})`,
+        );
         wake();
       }
     });
@@ -322,6 +367,7 @@ export function createExtensionWindows(
       }
     } finally {
       wakeWaiter = undefined;
+      child.stderr?.destroy();
       try {
         child.unref();
       } catch {
@@ -429,4 +475,122 @@ export function createExtensionWindows(
       );
     },
   };
+}
+
+/** Deterministic managed floating window identifier for an extension data directory. */
+export function extensionWindowIdForDataDir(dataDir: string): string {
+  const { createHash } = process.getBuiltinModule("node:crypto");
+  const path = process.getBuiltinModule("node:path");
+  return `ext-${createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * Best-effort close of a managed floating window by `windowId` against an already-running
+ * CodexHost Desktop Shell instance. Never launches the shell and never throws.
+ */
+export async function closeExtensionWindowById(
+  hostDataDir: string,
+  windowId: string,
+): Promise<void> {
+  const { readFileSync, statSync } = process.getBuiltinModule("node:fs");
+  const net = process.getBuiltinModule("node:net");
+  const path = process.getBuiltinModule("node:path");
+
+  if (!path.isAbsolute(hostDataDir) || !windowId) return;
+  const recordPath = path.join(hostDataDir, "desktop-shell-instance.json");
+  let info;
+  try {
+    info = statSync(recordPath);
+  } catch {
+    return;
+  }
+  if (!info.isFile() || info.size > 16 * 1024) return;
+
+  let rawText: string;
+  try {
+    rawText = readFileSync(recordPath, "utf8");
+  } catch {
+    return;
+  }
+
+  const byObject = new WeakMap<object, string>();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText, function (
+      this: unknown,
+      key: string,
+      value: unknown,
+      context?: { source?: string },
+    ): unknown {
+      if (
+        key === "started_at_micros" &&
+        typeof value === "number" &&
+        context &&
+        typeof context.source === "string" &&
+        this !== null &&
+        typeof this === "object"
+      ) {
+        byObject.set(this, context.source);
+      }
+      return value;
+    } as (this: unknown, key: string, value: unknown) => unknown);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const raw = parsed as Record<string, unknown>;
+  const pid = raw.pid;
+  const startedAtMicros = byObject.get(parsed);
+  const port = raw.port;
+  const nonce = raw.nonce;
+  if (
+    typeof pid !== "number" ||
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    typeof startedAtMicros !== "string" ||
+    !/^[1-9]\d*$/u.test(startedAtMicros) ||
+    typeof port !== "number" ||
+    !Number.isInteger(port) ||
+    port <= 0 ||
+    port > 65535 ||
+    typeof nonce !== "string" ||
+    !/^[0-9a-fA-F]{64}$/u.test(nonce)
+  ) {
+    return;
+  }
+  try {
+    if (BigInt(startedAtMicros) > 18_446_744_073_709_551_615n) return;
+  } catch {
+    return;
+  }
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (!(error && typeof error === "object" && "code" in error && error.code === "EPERM")) {
+      return;
+    }
+  }
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve();
+    };
+    const timer = setTimeout(finish, 500);
+    socket.once("connect", () => {
+      socket.write(
+        `${JSON.stringify({ nonce, action: { extensionWindowClose: { windowId } } })}\n`,
+      );
+    });
+    socket.on("data", (chunk: Buffer) => {
+      if (chunk.includes(0x0a)) finish();
+    });
+    socket.once("error", finish);
+    socket.once("close", finish);
+  });
 }

@@ -22,17 +22,25 @@ pub fn process_identity(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn identity_value(
+    identity: &codexhost_platform::ProcessIdentity,
+    executable: &std::path::Path,
+) -> serde_json::Value {
+    json!({
+        "pid": identity.id,
+        "parentPid": identity.parent_id,
+        "startedAtMicros": identity.started_at_micros,
+        "startedAtMicrosStr": identity.started_at_micros.to_string(),
+        "executable": executable.to_string_lossy(),
+    })
+}
+
 fn identity_json(process_id: u32) -> Result<serde_json::Value, Box<dyn Error>> {
     // The start time must match what `desktop-shell-ready.json` owners are
     // later compared against, so it comes from the same identity source.
     let identity = codexhost_platform::process_identity(process_id)?;
     let executable = codexhost_platform::process_snapshot(process_id)?.executable;
-    Ok(json!({
-        "pid": identity.id,
-        "parentPid": identity.parent_id,
-        "startedAtMicros": identity.started_at_micros,
-        "executable": executable.to_string_lossy(),
-    }))
+    Ok(identity_value(&identity, &executable))
 }
 
 /// `codexhost internal list-fonts`: normalized system font families.
@@ -56,6 +64,10 @@ mod tests {
         assert_eq!(reported["pid"], current.id);
         assert_eq!(reported["parentPid"], current.parent_id);
         assert_eq!(reported["startedAtMicros"], current.started_at_micros);
+        assert_eq!(
+            reported["startedAtMicrosStr"],
+            current.started_at_micros.to_string()
+        );
         assert!(
             codexhost_platform::process_instance(
                 current.id,
@@ -64,6 +76,22 @@ mod tests {
             .is_some()
         );
         assert!(!reported["executable"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn process_identity_preserves_windows_filetime_precision_above_js_safe_integer() {
+        let windows_filetime_micros = 13_411_000_000_000_001_u64;
+        let identity = codexhost_platform::ProcessIdentity {
+            id: 4242,
+            parent_id: 100,
+            started_at_micros: windows_filetime_micros,
+        };
+        let reported = identity_value(&identity, std::path::Path::new("C:\\codexhost\\shell.exe"));
+        assert_eq!(reported["startedAtMicros"], windows_filetime_micros);
+        assert_eq!(reported["startedAtMicrosStr"], "13411000000000001");
+        let serialized = reported.to_string();
+        assert!(serialized.contains("\"startedAtMicros\":13411000000000001"));
+        assert!(serialized.contains("\"startedAtMicrosStr\":\"13411000000000001\""));
     }
 
     #[test]

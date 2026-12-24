@@ -448,3 +448,81 @@ setTimeout(() => process.exit(0), 10000).unref();
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("accepts Windows FILETIME started_at_micros above Number.MAX_SAFE_INTEGER in instance records", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "extension-window-filetime-"));
+  const hostDataDir = path.join(directory, "host");
+  const extDataDir = path.join(directory, "ext");
+  await mkdir(hostDataDir, { recursive: true });
+  await mkdir(extDataDir, { recursive: true });
+
+  const requests: RecordedRequest[] = [];
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const nl = buffer.indexOf("\n");
+      if (nl < 0) return;
+      requests.push(JSON.parse(buffer.slice(0, nl)) as RecordedRequest);
+      socket.end(`${JSON.stringify({ ok: true })}\n`);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+
+  await writeFile(
+    path.join(hostDataDir, "desktop-shell-instance.json"),
+    `{"pid":${process.pid},"started_at_micros":13411000000000001,"port":${address.port},"nonce":${JSON.stringify(TEST_NONCE)}}\n`,
+  );
+
+  try {
+    const windows = createExtensionWindows(undefined, extDataDir, hostDataDir, {});
+    expect(windows.available).toBe(true);
+    await windows.open({ url: "http://127.0.0.1:45680/", width: 240, height: 260 });
+    await windows.close();
+    expect(requests).toHaveLength(2);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("surfaces a clear unavailable error promptly when launcher app --tray has no cached runtime", async () => {
+  if (process.platform === "win32") return;
+  const directory = await mkdtemp(path.join(tmpdir(), "extension-window-no-runtime-"));
+  const hostDataDir = path.join(directory, "host");
+  const extDataDir = path.join(directory, "ext");
+  const fakeLauncher = path.join(directory, "fake-launcher");
+  await mkdir(hostDataDir, { recursive: true });
+  await mkdir(extDataDir, { recursive: true });
+
+  await writeFile(
+    fakeLauncher,
+    `#!/usr/bin/env node
+process.stderr.write("No installed or cached desktop shell runtime is available for tray mode\\n");
+process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  await chmod(fakeLauncher, 0o755);
+
+  const windows = createExtensionWindows(
+    undefined,
+    extDataDir,
+    hostDataDir,
+    {
+      PATH: process.env.PATH,
+      CODEXHOST_LAUNCHER_EXECUTABLE: fakeLauncher,
+    },
+    process.platform,
+  );
+  try {
+    await expect(
+      windows.open({ url: "http://127.0.0.1:45681/", width: 220, height: 240 }),
+    ).rejects.toThrow(/unavailable.*No installed or cached desktop shell runtime/i);
+  } finally {
+    await windows.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -36,7 +36,7 @@
     "crates/shim/src/lib.rs": 1744,
     "packages/adapters/antigravity/src/antigravity-adapter.ts": 3486,
     "packages/adapters/claude-code/src/claude-code-adapter.ts": 4500,
-    "packages/adapters/claude-code/src/sdk-transport.ts": 1859,
+    "packages/adapters/claude-code/src/sdk-transport.ts": 1766,
     "packages/adapters/deepseek-harness/src/modern/deepseek-harness-adapter.ts": 1688,
     "packages/adapters/deepseek-harness/src/modern/history.ts": 1968,
     "packages/adapters/deepseek-harness/src/modern/session.ts": 3731,

@@ -4,7 +4,6 @@ import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   clearComposerSuggestion,
-  composerSuggestionConnectionRevision,
   composerSuggestionFor,
   composerSuggestionsEnabled,
   setComposerSuggestionsEnabled,
@@ -62,10 +61,6 @@ export function ComposerSuggestion({
   const suggestion = useSyncExternalStore(subscribeComposerSuggestions, () =>
     composerSuggestionFor(threadId),
   );
-  const connectionRevision = useSyncExternalStore(
-    subscribeComposerSuggestions,
-    composerSuggestionConnectionRevision,
-  );
   const visiblePage = useSyncExternalStore(subscribePageVisibility, pageVisible);
   const running = useSession((state) => state.running) ?? false;
   const open =
@@ -110,7 +105,7 @@ export function ComposerSuggestion({
     return () => {
       void updateComposerSuggestionSubscription(threadId, "unsubscribe");
     };
-  }, [subscribed, threadId, connectionRevision]);
+  }, [subscribed, threadId]);
 
   const show =
     enabled &&

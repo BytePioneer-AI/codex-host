@@ -6,8 +6,12 @@ const CONSUMER_ID = Symbol.for("codexhost.composer-suggestion.consumer.v1");
 
 const listeners = new Set<() => void>();
 const suggestions = new Map<string, ComposerSuggestion>();
+const activeThreads = new Set<string>();
 let fallbackEnabled: boolean | undefined;
-let connectionRevision = 0;
+let feedAbort: AbortController | undefined;
+let feedReady = false;
+let feedTimer: ReturnType<typeof setTimeout> | undefined;
+let feedBackoffMs = 1_000;
 
 /** Per-document consumer id shared with the `/api/ch/v1/events` stream lifecycle. */
 export function composerSuggestionConsumerId(): string {
@@ -64,13 +68,89 @@ export function subscribeComposerSuggestions(listener: () => void): () => void {
   };
 }
 
-export function composerSuggestionConnectionRevision(): number {
-  return connectionRevision;
+async function postSubscription(
+  threadId: string,
+  action: "subscribe" | "unsubscribe",
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await fetch("api/ch/v1/rpc", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: COMPOSER_SUGGESTION_METHOD,
+        params: { threadId, consumerId: composerSuggestionConsumerId(), action },
+      }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  } catch {
+    // Suggestions are optional; a lost response must not surface as an error.
+  }
 }
 
-export function bumpComposerSuggestionConnection(): void {
-  connectionRevision += 1;
-  notify();
+function subscribeAllActive(): void {
+  for (const threadId of activeThreads) void postSubscription(threadId, "subscribe");
+}
+
+function scheduleFeedReconnect(): void {
+  if (feedTimer !== undefined || activeThreads.size === 0) return;
+  const delay = feedBackoffMs;
+  feedBackoffMs = Math.min(feedBackoffMs * 2, 10_000);
+  feedTimer = setTimeout(() => {
+    feedTimer = undefined;
+    if (activeThreads.size > 0) void connectFeed();
+  }, delay);
+}
+
+async function connectFeed(): Promise<void> {
+  if (activeThreads.size === 0 || feedAbort !== undefined) return;
+  const controller = new AbortController();
+  feedAbort = controller;
+  const params = new URLSearchParams({ consumerId: composerSuggestionConsumerId() });
+  try {
+    const response = await fetch(`api/ch/v1/events?${params.toString()}`, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { accept: "application/x-ndjson" },
+      signal: controller.signal,
+    });
+    if (!response.ok || response.body === null)
+      throw new Error("Composer suggestion feed unavailable");
+    feedBackoffMs = 1_000;
+    feedReady = true;
+    subscribeAllActive();
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+  } catch {
+    // Aborted or disconnected; fall through to reconnect when threads remain active.
+  }
+  if (controller.signal.aborted) return;
+  feedAbort = undefined;
+  feedReady = false;
+  scheduleFeedReconnect();
+}
+
+function closeFeed(): void {
+  if (feedTimer !== undefined) {
+    clearTimeout(feedTimer);
+    feedTimer = undefined;
+  }
+  feedBackoffMs = 1_000;
+  feedReady = false;
+  const controller = feedAbort;
+  feedAbort = undefined;
+  controller?.abort();
+}
+
+/** Test helper: clears active Threads and closes the dedicated lifecycle stream. */
+export function resetComposerSuggestionStreamForTest(): void {
+  activeThreads.clear();
+  closeFeed();
 }
 
 export function composerSuggestionFor(threadId: string): ComposerSuggestion | undefined {
@@ -92,24 +172,20 @@ export function clearAllComposerSuggestions(): void {
   notify();
 }
 
-/** Best-effort subscription RPC; Runtime generates on Turn completion and publishes on the live event stream. */
+/** Updates the page's active Thread eligibility and owns its dedicated lifecycle stream. */
 export async function updateComposerSuggestionSubscription(
   threadId: string,
   action: "subscribe" | "unsubscribe",
   signal?: AbortSignal,
 ): Promise<void> {
-  try {
-    await fetch("api/ch/v1/rpc", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        method: COMPOSER_SUGGESTION_METHOD,
-        params: { threadId, consumerId: composerSuggestionConsumerId(), action },
-      }),
-      ...(signal === undefined ? {} : { signal }),
-    });
-  } catch {
-    // Suggestions are optional; a lost response must not surface as an error.
+  if (action === "unsubscribe") {
+    activeThreads.delete(threadId);
+    await postSubscription(threadId, "unsubscribe", signal);
+    if (activeThreads.size === 0) closeFeed();
+    return;
   }
+  if (activeThreads.has(threadId)) return;
+  activeThreads.add(threadId);
+  if (feedReady) await postSubscription(threadId, "subscribe", signal);
+  else void connectFeed();
 }

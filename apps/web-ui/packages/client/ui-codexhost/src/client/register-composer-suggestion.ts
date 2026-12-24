@@ -10,11 +10,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import { ComposerSuggestion, ComposerSuggestionSetting } from "./ComposerSuggestion.tsx";
-import {
-  bumpComposerSuggestionConnection,
-  clearAllComposerSuggestions,
-  setComposerSuggestion,
-} from "./composer-suggestions.ts";
+import { clearAllComposerSuggestions, setComposerSuggestion } from "./composer-suggestions.ts";
 
 /** Wires the inline next-step suggestion event stream, slot, and Settings row. */
 export function registerComposerSuggestion(ctx: ClientContext, namespace: "codexhostImport"): void {
@@ -29,7 +25,6 @@ export function registerComposerSuggestion(ctx: ClientContext, namespace: "codex
     () =>
       ctx.on("connection/reset", () => {
         clearAllComposerSuggestions();
-        bumpComposerSuggestionConnection();
       }),
     "ui-codexhost: clear composer suggestions on reconnect",
   );

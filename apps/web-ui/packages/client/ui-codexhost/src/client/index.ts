@@ -101,6 +101,8 @@ import {
   type DesktopScreenshotFace,
 } from "./DesktopScreenshotButton.tsx";
 import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
+import { registerRealtimeVoice } from "./codex-realtime-voice/register-realtime-voice.ts";
+import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
@@ -109,9 +111,8 @@ import {
   watchVoiceStatusLifecycle,
   VoiceTray,
 } from "./voice-status-store.ts";
-import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
+import type { VoiceFace } from "./VoiceInput.tsx";
 import {
-  LazyVoiceActivity,
   LazyVoiceInputButton,
   LazyVoiceNotice,
   type VoiceButtonFace,
@@ -552,7 +553,9 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   let activeGroupStore: GroupStoreCore | undefined;
+  const realtimeVoice = new RealtimeVoice();
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
+    isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
       const id = sessionId as SessionId;
@@ -1017,6 +1020,7 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotButton,
       ),
     );
+    registerRealtimeVoice(scope, realtimeVoice, voice, tray);
     scope.slots.inject("conversation.input.notice", () =>
       scope.slots.register(
         {
@@ -1036,22 +1040,13 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): VoiceButtonFace => ({
             voice,
+            realtimeVoice,
             blocks: scope.conversation.blocks,
             tray,
             registerSource,
           }),
         },
         LazyVoiceInputButton,
-      ),
-    );
-    scope.slots.inject("conversation.input.activity", () =>
-      scope.slots.register(
-        {
-          name: "conversation.input.activity",
-          locale: NS,
-          inject: (): VoiceActivityFace => ({ voice, tray }),
-        },
-        LazyVoiceActivity,
       ),
     );
     scope.slots.inject("conversation.input.notice", () =>
@@ -2394,6 +2389,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
+        realtimeVoice.bindSession(draftId as SessionId, threadId as SessionId);
         ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
         if (
           (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0

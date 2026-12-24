@@ -41,6 +41,11 @@ import {
   firstHistoryPending,
 } from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
+import { CHANGED_METHODS, RESUME_BEFORE } from "./native-client-request-policy.js";
+import {
+  NativeRealtimeVoice,
+  NativeRealtimeVoiceGate,
+} from "./codex-runtime/native-realtime-voice.js";
 import { NativeThreadProgress } from "./native-thread-progress.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import { browserOriginApproval, isPersistentBrowserOrigin } from "./native-elicitation.js";
@@ -185,34 +190,6 @@ function turnIdFromPage(turn: unknown): string | undefined {
   return turn.status === "inProgress" ? turn.id : undefined;
 }
 
-const RESUME_BEFORE = new Set([
-  "codexhost/thread/queue/send-now",
-  "turn/start",
-  "turn/steer",
-  "turn/interrupt",
-  "thread/revert",
-  "codexhost/thread/rewind",
-  "thread/queue/add",
-  "thread/queue/update",
-  "thread/queue/delete",
-  "thread/queue/reorder",
-  "thread/queue/start",
-]);
-const CHANGED_METHODS = new Set([
-  "thread/resume",
-  "thread/start",
-  "thread/name/set",
-  "thread/archive",
-  "thread/unarchive",
-  "thread/queue/add",
-  "thread/queue/update",
-  "thread/queue/delete",
-  "thread/queue/reorder",
-  "thread/queue/start",
-  "turn/start",
-  "turn/steer",
-  "turn/interrupt",
-]);
 interface NativeReadOptions {
   onRetry?: () => void;
   /** First-turn scope of one foreground snapshot; set only by `#snapshot`. */
@@ -250,6 +227,8 @@ export class NativeClientChannel {
   readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
   readonly #progress = new NativeThreadProgress();
+  readonly #voice = new NativeRealtimeVoice();
+  readonly #voiceGate: NativeRealtimeVoiceGate;
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
   readonly #asyncQuestions: NativeAsyncQuestions;
   readonly #ownsAsyncQuestions: boolean;
@@ -269,6 +248,15 @@ export class NativeClientChannel {
 
   constructor(host: NativeClientChannelDependencies) {
     this.#host = host;
+    this.#voiceGate = new NativeRealtimeVoiceGate(
+      this.#voice,
+      this.#unconfirmedModes,
+      this.#startedThreads,
+      this.#changingMode,
+      this.#reverts,
+      this.#sending,
+      (method, params) => this.#dispatchRequest(method, params),
+    );
     this.#ownsAsyncQuestions = host.asyncQuestions === undefined;
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
     this.#suggestions = new ComposerSuggestions({
@@ -303,6 +291,7 @@ export class NativeClientChannel {
     const threadId = threadIdFromParams(params);
     const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
+      this.#voice.observe(threadId, value.method, params);
       if (value.method === "thread/deleted") {
         const related = this.#relatedChildren.get(threadId);
         this.#forgetThread(threadId);
@@ -697,6 +686,8 @@ export class NativeClientChannel {
     options?: NativeReadOptions,
   ): Promise<NativeClientReply> {
     const threadId = threadIdFromParams(params);
+    const voiceGateReply = this.#voiceGate.request(method, params);
+    if (voiceGateReply) return voiceGateReply;
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
         return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
@@ -876,6 +867,11 @@ export class NativeClientChannel {
       this.observeResponse("thread/resume", { threadId }, resumed);
       // A native Fork can still read history if it cannot restore the source subscription.
       if ("error" in resumed && !inheritForkModel) return resumed;
+    }
+    if (threadId && (method === "thread/realtime/start" || method === "thread/realtime/stop")) {
+      return this.#voice.request(threadId, method, params, (method, input) =>
+        this.#host.request(method, input),
+      );
     }
     if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
       return sendNativeQueuedMessage(
@@ -1738,6 +1734,8 @@ export class NativeClientChannel {
     const threads = [...this.#knownThreads];
     this.#generationToken += 1;
     this.#suggestions.reset();
+    this.#voice.reset();
+    this.#voiceGate.reset();
     this.#knownThreads.clear();
     this.#resumedThreads.clear();
     this.#startedThreads.clear();

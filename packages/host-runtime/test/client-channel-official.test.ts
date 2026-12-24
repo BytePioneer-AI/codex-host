@@ -1046,6 +1046,13 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
     error: { code: -32078 },
   });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: thread.id,
+      voiceSessionId: "voice-unconfirmed-mode",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
   expect(await channel.snapshot(thread.id, {})).toMatchObject({
     thread: { id: thread.id },
     turnsPage: { data: [] },
@@ -1096,6 +1103,13 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
     error: { message: expect.stringContaining("confirm plan mode") },
   });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: thread.id,
+      voiceSessionId: "voice-changing-mode",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("plan mode") } });
   expect(settled).toBe(false);
   mode = "plan";
   effort = "low";

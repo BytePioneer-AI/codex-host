@@ -1,3 +1,4 @@
+import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   projectHarnessId as resolveProjectHarnessId,
@@ -1723,11 +1724,8 @@ export class ChSessions {
               ...(this.images ? { images: this.images } : {}),
               ...(this.files ? { files: this.files } : {}),
             }),
-          ...(this.attachments
-            ? {
-                prewarmImages: prewarmNewImages,
-              }
-            : {}),
+          ...(this.attachments ? { prewarmImages: prewarmNewImages } : {}),
+          retryRealtimeTranscript: () => this.realtime?.invalidate(id),
         },
       );
       view = history;
@@ -1753,7 +1751,7 @@ export class ChSessions {
     const MAX_UNLOADED_REFRESH_RETRIES = 4;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await view.refresh(force || attempt > 0);
+        await view.refresh(force || attempt > 0, options?.trigger);
       } catch (error) {
         if (
           error instanceof RpcError &&
@@ -3206,6 +3204,7 @@ export class ChSessions {
         this.fileWorkspaceRoot(id) ?? (await this.ensureLocalWorkspaceRoot(id, signal)),
     );
     this.fileInputs?.register(rpc);
+    registerRealtimeVoice(rpc, this.host, this.drafts, (draft) => this.commit(draft, ""));
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));
       if (!parsed.success) throw new RpcError("session/diff-invalid", "Invalid Turn diff request.");

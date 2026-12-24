@@ -88,12 +88,15 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "thread/read": "native",
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
+  "thread/realtime/start": "native",
+  "thread/realtime/stop": "native",
   "thread/fork": "native",
   "thread/inject_items": "native",
   "thread/revert": "native",
   "codexhost/thread/rewind": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
+  "thread/timeline/list": "native",
   "thread/name/set": "native",
   "thread/metadata/update": "native",
   "thread/archive": "native",
@@ -493,6 +496,8 @@ export class ClientChannelHost {
       !isScheduleMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (method.startsWith("thread/realtime/") && location.kind !== "official")
+        return { error: { code: -32078, message: "Voice requires a local native Codex Thread" } };
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
         return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };
       const official = location.kind === "official" ? OFFICIAL_METHODS[method] : undefined;

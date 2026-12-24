@@ -463,6 +463,16 @@ Composer 对带有效目标范围、在普通文本节点内发生的多行 `ins
 
 Web、Desktop Payload 与 npm 原生包均携带 `licenses/DesktopScreenshot-NOTICES.txt`，保留 XCap 及 Windows/macOS 采集依赖的版权和许可文本；源文件位于 `scripts/release/licenses/desktop-screenshot-NOTICES.txt`，升级这些锁定依赖时同步更新。
 
+## 实时语音对话
+
+在本机 Codex 对话的输入框下方，点击截图按钮和单条语音按钮之间的声波图标。允许麦克风访问后，可以与 Codex 实时对话，并把口头任务交给当前会话执行。连接中显示等待提示，接通后声波图标高亮。连接中再次点击声波按钮可取消。接通后，草稿为空时点击主操作位的叉可结束通话。输入内容后照常发送，草稿清空后结束按钮恢复。通话中可分别静音或恢复扬声器和麦克风。扬声器静音只影响助手语音播放，麦克风静音只影响本机讲话。新对话会按当前项目和模型设置创建 Codex 会话。
+
+聊天记录通过 Codex 的原生时间线读取已完成的双方语音转录，并与现有文字回复和任务消息一起展示。Codex 发送给任务执行端的交接包装、上下文和结束指令保留在原始历史中，用户气泡只展示本次口述。重新打开会话会回读已保存的转录。较旧的 Host 或 Codex 缺少时间线接口时，Web 仍会清理能够识别的语音交接气泡。
+
+浏览器通过 WebRTC 收发音频，当前 Host 的 Codex app-server 负责语音会话和任务委派。需要支持实时语音 WebRTC v3 的 Codex、可用的账号语音权限，以及浏览器安全上下文（本机回环地址或 HTTPS）。当前入口面向本机 Codex 会话。
+
+返回首页或切换到另一会话时，浏览器立即停止原通话的录音和播放，并请求 Codex 结束原通话。同一个新对话从草稿绑定为正式会话时，通话继续。若 Codex 未确认结束，可回到原会话，点击工具栏的重试按钮再次结束通话。
+
 ## 语音输入
 
 Web 输入框右侧的麦克风与所选 Harness 无关。输入框出现、页面返回前台或语音设置保存后，查询 Host 当前所选语音转写通道是否可用及所需音频格式（`audioFormat`: `"native"` | `"wav"`，按需请求以兼容旧客户端严格校验）：「设置 → 通用 → 语音输入」按协议提供 4 种通道——默认 `Codex 默认`（`codex`）检查本机 Codex ChatGPT 文件登录（无凭证、API Key 登录、仅钥匙串登录或身份字段无效时不显示；过期凭证仍显示入口并在转写时提示重新登录）；`OpenAI 兼容（转写接口）`（`openai-compatible`）配置合法 `https://` 或本机回环 `http://` Base URL 即可用（无需 Codex 登录，本机无鉴权服务可留空 API Key）；`DeepSeek ASR`（`deepseek-asr`）配置非空 API Key 即可用（默认直连 `https://api.deepseek.com/v1/tools/asr`，可选自定义 Base URL）；`多模态 Chat 音频`（`openai-chat-audio`）配置合法 Base URL 与非空 Model 即可用（API Key 可选）。所有自定义端点均禁止内嵌 URL 凭据与敏感查询参数，且更换源站（origin）时不会沿用旧 API Key。旧 Host 不支持语音方法时不显示入口。

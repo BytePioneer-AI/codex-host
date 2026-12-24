@@ -55,7 +55,11 @@ import {
   WEB_HANDOFF_PROJECTION,
   WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
-import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type {
+  NativeThreadProgress,
+  ThreadHandoffMetadata,
+  WebRealtimeTranscriptProjection,
+} from "@codexhost/shared-contracts";
 import {
   fileMediaUrl,
   resolveWorkspacePath,
@@ -90,6 +94,8 @@ import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import { ChatFindBar, useChatFind } from "./find/ChatFindBar.tsx";
 import css from "./ChatView.module.css";
+import messageCss from "./MessageItem.module.css";
+import assistantCss from "./AssistantMarkdown.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
@@ -102,6 +108,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     codexhostHandoff: ThreadHandoffMetadata | null;
     /** Last confirmed progress of an active native Codex Turn. */
     codexhostThreadProgress: NativeThreadProgress | null;
+    codexhostRealtimeTranscript: WebRealtimeTranscriptProjection;
   }
 }
 
@@ -646,12 +653,14 @@ export function ChatView({
   const showRewindError = messageRewind.error !== null || messageRewind.sessionError !== null;
   const showSyncing = openState === "loading" && order.length > 0;
 
+  const realtimeTranscript = useProjection("codexhostRealtimeTranscript");
   const rows = useMemo(
     () =>
       buildVirtualRows({
         sessionId,
         entries,
         nodeStore,
+        realtimeTranscript,
         groupedView,
         chatStoreState,
         foldCompleted,
@@ -669,6 +678,7 @@ export function ChatView({
       sessionId,
       entries,
       nodeStore,
+      realtimeTranscript,
       groupedView,
       chatStoreState,
       foldCompleted,
@@ -709,7 +719,8 @@ export function ChatView({
     sessionId,
     rows,
     pinnedRowKeys,
-    displayReady: openState === "open" || order.length > 0,
+    displayReady:
+      openState === "open" || order.length > 0 || Boolean(realtimeTranscript?.messages.length),
     historyReady: openState === "open",
     firstSeq,
     hasMore,
@@ -965,6 +976,20 @@ export function ChatView({
             renderSlot={renderSlot}
             t={t}
           />
+        );
+      case "voice-transcript":
+        return row.message.role === "user" ? (
+          <div className={messageCss.userRow} data-voice-transcript="user">
+            <div className={messageCss.userStack}>
+              <div className={messageCss.bubble} data-user-bubble="">
+                {row.message.text}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={assistantCss.body} data-voice-transcript="assistant">
+            <div className={css.voiceTranscriptText}>{row.message.text}</div>
+          </div>
         );
       case "submission":
         return (

@@ -137,7 +137,7 @@ export class ApiError extends Error {
 async function call<T>(
   method: string,
   args: Record<string, unknown>,
-  options?: { readonly signal?: AbortSignal },
+  options?: { readonly signal?: AbortSignal; readonly keepalive?: boolean },
 ): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
@@ -150,6 +150,7 @@ async function call<T>(
       payload: { args },
     }),
     ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.keepalive ? { keepalive: true } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -163,6 +164,13 @@ async function call<T>(
   }
   return envelope.result.value;
 }
+
+export const realtimeVoiceApi = {
+  start: (sessionId: string, voiceSessionId: string, sdp: string) =>
+    call<{ sdp: string }>("codexhost/realtimeVoice/start", { sessionId, voiceSessionId, sdp }),
+  stop: (sessionId: string, voiceSessionId: string) =>
+    call("codexhost/realtimeVoice/stop", { sessionId, voiceSessionId }, { keepalive: true }),
+};
 
 export class HostRpcError extends Error {
   constructor(

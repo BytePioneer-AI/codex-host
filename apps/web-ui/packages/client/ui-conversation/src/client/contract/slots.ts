@@ -362,6 +362,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session";
       owner: { overflowActions?: boolean };
     };
+    /** A session action may occupy the primary seat while the composer is empty. */
+    "conversation.input.emptyAction": {
+      kind: "single";
+      scope: "session";
+      owner: { defaultAction: ReactNode; keepDefaultAction: boolean; className: string };
+    };
     /** Compact action after the model selector; it can expand across the toolbar while retaining the editor and submit action. */
     "conversation.input.activity": {
       kind: "single";
@@ -698,6 +704,8 @@ export interface InputControlOwnerProps {
 
 /** A toolbar activity hides ordinary accessory controls while expanded; its occupant must release expansion on unmount. */
 export interface InputActivityOwnerProps extends InputControlOwnerProps {
+  /** Whether the composer is in the shell's phone layout. */
+  phone: boolean;
   /** @param active - whether the occupant needs the toolbar width before the submit action. */
   onActiveChange: (active: boolean) => void;
 }
@@ -715,6 +723,7 @@ export type ComposerBarProps = PropsRuntime<"conversation.composer.bar"> &
     | "conversation.input.right"
     | "conversation.input.model"
     | "conversation.input.activity"
+    | "conversation.input.emptyAction"
     | "conversation.composer.dock"
   > &
   InjectFace<ComposerBarInjected> &

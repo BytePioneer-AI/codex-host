@@ -159,6 +159,9 @@ export interface VoiceInputSessionRetention {
 }
 
 export interface VoiceInputOptions {
+  /** Another voice mode can reserve the microphone before asking for permission. */
+  isMicrophoneReserved?: () => boolean;
+  onMicrophoneCaptureChange?: (capturing: boolean) => void;
   /** Retain the originating Session binding while background transcription is in flight. */
   retainSession?: (sessionId: string) => VoiceInputSessionRetention | undefined;
   /** Return false when the Session has been deleted or archived. */
@@ -345,6 +348,13 @@ export class VoiceInput {
     this.unsubscribeNativeError = undefined;
   }
 
+  private setActiveMicrophone(sessionId: string | null): void {
+    const wasCapturing = this.activeMicSessionId !== null;
+    this.activeMicSessionId = sessionId;
+    const capturing = sessionId !== null;
+    if (capturing !== wasCapturing) this.options.onMicrophoneCaptureChange?.(capturing);
+  }
+
   private releaseActiveMic(): void {
     clearInterval(this.timer);
     this.timer = undefined;
@@ -354,7 +364,7 @@ export class VoiceInput {
     stopStream(this.stream);
     this.stream = undefined;
     this.recorder = undefined;
-    this.activeMicSessionId = null;
+    this.setActiveMicrophone(null);
   }
 
   private isActiveRecording(sessionId: string, entry: SessionVoiceEntry): boolean {
@@ -439,7 +449,13 @@ export class VoiceInput {
   async start(sessionId: string): Promise<void> {
     const binding = this.bindings.get(sessionId);
     const currentPhase = this.getSnapshot(sessionId).phase;
-    if (!binding || binding.locked || currentPhase !== "idle") return;
+    if (
+      !binding ||
+      binding.locked ||
+      currentPhase !== "idle" ||
+      this.options.isMicrophoneReserved?.()
+    )
+      return;
 
     if (this.activeMicSessionId !== null && this.activeMicSessionId !== sessionId) {
       const otherPhase = this.getSnapshot(this.activeMicSessionId).phase;
@@ -458,7 +474,7 @@ export class VoiceInput {
     entry.sendAfter = false;
     entry.cancelling = false;
     const generation = ++entry.generation;
-    this.activeMicSessionId = sessionId;
+    this.setActiveMicrophone(sessionId);
     this.updateEntry(sessionId, entry, { phase: "permission", seconds: 0 });
 
     const nativeBridge = getMobileVoiceRecorderBridge();
@@ -468,7 +484,7 @@ export class VoiceInput {
     }
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      this.activeMicSessionId = null;
+      this.setActiveMicrophone(null);
       const error: VoiceInputError =
         typeof window !== "undefined" && !window.isSecureContext
           ? "browser-unsupported"
@@ -696,7 +712,7 @@ export class VoiceInput {
     this.timer = undefined;
     this.clearNativeSubscriptions();
     this.activeNativeBridge = undefined;
-    this.activeMicSessionId = null;
+    this.setActiveMicrophone(null);
     entry.cancelling = cancelling;
     if (!cancelling) {
       this.updateEntry(sessionId, entry, { phase: "transcribing", seconds: recordedSeconds });
@@ -821,7 +837,7 @@ export class VoiceInput {
     }
     this.stream = undefined;
     this.recorder = undefined;
-    this.activeMicSessionId = null;
+    this.setActiveMicrophone(null);
     this.updateEntry(sessionId, entry, { phase: "transcribing", seconds: entry.state.seconds });
     triggerMobileHapticImpact("light");
     recorder.stop();
@@ -866,7 +882,7 @@ export class VoiceInput {
         }
         this.stream = undefined;
         this.recorder = undefined;
-        this.activeMicSessionId = null;
+        this.setActiveMicrophone(null);
         entry.cancelling = true;
         recorder.stop();
         return;
@@ -888,7 +904,7 @@ export class VoiceInput {
   /** Drop the kept audio and record again only when a fresh recording can start. */
   rerecord(sessionId: string): void {
     const binding = this.bindings.get(sessionId);
-    if (!binding || binding.locked) return;
+    if (!binding || binding.locked || this.options.isMicrophoneReserved?.()) return;
     if (
       this.activeMicSessionId !== null &&
       this.activeMicSessionId !== sessionId &&

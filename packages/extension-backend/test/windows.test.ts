@@ -277,6 +277,39 @@ it("resolves close() silently when the desktop shell is not running", async () =
   }
 });
 
+async function writeCachedRuntimeFixture(
+  runtimeCacheDir: string,
+  {
+    runtimeVersion = "45.8.2-1",
+    target = "darwin-arm64",
+    sha256 = "ab".repeat(32),
+    executableRelativePath = "CodexHost.app/Contents/MacOS/CodexHost",
+  }: {
+    runtimeVersion?: string;
+    target?: string;
+    sha256?: string;
+    executableRelativePath?: string;
+  } = {},
+) {
+  const versionDir = path.join(runtimeCacheDir, `electron-${runtimeVersion}-${target}`);
+  const executablePath = path.join(versionDir, ...executableRelativePath.split("/"));
+  await mkdir(path.dirname(executablePath), { recursive: true });
+  await writeFile(executablePath, "fixture-electron", { mode: 0o755 });
+  await writeFile(
+    path.join(versionDir, ".runtime-ready.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      runtimeVersion,
+      electronVersion: "45.8.2",
+      target,
+      sha256,
+      executableRelativePath,
+      installedAt: "2026-12-24T00:00:00Z",
+    }),
+  );
+  return { versionDir, executablePath };
+}
+
 it("auto-launches via CODEXHOST_LAUNCHER_EXECUTABLE app --tray and clears ELECTRON_RUN_AS_NODE", async () => {
   if (process.platform === "win32") return;
   const directory = await mkdtemp(path.join(tmpdir(), "extension-window-launcher-"));
@@ -286,6 +319,7 @@ it("auto-launches via CODEXHOST_LAUNCHER_EXECUTABLE app --tray and clears ELECTR
   const fakeLauncher = path.join(directory, "fake-launcher");
   await mkdir(hostDataDir, { recursive: true });
   await mkdir(extDataDir, { recursive: true });
+  await writeCachedRuntimeFixture(path.join(hostDataDir, "runtime"));
 
   const launcherScript = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -488,7 +522,119 @@ it("accepts Windows FILETIME started_at_micros above Number.MAX_SAFE_INTEGER in 
   }
 });
 
-it("surfaces a clear unavailable error promptly when launcher app --tray has no cached runtime", async () => {
+it("reports available dynamically based on cached runtime, bundled shell, and live instance", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "extension-window-availability-"));
+  const pkgRoot = path.join(directory, "npm-pkg");
+  const hostDataDir = path.join(directory, "host");
+  const extDataDir = path.join(directory, "ext");
+  const fakeLauncher = path.join(pkgRoot, "bin", "codexhost");
+  const manifestPath = path.join(pkgRoot, "app", "desktop-shell-runtime.json");
+  const bundledShell = path.join(directory, "bundled-shell");
+  await mkdir(path.dirname(fakeLauncher), { recursive: true });
+  await mkdir(path.dirname(manifestPath), { recursive: true });
+  await mkdir(hostDataDir, { recursive: true });
+  await mkdir(extDataDir, { recursive: true });
+  await writeFile(fakeLauncher, "launcher", { mode: 0o755 });
+  await writeFile(bundledShell, "shell", { mode: 0o755 });
+
+  const sha256 = "cd".repeat(32);
+  await writeFile(
+    manifestPath,
+    JSON.stringify({
+      schemaVersion: 1,
+      runtimeVersion: "45.8.2-1",
+      electronVersion: "45.8.2",
+      target: "darwin-arm64",
+      assetName: "codexhost-electron-runtime-45.8.2-1-darwin-arm64.tar.gz",
+      archiveFormat: "tar.gz",
+      executableRelativePath: "CodexHost.app/Contents/MacOS/CodexHost",
+      size: 123,
+      sha256,
+      mirrors: { github: "https://example.invalid/runtime.tar.gz" },
+    }),
+  );
+
+  try {
+    // 1. npm launcher without runtime cache: available === false, open() gives clear guidance.
+    const npmWindows = createExtensionWindows(
+      undefined,
+      extDataDir,
+      hostDataDir,
+      { CODEXHOST_LAUNCHER_EXECUTABLE: fakeLauncher },
+      "darwin",
+    );
+    expect(npmWindows.available).toBe(false);
+    expect(npmWindows.clickThroughSupported).toBe(false);
+    await expect(
+      npmWindows.open({ url: "http://127.0.0.1:45681/", width: 220, height: 240 }),
+    ).rejects.toThrow(/unavailable.*codexhost app/i);
+
+    // Mismatched cached runtime sha256 still keeps available === false.
+    await writeCachedRuntimeFixture(path.join(hostDataDir, "runtime"), {
+      runtimeVersion: "45.8.2-1",
+      target: "darwin-arm64",
+      sha256: "ef".repeat(32),
+    });
+    expect(npmWindows.available).toBe(false);
+
+    // 2. Once matching runtime cache lands on disk, available dynamically flips to true.
+    await writeCachedRuntimeFixture(path.join(hostDataDir, "runtime"), {
+      runtimeVersion: "45.8.2-1",
+      target: "darwin-arm64",
+      sha256,
+    });
+    expect(npmWindows.available).toBe(true);
+    expect(npmWindows.clickThroughSupported).toBe(true);
+
+    // Custom CODEXHOST_RUNTIME_CACHE_DIR is honored too.
+    const customCache = path.join(directory, "custom-cache");
+    const customCacheWindows = createExtensionWindows(
+      undefined,
+      extDataDir,
+      hostDataDir,
+      {
+        CODEXHOST_LAUNCHER_EXECUTABLE: fakeLauncher,
+        CODEXHOST_RUNTIME_CACHE_DIR: customCache,
+      },
+      "darwin",
+    );
+    expect(customCacheWindows.available).toBe(false);
+    await writeCachedRuntimeFixture(customCache, {
+      runtimeVersion: "45.8.2-1",
+      target: "darwin-arm64",
+      sha256,
+    });
+    expect(customCacheWindows.available).toBe(true);
+
+    // 3. Bundled shell executable is always available even without cache or live instance.
+    const bundledWindows = createExtensionWindows(
+      bundledShell,
+      extDataDir,
+      path.join(directory, "empty-host"),
+      {},
+      "darwin",
+    );
+    expect(bundledWindows.available).toBe(true);
+    expect(bundledWindows.clickThroughSupported).toBe(true);
+
+    // 4. Live instance record makes available === true even without shell or cache.
+    const liveHostDir = path.join(directory, "live-host");
+    await mkdir(liveHostDir, { recursive: true });
+    const liveWindows = createExtensionWindows(undefined, extDataDir, liveHostDir, {}, "darwin");
+    expect(liveWindows.available).toBe(false);
+    const stub = await startInstanceStub(liveHostDir, (_req, socket) => socket.end("ok\n"));
+    try {
+      expect(liveWindows.available).toBe(true);
+      expect(liveWindows.clickThroughSupported).toBe(true);
+    } finally {
+      await stub.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("surfaces a clear unavailable error promptly when launcher app --tray exits without runtime", async () => {
   if (process.platform === "win32") return;
   const directory = await mkdtemp(path.join(tmpdir(), "extension-window-no-runtime-"));
   const hostDataDir = path.join(directory, "host");
@@ -496,6 +642,7 @@ it("surfaces a clear unavailable error promptly when launcher app --tray has no 
   const fakeLauncher = path.join(directory, "fake-launcher");
   await mkdir(hostDataDir, { recursive: true });
   await mkdir(extDataDir, { recursive: true });
+  await writeCachedRuntimeFixture(path.join(hostDataDir, "runtime"));
 
   await writeFile(
     fakeLauncher,
@@ -518,6 +665,7 @@ process.exit(1);
     process.platform,
   );
   try {
+    expect(windows.available).toBe(true);
     await expect(
       windows.open({ url: "http://127.0.0.1:45681/", width: 220, height: 240 }),
     ).rejects.toThrow(/unavailable.*No installed or cached desktop shell runtime/i);

@@ -348,8 +348,12 @@ function backendChild(
             callHost({ op: "harness", harnessId }) as Promise<ExtensionHarnessPresentation | null>,
         },
         windows: {
-          available: windowService.available,
-          clickThroughSupported: windowService.clickThroughSupported,
+          get available() {
+            return windowService.available;
+          },
+          get clickThroughSupported() {
+            return windowService.clickThroughSupported;
+          },
           open: async (options) => {
             openedWindow = true;
             await callHost({ op: "windowOpen", options });
@@ -545,6 +549,8 @@ export class ExtensionBackendProcess {
       LANG: process.env.LANG,
       LC_ALL: process.env.LC_ALL,
       CODEXHOST_LAUNCHER_EXECUTABLE: process.env.CODEXHOST_LAUNCHER_EXECUTABLE,
+      CODEXHOST_RUNTIME_CACHE_DIR: process.env.CODEXHOST_RUNTIME_CACHE_DIR,
+      CODEXHOST_SHELL_APP_DIR: process.env.CODEXHOST_SHELL_APP_DIR,
       ...options.env,
       NODE_OPTIONS: undefined,
     };

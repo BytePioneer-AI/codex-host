@@ -9,7 +9,8 @@ export function createExtensionWindows(
 ): ExtensionBackendServices["windows"] {
   const { spawn } = process.getBuiltinModule("node:child_process");
   const { createHash } = process.getBuiltinModule("node:crypto");
-  const { existsSync, readFileSync, statSync } = process.getBuiltinModule("node:fs");
+  const { existsSync, readdirSync, readFileSync, realpathSync, statSync } =
+    process.getBuiltinModule("node:fs");
   const net = process.getBuiltinModule("node:net");
   const path = process.getBuiltinModule("node:path");
 
@@ -26,7 +27,10 @@ export function createExtensionWindows(
     | { kind: "unreachable"; error: Error };
 
   const INSTANCE_FILE = "desktop-shell-instance.json";
+  const RUNTIME_MANIFEST_FILE = "desktop-shell-runtime.json";
+  const RUNTIME_READY_FILE = ".runtime-ready.json";
   const MAX_RECORD_BYTES = 16 * 1024;
+  const MAX_RUNTIME_RECORD_BYTES = 64 * 1024;
   const REQUEST_TIMEOUT_MS = 500;
   const OPEN_REQUEST_TIMEOUT_MS = 2_500;
   const STARTUP_TIMEOUT_MS = 8_000;
@@ -34,6 +38,76 @@ export function createExtensionWindows(
 
   const hasExistingFile = (candidate: string | undefined): candidate is string =>
     typeof candidate === "string" && path.isAbsolute(candidate) && existsSync(candidate);
+
+  const isPathToken = (value: unknown): value is string =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    !value.startsWith(".") &&
+    /^[A-Za-z0-9._-]+$/u.test(value);
+
+  const isSafeRelativePosixPath = (value: unknown): value is string => {
+    if (typeof value !== "string" || !value || value.includes("\\")) return false;
+    if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value)) return false;
+    return value
+      .split("/")
+      .every((segment) => segment !== "" && segment !== "." && segment !== "..");
+  };
+
+  const readBoundedJsonObject = (
+    filePath: string,
+    maxBytes: number,
+  ): Record<string, unknown> | null => {
+    let info;
+    try {
+      info = statSync(filePath);
+    } catch {
+      return null;
+    }
+    if (!info.isFile() || info.size > maxBytes) return null;
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      return parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+
+  const isFileInsideDirectory = (rootDir: string, relativePosixPath: string): boolean => {
+    try {
+      const resolvedRoot = realpathSync(rootDir);
+      const candidate = realpathSync(path.join(resolvedRoot, ...relativePosixPath.split("/")));
+      const relative = path.relative(resolvedRoot, candidate);
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return false;
+      return statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  const isReadyRuntimeDirectory = (
+    versionDir: string,
+    expected?: { runtimeVersion: string; sha256: string },
+  ): boolean => {
+    const ready = readBoundedJsonObject(
+      path.join(versionDir, RUNTIME_READY_FILE),
+      MAX_RUNTIME_RECORD_BYTES,
+    );
+    if (!ready) return false;
+    if (ready.schemaVersion !== 1) return false;
+    if (typeof ready.runtimeVersion !== "string" || !ready.runtimeVersion) return false;
+    if (
+      expected &&
+      (ready.runtimeVersion !== expected.runtimeVersion ||
+        typeof ready.sha256 !== "string" ||
+        ready.sha256.toLowerCase() !== expected.sha256.toLowerCase())
+    ) {
+      return false;
+    }
+    if (!isSafeRelativePosixPath(ready.executableRelativePath)) return false;
+    return isFileInsideDirectory(versionDir, ready.executableRelativePath);
+  };
 
   const isProcessAlive = (pid: number): boolean => {
     try {
@@ -215,15 +289,172 @@ export function createExtensionWindows(
   const effectiveHostDataDir =
     validHostDataDir ??
     (typeof dataDir === "string" && path.isAbsolute(dataDir) ? dataDir : undefined);
-  const hasLiveInstance = Boolean(validHostDataDir && readLiveInstanceRecord(validHostDataDir));
-  const available = Boolean(
-    hasLiveInstance || shellExecutable || (validHostDataDir && launcherExecutable),
-  );
+  const hasLiveInstance = (): boolean =>
+    Boolean(validHostDataDir && readLiveInstanceRecord(validHostDataDir));
+
+  const hasColocatedShell = (): boolean => {
+    if (!launcherExecutable) return false;
+    const exeDir = path.dirname(launcherExecutable);
+    const parentDir = path.dirname(exeDir);
+    const exeSuffix = platform === "win32" ? ".exe" : "";
+    const shellName = `codexhost-shell${exeSuffix}`;
+    const candidates: string[] = [];
+
+    // Source checkout layout: <repo>/target/{debug,release}/codexhost[.exe]
+    const profileName = path.basename(exeDir);
+    if (
+      (profileName === "debug" || profileName === "release") &&
+      path.basename(parentDir) === "target"
+    ) {
+      const repoRoot = path.dirname(parentDir);
+      const devElectron =
+        platform === "darwin"
+          ? path.join(
+              repoRoot,
+              "apps",
+              "desktop-shell",
+              "node_modules",
+              "electron",
+              "dist",
+              "Electron.app",
+              "Contents",
+              "MacOS",
+              "Electron",
+            )
+          : platform === "win32"
+            ? path.join(
+                repoRoot,
+                "apps",
+                "desktop-shell",
+                "node_modules",
+                "electron",
+                "dist",
+                "electron.exe",
+              )
+            : path.join(
+                repoRoot,
+                "apps",
+                "desktop-shell",
+                "node_modules",
+                "electron",
+                "dist",
+                "electron",
+              );
+      candidates.push(devElectron, path.join(exeDir, shellName));
+    } else if (path.basename(exeDir) === "MacOS" && path.basename(parentDir) === "Contents") {
+      // macOS installer bundle: codexhost.app/Contents/MacOS/codexhost
+      candidates.push(
+        path.join(parentDir, "Helpers", "CodexHost.app", "Contents", "MacOS", "CodexHost"),
+        path.join(
+          parentDir,
+          "Resources",
+          "libexec",
+          "CodexHost.app",
+          "Contents",
+          "MacOS",
+          "CodexHost",
+        ),
+        path.join(parentDir, "Resources", "libexec", shellName),
+      );
+    } else {
+      // Standard installed layout: <root>/bin/codexhost[.exe]
+      candidates.push(
+        path.join(parentDir, "libexec", "CodexHost.app", "Contents", "MacOS", "CodexHost"),
+        path.join(parentDir, "libexec", "codexhost-shell", shellName),
+        path.join(parentDir, "libexec", shellName),
+        path.join(exeDir, shellName),
+      );
+    }
+    return candidates.some((candidate) => {
+      try {
+        return statSync(candidate).isFile();
+      } catch {
+        return false;
+      }
+    });
+  };
+
+  const findRuntimeManifestPath = (): string | undefined => {
+    const candidates: string[] = [];
+    if (
+      typeof env.CODEXHOST_SHELL_APP_DIR === "string" &&
+      path.isAbsolute(env.CODEXHOST_SHELL_APP_DIR)
+    ) {
+      candidates.push(path.resolve(env.CODEXHOST_SHELL_APP_DIR, "..", RUNTIME_MANIFEST_FILE));
+    }
+    if (launcherExecutable) {
+      const parentDir = path.dirname(path.dirname(launcherExecutable));
+      candidates.push(
+        path.join(parentDir, "app", RUNTIME_MANIFEST_FILE),
+        path.join(parentDir, "Resources", "app", RUNTIME_MANIFEST_FILE),
+      );
+    }
+    return candidates.find((candidate) => {
+      try {
+        return statSync(candidate).isFile();
+      } catch {
+        return false;
+      }
+    });
+  };
+
+  const hasReadyCachedRuntime = (hostDir: string): boolean => {
+    const runtimeCacheDir =
+      typeof env.CODEXHOST_RUNTIME_CACHE_DIR === "string" &&
+      path.isAbsolute(env.CODEXHOST_RUNTIME_CACHE_DIR)
+        ? env.CODEXHOST_RUNTIME_CACHE_DIR
+        : path.join(hostDir, "runtime");
+
+    const manifestPath = findRuntimeManifestPath();
+    if (manifestPath) {
+      const manifest = readBoundedJsonObject(manifestPath, MAX_RUNTIME_RECORD_BYTES);
+      if (
+        !manifest ||
+        manifest.schemaVersion !== 1 ||
+        !isPathToken(manifest.runtimeVersion) ||
+        !isPathToken(manifest.target) ||
+        typeof manifest.sha256 !== "string" ||
+        !/^[0-9a-fA-F]{64}$/u.test(manifest.sha256)
+      ) {
+        return false;
+      }
+      const versionDir = path.join(
+        runtimeCacheDir,
+        `electron-${manifest.runtimeVersion}-${manifest.target}`,
+      );
+      return isReadyRuntimeDirectory(versionDir, {
+        runtimeVersion: manifest.runtimeVersion,
+        sha256: manifest.sha256,
+      });
+    }
+
+    let entries;
+    try {
+      entries = readdirSync(runtimeCacheDir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith("electron-")) continue;
+      if (isReadyRuntimeDirectory(path.join(runtimeCacheDir, entry.name))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isAvailable = (): boolean =>
+    Boolean(
+      shellExecutable ||
+      hasLiveInstance() ||
+      (validHostDataDir &&
+        launcherExecutable &&
+        (hasColocatedShell() || hasReadyCachedRuntime(validHostDataDir))),
+    );
   const isWayland =
     platform === "linux" &&
     (Boolean(env.WAYLAND_DISPLAY?.trim()) ||
       env.XDG_SESSION_TYPE?.trim().toLowerCase() === "wayland");
-  const clickThroughSupported = available && !isWayland;
   const windowId = `ext-${createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 16)}`;
 
   const baseEnvironment: NodeJS.ProcessEnv = {};
@@ -391,10 +622,19 @@ export function createExtensionWindows(
   };
 
   return {
-    available,
-    clickThroughSupported,
+    get available() {
+      return isAvailable();
+    },
+    get clickThroughSupported() {
+      return isAvailable() && !isWayland;
+    },
     async open(options) {
-      if (!available || !effectiveHostDataDir) {
+      if (!isAvailable() || !effectiveHostDataDir) {
+        if (validHostDataDir && launcherExecutable && platform !== "linux") {
+          throw new Error(
+            "CodexHost Desktop Shell managed windows are unavailable: desktop runtime is not installed yet. Run `codexhost app` once to complete desktop runtime installation.",
+          );
+        }
         throw new Error("CodexHost Desktop Shell managed windows are unavailable");
       }
       let url: URL;
@@ -442,7 +682,12 @@ export function createExtensionWindows(
     },
     close,
     async showHost(route = "/") {
-      if (!available || !validHostDataDir) {
+      if (!isAvailable() || !validHostDataDir) {
+        if (validHostDataDir && launcherExecutable && platform !== "linux") {
+          throw new Error(
+            "CodexHost Desktop Shell navigation is unavailable: desktop runtime is not installed yet. Run `codexhost app` once to complete desktop runtime installation.",
+          );
+        }
         throw new Error("CodexHost Desktop Shell navigation is unavailable");
       }
       if (typeof route !== "string") {

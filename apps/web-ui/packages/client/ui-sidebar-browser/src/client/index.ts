@@ -93,8 +93,10 @@ export type {
   BrowserCarrierKind,
   BrowserFrame,
   BrowserFrameState,
+  BrowserHostUnavailableState,
   BrowserLoadError,
   BrowserPortForwardInfo,
+  BrowserRemoteHostInfo,
   BrowserSandboxControl,
   BrowserStreamMetrics,
 } from "./browser/BrowserFrame.ts";

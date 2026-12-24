@@ -1,6 +1,6 @@
 /** Confined path validation, root pinning, and TOCTOU assertions for read-only workspace files. */
 import type { BigIntStats, Stats } from "node:fs";
-import { lstat, open, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, open, opendir, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { posix, win32 } from "node:path";
 import {
   WORKSPACE_FILES_MAX_PATH_LENGTH,
@@ -13,6 +13,7 @@ export interface WorkspaceFilesFsOps {
   readonly lstat: typeof lstat;
   readonly stat: typeof stat;
   readonly open: typeof open;
+  readonly opendir?: typeof opendir | undefined;
   readonly realpath: typeof realpath;
   readonly readdir: typeof readdir;
   readonly readlink?: typeof readlink | undefined;
@@ -25,6 +26,7 @@ export const DEFAULT_WORKSPACE_FILES_FS_OPS: WorkspaceFilesFsOps = {
   lstat,
   stat,
   open,
+  opendir,
   realpath,
   readdir,
   readlink,
@@ -107,6 +109,10 @@ export function sameFileIdentity(
   right: Pick<Stats | BigIntStats, "dev" | "ino">,
 ): boolean {
   return BigInt(left.dev) === BigInt(right.dev) && BigInt(left.ino) === BigInt(right.ino);
+}
+
+export function samePlatformPath(left: string, right: string, platform: NodeJS.Platform): boolean {
+  return platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
 export function statKind(info: Stats | BigIntStats): "directory" | "symlink" | "other" | "file" {
@@ -314,12 +320,19 @@ export async function assertRootUnchanged(
   }
 }
 
+export interface PinnedPathIdentity {
+  readonly path: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
 export interface ResolvedConfinedTarget {
   readonly segments: readonly string[];
   readonly candidate: string;
   readonly realTarget: string;
   readonly relativePath: string;
   readonly finalStat: BigIntStats;
+  readonly ancestors: readonly PinnedPathIdentity[];
 }
 
 function stripWindowsExtendedPrefix(rawTarget: string, platform: NodeJS.Platform): string {
@@ -330,18 +343,27 @@ function stripWindowsExtendedPrefix(rawTarget: string, platform: NodeJS.Platform
   return rawTarget;
 }
 
+interface SegmentWalkResult {
+  readonly realTarget: string;
+  readonly ancestors: readonly PinnedPathIdentity[];
+  readonly lastSegmentStat?: BigIntStats | undefined;
+}
+
 async function resolveConfinedSegments(
   pinned: PinnedWorkspaceRoot,
   segments: readonly string[],
   displayPath: string,
   allowRoot: boolean,
   fsOps: WorkspaceFilesFsOps,
-): Promise<string> {
+): Promise<SegmentWalkResult> {
   const { realRoot, normalizedRoot, platform, pathOps } = pinned;
   let currentPath = realRoot;
+  const ancestors: PinnedPathIdentity[] = [];
+  let lastSegmentStat: BigIntStats | undefined;
 
   for (let index = 0; index < segments.length; index++) {
     const segment = segments[index] ?? "";
+    const isIntermediate = index < segments.length - 1;
     const stepPath = pathOps.join(currentPath, segment);
     if (!isPathWithinRoot(stepPath, realRoot, platform, true)) {
       workspaceFileError(
@@ -352,9 +374,9 @@ async function resolveConfinedSegments(
       );
     }
 
-    let stepStat: Stats;
+    let stepStat: BigIntStats;
     try {
-      stepStat = await fsOps.lstat(stepPath);
+      stepStat = await fsOps.lstat(stepPath, { bigint: true });
     } catch (error) {
       mapWorkspaceFsErrno(error, displayPath);
     }
@@ -395,14 +417,47 @@ async function resolveConfinedSegments(
           { path: displayPath },
         );
       }
+      if (isIntermediate) {
+        let resolvedDirStat: BigIntStats;
+        try {
+          resolvedDirStat = await fsOps.lstat(resolvedStep, { bigint: true });
+        } catch (error) {
+          mapWorkspaceFsErrno(error, displayPath);
+        }
+        if (resolvedDirStat.isSymbolicLink() || !resolvedDirStat.isDirectory()) {
+          workspaceFileError(
+            "INVALID_ARGUMENT",
+            "NOT_FOUND",
+            `No entry at "${displayPath || "."}".`,
+            { path: displayPath },
+          );
+        }
+        ancestors.push({
+          path: resolvedStep,
+          dev: BigInt(resolvedDirStat.dev),
+          ino: BigInt(resolvedDirStat.ino),
+        });
+      }
       currentPath = resolvedStep;
       continue;
     }
 
-    if (index < segments.length - 1 && !stepStat.isDirectory()) {
-      workspaceFileError("INVALID_ARGUMENT", "NOT_FOUND", `No entry at "${displayPath || "."}".`, {
-        path: displayPath,
+    if (isIntermediate) {
+      if (!stepStat.isDirectory()) {
+        workspaceFileError(
+          "INVALID_ARGUMENT",
+          "NOT_FOUND",
+          `No entry at "${displayPath || "."}".`,
+          { path: displayPath },
+        );
+      }
+      ancestors.push({
+        path: stepPath,
+        dev: BigInt(stepStat.dev),
+        ino: BigInt(stepStat.ino),
       });
+    } else {
+      lastSegmentStat = stepStat;
     }
     currentPath = stepPath;
   }
@@ -415,7 +470,24 @@ async function resolveConfinedSegments(
       { path: displayPath },
     );
   }
-  return currentPath;
+  return { realTarget: currentPath, ancestors, lastSegmentStat };
+}
+
+function samePinnedAncestors(
+  left: readonly PinnedPathIdentity[],
+  right: readonly PinnedPathIdentity[],
+  platform: NodeJS.Platform,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index];
+    const b = right[index];
+    if (!a || !b) return false;
+    if (!samePlatformPath(a.path, b.path, platform) || !sameFileIdentity(a, b)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function resolveConfinedTarget(
@@ -438,7 +510,7 @@ export async function resolveConfinedTarget(
     );
   }
 
-  const realTarget = await resolveConfinedSegments(
+  const walked = await resolveConfinedSegments(
     pinned,
     normalized.segments,
     displayPath,
@@ -446,15 +518,39 @@ export async function resolveConfinedTarget(
     fsOps,
   );
 
-  // Only inspect realTarget after prefix confinement proves it stays inside realRoot.
+  // Re-canonicalize the full target path to catch ancestor swaps occurring after intermediate lstat.
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = await fsOps.realpath(walked.realTarget);
+  } catch (error) {
+    mapWorkspaceFsErrno(error, displayPath);
+  }
+  if (!isPathWithinRoot(canonicalTarget, realRoot, platform, allowRoot)) {
+    workspaceFileError(
+      "FORBIDDEN",
+      "OUTSIDE_WORKSPACE",
+      "Path resolves outside the authorized workspace root.",
+      { path: displayPath },
+    );
+  }
+  if (!samePlatformPath(canonicalTarget, walked.realTarget, platform)) {
+    workspaceFileError("CONFLICT", "CONCURRENT_CHANGE", "Entry changed while resolving.", {
+      path: displayPath,
+    });
+  }
+
+  // Only inspect canonicalTarget after full-path canonicalization proves it stays inside realRoot.
   let finalStat: BigIntStats;
   try {
-    finalStat = await fsOps.lstat(realTarget, { bigint: true });
+    finalStat = await fsOps.lstat(canonicalTarget, { bigint: true });
   } catch (error) {
     mapWorkspaceFsErrno(error, displayPath);
   }
 
-  if (finalStat.isSymbolicLink()) {
+  if (
+    finalStat.isSymbolicLink() ||
+    (walked.lastSegmentStat !== undefined && !sameFileIdentity(finalStat, walked.lastSegmentStat))
+  ) {
     workspaceFileError("CONFLICT", "CONCURRENT_CHANGE", "Entry changed while resolving.", {
       path: displayPath,
     });
@@ -463,9 +559,10 @@ export async function resolveConfinedTarget(
   return {
     segments: normalized.segments,
     candidate,
-    realTarget,
+    realTarget: canonicalTarget,
     relativePath: displayPath,
     finalStat,
+    ancestors: walked.ancestors,
   };
 }
 
@@ -474,11 +571,12 @@ export async function assertTargetStillConfined(
   target: ResolvedConfinedTarget,
   allowRoot: boolean,
   fsOps: WorkspaceFilesFsOps,
+  expectedStat?: Pick<BigIntStats, "dev" | "ino">,
 ): Promise<void> {
   await assertRootUnchanged(pinned, fsOps);
-  let currentReal: string;
+  let walked: SegmentWalkResult;
   try {
-    currentReal = await resolveConfinedSegments(
+    walked = await resolveConfinedSegments(
       pinned,
       target.segments,
       target.relativePath,
@@ -493,7 +591,38 @@ export async function assertTargetStillConfined(
       path: target.relativePath,
     });
   }
-  if (currentReal !== target.realTarget) {
+  if (
+    !samePlatformPath(walked.realTarget, target.realTarget, pinned.platform) ||
+    !samePinnedAncestors(walked.ancestors, target.ancestors, pinned.platform)
+  ) {
+    workspaceFileError("CONFLICT", "CONCURRENT_CHANGE", "Target changed during the operation.", {
+      path: target.relativePath,
+    });
+  }
+
+  let currentCanonical: string;
+  let currentStat: BigIntStats;
+  try {
+    currentCanonical = await fsOps.realpath(walked.realTarget);
+    currentStat = await fsOps.lstat(currentCanonical, { bigint: true });
+  } catch {
+    workspaceFileError("CONFLICT", "CONCURRENT_CHANGE", "Target changed during the operation.", {
+      path: target.relativePath,
+    });
+  }
+  if (!isPathWithinRoot(currentCanonical, pinned.realRoot, pinned.platform, allowRoot)) {
+    workspaceFileError(
+      "FORBIDDEN",
+      "OUTSIDE_WORKSPACE",
+      "Path resolves outside the authorized workspace root.",
+      { path: target.relativePath },
+    );
+  }
+  if (
+    !samePlatformPath(currentCanonical, target.realTarget, pinned.platform) ||
+    currentStat.isSymbolicLink() ||
+    !sameFileIdentity(currentStat, expectedStat ?? target.finalStat)
+  ) {
     workspaceFileError("CONFLICT", "CONCURRENT_CHANGE", "Target changed during the operation.", {
       path: target.relativePath,
     });

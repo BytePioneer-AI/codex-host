@@ -69,6 +69,7 @@ import {
 } from "./peer-history-recovery.ts";
 import { translateContentTextParts, translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import { RemotePeerAttachments, type PeerAttachmentEndpoint } from "./remote-peer-attachments.ts";
+import { toBase64AttachmentResponse } from "./session-attachment-http.ts";
 import { isDesktopSshHost, type DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { DesktopSshUploads } from "./desktop-ssh-uploads.ts";
 import type { WebFileRef } from "./web-files.ts";
@@ -970,6 +971,39 @@ export class RemoteSessions {
       for (const [key, value] of Object.entries(summary.projections.values))
         if (!keys || keys.includes(key))
           sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
+  }
+  async readAttachmentBytes(id: string, attachmentId: string) {
+    if (this.closed) throw new RpcError("remote/offline", "Remote session gateway is closed");
+    const draft = this.drafts.get(id);
+    if (draft) {
+      draft.lastUsed = Date.now();
+      if (!draft.canonicalId)
+        throw new RpcError("remote/unsupported", "This operation needs a submitted remote Thread.");
+      id = draft.canonicalId;
+    }
+    return this.readCanonicalAttachmentBytes(id, attachmentId);
+  }
+  private async readCanonicalAttachmentBytes(id: string, attachmentId: string) {
+    const identity = remoteSessionIdentity(id);
+    if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
+    if (
+      !identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) &&
+      !this.usesSshFiles(identity.hostId)
+    ) {
+      throw new RpcError("remote/unsupported", "This operation is unavailable for remote Threads");
+    }
+    if (!attachmentId) {
+      throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");
+    }
+    const peer = await this.fileEndpoint(identity.hostId, identity.threadId);
+    if (!this.attachments.supported(peer)) {
+      throw new RpcError(
+        "remote/attachments-unsupported",
+        "Remote peer does not support attachments.",
+      );
+    }
+    const view = this.entries.get(id)?.view ?? (await this.read(id));
+    return this.attachments.readAttachmentBytes(peer, view, identity.threadId, attachmentId);
   }
   async uploadFile(
     id: string,
@@ -4763,30 +4797,8 @@ export class RemoteSessions {
         : source.inspectThreadCommands(identity.threadId);
     }
     if (method === "session/attachment") {
-      const identity = remoteSessionIdentity(id);
-      if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
-      if (
-        !identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) &&
-        !this.usesSshFiles(identity.hostId)
-      ) {
-        throw new RpcError(
-          "remote/unsupported",
-          "This operation is unavailable for remote Threads",
-        );
-      }
       const attachmentId = typeof request.attachmentId === "string" ? request.attachmentId : "";
-      if (!attachmentId) {
-        throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");
-      }
-      const peer = await this.fileEndpoint(identity.hostId, identity.threadId);
-      if (!this.attachments.supported(peer)) {
-        throw new RpcError(
-          "remote/attachments-unsupported",
-          "Remote peer does not support attachments.",
-        );
-      }
-      const view = this.entries.get(id)?.view ?? (await this.read(id));
-      return this.attachments.readAttachment(peer, view, identity.threadId, attachmentId);
+      return toBase64AttachmentResponse(await this.readCanonicalAttachmentBytes(id, attachmentId));
     }
     if (method === "session/prompt") {
       const identity = remoteSessionIdentity(id);

@@ -117,6 +117,49 @@ export function downgradeCodexApprovalPolicy(result: unknown): string | undefine
   );
 }
 
+export function needsNativePermissionRequirements(settings: JsonObject, current: unknown): boolean {
+  return (
+    (settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+      settings.approvalPolicy === "never") ||
+    ((settings.permissions === CODEX_WORKSPACE_PROFILE ||
+      settings.permissions === CODEX_READ_ONLY_PROFILE) &&
+      settings.approvalPolicy === undefined &&
+      record(current) &&
+      current.approvalPolicy === "never")
+  );
+}
+
+export function resolveNativePermissionUpdateSettings(
+  settings: JsonObject,
+  current: unknown,
+  requirementsResult: unknown,
+): { readonly settings: JsonObject; readonly autoFullAccessNever: boolean } {
+  let effective: JsonObject = { ...settings };
+  let autoFullAccessNever = false;
+  if (
+    effective.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+    effective.approvalPolicy === "never"
+  ) {
+    if (canUseCodexApprovalPolicy(requirementsResult, "never")) {
+      autoFullAccessNever = true;
+    } else {
+      delete effective.approvalPolicy;
+    }
+  } else if (
+    (effective.permissions === CODEX_WORKSPACE_PROFILE ||
+      effective.permissions === CODEX_READ_ONLY_PROFILE) &&
+    effective.approvalPolicy === undefined &&
+    record(current) &&
+    current.approvalPolicy === "never"
+  ) {
+    const downgraded = downgradeCodexApprovalPolicy(requirementsResult);
+    if (downgraded !== undefined) {
+      effective = { ...effective, approvalPolicy: downgraded };
+    }
+  }
+  return { settings: effective, autoFullAccessNever };
+}
+
 export function canSelectCodexApproveForMe(result: unknown): boolean {
   if (!record(result)) return false;
   const requirements = result.requirements;

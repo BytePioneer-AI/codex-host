@@ -31,6 +31,7 @@ import { packGroupContextWithImages } from "../src/group-context-packer.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   officialDelegationPermissionSettings,
+  startOfficialDelegationThread,
   validateScheduleWorkingDirectory,
 } from "../src/schedule-host-bridge.js";
 import { ScheduleEngine } from "../src/schedule-engine.js";
@@ -1052,7 +1053,7 @@ describe("ScheduleEngine & delivery integration", () => {
         }),
       ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 
-      // Verify official permission preset mapping (including :codexhost-approve-for-me)
+      // Verify official permission preset mapping (including :danger-full-access and :codexhost-approve-for-me)
       expect(officialDelegationPermissionSettings(undefined)).toEqual({
         approvalPolicy: "never",
         sandbox: "danger-full-access",
@@ -1060,10 +1061,104 @@ describe("ScheduleEngine & delivery integration", () => {
       expect(officialDelegationPermissionSettings(":workspace")).toEqual({
         permissions: ":workspace",
       });
+      expect(officialDelegationPermissionSettings(":danger-full-access")).toEqual({
+        permissions: ":danger-full-access",
+        approvalPolicy: "never",
+      });
+      expect(
+        officialDelegationPermissionSettings(":danger-full-access", { allowNeverApproval: false }),
+      ).toEqual({
+        permissions: ":danger-full-access",
+      });
       expect(officialDelegationPermissionSettings(":codexhost-approve-for-me")).toMatchObject({
         permissions: ":workspace",
         approvalPolicy: "on-request",
       });
+
+      const allowedStartCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      await startOfficialDelegationThread(
+        async (method, params) => {
+          allowedStartCalls.push({ method, params });
+          if (method === "configRequirements/read") {
+            return {
+              result: { requirements: { allowedApprovalPolicies: ["on-request", "never"] } },
+            };
+          }
+          return { result: { thread: { id: "t-allow" } } };
+        },
+        { cwd: validDir, ephemeral: false },
+        ":danger-full-access",
+      );
+      expect(allowedStartCalls).toEqual([
+        { method: "configRequirements/read", params: {} },
+        {
+          method: "thread/start",
+          params: {
+            cwd: validDir,
+            ephemeral: false,
+            permissions: ":danger-full-access",
+            approvalPolicy: "never",
+          },
+        },
+      ]);
+
+      const blockedStartCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      await startOfficialDelegationThread(
+        async (method, params) => {
+          blockedStartCalls.push({ method, params });
+          if (method === "configRequirements/read") {
+            return { result: { requirements: { allowedApprovalPolicies: ["on-request"] } } };
+          }
+          return { result: { thread: { id: "t-block" } } };
+        },
+        { cwd: validDir, ephemeral: false },
+        ":danger-full-access",
+      );
+      expect(blockedStartCalls).toEqual([
+        { method: "configRequirements/read", params: {} },
+        {
+          method: "thread/start",
+          params: {
+            cwd: validDir,
+            ephemeral: false,
+            permissions: ":danger-full-access",
+          },
+        },
+      ]);
+
+      const retryStartCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      await startOfficialDelegationThread(
+        async (method, params) => {
+          retryStartCalls.push({ method, params });
+          if (method === "configRequirements/read") return { result: { requirements: null } };
+          if (params.approvalPolicy === "never") {
+            return { error: { code: -32602, message: "approvalPolicy never is not allowed" } };
+          }
+          return { result: { thread: { id: "t-retry" } } };
+        },
+        { cwd: validDir, ephemeral: false },
+        ":danger-full-access",
+      );
+      expect(retryStartCalls).toEqual([
+        { method: "configRequirements/read", params: {} },
+        {
+          method: "thread/start",
+          params: {
+            cwd: validDir,
+            ephemeral: false,
+            permissions: ":danger-full-access",
+            approvalPolicy: "never",
+          },
+        },
+        {
+          method: "thread/start",
+          params: {
+            cwd: validDir,
+            ephemeral: false,
+            permissions: ":danger-full-access",
+          },
+        },
+      ]);
     } finally {
       engine.close();
       await store.close();

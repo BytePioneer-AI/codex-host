@@ -196,7 +196,7 @@ import {
   createHostScheduleEngine,
   dispatchProxiedOrLocalControlRequest,
   ensureOfficialThreadSubscribedForSend,
-  officialDelegationPermissionSettings,
+  startOfficialDelegationThread,
 } from "./schedule-host-bridge.js";
 import { handleScheduleRequest } from "./schedule-requests.js";
 import { handleSharedHostNotification } from "./shared-host-notifications.js";
@@ -599,14 +599,14 @@ import {
 } from "./projectless-workspace.js";
 import {
   canSelectCodexApproveForMe,
-  canUseCodexApprovalPolicy,
   CODEX_APPROVE_FOR_ME_MODE,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_READ_ONLY_PROFILE,
   CODEX_WORKSPACE_PROFILE,
-  downgradeCodexApprovalPolicy,
   isAutomaticCodexReviewer,
   nativePermissionSettingsForMode,
+  needsNativePermissionRequirements,
+  resolveNativePermissionUpdateSettings,
 } from "./codex-runtime/native-permission-presets.js";
 import {
   nativeThreadConfiguration,
@@ -7100,15 +7100,18 @@ export class AppServerHost {
     const { model, thinkingOptionId } = selection;
     const nativeSelection = model ? officialCodexModelSelection(model) : undefined;
     const cwd = path.resolve(input.cwd);
-    const started = await this.#requestOfficial("thread/start", {
-      cwd,
-      ...(parent.projectId ? { projectId: parent.projectId } : {}),
-      ...nativeSelection,
-      ...officialDelegationPermissionSettings(input.permissionModeId),
-      ephemeral: false,
-      historyMode: "paginated",
-      ...(role ? { developerInstructions: roleInstructions(role) } : {}),
-    });
+    const started = await startOfficialDelegationThread(
+      (method, params) => this.#requestOfficial(method, params),
+      {
+        cwd,
+        ...(parent.projectId ? { projectId: parent.projectId } : {}),
+        ...nativeSelection,
+        ephemeral: false,
+        historyMode: "paginated",
+        ...(role ? { developerInstructions: roleInstructions(role) } : {}),
+      },
+      input.permissionModeId,
+    );
     const startedResult = isRecord(started.result) ? started.result : null;
     const thread = startedResult && isRecord(startedResult.thread) ? startedResult.thread : null;
     const threadId = thread && typeof thread.id === "string" ? thread.id : null;
@@ -10853,42 +10856,15 @@ export class AppServerHost {
         settings.approvalsReviewer === undefined &&
         isRecord(resumed.result) &&
         isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
-      const needsRequirementsCheck =
-        (settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
-          settings.approvalPolicy === "never") ||
-        ((settings.permissions === CODEX_WORKSPACE_PROFILE ||
-          settings.permissions === CODEX_READ_ONLY_PROFILE) &&
-          settings.approvalPolicy === undefined &&
-          isRecord(resumed.result) &&
-          resumed.result.approvalPolicy === "never");
-      const requirements = needsRequirementsCheck
+      const requirements = needsNativePermissionRequirements(settings, resumed.result)
         ? await this.#requestOfficial("configRequirements/read", {}).catch(() => undefined)
         : undefined;
-      let effectiveSettings: JsonObject = useUserReviewer
-        ? { ...settings, approvalsReviewer: "user" }
-        : { ...settings };
-      let autoFullAccessNever = false;
-      if (
-        effectiveSettings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
-        effectiveSettings.approvalPolicy === "never"
-      ) {
-        if (canUseCodexApprovalPolicy(requirements?.result, "never")) {
-          autoFullAccessNever = true;
-        } else {
-          delete effectiveSettings.approvalPolicy;
-        }
-      } else if (
-        (effectiveSettings.permissions === CODEX_WORKSPACE_PROFILE ||
-          effectiveSettings.permissions === CODEX_READ_ONLY_PROFILE) &&
-        effectiveSettings.approvalPolicy === undefined &&
-        isRecord(resumed.result) &&
-        resumed.result.approvalPolicy === "never"
-      ) {
-        const downgradedPolicy = downgradeCodexApprovalPolicy(requirements?.result);
-        if (downgradedPolicy !== undefined) {
-          effectiveSettings = { ...effectiveSettings, approvalPolicy: downgradedPolicy };
-        }
-      }
+      const { settings: effectiveSettings, autoFullAccessNever } =
+        resolveNativePermissionUpdateSettings(
+          useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
+          resumed.result,
+          requirements?.result,
+        );
       let applied: JsonObject;
       try {
         applied = await updateNativeThreadSettings(

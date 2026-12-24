@@ -23,7 +23,8 @@ import type { BrowserInjected } from "../browser/BrowserController.ts";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
-import { getSidebarCookieImportBridge } from "../tauri/bridge.ts";
+import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
+import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
@@ -94,6 +95,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const viewportId = useId();
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
+  const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
+  const [cookieRefreshVersion, setCookieRefreshVersion] = useState(0);
   const cookieImportBridge = getSidebarCookieImportBridge();
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
@@ -126,6 +129,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
+  };
+  const handleOpenBatchImport = (): void => {
+    setCookieModalOffer(null);
+    setCookieImportOpen(true);
+  };
+  const handleOpenSingleOffer = (offer: SidebarBrowserCookieOffer): void => {
+    setCookieModalOffer(offer);
+    setCookieImportOpen(true);
+  };
+  const handleCookieChanged = (): void => {
+    setCookieRefreshVersion((value) => value + 1);
   };
 
   return (
@@ -186,6 +200,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
           />
           {unknown && <span className={css.addressChanged}>{t("address.changed")}</span>}
+          <AddressBarSignInChip
+            bridge={cookieImportBridge}
+            url={externalUrl}
+            unknown={unknown}
+            refreshVersion={cookieRefreshVersion}
+            onOpenOffer={handleOpenSingleOffer}
+            t={t}
+          />
           <button
             type="submit"
             className={[css.tool, css.addressGo].join(" ")}
@@ -217,9 +239,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               type="button"
               className={css.tool}
               aria-label={t("cookieImport.action")}
-              onClick={() => {
-                setCookieImportOpen(true);
-              }}
+              onClick={handleOpenBatchImport}
             >
               <KeyRound size={14} strokeWidth={1.7} aria-hidden="true" />
             </button>
@@ -316,7 +336,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           (target === undefined || frame.loading) &&
           error === undefined && (
             <div className={css.placeholder}>
-              <div className={css.start}>{t(target === undefined ? "start" : "loading")}</div>
+              <div className={css.start}>
+                <p className={css.startText}>{t(target === undefined ? "start" : "loading")}</p>
+                {target === undefined && cookieImportBridge !== undefined && (
+                  <BrowserEmptySignInOffer
+                    bridge={cookieImportBridge}
+                    refreshVersion={cookieRefreshVersion}
+                    onOpenModal={handleOpenBatchImport}
+                    t={t}
+                  />
+                )}
+              </div>
             </div>
           )}
       </div>
@@ -329,11 +359,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           }}
           bridge={cookieImportBridge}
           currentUrl={externalUrl}
+          initialOffer={cookieModalOffer}
           onImported={(importedSites) => {
             if (extractSiteFromUrl(externalUrl, importedSites) !== undefined) {
               reload(tab.id);
             }
           }}
+          onChanged={handleCookieChanged}
           t={t}
         />
       )}

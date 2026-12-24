@@ -1,14 +1,6 @@
 /** Presentational panels for the sidebar browser cookie import & management modal. */
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
-  Info,
-  Loader2,
-  ShieldAlert,
-  Trash2,
-} from "lucide-react";
+import { AlertCircle, ChevronDown, Info, ShieldAlert, Trash2 } from "lucide-react";
 import {
   Button,
   Checkbox,
@@ -32,6 +24,7 @@ import type {
   SidebarCookieSourceUnavailableReason,
 } from "../tauri/bridge.ts";
 import type { OrderedCookieSiteGroups } from "./cookie-import-helpers.ts";
+import { ImportStatusBanner } from "./CookieImportQuickPanel.tsx";
 import css from "./CookieImportModal.module.css";
 
 export type CookieImportTranslator = PropsLocale<"sidebarBrowser">["t"];
@@ -148,122 +141,6 @@ function SkeletonRows({ count }: { readonly count: number }): ReactNode {
           <Skeleton width={88} height={14} radius="var(--dsw-radius-xs)" />
         </div>
       ))}
-    </div>
-  );
-}
-
-interface ImportStatusBannerProps {
-  readonly importing: boolean;
-  readonly requiresKeychain: boolean;
-  readonly importResult: SidebarBrowserImportRunResult | null;
-  readonly t: CookieImportTranslator;
-}
-
-function ImportStatusBanner({
-  importing,
-  requiresKeychain,
-  importResult,
-  t,
-}: ImportStatusBannerProps): ReactNode {
-  if (importing) {
-    return (
-      <div className={`${css.banner} ${css.bannerNeutral}`} role="status">
-        <div className={css.bannerBody}>
-          <Loader2
-            size={14}
-            strokeWidth={ICON_STROKE}
-            className={`${css.bannerIcon} ${css.spinner}`}
-            aria-hidden="true"
-          />
-          <p className={css.bannerText}>
-            {requiresKeychain
-              ? t("cookieImport.status.importingKeychain")
-              : t("cookieImport.status.importing")}
-          </p>
-        </div>
-      </div>
-    );
-  }
-  if (importResult === null) return null;
-  if (importResult.status === "imported") {
-    const text =
-      importResult.failedSites.length > 0
-        ? t("cookieImport.status.importedPartial", {
-            sites: String(importResult.importedSites.length),
-            cookies: String(importResult.importedCookieCount),
-            failed: String(importResult.failedSites.length),
-          })
-        : t("cookieImport.status.imported", {
-            sites: String(importResult.importedSites.length),
-            cookies: String(importResult.importedCookieCount),
-          });
-    return (
-      <div className={`${css.banner} ${css.bannerSuccess}`} role="status">
-        <div className={css.bannerBody}>
-          <CheckCircle2
-            size={14}
-            strokeWidth={ICON_STROKE}
-            className={css.bannerIcon}
-            aria-hidden="true"
-          />
-          <p className={css.bannerText}>{text}</p>
-        </div>
-      </div>
-    );
-  }
-  if (importResult.status === "keychain_denied" || importResult.status === "keychain_not_found") {
-    return (
-      <div className={`${css.banner} ${css.bannerWarning}`} role="alert">
-        <div className={css.bannerBody}>
-          <ShieldAlert
-            size={14}
-            strokeWidth={ICON_STROKE}
-            className={css.bannerIcon}
-            aria-hidden="true"
-          />
-          <p className={css.bannerText}>
-            {t(
-              importResult.status === "keychain_denied"
-                ? "cookieImport.status.keychainDenied"
-                : "cookieImport.status.keychainNotFound",
-            )}
-          </p>
-        </div>
-      </div>
-    );
-  }
-  if (importResult.status === "cancelled" || importResult.status === "empty") {
-    return (
-      <div className={`${css.banner} ${css.bannerNeutral}`} role="status">
-        <div className={css.bannerBody}>
-          <Info size={14} strokeWidth={ICON_STROKE} className={css.bannerIcon} aria-hidden="true" />
-          <p className={css.bannerText}>
-            {t(
-              importResult.status === "cancelled"
-                ? "cookieImport.status.cancelled"
-                : "cookieImport.status.empty",
-            )}
-          </p>
-        </div>
-      </div>
-    );
-  }
-  const detail = importResult.message?.trim();
-  return (
-    <div className={`${css.banner} ${css.bannerError}`} role="alert">
-      <div className={css.bannerBody}>
-        <AlertCircle
-          size={14}
-          strokeWidth={ICON_STROKE}
-          className={css.bannerIcon}
-          aria-hidden="true"
-        />
-        <p className={css.bannerText}>
-          {detail
-            ? t("cookieImport.status.failedDetail", { message: detail })
-            : t("cookieImport.status.failed")}
-        </p>
-      </div>
     </div>
   );
 }

@@ -3,6 +3,8 @@ import {
   getSidebarCookieImportBridge,
   getTauriSidebarBrowserBridge,
   type SidebarBrowserCookieImportBridge,
+  type SidebarBrowserCookieOffer,
+  type SidebarCookieBrowserSource,
   type SidebarCookieSiteSummary,
   type TauriSidebarBrowserBridge,
 } from "../src/client/tauri/bridge.ts";
@@ -10,6 +12,8 @@ import {
   buildInitialSelection,
   extractSiteFromUrl,
   orderSitesForDisplay,
+  pickPreferredBrowserSource,
+  shortBrowserLabel,
 } from "../src/client/view/cookie-import-helpers.ts";
 
 function makeBaseBridge(
@@ -109,6 +113,94 @@ describe("sidebar browser cookie import bridge", () => {
 
     await resolved?.navigate("tab-1", "https://github.com");
     expect(incompleteBridge.navigate).toHaveBeenCalledWith("tab-1", "https://github.com");
+  });
+
+  it("preserves optional findOffer when provided as a function and degrades cleanly otherwise", async () => {
+    const sampleOffer: SidebarBrowserCookieOffer = {
+      site: "github.com",
+      browserId: "chrome",
+      browserLabel: "Google Chrome",
+      profileId: "Default",
+      profileName: "Default",
+      requiresKeychain: true,
+      cookieCount: 8,
+    };
+    const withFindOffer: SidebarBrowserCookieImportBridge = {
+      ...makeCookieImportBridge(),
+      findOffer: vi.fn(async () => sampleOffer),
+    };
+    const hostWithOffer = {
+      location: { hostname: "127.0.0.1" },
+      __codexhostShell: { sidebarBrowser: makeBaseBridge(withFindOffer) },
+    };
+    const resolvedWithOffer = getSidebarCookieImportBridge(hostWithOffer);
+    expect(resolvedWithOffer).toBe(withFindOffer);
+    await expect(resolvedWithOffer?.findOffer?.("https://github.com/org/repo")).resolves.toEqual(
+      sampleOffer,
+    );
+
+    const invalidFindOffer = {
+      ...makeCookieImportBridge(),
+      findOffer: "not-a-function",
+    } as unknown as Partial<SidebarBrowserCookieImportBridge>;
+    const hostInvalidOffer = {
+      location: { hostname: "127.0.0.1" },
+      __codexhostShell: { sidebarBrowser: makeBaseBridge(invalidFindOffer) },
+    };
+    const resolvedInvalid = getSidebarCookieImportBridge(hostInvalidOffer);
+    expect(resolvedInvalid).toBeDefined();
+    expect(resolvedInvalid?.findOffer).toBeUndefined();
+    await expect(resolvedInvalid?.listImported()).resolves.toEqual([]);
+
+    const incompleteWithOffer = makeBaseBridge({
+      findOffer: vi.fn(async () => sampleOffer),
+    });
+    const hostIncomplete = {
+      location: { hostname: "127.0.0.1" },
+      __codexhostShell: { sidebarBrowser: incompleteWithOffer },
+    };
+    expect(getSidebarCookieImportBridge(hostIncomplete)).toBeUndefined();
+  });
+});
+
+describe("shortBrowserLabel and pickPreferredBrowserSource", () => {
+  it("shortens verbose browser names while preserving concise labels", () => {
+    expect(shortBrowserLabel("Google Chrome")).toBe("Chrome");
+    expect(shortBrowserLabel("  Google Chrome  ")).toBe("Chrome");
+    expect(shortBrowserLabel("Microsoft Edge")).toBe("Edge");
+    expect(shortBrowserLabel("Firefox")).toBe("Firefox");
+    expect(shortBrowserLabel("Arc")).toBe("Arc");
+  });
+
+  it("prefers the first available browser with profiles, then falls back to the first source", () => {
+    const unavailableChrome: SidebarCookieBrowserSource = {
+      browserId: "chrome",
+      label: "Google Chrome",
+      available: false,
+      requiresKeychain: false,
+      unavailableReason: "windows_locked",
+      profiles: [],
+    };
+    const emptyArc: SidebarCookieBrowserSource = {
+      browserId: "arc",
+      label: "Arc",
+      available: true,
+      requiresKeychain: true,
+      profiles: [],
+    };
+    const readyFirefox: SidebarCookieBrowserSource = {
+      browserId: "firefox",
+      label: "Firefox",
+      available: true,
+      requiresKeychain: false,
+      profiles: [{ id: "default-release", name: "Default", isDefault: true }],
+    };
+
+    expect(pickPreferredBrowserSource([])).toBeUndefined();
+    expect(pickPreferredBrowserSource([unavailableChrome, emptyArc, readyFirefox])).toBe(
+      readyFirefox,
+    );
+    expect(pickPreferredBrowserSource([unavailableChrome, emptyArc])).toBe(unavailableChrome);
   });
 });
 

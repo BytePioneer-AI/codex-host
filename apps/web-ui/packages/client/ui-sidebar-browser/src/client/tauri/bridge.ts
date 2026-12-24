@@ -97,6 +97,16 @@ export interface SidebarBrowserImportedSiteRecord {
   readonly cookieCount: number;
 }
 
+export interface SidebarBrowserCookieOffer {
+  readonly site: string;
+  readonly browserId: SidebarCookieBrowserId;
+  readonly browserLabel: string;
+  readonly profileId: string;
+  readonly profileName: string;
+  readonly requiresKeychain: boolean;
+  readonly cookieCount: number;
+}
+
 export interface SidebarBrowserCookieImportBridge {
   listSources(): Promise<SidebarBrowserImportSourcesResult>;
   listSites(
@@ -111,6 +121,7 @@ export interface SidebarBrowserCookieImportBridge {
   cancel(): Promise<void>;
   listImported(): Promise<readonly SidebarBrowserImportedSiteRecord[]>;
   removeImportedSite(site: string): Promise<readonly SidebarBrowserImportedSiteRecord[]>;
+  findOffer?(url: string): Promise<SidebarBrowserCookieOffer | null>;
 }
 
 /** Privileged bridge exposed only on the main CodexHost Web page by `init_script.js`. */
@@ -174,8 +185,32 @@ export function getTauriSidebarBrowserBridge(
   ) {
     return undefined;
   }
-  if (bridge.cookieImport === undefined || isCompleteCookieImportBridge(bridge.cookieImport)) {
+  if (bridge.cookieImport === undefined) {
     return bridge as TauriSidebarBrowserBridge;
+  }
+  if (isCompleteCookieImportBridge(bridge.cookieImport)) {
+    const rawFindOffer = (bridge.cookieImport as { readonly findOffer?: unknown }).findOffer;
+    if (rawFindOffer === undefined || typeof rawFindOffer === "function") {
+      return bridge as TauriSidebarBrowserBridge;
+    }
+    const cookieImport = bridge.cookieImport;
+    return {
+      version: bridge.version,
+      ensure: bridge.ensure.bind(bridge),
+      navigate: bridge.navigate.bind(bridge),
+      setBounds: bridge.setBounds.bind(bridge),
+      navAction: bridge.navAction.bind(bridge),
+      close: bridge.close.bind(bridge),
+      subscribe: bridge.subscribe.bind(bridge),
+      cookieImport: {
+        listSources: cookieImport.listSources.bind(cookieImport),
+        listSites: cookieImport.listSites.bind(cookieImport),
+        importSites: cookieImport.importSites.bind(cookieImport),
+        cancel: cookieImport.cancel.bind(cookieImport),
+        listImported: cookieImport.listImported.bind(cookieImport),
+        removeImportedSite: cookieImport.removeImportedSite.bind(cookieImport),
+      },
+    };
   }
   return {
     version: bridge.version,

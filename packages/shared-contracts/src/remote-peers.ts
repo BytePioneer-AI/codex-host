@@ -110,6 +110,40 @@ export const remotePeerSshSummarySchema = z.object({
 });
 export type RemotePeerSshSummary = z.infer<typeof remotePeerSshSummarySchema>;
 
+export const remotePeerEditableSshSchema = z.object({
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  user: z.string().min(1).max(128).optional(),
+  identityFile: z.string().min(1).max(1024).optional(),
+  authMode: remotePeerSshAuthModeSchema,
+  remoteDataDir: z.string().min(1).max(1024).optional(),
+  keyInstalled: z.boolean().optional(),
+  managedIdentityFile: z.string().min(1).max(1024).optional(),
+  sshIntroduced: z.boolean().optional(),
+});
+export type RemotePeerEditableSsh = z.infer<typeof remotePeerEditableSshSchema>;
+
+export const remotePeerEditableResultSchema = z.object({
+  peerId: remotePeerIdSchema,
+  transportKind: remotePeerTransportKindSchema,
+  connectionUrl: z.string().min(1).max(4096).optional(),
+  origin: z.string().min(1).max(2048).optional(),
+  token: z.string().min(1).max(2048).optional(),
+  relayV2: remotePeerRelayV2ConfigSchema.optional(),
+  ssh: remotePeerEditableSshSchema.optional(),
+});
+export type RemotePeerEditableResult = z.infer<typeof remotePeerEditableResultSchema>;
+
+export const remotePeerSshUpdateSchema = z.object({
+  host: z.string().trim().min(1).max(255).optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  user: z.string().trim().max(128).nullable().optional(),
+  identityFile: z.string().trim().max(1024).nullable().optional(),
+  authMode: remotePeerSshAuthModeSchema.optional(),
+  remoteDataDir: z.string().trim().max(1024).nullable().optional(),
+});
+export type RemotePeerSshUpdate = z.infer<typeof remotePeerSshUpdateSchema>;
+
 export const remotePeerColorSchema = z.enum(REMOTE_PEER_COLORS);
 
 export const remotePeerStateSchema = z.enum([
@@ -472,6 +506,10 @@ export const remotePeerUpdateParamsSchema = z.object({
   origin: z.string().min(1).max(2048).optional(),
   token: z.string().min(1).max(2048).optional(),
   enabled: z.boolean().optional(),
+  ssh: remotePeerSshUpdateSchema.optional(),
+  password: z.string().max(1024).optional(),
+  installAuthorizedKey: z.boolean().optional(),
+  sessionId: z.string().min(1).max(128).optional(),
 });
 export type RemotePeerUpdateParams = z.infer<typeof remotePeerUpdateParamsSchema>;
 

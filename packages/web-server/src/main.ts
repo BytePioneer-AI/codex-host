@@ -50,6 +50,7 @@ import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
+import { createWebAccountServices, registerAccountAndSyncRpc } from "./account-rpc.ts";
 import {
   autostartState,
   registerBackgroundControls,
@@ -1559,12 +1560,17 @@ const server = createWebServer((request, response) => {
   });
 });
 
+const accountServices = createWebAccountServices({ data, displayDirectory, events, settings });
+registerAccountAndSyncRpc(rpc, accountServices);
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,
   peerId: localPeerNodeId,
   accessTokens,
+  getRelayToken: () => accountServices.accountClient.currentRelayToken(),
 });
+accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
+accountServices.accountClient.start();
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
@@ -1708,6 +1714,7 @@ function shutdown(exitCode = 0): Promise<void> {
       peerPortForwardClient.close();
       peerPortForwardServer.close();
       peerManager.close();
+      accountServices.accountClient.close();
       relay.close();
       shellReload?.close();
       accessTokens?.close();

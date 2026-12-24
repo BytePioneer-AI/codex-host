@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -89,6 +90,7 @@ describe("loopback endpoint and origin rules", () => {
     expect(isDownloadUrlPermitted(origin, "blob:https://evil.com/uuid")).toBe(false);
     expect(isDownloadUrlPermitted(origin, "file:///etc/passwd")).toBe(false);
     expect(isDownloadUrlPermitted(origin, "http://u:p@127.0.0.1:4455/file")).toBe(false);
+    expect(isDownloadUrlPermitted("codexhost://app", "data:image/png;base64,AAAA")).toBe(false);
   });
 });
 
@@ -295,6 +297,101 @@ describe("streaming download controller", () => {
     ).rejects.toThrow(/concurrent/);
     controller.cancelAll();
     await waitForPhase("one", ["cancelled"]);
+  });
+
+  it("handles will-download fallback for local HomeWeb, silent remote hosts, null-origin data: blocking, and concurrent tracking", () => {
+    const controller = createController();
+    const session = new EventEmitter();
+
+    class FakeDownloadItem extends EventEmitter {
+      savePath = "";
+      constructor(
+        private readonly url: string,
+        private readonly filename: string,
+        private readonly receivedBytes = 128,
+      ) {
+        super();
+      }
+      getURL() {
+        return this.url;
+      }
+      getFilename() {
+        return this.filename;
+      }
+      setSavePath(target: string) {
+        this.savePath = target;
+      }
+      getSavePath() {
+        return this.savePath;
+      }
+      getReceivedBytes() {
+        return this.receivedBytes;
+      }
+    }
+
+    const homeWc = { id: 1 };
+    const remoteWc = { id: 2 };
+    const previewWc = { id: 3 };
+    const detach = controller.attachSessionFallback(
+      session as never,
+      (wc) => {
+        if ((wc as unknown) === homeWc) return "http://127.0.0.1:4455";
+        if ((wc as unknown) === remoteWc) return "https://remote.example.com";
+        return null;
+      },
+      (wc) => (wc as unknown) === homeWc,
+    );
+
+    try {
+      // 1. Preview / onboarding page (origin=null) blocks even data: downloads
+      const blockedEvent = { preventDefault: vi.fn() };
+      const blockedItem = new FakeDownloadItem("data:text/plain;base64,SGk=", "leak.txt");
+      session.emit("will-download", blockedEvent, blockedItem, previewWc);
+      expect(blockedEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(blockedItem.savePath).toBe("");
+      expect(controller.hasActiveDownloads()).toBe(false);
+
+      // 2. Local HomeWeb download saves to Downloads and emits local UI event
+      const localEvent = { preventDefault: vi.fn() };
+      const localItem = new FakeDownloadItem("blob:http://127.0.0.1:4455/u1", "export.png", 512);
+      session.emit("will-download", localEvent, localItem, homeWc);
+      expect(localEvent.preventDefault).not.toHaveBeenCalled();
+      expect(localItem.savePath).toBe(path.join(dir, "export.png"));
+      expect(controller.hasActiveDownloads()).toBe(true);
+
+      // 3. Concurrent remote download saves to Downloads with deduplicated path, tracks inflight,
+      //    and does NOT emit local __codexhostDownloads UI events
+      const remoteEvent = { preventDefault: vi.fn() };
+      const remoteItem = new FakeDownloadItem(
+        "https://remote.example.com/export.png",
+        "export.png",
+        256,
+      );
+      session.emit("will-download", remoteEvent, remoteItem, remoteWc);
+      expect(remoteEvent.preventDefault).not.toHaveBeenCalled();
+      expect(remoteItem.savePath).toBe(path.join(dir, "export (1).png"));
+      expect(controller.hasActiveDownloads()).toBe(true);
+
+      // Complete local item -> emits event, remote item still inflight so hasActiveDownloads() stays true
+      localItem.emit("done", {}, "completed");
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        phase: "completed",
+        fileName: "export.png",
+        receivedBytes: 512,
+        filePath: path.join(dir, "export.png"),
+      });
+      expect(rendererEvents).toHaveLength(1);
+      expect(controller.hasActiveDownloads()).toBe(true);
+
+      // Complete remote item -> no local UI events emitted, hasActiveDownloads() becomes false
+      remoteItem.emit("done", {}, "completed");
+      expect(events).toHaveLength(1);
+      expect(rendererEvents).toHaveLength(1);
+      expect(controller.hasActiveDownloads()).toBe(false);
+    } finally {
+      detach();
+    }
   });
 });
 

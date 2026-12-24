@@ -427,6 +427,8 @@ export function createNotificationController(
     }
   };
 
+  platform.prepare();
+
   platform.installClickHandler((raw) => {
     pendingClick = sanitizeClickPayload(raw);
     ctx.activateMainWindow("show");

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  EXTENSION_POSITION_VERSION,
   EXTENSION_WINDOW_IPC,
   createExtensionWindowManager,
   isAllowedExtensionNavigation,
@@ -367,6 +368,46 @@ describe("extension window validation and positioning", () => {
     expect(
       resolveInitialPosition({ x: -600, y: 120 }, { width: 240, height: 280 }, screens, screens[0]),
     ).toEqual({ x: -600, y: 120 });
+
+    // Legacy unversioned physical-pixel position on HiDPI display is divided by scaleFactor.
+    const hidpiScreens = [{ x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 2 }];
+    expect(
+      resolveInitialPosition(
+        { x: 3200, y: 1400 },
+        { width: 240, height: 280 },
+        hidpiScreens,
+        hidpiScreens[0],
+      ),
+    ).toEqual({ x: 1600, y: 700 });
+    expect(
+      resolveInitialPosition(
+        { x: 640, y: 480 },
+        { width: 240, height: 280 },
+        hidpiScreens,
+        hidpiScreens[0],
+      ),
+    ).toEqual({ x: 320, y: 240 });
+    // Version 2 logical DIP position on HiDPI display is used directly without scaling.
+    expect(
+      resolveInitialPosition(
+        { version: EXTENSION_POSITION_VERSION, x: 320, y: 240 },
+        { width: 240, height: 280 },
+        hidpiScreens,
+        hidpiScreens[0],
+      ),
+    ).toEqual({ x: 320, y: 240 });
+    // Out-of-bounds legacy HiDPI position still falls back to primary bottom-right.
+    expect(
+      resolveInitialPosition(
+        { x: 9000, y: 9000 },
+        { width: 240, height: 280 },
+        hidpiScreens,
+        hidpiScreens[0],
+      ),
+    ).toEqual({
+      x: 1920 - 240 - 24,
+      y: 1080 - 280 - 64,
+    });
   });
 
   it("selects click-through strategy per platform and display server", () => {
@@ -397,10 +438,11 @@ describe("extension window validation and positioning", () => {
 });
 
 describe("createExtensionWindowManager and preload bridge", () => {
-  it("creates hardened frameless window, enforces navigation lock, and persists position atomically", async () => {
+  it("creates hardened frameless window, migrates legacy HiDPI position, enforces navigation lock, and persists version 2 position atomically", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "extwin-mgr-"));
     const positionPath = path.join(dir, "window-position.json");
-    await writeFile(positionPath, JSON.stringify({ x: 320, y: 240 }));
+    // Legacy unversioned physical coordinates on 2x HiDPI display -> logical (320, 240).
+    await writeFile(positionPath, JSON.stringify({ x: 640, y: 480 }));
 
     const mock = createMockElectron([
       { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 },
@@ -437,7 +479,7 @@ describe("createExtensionWindowManager and preload bridge", () => {
         maximizable: false,
         minimizable: false,
         closable: false,
-        focusable: false,
+        focusable: true,
         show: false,
       });
       expect(win.options.webPreferences).toMatchObject({
@@ -453,6 +495,7 @@ describe("createExtensionWindowManager and preload bridge", () => {
         "--codexhost-click-through-mode=forward",
       ]);
       expect(win.shownInactiveCount).toBe(1);
+      expect(win.shownCount).toBe(0);
 
       // Navigation lock denies external / changed paths and allows hash navigation on same URL.
       let prevented = false;
@@ -509,11 +552,15 @@ describe("createExtensionWindowManager and preload bridge", () => {
         "Invalid extension window",
       );
 
-      // Move window and close -> persisted atomically.
+      // Move window and close -> persisted atomically with version 2.
       win.setPosition(510, 420);
       await manager.close("ext-abcdef0123456789");
       expect(win.destroyed).toBe(true);
-      expect(JSON.parse(await readFile(positionPath, "utf8"))).toEqual({ x: 510, y: 420 });
+      expect(JSON.parse(await readFile(positionPath, "utf8"))).toEqual({
+        version: EXTENSION_POSITION_VERSION,
+        x: 510,
+        y: 420,
+      });
     } finally {
       manager.closeAll();
       await rm(dir, { recursive: true, force: true });
@@ -597,6 +644,7 @@ describe("createExtensionWindowManager and preload bridge", () => {
       preloadWin.emit("pointerup", { clientX: 5, clientY: 5 });
       expect(preloadWin.released).toEqual([7]);
       expect(JSON.parse(await readFile(positionPath, "utf8"))).toEqual({
+        version: EXTENSION_POSITION_VERSION,
         x: initialX + 50,
         y: initialY + 30,
       });

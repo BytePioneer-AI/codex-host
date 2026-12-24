@@ -21,6 +21,11 @@ const { JSDOM } = require("jsdom") as {
 import { APP_ORIGIN, LOADING_PATH, ONBOARDING_PATH } from "../../src/main/core/security.js";
 import type { PreloadBootstrapConfig } from "../../src/main/core/types.js";
 import {
+  bootstrapPreload,
+  sanitizeDroppedFolderPath,
+  type MainPreloadElectronDeps,
+} from "../../src/preload/main-preload.js";
+import {
   buildMainWorldBootstrapScript,
   installMainWorldBridge,
   type MainWorldShellEvent,
@@ -52,6 +57,7 @@ function createFakeTransport() {
   const invokeCalls: Array<{ command: string; args?: Record<string, unknown> }> = [];
   const listeners = new Set<(event: MainWorldShellEvent) => void>();
   let folderPathResult = "/Users/alice/projects/demo";
+  let pendingNotificationClick: Record<string, string> | null = null;
 
   const transport: PreloadBridgeTransport = {
     invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
@@ -74,6 +80,11 @@ function createFakeTransport() {
       if (command === "codex_desktop_installed") {
         return true;
       }
+      if (command === "notification_take_click") {
+        const next = pendingNotificationClick;
+        pendingNotificationClick = null;
+        return next;
+      }
       return undefined;
     }),
     subscribe(listener) {
@@ -92,6 +103,9 @@ function createFakeTransport() {
     invokeCalls,
     setFolderPathResult(next: string) {
       folderPathResult = next;
+    },
+    setPendingNotificationClick(next: Record<string, string> | null) {
+      pendingNotificationClick = next;
     },
     emit(event: MainWorldShellEvent) {
       for (const listener of [...listeners]) {
@@ -132,7 +146,8 @@ describe("preload main-world bridge contract", () => {
     }
 
     expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
-    expect(win.__CODEXHOST_NATIVE_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_ELECTRON_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
     expect(typeof (win.__codexhostShell as Record<string, unknown>)?.chooseSurface).toBe(
       "function",
     );
@@ -163,7 +178,8 @@ describe("preload main-world bridge contract", () => {
 
     // All key globals exist on HomeWeb
     expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
-    expect(win.__CODEXHOST_NATIVE_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_ELECTRON_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
     expect(win.__codexhostDesktopHostSwitcher).toBeDefined();
     expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).navigate).toBe(
       "function",
@@ -223,18 +239,38 @@ describe("preload main-world bridge contract", () => {
     });
     expect(sidebarEvents).toEqual([{ tabId: "tab-1", kind: "state", loading: false }]);
 
-    // 4. codexhost://notification-click event + pending queue replay on onClick
+    // 4. codexhost://notification-click pulls via notification_take_click (atomic single-consume)
     const notifEvents: unknown[] = [];
     win.addEventListener("codexhost://notification-click", (event) => {
       notifEvents.push((event as CustomEvent).detail);
     });
-    fake.emit({ type: "notification-click", payload: { sessionId: "sess-9" } });
+    fake.setPendingNotificationClick({ sessionId: "sess-9" });
+    fake.emit({ type: "notification-click", payload: { sessionId: "hint-ignored" } });
+    await vi.waitFor(() => expect(notifEvents).toEqual([{ sessionId: "sess-9" }]));
+    expect(fake.invokeCalls.filter((c) => c.command === "notification_take_click")).toHaveLength(1);
+
+    // Duplicate signal when pendingClick is already null must not dispatch again
+    fake.emit({ type: "notification-click", payload: { sessionId: "stale-hint" } });
+    await Promise.resolve();
+    await Promise.resolve();
     expect(notifEvents).toEqual([{ sessionId: "sess-9" }]);
+
     const replayedClicks: unknown[] = [];
     (win.__codexhostNotifications as { onClick: (cb: (p: unknown) => void) => () => void }).onClick(
       (payload) => replayedClicks.push(payload),
     );
     expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
+
+    // Verify elevated drag style specificity and reduced-motion zoom toast CSS
+    const dragStyle = dom.window.document.getElementById("codexhost-electron-drag-style");
+    expect(dragStyle?.textContent).toContain(
+      "html[data-codexhost-shell] header[data-window-drag][tabindex='-1']{-webkit-app-region:drag;}",
+    );
+    await (win.__codexhostZoom as { setPercent: (p: number) => Promise<unknown> }).setPercent(110);
+    const toastStyle = dom.window.document
+      .getElementById("codexhost-zoom-toast")
+      ?.shadowRoot?.querySelector("style")?.textContent;
+    expect(toastStyle).toContain("@media (prefers-reduced-motion:reduce)");
 
     // Download pending queue coalesces non-terminal progress and replays on subscribe
     fake.emit({ type: "download", payload: { id: "d1", phase: "progress", receivedBytes: 10 } });
@@ -261,6 +297,92 @@ describe("preload main-world bridge contract", () => {
     expect(hostPaths.pathFor(file)).toBe("");
     expect(await hostPaths.folderPath(file)).toBe("/Users/alice/projects/demo");
     expect(await hostPaths.folderPath("not-a-file")).toBe("");
+    fake.setFolderPathResult("/bad\u0000path");
+    expect(await hostPaths.folderPath(file)).toBe("");
+    fake.setFolderPathResult("a".repeat(4097));
+    expect(await hostPaths.folderPath(file)).toBe("");
+  });
+
+  it("sanitizes dropped folder paths and exposes __codexhostShell synchronously on embedded pages without racing", async () => {
+    expect(sanitizeDroppedFolderPath("/Users/alice/workspace")).toBe("/Users/alice/workspace");
+    expect(sanitizeDroppedFolderPath("a".repeat(4096))).toHaveLength(4096);
+    expect(sanitizeDroppedFolderPath("")).toBe("");
+    expect(sanitizeDroppedFolderPath("a".repeat(4097))).toBe("");
+    expect(sanitizeDroppedFolderPath("/tmp/bad\nline")).toBe("");
+    expect(sanitizeDroppedFolderPath("/tmp/bad\u0000null")).toBe("");
+    expect(sanitizeDroppedFolderPath("/tmp/bad\u007fdel")).toBe("");
+    expect(sanitizeDroppedFolderPath(null)).toBe("");
+
+    // Embedded page: bootstrapPreload exposes __codexhostShell synchronously before executeJavaScript resolves
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: `${APP_ORIGIN}${LOADING_PATH}`,
+      runScripts: "outside-only",
+    });
+    const exposed = new Map<string, unknown>();
+    let capturedScript = "";
+    const ipcInvokes: Array<{ channel: string; args: unknown[] }> = [];
+    const deps: MainPreloadElectronDeps = {
+      contextBridge: {
+        exposeInMainWorld(key, api) {
+          exposed.set(key, api);
+          Object.defineProperty(dom.window, key, {
+            value: api,
+            writable: false,
+            configurable: false,
+          });
+        },
+      },
+      ipcRenderer: {
+        sendSync: () => createConfig(),
+        invoke: async (channel, ...args) => {
+          ipcInvokes.push({ channel, args });
+          return { status: "starting" };
+        },
+        on: () => {},
+      },
+      webFrame: {
+        executeJavaScript: async (code) => {
+          capturedScript = code;
+        },
+      },
+      webUtils: {
+        getPathForFile: () => "/tmp/bad\u0007bell",
+      },
+    };
+
+    bootstrapPreload(deps, dom.window);
+
+    // Synchronously available before executeJavaScript runs (prevents loading/onboarding first-frame race)
+    const syncShell = (dom.window as unknown as Record<string, unknown>).__codexhostShell as {
+      getState: () => Promise<unknown>;
+      retry: () => Promise<unknown>;
+    };
+    expect(syncShell).toBeDefined();
+    expect(await syncShell.getState()).toEqual({ status: "starting" });
+    expect(ipcInvokes).toEqual([{ channel: "codexhost:cmd:get_state", args: [undefined] }]);
+
+    // Running the deferred main-world script does not throw on the read-only __codexhostShell
+    expect(() => vm.runInContext(capturedScript, dom.getInternalVMContext())).not.toThrow();
+    expect((dom.window as unknown as MainWorldWindow).__CODEXHOST_ELECTRON_SHELL__).toBe(true);
+    expect((dom.window as unknown as MainWorldWindow).__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
+
+    // Main web page: does NOT eagerly freeze __codexhostShell via contextBridge
+    const mainWebDom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "http://127.0.0.1:4400/",
+    });
+    const mainWebExposed = new Set<string>();
+    bootstrapPreload(
+      {
+        ...deps,
+        contextBridge: {
+          exposeInMainWorld(key) {
+            mainWebExposed.add(key);
+          },
+        },
+      },
+      mainWebDom.window,
+    );
+    expect(mainWebExposed.has("__codexhostShell")).toBe(false);
   });
 
   it("declines queued hostRoute after 5s timeout when unsubscribed, and uninstalls HomeWeb bridges on remote origin sync", () => {

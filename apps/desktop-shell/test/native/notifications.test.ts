@@ -19,6 +19,8 @@ import {
 import {
   NOTIFICATIONS_FILE,
   NotificationState,
+  WINDOWS_APP_USER_MODEL_ID,
+  createElectronNotificationPlatform,
   createMacosNotificationPlatform,
   createNotificationController,
   loadNotificationRecord,
@@ -252,6 +254,53 @@ describe("notification controller", () => {
     expect(opened).toEqual([
       "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
     ]);
+  });
+
+  it("registers Windows AUMID immediately during controller startup", async () => {
+    const setAppUserModelId = vi.fn();
+    const registerWindowsAumid = vi.fn();
+    class FakeElectronNotification {
+      static isSupported() {
+        return true;
+      }
+      on() {
+        return this;
+      }
+      removeAllListeners() {
+        return this;
+      }
+      show() {}
+    }
+
+    const platform = createElectronNotificationPlatform({
+      platform: "win32",
+      Notification: FakeElectronNotification as never,
+      setAppUserModelId,
+      registerWindowsAumid,
+    });
+    const controller = createNotificationController(
+      {
+        dataDir: dir,
+        activateMainWindow: () => {},
+        emitToMainRenderer: () => {},
+      },
+      {
+        platform,
+        applyBadge: () => {},
+        openExternal: async () => {},
+      },
+    );
+    controllers.push(controller);
+
+    expect(setAppUserModelId).toHaveBeenCalledTimes(1);
+    expect(setAppUserModelId).toHaveBeenCalledWith(WINDOWS_APP_USER_MODEL_ID);
+    expect(registerWindowsAumid).toHaveBeenCalledTimes(1);
+
+    // Subsequent permission request / enable remains idempotent
+    await controller.requestPermission();
+    await controller.setEnabled(true);
+    expect(setAppUserModelId).toHaveBeenCalledTimes(1);
+    expect(registerWindowsAumid).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -68,7 +68,7 @@ export function installMainWorldBridge(
   if (!isEmbeddedPage && !isMainWebPage) return;
 
   win.__CODEXHOST_DESKTOP_SHELL__ = true;
-  win.__CODEXHOST_NATIVE_SHELL__ = true;
+  win.__CODEXHOST_ELECTRON_SHELL__ = true;
 
   const ZOOM_CACHE_KEY = "codexhost:desktop-shell-zoom-v1";
   const ZOOM_LADDER = Array.isArray(zoomLadder) && zoomLadder.length > 0 ? zoomLadder : [100];
@@ -176,7 +176,7 @@ export function installMainWorldBridge(
     return commitZoomState(state, revision, !(options && options.silent === true));
   };
 
-  if (isEmbeddedPage) {
+  if (isEmbeddedPage && !win.__codexhostShell) {
     win.__codexhostShell = Object.freeze({
       chooseSurface: (surface: string, remember?: boolean) =>
         invoke("choose_surface", { surface, remember: Boolean(remember) }),
@@ -812,7 +812,15 @@ export function installMainWorldBridge(
         }
         try {
           const resolved = transport.getFolderPath(file);
-          return Promise.resolve(typeof resolved === "string" ? resolved : "");
+          if (
+            typeof resolved !== "string" ||
+            resolved.length === 0 ||
+            resolved.length > 4096 ||
+            /[\u0000-\u001f\u007f]/.test(resolved)
+          ) {
+            return Promise.resolve("");
+          }
+          return Promise.resolve(resolved);
         } catch {
           return Promise.resolve("");
         }
@@ -881,8 +889,14 @@ export function installMainWorldBridge(
         }
         break;
       case "notification-click":
-        if (typeof win.__codexhostDispatchNotificationClick === "function") {
-          (win.__codexhostDispatchNotificationClick as (p: unknown) => void)(event.payload);
+        if (!isEmbeddedPage && typeof win.__codexhostDispatchNotificationClick === "function") {
+          void invoke("notification_take_click")
+            .then((consumed) => {
+              if (consumed && typeof win.__codexhostDispatchNotificationClick === "function") {
+                (win.__codexhostDispatchNotificationClick as (p: unknown) => void)(consumed);
+              }
+            })
+            .catch(() => {});
         }
         break;
       case "download":
@@ -1044,7 +1058,8 @@ export function installMainWorldBridge(
       ":host{position:fixed;top:calc(var(--dsh-frame-top-clearance,48px) + 16px / var(--dsh-shell-zoom,1));left:0;right:0;display:flex;justify-content:center;pointer-events:none;z-index:2147483630}" +
       ".pill{box-sizing:border-box;min-width:68px;padding:6px 14px;border-radius:9999px;border:.5px solid rgba(15,17,21,.12);background:rgba(255,255,255,.92);color:rgba(15,17,21,.9);box-shadow:0 4px 16px rgba(15,17,21,.12),0 1px 3px rgba(15,17,21,.08);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Helvetica Neue',sans-serif;font-size:13px;font-weight:550;line-height:18px;font-variant-numeric:tabular-nums;text-align:center;transform-origin:top center;transform:scale(calc(1 / var(--dsh-shell-zoom,1))) translateY(-4px);opacity:0;transition:opacity 140ms ease-out,transform 140ms ease-out}" +
       ".pill[data-visible]{opacity:1;transform:scale(calc(1 / var(--dsh-shell-zoom,1))) translateY(0)}" +
-      ":host([data-dark]) .pill{border-color:rgba(255,255,255,.14);background:rgba(34,37,44,.92);color:rgba(255,255,255,.94);box-shadow:0 6px 20px rgba(0,0,0,.36),0 1px 4px rgba(0,0,0,.24)}";
+      ":host([data-dark]) .pill{border-color:rgba(255,255,255,.14);background:rgba(34,37,44,.92);color:rgba(255,255,255,.94);box-shadow:0 6px 20px rgba(0,0,0,.36),0 1px 4px rgba(0,0,0,.24)}" +
+      "@media (prefers-reduced-motion:reduce){.pill{transition:none;transform:scale(calc(1 / var(--dsh-shell-zoom,1)))}.pill[data-visible]{transform:scale(calc(1 / var(--dsh-shell-zoom,1)))}}";
     const pill = doc.createElement("div");
     pill.className = "pill";
     pill.setAttribute("role", "status");
@@ -1138,7 +1153,7 @@ export function installMainWorldBridge(
       style.textContent =
         `[data-window-drag],.topbar{-webkit-app-region:drag;}` +
         `${INTERACTIVE_SELECTOR}{-webkit-app-region:no-drag;}` +
-        `header[data-window-drag][tabindex='-1']{-webkit-app-region:drag;}`;
+        `html[data-codexhost-shell] header[data-window-drag][tabindex='-1']{-webkit-app-region:drag;}`;
       container.appendChild(style);
     }
   };

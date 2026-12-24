@@ -99,12 +99,21 @@ export function runLauncherCommand(
       ),
     );
   }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const dataDir = typeof ctx.dataDir === "string" ? ctx.dataDir.trim() : "";
+  // eslint-disable-next-line no-control-regex
+  if (dataDir.length > 0 && path.isAbsolute(dataDir) && !/[\u0000-\u001f\u007f]/.test(dataDir)) {
+    env[ENV_DATA_DIR] = dataDir;
+  } else {
+    delete env[ENV_DATA_DIR];
+  }
   return new Promise((resolve, reject) => {
     execFile(
       executable,
       [...args],
       {
-        env: { ...process.env, [ENV_DATA_DIR]: ctx.dataDir },
+        env,
         timeout: LAUNCHER_ACTION_TIMEOUT_MS,
         windowsHide: true,
         encoding: "utf8",
@@ -275,6 +284,11 @@ export function createNativeCapabilities(
   const sidebar = createSidebarBrowserController(ctx, {
     getMainWindow: deps.getMainWindow,
     createView: (options) => new electron.WebContentsView(options),
+    platform: ctx.platform,
+    locale,
+    buildContextMenu: (template) => electron.Menu.buildFromTemplate(template),
+    writeClipboardText: (text) => electron.clipboard.writeText(text),
+    openExternal: (url) => electron.shell.openExternal(url),
   });
 
   const downloads = createDownloadController(ctx, {

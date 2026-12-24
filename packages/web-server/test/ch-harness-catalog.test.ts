@@ -953,3 +953,45 @@ it("keeps full sessionCatalog on normal reads and preserves session-confirmed th
     defaultEffort: "high",
   });
 });
+
+it("reuses the warmed cwd-less ready inspection immediately and calibrates cwd in the background", async (t) => {
+  const { host, catalog, requests } = fixture();
+  t.after(() => catalog.close());
+  const cwdGate = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.cwd === "/workspace/a") {
+      host.requests.push({ method, params });
+      return cwdGate.promise as Promise<T>;
+    }
+    return request<T>(method, params);
+  };
+
+  // Warm the cwd-less entry as startup models() does.
+  const warmed = await catalog.inspect("fake", undefined);
+  assert.equal(warmed.status, "ready");
+  assert.equal(requests().length, 1);
+
+  // Draft lookup for /workspace/a returns immediately without waiting for cwdGate.
+  const lookup = catalog.inspectPreferWarmed("fake", "/workspace/a");
+  assert.deepEqual(await lookup.inspection, warmed);
+  assert.ok(lookup.recalibrate, "background cwd calibration should be started");
+  assert.equal(requests().length, 2);
+
+  // Resolving background cwd calibration populates the exact [id, cwd] entry for subsequent reads.
+  const cwdInspection = harnessInspectionSchema.parse({
+    ...host.inspection,
+    catalog: {
+      ...host.inspection.catalog,
+      models: [{ ref: { id: "project-model" }, label: "Project Model" }],
+      defaultModel: { id: "project-model" },
+    },
+  });
+  cwdGate.resolve(cwdInspection);
+  assert.deepEqual(await lookup.recalibrate, cwdInspection);
+
+  const followUp = catalog.inspectPreferWarmed("fake", "/workspace/a");
+  assert.equal(followUp.recalibrate, undefined);
+  assert.deepEqual(await followUp.inspection, cwdInspection);
+  assert.equal(requests().length, 2);
+});

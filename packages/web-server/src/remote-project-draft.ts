@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { NativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
@@ -139,6 +140,8 @@ export class RemoteProjectDraft {
   roleSlug?: string;
   private selectedHarnessName: string | undefined;
   private permissions: DraftPermissions | null = null;
+  private permissionCalibration?: { harnessId: string; promise: Promise<void> };
+  discarded = false;
 
   private catalogRequest?: Promise<RemoteDraftCatalog>;
   submission?: { key: string; result: Promise<unknown> };
@@ -217,6 +220,7 @@ export class RemoteProjectDraft {
     )
       throw new RpcError("session/model-unavailable", "Choose a model from the remote project.");
     if (group.id !== previous?.provider) {
+      delete this.permissionCalibration;
       const controls = permissions ? await permissions(group.id) : null;
       if (this.submission || this.selection !== previous)
         throw new RpcError("session/busy", "Draft selection changed.");
@@ -243,8 +247,42 @@ export class RemoteProjectDraft {
     const mode = this.permissionModes?.find((item) => item.id === modeId);
     if (!mode || !this.permissions)
       throw new RpcError("session/permission-unavailable", "Mode not advertised by this Harness.");
+    delete this.permissionCalibration;
     this.permissions.modeId = modeId;
     return mode;
+  }
+
+  setPermissionCalibration(harnessId: string, promise: Promise<void>): void {
+    this.permissionCalibration = { harnessId, promise };
+    void promise.finally(() => {
+      if (this.permissionCalibration?.promise === promise) {
+        delete this.permissionCalibration;
+      }
+    });
+  }
+
+  markDiscarded(): void {
+    this.discarded = true;
+    delete this.permissionCalibration;
+  }
+
+  recalibratePermissions(
+    harnessId: string,
+    expectedModeId: string | undefined,
+    next: DraftPermissions | null,
+    allowSubmitting = false,
+  ): boolean {
+    if (
+      this.discarded ||
+      (!allowSubmitting && this.submission) ||
+      this.canonicalId ||
+      this.selection?.provider !== harnessId ||
+      this.permissions?.modeId !== expectedModeId
+    )
+      return false;
+    if (isDeepStrictEqual(this.permissions, next)) return false;
+    this.permissions = next;
+    return true;
   }
 
   async startOperation(
@@ -255,6 +293,9 @@ export class RemoteProjectDraft {
       this.selection ?? (await this.catalog(load)).default;
     if (!selection) {
       throw new RpcError("remote/no-harness", "No ready Harness in the selected remote project.");
+    }
+    if (this.permissionCalibration?.harnessId === selection.provider) {
+      await this.permissionCalibration.promise.catch(() => undefined);
     }
     const { provider, model, reasoningEffort } = selection;
     const ref = harnessModelRefFromKey(model);

@@ -394,6 +394,178 @@ describe("ModelDirectory non-blank projection handling", () => {
     expect(refreshDraft).not.toHaveBeenCalled();
     draftDir.dispose();
   });
+
+  it("applies optimistic draft switching immediately, coalesces rapid clicks, and rolls back on failure", async () => {
+    const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+    });
+    const requests: Array<{ provider: string; model: string }> = [];
+    const gates: Array<
+      ReturnType<
+        typeof Promise.withResolvers<
+          { ok: true; value: undefined } | { ok: false; error: { code: string; message: string } }
+        >
+      >
+    > = [];
+    const directory = new ModelDirectory(
+      {
+        selectModel: (input) => {
+          requests.push({ provider: input.provider, model: input.model });
+          const gate = Promise.withResolvers<
+            { ok: true; value: undefined } | { ok: false; error: { code: string; message: string } }
+          >();
+          gates.push(gate);
+          return gate.promise as never;
+        },
+      },
+      SessionId("draft-optimistic"),
+      () => true,
+      makeCatalog(),
+      projected,
+      () => true,
+    );
+
+    // First click switches optimistically to antigravity-cli immediately before RPC settles.
+    const first = directory.select({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      reasoningEffort: "xhigh",
+    });
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: { provider: "antigravity-cli", model: "gemini-4-neon", reasoningEffort: "xhigh" },
+      groups: [expect.objectContaining({ id: "antigravity-cli" })],
+      status: "selecting",
+      optimistic: true,
+      pendingSource: "harness",
+    });
+
+    // Rapid second and third clicks while first RPC is in flight coalesce so only the latest runs next.
+    const second = directory.select({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "medium",
+    });
+    const third = directory.select({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      reasoningEffort: "xhigh",
+    });
+    expect(requests).toHaveLength(1);
+    expect(directory.store.getSnapshot().current?.provider).toBe("antigravity-cli");
+
+    gates[0]!.resolve({ ok: true, value: undefined });
+    await first;
+    await second;
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual({ provider: "antigravity-cli", model: "gemini-4-neon" });
+
+    // If the latest RPC fails, optimistic selection rolls back to the server projection.
+    gates[1]!.resolve({
+      ok: false,
+      error: { code: "session/model-unavailable", message: "Unavailable" },
+    });
+    const outcome = await third;
+    expect(outcome.ok).toBe(false);
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+      groups: [expect.objectContaining({ id: "codex" })],
+      status: "error",
+      pending: null,
+      optimistic: false,
+      pendingSource: null,
+    });
+
+    // Switching only the model on the same Harness tags pendingSource as "model".
+    const modelSwitch = directory.select({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "medium",
+    });
+    expect(directory.store.getSnapshot().pendingSource).toBe("model");
+    gates[2]!.resolve({ ok: true, value: undefined });
+    await modelSwitch;
+    directory.dispose();
+  });
+
+  it("preserves queued roleSlug across model edits, honors roleSlug: null, and waits for settlement", async () => {
+    const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+    });
+    const requests: Array<{ provider: string; model: string; roleSlug?: string | null }> = [];
+    const gates: Array<
+      ReturnType<
+        typeof Promise.withResolvers<
+          { ok: true; value: undefined } | { ok: false; error: { code: string; message: string } }
+        >
+      >
+    > = [];
+    const directory = new ModelDirectory(
+      {
+        selectModel: (input) => {
+          requests.push({
+            provider: input.provider,
+            model: input.model,
+            ...(input.roleSlug === undefined ? {} : { roleSlug: input.roleSlug }),
+          });
+          const gate = Promise.withResolvers<
+            { ok: true; value: undefined } | { ok: false; error: { code: string; message: string } }
+          >();
+          gates.push(gate);
+          return gate.promise as never;
+        },
+      },
+      SessionId("draft-role-queue"),
+      () => true,
+      makeCatalog(),
+      projected,
+      () => true,
+    );
+
+    const first = directory.select({ provider: "antigravity-cli", model: "gemini-4-neon" });
+    const roleBind = directory.select(
+      { provider: "antigravity-cli", model: "gemini-4-neon" },
+      "architect",
+    );
+    const modelTweak = directory.select({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      reasoningEffort: "high",
+    });
+    const waiter = directory.waitForPendingDraftSelect();
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+
+    gates[0]!.resolve({ ok: true, value: undefined });
+    await first;
+    await roleBind;
+    expect(settled).toBe(false);
+    expect(requests[1]).toEqual({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      roleSlug: "architect",
+    });
+
+    gates[1]!.resolve({ ok: true, value: undefined });
+    await modelTweak;
+    expect(await waiter).toEqual({ ok: true, value: undefined });
+    expect(settled).toBe(true);
+
+    // Explicit roleSlug: null still clears a previously queued Role binding.
+    const nextSwitch = directory.select({ provider: "codex", model: "gpt-6.2-sol" });
+    const bindAgain = directory.select({ provider: "codex", model: "gpt-6.2-sol" }, "reviewer");
+    const clearRole = directory.select({ provider: "codex", model: "gpt-6.2-sol" }, null);
+    gates[2]!.resolve({ ok: true, value: undefined });
+    await nextSwitch;
+    await bindAgain;
+    expect(requests[3]).toEqual({ provider: "codex", model: "gpt-6.2-sol", roleSlug: null });
+    gates[3]!.resolve({ ok: true, value: undefined });
+    await clearRole;
+    directory.dispose();
+  });
 });
 
 describe("ModelDirectoryResolver per-session catalog isolation", () => {

@@ -58,17 +58,24 @@ export class ModelCatalogDirectory {
    */
   load(): Promise<ModelCatalog> {
     if (this.disposed) return Promise.reject(new Error("Model catalog disposed"));
+    if (this.inflight !== undefined) return this.inflight;
     const state = this.store.getSnapshot();
     if (state.status === "ready" && state.value !== null) return Promise.resolve(state.value);
-    if (this.inflight !== undefined) return this.inflight;
+    return this.startLoad(false);
+  }
+
+  private startLoad(silent: boolean): Promise<ModelCatalog> {
+    if (this.disposed) return Promise.reject(new Error("Model catalog disposed"));
     const generation = this.generation;
-    this.store.update((draft) => {
-      draft.status = "loading";
-      draft.error = null;
-    });
+    if (!silent) {
+      this.store.update((draft) => {
+        draft.status = "loading";
+        draft.error = null;
+      });
+    }
+    let refreshFailure: Error | undefined;
     const operation = (async () => {
       let result: { value: ModelCatalog } | { error: Error };
-      let refreshFailure: Error | undefined;
       do {
         this.refreshRequested = false;
         const target = this.hostRefreshes.values().next();
@@ -119,7 +126,10 @@ export class ModelCatalogDirectory {
       return value;
     })()
       .catch((error: unknown) => {
-        if (generation === this.generation) {
+        if (
+          generation === this.generation &&
+          (!silent || refreshFailure !== undefined || this.store.getSnapshot().value === null)
+        ) {
           this.store.update((draft) => {
             draft.status = "error";
             draft.error = error instanceof Error ? error.message : String(error);
@@ -153,6 +163,13 @@ export class ModelCatalogDirectory {
     if (this.disposed) return;
     if (this.inflight) {
       this.refreshRequested = true;
+      return;
+    }
+    const state = this.store.getSnapshot();
+    if (state.status === "ready" && state.value !== null) {
+      void this.startLoad(true).catch(() => {
+        /* preserve the ready catalog during silent background sync */
+      });
       return;
     }
     this.invalidate();

@@ -3,7 +3,22 @@ import {
   projectHarnessId as resolveProjectHarnessId,
   registerProjectHarnessDefault,
 } from "./project-harness-default.ts";
-import { draftPermissionMode, type DraftConfiguration } from "./draft-configuration.ts";
+import {
+  applyDraftSelectionMutation,
+  buildDraftSummaryValues,
+  canSkipDraftSelectionNormalization,
+  draftModelSupportsThinkingOption as modelSupportsThinkingOption,
+  draftPermissionMode,
+  hasCodexPlanCollaborationModes,
+  publishDraftSelectionUpdate,
+  pushDraftProjections,
+  rememberDraftPreference,
+  resolveDraftReasoningEffort,
+  resolveDraftSelectionPermissionState,
+  scheduleDraftCalibrationWithPreferences,
+  type DraftConfiguration,
+  type DraftCwdCalibrationHandle,
+} from "./draft-configuration.ts";
 /** CH-backed Web facade: canonical Threads are owned/persisted by CH, Web holds only rendering buffers. */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -18,7 +33,6 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
-  catalogModelForRef,
   clientThreadSectionsSchema,
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
@@ -219,19 +233,6 @@ function requestedRoleSlug(value: unknown): string | null | undefined {
   return parsed.data;
 }
 
-function modelSupportsThinkingOption(
-  inspection: Extract<HarnessInspection, { status: "ready" }>,
-  model: HarnessModelRef,
-  thinkingOptionId: string,
-): boolean {
-  const catalogModel = catalogModelForRef(inspection.catalog, model);
-  if (!catalogModel) return true;
-  if (catalogModel.supportedThinkingOptionIds === undefined)
-    return inspection.catalog.thinkingOptionsScope === "activeModel";
-  if (!inspection.capabilities.configuration.selectThinkingOption) return false;
-  return catalogModel.supportedThinkingOptionIds.some((id) => id === thinkingOptionId);
-}
-
 /**
  * Internal non-wire marker passed only by `peer-attachments-http.ts` so Peer prompt
  * replies can return the started `turnId` without altering the public Web `session/prompt`
@@ -275,8 +276,11 @@ export class ChSessions {
   private readonly threads = new WebThreadStates();
   private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
+  private readonly draftCalibrations = new WeakMap<Draft, DraftCwdCalibrationHandle>();
   private controls = new Set<StreamSink>();
   private readonly planChanges = new Set<string>();
+  private codexPlanModeSupport:
+    { epoch: string | undefined; promise: Promise<boolean> } | undefined;
   private refreshing: Promise<CatalogRefresh | undefined> | undefined;
   private refreshingCatalog = false;
   private refreshingArchives = false;
@@ -433,6 +437,7 @@ export class ChSessions {
             if (!online) {
               this.workspaceRevision++;
               this.catalogDirty = true;
+              this.codexPlanModeSupport = undefined;
               this.archiveOperations.clear();
               this.syncedRunningInteractions.clear();
               this.cancelAllStatusReads();
@@ -455,6 +460,7 @@ export class ChSessions {
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
             if (this.hostEpoch && this.hostEpoch !== epoch) {
               this.headCatalog = undefined;
+              this.codexPlanModeSupport = undefined;
               this.publishedRunning.clear();
               this.syncedRunningInteractions.clear();
               this.interactions?.clear();
@@ -2039,16 +2045,22 @@ export class ChSessions {
       projections: { kind: "cached", asOfSeq: 0, values },
     };
   }
-  private async supportsCodexPlanMode(): Promise<boolean> {
-    if (!this.realtime) return false;
-    const result = await this.host
-      .request<{ data?: { mode?: string }[] }>("collaborationMode/list", {})
-      .catch(() => undefined);
-    return (
-      Array.isArray(result?.data) &&
-      result.data.some((entry) => entry?.mode === "plan") &&
-      result.data.some((entry) => entry?.mode === "default")
-    );
+  private supportsCodexPlanMode(): Promise<boolean> {
+    if (!this.realtime) return Promise.resolve(false);
+    const cached = this.codexPlanModeSupport;
+    if (cached && cached.epoch === this.hostEpoch) return cached.promise;
+    const entry = {
+      epoch: this.hostEpoch,
+      promise: this.host.request("collaborationMode/list", {}).then(
+        (res) => hasCodexPlanCollaborationModes(res),
+        () => {
+          if (this.codexPlanModeSupport === entry) this.codexPlanModeSupport = undefined;
+          return false;
+        },
+      ),
+    };
+    this.codexPlanModeSupport = entry;
+    return entry.promise;
   }
   private codexPlanSelection(sessionId: string): boolean | undefined {
     const draft = this.drafts.get(sessionId);
@@ -2087,17 +2099,56 @@ export class ChSessions {
       this.realtime?.invalidate(id);
     }
   }
-  private async draftSummary(draft: Draft, includeControls = true, includeClearedRole = false) {
+  private scheduleDraftCwdCalibration(
+    draft: Draft,
+    provider: string,
+    baseline: HarnessInspection | undefined,
+    recalibrate: Promise<HarnessInspection> | undefined,
+    savedPermissionModeId?: string,
+  ): void {
+    if (!recalibrate || this.draftCalibrations.get(draft)?.recalibrate === recalibrate) return;
+    this.draftCalibrations.set(
+      draft,
+      scheduleDraftCalibrationWithPreferences({
+        draft,
+        provider,
+        baseline,
+        recalibrate,
+        savedPermissionModeId,
+        preferences: this.preferences,
+        events: this.events,
+        isStillActive: () => !this.closed && this.drafts.get(draft.id) === draft,
+        publish: async (fresh) => {
+          const summary = await this.draftSummary(draft, true, false, fresh);
+          pushDraftProjections(this.controls, draft.id, summary.projections.values);
+        },
+      }),
+    );
+  }
+  private async draftSummary(
+    draft: Draft,
+    includeControls = true,
+    includeClearedRole = false,
+    resolvedInspection?: HarnessInspection,
+  ) {
     // Finish asynchronous reads before constructing a coherent draft snapshot.
     let controls;
     do {
       const provider = draft.selection.provider;
+      const inspectionLookup =
+        includeControls && resolvedInspection === undefined
+          ? this.catalog.inspectPreferWarmed(provider, draft.cwd)
+          : undefined;
       const [inspection, supportsPlan, name] = await Promise.all([
-        includeControls ? this.catalog.inspect(provider, draft.cwd) : undefined,
+        includeControls ? (resolvedInspection ?? inspectionLookup?.inspection) : undefined,
         includeControls && provider === "codex" ? this.supportsCodexPlanMode() : false,
         this.catalog.name(provider),
       ]);
+      if (inspectionLookup?.recalibrate) {
+        this.scheduleDraftCwdCalibration(draft, provider, inspection, inspectionLookup.recalibrate);
+      }
       controls = { provider, inspection, supportsPlan, name };
+      resolvedInspection = undefined;
     } while (controls.provider !== draft.selection.provider);
     const { inspection, supportsPlan, name } = controls;
     return {
@@ -2110,48 +2161,17 @@ export class ChSessions {
       projections: {
         kind: "cached",
         asOfSeq: 0,
-        values: {
-          ...(includeControls
-            ? {
-                ...defaultProjections(),
-                ...(this.images
-                  ? {
-                      attachmentInput: this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT,
-                      imageLimits: WEB_IMAGE_LIMITS,
-                    }
-                  : {}),
-                modelSelection: { lastUsed: null, next: draft.selection },
-                codexPlanMode:
-                  draft.selection.provider === "codex" && supportsPlan
-                    ? draft.codexPlanMode === true
-                    : null,
-                draftRoleSlug: draft.roleSlug ?? null,
-                draftSelectionExplicit: draft.explicitSelection === true,
-                draftWorktree: draft.worktree ?? { mode: "local" as const },
-              }
-            : {
-                ...(draft.roleSlug !== undefined || includeClearedRole
-                  ? { draftRoleSlug: draft.roleSlug ?? null }
-                  : {}),
-                ...(draft.worktree !== undefined ? { draftWorktree: draft.worktree } : {}),
-              }),
-          harnessIdentity: {
-            id: draft.selection.provider,
-            name,
-          },
-          ...(inspection
-            ? {
-                nativePermissions: nativePermissionView(
-                  draft.selection.provider,
-                  inspection as Inspection,
-                  false,
-                ),
-                permissions: {
-                  currentValue: draft.permissionModeId ?? "",
-                },
-              }
-            : {}),
-        },
+        values: buildDraftSummaryValues(
+          draft,
+          includeControls,
+          includeClearedRole,
+          name,
+          supportsPlan,
+          inspection,
+          defaultProjections(),
+          this.images ? (this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT) : undefined,
+          this.images ? WEB_IMAGE_LIMITS : undefined,
+        ),
       },
     };
   }
@@ -2315,14 +2335,25 @@ export class ChSessions {
     if (configuration) {
       if (configuration.permissionModeId) draft.permissionModeId = configuration.permissionModeId;
     } else {
-      const config = (await preferences)?.values.newThread?.byHarness[selection.provider];
-      const inspection = await this.catalog.inspect(selection.provider, cwd);
+      const inspectionLookup = this.catalog.inspectPreferWarmed(selection.provider, cwd);
+      const [prefSnapshot, inspection] = await Promise.all([
+        preferences,
+        inspectionLookup.inspection,
+      ]);
+      const config = prefSnapshot?.values.newThread?.byHarness[selection.provider];
       const permissionModeId = draftPermissionMode(
         selection.provider,
         inspection,
         config?.permissionModeId,
       );
       if (permissionModeId) draft.permissionModeId = permissionModeId;
+      this.scheduleDraftCwdCalibration(
+        draft,
+        selection.provider,
+        inspection,
+        inspectionLookup.recalibrate,
+        config?.permissionModeId,
+      );
     }
     if (this.closed) throw new RpcError("session/closed", "Web sessions are closing.");
     if (this.drafts.has(id)) return this.create(args, configuration);
@@ -2449,6 +2480,8 @@ export class ChSessions {
     onThreadStartAttempt?: () => void,
   ): Promise<string> {
     if (!draft.started) {
+      const calibration = this.draftCalibrations.get(draft);
+      if (calibration?.provider === draft.selection.provider) await calibration.settle();
       const targetCwd = await ensureDraftWorktree(this.host, draft, prompt);
       const plugin = (await this.catalog.list()).some(
         (item) => item.id === draft.selection.provider,
@@ -3891,25 +3924,31 @@ export class ChSessions {
           throw new RpcError("session/busy", "Draft creation is in progress.");
         const before = draft.selection;
         let inspection: HarnessInspection | undefined;
+        let recalibrate: Promise<HarnessInspection> | undefined;
+        let savedPermissionModeId: string | undefined;
         if (before.provider !== request.provider) {
-          const config = await this.preferences
-            ?.configuration(request.provider)
-            .catch(() => undefined);
-          inspection = await this.catalog.inspect(request.provider, draft.cwd);
+          const lookup = this.catalog.inspectPreferWarmed(request.provider, draft.cwd);
+          recalibrate = lookup.recalibrate;
+          const [config, loadedInspection] = await Promise.all([
+            this.preferences?.configuration(request.provider).catch(() => undefined),
+            lookup.inspection,
+          ]);
+          inspection = loadedInspection;
+          savedPermissionModeId = config?.permissionModeId;
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
           const permissionModeId = draftPermissionMode(
             request.provider,
             inspection,
-            config?.permissionModeId,
+            savedPermissionModeId,
           );
           delete draft.codexPlanMode;
           delete draft.permissionModeId;
           if (permissionModeId) draft.permissionModeId = permissionModeId;
         } else if (request.reasoningEffort) {
-          inspection = await this.catalog
-            .inspect(request.provider, draft.cwd)
-            .catch(() => undefined);
+          const lookup = this.catalog.inspectPreferWarmed(request.provider, draft.cwd);
+          recalibrate = lookup.recalibrate;
+          inspection = await lookup.inspection.catch(() => undefined);
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
         }
@@ -3917,7 +3956,13 @@ export class ChSessions {
           typeof roleSlug === "string" ||
           (roleSlug === undefined && draft.roleSlug && before.provider === request.provider);
         const normalized =
-          typeof roleSlug === "string" || request.reasoningEffort
+          !canSkipDraftSelectionNormalization(
+            inspection,
+            model,
+            request.reasoningEffort ?? undefined,
+            roleSlug,
+          ) &&
+          (typeof roleSlug === "string" || request.reasoningEffort)
             ? await normalizeWebSelection(
                 this.host,
                 request.provider,
@@ -3929,67 +3974,70 @@ export class ChSessions {
         if (draft.creating || draft.started || draft.selection !== before)
           throw new RpcError("session/busy", "Draft selection changed.");
         const selectedModel = typeof roleSlug === "string" ? (normalized?.model ?? model) : model;
-        let reasoningEffort = request.reasoningEffort
-          ? (normalized?.thinkingOptionId ?? request.reasoningEffort)
-          : undefined;
-        if (
-          reasoningEffort &&
-          inspection?.status === "ready" &&
-          !modelSupportsThinkingOption(inspection, selectedModel, reasoningEffort) &&
-          (request.provider === "codex" ||
-            (!fromRole &&
-              inspection.catalog.thinkingOptions.some(({ id }) => id === reasoningEffort)) ||
-            !catalogModelForRef(inspection.catalog, selectedModel)?.supportedThinkingOptionIds
-              ?.length)
-        )
-          reasoningEffort = undefined;
+        const reasoningEffort = resolveDraftReasoningEffort({
+          provider: request.provider,
+          model: selectedModel,
+          requestedEffort: request.reasoningEffort,
+          normalizedEffort: normalized?.thinkingOptionId,
+          fromRole: Boolean(fromRole),
+          inspection,
+        });
         const nextSelection: ModelSelection = {
           provider: request.provider,
           model: harnessModelRefKey(selectedModel),
           ...(reasoningEffort ? { reasoningEffort } : {}),
         };
-        const hadRole = draft.roleSlug !== undefined;
-        const previousRoleSlug = draft.roleSlug;
-        const explicitThinkingClear =
-          (request.reasoningEffort as string | null | undefined) === null ||
-          request.reasoningEffort === "" ||
-          (request.reasoningEffort !== undefined && reasoningEffort === undefined) ||
-          (before.reasoningEffort !== undefined && reasoningEffort === undefined);
-        draft.selection = nextSelection;
-        draft.explicitSelection = true;
-        if (typeof roleSlug === "string") draft.roleSlug = roleSlug;
-        else if (roleSlug === null || before.provider !== request.provider) delete draft.roleSlug;
-        if (nextSelection.reasoningEffort !== undefined || draft.roleSlug === undefined) {
-          delete draft.thinkingCleared;
-        } else if (explicitThinkingClear) {
-          draft.thinkingCleared = true;
-        } else if (draft.roleSlug !== previousRoleSlug) {
-          delete draft.thinkingCleared;
-        }
-        if (before.provider !== request.provider) this.events.emit("commands/change");
-        // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
-        if (!draft.roleSlug)
-          await this.preferences
-            ?.remember(request.provider, {
-              model,
-              thinkingOptionId: nextSelection.reasoningEffort,
-              permissionModeId: draft.permissionModeId,
-            })
-            .catch(() =>
-              this.events.emit(
-                "codexhost/preferences-error",
-                "New session defaults could not be saved.",
-              ),
-            );
-        this.events.emit(
-          "api-session/added",
-          await this.draftSummary(draft, false, hadRole && draft.roleSlug === undefined),
+        const { includeClearedRole } = applyDraftSelectionMutation(draft, {
+          before,
+          nextSelection,
+          requestedEffort: request.reasoningEffort,
+          roleSlug,
+        });
+        const providerChanged = before.provider !== request.provider;
+        const existingCalibration = this.draftCalibrations.get(draft);
+        if (providerChanged) this.draftCalibrations.delete(draft);
+        const { rememberPermissionModeId, savedPermissionForCalibration } =
+          resolveDraftSelectionPermissionState({
+            providerChanged,
+            provider: request.provider,
+            recalibrate,
+            savedPermissionModeId,
+            draftPermissionModeId: draft.permissionModeId,
+            existingCalibration,
+          });
+        this.scheduleDraftCwdCalibration(
+          draft,
+          request.provider,
+          inspection,
+          recalibrate,
+          savedPermissionForCalibration,
         );
-        for (const sink of this.controls) {
-          const s = await this.draftSummary(draft);
-          for (const [key, value] of Object.entries(s.projections.values))
-            sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
-        }
+        if (providerChanged) this.events.emit("commands/change");
+        // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
+        const rememberPromise = draft.roleSlug
+          ? undefined
+          : rememberDraftPreference(
+              this.preferences,
+              this.events,
+              request.provider,
+              model,
+              nextSelection.reasoningEffort,
+              rememberPermissionModeId,
+            );
+        const syncRemember = draft.roleSlug
+          ? undefined
+          : this.draftCalibrations.get(draft)?.syncPreferenceAfter(rememberPromise);
+        const publishPromise = publishDraftSelectionUpdate({
+          draft,
+          controls: this.controls,
+          controlCount: this.controls.size,
+          includeClearedRole,
+          inspection,
+          buildSummary: (includeControls, cleared, resolved) =>
+            this.draftSummary(draft, includeControls, cleared, resolved),
+          emitAdded: (summary) => this.events.emit("api-session/added", summary),
+        });
+        await Promise.all([rememberPromise, syncRemember, publishPromise]);
         return {};
       }
       const owner = await this.owner(request.sessionId);
@@ -5091,6 +5139,7 @@ export class ChSessions {
             selectionChanged = true;
           }
         }
+        this.draftCalibrations.delete(draft);
         draft.permissionModeId = modeId;
         if (!draft.roleSlug)
           await this.preferences

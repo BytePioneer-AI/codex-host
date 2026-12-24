@@ -1320,3 +1320,77 @@ export function findSiblingRelayV2Nodes(
 
   return siblings;
 }
+
+/**
+ * Resolves final-round official legacy compatibility fallback URLs (`!primaryEligible` /
+ * `healthy: false` official directory entries unless `legacyConnect === false`), prioritizing
+ * `https://ws.chost.dev` so newer Desktop Peers can still reach older hosts after all healthy
+ * primary-eligible siblings fail. Strictly excludes self-hosted URLs and pinned Peers.
+ */
+export function findLegacyFallbackRelayV2Nodes(
+  failedRelayUrl: string,
+  catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+    readonly excludeUrls?: readonly string[] | undefined;
+  },
+): string[] {
+  if (options?.pin?.trim() || options?.trustDomain === "self-hosted") return [];
+  const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
+    allowInsecureHttp: true,
+  })?.toLowerCase();
+  if (!normalizedFailed) return [];
+
+  const isOfficial =
+    options?.trustDomain === "official" || isKnownOfficialRelayV2Url(normalizedFailed, catalog);
+  if (!isOfficial) {
+    return [];
+  }
+
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
+  const seen = new Set<string>([normalizedFailed]);
+  for (const excluded of options?.excludeUrls ?? []) {
+    const normalizedExcluded = toHttpOriginBase(excluded, {
+      allowInsecureHttp: true,
+    })?.toLowerCase();
+    if (normalizedExcluded) seen.add(normalizedExcluded);
+  }
+
+  const prioritized: string[] = [];
+  const others: string[] = [];
+  for (const node of catalog) {
+    if (node.tier !== "official") continue;
+    if (isRelayV2NodePrimaryEligible(node)) continue;
+    if (node.legacyConnect === false) continue;
+    const key = node.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === officialDefaultLower) {
+      prioritized.push(node.url);
+    } else {
+      others.push(node.url);
+    }
+  }
+  return [...prioritized, ...others];
+}
+
+/**
+ * Resolves ordered Peer failover candidates: primary-eligible healthy official siblings first,
+ * followed by final-round official legacy compatibility fallbacks (`ws.chost.dev` / `legacyConnect !== false`).
+ */
+export function findRelayV2PeerFallbackNodes(
+  failedRelayUrl: string,
+  catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+  },
+): string[] {
+  const primarySiblings = findSiblingRelayV2Nodes(failedRelayUrl, catalog, options);
+  const legacyFallbacks = findLegacyFallbackRelayV2Nodes(failedRelayUrl, catalog, {
+    ...options,
+    excludeUrls: primarySiblings,
+  });
+  return [...primarySiblings, ...legacyFallbacks];
+}

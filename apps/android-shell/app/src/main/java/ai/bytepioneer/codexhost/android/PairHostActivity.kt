@@ -220,6 +220,20 @@ internal class PairHostActivity : NativeActivity() {
                             )
                             finish()
                         }
+                        is RelayV2PairingPlan.SaveWithDeferredCleanup -> {
+                            store.save(plan.newProfile, plan.token)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.deferredCleanupRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.newProfile.id,
+                                    hostId = plan.newProfile.relayV2?.hostId.orEmpty(),
+                                    supersededProfileIds = plan.supersededProfileIds,
+                                ),
+                            )
+                            finish()
+                        }
                     }
                     return@launch
                 }

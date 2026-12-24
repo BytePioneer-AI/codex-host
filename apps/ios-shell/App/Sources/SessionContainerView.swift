@@ -169,11 +169,14 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
             uiViewController.setStagedPairing(stagedPairing)
             uiViewController.switchHost(to: hostID)
         } else if context.coordinator.lastReconnectNonce != reconnectNonce
-                    || context.coordinator.lastStagedPairingID != stagedPairing?.id {
+                    || (stagedPairing != nil && context.coordinator.lastStagedPairingID != stagedPairing?.id) {
             context.coordinator.lastReconnectNonce = reconnectNonce
             context.coordinator.lastStagedPairingID = stagedPairing?.id
             uiViewController.setStagedPairing(stagedPairing)
             uiViewController.reconnectAfterRepair()
+        } else if context.coordinator.lastStagedPairingID != stagedPairing?.id {
+            context.coordinator.lastStagedPairingID = stagedPairing?.id
+            uiViewController.setStagedPairing(stagedPairing)
         }
 
         if !hostName.isEmpty {

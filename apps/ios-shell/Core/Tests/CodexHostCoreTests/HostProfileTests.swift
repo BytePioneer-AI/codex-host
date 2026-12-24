@@ -169,6 +169,43 @@ struct HostProfileTests {
                 targetId: selfHostedProfile.id
             ) == [selfHostedProfile.id]
         )
+
+        // P0-C: Multiple self-hosted profiles sharing (origin, relayUrl, hostId) with distinct keys
+        // remain isolated per profile ID so deleting one never removes a preserved backup key.
+        let selfHostedRotated = HostProfile(
+            id: UUID(),
+            name: "Self Hosted Rotated",
+            origin: linkSelfHosted.origin.address,
+            lastOpenedAt: Date(timeIntervalSince1970: 3_000),
+            relayV2: linkSelfHosted.relayV2
+        )
+        #expect(
+            HostProfile.idsMatchingLogicalIdentity(
+                in: [selfHostedProfile, selfHostedRotated],
+                targetId: selfHostedRotated.id
+            ) == [selfHostedRotated.id]
+        )
+        #expect(
+            HostProfile.idsMatchingLogicalIdentity(
+                in: [selfHostedProfile, selfHostedRotated],
+                targetId: selfHostedProfile.id
+            ) == [selfHostedProfile.id]
+        )
+    }
+
+    @Test func nativeBridgeScriptExposesStagedAttemptIdAndClearHook() throws {
+        let origin = try #require(Origin.parse("https://app.chost.dev"))
+        let script = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: "Studio Mac",
+            allowedOrigins: [origin],
+            observeAuthStatus401: false,
+            enableNativeRelayTransport: true,
+            stagedAttemptId: "attempt-uuid-123"
+        )
+        #expect(script.contains("getStagedAttemptId"))
+        #expect(script.contains("clearStagedAttempt"))
+        #expect(script.contains("attempt-uuid-123"))
+        #expect(script.contains("payload.attemptId = attemptId"))
     }
 
     @Test func officialRelayHintValidationEnforcesTrustBoundaries() throws {

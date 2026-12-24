@@ -36,7 +36,7 @@ import { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
 import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./remote-relay-v2/links.ts";
 import {
   fetchRelayV2NodesResult,
-  findSiblingRelayV2Nodes,
+  findRelayV2PeerFallbackNodes,
   type RelayV2DirectoryNode,
 } from "./remote-relay-v2/nodes.ts";
 import { PeerEndpointError } from "./peer-manifest.ts";
@@ -364,7 +364,7 @@ export class PeerHostManager {
         };
       }
     }
-    return findSiblingRelayV2Nodes(failedRelayUrl, this.relayV2NodesCache.nodes, options);
+    return findRelayV2PeerFallbackNodes(failedRelayUrl, this.relayV2NodesCache.nodes, options);
   }
 
   private createRelayV2Tunnel(record: PeerRecord): PeerRelayV2Tunnel {

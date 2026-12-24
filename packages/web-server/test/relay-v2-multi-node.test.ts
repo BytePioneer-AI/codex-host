@@ -10,6 +10,7 @@ import {
   computeRelayV2NodeScore,
   DEFAULT_OFFICIAL_NODE,
   filterRelayV2CandidateNodes,
+  findLegacyFallbackRelayV2Nodes,
   findSiblingRelayV2Nodes,
   isEnvProxyActiveForUrl,
   parseRelayV2NodesPayload,
@@ -3293,15 +3294,28 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       await new Promise((r) => setTimeout(r, 15));
     }
     const jpAux = handles.get("https://jp-1.n.chost.dev:aux")!;
+    const wsAux = handles.get("https://ws.chost.dev:aux")!;
     assert.ok(jpAux);
+    assert.ok(wsAux);
     probeQuota = true;
     handles.get("https://hk-1.n.chost.dev:primary")!.opts.quotaWarning?.({});
     const drainDeadline = Date.now() + 1_000;
-    while (relay.activeAuxiliaryV2Slots.length > 0 && Date.now() < drainDeadline) {
+    while (
+      relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1") &&
+      Date.now() < drainDeadline
+    ) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(jpAux.drained, true);
     assert.equal(jpAux.closed, false);
+    // P1-A: Healthy official compatibility anchor ws.chost.dev is preserved when only primary
+    // candidates hit quota_draining.
+    assert.equal(wsAux.drained, false);
+    assert.equal(wsAux.closed, false);
+    assert.deepEqual(
+      relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl),
+      ["https://ws.chost.dev"],
+    );
 
     // Drained auxiliary handle must continue receiving revocation callbacks.
     tokens.current();
@@ -3320,20 +3334,27 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       await new Promise((r) => setTimeout(r, 15));
     }
     const jpAux2 = handles.get("https://jp-1.n.chost.dev:aux")!;
+    const wsAux2 = handles.get("https://ws.chost.dev:aux")!;
     probeQuota = true;
     handles.get("https://hk-1.n.chost.dev:primary")!.opts.attemptFailed?.({
       consecutiveFailures: 1,
       reason: "draining",
     });
     const secondDrainDeadline = Date.now() + 1_000;
-    while (relay.activeAuxiliaryV2Slots.length > 0 && Date.now() < secondDrainDeadline) {
+    while (
+      relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1") &&
+      Date.now() < secondDrainDeadline
+    ) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(jpAux2.drained, true);
     assert.equal(jpAux2.closed, false);
+    assert.equal(wsAux2.drained, false);
+    assert.equal(wsAux2.closed, false);
 
     relay.close();
     assert.equal(jpAux2.closed, true);
+    assert.equal(wsAux2.closed, true);
   });
 
   it("preserves relay URL in staged migrationPairingUrl for non-default official nodes", async (t) => {
@@ -4221,6 +4242,134 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     } finally {
       relay.close();
       server.close();
+      cleanup();
+    }
+  });
+
+  it("provides final-round official legacy fallback (ws.chost.dev / legacyConnect !== false) for Desktop Peers while excluding self-hosted and pinned peers", async () => {
+    const catalog: RelayV2DirectoryNode[] = [
+      {
+        id: "old-sg",
+        url: "https://old-sg.n.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: true,
+      },
+      {
+        id: "us-legacy",
+        url: "https://ws.chost.dev",
+        tier: "official",
+        healthy: false,
+      },
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "dead-eu",
+        url: "https://dead-eu.n.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: false,
+      },
+      {
+        id: "compat-us2",
+        url: "https://us-2.n.chost.dev",
+        tier: "official",
+        healthy: true,
+        primaryEligible: false,
+      },
+    ];
+
+    // Primary sibling search still returns only healthy primary-eligible official siblings.
+    const primarySiblings = findSiblingRelayV2Nodes("https://hk-1.n.chost.dev", catalog);
+    assert.deepEqual(primarySiblings, ["https://jp-1.n.chost.dev"]);
+
+    // Final-round legacy fallback prioritizes ws.chost.dev first, includes non-primary legacyConnect !== false
+    // official nodes, and strictly excludes legacyConnect:false, primarySiblings, and failedRelayUrl.
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", catalog, {
+        excludeUrls: primarySiblings,
+      }),
+      ["https://ws.chost.dev", "https://old-sg.n.chost.dev", "https://us-2.n.chost.dev"],
+    );
+
+    // When ws.chost.dev explicitly declares legacyConnect:false, it is excluded too.
+    const noWsLegacyCatalog = catalog.map((n) =>
+      n.url === "https://ws.chost.dev" ? { ...n, legacyConnect: false } : n,
+    );
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", noWsLegacyCatalog, {
+        excludeUrls: primarySiblings,
+      }),
+      ["https://old-sg.n.chost.dev", "https://us-2.n.chost.dev"],
+    );
+
+    // Strictly excludes self-hosted URLs, trustDomain: "self-hosted", and pinned Peers.
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://relay.selfhosted.example", catalog),
+      [],
+    );
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", catalog, {
+        trustDomain: "self-hosted",
+      }),
+      [],
+    );
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", catalog, {
+        pin: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+      }),
+      [],
+    );
+
+    // Verify PeerHostManager.resolveRelayV2FallbackUrls appends legacy fallbacks AFTER primary siblings.
+    const { data, cleanup } = makeTempDataDir();
+    try {
+      const store = new PeerHostStore(data);
+      const events = new EventHub();
+      const manager = new PeerHostManager(store, async () => [], events, {
+        fetchRelayV2Nodes: async () => ({ ok: true, nodes: catalog }),
+      });
+      try {
+        const resolveFn = (
+          manager as unknown as {
+            resolveRelayV2FallbackUrls: (
+              failedUrl: string,
+              opts?: { pin?: string; trustDomain?: "official" | "self-hosted" },
+            ) => Promise<readonly string[]>;
+          }
+        ).resolveRelayV2FallbackUrls.bind(manager);
+
+        assert.deepEqual(await resolveFn("https://hk-1.n.chost.dev", { trustDomain: "official" }), [
+          "https://jp-1.n.chost.dev",
+          "https://ws.chost.dev",
+          "https://old-sg.n.chost.dev",
+          "https://us-2.n.chost.dev",
+        ]);
+        assert.deepEqual(
+          await resolveFn("https://hk-1.n.chost.dev", { trustDomain: "self-hosted" }),
+          [],
+        );
+        assert.deepEqual(
+          await resolveFn("https://hk-1.n.chost.dev", {
+            pin: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+            trustDomain: "official",
+          }),
+          [],
+        );
+      } finally {
+        manager.close();
+      }
+    } finally {
       cleanup();
     }
   });

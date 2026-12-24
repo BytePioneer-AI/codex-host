@@ -427,7 +427,17 @@ function normalizePin(pin) {
 function normalizeIdentityRelayUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
   const normalized = normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp: true });
-  return (normalized || rawUrl.trim()).toLowerCase();
+  if (normalized) return normalized;
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return trimmed;
+  }
 }
 
 function hostProfileKey(hostOrId, relayUrl, pin = "") {
@@ -1354,7 +1364,45 @@ export function notifyNativeOfficialRelayHint(hostId, nextRelayUrl) {
   return false;
 }
 
-export function notifyNativeSessionReady(hostId, relayUrl) {
+export function readNativeStagedAttemptId() {
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (!bridge) return "";
+    if (typeof bridge.getStagedAttemptId === "function") {
+      const value = bridge.getStagedAttemptId();
+      return typeof value === "string" ? value.trim() : "";
+    }
+    if (typeof bridge.stagedAttemptId === "string") {
+      return bridge.stagedAttemptId.trim();
+    }
+  } catch {
+    // Older native shells without staged attempt tracking return empty.
+  }
+  return "";
+}
+
+export function notifyNativeStagedAttemptCancelled(attemptId) {
+  const cleanId = typeof attemptId === "string" ? attemptId.trim() : "";
+  if (!cleanId) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.clearStagedAttempt === "function") {
+      bridge.clearStagedAttempt(cleanId);
+      return true;
+    }
+  } catch {
+    // Older native shells without clearStagedAttempt silently ignore.
+  }
+  return false;
+}
+
+export function notifyNativeSessionReady(hostId, relayUrl, attemptId = "") {
   if (!hostId || !relayUrl) return false;
   try {
     const bridge =
@@ -1362,7 +1410,12 @@ export function notifyNativeSessionReady(hostId, relayUrl) {
       globalThis.__codexhostAndroidHostSwitcher ||
       globalThis.__codexhostNativeRelayTransport;
     if (bridge && typeof bridge.notifySessionReady === "function") {
-      bridge.notifySessionReady(String(hostId), String(relayUrl));
+      const cleanAttemptId = typeof attemptId === "string" ? attemptId.trim() : "";
+      if (cleanAttemptId) {
+        bridge.notifySessionReady(String(hostId), String(relayUrl), cleanAttemptId);
+      } else {
+        bridge.notifySessionReady(String(hostId), String(relayUrl));
+      }
       return true;
     }
   } catch {
@@ -1631,6 +1684,7 @@ function stripTransientProfileFields(profile) {
   delete copy._stagedCredential;
   delete copy._stagedPreserveExistingLabel;
   delete copy._existingSnapshot;
+  delete copy._nativeStagedAttemptId;
   return copy;
 }
 
@@ -1738,10 +1792,12 @@ function findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta = null) {
 
 export function prepareIncomingLinkProfile(
   incoming,
-  { explicitUserLabel = false, ephemeral = false } = {},
+  { explicitUserLabel = false, ephemeral = false, nativeStagedAttemptId = "" } = {},
 ) {
   const hosts = loadSavedHosts();
   const normalizedPin = normalizePin(incoming.pin);
+  const cleanNativeAttemptId =
+    typeof nativeStagedAttemptId === "string" ? nativeStagedAttemptId.trim() : "";
   const candidate = {
     ...incoming,
     pin: normalizedPin,
@@ -1770,7 +1826,7 @@ export function prepareIncomingLinkProfile(
     };
   }
 
-  if (!existing) {
+  if (!existing && !cleanNativeAttemptId) {
     return upsertHost({
       ...candidate,
       label: rawLabel,
@@ -1778,7 +1834,7 @@ export function prepareIncomingLinkProfile(
     });
   }
 
-  if (existing.key === candidate.key) {
+  if (existing && existing.key === candidate.key && !cleanNativeAttemptId) {
     const keepCustom = Boolean(existing.customLabel) && !explicitUserLabel;
     const nextLabel = keepCustom
       ? existing.label
@@ -1797,21 +1853,22 @@ export function prepareIncomingLinkProfile(
     });
   }
 
-  // Existing card has a different key: NEVER overwrite localStorage before E2EE handshake succeeds.
-  const preserveExistingCustomLabel = Boolean(existing.customLabel) && !explicitUserLabel;
+  // Existing card has a different key (or native shell staged this attempt for verification):
+  // NEVER overwrite localStorage before E2EE handshake succeeds.
+  const preserveExistingCustomLabel = Boolean(existing?.customLabel) && !explicitUserLabel;
   const stagedLabel = preserveExistingCustomLabel
     ? existing.label
-    : rawLabel || existing.label || shortHostLabel(candidate.hostId);
+    : rawLabel || existing?.label || shortHostLabel(candidate.hostId);
   const stagedCustomLabel = preserveExistingCustomLabel
     ? true
     : explicitUserLabel && hasNonDefaultIncomingLabel
       ? true
-      : Boolean(existing.customLabel || hasNonDefaultIncomingLabel);
+      : Boolean(existing?.customLabel || hasNonDefaultIncomingLabel);
   const isOfficial = isOfficialTrustProfile(candidate) || isOfficialTrustProfile(existing);
-  const trustDomain = isOfficial ? "official" : (candidate.trustDomain ?? existing.trustDomain);
+  const trustDomain = isOfficial ? "official" : (candidate.trustDomain ?? existing?.trustDomain);
 
   return {
-    ...stripTransientProfileFields(existing),
+    ...(existing ? stripTransientProfileFields(existing) : {}),
     hostId: candidate.hostId,
     relayUrl: candidate.relayUrl,
     key: candidate.key,
@@ -1822,7 +1879,8 @@ export function prepareIncomingLinkProfile(
     ...(trustDomain ? { trustDomain } : {}),
     _stagedCredential: true,
     _stagedPreserveExistingLabel: preserveExistingCustomLabel,
-    _existingSnapshot: stripTransientProfileFields(existing),
+    ...(existing ? { _existingSnapshot: stripTransientProfileFields(existing) } : {}),
+    ...(cleanNativeAttemptId ? { _nativeStagedAttemptId: cleanNativeAttemptId } : {}),
   };
 }
 
@@ -6745,6 +6803,16 @@ export class ShellApp {
     this.render();
   }
 
+  _cancelActiveNativeStagedAttempt() {
+    const attemptId =
+      typeof this.activeProfile?._nativeStagedAttemptId === "string"
+        ? this.activeProfile._nativeStagedAttemptId.trim()
+        : "";
+    if (!attemptId) return;
+    delete this.activeProfile._nativeStagedAttemptId;
+    notifyNativeStagedAttemptCancelled(attemptId);
+  }
+
   _consumeLocationHash() {
     // Read `#2.<64c>` or `#v=2&...` fragment and scrub it immediately so secret never lingers in URL/history.
     const rawHash = window.location.hash;
@@ -6760,7 +6828,17 @@ export class ShellApp {
       // ignore
     }
     if (!hashProfile) return false;
-    const prepared = prepareIncomingLinkProfile(hashProfile, { explicitUserLabel: false });
+    this._cancelActiveNativeStagedAttempt();
+    const nativeStagedAttemptId = !this._nativeStagedAttemptConsumed
+      ? readNativeStagedAttemptId()
+      : "";
+    if (nativeStagedAttemptId) {
+      this._nativeStagedAttemptConsumed = true;
+    }
+    const prepared = prepareIncomingLinkProfile(hashProfile, {
+      explicitUserLabel: false,
+      nativeStagedAttemptId,
+    });
     if (this.appMounted) {
       this._stopQrScanner();
       this._stopCountdown();
@@ -6829,6 +6907,7 @@ export class ShellApp {
     ) {
       return true;
     }
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6888,6 +6967,7 @@ export class ShellApp {
 
   signOut() {
     this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6922,6 +7002,7 @@ export class ShellApp {
 
   switchHost() {
     this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6957,6 +7038,17 @@ export class ShellApp {
 
   connect(profile, { preserveFallbackQueue = false } = {}) {
     const connectSeq = ++this._connectSeq;
+    const prevAttemptId =
+      typeof this.activeProfile?._nativeStagedAttemptId === "string"
+        ? this.activeProfile._nativeStagedAttemptId.trim()
+        : "";
+    const nextAttemptId =
+      typeof profile?._nativeStagedAttemptId === "string"
+        ? profile._nativeStagedAttemptId.trim()
+        : "";
+    if (prevAttemptId && prevAttemptId !== nextAttemptId) {
+      this._cancelActiveNativeStagedAttempt();
+    }
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6966,9 +7058,10 @@ export class ShellApp {
     }
     this.activeProfile = profile;
     if (!preserveFallbackQueue) {
-      this._remainingFallbackKeys = profile?._stagedCredential
-        ? []
-        : normalizeFallbackKeys(profile?.fallbackKeys, profile?.key);
+      this._remainingFallbackKeys =
+        profile?._stagedCredential || profile?._nativeStagedAttemptId
+          ? []
+          : normalizeFallbackKeys(profile?.fallbackKeys, profile?.key);
     }
     if (!profile.ephemeral && !profile._stagedCredential) {
       saveActiveHostRef(profile);
@@ -7312,9 +7405,14 @@ export class ShellApp {
       }
 
       this._remainingFallbackKeys = [];
+      const verifiedStagedAttemptId =
+        typeof this.activeProfile?._nativeStagedAttemptId === "string"
+          ? this.activeProfile._nativeStagedAttemptId.trim()
+          : "";
       if (this.activeProfile?.ephemeral) {
+        const cleanedEphemeral = stripTransientProfileFields(this.activeProfile);
         this.activeProfile = {
-          ...this.activeProfile,
+          ...cleanedEphemeral,
           lastConnectedAt: Date.now(),
           lastAppVersion: appVersion,
         };
@@ -7345,6 +7443,7 @@ export class ShellApp {
         notifyNativeSessionReady(
           this.activeProfile.hostId,
           session.relayUrl || this.activeProfile.relayUrl,
+          verifiedStagedAttemptId,
         );
       }
 
@@ -7489,6 +7588,7 @@ export class ShellApp {
     }
 
     if (ev.state === "auth-error") {
+      this._cancelActiveNativeStagedAttempt();
       if (
         this._pendingRelayMigration &&
         this._pendingRelayMigration.session === session &&

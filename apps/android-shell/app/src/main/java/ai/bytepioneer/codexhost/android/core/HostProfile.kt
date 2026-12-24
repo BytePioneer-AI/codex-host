@@ -226,11 +226,16 @@ internal data class HostProfile(
 
         /**
          * Returns all stored profile IDs belonging to the same logical host identity as `targetId`
-         * so deleting a card removes its entire underlying group without resurrecting duplicates.
+         * for folded official cards so deleting a folded card removes its entire underlying group
+         * without resurrecting duplicates. Self-hosted/direct entries are never folded and remain
+         * isolated per profile ID so deleting one key record cannot destroy a sibling backup key.
          */
         fun idsMatchingLogicalIdentity(items: List<StoredHost>, targetId: String): List<String> {
             val target = items.firstOrNull { it.profile.id == targetId }?.profile
                 ?: return listOf(targetId)
+            if (!target.isUnpinnedOfficialRelayV2()) {
+                return listOf(targetId)
+            }
             val ids = LinkedHashSet<String>()
             ids.add(targetId)
             for (item in items) {

@@ -349,7 +349,9 @@ export class RemoteRelay {
       for (const item of probed) {
         if (item.probe) {
           this.v2CatalogCache.probes.set(item.url, item.probe);
-          if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
+          if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
+            this.v2AuxiliaryPool.markNodeExcluded(item.url);
+          } else if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
             this.v2AuxiliaryPool.clearNodeExclusion(item.url);
           }
         }
@@ -539,7 +541,9 @@ export class RemoteRelay {
       for (const item of probed) {
         if (item.probe) {
           this.v2CatalogCache.probes.set(item.url, item.probe);
-          if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
+          if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
+            this.v2AuxiliaryPool.markNodeExcluded(item.url);
+          } else if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
             this.v2AuxiliaryPool.clearNodeExclusion(item.url);
           }
         }
@@ -630,7 +634,9 @@ export class RemoteRelay {
     for (const item of probed) {
       if (item.probe) {
         this.v2CatalogCache.probes.set(item.url, item.probe);
-        if (
+        if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
+          this.v2AuxiliaryPool.markNodeExcluded(item.url);
+        } else if (
           item.probe.reachable &&
           !isRelayV2ProbeUnusableReason(item.probe.reason) &&
           !excluded?.has(normalizeNodeUrlKey(item.url))
@@ -778,16 +784,11 @@ export class RemoteRelay {
   private applyOfficialV2NoPrimaryState(
     session: number,
     reason: "quota-draining" | "unreachable",
-    drainAllAux = false,
   ): void {
     if (session !== this.v2Session) return;
     this.v2PrimaryConnected = false;
     this.v2FallbackConnectingReason = reason;
-    if (drainAllAux) {
-      this.v2AuxiliaryPool.drain();
-    } else {
-      this.v2AuxiliaryPool.sync(session, undefined, this.v2CatalogCache.nodes);
-    }
+    this.v2AuxiliaryPool.sync(session, undefined, this.v2CatalogCache.nodes);
     this.reconcileOfficialV2StateFromAux();
   }
 
@@ -962,11 +963,11 @@ export class RemoteRelay {
       }
 
       if (session !== this.v2Session) return;
-      // No healthy primary replacement exists: drain auxiliary slots when all official candidates
-      // are quota-draining, otherwise preserve healthy auxiliary connections while retrying primary.
+      // No healthy primary replacement exists: quota_draining nodes were already excluded above, so
+      // syncing drains only unusable nodes while preserving healthy compatibility anchors (e.g. ws.chost.dev).
       this.detachAndDrainActiveV2Slot(oldSlot);
       this.clearV2OptimizeTimer();
-      this.applyOfficialV2NoPrimaryState(session, "quota-draining", allQuotaDraining);
+      this.applyOfficialV2NoPrimaryState(session, "quota-draining");
       this.scheduleAllDrainingRetry(session, params.retryAfterMs);
       return;
     }
@@ -978,7 +979,6 @@ export class RemoteRelay {
       this.applyOfficialV2NoPrimaryState(
         session,
         allQuotaDraining ? "quota-draining" : "unreachable",
-        allQuotaDraining,
       );
       this.scheduleAllDrainingRetry(session, params.retryAfterMs);
       return;

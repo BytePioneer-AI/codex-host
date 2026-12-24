@@ -25,6 +25,10 @@ public enum RelayV2PairingPlan: Sendable {
         token: String,
         explicitCustomName: String?
     )
+    case saveWithDeferredCleanup(
+        newProfile: HostProfile,
+        supersededProfileIds: [UUID]
+    )
 }
 
 public final class KeychainHostStore: @unchecked Sendable {
@@ -124,12 +128,55 @@ public final class KeychainHostStore: @unchecked Sendable {
             ? String(trimmedName!.prefix(PairingLink.maxHostNameLength))
             : nil
 
-        // Existing saved profile has a different Keychain token: stage candidate in memory until E2EE `ready`.
-        return .stageUntilVerified(
-            existingProfile: existingWinner,
-            relayV2: linkV2,
-            token: link.token,
-            explicitCustomName: explicitName
+        if HostProfile.isUnpinnedOfficialRelayV2(entryOrigin: link.origin, profile: linkV2) {
+            // Official app.chost.dev always supports attemptId-bound notifySessionReady:
+            // stage candidate in memory until E2EE handshake succeeds.
+            return .stageUntilVerified(
+                existingProfile: existingWinner,
+                relayV2: linkV2,
+                token: link.token,
+                explicitCustomName: explicitName
+            )
+        }
+
+        // Self-hosted relay may run an older Shell without notifySessionReady:
+        // persist the newly scanned credential non-destructively while keeping existing keys intact,
+        // and clean up superseded records only if a newer Shell confirms E2EE ready with attemptId.
+        let resolvedName: String
+        if let explicitName {
+            resolvedName = explicitName
+        } else if let trimmedName, !trimmedName.isEmpty {
+            resolvedName = String(trimmedName.prefix(PairingLink.maxHostNameLength))
+        } else if !existingWinner.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedName = existingWinner.name
+        } else {
+            resolvedName = String(link.defaultDisplayName.prefix(PairingLink.maxHostNameLength))
+        }
+
+        let created = HostProfile(
+            id: UUID(),
+            name: resolvedName,
+            origin: link.origin.address,
+            lastOpenedAt: Date(),
+            relayV2: linkV2
+        )
+        let supersededIds = matching.map(\.id)
+
+        lock.lock()
+        do {
+            var currentProfiles = loadProfilesLocked()
+            currentProfiles.append(created)
+            try saveTokenLocked(link.token, for: created.id)
+            try persistProfilesLocked(currentProfiles)
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+
+        return .saveWithDeferredCleanup(
+            newProfile: created,
+            supersededProfileIds: supersededIds
         )
     }
 
@@ -281,6 +328,28 @@ public final class KeychainHostStore: @unchecked Sendable {
         for dupId in redundantIds {
             try? clearToken(for: dupId)
         }
+    }
+
+    public func pruneSupersededProfiles(keepProfileId: UUID, supersededIds: [UUID]) async throws {
+        let targets: [UUID] = {
+            lock.lock()
+            defer { lock.unlock() }
+            let profiles = loadProfilesLocked()
+            guard profiles.contains(where: { $0.id == keepProfileId }) else {
+                return []
+            }
+            let existingIds = Set(profiles.map(\.id))
+            var seen = Set<UUID>()
+            return supersededIds.filter { id in
+                id != keepProfileId && existingIds.contains(id) && seen.insert(id).inserted
+            }
+        }()
+        guard !targets.isEmpty else { return }
+        for targetId in targets {
+            try? await WKWebsiteDataStore.remove(forIdentifier: targetId)
+            try? clearToken(for: targetId)
+        }
+        try removeProfileMetadata(ids: Set(targets))
     }
 
     @discardableResult

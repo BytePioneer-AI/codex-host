@@ -5990,10 +5990,26 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
     };
 
     const readyEvents = [];
+    const clearedAttemptIds = [];
+    let currentNativeStagedAttemptId = "";
     globalThis.__codexhostMobileHostSwitcher = {
+      getStagedAttemptId() {
+        return currentNativeStagedAttemptId;
+      },
+      clearStagedAttempt(attemptId) {
+        clearedAttemptIds.push(attemptId);
+        if (currentNativeStagedAttemptId === attemptId) {
+          currentNativeStagedAttemptId = "";
+        }
+      },
       notifyOfficialRelayHint() {},
-      notifySessionReady(hostId, relayUrl) {
-        readyEvents.push({ hostId, relayUrl });
+      notifySessionReady(...args) {
+        readyEvents.push({
+          hostId: args[0],
+          relayUrl: args[1],
+          attemptId: args[2],
+          argCount: args.length,
+        });
       },
     };
 
@@ -6053,6 +6069,29 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         }),
         true,
       );
+      // --- P1-E: Reverse-proxy pathname case sensitivity is preserved while scheme/host normalize ---
+      const selfPathUpper = {
+        hostId,
+        relayUrl: "HTTPS://Relay.Example.COM/TeamA/Relay/",
+        key: "kp1",
+        pin: "",
+      };
+      assert.equal(
+        matchesHostIdentity(selfPathUpper, {
+          hostId,
+          relayUrl: "https://relay.example.com/TeamA/Relay",
+          pin: "",
+        }),
+        true,
+      );
+      assert.equal(
+        matchesHostIdentity(selfPathUpper, {
+          hostId,
+          relayUrl: "https://relay.example.com/teama/relay",
+          pin: "",
+        }),
+        false,
+      );
       prepareIncomingLinkProfile(selfNoPin);
       prepareIncomingLinkProfile(selfPinA);
       prepareIncomingLinkProfile(selfPinB);
@@ -6094,15 +6133,22 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(sameKeyMerged.customLabel, true);
       assert.equal(sameKeyMerged.lastConnectedAt, 5000);
 
-      // Different-key stale link stages in memory and leaves localStorage untouched.
-      const stagedStale = prepareIncomingLinkProfile({
-        hostId,
-        relayUrl: "https://ws.chost.dev",
-        key: staleKey,
-        pin: "",
-        label: "Old Link Name",
-      });
+      // Different-key stale link stages in memory with bound attemptId and leaves localStorage untouched.
+      currentNativeStagedAttemptId = "attempt-stale-001";
+      clearedAttemptIds.length = 0;
+      readyEvents.length = 0;
+      const stagedStale = prepareIncomingLinkProfile(
+        {
+          hostId,
+          relayUrl: "https://ws.chost.dev",
+          key: staleKey,
+          pin: "",
+          label: "Old Link Name",
+        },
+        { nativeStagedAttemptId: currentNativeStagedAttemptId },
+      );
       assert.equal(stagedStale._stagedCredential, true);
+      assert.equal(stagedStale._nativeStagedAttemptId, "attempt-stale-001");
       assert.equal(stagedStale.label, "My Studio Mac");
       const beforeHandshake = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(beforeHandshake[0].key, goodKey);
@@ -6151,21 +6197,36 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       await new Promise((r) => setTimeout(r, 80));
       assert.equal(app.view.kind, "auth-error");
       assert.ok(fakeRoot.innerHTML.includes("previously saved computer"));
+      assert.deepEqual(clearedAttemptIds, ["attempt-stale-001"]);
       const afterStaleFail = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(afterStaleFail[0].key, goodKey, "existing valid key must remain intact");
       assert.equal(afterStaleFail[0].label, "My Studio Mac", "customLabel must remain intact");
+
+      // Switching back to the previously saved valid card in the same WebView must NOT emit any attemptId.
+      readyEvents.length = 0;
+      assert.equal(app.connectSavedHost(hostId, "https://hk-1.n.chost.dev"), true);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(readyEvents.length, 1);
+      assert.equal(readyEvents[0].hostId, hostId);
+      assert.equal(readyEvents[0].argCount, 2);
+      assert.equal(readyEvents[0].attemptId, undefined);
       app.session?.close();
 
-      // Valid rotated link commits atomically ONLY after E2EE ready, keeping customLabel.
+      // Valid rotated link commits atomically ONLY after E2EE ready with its exact bound attemptId, keeping customLabel.
       acceptedPsk = rotatedKey;
-      const stagedRotated = prepareIncomingLinkProfile({
-        hostId,
-        relayUrl: "https://hk-1.n.chost.dev",
-        key: rotatedKey,
-        pin: "",
-        label: "Ignored Auto Name",
-      });
+      currentNativeStagedAttemptId = "attempt-rotated-002";
+      const stagedRotated = prepareIncomingLinkProfile(
+        {
+          hostId,
+          relayUrl: "https://hk-1.n.chost.dev",
+          key: rotatedKey,
+          pin: "",
+          label: "Ignored Auto Name",
+        },
+        { nativeStagedAttemptId: currentNativeStagedAttemptId },
+      );
       assert.equal(stagedRotated._stagedCredential, true);
+      assert.equal(stagedRotated._nativeStagedAttemptId, "attempt-rotated-002");
       readyEvents.length = 0;
       app.connect(stagedRotated);
       await new Promise((r) => setTimeout(r, 100));
@@ -6175,6 +6236,8 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(afterRotatedReady[0].customLabel, true);
       assert.equal(readyEvents.length, 1);
       assert.equal(readyEvents[0].hostId, hostId);
+      assert.equal(readyEvents[0].argCount, 3);
+      assert.equal(readyEvents[0].attemptId, "attempt-rotated-002");
       app.session?.close();
       app.session = null;
 

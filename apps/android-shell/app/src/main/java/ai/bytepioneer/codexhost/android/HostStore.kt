@@ -17,6 +17,12 @@ internal sealed interface RelayV2PairingPlan {
         val relayV2: RelayV2Profile,
         val token: String,
     ) : RelayV2PairingPlan
+
+    data class SaveWithDeferredCleanup(
+        val newProfile: HostProfile,
+        val token: String,
+        val supersededProfileIds: List<String>,
+    ) : RelayV2PairingPlan
 }
 
 @Suppress("DEPRECATION") // EncryptedSharedPreferences is intentionally backed by a Keystore MasterKey.
@@ -103,14 +109,38 @@ internal class HostStore private constructor(context: Context) {
             return@synchronized RelayV2PairingPlan.SaveImmediately(updated, link.token)
         }
         val winner = HostProfile.foldOfficialStoredHostsForDisplay(matched).first()
-        if (winner.token.isNullOrEmpty()) {
+        val hasDifferentNonEmptyKey = matched.any { !it.token.isNullOrEmpty() && it.token != link.token }
+        if (!hasDifferentNonEmptyKey) {
             return@synchronized RelayV2PairingPlan.SaveImmediately(winner.profile.withUpdatedLink(link), link.token)
         }
-        // Existing saved record has a different key: stage candidate until E2EE handshake succeeds.
-        RelayV2PairingPlan.StageUntilVerified(
-            existingProfile = winner.profile,
+        if (HostProfile.isUnpinnedOfficialRelayV2(link.origin, linkV2)) {
+            // Official app.chost.dev always supports attemptId-bound notifySessionReady:
+            // stage candidate in memory until E2EE handshake succeeds.
+            return@synchronized RelayV2PairingPlan.StageUntilVerified(
+                existingProfile = winner.profile,
+                relayV2 = linkV2,
+                token = link.token,
+            )
+        }
+        // Self-hosted relay may run an older Shell without notifySessionReady:
+        // persist the newly scanned credential non-destructively (keeping existing keys intact)
+        // and clean up superseded records only if a newer Shell confirms E2EE ready with attemptId.
+        val resolvedName = if (!link.suggestedName.isNullOrBlank()) {
+            link.defaultDisplayName
+        } else {
+            winner.profile.name.ifBlank { link.defaultDisplayName }
+        }
+        val newProfile = HostProfile(
+            id = UUID.randomUUID().toString(),
+            name = resolvedName,
+            origin = link.origin.address,
+            lastOpenedAtMillis = System.currentTimeMillis(),
             relayV2 = linkV2,
+        )
+        RelayV2PairingPlan.SaveWithDeferredCleanup(
+            newProfile = newProfile,
             token = link.token,
+            supersededProfileIds = matched.map { it.profile.id },
         )
     }
 
@@ -200,6 +230,28 @@ internal class HostStore private constructor(context: Context) {
         for (dupId in removedIds) {
             DirectNotificationService.stop(app, dupId)
         }
+    }
+
+    fun pruneSupersededProfiles(keepProfileId: String, supersededIds: List<String>): List<String> {
+        val removedIds = synchronized(lock) {
+            if (getLocked(keepProfileId) == null) return@synchronized emptyList<String>()
+            val targets = supersededIds
+                .asSequence()
+                .filter { it.isNotBlank() && it != keepProfileId && getLocked(it) != null }
+                .distinct()
+                .toList()
+            if (targets.isEmpty()) return@synchronized emptyList<String>()
+            val editor = entries.edit()
+            for (dupId in targets) {
+                editor.remove(dupId)
+            }
+            check(editor.commit())
+            targets
+        }
+        for (dupId in removedIds) {
+            DirectNotificationService.stop(app, dupId)
+        }
+        return removedIds
     }
 
     fun deletionIds(id: String): List<String> = synchronized(lock) {

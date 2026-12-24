@@ -161,6 +161,22 @@ class HostProfileTest {
             HostProfile.idsMatchingLogicalIdentity(distinctKeyStored, "uuid-sh"),
         )
 
+        // P0-C: Multiple self-hosted profiles sharing (origin, relayUrl, hostId) with distinct keys
+        // remain isolated per profile ID so deleting one never destroys a preserved backup key.
+        val selfHostedBackup = StoredHost(
+            HostProfile("uuid-sh-2", "Self Hosted New", linkSelfHosted.origin.address, 3000L, linkSelfHosted.relayV2),
+            "secret4-rotated",
+        )
+        val selfHostedPair = distinctKeyStored + selfHostedBackup
+        assertEquals(
+            listOf("uuid-sh-2"),
+            HostProfile.idsMatchingLogicalIdentity(selfHostedPair, "uuid-sh-2"),
+        )
+        assertEquals(
+            listOf("uuid-sh"),
+            HostProfile.idsMatchingLogicalIdentity(selfHostedPair, "uuid-sh"),
+        )
+
         val appOrigin = Origin.parse("https://app.chost.dev")!!
         val selfOrigin = Origin.parse("https://relay.example.com")!!
         assertEquals(

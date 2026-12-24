@@ -17,11 +17,42 @@ struct PendingNotificationClick: Equatable, Identifiable {
 @MainActor
 final class AppState: ObservableObject {
     struct StagedRelayV2Pairing: Equatable, Sendable {
+        enum Mode: Equatable, Sendable {
+            case commitReplacement(
+                relayV2: RelayV2Profile,
+                token: String,
+                explicitCustomName: String?
+            )
+            case pruneSuperseded(
+                expectedHostId: String,
+                supersededProfileIds: [UUID]
+            )
+        }
+
         let id: UUID
         let targetProfileID: UUID
-        let relayV2: RelayV2Profile
-        let token: String
-        let explicitCustomName: String?
+        let mode: Mode
+
+        var attemptId: String { id.uuidString }
+
+        var expectedHostId: String {
+            switch mode {
+            case .commitReplacement(let relayV2, _, _):
+                return relayV2.hostId
+            case .pruneSuperseded(let expectedHostId, _):
+                return expectedHostId
+            }
+        }
+
+        init(
+            id: UUID = UUID(),
+            targetProfileID: UUID,
+            mode: Mode
+        ) {
+            self.id = id
+            self.targetProfileID = targetProfileID
+            self.mode = mode
+        }
 
         init(
             id: UUID = UUID(),
@@ -30,11 +61,15 @@ final class AppState: ObservableObject {
             token: String,
             explicitCustomName: String? = nil
         ) {
-            self.id = id
-            self.targetProfileID = targetProfileID
-            self.relayV2 = relayV2
-            self.token = token
-            self.explicitCustomName = explicitCustomName
+            self.init(
+                id: id,
+                targetProfileID: targetProfileID,
+                mode: .commitReplacement(
+                    relayV2: relayV2,
+                    token: token,
+                    explicitCustomName: explicitCustomName
+                )
+            )
         }
     }
 
@@ -147,6 +182,20 @@ final class AppState: ObservableObject {
                 isShowingPairSheet = false
                 repairHostID = nil
                 return existingProfile
+            case .saveWithDeferredCleanup(let newProfile, let supersededProfileIds):
+                stagedRelayV2Pairing = StagedRelayV2Pairing(
+                    targetProfileID: newProfile.id,
+                    mode: .pruneSuperseded(
+                        expectedHostId: newProfile.relayV2?.hostId ?? "",
+                        supersededProfileIds: supersededProfileIds
+                    )
+                )
+                reloadHosts()
+                pairingRevision += 1
+                activeHostID = newProfile.id
+                isShowingPairSheet = false
+                repairHostID = nil
+                return newProfile
             }
         }
         let saved = try store.upsert(

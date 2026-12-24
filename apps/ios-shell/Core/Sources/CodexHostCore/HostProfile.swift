@@ -306,10 +306,15 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         return result.enumerated().compactMap { dropIndices.contains($0.offset) ? nil : $0.element }
     }
 
-    /// Returns all profile IDs sharing the same logical host identity as `targetId` so deleting a
-    /// folded card deletes the entire underlying group without resurrecting historical duplicates.
+    /// Returns all profile IDs sharing the same logical host identity as `targetId` for folded
+    /// official cards so deleting a folded card deletes the entire underlying group without
+    /// resurrecting historical duplicates. Self-hosted/direct profiles are never folded and remain
+    /// isolated per profile ID so deleting one key entry cannot destroy a preserved backup key.
     public static func idsMatchingLogicalIdentity(in profiles: [HostProfile], targetId: UUID) -> [UUID] {
         guard let target = profiles.first(where: { $0.id == targetId }) else {
+            return [targetId]
+        }
+        guard target.isUnpinnedOfficialRelayV2 else {
             return [targetId]
         }
         var seen = Set<UUID>()

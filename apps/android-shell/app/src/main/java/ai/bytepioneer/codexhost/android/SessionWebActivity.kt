@@ -64,6 +64,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import java.security.Principal
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -80,9 +81,37 @@ internal class SessionWebActivity : NativeActivity() {
     private inner class AndroidHostSwitcherBridge(
         private val ownerWebView: WebView,
         private val themeGeneration: Long,
+        private val boundTargetProfileId: String,
+        private val boundStagedAttemptId: String,
     ) {
         @JavascriptInterface
         fun getCurrentHostName(): String = currentHostName
+
+        @JavascriptInterface
+        fun getStagedAttemptId(): String {
+            if (boundStagedAttemptId.isEmpty()) return ""
+            val pending = pendingStagedAttempt ?: return ""
+            return if (
+                pending.attemptId == boundStagedAttemptId &&
+                pending.targetProfileId == boundTargetProfileId
+            ) {
+                boundStagedAttemptId
+            } else {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun clearStagedAttempt(attemptId: String?) {
+            val cleanId = attemptId?.trim().orEmpty()
+            if (cleanId.isEmpty()) return
+            runOnUiThread {
+                if (isFinishing || isDestroyed || web !== ownerWebView) return@runOnUiThread
+                if (pendingStagedAttempt?.attemptId == cleanId) {
+                    pendingStagedAttempt = null
+                }
+            }
+        }
 
         @JavascriptInterface
         fun registerMounted() {
@@ -126,19 +155,43 @@ internal class SessionWebActivity : NativeActivity() {
 
         @JavascriptInterface
         fun notifySessionReady(hostId: String?, relayUrl: String?) {
+            notifySessionReady(hostId, relayUrl, null)
+        }
+
+        @JavascriptInterface
+        fun notifySessionReady(hostId: String?, relayUrl: String?, attemptId: String?) {
             if (hostId.isNullOrBlank()) return
             runOnUiThread {
                 if (isFinishing || isDestroyed || failed || revoked || web !== ownerWebView) return@runOnUiThread
-                handleRelaySessionReady(hostId, relayUrl.orEmpty())
+                handleRelaySessionReady(hostId, relayUrl.orEmpty(), attemptId?.trim().orEmpty())
             }
         }
     }
 
-    private data class StagedRelayV2Session(
-        val targetProfileId: String,
-        val relayV2: RelayV2Profile,
-        val token: String,
-    )
+    private sealed interface PendingStagedAttempt {
+        val attemptId: String
+        val targetProfileId: String
+        val expectedHostId: String
+
+        data class CommitReplacement(
+            override val attemptId: String,
+            override val targetProfileId: String,
+            val relayV2: RelayV2Profile,
+            val token: String,
+        ) : PendingStagedAttempt {
+            override val expectedHostId: String get() = relayV2.hostId
+        }
+
+        data class PruneSuperseded(
+            override val attemptId: String,
+            override val targetProfileId: String,
+            override val expectedHostId: String,
+            val supersededProfileIds: List<String>,
+        ) : PendingStagedAttempt
+    }
+
+    private fun activeStagedReplacement(): PendingStagedAttempt.CommitReplacement? =
+        (pendingStagedAttempt as? PendingStagedAttempt.CommitReplacement)?.takeIf { it.targetProfileId == id }
 
     private fun handleOfficialRelayHint(reportedHostId: String, nextRelayUrl: String) {
         if (failed || revoked) return
@@ -156,14 +209,12 @@ internal class SessionWebActivity : NativeActivity() {
             val updatedV2 = currentV2.copy(relayUrl = validatedUrl, pin = null)
             activeRelayV2 = updatedV2
             activeRelayOrigin = Origin.parse(validatedUrl)
-            stagedRelayV2?.let { staged ->
-                if (staged.targetProfileId == id) {
-                    stagedRelayV2 = staged.copy(relayV2 = updatedV2)
-                }
+            activeStagedReplacement()?.let { staged ->
+                pendingStagedAttempt = staged.copy(relayV2 = updatedV2)
             }
         }
-        if (stagedRelayV2?.targetProfileId == id) {
-            // Defer persisting until E2EE handshake succeeds (notifySessionReady).
+        if (activeStagedReplacement() != null) {
+            // Defer persisting until E2EE handshake succeeds (notifySessionReady with matching attemptId).
             return
         }
         val targetProfileId = id
@@ -189,18 +240,107 @@ internal class SessionWebActivity : NativeActivity() {
         }
     }
 
-    private fun handleRelaySessionReady(reportedHostId: String, reportedRelayUrl: String) {
+    private fun handleRelaySessionReady(
+        reportedHostId: String,
+        reportedRelayUrl: String,
+        reportedAttemptId: String,
+    ) {
         if (failed || revoked) return
         val selected = origin ?: return
         val currentV2 = activeRelayV2 ?: return
-        if (reportedHostId.trim() != currentV2.hostId) return
+        val trimmedHostId = reportedHostId.trim()
+        if (trimmedHostId != currentV2.hostId) return
+
+        val pending = pendingStagedAttempt
+        if (pending != null) {
+            val matchesAttempt =
+                reportedAttemptId.isNotEmpty() &&
+                reportedAttemptId == pending.attemptId &&
+                pending.targetProfileId == id &&
+                pending.expectedHostId == trimmedHostId
+            // Always clear pendingStagedAttempt on any ready callback: if attemptId is missing or
+            // mismatched (e.g. user switched back to an existing card in WebView), we MUST NOT
+            // commit or prune, and must also drop the superseded staged attempt.
+            pendingStagedAttempt = null
+            if (!matchesAttempt) {
+                return
+            }
+
+            val cachedNodes = relayTransportBridge?.currentOfficialNodes().orEmpty()
+            val validatedOfficialUrl = if (reportedRelayUrl.isNotBlank()) {
+                RelayTransportPolicy.validateOfficialRelayHint(
+                    entryOrigin = selected,
+                    currentRelayV2 = currentV2,
+                    reportedHostId = trimmedHostId,
+                    nextRelayUrl = reportedRelayUrl,
+                    cachedNodes = cachedNodes,
+                )
+            } else {
+                null
+            }
+            val committedV2 = if (validatedOfficialUrl != null) {
+                currentV2.copy(relayUrl = validatedOfficialUrl, pin = null)
+            } else {
+                currentV2
+            }
+            if (committedV2 != currentV2) {
+                activeRelayV2 = committedV2
+                activeRelayOrigin = Origin.parse(committedV2.relayUrl)
+            }
+
+            val targetProfileId = id
+            when (pending) {
+                is PendingStagedAttempt.CommitReplacement -> {
+                    lifecycleScope.launch {
+                        val committed = withContext(Dispatchers.IO) {
+                            runCatching {
+                                store.commitVerifiedRelayV2Pairing(
+                                    targetProfileId = targetProfileId,
+                                    relayV2 = committedV2,
+                                    token = pending.token,
+                                )
+                            }.getOrNull()
+                        }
+                        if (
+                            committed != null &&
+                            !isFinishing &&
+                            !isDestroyed &&
+                            !failed &&
+                            !revoked &&
+                            id == targetProfileId &&
+                            activeRelayV2?.hostId == committedV2.hostId
+                        ) {
+                            TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
+                        }
+                    }
+                }
+                is PendingStagedAttempt.PruneSuperseded -> {
+                    lifecycleScope.launch {
+                        val removedIds = withContext(Dispatchers.IO) {
+                            runCatching {
+                                store.pruneSupersededProfiles(targetProfileId, pending.supersededProfileIds)
+                            }.getOrDefault(emptyList())
+                        }
+                        if (removedIds.isNotEmpty() && BrowserBoundary.supportsMultiProfile()) {
+                            for (dupId in removedIds) {
+                                runCatching { BrowserBoundary.deleteProfileData(applicationContext, dupId) }
+                            }
+                        }
+                        if (!isFinishing && !isDestroyed) {
+                            refreshHostUi()
+                        }
+                    }
+                }
+            }
+            return
+        }
 
         val cachedNodes = relayTransportBridge?.currentOfficialNodes().orEmpty()
         val validatedOfficialUrl = if (reportedRelayUrl.isNotBlank()) {
             RelayTransportPolicy.validateOfficialRelayHint(
                 entryOrigin = selected,
                 currentRelayV2 = currentV2,
-                reportedHostId = reportedHostId,
+                reportedHostId = trimmedHostId,
                 nextRelayUrl = reportedRelayUrl,
                 cachedNodes = cachedNodes,
             )
@@ -216,35 +356,7 @@ internal class SessionWebActivity : NativeActivity() {
             activeRelayV2 = committedV2
             activeRelayOrigin = Origin.parse(committedV2.relayUrl)
         }
-
-        val pending = stagedRelayV2
         val targetProfileId = id
-        if (pending != null && pending.targetProfileId == targetProfileId) {
-            stagedRelayV2 = null
-            lifecycleScope.launch {
-                val committed = withContext(Dispatchers.IO) {
-                    runCatching {
-                        store.commitVerifiedRelayV2Pairing(
-                            targetProfileId = targetProfileId,
-                            relayV2 = committedV2,
-                            token = pending.token,
-                        )
-                    }.getOrNull()
-                }
-                if (
-                    committed != null &&
-                    !isFinishing &&
-                    !isDestroyed &&
-                    !failed &&
-                    !revoked &&
-                    id == targetProfileId &&
-                    activeRelayV2?.hostId == committedV2.hostId
-                ) {
-                    TaskNotifications.refresh(this@SessionWebActivity, targetProfileId)
-                }
-            }
-            return
-        }
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { store.pruneVerifiedOfficialDuplicates(targetProfileId, committedV2.hostId) }
         }
@@ -426,33 +538,49 @@ internal class SessionWebActivity : NativeActivity() {
     private var committedRelayPath: String? = null
     private var activeRelayV2: RelayV2Profile? = null
     private var activeRelayOrigin: Origin? = null
-    private var stagedRelayV2: StagedRelayV2Session? = null
+    @Volatile
+    private var pendingStagedAttempt: PendingStagedAttempt? = null
     private var clientCertJob: Job? = null
 
-    private fun parseStagedRelayV2FromIntent(src: Intent): StagedRelayV2Session? {
+    private fun parsePendingStagedAttemptFromIntent(src: Intent): PendingStagedAttempt? {
         val targetId = src.getStringExtra(EXTRA_ID).orEmpty()
+        if (targetId.isBlank()) return null
         val relayUrl = src.getStringExtra(EXTRA_STAGED_RELAY_URL).orEmpty()
         val hostId = src.getStringExtra(EXTRA_STAGED_HOST_ID).orEmpty()
         val token = src.getStringExtra(EXTRA_STAGED_TOKEN).orEmpty()
-        if (targetId.isBlank() || relayUrl.isBlank() || hostId.isBlank() || token.isBlank()) return null
-        val entryPath = src.getStringExtra(EXTRA_STAGED_ENTRY_PATH).orEmpty().ifBlank { "/" }
-        val pin = src.getStringExtra(EXTRA_STAGED_PIN)?.takeIf { it.isNotBlank() }
-        return StagedRelayV2Session(
-            targetProfileId = targetId,
-            relayV2 = RelayV2Profile(
-                relayUrl = relayUrl,
-                hostId = hostId,
-                entryPath = entryPath,
-                pin = pin,
-            ),
-            token = token,
-        )
+        if (relayUrl.isNotBlank() && hostId.isNotBlank() && token.isNotBlank()) {
+            val entryPath = src.getStringExtra(EXTRA_STAGED_ENTRY_PATH).orEmpty().ifBlank { "/" }
+            val pin = src.getStringExtra(EXTRA_STAGED_PIN)?.takeIf { it.isNotBlank() }
+            return PendingStagedAttempt.CommitReplacement(
+                attemptId = UUID.randomUUID().toString(),
+                targetProfileId = targetId,
+                relayV2 = RelayV2Profile(
+                    relayUrl = relayUrl,
+                    hostId = hostId,
+                    entryPath = entryPath,
+                    pin = pin,
+                ),
+                token = token,
+            )
+        }
+        val supersededIds = src.getStringArrayListExtra(EXTRA_SUPERSEDED_PROFILE_IDS)
+            ?.filter { it.isNotBlank() && it != targetId }
+            .orEmpty()
+        if (hostId.isNotBlank() && supersededIds.isNotEmpty()) {
+            return PendingStagedAttempt.PruneSuperseded(
+                attemptId = UUID.randomUUID().toString(),
+                targetProfileId = targetId,
+                expectedHostId = hostId,
+                supersededProfileIds = supersededIds,
+            )
+        }
+        return null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         id = intent.getStringExtra(EXTRA_ID).orEmpty()
-        stagedRelayV2 = parseStagedRelayV2FromIntent(intent)
+        pendingStagedAttempt = parsePendingStagedAttemptFromIntent(intent)
         if (TaskNotifications.current != null && TaskNotifications.current != id) TaskNotifications.follow(this, null)
         setContentView(R.layout.activity_session_web)
 
@@ -528,7 +656,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun handleHostIntent(intent: Intent) {
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
         if (targetId.isBlank() || runCatching { store.get(targetId) }.getOrNull() == null) return
-        stagedRelayV2 = parseStagedRelayV2FromIntent(intent)
+        pendingStagedAttempt = parsePendingStagedAttemptFromIntent(intent)
         notifications.delivery.reset()
         setIntent(intent)
         switchToHost(targetId)
@@ -717,7 +845,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     private fun switchToHost(targetId: String) {
         switcherSheet.dismiss()
-        if (targetId == id && !revoked && !failed && stagedRelayV2 == null) {
+        if (targetId == id && !revoked && !failed && pendingStagedAttempt == null) {
             if (intent.data?.scheme != "codexhost") return
             if (activeRelayV2 != null && web != null) {
                 deliverPendingRelayNotification()
@@ -742,7 +870,9 @@ internal class SessionWebActivity : NativeActivity() {
             networkConfigured = false
         }
         if (targetId != id) {
-            stagedRelayV2 = null
+            if (pendingStagedAttempt?.targetProfileId != targetId) {
+                pendingStagedAttempt = null
+            }
             MobileHaptics.impact(rootContainer, "light")
             TaskNotifications.follow(this, null)
         }
@@ -785,7 +915,8 @@ internal class SessionWebActivity : NativeActivity() {
                 pillHostName.text = stored.profile.name
                 val selected = Origin.parse(stored.profile.origin)
                     ?: return@launch showError(R.string.storage_error, false)
-                val activeStaged = stagedRelayV2?.takeIf { it.targetProfileId == id }
+                val activeAttempt = pendingStagedAttempt?.takeIf { it.targetProfileId == id }
+                val activeStaged = activeAttempt as? PendingStagedAttempt.CommitReplacement
                 val relayV2 = activeStaged?.relayV2 ?: stored.profile.relayV2
                 val relayOrigin = relayV2?.let { Origin.parse(it.relayUrl) }
                 if (relayV2 != null && relayOrigin == null) {
@@ -846,7 +977,7 @@ internal class SessionWebActivity : NativeActivity() {
                     networkConfigured = true
                 }
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
-                val browser = web ?: createWebView(selected, relayV2, relayOrigin) ?: return@launch
+                val browser = web ?: createWebView(selected, relayV2, relayOrigin, activeAttempt?.attemptId.orEmpty()) ?: return@launch
                 val targetUrl = relayV2?.buildUrl(selected, key = token, name = stored.profile.name)
                     ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
                         selected,
@@ -873,6 +1004,7 @@ internal class SessionWebActivity : NativeActivity() {
         selected: Origin,
         relayV2: RelayV2Profile?,
         relayOrigin: Origin?,
+        stagedAttemptId: String = "",
     ): WebView? {
         val view = WebView(this)
         web = view
@@ -903,7 +1035,7 @@ internal class SessionWebActivity : NativeActivity() {
             ::clearNotificationTarget,
             onListen = { deliverPendingRelayNotification() },
         )
-        val hostSwitcherBridge = AndroidHostSwitcherBridge(view, themeGeneration)
+        val hostSwitcherBridge = AndroidHostSwitcherBridge(view, themeGeneration, id, stagedAttemptId)
         view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.HOST_SWITCHER_BRIDGE_NAME)
         if (!mobileBridgeShimInstalled) {
             view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.MOBILE_HOST_SWITCHER_BRIDGE_NAME)
@@ -1153,13 +1285,15 @@ internal class SessionWebActivity : NativeActivity() {
             if (!opened) {
                 opened = true
                 val hostId = id
-                lifecycleScope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { store.markOpened(hostId) }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        if (!isFinishing && !isDestroyed) tell(R.string.storage_error)
+                if (activeStagedReplacement() == null) {
+                    lifecycleScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { store.markOpened(hostId) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (!isFinishing && !isDestroyed) tell(R.string.storage_error)
+                        }
                     }
                 }
             }
@@ -1493,6 +1627,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun showRevoked() {
+        pendingStagedAttempt = null
         DirectNotificationService.stop(this, id)
         revoked = true
         retry.setText(R.string.scan_again)
@@ -1659,6 +1794,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        pendingStagedAttempt = null
         cover.animate().cancel()
         switcherSheet.dismiss()
         fallbackJob?.cancel()
@@ -1676,6 +1812,7 @@ internal class SessionWebActivity : NativeActivity() {
         private const val EXTRA_STAGED_ENTRY_PATH = "stagedEntryPath"
         private const val EXTRA_STAGED_PIN = "stagedPin"
         private const val EXTRA_STAGED_TOKEN = "stagedToken"
+        private const val EXTRA_SUPERSEDED_PROFILE_IDS = "supersededProfileIds"
         private const val FALLBACK_WAIT_MS = 1800L
         private const val COVER_FADE_DURATION_MS = 160L
         fun intent(context: Context, id: String) = Intent(context, SessionWebActivity::class.java).putExtra(EXTRA_ID, id)
@@ -1692,5 +1829,15 @@ internal class SessionWebActivity : NativeActivity() {
             .putExtra(EXTRA_STAGED_ENTRY_PATH, relayV2.entryPath)
             .putExtra(EXTRA_STAGED_PIN, relayV2.pin)
             .putExtra(EXTRA_STAGED_TOKEN, token)
+
+        fun deferredCleanupRelayV2Intent(
+            context: Context,
+            id: String,
+            hostId: String,
+            supersededProfileIds: List<String>,
+        ): Intent = Intent(context, SessionWebActivity::class.java)
+            .putExtra(EXTRA_ID, id)
+            .putExtra(EXTRA_STAGED_HOST_ID, hostId)
+            .putStringArrayListExtra(EXTRA_SUPERSEDED_PROFILE_IDS, ArrayList(supersededProfileIds))
     }
 }

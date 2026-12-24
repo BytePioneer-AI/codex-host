@@ -4572,7 +4572,17 @@ return typeof pin === "string" ? pin.trim() : "";
 function normalizeIdentityRelayUrl(rawUrl) {
 if (!rawUrl || typeof rawUrl !== "string") return "";
 const normalized = normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp: true });
-return (normalized || rawUrl.trim()).toLowerCase();
+if (normalized) return normalized;
+const trimmed = rawUrl.trim();
+try {
+const parsed = new URL(trimmed);
+if (parsed.protocol === "wss:") parsed.protocol = "https:";
+else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+const basePath = parsed.pathname.replace(/\/+$/, "");
+return `${parsed.origin}${basePath}`;
+} catch {
+return trimmed;
+}
 }
 function hostProfileKey(hostOrId, relayUrl, pin = "") {
 if (hostOrId && typeof hostOrId === "object") {
@@ -5397,7 +5407,41 @@ return true;
 }
 return false;
 }
-function notifyNativeSessionReady(hostId, relayUrl) {
+function readNativeStagedAttemptId() {
+try {
+const bridge =
+globalThis.__codexhostMobileHostSwitcher ||
+globalThis.__codexhostAndroidHostSwitcher ||
+globalThis.__codexhostNativeRelayTransport;
+if (!bridge) return "";
+if (typeof bridge.getStagedAttemptId === "function") {
+const value = bridge.getStagedAttemptId();
+return typeof value === "string" ? value.trim() : "";
+}
+if (typeof bridge.stagedAttemptId === "string") {
+return bridge.stagedAttemptId.trim();
+}
+} catch {
+}
+return "";
+}
+function notifyNativeStagedAttemptCancelled(attemptId) {
+const cleanId = typeof attemptId === "string" ? attemptId.trim() : "";
+if (!cleanId) return false;
+try {
+const bridge =
+globalThis.__codexhostMobileHostSwitcher ||
+globalThis.__codexhostAndroidHostSwitcher ||
+globalThis.__codexhostNativeRelayTransport;
+if (bridge && typeof bridge.clearStagedAttempt === "function") {
+bridge.clearStagedAttempt(cleanId);
+return true;
+}
+} catch {
+}
+return false;
+}
+function notifyNativeSessionReady(hostId, relayUrl, attemptId = "") {
 if (!hostId || !relayUrl) return false;
 try {
 const bridge =
@@ -5405,7 +5449,12 @@ globalThis.__codexhostMobileHostSwitcher ||
 globalThis.__codexhostAndroidHostSwitcher ||
 globalThis.__codexhostNativeRelayTransport;
 if (bridge && typeof bridge.notifySessionReady === "function") {
+const cleanAttemptId = typeof attemptId === "string" ? attemptId.trim() : "";
+if (cleanAttemptId) {
+bridge.notifySessionReady(String(hostId), String(relayUrl), cleanAttemptId);
+} else {
 bridge.notifySessionReady(String(hostId), String(relayUrl));
+}
 return true;
 }
 } catch {
@@ -5655,6 +5704,7 @@ const copy = { ...profile };
 delete copy._stagedCredential;
 delete copy._stagedPreserveExistingLabel;
 delete copy._existingSnapshot;
+delete copy._nativeStagedAttemptId;
 return copy;
 }
 function upsertHost(profile) {
@@ -5758,10 +5808,12 @@ return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
 }
 function prepareIncomingLinkProfile(
 incoming,
-{ explicitUserLabel = false, ephemeral = false } = {},
+{ explicitUserLabel = false, ephemeral = false, nativeStagedAttemptId = "" } = {},
 ) {
 const hosts = loadSavedHosts();
 const normalizedPin = normalizePin(incoming.pin);
+const cleanNativeAttemptId =
+typeof nativeStagedAttemptId === "string" ? nativeStagedAttemptId.trim() : "";
 const candidate = {
 ...incoming,
 pin: normalizedPin,
@@ -5788,14 +5840,14 @@ lastAppVersion: "",
 : {}),
 };
 }
-if (!existing) {
+if (!existing && !cleanNativeAttemptId) {
 return upsertHost({
 ...candidate,
 label: rawLabel,
 customLabel: hasNonDefaultIncomingLabel,
 });
 }
-if (existing.key === candidate.key) {
+if (existing && existing.key === candidate.key && !cleanNativeAttemptId) {
 const keepCustom = Boolean(existing.customLabel) && !explicitUserLabel;
 const nextLabel = keepCustom
 ? existing.label
@@ -5813,19 +5865,19 @@ preserveExistingCustomLabel: keepCustom,
 lastConnectedAt: existing.lastConnectedAt ?? null,
 });
 }
-const preserveExistingCustomLabel = Boolean(existing.customLabel) && !explicitUserLabel;
+const preserveExistingCustomLabel = Boolean(existing?.customLabel) && !explicitUserLabel;
 const stagedLabel = preserveExistingCustomLabel
 ? existing.label
-: rawLabel || existing.label || shortHostLabel(candidate.hostId);
+: rawLabel || existing?.label || shortHostLabel(candidate.hostId);
 const stagedCustomLabel = preserveExistingCustomLabel
 ? true
 : explicitUserLabel && hasNonDefaultIncomingLabel
 ? true
-: Boolean(existing.customLabel || hasNonDefaultIncomingLabel);
+: Boolean(existing?.customLabel || hasNonDefaultIncomingLabel);
 const isOfficial = isOfficialTrustProfile(candidate) || isOfficialTrustProfile(existing);
-const trustDomain = isOfficial ? "official" : (candidate.trustDomain ?? existing.trustDomain);
+const trustDomain = isOfficial ? "official" : (candidate.trustDomain ?? existing?.trustDomain);
 return {
-...stripTransientProfileFields(existing),
+...(existing ? stripTransientProfileFields(existing) : {}),
 hostId: candidate.hostId,
 relayUrl: candidate.relayUrl,
 key: candidate.key,
@@ -5836,7 +5888,8 @@ ephemeral: false,
 ...(trustDomain ? { trustDomain } : {}),
 _stagedCredential: true,
 _stagedPreserveExistingLabel: preserveExistingCustomLabel,
-_existingSnapshot: stripTransientProfileFields(existing),
+...(existing ? { _existingSnapshot: stripTransientProfileFields(existing) } : {}),
+...(cleanNativeAttemptId ? { _nativeStagedAttemptId: cleanNativeAttemptId } : {}),
 };
 }
 function saveStagedSessionProfile(profile) {
@@ -10336,6 +10389,15 @@ saveActiveHostRef(null);
 this.view = { kind: "hosts" };
 this.render();
 }
+_cancelActiveNativeStagedAttempt() {
+const attemptId =
+typeof this.activeProfile?._nativeStagedAttemptId === "string"
+? this.activeProfile._nativeStagedAttemptId.trim()
+: "";
+if (!attemptId) return;
+delete this.activeProfile._nativeStagedAttemptId;
+notifyNativeStagedAttemptCancelled(attemptId);
+}
 _consumeLocationHash() {
 const rawHash = window.location.hash;
 if (!rawHash) return false;
@@ -10349,7 +10411,17 @@ history.replaceState(null, "", window.location.pathname + window.location.search
 } catch {
 }
 if (!hashProfile) return false;
-const prepared = prepareIncomingLinkProfile(hashProfile, { explicitUserLabel: false });
+this._cancelActiveNativeStagedAttempt();
+const nativeStagedAttemptId = !this._nativeStagedAttemptConsumed
+? readNativeStagedAttemptId()
+: "";
+if (nativeStagedAttemptId) {
+this._nativeStagedAttemptConsumed = true;
+}
+const prepared = prepareIncomingLinkProfile(hashProfile, {
+explicitUserLabel: false,
+nativeStagedAttemptId,
+});
 if (this.appMounted) {
 this._stopQrScanner();
 this._stopCountdown();
@@ -10416,6 +10488,7 @@ matchesHostIdentity(this.activeProfile, saved)
 ) {
 return true;
 }
+this._cancelActiveNativeStagedAttempt();
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -10471,6 +10544,7 @@ this._resetForm();
 }
 signOut() {
 this._connectSeq += 1;
+this._cancelActiveNativeStagedAttempt();
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -10504,6 +10578,7 @@ this.render();
 }
 switchHost() {
 this._connectSeq += 1;
+this._cancelActiveNativeStagedAttempt();
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -10536,6 +10611,17 @@ return this._wsImpl;
 }
 connect(profile, { preserveFallbackQueue = false } = {}) {
 const connectSeq = ++this._connectSeq;
+const prevAttemptId =
+typeof this.activeProfile?._nativeStagedAttemptId === "string"
+? this.activeProfile._nativeStagedAttemptId.trim()
+: "";
+const nextAttemptId =
+typeof profile?._nativeStagedAttemptId === "string"
+? profile._nativeStagedAttemptId.trim()
+: "";
+if (prevAttemptId && prevAttemptId !== nextAttemptId) {
+this._cancelActiveNativeStagedAttempt();
+}
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -10545,7 +10631,8 @@ this.session = null;
 }
 this.activeProfile = profile;
 if (!preserveFallbackQueue) {
-this._remainingFallbackKeys = profile?._stagedCredential
+this._remainingFallbackKeys =
+profile?._stagedCredential || profile?._nativeStagedAttemptId
 ? []
 : normalizeFallbackKeys(profile?.fallbackKeys, profile?.key);
 }
@@ -10864,9 +10951,14 @@ platform: remotePlatform,
 };
 }
 this._remainingFallbackKeys = [];
+const verifiedStagedAttemptId =
+typeof this.activeProfile?._nativeStagedAttemptId === "string"
+? this.activeProfile._nativeStagedAttemptId.trim()
+: "";
 if (this.activeProfile?.ephemeral) {
+const cleanedEphemeral = stripTransientProfileFields(this.activeProfile);
 this.activeProfile = {
-...this.activeProfile,
+...cleanedEphemeral,
 lastConnectedAt: Date.now(),
 lastAppVersion: appVersion,
 };
@@ -10896,6 +10988,7 @@ if (this.activeProfile) {
 notifyNativeSessionReady(
 this.activeProfile.hostId,
 session.relayUrl || this.activeProfile.relayUrl,
+verifiedStagedAttemptId,
 );
 }
 if (ev.resumed && (this.appMounted || this.swBridge)) {
@@ -11028,6 +11121,7 @@ this.render();
 return;
 }
 if (ev.state === "auth-error") {
+this._cancelActiveNativeStagedAttempt();
 if (
 this._pendingRelayMigration &&
 this._pendingRelayMigration.session === session &&

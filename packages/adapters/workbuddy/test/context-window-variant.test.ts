@@ -57,6 +57,7 @@ function fixture(
   options: {
     resetWindowOnReopen?: boolean;
     withWindow?: boolean;
+    rejectWindow?: boolean;
     modelOptions?: Array<{ value: string; name: string }>;
     nativeModels?: ModelSpec[];
   } = {},
@@ -94,6 +95,9 @@ function fixture(
       },
       configure: async (_sessionId, id, value) => {
         selections.push({ id, value });
+        if (id === "context_window" && options.rejectWindow) {
+          throw new Error("1M window unavailable");
+        }
         if (id === "model") {
           state.model = value;
           state.thought = "enabled";
@@ -309,5 +313,125 @@ describe("WorkBuddy [1M] context window variant", () => {
       `glm-5.2${VARIANT_SUFFIX}`,
     ]);
     expect(merged.models.at(-1)?.label).toBe("GLM-5.2 [1M]");
+  });
+
+  it("deduplicates existing [1M] variants when mergeWorkBuddyProductModels runs on an expanded catalog", () => {
+    const options = [
+      {
+        id: "context_window",
+        currentValue: "300000",
+        options: [
+          { value: "300000", name: "300K" },
+          { value: "1000000", name: "1M" },
+        ],
+      },
+    ];
+    const expanded = harnessModelCatalogSchema.parse({
+      models: [
+        { ref: modelRef("fast-model"), label: "Fast" },
+        { ref: modelRef(`fast-model${VARIANT_SUFFIX}`), label: `Fast${VARIANT_SUFFIX}` },
+      ],
+      defaultModel: modelRef("fast-model"),
+      thinkingOptions: [],
+    });
+    const merged = mergeWorkBuddyProductModels(
+      expanded,
+      [{ id: "glm-5.2", name: "GLM-5.2" }],
+      ["fast-model"],
+      VARIANT,
+      options,
+    );
+    expect(merged.models.map((model) => model.ref.id)).toEqual([
+      "fast-model",
+      `fast-model${VARIANT_SUFFIX}`,
+      "glm-5.2",
+      `glm-5.2${VARIANT_SUFFIX}`,
+    ]);
+  });
+
+  it("preserves the [1M] variant ref across subsequent option updates and clears it when window resets", async () => {
+    const { adapter, state } = fixture({ resetWindowOnReopen: true });
+    adapters.push(adapter);
+    const opened = await adapter.open({ kind: "create", cwd: process.cwd() });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    expect(
+      await session.execute({ type: "model.select", model: modelRef(`hy4flash${VARIANT_SUFFIX}`) }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await session.execute({ type: "thinking.select", thinkingOptionId: "high" }),
+    ).toMatchObject({ ok: true });
+    expect(await session.readSnapshot()).toMatchObject({
+      ok: true,
+      value: {
+        state: {
+          effectiveModel: { id: `hy4flash${VARIANT_SUFFIX}` },
+          effectiveThinkingOptionId: "high",
+        },
+      },
+    });
+    // Cancel the held Turn so reconnect restores both the [1M] model and thinking option.
+    const turnId = hostTurnIdSchema.parse("hold");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "hold" }],
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await session.execute({ type: "turn.cancel", turnId })).toMatchObject({ ok: true });
+    for await (const output of session.outputs) {
+      if (output.kind === "event" && output.event.type === "turn.completed") break;
+    }
+    expect(
+      await session.execute({ type: "permissionMode.select", permissionModeId: "default" }),
+    ).toMatchObject({ ok: true });
+    expect(await session.readSnapshot()).toMatchObject({
+      ok: true,
+      value: {
+        state: {
+          effectiveModel: { id: `hy4flash${VARIANT_SUFFIX}` },
+          effectiveThinkingOptionId: "high",
+        },
+      },
+    });
+    // Resetting the native context_window option clears the [1M] suffix on the next update.
+    state.window = "300000";
+    expect(
+      await session.execute({ type: "permissionMode.select", permissionModeId: "default" }),
+    ).toMatchObject({ ok: true });
+    expect(await session.readSnapshot()).toMatchObject({
+      ok: true,
+      value: {
+        state: {
+          effectiveModel: { id: "hy4flash" },
+          effectiveThinkingOptionId: "high",
+        },
+      },
+    });
+    await session.close();
+  });
+
+  it("syncs the confirmed base Model when setting the context window fails", async () => {
+    const { adapter, selections, state } = fixture({ rejectWindow: true });
+    adapters.push(adapter);
+    const opened = await adapter.open({ kind: "create", cwd: process.cwd() });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const result = await session.execute({
+      type: "model.select",
+      model: modelRef(`hy4flash${VARIANT_SUFFIX}`),
+    });
+    expect(result.ok).toBe(false);
+    expect(selections).toEqual([
+      { id: "model", value: "hy4flash" },
+      { id: "context_window", value: "1000000" },
+    ]);
+    expect(state).toMatchObject({ model: "hy4flash", window: "300000" });
+    expect(await session.readSnapshot()).toMatchObject({
+      ok: true,
+      value: { state: { effectiveModel: { id: "hy4flash" } } },
+    });
+    await session.close();
   });
 });

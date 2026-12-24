@@ -2099,16 +2099,13 @@ fn host_switch_navigate(
             home_login
         } else {
             if is_same_web_origin(&current_url, &home_login) {
-                let next_name = sanitize_home_meta_field(home_name, 120);
-                let next_platform = sanitize_home_meta_field(home_platform, 64);
-                let meta = view.home_meta.get_or_insert_with(HomeComputerMeta::default);
-                meta.node_id = sanitize_home_meta_field(home_node_id, 64);
-                if next_name.is_some() {
-                    meta.name = next_name;
-                }
-                if next_platform.is_some() {
-                    meta.platform = next_platform;
-                }
+                let previous = view.home_meta.take().unwrap_or_default();
+                let node_id = sanitize_home_meta_field(home_node_id, 64);
+                view.home_meta = Some(HomeComputerMeta {
+                    node_id,
+                    name: sanitize_home_meta_field(home_name, 120).or(previous.name),
+                    platform: sanitize_home_meta_field(home_platform, 64).or(previous.platform),
+                });
             }
             view.pending_switch = Some(PendingHostSwitch {
                 origin: registered_origin,

@@ -16,8 +16,8 @@
   /* ui-style-allow: 1px micro-dot corner matching 3x3 pixel-grid geometry */
   border-radius: 1px;
   background-color: currentColor;
-  will-change: opacity;
-  animation: dot-grid-wave 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: dot-grid-wave 1.2s steps(6, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 /* Negative delays start mid-wave on frame 0 and sweep top-left (0) to bottom-right (4). */
@@ -60,7 +60,6 @@
 @media (prefers-reduced-motion: reduce) {
   .dot {
     animation: none;
-    will-change: auto;
   }
 
   .dot:nth-child(1) {

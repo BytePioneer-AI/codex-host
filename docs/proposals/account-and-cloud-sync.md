@@ -167,14 +167,14 @@ export interface SyncStorageBackend {
 
 ---
 
-## 九、Phase 3：同账号设备发现与一键双向互联（零信任 E2EE）
+## 九、Phase 3：同账号设备发现与免确认自动双向互联（无感知 E2EE）
 
 ### 1. 目标与边界
 
-- **同账号可见**：登录同一 CodexHost 账号的电脑自动在 `account.chost.dev` 注册非敏感在线状态（`deviceId = localNodeId`、电脑名、OS、版本、`shareable`），在「远程访问 › 远程电脑」和「设置 › 账号与同步」中直接展示同一账号下的其他设备与在线状态。
-- **零信任端到端双向互联**：点击在线设备「一键互联」后，发起端（A）与目标端（B）在内存中各自生成一次性 **ECDH P-256** 临时密钥对，经 `account.chost.dev` 仅交换公钥并各自派生相同的 **6 位核对码（SAS）** 与双向 **AES-256-GCM** 会话密钥。
-- **服务器全程盲文**：`account.chost.dev` 的 D1 数据库**绝不存储**明文 `origin`、`token`、`PSK` 或 `relay_key`；两端仅在用户在目标端核对 6 位码并点击同意后，才用临时会话密钥加密各自的 `PeerShare` 完成双向 `PeerHostManager.introducePeer` 互联，完成后立即删除密文记录。
-- **零闲置轮询开销**：`web-server` 仅在有活跃浏览器/客户端连接（`EventHub.clientCount > 0`）或存在进行中的配对请求时才每 3 秒检查入站配对请求；无前端连接时仅随 60 秒低频心跳顺带拉取。
+- **登录即自动互联（零弹窗、零手动确认）**：登录同一 CodexHost 账号的在线电脑（含家里电脑、公司电脑、无桌面远程 VPS）自动在 `account.chost.dev` 注册非敏感在线状态（`deviceId = localNodeId`、电脑名、OS、版本、`shareable`），一旦发现同一账号下有尚未互联的在线设备，**自动发起并在目标端自动完成双向互联**，无需对方屏幕前有人点击确认。
+- **防重复与尊重用户移除**：两台设备间由 `deviceId` 字典序较小的一端自动发起（避免双向竞态重复建单），支持失败指数退避；若用户在某台电脑上主动删除了已互联的远程主机，该设备会被加入本地静默列表不再自动重连，随时可在「同账号设备」卡片点「立即互联」重新连上。
+- **无感知零信任 E2EE 交换**：自动互联在后台依然通过内存一次性 **ECDH P-256 + HKDF-SHA256 + AES-256-GCM** 加密交换双方 `PeerShare`，`account.chost.dev` 的 D1 数据库**绝不存储**明文 `origin`、`token`、`PSK` 或 `relay_key`，双向互联完成即刻删除配对记录。
+- **低开销后台运行**：有活跃前端连接时每 3 秒检查入站配对请求（秒级连通），无浏览器连接（如远程 VPS）仍通过 60 秒低频心跳响应中的 `incomingRequests` 自动完成无人值守互联。
 - **现有能力 100% 保留**：官方永久固定链接 / 扫码、手动添加远程电脑、自建 Relay 与 SSH 互联完全不受影响。
 
 ### 2. D1 数据模型（`services/account-worker/migrations/0002_device_pairing.sql`）

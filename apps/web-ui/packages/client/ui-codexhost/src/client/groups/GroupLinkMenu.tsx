@@ -19,7 +19,10 @@ import {
 import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { hasCustomGroupRpcTransport } from "./api.ts";
-import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import {
+  useGroupAttachmentOriginalImage,
+  type GroupAttachmentImageSource,
+} from "./attachment-images.ts";
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
@@ -57,7 +60,7 @@ export function GroupImageLightbox({
   readonly annotate?: ImageLightboxAnnotateProps | undefined;
   readonly annotatorLabels?: Partial<ImageAnnotatorLabels> | undefined;
 }): ReactNode {
-  const rpcImage = useGroupAttachmentImage(image?.rpcSource ?? null);
+  const rpcImage = useGroupAttachmentOriginalImage(image?.rpcSource ?? null);
   const resolvedUrl = rpcImage.url ?? image?.url;
 
   if (typeof document === "undefined") return null;

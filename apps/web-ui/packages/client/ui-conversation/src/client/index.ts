@@ -168,6 +168,7 @@ export type {
   HeroAgentPresetOwnerProps,
   InputControlOwnerProps,
   InputZone,
+  HistoricalImageLease,
   MessageImageLoader,
   MessageImageSource,
   MessageImagesOwnerProps,

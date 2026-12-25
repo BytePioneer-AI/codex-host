@@ -9,7 +9,8 @@ import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import { imageViewProjectionKey, type ChThreadView } from "./ch-thread-view.ts";
 import { parseContentLength } from "./http-content-length.ts";
-import { GENERATED_IMAGE_PREFIX, readGeneratedImage } from "./generated-images.ts";
+import { GENERATED_IMAGE_PREFIX, readGeneratedImageBytes } from "./generated-images.ts";
+import type { AuthorizedBinaryAttachment } from "./ch-attachments.ts";
 import {
   imagePath,
   localImagePath,
@@ -392,15 +393,15 @@ export class RemotePeerAttachments {
     };
   }
 
-  async readAttachment(
+  async readAttachmentBytes(
     peer: PeerAttachmentEndpoint | undefined,
     view: ChThreadView,
     threadId: string,
     attachmentId: string,
-  ): Promise<{ attachment: PeerImageAttachmentRef; data: string }> {
+  ): Promise<AuthorizedBinaryAttachment<PeerImageAttachmentRef>> {
     const activePeer = this.requireSupported(peer);
     if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
-      return readGeneratedImage(
+      return readGeneratedImageBytes(
         view,
         findProjectedAttachment(view, "assistant/message", attachmentId),
       );
@@ -417,7 +418,8 @@ export class RemotePeerAttachments {
       const image = decodeDataImageUrl(source.url);
       return {
         attachment: { ...expected, ...image.ref, attachmentId },
-        data: image.bytes.toString("base64"),
+        bytes: image.bytes,
+        etag: `"${image.leaf}"`,
       };
     }
 
@@ -463,8 +465,19 @@ export class RemotePeerAttachments {
     }
     return {
       attachment: { ...expected, ...image.ref, attachmentId },
-      data: image.bytes.toString("base64"),
+      bytes: image.bytes,
+      etag: `"${image.leaf}"`,
     };
+  }
+
+  async readAttachment(
+    peer: PeerAttachmentEndpoint | undefined,
+    view: ChThreadView,
+    threadId: string,
+    attachmentId: string,
+  ): Promise<{ attachment: PeerImageAttachmentRef; data: string }> {
+    const result = await this.readAttachmentBytes(peer, view, threadId, attachmentId);
+    return { attachment: result.attachment, data: result.bytes.toString("base64") };
   }
 
   private resolveViewAttachment(

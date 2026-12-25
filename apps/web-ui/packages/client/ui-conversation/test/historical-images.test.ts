@@ -1182,4 +1182,342 @@ describe("HistoricalImageCache", () => {
       height: 400,
     });
   });
+
+  it("keeps cacheUploaded flicker-free, replaces slot with downsampled thumbnail via bounded queue, preserves aliases/dimensions, and leases originals on demand", async () => {
+    const harness = createHarness();
+    const createdBlobs: Blob[] = [];
+    const baseCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return baseCreate(blob);
+    });
+
+    const decodeGate = Promise.withResolvers<void>();
+    let bitmapClosed = 0;
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        await decodeGate.promise;
+        const w = opts?.resizeWidth ?? 2400;
+        const h = Math.round((1600 * w) / 2400);
+        return {
+          width: w,
+          height: h,
+          close: () => {
+            bitmapClosed += 1;
+          },
+        } as ImageBitmap;
+      },
+    );
+    class CaptureCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        if (kind !== "2d") return null;
+        return { drawImage: vi.fn() };
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(88)], { type: "image/webp" });
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2); // targetMax = 480
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", CaptureCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const rawUploadBytes = new Uint8Array(500_000);
+    const session = harness.mountSession(
+      "sess-upload-ds",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment: makeRef(attachmentId, {
+            mediaType: "image/png",
+            bytes: rawUploadBytes.byteLength,
+            width: 2400,
+            height: 1600,
+          }),
+          data: rawUploadBytes,
+        },
+      })),
+    );
+
+    const uploadedId = `web-image:${"9".repeat(64)}.png`;
+    const uploadedBlob = new Blob([rawUploadBytes], { type: "image/png" });
+    expect(
+      harness.cache.cacheUploaded("sess-upload-ds" as SessionId, {
+        attachmentId: uploadedId,
+        blob: uploadedBlob,
+        name: "retina.png",
+        bytes: rawUploadBytes.byteLength,
+        width: 2400,
+        height: 1600,
+      }),
+    ).toBe(true);
+
+    // Alias remote peer placeholder while background downsampling is still in flight.
+    const peerRef = makeRef("peer-image:alias-1", {
+      name: "retina.png",
+      mediaType: "image/png",
+      bytes: 0,
+    });
+    expect(harness.cache.aliasUploaded("sess-upload-ds" as SessionId, uploadedId, peerRef)).toBe(
+      true,
+    );
+
+    // Immediate 0-flicker URL available before background downsampling finishes.
+    const uploadedRef = makeRef(uploadedId, { name: "retina.png" });
+    expect(harness.cache.peek("sess-upload-ds" as SessionId, uploadedRef)).toBe("blob:test-1");
+    expect(harness.cache.peek("sess-upload-ds" as SessionId, peerRef)).toBe("blob:test-1");
+
+    // Let background downsampling finish: slot swaps in place to downsampled thumbnail while keeping all aliases & original dimensions.
+    decodeGate.resolve();
+    await vi.waitFor(() => {
+      expect(harness.cache.peek("sess-upload-ds" as SessionId, uploadedRef)).toBe("blob:test-2");
+    });
+    expect(harness.cache.peek("sess-upload-ds" as SessionId, peerRef)).toBe("blob:test-2");
+    expect(harness.cache.peekDimensions("sess-upload-ds" as SessionId, peerRef)).toEqual({
+      width: 2400,
+      height: 1600,
+    });
+    expect(createdBlobs[1]?.type).toBe("image/webp");
+    expect(createdBlobs[1]?.size).toBe(88);
+    expect(bitmapClosed).toBe(1);
+    expect(session.readAttachment).not.toHaveBeenCalled();
+
+    // After swapping to thumbnail, resolveOriginal fetches the full-resolution original on demand and releases cleanly.
+    const lease = await harness.cache.resolveOriginal("sess-upload-ds" as SessionId, uploadedRef);
+    expect(session.readAttachment).toHaveBeenCalledTimes(1);
+    expect(lease.url).toBe("blob:test-3");
+    expect(createdBlobs[2]?.size).toBe(rawUploadBytes.byteLength);
+    lease.release();
+    expect(harness.revokedUrls).toContain("blob:test-3");
+  });
+
+  it("hands off uploaded thumbnail swaps to active leases without blind timers and revokes only after consumer confirmation or release", async () => {
+    const harness = createHarness({ maxEntries: 1 });
+    const decodeGate = Promise.withResolvers<void>();
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        await decodeGate.promise;
+        const w = opts?.resizeWidth ?? 2400;
+        const h = Math.round((1600 * w) / 2400);
+        return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+      },
+    );
+    class MockCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === "2d" ? { drawImage: vi.fn() } : null;
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(64)], { type: "image/webp" });
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", MockCanvas);
+    vi.useFakeTimers();
+
+    cleanups.push(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const session = harness.mountSession(
+      "sess-handoff",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment: makeRef(attachmentId, { mediaType: "image/png", bytes: 4 }),
+          data: new Uint8Array([1, 2, 3, 4]),
+        },
+      })),
+    );
+    void session;
+
+    const uploadedId = `web-image:${"a".repeat(64)}.png`;
+    const uploadedRef = makeRef(uploadedId, { name: "handoff.png" });
+    harness.cache.cacheUploaded("sess-handoff" as SessionId, {
+      attachmentId: uploadedId,
+      blob: new Blob([new Uint8Array(200_000)], { type: "image/png" }),
+      name: "handoff.png",
+      bytes: 200_000,
+      width: 2400,
+      height: 1600,
+    });
+
+    // Active consumer leases the uploaded original URL before background downsampling completes.
+    const lease = harness.cache.peekLease("sess-handoff" as SessionId, uploadedRef)!;
+    expect(lease.url).toBe("blob:test-1");
+    const observedSwaps: string[] = [];
+    const unsub = lease.subscribeUrlChange((nextUrl) => {
+      observedSwaps.push(nextUrl);
+    });
+
+    // Complete background downsampling: consumer receives nextUrl, but old URL MUST NOT be revoked yet even after 10s!
+    decodeGate.resolve();
+    await vi.waitFor(() => {
+      expect(observedSwaps).toEqual(["blob:test-2"]);
+    });
+    expect(lease.url).toBe("blob:test-2");
+    vi.advanceTimersByTime(10_000);
+    expect(harness.revokedUrls).toEqual([]);
+
+    // Once consumer confirms switch to the new thumbnail URL, old original URL is safely revoked.
+    lease.confirmUrlChange();
+    expect(harness.revokedUrls).toEqual(["blob:test-1"]);
+
+    // Active lease also protects blob:test-2 from premature LRU revocation when maxEntries=1 overflows.
+    const otherRef = makeRef("other-img", { bytes: 4, width: 100, height: 100 });
+    await harness.cache.resolve("sess-handoff" as SessionId, otherRef);
+    expect(harness.revokedUrls).toEqual(["blob:test-1"]);
+
+    unsub();
+    lease.release();
+    expect(harness.revokedUrls).toEqual(["blob:test-1", "blob:test-2"]);
+
+    // Unexposed uploaded original is revoked immediately as soon as background downsampling swaps to thumbnail.
+    const decodeGate2 = Promise.withResolvers<void>();
+    createImageBitmapMock.mockImplementationOnce(async (_source, opts) => {
+      await decodeGate2.promise;
+      const w = opts?.resizeWidth ?? 2400;
+      const h = Math.round((1600 * w) / 2400);
+      return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+    });
+    const unexposedId = `web-image:${"b".repeat(64)}.png`;
+    harness.cache.cacheUploaded("sess-handoff" as SessionId, {
+      attachmentId: unexposedId,
+      blob: new Blob([new Uint8Array(200_000)], { type: "image/png" }),
+      name: "unexposed.png",
+      bytes: 200_000,
+      width: 2400,
+      height: 1600,
+    });
+    // Note: blob:test-4 is the original upload URL (never peeked or leased).
+    decodeGate2.resolve();
+    await vi.waitFor(() => {
+      expect(harness.revokedUrls).toContain("blob:test-4");
+    });
+  });
+
+  it("gates historical attachment reads behind the decodeQueue raw byte budget before invoking readAttachment", async () => {
+    const { BoundedImageDecodeQueue } = await import("@deepseek-ai/dsh-client-ui-primitives");
+    const queue = new BoundedImageDecodeQueue({
+      maxConcurrency: 2,
+      maxConcurrentDownloads: 2,
+      maxQueuedRawBytes: 1_000,
+    });
+    const harness = createHarness({ decodeQueue: queue });
+    cleanups.push(() => {
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const readAttachment = vi.fn(async (attachmentId: AttachmentId) => ({
+      ok: true as const,
+      value: {
+        attachment: makeRef(attachmentId, { mediaType: "image/png", bytes: 400 }),
+        data: new Uint8Array(400),
+      },
+    }));
+    harness.mountSession("sess-budget", readAttachment);
+
+    // Exhaust raw byte budget first.
+    const blocker = await queue.acquireRawByteBudget(800);
+    const pending = harness.cache.resolve(
+      "sess-budget" as SessionId,
+      makeRef("gated-1", { bytes: 500 }),
+    );
+    await Promise.resolve();
+    expect(readAttachment).not.toHaveBeenCalled();
+
+    // Releasing blocker allows readAttachment to proceed and releases budget once complete.
+    blocker.release();
+    const url = await pending;
+    expect(url).toBe("blob:test-1");
+    expect(readAttachment).toHaveBeenCalledTimes(1);
+    expect(queue.stats().reservedRawBytes).toBe(0);
+    expect(queue.stats().activeDownloads).toBe(0);
+  });
+
+  it("keeps exposed-without-lease originals counted against maxBytes until eviction releases them", async () => {
+    const harness = createHarness({
+      maxEntries: 10,
+      maxBytes: 1_200,
+      maxDecodedBytes: 10_000_000,
+    });
+    const decodeGate = Promise.withResolvers<void>();
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        await decodeGate.promise;
+        const w = opts?.resizeWidth ?? 2400;
+        const h = Math.round((1600 * w) / 2400);
+        return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+      },
+    );
+    class SmallThumbCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === "2d" ? { drawImage: vi.fn() } : null;
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(100)], { type: "image/webp" });
+      }
+    }
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", SmallThumbCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    harness.mountSession("sess-retired-budget");
+    const firstId = `web-image:${"1".repeat(64)}.png`;
+    const firstRef = makeRef(firstId, { bytes: 1_000 });
+    harness.cache.cacheUploaded("sess-retired-budget" as SessionId, {
+      attachmentId: firstId,
+      blob: new Blob([new Uint8Array(1_000)], { type: "image/png" }),
+      name: "first.png",
+      bytes: 1_000,
+      width: 2400,
+      height: 1600,
+    });
+    // Non-lease peek marks the original URL (blob:test-1) as exposedWithoutLease.
+    expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBe("blob:test-1");
+
+    // Background downsampling swaps record.url to thumbnail blob:test-2 (100B),
+    // while retaining blob:test-1 (1000B) in retiredExposedUrls -> totalBytes is 1100B.
+    decodeGate.resolve();
+    await vi.waitFor(() => {
+      expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBe("blob:test-2");
+    });
+    expect(harness.revokedUrls).toEqual([]);
+
+    // Adding a 500B image pushes totalBytes to 1600B > 1200B, evicting the first record
+    // and releasing both its thumbnail and retired exposed original URL.
+    const secondRef = makeRef("second-img", { bytes: 500, width: 100, height: 100 });
+    harness.cache.seed("sess-retired-budget" as SessionId, secondRef, "blob:seed-second", 500);
+    expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBeUndefined();
+    expect(harness.revokedUrls).toEqual(["blob:test-2", "blob:test-1"]);
+  });
 });

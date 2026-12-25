@@ -2,9 +2,8 @@
  * codexhost Web server entry point.
  *
  *   node --import tsx src/main.ts [--port 4400] [--host 127.0.0.1] [--data <dir>]
- *        [--adapters <dir>[,<dir>...]] [--harness <id>[,<id>...]]
+ *        [--adapters <dir>[,<dir>...]] [--harness <id>[,<id>...]] [--dev-web-ui <apps/web-ui>]
  *        [--token <value>] [--trusted-proxy <ip>[,<ip>...]] [--public-url <url>] [--relay <control-host>] [--no-auth]
- *        [--dev-web-ui <apps/web-ui>]
  *
  * `--dev-web-ui` (or `CODEXHOST_DEV_WEB_UI`) serves the Web UI from that source checkout instead of
  * the packed copy and pushes rebuilt bundles to open pages (used by `npm start web` / `npm start app`).
@@ -159,6 +158,7 @@ import { nativeProjectCommands } from "./ch-project-commands.ts";
 import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
+import { SESSION_ATTACHMENT_HTTP_PATH, serveSessionAttachment } from "./session-attachment-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
@@ -1183,6 +1183,10 @@ const server = createWebServer((request, response) => {
       await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
         resolveLocalWorkspaceRoot(response, id),
       );
+      return;
+    }
+    if (pathname === SESSION_ATTACHMENT_HTTP_PATH) {
+      await serveSessionAttachment({ sessions, remoteSessions }, trust, request, response);
       return;
     }
     if (pathname === "/api/file" && (request.method === "GET" || request.method === "HEAD")) {

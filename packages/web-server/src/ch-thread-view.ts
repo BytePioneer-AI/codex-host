@@ -51,6 +51,7 @@ import {
 } from "./projector.ts";
 
 import { displayItems, REALTIME_HANDOFF } from "./ch-thread-display.ts";
+import { estimateViewBytes, type ViewBytesCache } from "./view-memory-budget.ts";
 import {
   isFinishedTurnStatus,
   type ChItem,
@@ -631,11 +632,25 @@ export class ChThreadView {
   private finishedInProgressTurn = false;
   private retired = false;
   private rewindCapabilities: ChRewindCapabilities | null | undefined;
+  private estimatedBytesCache: ViewBytesCache | undefined;
   get lastUpdateFinishedInProgressTurn(): boolean {
     return this.finishedInProgressTurn;
   }
+  /** Lightweight cached byte estimate across turns, projected events, and live tool output. */
+  estimatedBytes(): number {
+    this.estimatedBytesCache = estimateViewBytes(
+      this.thread.turns,
+      this.log.events,
+      this.log.firstSeq,
+      this.log.lastSeq,
+      this.liveOutput,
+      this.estimatedBytesCache,
+    );
+    return this.estimatedBytesCache.bytes;
+  }
   retire(): void {
     this.clearDeltaBatch();
+    this.estimatedBytesCache = undefined;
     this.retired = true;
   }
   private clearDeltaBatch(): void {
@@ -938,6 +953,7 @@ export class ChThreadView {
       : turns;
     this.thread.turns = [...storedTurns, ...this.thread.turns];
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
+    this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
     this.publishFileChanges();
     this.publishMessageRewind();
@@ -1094,6 +1110,7 @@ export class ChThreadView {
     }
     this.pendingDeltas.clear();
     this.lastDeltaFlushAt = now;
+    this.estimatedBytesCache = undefined;
     if (commandUpdated) {
       this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     }
@@ -1228,6 +1245,7 @@ export class ChThreadView {
           : null,
     );
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
+    this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
     this.publishFileChanges();
     this.publishMessageRewind();

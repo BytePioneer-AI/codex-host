@@ -47,6 +47,11 @@ import {
   withThreadMetadata,
   withoutThreadMetadata,
 } from "./thread-metadata-helpers.js";
+import {
+  TurnMappingsCache,
+  type TurnMappingsCacheOptions,
+  type TurnMappingsCacheStats,
+} from "./turn-mappings-cache.js";
 import { withoutUrlCredentials } from "./url-credentials.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
@@ -134,6 +139,7 @@ export interface MappingStoreOptions {
   now?: () => Date;
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
   diagnose?: (message: string) => void;
+  turnMappingsCache?: TurnMappingsCacheOptions;
 }
 
 export interface UpsertTurnMappingsMetadataBatch {
@@ -156,8 +162,6 @@ interface GlobalIndexReservation {
   readonly hostTurnIds: HostTurnId[];
   readonly nativeTurnKeys: string[];
 }
-
-const MAX_CACHED_TURN_MAPPING_THREADS = 128;
 
 function cloneRecord<T>(record: T): T {
   return structuredClone(record);
@@ -373,7 +377,7 @@ export class MappingStore {
   readonly #records = new Map<HostThreadId, StoredThreadSummaryV1>();
   #summariesSnapshot: StoredThreadSummaryV1[] | null = null;
   readonly #hasTurnMappings = new Set<HostThreadId>();
-  readonly #turnMappingsCache = new Map<HostThreadId, StoredTurnMappingV1[]>();
+  readonly #turnMappingsCache: TurnMappingsCache;
   readonly #pendingRoleInstructions = new Map<string, string>();
   readonly #officialRoleSnapshots = new Map<string, ThreadRoleSnapshot>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
@@ -414,6 +418,11 @@ export class MappingStore {
     this.#now = options.now ?? (() => new Date());
     this.#beforeReplace = options.beforeReplace;
     this.#diagnose = options.diagnose;
+    this.#turnMappingsCache = new TurnMappingsCache(options.turnMappingsCache);
+  }
+
+  get turnMappingsCacheStats(): TurnMappingsCacheStats {
+    return this.#turnMappingsCache.stats();
   }
 
   async initialize(): Promise<void> {
@@ -2808,20 +2817,10 @@ export class MappingStore {
     this.#setSummary(record.hostThreadId, record);
     if (record.turnMappings.length > 0) {
       this.#hasTurnMappings.add(record.hostThreadId);
-      this.#setCachedTurnMappings(record.hostThreadId, record.turnMappings);
+      this.#turnMappingsCache.set(record.hostThreadId, record.turnMappings);
     } else {
       this.#hasTurnMappings.delete(record.hostThreadId);
       this.#turnMappingsCache.delete(record.hostThreadId);
-    }
-  }
-
-  #setCachedTurnMappings(hostThreadId: HostThreadId, turnMappings: StoredTurnMappingV1[]): void {
-    this.#turnMappingsCache.delete(hostThreadId);
-    this.#turnMappingsCache.set(hostThreadId, turnMappings);
-    while (this.#turnMappingsCache.size > MAX_CACHED_TURN_MAPPING_THREADS) {
-      const oldest = this.#turnMappingsCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.#turnMappingsCache.delete(oldest);
     }
   }
 
@@ -2844,9 +2843,8 @@ export class MappingStore {
       if (!this.#hasTurnMappings.has(hostThreadId)) {
         return hydrateRecord(summary, []);
       }
-      const cached = this.#turnMappingsCache.get(hostThreadId);
+      const cached = this.#turnMappingsCache.get(hostThreadId, promoteCache);
       if (cached !== undefined) {
-        if (promoteCache) this.#setCachedTurnMappings(hostThreadId, cached);
         return hydrateRecord(summary, cached);
       }
       if (syncWrites) {
@@ -2854,9 +2852,8 @@ export class MappingStore {
         const afterWrite = this.#records.get(hostThreadId);
         if (!afterWrite) return null;
         if (afterWrite !== summary) continue;
-        const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId);
+        const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId, promoteCache);
         if (cachedAfterWrite !== undefined) {
-          if (promoteCache) this.#setCachedTurnMappings(hostThreadId, cachedAfterWrite);
           return hydrateRecord(afterWrite, cachedAfterWrite);
         }
       }
@@ -2884,7 +2881,7 @@ export class MappingStore {
           "Mapping Store record revision mismatch while loading Turn mappings",
         );
       }
-      if (promoteCache) this.#setCachedTurnMappings(hostThreadId, loaded.turnMappings);
+      if (promoteCache) this.#turnMappingsCache.set(hostThreadId, loaded.turnMappings);
       return hydrateRecord(current, loaded.turnMappings);
     }
     const summary = this.#records.get(hostThreadId);
@@ -2909,7 +2906,7 @@ export class MappingStore {
       );
     }
     if (current === summary && promoteCache) {
-      this.#setCachedTurnMappings(hostThreadId, loaded.turnMappings);
+      this.#turnMappingsCache.set(hostThreadId, loaded.turnMappings);
     }
     return hydrateRecord(current, loaded.turnMappings);
   }

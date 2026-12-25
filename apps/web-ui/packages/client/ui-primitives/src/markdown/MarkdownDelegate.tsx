@@ -28,6 +28,8 @@ export interface MarkdownDelegate {
     | {
         /** Absolute preview URL; non-data/blob URLs receive a per-mount `load` query parameter. */
         resolve: (path: string) => string | undefined;
+        /** Optional session or room scope key to isolate downsampled preview cache entries. */
+        readonly scopeKey?: string | undefined;
         labels: ImageLightboxLabels & { open: string; loading: string; failed: string };
         /**
          * Optional callback inserting an exported annotated image into the owner's composer.

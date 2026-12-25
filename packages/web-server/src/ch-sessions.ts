@@ -38,8 +38,6 @@ import {
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
-  type DraftWorktreeSelection,
-  type WorktreeCreateResult,
   clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
   webThreadTreeDetachRequestSchema,
@@ -63,8 +61,6 @@ import {
   threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
   type HarnessInspection,
-  type HarnessModelRef,
-  type ThreadCatalogReadParams,
   type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
@@ -84,7 +80,12 @@ import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
-import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
+import {
+  WebThreadStates,
+  type PressureEvictionResult,
+  type UsageLoad,
+  type ViewMemoryBudgetOptions,
+} from "./web-thread-state.ts";
 import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-harness-commands.ts";
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
 import { WebSkills } from "./skills.ts";
@@ -119,6 +120,7 @@ import { findInLocalSession, searchLocalSessions } from "./session-find-in.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
+import { toBase64AttachmentResponse } from "./session-attachment-http.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerWorkspaceFileWrite } from "./workspace-file-write.ts";
@@ -153,75 +155,22 @@ import {
 import {
   collectThreadTreeDescendants,
   computeThreadTreeDescendantCounts,
-  type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
+import {
+  activeFlagsOf,
+  buildLocalThreadCountNodes,
+  catalogOwnership,
+  globalProjectionValues,
+  type Draft,
+  type OwnerConfigurationSnapshot,
+  type WorkspaceCatalog,
+} from "./ch-session-helpers.ts";
 import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 
-type CatalogScope = NonNullable<ThreadCatalogReadParams["scope"]>;
-type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };
 type CatalogRefresh = CatalogPage & {
   workspaceItems?: Awaited<ReturnType<ChSessions["summary"]>>[];
   sectionFailure?: { error: unknown } | undefined;
 };
-
-function catalogOwnership(page: CatalogPage, rows: ReadonlyMap<string, ChThread>) {
-  const ownership = new Map<string, string>();
-  for (const item of page.ownership) {
-    if (item.owner === "codex") ownership.set(item.threadId, "codex");
-    else if (item.harnessId && rows.get(item.threadId)?.modelProvider === "codexhost")
-      ownership.set(item.threadId, item.harnessId);
-  }
-  return ownership;
-}
-
-function globalProjectionValues(values: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(values).filter(([key]) => !WEB_FOLLOW_PROJECTION_KEYS.has(key)),
-  );
-}
-
-/** Host active-state flags for list rows; empty for idle, failed, or loadless Threads. */
-function activeFlagsOf(status: ChThread["status"]): readonly string[] {
-  return Array.isArray(status.activeFlags)
-    ? status.activeFlags.filter((flag): flag is string => typeof flag === "string")
-    : [];
-}
-
-interface Draft {
-  id: string;
-  cwd?: string;
-  projectId?: string;
-  projectHarnessId?: string;
-  selection: ModelSelection;
-  permissionModeId?: string;
-  codexPlanMode?: boolean;
-  createdAt: number;
-  canonicalId?: string;
-  creating?: Promise<string>;
-  /** Host-confirmed Thread awaiting project assignment; retries reuse it instead of starting another. */
-  started?: { thread: ChThread; harnessId: string; nativeAutoTitle: boolean };
-  titleRequested?: boolean;
-  /** Agent Role the first prompt starts with; its Model choices are already in `selection`. */
-  roleSlug?: string;
-  /** True when thinking was explicitly cleared or rejected for the selected Model on a Role draft. */
-  thinkingCleared?: boolean;
-  /** True once the user explicitly selected a Role, Harness, or Model on this blank draft. */
-  explicitSelection?: boolean;
-  /** Custom Thread section the started Thread joins (New conversation from a section heading). */
-  sectionId?: string;
-  /** Draft worktree creation configuration; default absent means Local (current workspace). */
-  worktree?: DraftWorktreeSelection;
-  /** Created managed worktree retained across retries if thread/start or project assignment fails. */
-  createdWorktree?: WorktreeCreateResult;
-  /** Selection parameters used when `createdWorktree` was allocated. */
-  createdWorktreeSelection?: { readonly base?: string; readonly branch?: string };
-}
-
-interface OwnerConfigurationSnapshot {
-  effectiveModel?: HarnessModelRef | undefined;
-  effectiveThinkingOptionId?: string | undefined;
-  effectivePermissionModeId?: string | undefined;
-}
 
 /**
  * Internal non-wire marker passed only by `peer-attachments-http.ts` so Peer prompt
@@ -263,7 +212,7 @@ export class ChSessions {
   /** Latest confirmed Thread configuration, so initial views project modelSelection without waiting for Harness discovery. */
   private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
-  private readonly threads = new WebThreadStates();
+  private readonly threads: WebThreadStates;
   private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
   private readonly draftCalibrations = new WeakMap<Draft, DraftCwdCalibrationHandle>();
@@ -326,7 +275,9 @@ export class ChSessions {
     fileSearchCache?: WorkspaceFileSearchCache,
     private readonly fileApplications?: (path: unknown) => Promise<WorkspaceFileApplication[]>,
     messageSearchPath?: string,
+    viewBudget?: ViewMemoryBudgetOptions,
   ) {
+    this.threads = new WebThreadStates(viewBudget);
     this.fileReferences = new WebFileReferences(
       (id) => this.fileWorkspaceRoot(id),
       undefined,
@@ -610,28 +561,14 @@ export class ChSessions {
   private buildCountNodes(
     archivedOverride?: ReadonlySet<string>,
     sectionedOverride?: ReadonlySet<string>,
-  ): ThreadTreeCountNode[] {
-    const archived = archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds());
-    const pinned = new Set(this.workspaces.localPinnedSessionIds());
-    const sectioned = sectionedOverride ?? this.workspaces.sectionMemberIds();
-    const ids = new Set<string>(this.rows.keys());
-    for (const [childId, parentId] of this.tree.parentEntries()) {
-      ids.add(childId);
-      ids.add(parentId);
-    }
-    const nodes: ThreadTreeCountNode[] = [];
-    for (const id of ids) {
-      const row = this.rows.get(id);
-      nodes.push({
-        id,
-        parentId: this.tree.parent(id),
-        archived: archived.has(id) || row?.archived === true,
-        pinned: pinned.has(id),
-        sectioned: sectioned.has(id),
-        subagent: Boolean(row?.parentThreadId),
-      });
-    }
-    return nodes;
+  ) {
+    return buildLocalThreadCountNodes(
+      this.rows,
+      this.tree,
+      archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds()),
+      new Set(this.workspaces.localPinnedSessionIds()),
+      sectionedOverride ?? this.workspaces.sectionMemberIds(),
+    );
   }
 
   private computeDescendantCounts(
@@ -1730,6 +1667,7 @@ export class ChSessions {
         view.log.setProjection("imageLimits", WEB_IMAGE_LIMITS);
       }
       this.threads.ensure(id).view = view;
+      this.threads.markViewInstalled(view, Date.now());
     }
     const wasLoaded = view.isLoaded;
     const previousStatus = wasLoaded ? view.thread.status.type : undefined;
@@ -1903,7 +1841,21 @@ export class ChSessions {
       this.events.emit("api-session/status", id, running);
     }
     this.syncMessageSearch(view);
+    this.evictIdleViewsUnderPressure();
     return view;
+  }
+  private isThreadRunningForEviction(id: string): boolean {
+    return (
+      this.rows.get(id)?.status.type === "active" ||
+      this.threads.view(id)?.thread.status.type === "active" ||
+      Boolean(this.interactions?.hasPending(id))
+    );
+  }
+  evictUnderPressure(now = Date.now()): PressureEvictionResult {
+    return this.threads.evictUnderPressure(now, (id) => this.isThreadRunningForEviction(id));
+  }
+  private evictIdleViewsUnderPressure(now = Date.now()): void {
+    this.evictUnderPressure(now);
   }
   private loadUsage(view: ChThreadHistory, force: boolean): void {
     const id = view.thread.id;
@@ -2666,6 +2618,19 @@ export class ChSessions {
     this.fileReferences.setRemoteSearch(search);
   }
 
+  async readAttachmentBytes(sessionId: string, attachmentId: string) {
+    const view = await this.view(sessionId, true);
+    const attachments = this.attachments;
+    if (!attachments)
+      throw new RpcError("session/attachment-not-found", "Image previews are unavailable.");
+    return this.threads.trackPageRead(view.thread.id, view, () =>
+      attachments.readBytesAsync(
+        view,
+        attachmentId,
+        view.ownerSnapshot?.queue?.items.map((item) => item.input),
+      ),
+    );
+  }
   uploadFile(
     id: string,
     chunks: AsyncIterable<Uint8Array>,
@@ -4275,14 +4240,7 @@ export class ChSessions {
       const { sessionId, attachmentId } = requestOf<{ sessionId: string; attachmentId: string }>(
         args,
       );
-      const view = await this.view(sessionId, true);
-      if (!this.attachments)
-        throw new RpcError("session/attachment-not-found", "Image previews are unavailable.");
-      return this.attachments.readAsync(
-        view,
-        attachmentId,
-        view.ownerSnapshot?.queue?.items.map((item) => item.input),
-      );
+      return toBase64AttachmentResponse(await this.readAttachmentBytes(sessionId, attachmentId));
     });
     rpc.register("session/updateQueue", async (args) => {
       const request = requestOf<{
@@ -4742,7 +4700,11 @@ export class ChSessions {
             return;
           this.loadUsage(targetView, false);
         });
-        sink.onClose(() => clearImmediate(usageTimer));
+        sink.onClose(() => {
+          clearImmediate(usageTimer);
+          const current = this.threads.get(threadId);
+          if (current?.view === targetView) current.historyReadAt = Date.now();
+        });
       };
       if (cachedView) {
         const followAt = Date.now();
@@ -4827,11 +4789,10 @@ export class ChSessions {
     }, 10000);
     this.timer.unref();
     this.idleViewTimer = setInterval(() => {
-      this.threads.discardIdleViews(
-        Date.now(),
-        (id) =>
-          this.rows.get(id)?.status.type === "active" || Boolean(this.interactions?.hasPending(id)),
-      );
+      const now = Date.now();
+      const running = (id: string) => this.isThreadRunningForEviction(id);
+      this.threads.discardIdleViews(now, running);
+      this.threads.evictUnderPressure(now, running);
     }, 60_000);
     this.idleViewTimer.unref();
   }

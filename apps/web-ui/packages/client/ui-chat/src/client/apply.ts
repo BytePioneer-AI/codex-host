@@ -82,6 +82,42 @@ const CHAT_NODE_INJECT: ChatNodeInjected = {
   },
 };
 
+/** Maximum per-session chat scroll positions retained in memory. */
+export const MAX_CHAT_SCROLL_POSITIONS = 128;
+
+/** Bounded LRU store for per-session chat scroll positions (read/write refreshes recency). */
+export class ChatScrollPositionCache {
+  private readonly entries = new Map<SessionId, ChatScrollPosition>();
+
+  constructor(private readonly maxEntries = MAX_CHAT_SCROLL_POSITIONS) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get(sessionId: SessionId): ChatScrollPosition | null {
+    const position = this.entries.get(sessionId);
+    if (position === undefined) return null;
+    this.entries.delete(sessionId);
+    this.entries.set(sessionId, position);
+    return position;
+  }
+
+  set(sessionId: SessionId, position: ChatScrollPosition | null): void {
+    if (position === null) {
+      this.entries.delete(sessionId);
+      return;
+    }
+    this.entries.delete(sessionId);
+    this.entries.set(sessionId, position);
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      this.entries.delete(oldest.value);
+    }
+  }
+}
+
 /** Services required by the Chat target and its presentation registrations. */
 export const inject = [
   "slots",
@@ -174,7 +210,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-chat: dictionaries");
   const t = ctx.locale.bind(NS);
   const chatStore = createChatStore();
-  const chatScrollPositions = new Map<SessionId, ChatScrollPosition>();
+  const chatScrollPositions = new ChatScrollPositionCache();
   const chatSettings = ctx.configForms.get<ChatSettings>(CHAT_SETTINGS_NAMESPACE);
   const linkOpening = createSnapshotStore(
     chatSettings.getSnapshot().value?.linkOpening ?? DEFAULT_LINK_OPENING,
@@ -255,6 +291,10 @@ export function apply(ctx: Context): void {
       {
         peek: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageUrl(sessionId, attachment),
+        peekLease: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.peekImageLease(sessionId, attachment),
+        acquireLease: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.acquireImageLease(sessionId, attachment),
         dimensions: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageDimensions(sessionId, attachment),
         loadOriginal: (attachment: ImageAttachmentRef) =>
@@ -372,10 +412,9 @@ export function apply(ctx: Context): void {
             loadImage: sessionImages(sessionId),
             chatScroll: {
               save: (position) => {
-                if (position === null) chatScrollPositions.delete(sessionId);
-                else chatScrollPositions.set(sessionId, position);
+                chatScrollPositions.set(sessionId, position);
               },
-              read: () => chatScrollPositions.get(sessionId) ?? null,
+              read: () => chatScrollPositions.get(sessionId),
             },
             loadTurnDiffs: turnDiffs
               ? (turn, path) => turnDiffs.read(sessionId, turn, path)

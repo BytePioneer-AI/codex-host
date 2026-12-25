@@ -16,7 +16,12 @@ import type {
 import type { WebNativeExtensionHostHandle } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/native-extensions/index.ts";
 import { isNativeShell } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/shell-notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
-import { isMobileDevice } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  clearHighlightResultCaches,
+  clearSettledMarkdownAstCache,
+  evictUnleasedControlledImageThumbnails,
+  isMobileDevice,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   bootClient,
   bootStaticBuiltins,
@@ -31,7 +36,7 @@ import { guardIosComposerPageScroll } from "./ios-composer-scroll.ts";
 import { mountClient } from "./mount.ts";
 import { loadStaticModules } from "./seed.ts";
 import { installWindowDragRecall } from "./window-drag/recall.ts";
-import { installWindowVisibilityGate } from "./window-visibility.ts";
+import { installWindowVisibilityGate, onSustainedWindowHidden } from "./window-visibility.ts";
 import { installPostMountRecovery, type PostMountWindowLike } from "./post-mount-recovery.ts";
 import "./base.css";
 
@@ -75,6 +80,7 @@ export class AppWebEntry {
   private ctx: Context | undefined;
   private stopDragRecall: (() => void) | undefined;
   private stopWindowVisibilityGate: (() => void) | undefined;
+  private stopSustainedHiddenCleanup: (() => void) | undefined;
   private stopPostMountRecovery: (() => void) | undefined;
   private nativeExtensions: WebNativeExtensionHostHandle | undefined;
   private stopDeferredWatcher: (() => void) | undefined;
@@ -104,6 +110,11 @@ export class AppWebEntry {
     this.stopWindowVisibilityGate = installWindowVisibilityGate({
       document: container.ownerDocument,
       window: browser ?? undefined,
+    });
+    this.stopSustainedHiddenCleanup = onSustainedWindowHidden(() => {
+      clearHighlightResultCaches();
+      clearSettledMarkdownAstCache();
+      evictUnleasedControlledImageThumbnails();
     });
     this.page = new BootPage(container);
   }
@@ -442,6 +453,8 @@ export class AppWebEntry {
     this.pwaInstall?.dispose();
     this.stopDragRecall?.();
     this.stopDragRecall = undefined;
+    this.stopSustainedHiddenCleanup?.();
+    this.stopSustainedHiddenCleanup = undefined;
     this.stopWindowVisibilityGate?.();
     this.stopWindowVisibilityGate = undefined;
     const ctx = this.ctx;

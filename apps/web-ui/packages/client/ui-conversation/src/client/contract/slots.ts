@@ -183,9 +183,19 @@ export interface OriginalImageLease {
   readonly release: () => void;
 }
 
-/** Durable image loader with an optional synchronous cache read and on-demand original lease. */
+/** Scoped lease over a cached preview image URL with live swap handoff. */
+export interface HistoricalImageLease {
+  readonly url: string;
+  readonly subscribeUrlChange: (listener: (nextUrl: string) => void) => () => void;
+  readonly confirmUrlChange: () => void;
+  readonly release: () => void;
+}
+
+/** Durable image loader with optional synchronous cache reads, preview leases, and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  peekLease?: (attachment: ImageAttachmentRef) => HistoricalImageLease | undefined;
+  acquireLease?: (attachment: ImageAttachmentRef) => Promise<HistoricalImageLease>;
   /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
   reload?: (attachment: ImageAttachmentRef) => Promise<string>;
   dimensions?: (

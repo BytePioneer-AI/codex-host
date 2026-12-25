@@ -69,6 +69,11 @@ import {
 } from "./external-thread-lifecycle.js";
 import { UsageMeter, type UsagePriceLookup } from "@codexhost/session-runtime/usage-metering";
 import {
+  ColdHistoryCache,
+  type ColdHistoryCacheOptions,
+  type ColdHistoryCacheStats,
+} from "./cold-history-cache.js";
+import {
   deriveExternalThreadUsage,
   extractPersistedUsageValues,
   initialRestoredUsageSnapshot,
@@ -554,14 +559,7 @@ export class ExternalThreadRuntime {
   readonly #onWorkspace: ((cwd: string) => void) | undefined;
   readonly #onHistoryHydrated: ((threadId: string) => void) | undefined;
   readonly #resolveProjectRoots: ProjectRootsResolver | undefined;
-  readonly #coldHistoryCache = new Map<
-    string,
-    {
-      readonly revision: number;
-      readonly turns: JsonObject[];
-      readonly historicalPlans: Map<string, TodoPlan>;
-    }
-  >();
+  readonly #coldHistoryCache: ColdHistoryCache;
 
   constructor(input: {
     adapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -577,6 +575,7 @@ export class ExternalThreadRuntime {
     hasRunningDescendants?(threadId: string): boolean;
     ephemeralRestoreWaitTimeoutMs?: number;
     ephemeralRestoreGate?: ConcurrencyGate;
+    coldHistoryCache?: ColdHistoryCacheOptions;
     lookupModelPrices?: () => Promise<UsagePriceLookup>;
     idleRelease?: {
       queue: DesktopRequestQueue;
@@ -585,6 +584,7 @@ export class ExternalThreadRuntime {
       removeDraft?(thread: ExternalThread): Promise<void>;
     };
   }) {
+    this.#coldHistoryCache = new ColdHistoryCache(input.coldHistoryCache);
     this.#adapters = input.adapters;
     this.#cachedCatalog = input.cachedCatalog;
     this.#environment = input.environment ?? process.env;
@@ -804,8 +804,13 @@ export class ExternalThreadRuntime {
     return { interruptedTurnCount, releasedSessionCount };
   }
 
+  get coldHistoryCacheStats(): ColdHistoryCacheStats {
+    return this.#coldHistoryCache.stats();
+  }
+
   close(): void {
     this.#closed = true;
+    this.#coldHistoryCache.clear();
     this.#detachedPendingIdentityTurns.clear();
     this.#cancelAllUsageSnapshotFlushes();
     this.#ephemeralRestoreGate.close();
@@ -813,6 +818,7 @@ export class ExternalThreadRuntime {
 
   clear(): void {
     this.#cancelAllUsageSnapshotFlushes();
+    this.#coldHistoryCache.clear();
     this.#pendingUsageSnapshotClears.clear();
     this.#liveFailures.clear();
     this.#detachedPreviews.clear();
@@ -1537,10 +1543,6 @@ export class ExternalThreadRuntime {
       fallbackPreview: this.#detachedPreviews.get(aligned.record.hostThreadId),
     });
     if (cacheHistory) {
-      if (this.#coldHistoryCache.size >= 32) {
-        const oldest = this.#coldHistoryCache.keys().next().value;
-        if (oldest !== undefined) this.#coldHistoryCache.delete(oldest);
-      }
       this.#coldHistoryCache.set(aligned.record.hostThreadId, {
         revision: aligned.record.revision,
         turns: historical,
@@ -3099,9 +3101,8 @@ export class ExternalThreadRuntime {
         const finalRecord = projected.record;
         const { transportModelId, preserveStoredModelOnFallback } = projected;
         const sessionId = await this.#repository.sessionTreeId(finalRecord);
-        const cachedCold = this.#coldHistoryCache.get(finalRecord.hostThreadId);
+        const cachedCold = this.#coldHistoryCache.take(finalRecord.hostThreadId);
         const reuseCached = cachedCold && cachedCold.revision === finalRecord.revision;
-        this.#coldHistoryCache.delete(finalRecord.hostThreadId);
         const turns = reuseCached ? [...cachedCold.turns] : [];
         const historicalPlans = reuseCached ? new Map(cachedCold.historicalPlans) : new Map();
         const historyHydrated = Boolean(reuseCached) || createdNewSession;

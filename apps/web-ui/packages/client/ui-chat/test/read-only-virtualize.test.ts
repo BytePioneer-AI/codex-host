@@ -16,12 +16,14 @@ import {
   findReadOnlyAnchorRowIndex,
   findReadOnlyTurnRowIndex,
   isBoundedScrollElement,
+  matchesReadOnlyTargetElement,
   READ_ONLY_VIRTUALIZE_THRESHOLD,
   readOnlyRowAnchorKey,
   resolveReadOnlyFindTarget,
   resolveReadOnlySelectionRowRange,
   resolveReadOnlyVisibleTurn,
   searchReadOnlyRows,
+  selectReadOnlyActiveDomMatch,
   shouldHandleReadOnlyFindKeyEvent,
   shouldVirtualizeReadOnlyRows,
   useReadOnlyVirtualizer,
@@ -941,6 +943,47 @@ describe("ReadOnlyChatView virtualized in-view find (unmounted history)", () => 
     expect(
       searchReadOnlyRows({ rows, groupedView, nodeStore, query: "plan-needle-gamma" }).totalMatches,
     ).toBe(1);
+
+    // 5. Shared keyword across split reasoning + response preserves distinct (nodeKey, groupPart)
+    // identity for hit 1/2 (reasoning) and hit 2/2 (response) and never falls back across parts.
+    const sharedRes = searchReadOnlyRows({ rows, groupedView, nodeStore, query: "needle" });
+    const splitHits = sharedRes.hits.filter((h) => h.nodeKey === splitNodeKey);
+    expect(splitHits).toHaveLength(2);
+    expect(splitHits[0]?.groupPart).toBe("reasoning");
+    expect(splitHits[1]?.groupPart).toBe("response");
+
+    const targetReasoning = resolveReadOnlyFindTarget(splitHits, 0)!;
+    const targetResponse = resolveReadOnlyFindTarget(splitHits, 1)!;
+    expect(targetReasoning.groupPart).toBe("reasoning");
+    expect(targetResponse.groupPart).toBe("response");
+    expect(targetReasoning.occurrenceInMessage).toBe(0);
+    expect(targetResponse.occurrenceInMessage).toBe(0);
+
+    const dom = new JSDOM(`
+      <div id="col">
+        <div data-chat-node-key="a-split" data-chat-group-part="reasoning" data-chat-seq="10">Internal reasoning needle-alpha</div>
+        <div data-chat-node-key="a-split" data-chat-group-part="response" data-chat-seq="10">Final answer needle-beta</div>
+      </div>
+    `);
+    const reasoningEl = dom.window.document.querySelector('[data-chat-group-part="reasoning"]')!;
+    const responseEl = dom.window.document.querySelector('[data-chat-group-part="response"]')!;
+    expect(matchesReadOnlyTargetElement(reasoningEl, targetReasoning)).toBe(true);
+    expect(matchesReadOnlyTargetElement(responseEl, targetReasoning)).toBe(false);
+    expect(matchesReadOnlyTargetElement(responseEl, targetResponse)).toBe(true);
+    expect(matchesReadOnlyTargetElement(reasoningEl, targetResponse)).toBe(false);
+
+    const domMatches = [
+      { messageEl: reasoningEl, seq: 10, occurrenceInMessage: 0 },
+      { messageEl: responseEl, seq: 10, occurrenceInMessage: 0 },
+    ];
+    expect(selectReadOnlyActiveDomMatch(domMatches, targetReasoning)?.messageEl).toBe(reasoningEl);
+    expect(selectReadOnlyActiveDomMatch(domMatches, targetResponse)?.messageEl).toBe(responseEl);
+
+    // If reasoning is still unmounted while response is mounted, targetReasoning must NOT fall back to response!
+    const responseOnlyMatches = [{ messageEl: responseEl, seq: 10, occurrenceInMessage: 0 }];
+    expect(selectReadOnlyActiveDomMatch(responseOnlyMatches, targetReasoning)).toBeNull();
+
+    dom.window.close();
   });
 
   it("opens on scoped Cmd+F, scrolls to unmounted Turn 80 via scrollToRowIndex, and mounts the target row", async () => {

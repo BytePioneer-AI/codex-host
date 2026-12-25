@@ -62,8 +62,10 @@ import {
   type ReadOnlyScrollController,
 } from "./use-read-only-virtualizer.ts";
 import {
+  matchesReadOnlyTargetElement,
   resolveReadOnlyFindTarget,
   searchReadOnlyRows,
+  selectReadOnlyActiveDomMatch,
   shouldHandleReadOnlyFindKeyEvent,
   type ReadOnlyFindHitGroup,
   type ReadOnlyFindMatchTarget,
@@ -168,10 +170,15 @@ function locateReadOnlyTargetElement(
   container: HTMLElement,
   target: ReadOnlyFindMatchTarget,
 ): HTMLElement | null {
-  const byNode = container.querySelector<HTMLElement>(
+  const candidates = container.querySelectorAll<HTMLElement>(
     `[data-chat-node-key="${escapeAttrSelector(target.nodeKey)}"]`,
   );
-  if (byNode !== null) return byNode;
+  for (const el of candidates) {
+    if (matchesReadOnlyTargetElement(el, target)) return el;
+  }
+  if (target.groupPart !== undefined) {
+    return null;
+  }
   const byMeta = findMessageElement(container, {
     ...(target.seq !== undefined ? { seq: target.seq } : {}),
     ...(target.messageId !== undefined ? { messageId: target.messageId } : {}),
@@ -251,27 +258,8 @@ export function useReadOnlyFind({
         return false;
       }
       const matches = collectReadOnlyVisibleMatches(container, foldedQuery);
-      let activeMatch = null;
-      if (activeTarget !== undefined) {
-        const byNode = matches.filter(
-          (m) => m.messageEl.getAttribute("data-chat-node-key") === activeTarget.nodeKey,
-        );
-        activeMatch =
-          byNode[activeTarget.occurrenceInMessage] ??
-          byNode[0] ??
-          matches.find(
-            (m) =>
-              ((activeTarget.messageId !== undefined && m.messageId === activeTarget.messageId) ||
-                (activeTarget.seq !== undefined && m.seq === activeTarget.seq)) &&
-              m.occurrenceInMessage === activeTarget.occurrenceInMessage,
-          ) ??
-          matches.find(
-            (m) =>
-              (activeTarget.messageId !== undefined && m.messageId === activeTarget.messageId) ||
-              (activeTarget.seq !== undefined && m.seq === activeTarget.seq),
-          ) ??
-          null;
-      }
+      const activeMatch =
+        activeTarget !== undefined ? selectReadOnlyActiveDomMatch(matches, activeTarget) : null;
       applyFindHighlights(
         matches.map((m) => m.range),
         activeMatch?.range ?? null,

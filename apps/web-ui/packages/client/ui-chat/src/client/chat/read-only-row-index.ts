@@ -65,6 +65,7 @@ export interface ReadOnlyFindHitGroup {
   readonly rowKey: string;
   readonly anchorKey: string;
   readonly nodeKey: string;
+  readonly groupPart?: string | undefined;
   readonly groupKeyToExpand?: GroupKey | undefined;
   readonly seq?: number | undefined;
   readonly messageId?: string | undefined;
@@ -76,6 +77,7 @@ export interface ReadOnlyFindMatchTarget {
   readonly rowKey: string;
   readonly anchorKey: string;
   readonly nodeKey: string;
+  readonly groupPart?: string | undefined;
   readonly groupKeyToExpand?: GroupKey | undefined;
   readonly seq?: number | undefined;
   readonly messageId?: string | undefined;
@@ -874,6 +876,7 @@ export function searchReadOnlyRows(input: {
         rowKey: row.key,
         anchorKey: readOnlyRowAnchorKey(row),
         nodeKey: row.nodeKey,
+        ...(row.groupPart !== undefined ? { groupPart: row.groupPart } : {}),
         ...(node !== undefined ? { seq: node.anchorSeq } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
         matchCount,
@@ -896,6 +899,7 @@ export function searchReadOnlyRows(input: {
           rowKey: row.key,
           anchorKey: readOnlyRowAnchorKey(row),
           nodeKey: member.key,
+          ...(member.groupPart !== undefined ? { groupPart: member.groupPart } : {}),
           groupKeyToExpand: row.groupKey,
           ...(node !== undefined ? { seq: node.anchorSeq } : {}),
           ...(messageId !== undefined ? { messageId } : {}),
@@ -924,6 +928,7 @@ export function resolveReadOnlyFindTarget(
         rowKey: hit.rowKey,
         anchorKey: hit.anchorKey,
         nodeKey: hit.nodeKey,
+        ...(hit.groupPart !== undefined ? { groupPart: hit.groupPart } : {}),
         ...(hit.groupKeyToExpand !== undefined ? { groupKeyToExpand: hit.groupKeyToExpand } : {}),
         ...(hit.seq !== undefined ? { seq: hit.seq } : {}),
         ...(hit.messageId !== undefined ? { messageId: hit.messageId } : {}),
@@ -933,6 +938,56 @@ export function resolveReadOnlyFindTarget(
     remaining -= hit.matchCount;
   }
   return null;
+}
+
+/**
+ * Check whether a rendered DOM node row matches a read-only find target's exact
+ * `(nodeKey, groupPart)` identity so split reasoning/response rows never collide.
+ */
+export function matchesReadOnlyTargetElement(
+  el: Pick<Element, "getAttribute">,
+  target: Pick<ReadOnlyFindMatchTarget, "nodeKey" | "groupPart">,
+): boolean {
+  if (el.getAttribute("data-chat-node-key") !== target.nodeKey) return false;
+  const domPart = el.getAttribute("data-chat-group-part") ?? undefined;
+  return target.groupPart !== undefined ? domPart === target.groupPart : domPart === undefined;
+}
+
+/**
+ * Pick the active DOM find match corresponding to `activeTarget`, respecting
+ * `nodeKey + groupPart` and avoiding cross-part fallback when `groupPart` is set.
+ */
+export function selectReadOnlyActiveDomMatch<
+  T extends {
+    readonly messageEl: Pick<Element, "getAttribute">;
+    readonly seq?: number | undefined;
+    readonly messageId?: string | undefined;
+    readonly occurrenceInMessage: number;
+  },
+>(matches: readonly T[], activeTarget: ReadOnlyFindMatchTarget): T | null {
+  const byExactNode = matches.filter((m) =>
+    matchesReadOnlyTargetElement(m.messageEl, activeTarget),
+  );
+  if (byExactNode.length > 0) {
+    return byExactNode[activeTarget.occurrenceInMessage] ?? byExactNode[0] ?? null;
+  }
+  if (activeTarget.groupPart !== undefined) {
+    return null;
+  }
+  return (
+    matches.find(
+      (m) =>
+        ((activeTarget.messageId !== undefined && m.messageId === activeTarget.messageId) ||
+          (activeTarget.seq !== undefined && m.seq === activeTarget.seq)) &&
+        m.occurrenceInMessage === activeTarget.occurrenceInMessage,
+    ) ??
+    matches.find(
+      (m) =>
+        (activeTarget.messageId !== undefined && m.messageId === activeTarget.messageId) ||
+        (activeTarget.seq !== undefined && m.seq === activeTarget.seq),
+    ) ??
+    null
+  );
 }
 
 function isDomElement(value: unknown): value is Element {

@@ -244,8 +244,9 @@
 }
 
 .emptyIllustration {
-  width: 210px;
-  margin-bottom: -4px;
+  width: min(360px, 100%);
+  margin-top: -30px;
+  margin-bottom: -24px;
 }
 
 .onboardingTitle {
@@ -686,6 +687,12 @@
   .onboarding {
     padding-top: 12px;
     gap: 18px;
+  }
+
+  .emptyIllustration {
+    width: min(300px, 100%);
+    margin-top: -22px;
+    margin-bottom: -18px;
   }
 
   .templateGrid {

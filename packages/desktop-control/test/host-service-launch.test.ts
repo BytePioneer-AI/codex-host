@@ -297,11 +297,11 @@ it("adds the caller's npm entrypoint when it has left this process's environment
 it("lets explicit mixed-case Windows overrides replace inherited uppercase environment keys", () => {
   expect(
     mergeHostServiceEnvironment(
-      { CODEXHOST_BACKGROUND_UPDATE: "1" },
-      { codexhost_background_update: "0" },
+      { CODEXHOST_BACKGROUND_UPDATE: "1", CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli" },
+      { codexhost_background_update: "0", codexhost_claude_code_entrypoint: "cli" },
       true,
     ),
-  ).toEqual({ codexhost_background_update: "0" });
+  ).toEqual({ CODEXHOST_BACKGROUND_UPDATE: "0", CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli" });
   expect(
     mergeHostServiceEnvironment(
       { CODEXHOST_BACKGROUND_UPDATE: "1" },

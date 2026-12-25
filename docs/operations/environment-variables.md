@@ -14,7 +14,7 @@
 | `CODEXHOST_UI_LOCALE` | 覆盖启动器、控制台与 Web 配对提示的界面语言。 | 跟随系统 `LC_ALL` / `LANG`（如 `zh-CN`、`en-US`） | Web 界面语言可在 Web 设置页切换 |
 | `CODEXHOST_TELEMETRY` | 控制匿名产品统计开关；设为禁用值立即停止全部出站上报。 | 默认开启；支持 `0` / `false` / `off` / `no` / `none` 关闭 | `<数据目录>/telemetry-v1.json`（`"enabled": false`） |
 | `CODEXHOST_TELEMETRY_URL` | 覆盖匿名产品统计上报基址，或设为 `off` 关闭上报。 | 官方默认端点；支持 `http(s)://...` 或 `off` | `<数据目录>/telemetry-v1.json` |
-| `CODEXHOST_BACKGROUND_UPDATE` | 控制后台自动检查更新与静默预下载安装包（staging）开关；关闭后仍可在设置页或 CLI 手动检查并更新。修改后需停止或重启 Shared Host（如执行 `codexhost stop` 或 `codexhost host restart`）才会生效。 | 默认开启；支持 `0` / `false` / `off` / `no` / `none` 关闭 | `<数据目录>/background-update-v1.json`（`"enabled": false`） |
+| `CODEXHOST_BACKGROUND_UPDATE` | 控制后台自动检查更新与静默预下载安装包（staging）开关；关闭后仍可在设置页或 CLI 手动检查并更新。修改后需执行 `codexhost stop` 并重新启动，使 Shared Host 重新加载配置。 | 默认开启；支持 `0` / `false` / `off` / `no` / `none` 关闭 | `<数据目录>/background-update-v1.json`（`"enabled": false`） |
 | `CODEXHOST_CONSOLE` | 控制随启本地控制台是否启动、打开与输出地址。 | 默认开启；设为 `0` 关闭 | 无 |
 | `CODEXHOST_CONSOLE_PORT` | 指定本地控制台监听端口（固定绑定 `127.0.0.1`）。 | `4399`（整数 `1024`–`65535`） | 无 |
 | `CODEXHOST_THREAD_LIST_STATE_DB_FAST_PATH` | 控制官方 `thread/list` 自动启用 `useStateDbOnly` 快速路径（仅影响未显式指定 `useStateDbOnly` 的新建非归档降序无搜索查询，不覆盖显式请求或已有续页游标）。 | 默认开启；设为 `0` 关闭自动快速路径 | 无 |

@@ -16,8 +16,18 @@ export const SYNC_RPC = {
   runNow: "codexhost/sync/runNow",
 } as const;
 
+export const ACCOUNT_DEVICE_RPC = {
+  list: "codexhost/account/devices/list",
+  pairStatus: "codexhost/account/devices/pair-status",
+  pairStart: "codexhost/account/devices/pair-start",
+  pairCancel: "codexhost/account/devices/pair-cancel",
+  pairApprove: "codexhost/account/devices/pair-approve",
+  pairReject: "codexhost/account/devices/pair-reject",
+} as const;
+
 export const ACCOUNT_CHANGED_EVENT = "codexhost/account/changed";
 export const SYNC_CHANGED_EVENT = "codexhost/sync/changed";
+export const ACCOUNT_DEVICE_PAIR_CHANGED_EVENT = "codexhost/account/device-pair-changed" as const;
 
 export const accountStateSchema = z.enum(["signed-out", "signing-in", "signed-in"]);
 export type AccountState = z.infer<typeof accountStateSchema>;
@@ -114,3 +124,94 @@ export const syncRunNowParamsSchema = z.object({
   browserPreferences: browserPreferencesMapSchema.optional(),
 });
 export type SyncRunNowParams = z.infer<typeof syncRunNowParamsSchema>;
+
+export const accountDeviceViewSchema = z.object({
+  deviceId: z.string().min(1),
+  name: z.string().min(1),
+  platform: z.string().min(1),
+  appVersion: z.string().nullable().optional(),
+  online: z.boolean(),
+  shareable: z.boolean(),
+  lastSeenAt: z.number().int().nonnegative(),
+  paired: z.boolean(),
+  pairedPeerId: z.string().min(1).optional(),
+  isSelf: z.boolean(),
+});
+export type AccountDeviceView = z.infer<typeof accountDeviceViewSchema>;
+
+export const accountDevicesListResultSchema = z.object({
+  supported: z.literal(true),
+  selfDeviceId: z.string().min(1),
+  devices: z.array(accountDeviceViewSchema),
+});
+export type AccountDevicesListResult = z.infer<typeof accountDevicesListResultSchema>;
+
+export const outgoingDevicePairStatusSchema = z.enum([
+  "pending",
+  "verifying",
+  "approved",
+  "completed",
+  "rejected",
+  "expired",
+  "failed",
+]);
+export type OutgoingDevicePairStatus = z.infer<typeof outgoingDevicePairStatusSchema>;
+
+export const outgoingDevicePairViewSchema = z.object({
+  requestId: z.string().min(1),
+  targetDeviceId: z.string().min(1),
+  targetName: z.string().min(1),
+  targetPlatform: z.string().min(1),
+  status: outgoingDevicePairStatusSchema,
+  sasCode: z.string().nullable(),
+  bidirectional: z.boolean().optional(),
+  error: z.string().nullable().optional(),
+  expiresAt: z.number().int().nonnegative(),
+});
+export type OutgoingDevicePairView = z.infer<typeof outgoingDevicePairViewSchema>;
+
+export const incomingDevicePairStatusSchema = z.enum([
+  "verifying",
+  "approved",
+  "completed",
+  "rejected",
+  "expired",
+  "failed",
+]);
+export type IncomingDevicePairStatus = z.infer<typeof incomingDevicePairStatusSchema>;
+
+export const incomingDevicePairViewSchema = z.object({
+  requestId: z.string().min(1),
+  fromDeviceId: z.string().min(1),
+  fromName: z.string().min(1),
+  fromPlatform: z.string().min(1),
+  status: incomingDevicePairStatusSchema,
+  sasCode: z.string().min(1),
+  bidirectional: z.boolean().optional(),
+  error: z.string().nullable().optional(),
+  expiresAt: z.number().int().nonnegative(),
+});
+export type IncomingDevicePairView = z.infer<typeof incomingDevicePairViewSchema>;
+
+export const devicePairStatusResultSchema = z.object({
+  outgoing: outgoingDevicePairViewSchema.nullable(),
+  incoming: z.array(incomingDevicePairViewSchema),
+});
+export type DevicePairStatusResult = z.infer<typeof devicePairStatusResultSchema>;
+
+export const devicePairStartParamsSchema = z.object({
+  targetDeviceId: z.string().min(1).max(128),
+});
+export type DevicePairStartParams = z.infer<typeof devicePairStartParamsSchema>;
+
+export const devicePairRequestIdParamsSchema = z.object({
+  requestId: z.string().min(1).max(128),
+});
+export type DevicePairRequestIdParams = z.infer<typeof devicePairRequestIdParamsSchema>;
+
+export const devicePairApproveResultSchema = z.object({
+  ok: z.literal(true),
+  status: z.enum(["approved", "completed"]),
+  bidirectional: z.boolean(),
+});
+export type DevicePairApproveResult = z.infer<typeof devicePairApproveResultSchema>;

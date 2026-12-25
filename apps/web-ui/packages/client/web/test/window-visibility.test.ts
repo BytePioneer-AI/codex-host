@@ -1062,6 +1062,190 @@ describe("installWindowVisibilityGate", () => {
 
     dispose();
   });
+
+  it("prunes disconnected tracked animations during hidden style refreshes without waiting for restore", async () => {
+    const originalMO = globalThis.MutationObserver;
+    const originalNode = globalThis.Node;
+    const originalElement = globalThis.Element;
+    class FakeNode {}
+    class FakeElement extends FakeNode {
+      id = "";
+      tagName: string;
+      constructor(tagName: string) {
+        super();
+        this.tagName = tagName;
+      }
+      getAttribute() {
+        return "";
+      }
+    }
+    let observerCallback: MutationCallback | null = null;
+    class FakeMutationObserver {
+      constructor(cb: MutationCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    globalThis.Node = FakeNode as unknown as typeof Node;
+    globalThis.Element = FakeElement as unknown as typeof Element;
+    globalThis.MutationObserver = FakeMutationObserver as unknown as typeof MutationObserver;
+
+    try {
+      const listeners = new Map<string, Set<() => void>>();
+      let removeCount = 0;
+      const detachedAnim = {
+        playState: "running" as AnimationPlayState,
+        effect: { target: { isConnected: true } },
+        pauseCalls: 0,
+        playCalls: 0,
+        pause() {
+          this.pauseCalls += 1;
+          this.playState = "paused";
+        },
+        play() {
+          this.playCalls += 1;
+          this.playState = "running";
+        },
+        addEventListener(type: string, cb: () => void) {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(cb);
+        },
+        removeEventListener(type: string, cb: () => void) {
+          if (listeners.get(type)?.delete(cb)) {
+            removeCount += 1;
+          }
+        },
+      };
+
+      const head = Object.assign(new FakeNode(), {
+        appendChild(node: unknown) {
+          (node as { isConnected: boolean }).isConnected = true;
+          return node;
+        },
+      });
+      let documentHidden = false;
+      const docListeners = new Set<() => void>();
+      const doc: WindowVisibilityDocument = {
+        get hidden() {
+          return documentHidden;
+        },
+        documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+        head,
+        styleSheets: [],
+        createElement: () => {
+          const el = {
+            id: "",
+            textContent: "",
+            isConnected: false,
+            remove() {
+              el.isConnected = false;
+            },
+          };
+          return el;
+        },
+        getAnimations: () => [detachedAnim] as unknown as Animation[],
+        addEventListener: (_type, listener) => docListeners.add(listener),
+        removeEventListener: (_type, listener) => docListeners.delete(listener),
+      };
+      const setHidden = (next: boolean) => {
+        documentHidden = next;
+        for (const listener of [...docListeners]) listener();
+      };
+
+      const dispose = installWindowVisibilityGate({ document: doc, window: undefined });
+
+      setHidden(true);
+      expect(detachedAnim.pauseCalls).toBe(1);
+      expect(listeners.get("cancel")?.size).toBe(1);
+      expect(listeners.get("finish")?.size).toBe(1);
+
+      // Target unmounts while hidden without emitting cancel/finish; a hidden style refresh
+      // must eagerly detach listeners and drop the entry before visibility is restored.
+      detachedAnim.effect.target.isConnected = false;
+      observerCallback?.(
+        [
+          {
+            type: "childList",
+            target: head,
+            addedNodes: [new FakeElement("STYLE")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(removeCount).toBe(2);
+      expect(listeners.get("cancel")?.size).toBe(0);
+      expect(listeners.get("finish")?.size).toBe(0);
+
+      // Even if the target were later reconnected before showing, the dropped animation is not resumed.
+      detachedAnim.effect.target.isConnected = true;
+      setHidden(false);
+      expect(detachedAnim.playCalls).toBe(0);
+      expect(detachedAnim.playState).toBe("paused");
+
+      dispose();
+    } finally {
+      globalThis.MutationObserver = originalMO;
+      globalThis.Node = originalNode;
+      globalThis.Element = originalElement;
+    }
+  });
+
+  it("never resumes business-paused WAAPI animations across visible -> hidden -> visible cycles", () => {
+    const businessPausedAnim = {
+      playState: "paused" as AnimationPlayState,
+      effect: { target: { isConnected: true } },
+      pause: vi.fn(),
+      play: vi.fn(),
+    };
+    const runningAnim = {
+      playState: "running" as AnimationPlayState,
+      effect: { target: { isConnected: true } },
+      pause: vi.fn(function (this: { playState: AnimationPlayState }) {
+        this.playState = "paused";
+      }),
+      play: vi.fn(function (this: { playState: AnimationPlayState }) {
+        this.playState = "running";
+      }),
+    };
+
+    let documentHidden = false;
+    const docListeners = new Set<() => void>();
+    const doc: WindowVisibilityDocument = {
+      get hidden() {
+        return documentHidden;
+      },
+      documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+      getAnimations: () => [businessPausedAnim, runningAnim] as unknown as Animation[],
+      addEventListener: (_type, listener) => docListeners.add(listener),
+      removeEventListener: (_type, listener) => docListeners.delete(listener),
+    };
+    const setHidden = (next: boolean) => {
+      documentHidden = next;
+      for (const listener of [...docListeners]) listener();
+    };
+
+    const dispose = installWindowVisibilityGate({ document: doc, window: undefined });
+
+    setHidden(true);
+    expect(businessPausedAnim.pause).not.toHaveBeenCalled();
+    expect(runningAnim.pause).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    expect(businessPausedAnim.play).not.toHaveBeenCalled();
+    expect(businessPausedAnim.playState).toBe("paused");
+    expect(runningAnim.play).toHaveBeenCalledTimes(1);
+    expect(runningAnim.playState).toBe("running");
+
+    dispose();
+  });
 });
 
 describe("installWindowDragRecall", () => {

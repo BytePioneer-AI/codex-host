@@ -801,11 +801,49 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
     }
   };
 
+  const isAnimationTargetDisconnected = (anim: Animation): boolean => {
+    const effect = (
+      anim as {
+        readonly effect?: {
+          readonly target?: { readonly isConnected?: boolean } | null;
+        } | null;
+      }
+    ).effect;
+    return (
+      effect?.target !== undefined && effect.target !== null && effect.target.isConnected === false
+    );
+  };
+
+  const pruneDisconnectedPausedAnimations = (): void => {
+    if (pausedAnimations.size === 0) return;
+    for (const [anim, detachListeners] of [...pausedAnimations.entries()]) {
+      if (
+        anim.playState === "idle" ||
+        anim.playState === "finished" ||
+        isAnimationTargetDisconnected(anim)
+      ) {
+        pausedAnimations.delete(anim);
+        try {
+          detachListeners();
+        } catch {
+          // Ignore listener cleanup errors on disposed animations.
+        }
+      }
+    }
+  };
+
   const pauseLiveAnimations = (): void => {
+    pruneDisconnectedPausedAnimations();
     if (typeof doc.getAnimations !== "function") return;
     try {
       for (const anim of doc.getAnimations()) {
-        if (anim.playState !== "running" || pausedAnimations.has(anim)) continue;
+        if (
+          anim.playState !== "running" ||
+          pausedAnimations.has(anim) ||
+          isAnimationTargetDisconnected(anim)
+        ) {
+          continue;
+        }
         anim.pause();
         if ((anim.playState as AnimationPlayState) !== "paused") continue;
         let detachListeners = (): void => {};
@@ -836,21 +874,7 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
     for (const [anim, detachListeners] of entries) {
       try {
         detachListeners();
-        if (anim.playState !== "paused") continue;
-        const effect = (
-          anim as {
-            readonly effect?: {
-              readonly target?: { readonly isConnected?: boolean } | null;
-            } | null;
-          }
-        ).effect;
-        if (
-          effect?.target !== undefined &&
-          effect.target !== null &&
-          effect.target.isConnected === false
-        ) {
-          continue;
-        }
+        if (anim.playState !== "paused" || isAnimationTargetDisconnected(anim)) continue;
         anim.play();
       } catch {
         // Animation target may have been removed while hidden.
@@ -880,6 +904,7 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       if (lastHidden !== true) return;
+      pruneDisconnectedPausedAnimations();
       ensureDynamicGateStyle();
       pauseLiveAnimations();
     }, 0);

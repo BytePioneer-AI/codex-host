@@ -35,6 +35,9 @@
 /* Ongoing is the sole non-dot state: a quiet full ring sits behind a fixed-length
  * arc while the complete glyph rotates continuously on the compositor thread. */
 .spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   color: var(--dsw-alias-label-tertiary);
   transform-origin: center;

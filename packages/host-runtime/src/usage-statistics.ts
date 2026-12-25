@@ -585,7 +585,14 @@ export class UsageStatistics {
           complete: item.complete,
         });
         this.#progress.sources += item.ids.length;
-        this.#failures.delete(item.harness);
+        if (item.complete) {
+          this.#failures.delete(item.harness);
+        } else {
+          this.#failures.set(
+            item.harness,
+            "Harness source listing was incomplete; retained cached usage data",
+          );
+        }
       } else if ("error" in item && item.error !== undefined) {
         this.#failures.set(item.harness, item.error);
       }
@@ -913,7 +920,7 @@ export class UsageStatistics {
         ? computeUtcRangeBounds(day, day, calendar.timeZone)
         : computeUtcRangeBounds(from, to, calendar.timeZone);
     let cacheCorruptedDuringRead = false;
-    let scanIncomplete = false;
+    let scanIncomplete = this.#failures.size > 0;
 
     const scanTargets: Iterable<[string, HarnessUsageCache]> = pruneToSingleHarness
       ? (() => {

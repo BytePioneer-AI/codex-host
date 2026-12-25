@@ -30,8 +30,8 @@ npx.cmd vitest run --config tests/vitest.config.js `
   packages/adapters/antigravity/test/session-import.test.ts `
   packages/adapters/antigravity/test/usage-statistics.test.ts `
   packages/adapters/antigravity/test/acp-transport.test.ts `
-  packages/adapters/antigravity/test/native-request-timing.test.ts
-  packages/adapters/antigravity/test/prompt-windows.test.ts
+  packages/adapters/antigravity/test/native-request-timing.test.ts `
+  packages/adapters/antigravity/test/prompt-windows.test.ts `
   packages/adapters/antigravity/test/native-clone.test.ts
 ```
 

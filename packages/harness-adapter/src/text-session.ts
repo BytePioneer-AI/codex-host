@@ -799,6 +799,10 @@ export interface HarnessSessionImportPrepared {
 /** Optional discovery of existing Native Sessions that codexhost can map and resume. */
 export interface HarnessSessionImportCapability {
   listCandidates(): Promise<HarnessResult<readonly HarnessSessionImportCandidate[]>>;
+  /** Decide whether a legacy stored Native Session reference belongs to a source key.
+   * V1 references predate source identity, so only the owning Adapter can interpret them safely.
+   */
+  matchesNativeRefSource?(ref: NativeSessionRef, sourceKey: string): boolean;
   /** Read-only revalidation. Omission keeps older discovery-only plugins valid, not importable. */
   resolveCandidate?(
     nativeSessionId: string,

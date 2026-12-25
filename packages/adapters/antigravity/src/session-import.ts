@@ -21,6 +21,7 @@ import {
 import {
   nativeSessionRefSchema,
   type HarnessSessionImportCandidate,
+  type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -107,6 +108,11 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
 
   constructor(environment: NodeJS.ProcessEnv) {
     this.#home = antigravityHome(environment);
+  }
+
+  matchesNativeRefSource(ref: NativeSessionRef, sourceKey: string): boolean {
+    if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
+    return sourceKey === "antigravity-cli" && ref.harnessId === "antigravity";
   }
 
   async listCandidates(options?: {

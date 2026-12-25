@@ -52,11 +52,11 @@ function fixedError(code: number, message: string): ExternalThreadRpcError {
 function nativeRefMatchesSource(
   ref: StoredThreadSummaryV1["nativeSessionRef"],
   sourceKey: string,
+  capability: HarnessSessionImportCapability | undefined,
 ): boolean {
   if (ref === undefined) return false;
   if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
-  // V1 Antigravity refs predate source identity and referred to the CLI store.
-  return sourceKey === "antigravity-cli" && ref.harnessId === "antigravity";
+  return capability?.matchesNativeRefSource?.(ref, sourceKey) ?? false;
 }
 
 function importedThread(
@@ -113,7 +113,7 @@ export class HarnessSessionImporter {
             ref !== undefined &&
             ref.harnessId === this.#harnessId &&
             ref.nativeSessionId === nativeSessionId &&
-            (sourceKey === undefined || nativeRefMatchesSource(ref, sourceKey)),
+            (sourceKey === undefined || nativeRefMatchesSource(ref, sourceKey, this.#capability)),
         ),
     );
   }
@@ -170,7 +170,7 @@ export class HarnessSessionImporter {
         .filter(
           (candidate) =>
             !mapped.has(candidate.nativeSessionId) &&
-            !superseded.has(candidate.nativeSessionId) &&
+            (!superseded.has(candidate.nativeSessionId) || candidate.sourceKey !== undefined) &&
             (!query ||
               [candidate.title, candidate.nativeSessionId, candidate.cwd].some((value) =>
                 value?.toLowerCase().includes(query),
@@ -219,7 +219,10 @@ export class HarnessSessionImporter {
     const existing = this.#mappedRecord(records, nativeSessionId, sourceKey);
     if (existing) return this.#existing(existing);
     // A stale page or a direct request must not turn a replaced Session into a second Thread.
-    if (this.#repository.supersededNativeSessionIds(this.#harnessId).has(nativeSessionId))
+    if (
+      sourceKey === undefined &&
+      this.#repository.supersededNativeSessionIds(this.#harnessId).has(nativeSessionId)
+    )
       return { ok: false, error: fixedError(-32079, "Native Session is no longer available") };
     const capability = this.#capability;
     if (!capability?.resolveCandidate) return { ok: false, error: this.#unavailable() };
@@ -298,6 +301,18 @@ export class HarnessSessionImporter {
             sourceKey,
           );
           if (winner) return importedThread(winner);
+          if (sourceKey !== undefined) {
+            const anySource = this.#mappedRecord(
+              await this.#repository.listSummaries(),
+              nativeSessionId,
+            );
+            if (anySource) {
+              return {
+                ok: false,
+                error: fixedError(-32085, "Native Session is already mapped to another source"),
+              };
+            }
+          }
         } catch (readError) {
           this.#diagnose(readError);
         }

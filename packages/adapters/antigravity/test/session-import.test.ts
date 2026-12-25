@@ -331,7 +331,7 @@ describe("Antigravity read-only Session import", () => {
         });
         expect(await discovery.resolveCandidate(unreadable)).toMatchObject({
           ok: false,
-          error: { code: "sessionNotFound" },
+          error: { code: "unavailable", retryable: true },
         });
       } finally {
         await chmod(file, 0o600);

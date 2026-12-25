@@ -395,11 +395,18 @@ async function assertDerivedSummaryAvailable(
   const summaries = new DatabaseSync(summaryPath);
   try {
     summaries.exec("BEGIN IMMEDIATE");
-    const template = summaries
-      .prepare(
-        "SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
-      )
-      .get(sourceId);
+    const hasParentColumn = (
+      summaries.prepare("PRAGMA table_info(conversation_summaries)").all() as Array<{
+        name?: unknown;
+      }>
+    ).some((column) => column.name === "parent_conversation_id");
+    const template = hasParentColumn
+      ? summaries
+          .prepare(
+            "SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+          )
+          .get(sourceId)
+      : undefined;
     if (
       template &&
       summaries
@@ -592,9 +599,28 @@ export async function openDerivedAntigravitySession(
       : result;
   } catch (error) {
     if (error instanceof ForkBoundaryError) return checkpointError(error.message || undefined);
-    if (error instanceof ActiveForkUnavailable) return activeForkError(error.message);
-    if (isSqliteLock(error))
-      return activeForkError("Antigravity conversation summaries are locked; retry shortly");
+    if (error instanceof ActiveForkUnavailable) {
+      const cleanupFailure = await cleanup().then(
+        () => undefined,
+        () => "Derived native history cleanup failed",
+      );
+      const result = activeForkError(error.message);
+      return cleanupFailure
+        ? { ...result, error: { ...result.error, diagnostic: cleanupFailure } }
+        : result;
+    }
+    if (isSqliteLock(error)) {
+      const cleanupFailure = await cleanup().then(
+        () => undefined,
+        () => "Derived native history cleanup failed",
+      );
+      const result = activeForkError(
+        "Antigravity conversation summaries are locked; retry shortly",
+      );
+      return cleanupFailure
+        ? { ...result, error: { ...result.error, diagnostic: cleanupFailure } }
+        : result;
+    }
     if (error instanceof NoRollbackTurn)
       return {
         ok: false,
@@ -676,7 +702,7 @@ export async function forkAntigravitySession(
     activeTurnIndex === undefined ? {} : { activeTurnIndex },
   );
 }
-function activeForkError(message: string): HarnessResult<never> {
+function activeForkError(message: string): Extract<HarnessResult<never>, { ok: false }> {
   return { ok: false, error: { code: "sessionBusy", message, retryable: true } };
 }
 export async function readDerivationBoundaries(

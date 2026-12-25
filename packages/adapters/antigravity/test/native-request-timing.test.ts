@@ -72,7 +72,13 @@ describe("Antigravity native request timings", () => {
     const desktopFile = path.join(home, ".gemini/antigravity/conversations/session.db");
     await mkdir(path.dirname(desktopFile), { recursive: true });
     await rename(cliFile, desktopFile);
-    const metadata = await readAntigravityRequestMetadata("session", home, requests, new Set([1]), "antigravity");
+    const metadata = await readAntigravityRequestMetadata(
+      "session",
+      home,
+      requests,
+      new Set([1]),
+      "antigravity",
+    );
     expect(metadata?.get(1)?.reasoningOutputTokens).toBe(0);
   });
   it.each([0, 48])(

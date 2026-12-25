@@ -175,10 +175,9 @@ export async function readAntigravityRequestMetadata(
   let database: NativeDatabase | undefined;
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    database = new DatabaseSync(
-      nativeConversationDbPath(nativeSessionId, home, appDataDir),
-      { readOnly: true },
-    );
+    database = new DatabaseSync(nativeConversationDbPath(nativeSessionId, home, appDataDir), {
+      readOnly: true,
+    });
     database.exec("BEGIN");
     const stepQuery = database.prepare(
       `SELECT CASE WHEN length(metadata) <= ${MAX_METADATA_BYTES} THEN metadata END AS metadata FROM steps WHERE idx = ?`,

@@ -697,7 +697,10 @@ export class WebGit {
             repoRoot,
           ]
         : ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", repoRoot];
-    const fullArgs = [...prefix, ...args];
+    // Git reads paths as patterns: `app/[slug]/page.tsx` would also select `app/u/page.tsx`.
+    const paths = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+    const commandArgs = args.slice(0, args.length - paths.length);
+    const fullArgs = [...prefix, ...commandArgs, ...paths.map((path) => `:(literal)${path}`)];
     const timeoutMs = options.timeoutMs ?? this.readTimeoutMs;
     const maxBuffer = options.maxBuffer ?? DEFAULT_METADATA_MAX_BUFFER;
 

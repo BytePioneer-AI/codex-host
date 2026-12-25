@@ -490,7 +490,11 @@ export interface RendererModelClient
   executeThreadCommand(input: ThreadCommandExecuteParams): Promise<ThreadCommandExecuteResult>;
   listThreadOwnership(input: ThreadOwnershipListParams): Promise<ThreadOwnershipListResult>;
   inspectThreadUsage(input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection>;
-  subscribeThreadUsage?(listener: (update: ThreadUsageInspection) => void): () => void;
+  /** A per-Host consumer can restrict inspection to its currently mounted Threads. */
+  subscribeThreadUsage?(
+    listener: (update: ThreadUsageInspection) => void,
+    isInterested?: (threadId: HostThreadId) => boolean,
+  ): () => void;
   selectThreadModel(input: ThreadModelSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadThinking(input: ThreadThinkingSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadPermissionMode(
@@ -1120,55 +1124,47 @@ export function createRendererModelClient(
       return result;
     },
     inspectThreadUsage,
-    subscribeThreadUsage(listener: (update: ThreadUsageInspection) => void): () => void {
+    subscribeThreadUsage(
+      listener: (update: ThreadUsageInspection) => void,
+      isInterested: (threadId: HostThreadId) => boolean = () => true,
+    ): () => void {
       const notifications = notificationTarget(source);
       if (!notifications?.addNotificationCallback) {
         throw new Error("Renderer Usage notification callback is unavailable");
       }
       let disposed = false;
-      const states = new Map<
-        ThreadUsageInspectionParams["threadId"],
-        { inFlight: boolean; pending: boolean }
-      >();
-      const drain = (threadId: ThreadUsageInspectionParams["threadId"]): void => {
-        if (disposed) return;
-        const state = states.get(threadId);
-        if (!state || state.inFlight || !state.pending) return;
-        state.inFlight = true;
-        state.pending = false;
-        void inspectThreadUsage({ threadId })
-          .then((update) => {
-            if (!disposed && states.get(threadId) === state) listener(update);
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            if (disposed || states.get(threadId) !== state) return;
-            state.inFlight = false;
-            if (state.pending) {
-              drain(threadId);
-            } else {
-              states.delete(threadId);
-            }
-          });
+      // Coalesce a burst into one trailing read. Interest may change while the first read is in flight.
+      const inFlight = new Map<HostThreadId, { pending: boolean }>();
+      const refresh = async (threadId: HostThreadId): Promise<void> => {
+        if (disposed || !isInterested(threadId)) return;
+        const current = inFlight.get(threadId);
+        if (current) {
+          current.pending = true;
+          return;
+        }
+        const state = { pending: false };
+        inFlight.set(threadId, state);
+        try {
+          const update = await inspectThreadUsage({ threadId });
+          if (!disposed && update.threadId === threadId && isInterested(threadId)) listener(update);
+        } catch {
+          // A later notification can retry an unavailable inspection.
+        } finally {
+          inFlight.delete(threadId);
+          if (state.pending) void refresh(threadId);
+        }
       };
       const removeNotificationCallback = notifications.addNotificationCallback(
         THREAD_USAGE_REFRESH_METHODS,
         (notification) => {
           const threadId = notifiedThreadId(notification);
-          if (!threadId) return;
-          let state = states.get(threadId);
-          if (!state) {
-            state = { inFlight: false, pending: false };
-            states.set(threadId, state);
-          }
-          state.pending = true;
-          drain(threadId);
+          if (threadId) void refresh(threadId);
         },
       );
       return () => {
         if (disposed) return;
         disposed = true;
-        states.clear();
+        inFlight.clear();
         removeNotificationCallback();
       };
     },

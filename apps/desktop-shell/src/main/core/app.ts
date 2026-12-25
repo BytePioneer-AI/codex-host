@@ -53,7 +53,10 @@ import {
   createGeometryAdapter,
   isRemoteHostNavigationActive,
 } from "./main-window.js";
-import { MemoryDiagnosticsSampler } from "./memory-diagnostics.js";
+import {
+  MemoryDiagnosticsSampler,
+  type MemoryDiagnosticWindowState,
+} from "./memory-diagnostics.js";
 import { MenuBarIconController } from "./menu-bar.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
@@ -403,6 +406,14 @@ export class ShellApplication {
       hasActiveWindows: () => this.hasActiveSamplingWindows(),
       isStopping: () => this.launcher.isStopping() || this.cleaningUp,
       requestMainRendererSample: () => this.requestMainRendererMemorySample(),
+      getWindowState: () => this.resolveDiagnosticWindowState(),
+      getHibernateContext: () => this.getHibernateDiagnostics(),
+      onFootprintJump: (event) => {
+        recordMemoryDiagnosticEvent(this.canonicalDataDir, {
+          kind: "memory-footprint-jump",
+          ...event,
+        });
+      },
       onSnapshot: (snapshot) => {
         recordMemoryDiagnosticEvent(this.canonicalDataDir, {
           kind: "memory-snapshot",
@@ -565,6 +576,16 @@ export class ShellApplication {
       this.buildHibernateBlockers(win, this.notificationsEnabled && this.badgeEnabled),
     );
     return { state: this.hibernate.isArmed() ? "armed" : "idle", blockers };
+  }
+
+  private resolveDiagnosticWindowState(): MemoryDiagnosticWindowState {
+    if (this.page.kind === "hibernated") return "hibernated";
+    const win = this.mainWindow?.getWindow();
+    if (!win || win.isDestroyed()) return "none";
+    if (!win.isVisible()) return "hidden";
+    if (win.isMinimized()) return "minimized";
+    if (this.mainWindow.isWindowOccluded()) return "occluded";
+    return this.visibility.getState().focused ? "focused" : "unfocused";
   }
 
   private syncMacDockPolicyIfAllWindowsHidden(): void {
@@ -888,6 +909,7 @@ export class ShellApplication {
     this.activeSidebarTab = false;
     void this.cookieImport.cancel();
     this.mainWindow.destroy();
+    this.memoryDiagnostics?.recordHibernateDestroyed();
   }
 
   private scheduleHibernate(): void {

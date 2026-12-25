@@ -55,6 +55,11 @@ import {
   SCHEDULE_CLI_UPDATE,
   routeScheduleCliRequest,
 } from "./schedule-cli.js";
+import {
+  SIDEBAR_BROWSER_CONTROL_ROUTE,
+  SidebarBrowserBridgeClientError,
+  routeSidebarBrowserControlRequest,
+} from "./sidebar-browser-bridge-client.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
@@ -70,7 +75,7 @@ const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export function errorBody(error: unknown): {
   error: { code: string; message: string; details?: unknown };
 } {
-  if (error instanceof DelegationControlError) {
+  if (error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError) {
     return {
       error: {
         code: error.code,
@@ -293,8 +298,17 @@ export async function routeDelegationRequest(
   route: string | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   switch (route) {
+    case SIDEBAR_BROWSER_CONTROL_ROUTE:
+      return routeSidebarBrowserControlRequest({
+        api: handlers.api.sidebarBrowser,
+        body,
+        callerAuth,
+        environment: handlers.environment,
+        signal,
+      });
     case GROUP_CLI_LIST:
     case GROUP_CLI_CREATE:
     case GROUP_CLI_DELETE:
@@ -605,9 +619,33 @@ export async function startDelegationControlServer(input: {
           ? { kind: "agent", boundThreadId: verified.threadId }
           : { kind: "agent" };
       const body = await jsonBody(request);
-      writeJson(response, 200, await routeDelegationRequest(input, request.url, body, callerAuth));
+      const abortController = new AbortController();
+      const onClose = () => {
+        if (!response.writableEnded) abortController.abort(new Error("Client disconnected"));
+      };
+      response.once("close", onClose);
+      try {
+        writeJson(
+          response,
+          200,
+          await routeDelegationRequest(
+            input,
+            request.url,
+            body,
+            callerAuth,
+            abortController.signal,
+          ),
+        );
+      } finally {
+        response.off("close", onClose);
+      }
     })().catch((error) => {
-      writeJson(response, error instanceof DelegationControlError ? 400 : 500, errorBody(error));
+      if (response.destroyed || response.writableEnded) return;
+      const status =
+        error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError
+          ? 400
+          : 500;
+      writeJson(response, status, errorBody(error));
     });
   });
   await new Promise<void>((resolve, reject) => {

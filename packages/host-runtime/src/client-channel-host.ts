@@ -84,6 +84,11 @@ import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import {
+  formatSidebarBrowserPrompt,
+  mergeDeveloperInstructionsWithSidebarBrowserPrompt,
+  shouldInjectSidebarBrowserPrompt,
+} from "./sidebar-browser-prompt.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -167,6 +172,20 @@ export async function prepareClientNativeThreadStart(
       return { error: projectlessWorkspaceAllocationError(error) };
     }
     delete nativeParams.projectlessWorkspace;
+  }
+  if (
+    shouldInjectSidebarBrowserPrompt({
+      origin: "client",
+      isEphemeral: params.ephemeral === true,
+    })
+  ) {
+    const mergedInstructions = mergeDeveloperInstructionsWithSidebarBrowserPrompt(
+      nativeParams.developerInstructions,
+      formatSidebarBrowserPrompt({ environment }),
+    );
+    if (mergedInstructions !== undefined) {
+      nativeParams.developerInstructions = mergedInstructions;
+    }
   }
   return { params: nativeParams };
 }

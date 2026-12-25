@@ -1,0 +1,444 @@
+import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_ROUTE,
+  SIDEBAR_BROWSER_BRIDGE_VERSION,
+  harnessIdSchema,
+  hostThreadIdSchema,
+  type GroupRoom,
+  type SidebarBrowserBridgeRequest,
+} from "@codexhost/shared-contracts";
+
+import { boundDelegationToken } from "../src/bearer-token.js";
+import { startDelegationControlServer } from "../src/delegation-control-server.js";
+import type { DelegationControlApi } from "../src/delegation-types.js";
+import {
+  SIDEBAR_BROWSER_CONTROL_ROUTE,
+  SidebarBrowserBridgeClientError,
+  createHostSidebarBrowserMetadataResolver,
+  readSidebarBrowserBridgeDescriptor,
+  resolveSidebarBrowserAgentLabel,
+  routeSidebarBrowserControlRequest,
+} from "../src/sidebar-browser-bridge-client.js";
+
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void>> = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function startMockBridgeServer(
+  handler: (
+    request: SidebarBrowserBridgeRequest,
+    context: { authorization: string | undefined; signal: AbortSignal },
+  ) => Promise<{ status?: number; body: unknown }>,
+): Promise<{ endpoint: string; close(): Promise<void> }> {
+  const server: Server = createServer((req, res) => {
+    const abortController = new AbortController();
+    res.once("close", () => {
+      if (!res.writableEnded) abortController.abort(new Error("aborted"));
+    });
+    void (async () => {
+      if (req.url !== SIDEBAR_BROWSER_BRIDGE_ROUTE || req.method !== "POST") {
+        res.writeHead(404).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+      }
+      const parsed = JSON.parse(
+        Buffer.concat(chunks).toString("utf8"),
+      ) as SidebarBrowserBridgeRequest;
+      const result = await handler(parsed, {
+        authorization: req.headers.authorization,
+        signal: abortController.signal,
+      });
+      if (res.destroyed || res.writableEnded) return;
+      res.writeHead(result.status ?? 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(result.body));
+    })().catch(() => {
+      if (!res.destroyed && !res.writableEnded) res.writeHead(500).end();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const addr = server.address() as AddressInfo;
+  const close = () =>
+    new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+      server.closeAllConnections();
+    });
+  cleanups.push(close);
+  return { endpoint: `http://127.0.0.1:${addr.port}`, close };
+}
+
+async function writeBridgeDescriptor(
+  dataDir: string,
+  descriptor: { endpoint: string; token: string; pid?: number },
+): Promise<string> {
+  const filePath = path.join(dataDir, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE);
+  await writeFile(
+    filePath,
+    JSON.stringify({
+      version: SIDEBAR_BROWSER_BRIDGE_VERSION,
+      instanceId: "web-test-1",
+      pid: descriptor.pid ?? process.pid,
+      endpoint: descriptor.endpoint,
+      token: descriptor.token,
+      startedAt: Date.now(),
+    }),
+    { mode: 0o600 },
+  );
+  if (process.platform !== "win32") {
+    await chmod(filePath, 0o600);
+  }
+  return filePath;
+}
+
+afterEach(async () => {
+  await Promise.allSettled(cleanups.splice(0).map((fn) => fn()));
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe("sidebar-browser-bridge-client", () => {
+  it("resolves agentLabel by priority: Role name -> Group displayName -> Harness display name", async () => {
+    expect(
+      resolveSidebarBrowserAgentLabel({
+        roleName: "UI Designer",
+        groupMemberDisplayName: "Group Member",
+        harnessDisplayName: "Claude Code",
+      }),
+    ).toBe("UI Designer");
+    expect(
+      resolveSidebarBrowserAgentLabel({
+        groupMemberDisplayName: "QA Reviewer",
+        harnessDisplayName: "Claude Code",
+      }),
+    ).toBe("QA Reviewer");
+    expect(resolveSidebarBrowserAgentLabel({ harnessDisplayName: "Antigravity" })).toBe(
+      "Antigravity",
+    );
+
+    const extThreadId = hostThreadIdSchema.parse("ext-1");
+    const groupOnlyThreadId = hostThreadIdSchema.parse("ext-2");
+    const rooms: GroupRoom[] = [
+      {
+        roomId: "r1",
+        title: "QA",
+        defaultCwd: "/tmp",
+        members: [
+          {
+            memberId: "m1",
+            handle: "qa",
+            displayName: "Frontend QA",
+            harnessId: harnessIdSchema.parse("claude-code"),
+            threadId: groupOnlyThreadId,
+            status: "active",
+            joinedAtSeq: 0,
+            lastDeliveredSeq: 0,
+            lastRosterVersion: 1,
+            lastMemoryVersion: 0,
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+        rosterVersion: 1,
+        memoryVersion: 0,
+        latestSeq: 0,
+        unmentionedPolicy: "none",
+        allowAgentMentions: true,
+        maxAgentHops: 8,
+        humanEpoch: 1,
+        relayPaused: false,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const resolver = createHostSidebarBrowserMetadataResolver(
+      {
+        find: async (id) => {
+          if (id === extThreadId) {
+            return {
+              harnessId: harnessIdSchema.parse("claude-code"),
+              roleSnapshot: {
+                slug: "designer",
+                name: "UI Designer",
+                harnessId: "claude-code",
+              } as never,
+            };
+          }
+          if (id === groupOnlyThreadId) {
+            return { harnessId: harnessIdSchema.parse("claude-code") };
+          }
+          return null;
+        },
+        getOfficialRoleSnapshot: async () => null,
+        listGroupRooms: async () => rooms,
+      },
+      (id) => (id === "claude-code" ? "Claude Code" : String(id)),
+      (id) => (id === extThreadId ? "remote-peer:peer-a" : undefined),
+    );
+
+    const roleMeta = await resolver(extThreadId);
+    expect(resolveSidebarBrowserAgentLabel(roleMeta)).toBe("UI Designer");
+    expect(roleMeta.originHostId).toBe("remote-peer:peer-a");
+
+    const groupMeta = await resolver(groupOnlyThreadId);
+    expect(resolveSidebarBrowserAgentLabel(groupMeta)).toBe("Frontend QA");
+
+    const nativeMeta = await resolver("native-codex-1");
+    expect(resolveSidebarBrowserAgentLabel(nativeMeta)).toBe("Codex");
+  });
+
+  it("authenticates external HMAC and native CODEX_THREAD_ID callers, forwarding to Web Server Bridge", async () => {
+    const dataDir = await makeTempDir("ch-sb-bridge-");
+    const bridgeToken = randomBytes(32).toString("hex");
+    const received: Array<{ req: SidebarBrowserBridgeRequest; auth: string | undefined }> = [];
+    const bridge = await startMockBridgeServer(async (req, ctx) => {
+      received.push({ req, auth: ctx.authorization });
+      return { body: { ok: true, value: { tabKey: "collab:1", status: "ok" } } };
+    });
+    await writeBridgeDescriptor(dataDir, { endpoint: bridge.endpoint, token: bridgeToken });
+
+    const runtimeToken = randomBytes(32).toString("hex");
+    const extHmac = boundDelegationToken(runtimeToken, "ext-hmac-thread");
+    const activeNatives = new Set(["native-1"]);
+
+    const controlApi = {
+      sidebarBrowser: {
+        activeNativeThreadIds: () => [...activeNatives],
+        resolveThreadMetadata: async (threadId: string) =>
+          threadId === "ext-hmac-thread"
+            ? { roleName: "Frontend Engineer", harnessDisplayName: "Claude Code" }
+            : { harnessDisplayName: "Codex" },
+      },
+    } as unknown as DelegationControlApi;
+
+    const control = await startDelegationControlServer({
+      token: runtimeToken,
+      api: controlApi,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+    cleanups.push(() => control.close());
+
+    // 1) External Harness HMAC token overrides any spoofed callerThreadId in body
+    const extRes = await fetch(new URL(SIDEBAR_BROWSER_CONTROL_ROUTE, control.endpoint), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${extHmac}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        command: "status",
+        callerThreadId: "spoofed-thread",
+        params: { tabKey: "collab:1" },
+      }),
+    });
+    expect(extRes.status).toBe(200);
+    expect(await extRes.json()).toEqual({ ok: true, value: { tabKey: "collab:1", status: "ok" } });
+    expect(received[0]?.auth).toBe(`Bearer ${bridgeToken}`);
+    expect(received[0]?.req.callerThreadId).toBe("ext-hmac-thread");
+    expect(received[0]?.req.agentLabel).toBe("Frontend Engineer");
+    expect(received[0]?.req.originHostId).toBe("local");
+
+    // 2) Single active native Codex Thread auto-falls back when CODEX_THREAD_ID is omitted
+    const nativeFallbackRes = await fetch(
+      new URL(SIDEBAR_BROWSER_CONTROL_ROUTE, control.endpoint),
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${runtimeToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ command: "tabs", params: {} }),
+      },
+    );
+    expect(nativeFallbackRes.status).toBe(200);
+    expect(received[1]?.req.callerThreadId).toBe("native-1");
+    expect(received[1]?.req.agentLabel).toBe("Codex");
+
+    // 3) Multiple active native Codex Threads without CODEX_THREAD_ID -> CALLER_THREAD_AMBIGUOUS
+    activeNatives.add("native-2");
+    const ambiguousRes = await fetch(new URL(SIDEBAR_BROWSER_CONTROL_ROUTE, control.endpoint), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${runtimeToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ command: "tabs", params: {} }),
+    });
+    expect(ambiguousRes.status).toBe(400);
+    const ambiguousBody = (await ambiguousRes.json()) as { error: { code: string } };
+    expect(ambiguousBody.error.code).toBe("CALLER_THREAD_AMBIGUOUS");
+
+    // 4) Multiple active native Codex Threads WITH matching CODEX_THREAD_ID -> succeeds
+    const nativeExplicitRes = await fetch(
+      new URL(SIDEBAR_BROWSER_CONTROL_ROUTE, control.endpoint),
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${runtimeToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ command: "tabs", callerThreadId: "native-2", params: {} }),
+      },
+    );
+    expect(nativeExplicitRes.status).toBe(200);
+    expect(received[2]?.req.callerThreadId).toBe("native-2");
+  });
+
+  it("returns SIDEBAR_BROWSER_UNAVAILABLE when no active web-server descriptor exists or PID is dead", async () => {
+    const dataDir = await makeTempDir("ch-sb-missing-");
+
+    await expect(
+      routeSidebarBrowserControlRequest({
+        body: { command: "tabs", params: {} },
+        callerAuth: { kind: "agent", boundThreadId: "t1" },
+        dataDirectory: dataDir,
+      }),
+    ).rejects.toMatchObject({ code: "SIDEBAR_BROWSER_UNAVAILABLE" });
+
+    // Dead PID descriptor is ignored
+    const token = randomBytes(32).toString("hex");
+    await writeBridgeDescriptor(dataDir, {
+      endpoint: "http://127.0.0.1:43210",
+      token,
+      pid: 999999,
+    });
+    const discovered = await readSidebarBrowserBridgeDescriptor({
+      dataDirectory: dataDir,
+      isProcessAlive: () => false,
+    });
+    expect(discovered).toBeUndefined();
+  });
+
+  it("propagates AbortSignal when CLI/client disconnects mid-command", async () => {
+    const dataDir = await makeTempDir("ch-sb-abort-");
+    const bridgeToken = randomBytes(32).toString("hex");
+    let bridgeSawAbort = false;
+    let bridgeStarted!: () => void;
+    const bridgeStartedPromise = new Promise<void>((resolve) => {
+      bridgeStarted = resolve;
+    });
+
+    const bridge = await startMockBridgeServer(async (_req, ctx) => {
+      bridgeStarted();
+      await new Promise<void>((resolve) => {
+        if (ctx.signal.aborted) {
+          bridgeSawAbort = true;
+          resolve();
+          return;
+        }
+        ctx.signal.addEventListener(
+          "abort",
+          () => {
+            bridgeSawAbort = true;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      return { body: { ok: false, error: { code: "ACTION_FAILED", message: "aborted" } } };
+    });
+    await writeBridgeDescriptor(dataDir, { endpoint: bridge.endpoint, token: bridgeToken });
+
+    const runtimeToken = randomBytes(32).toString("hex");
+    const extHmac = boundDelegationToken(runtimeToken, "ext-abort-thread");
+    const control = await startDelegationControlServer({
+      token: runtimeToken,
+      api: {} as DelegationControlApi,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+    cleanups.push(() => control.close());
+
+    const callerAbort = new AbortController();
+    const pending = fetch(new URL(SIDEBAR_BROWSER_CONTROL_ROUTE, control.endpoint), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${extHmac}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ command: "open", params: { url: "http://localhost:3000" } }),
+      signal: callerAbort.signal,
+    }).catch(() => undefined);
+
+    await bridgeStartedPromise;
+    callerAbort.abort();
+    await pending;
+
+    // Wait briefly for server close propagation
+    for (let i = 0; i < 20 && !bridgeSawAbort; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(bridgeSawAbort).toBe(true);
+  });
+
+  it("preserves originHostId and falls back to remote Peer forwarder when no local bridge exists", async () => {
+    const dataDir = await makeTempDir("ch-sb-remote-");
+    let forwarded: SidebarBrowserBridgeRequest | undefined;
+
+    const result = await routeSidebarBrowserControlRequest({
+      api: {
+        resolveThreadMetadata: async () => ({
+          harnessDisplayName: "Claude Code",
+          originHostId: "remote-peer:peer-xyz",
+        }),
+        forwardRemote: async (req) => {
+          forwarded = req;
+          return { ok: true, value: { tabKey: "collab:remote", forwardScope: "remote" } };
+        },
+      },
+      body: { command: "open", params: { url: "http://localhost:5173" } },
+      callerAuth: { kind: "agent", boundThreadId: "remote-thread-1" },
+      dataDirectory: dataDir,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(forwarded?.originHostId).toBe("remote-peer:peer-xyz");
+    expect(forwarded?.agentLabel).toBe("Claude Code");
+    expect(forwarded?.callerThreadId).toBe("remote-thread-1");
+  });
+
+  it("propagates bridge error codes verbatim", async () => {
+    const dataDir = await makeTempDir("ch-sb-err-");
+    const bridgeToken = randomBytes(32).toString("hex");
+    const bridge = await startMockBridgeServer(async () => ({
+      body: {
+        ok: false,
+        error: {
+          code: "USER_TOOK_OVER",
+          message: "User clicked on the canvas",
+          details: { completedSteps: 1 },
+        },
+      },
+    }));
+    await writeBridgeDescriptor(dataDir, { endpoint: bridge.endpoint, token: bridgeToken });
+
+    try {
+      await routeSidebarBrowserControlRequest({
+        body: { command: "run", params: { steps: [{ action: "click", ref: "e1" }] } },
+        callerAuth: { kind: "agent", boundThreadId: "ext-1" },
+        dataDirectory: dataDir,
+      });
+      expect.unreachable("Expected bridge error to throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(SidebarBrowserBridgeClientError);
+      expect((error as SidebarBrowserBridgeClientError).code).toBe("USER_TOOK_OVER");
+      expect((error as SidebarBrowserBridgeClientError).details).toEqual({ completedSteps: 1 });
+    }
+  });
+});

@@ -169,6 +169,7 @@ import {
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
 import { roleSnapshot } from "./role-threads.js";
+import { resolveGroupMemberSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -4397,6 +4398,12 @@ export class GroupRoomHost {
           (compacted ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
+        const sidebarBrowserPrompt = await resolveGroupMemberSidebarBrowserPrompt(
+          this,
+          activeRoom.roomId,
+          activeMember,
+          this.options,
+        );
         const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
           ...(memoryContent !== undefined
             ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
@@ -4405,6 +4412,7 @@ export class GroupRoomHost {
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
+          ...(sidebarBrowserPrompt ? { sidebarBrowserPrompt } : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {

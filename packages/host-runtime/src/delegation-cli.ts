@@ -39,6 +39,7 @@ import {
   DelegationControlError,
   type DelegationControlErrorCode,
 } from "./delegation-types.js";
+import { SidebarBrowserBridgeClientError } from "./sidebar-browser-bridge-client.js";
 
 // Node's fetch abandons a request that sends no response headers for 300 s, so
 // longer waits are split into Runtime requests that each answer well before then.
@@ -315,6 +316,26 @@ export async function runDelegationCli(input: {
         await runScheduleCli({
           command,
           arguments: rest,
+          stdin: input.stdin,
+          callerThreadId: callerThreadId(environment),
+          request: (path, body) =>
+            requestRuntime({
+              environment,
+              path,
+              body,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            }),
+        }),
+      );
+      return 0;
+    }
+    if (group === "browser") {
+      const { runSidebarBrowserCli } = await import("./sidebar-browser-cli.js");
+      output.write(
+        await runSidebarBrowserCli({
+          command,
+          arguments: rest,
+          cwd: process.cwd(),
           stdin: input.stdin,
           callerThreadId: callerThreadId(environment),
           request: (path, body) =>
@@ -1258,7 +1279,7 @@ export async function runDelegationCli(input: {
     );
   } catch (error) {
     const normalized =
-      error instanceof DelegationControlError
+      error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError
         ? error
         : new DelegationControlError(
             "INTERNAL_ERROR",

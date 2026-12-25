@@ -1,0 +1,107 @@
+import { createHash } from "node:crypto";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  CODEXHOST_BROWSER_SKILL,
+  SIDEBAR_BROWSER_SKILL_NAME,
+  installSidebarBrowserSkill,
+  sidebarBrowserSkillPath,
+} from "../src/sidebar-browser-skill.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe("sidebar-browser-skill", () => {
+  it("installs strictly under <codexhostDataDir>/skills/codexhost-browser/SKILL.md and never touches global skill directories", async () => {
+    const fakeHome = await makeTempDir("ch-sb-home-");
+    const dataDir = path.join(fakeHome, ".codexhost");
+    const env = { HOME: fakeHome, USERPROFILE: fakeHome, CODEXHOST_DATA_DIR: dataDir };
+
+    const first = await installSidebarBrowserSkill({ environment: env });
+    const expectedPath = path.join(dataDir, "skills", SIDEBAR_BROWSER_SKILL_NAME, "SKILL.md");
+
+    expect(first.status).toBe("installed");
+    expect(first.path).toBe(expectedPath);
+    expect(await readFile(expectedPath, "utf8")).toBe(CODEXHOST_BROWSER_SKILL);
+
+    // Must never write to ~/.agents/skills/ or ~/.claude/skills/
+    await expect(
+      access(path.join(fakeHome, ".agents", "skills", SIDEBAR_BROWSER_SKILL_NAME, "SKILL.md")),
+    ).rejects.toThrow();
+    await expect(
+      access(path.join(fakeHome, ".claude", "skills", SIDEBAR_BROWSER_SKILL_NAME, "SKILL.md")),
+    ).rejects.toThrow();
+
+    // Idempotent second run reports current
+    const second = await installSidebarBrowserSkill({ environment: env });
+    expect(second.status).toBe("current");
+    expect(second.path).toBe(expectedPath);
+  });
+
+  it("updates previously managed copies and preserves user-modified copies as conflict", async () => {
+    const dataDir = await makeTempDir("ch-sb-data-");
+    const target = sidebarBrowserSkillPath({ dataDirectory: dataDir });
+    await mkdir(path.dirname(target), { recursive: true });
+
+    const oldManaged = "---\nname: codexhost-browser\nversion: 0\n---\nOld managed skill\n";
+    const oldDigest = createHash("sha256").update(oldManaged).digest("hex");
+    await writeFile(target, oldManaged, "utf8");
+
+    const updated = await installSidebarBrowserSkill({
+      dataDirectory: dataDir,
+      previousManagedDigests: [oldDigest],
+    });
+    expect(updated.status).toBe("updated");
+    expect(await readFile(target, "utf8")).toBe(CODEXHOST_BROWSER_SKILL);
+
+    const userCustom = "---\nname: codexhost-browser\nversion: 99\n---\nCustom user edits\n";
+    await writeFile(target, userCustom, "utf8");
+
+    const conflict = await installSidebarBrowserSkill({ dataDirectory: dataDir });
+    expect(conflict.status).toBe("conflict");
+    expect(conflict.version).toBe(99);
+    expect(await readFile(target, "utf8")).toBe(userCustom);
+  });
+
+  it("formats native paths for POSIX and Windows and documents cross-platform shells & best practices", () => {
+    const posixPath = sidebarBrowserSkillPath({
+      dataDirectory: "/Users/dev/.codexhost",
+      platform: "darwin",
+    });
+    expect(posixPath).toBe("/Users/dev/.codexhost/skills/codexhost-browser/SKILL.md");
+
+    const winPath = sidebarBrowserSkillPath({
+      dataDirectory: "C:\\Users\\dev\\.codexhost",
+      platform: "win32",
+    });
+    expect(winPath).toBe("C:\\Users\\dev\\.codexhost\\skills\\codexhost-browser\\SKILL.md");
+
+    // Cross-platform shell invocation forms
+    expect(CODEXHOST_BROWSER_SKILL).toContain('"$CODEXHOST_CLI_PATH" browser');
+    expect(CODEXHOST_BROWSER_SKILL).toContain("& $env:CODEXHOST_CLI_PATH browser");
+    expect(CODEXHOST_BROWSER_SKILL).toContain('"%CODEXHOST_CLI_PATH%" browser');
+
+    // Key workflow and safety rules
+    expect(CODEXHOST_BROWSER_SKILL).toContain("modalScoped");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("run --steps");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("--since-open");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("--device phone");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("run-code");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("USER_TOOK_OVER");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("USER_IN_CONTROL");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("STALE_AFTER_HANDOFF");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("hasErrors === true");
+  });
+});

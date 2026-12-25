@@ -211,10 +211,25 @@ export function externalClientRouter(handlers: {
         throw new DelegationControlError("INVALID_ARGUMENT", "This Runtime keeps no client events");
       return pollEvents(handlers.events, call.client, body);
     }
-    return routeDelegationRequest(handlers, route, forClient(call.client, route, body), {
-      kind: "external-client",
-      client: call.client,
-    });
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!call.response.writableEnded) abortController.abort(new Error("Client disconnected"));
+    };
+    call.response.once("close", onClose);
+    try {
+      return await routeDelegationRequest(
+        handlers,
+        route,
+        forClient(call.client, route, body),
+        {
+          kind: "external-client",
+          client: call.client,
+        },
+        abortController.signal,
+      );
+    } finally {
+      call.response.off("close", onClose);
+    }
   };
 }
 

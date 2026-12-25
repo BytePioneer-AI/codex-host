@@ -1246,6 +1246,7 @@ const server = createWebServer((request, response) => {
         hasAuth: auth !== undefined,
         sameOrigin: trust.sameOrigin(request),
         serverVersion: SERVER_VERSION,
+        localHostname: () => localComputerNameStore.get().localHostname,
         peerManager,
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
@@ -1606,12 +1607,10 @@ const accountServices = createWebAccountServices({
         enabled: client.record.enabled,
       })),
     removePairedPeerByNodeId: (nodeId) => {
-      for (const client of peerManager.allPeerClients()) {
-        if ((client.manifest?.nodeId ?? client.record.nodeId) === nodeId) {
-          peerManager.remove(client.record.peerId);
-        }
-      }
+      for (const c of peerManager.allPeerClients())
+        if ((c.manifest?.nodeId ?? c.record.nodeId) === nodeId) peerManager.remove(c.record.peerId);
     },
+    onDevicesObserved: (devices) => peerManager.syncObservedDeviceNames(devices),
     onAfterBidirectionalFinalize: (targetDeviceId) => {
       const timer = setTimeout(() => {
         const hostId = peerManager.hostIdForNodeId(targetDeviceId);

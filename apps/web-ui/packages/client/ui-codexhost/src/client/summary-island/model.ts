@@ -249,6 +249,8 @@ export interface SummaryIslandSubsessionInput extends SummaryIslandSubsessionIde
 
 export interface SummaryIslandSubsessionsSelection {
   readonly visible: readonly SummaryIslandSubsessionItem[];
+  /** Items folded behind the `+N` toggle; rendered on demand by the island. */
+  readonly overflow: readonly SummaryIslandSubsessionItem[];
   readonly overflowCount: number;
   readonly totalActive: number;
 }
@@ -264,6 +266,7 @@ export interface SummaryIslandMemorySectionData {
 export interface SummaryIslandSubsessionsSectionData {
   readonly kind: "subsessions";
   readonly visible: readonly SummaryIslandSubsessionItem[];
+  readonly overflow: readonly SummaryIslandSubsessionItem[];
   readonly overflowCount: number;
   readonly totalActive: number;
 }
@@ -612,10 +615,11 @@ export function selectActiveSubsessionsForIsland(
   active.sort(compareActiveSubsessions);
   const limit = Math.max(0, maxVisible);
   const visible = active.slice(0, limit);
-  const overflowCount = Math.max(0, active.length - visible.length);
+  const overflow = active.slice(visible.length);
   return {
     visible,
-    overflowCount,
+    overflow,
+    overflowCount: overflow.length,
     totalActive: active.length,
   };
 }
@@ -861,6 +865,7 @@ export function buildSummaryIslandSections(
         sections.push({
           kind: "subsessions",
           visible: selection.visible,
+          overflow: selection.overflow,
           overflowCount: selection.overflowCount,
           totalActive: selection.totalActive,
         });

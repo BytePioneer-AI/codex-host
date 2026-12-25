@@ -42,8 +42,14 @@ struct AccountLoginSheet: View {
                 }
             }
             .onAppear {
-                if case .idle = accountManager.loginState {
+                switch accountManager.loginState {
+                case .idle:
                     accountManager.startDeviceLogin()
+                case .approved where !accountManager.isSignedIn:
+                    accountManager.cancelDeviceLogin()
+                    accountManager.startDeviceLogin()
+                default:
+                    break
                 }
             }
             .onDisappear {

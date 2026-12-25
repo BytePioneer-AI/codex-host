@@ -30,6 +30,7 @@ final class AccountManager: ObservableObject {
     private var loginTask: Task<Void, Never>?
     private var pairingTask: Task<Void, Never>?
     private var activePairRequestId: String?
+    private var activePairingAttemptId: UUID?
 
     var isSignedIn: Bool {
         credentials != nil
@@ -256,6 +257,8 @@ final class AccountManager: ObservableObject {
         }
 
         cancelActivePairing()
+        let attemptId = UUID()
+        activePairingAttemptId = attemptId
         pairingError = nil
         pairingDeviceId = device.deviceId
         pairingStatusMessage = L10n.Account.pairingEstablishing
@@ -276,6 +279,9 @@ final class AccountManager: ObservableObject {
                     initiatorPubKey: ephemeral.publicKeyBase64Url
                 )
                 createdRequestId = created.id
+                guard !Task.isCancelled, activePairingAttemptId == attemptId else {
+                    throw CancellationError()
+                }
                 activePairRequestId = created.id
 
                 let fallbackDeadline = Date().addingTimeInterval(60)
@@ -307,7 +313,9 @@ final class AccountManager: ObservableObject {
                                 toDeviceId: device.deviceId
                             )
                             derivedKeys = keys
-                            pairingSasCode = keys.sasCode
+                            if activePairingAttemptId == attemptId {
+                                pairingSasCode = keys.sasCode
+                            }
                         }
                     }
 
@@ -363,19 +371,22 @@ final class AccountManager: ObservableObject {
                 if let reqId = createdRequestId, !finalized {
                     await apiClient.rejectPairRequest(id: reqId, deviceId: creds.mobileDeviceId)
                 }
-                pairingError = describePairingError(error)
+                if activePairingAttemptId == attemptId {
+                    pairingError = describePairingError(error)
+                }
             }
         }
 
         pairingTask = task
         await task.value
 
-        if pairingDeviceId == device.deviceId {
+        if activePairingAttemptId == attemptId {
             pairingDeviceId = nil
             pairingStatusMessage = nil
             pairingSasCode = nil
             activePairRequestId = nil
             pairingTask = nil
+            activePairingAttemptId = nil
         }
 
         return resultBox.value
@@ -384,6 +395,7 @@ final class AccountManager: ObservableObject {
     func cancelActivePairing() {
         pairingTask?.cancel()
         pairingTask = nil
+        activePairingAttemptId = nil
         if let reqId = activePairRequestId, let deviceId = credentials?.mobileDeviceId {
             activePairRequestId = nil
             Task { [apiClient] in
@@ -430,6 +442,7 @@ final class AccountManager: ObservableObject {
         credentials = nil
         devices = []
         devicesError = L10n.Account.errorSessionExpired
+        loginState = .idle
     }
 
     private enum PairingFailure: Error {

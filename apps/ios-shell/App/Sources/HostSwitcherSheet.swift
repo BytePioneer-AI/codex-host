@@ -163,6 +163,7 @@ struct HostSwitcherSheet: View {
         let isAnyPairing = appState.accountManager.pairingDeviceId != nil
 
         Button {
+            guard !isPairingThis else { return }
             handleAccountDeviceTap(item, isActive: isActive)
         } label: {
             HStack(spacing: 12) {

@@ -219,6 +219,7 @@ struct HostListView: View {
         let isAnyPairing = appState.accountManager.pairingDeviceId != nil
 
         Button {
+            guard !isPairingThis else { return }
             handleAccountDeviceTap(item)
         } label: {
             AccountDeviceRowView(

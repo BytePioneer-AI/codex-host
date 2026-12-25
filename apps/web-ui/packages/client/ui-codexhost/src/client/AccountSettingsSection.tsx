@@ -295,9 +295,26 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
     setAuthBusy(true);
     setActionError(null);
     setCodeCopied(false);
+
+    // Pre-open a tab synchronously inside the click gesture in regular browsers so popup
+    // blockers don't block the redirect after loginStart resolves. In Desktop Shell, skip
+    // about:blank and pass the real https URL directly so Electron opens the OS browser.
+    const isDesktopShell = typeof window !== "undefined" && Boolean(window.__codexhostWindows);
+    let preopenedTab: Window | null = null;
+    if (typeof window !== "undefined" && !isDesktopShell) {
+      try {
+        preopenedTab = window.open("", "_blank");
+      } catch {
+        preopenedTab = null;
+      }
+    }
+
     try {
       const pending = await accountApi.loginStart();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        if (preopenedTab && !preopenedTab.closed) preopenedTab.close();
+        return;
+      }
       setAccount((prev) => ({
         supported: true,
         configured: prev?.configured ?? true,
@@ -307,7 +324,25 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
         pendingDeviceCode: pending,
         lastError: null,
       }));
+      const targetUrl = pending.verificationUriComplete;
+      if (preopenedTab && !preopenedTab.closed) {
+        try {
+          preopenedTab.opener = null;
+          preopenedTab.location.replace(targetUrl);
+        } catch {
+          window.open(targetUrl, "_blank", "noopener,noreferrer");
+        }
+      } else if (typeof window !== "undefined") {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+      }
     } catch (cause) {
+      if (preopenedTab && !preopenedTab.closed) {
+        try {
+          preopenedTab.close();
+        } catch {
+          // Ignore close errors on cross-origin or already-closed popups.
+        }
+      }
       if (!mountedRef.current) return;
       setActionError(t("accountSync.actionFailed", { message: messageOf(cause) }));
     } finally {

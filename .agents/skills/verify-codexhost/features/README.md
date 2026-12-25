@@ -9,4 +9,5 @@
 | [Usage routing](usage-routing.md) | Route transcripts and usage metadata to the selected store. |
 | [Fork lifecycle](fork-lifecycle.md) | Check derived-session adoption and cleanup ownership. |
 | [Read-only safety](read-only-safety.md) | Prove discovery and resume do not rewrite native history. |
+| [Source identity](source-integrity.md) | Exercise duplicate UUIDs, stale pages, restart, rollback, cache failure and probe failure. |
 

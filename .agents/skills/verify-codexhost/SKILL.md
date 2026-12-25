@@ -32,7 +32,7 @@ Test-Path (Join-Path $env:USERPROFILE '.gemini\antigravity\conversation_summarie
 
 The expected state is agy `>= 1.5.8`, the ACP help includes `--app-data-dir`, and the Desktop summary database exists. Choose an idle Desktop conversation ID from that database for the real drive.
 
-The source stores are independent. A failed Desktop read must leave CLI discovery and usage available. A UUID present in both stores keeps the source chosen by the last successful listing.
+The source stores are independent. A failed Desktop read must leave CLI discovery and usage available. A UUID present in both stores keeps the source chosen by the last successful listing. A stale page, Adapter restart or old Host must never silently default a Desktop selection to the CLI store.
 
 ## Drive
 
@@ -44,13 +44,13 @@ node .agents/skills/verify-codexhost/scripts/probe-desktop-import.mjs --conversa
 
 The helper starts `agy acp --app-data-dir antigravity`, initializes ACP, lists sessions, resumes the selected ID with its recorded workspace, then terminates the child. It never calls `session/prompt`. The drive proves the native Desktop store is accepted by the official continuation layer.
 
-For deterministic source and failure cases, run the focused suites listed in Launch. They cover duplicate UUIDs, a Desktop store that cannot be listed, Desktop request metadata, wake history, and instance snapshots.
+For deterministic source and failure cases, run the focused suites listed in Launch and read [source identity](features/source-integrity.md). They cover duplicate UUIDs, stale pages, concurrent listing, restart, old Host rollback, partial store failures, Desktop request metadata, prompt-window isolation, wake history, and instance snapshots.
 
 ## Evidence
 
 The helper writes a JSON report to `.work/verify-codexhost/desktop-import-<conversation-id>.json`. A passing report contains `status: "passed"`, `listed: true`, `resumed: true`, the selected `cwd`, and `nativeHistoryUnchanged: true`. It records SHA-256 fingerprints for the summary and conversation database plus their `-wal` and `-shm` sidecars before and after ACP, together with logical row hashes. ACP may update summary bookkeeping and create transient sidecars during `session/resume`, so conversation history rows are the pass criterion. Summary bookkeeping changes remain visible in the report.
 
-The focused Vitest run is the deterministic regression evidence. The real probe is the production-boundary evidence. Together they cover candidate discovery, the Desktop locator, ACP argument routing, session resume, and read-only behavior.
+The focused Vitest run is the deterministic regression evidence. The real probe is the production-boundary evidence. Together they cover candidate discovery, the Desktop locator, ACP argument routing, session resume, and read-only behavior. Source-integrity reports must include the selected source, actual ACP data directory and Host mapping source. Probe failures must write a failed report with the failure stage and cleanup result.
 
 ## Cleanup
 

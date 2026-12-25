@@ -18,16 +18,115 @@ import {
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 
+import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import {
   externalThreadValue,
   type ExternalThreadRepository,
+  type FailedTurn,
 } from "./external-thread-repository.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 import { ownTurns } from "./external-thread-side-chat.js";
+import { deleteLiveFailedTurns, type LiveFailedTurn } from "./external-turn-projection.js";
 
 export type ExternalThreadRollbackResult =
   { ok: false; error: ExternalThreadRpcError } | { ok: true; thread: JsonObject };
+
+function trailingUnmappedFailedTurnIds(input: {
+  derived: ExternalThread;
+  failures: readonly FailedTurn[];
+  targetTurnId?: HostTurnId | undefined;
+  numTurns: number;
+}): HostTurnId[] | null {
+  const { derived, failures, targetTurnId, numTurns } = input;
+  const turns = derived.turns;
+  if (turns.length === 0) return null;
+  const mappedIds = new Set<string>(
+    derived.record.turnMappings.map(({ hostTurnId }) => hostTurnId),
+  );
+  const pendingIds = new Set<string>(
+    derived.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId),
+  );
+  const failuresById = new Map<string, FailedTurn>();
+  for (const failure of failures) {
+    failuresById.set(failure.hostTurnId, failure);
+  }
+  const startIndex =
+    targetTurnId !== undefined
+      ? turns.findIndex((turn) => turn.id === targetTurnId)
+      : numTurns > 0
+        ? turns.length - numTurns
+        : -1;
+  if (startIndex < 0) return null;
+  const ids: HostTurnId[] = [];
+  for (let index = startIndex; index < turns.length; index += 1) {
+    const turn = turns[index];
+    const id = typeof turn?.id === "string" ? turn.id : undefined;
+    if (!id || turn?.status !== "failed") return null;
+    const failure = failuresById.get(id);
+    if (!failure || failure.nativeTurnRef || failure.submissionId) return null;
+    if (
+      mappedIds.has(id) ||
+      pendingIds.has(id) ||
+      derived.steeredTurnIds.has(failure.hostTurnId) ||
+      derived.record.failedTurnSubmissions?.[failure.hostTurnId]
+    ) {
+      return null;
+    }
+    ids.push(failure.hostTurnId);
+  }
+  return ids.length > 0 ? ids : null;
+}
+
+export async function removeUnmappedFailedTurnsFromThread(
+  thread: ExternalThread,
+  expectedRevision: number,
+  hostTurnIds: readonly HostTurnId[],
+  context: {
+    isCurrent: () => boolean;
+    hasActiveWork: () => boolean;
+    repository: ExternalThreadRepository;
+    liveFailures: Map<string, Map<string, LiveFailedTurn>>;
+  },
+): Promise<ExternalThreadRollbackResult> {
+  if (!context.isCurrent() || thread.record.revision !== expectedRevision) {
+    return {
+      ok: false,
+      error: { code: -32081, message: "External Thread history changed; retry the request" },
+    };
+  }
+  if (thread.running || thread.admittingTurnId !== null) {
+    return { ok: false, error: { code: -32072, message: "External Thread has an active Turn" } };
+  }
+  let record: StoredThreadRecordV1;
+  try {
+    record = await context.repository.removeUnmappedFailedTurns(thread.record, hostTurnIds);
+  } catch {
+    return {
+      ok: false,
+      error: { code: -32081, message: "External rollback could not be persisted" },
+    };
+  }
+  deleteLiveFailedTurns(context.liveFailures, thread.id, hostTurnIds);
+  const removed = new Set<string>(hostTurnIds);
+  for (const id of hostTurnIds) thread.projectedTurns.delete(id);
+  if (thread.projectedTerminalTurnId && removed.has(thread.projectedTerminalTurnId)) {
+    thread.projectedTerminalTurnId = null;
+  }
+  thread.turns = thread.turns.filter((turn) => !removed.has(String(turn.id)));
+  if (thread.turns.length === 0 && record.preview === undefined) {
+    delete thread.retainedPreview;
+  }
+  thread.record = record;
+  thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
+  thread.thread = externalThreadValue({
+    record,
+    turns: ownTurns(record, thread.turns),
+    sessionId: thread.sessionId,
+    running: context.hasActiveWork(),
+  });
+  return { ok: true, thread: thread.thread };
+}
 
 function currentConfiguration(current: ExternalThread): HarnessSessionState {
   const state = current.stateObserver.state;
@@ -454,7 +553,16 @@ export async function executeExternalThreadRollback(input: {
       error: { code: -32080, message: "Clear pending queued messages before rewinding history." },
     };
   }
-  if (rewindBeforeTurnId === undefined) {
+  const preRefreshUnmapped =
+    rewindBeforeTurnId === undefined &&
+    (expectedLastTurnId === undefined || derived.turns.at(-1)?.id === expectedLastTurnId) &&
+    trailingUnmappedFailedTurnIds({
+      derived,
+      failures: runtime.failedTurns(derived.record),
+      targetTurnId: expectedLastTurnId,
+      numTurns: rollback.numTurns,
+    }) !== null;
+  if (rewindBeforeTurnId === undefined && !preRefreshUnmapped) {
     // Native history may have split a steered Turn that Desktop still shows whole. Only the undone
     // Turns matter: Turns after a split still map one-to-one to native Turns.
     const undone = derived.record.turnMappings.slice(-rollback.numTurns);
@@ -470,6 +578,26 @@ export async function executeExternalThreadRollback(input: {
   }
   const refreshError = await runtime.refresh(derived);
   if (refreshError) return { ok: false, error: refreshError };
+  const hostOnlyTargetTurnId =
+    rewindBeforeTurnId ??
+    (expectedLastTurnId !== undefined && derived.turns.at(-1)?.id === expectedLastTurnId
+      ? expectedLastTurnId
+      : undefined);
+  if (
+    expectedLastTurnId === undefined ||
+    rewindBeforeTurnId !== undefined ||
+    derived.turns.at(-1)?.id === expectedLastTurnId
+  ) {
+    const unmappedFailedIds = trailingUnmappedFailedTurnIds({
+      derived,
+      failures: runtime.failedTurns(derived.record),
+      targetTurnId: hostOnlyTargetTurnId,
+      numTurns: rollback.numTurns,
+    });
+    if (unmappedFailedIds) {
+      return runtime.removeUnmappedFailedTurns(derived, derived.record.revision, unmappedFailedIds);
+    }
+  }
   let effectiveNumTurns = rollback.numTurns;
   if (rewindBeforeTurnId !== undefined) {
     const targetIndex = derived.record.turnMappings.findIndex(

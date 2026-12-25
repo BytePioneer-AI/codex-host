@@ -40,6 +40,7 @@ import {
   planAntigravityTurnRepair,
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
+import { withoutUnmappedFailedTurns } from "./failed-turns.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
 import { SchedulesStore, type ListScheduleRunsOptions } from "./schedules.js";
 import {
@@ -1474,6 +1475,18 @@ export class MappingStore {
             }
           : {}),
       };
+    });
+  }
+
+  async removeUnmappedFailedTurns(
+    hostThreadId: HostThreadId,
+    expectedRevision: number,
+    hostTurnIds: readonly HostTurnId[],
+  ): Promise<StoredThreadRecordV1> {
+    return this.#update(hostThreadId, (current) => {
+      const next = withoutUnmappedFailedTurns(current, expectedRevision, hostTurnIds);
+      if (!next.ok) throw new MappingStoreError("MAPPING_CONFLICT", next.message);
+      return next.record;
     });
   }
 

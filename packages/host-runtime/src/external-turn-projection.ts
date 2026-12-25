@@ -40,6 +40,45 @@ export type ExternalThreadStatus =
   { type: "active"; activeFlags: ExternalThreadActiveFlag[] } | { type: "idle" };
 export type LiveFailedTurn = { failure: FailedTurn; items: JsonObject[]; error?: JsonObject };
 
+export function pruneLiveFailedTurnsAfterRollback(
+  allLive: Map<string, Map<string, LiveFailedTurn>>,
+  threadId: string,
+  previousMappings: readonly { hostTurnId: HostTurnId }[],
+  retainedMappings: readonly {
+    hostTurnId: HostTurnId;
+    nativeTurnRef: FailedTurn["nativeTurnRef"];
+  }[],
+): void {
+  const live = allLive.get(threadId);
+  if (!live) return;
+  const undone = new Set<string>(
+    previousMappings.slice(retainedMappings.length).map(({ hostTurnId }) => hostTurnId),
+  );
+  for (const [id, entry] of live) {
+    const { afterTurnId } = entry.failure;
+    if (undone.has(id) || (afterTurnId && undone.has(afterTurnId))) {
+      live.delete(id);
+    } else {
+      entry.failure = {
+        ...entry.failure,
+        nativeTurnRef: retainedMappings.find(({ hostTurnId }) => hostTurnId === id)?.nativeTurnRef,
+      };
+    }
+  }
+  if (live.size === 0) allLive.delete(threadId);
+}
+
+export function deleteLiveFailedTurns(
+  allLive: Map<string, Map<string, LiveFailedTurn>>,
+  threadId: string,
+  hostTurnIds: readonly HostTurnId[],
+): void {
+  const live = allLive.get(threadId);
+  if (!live) return;
+  for (const id of hostTurnIds) live.delete(id);
+  if (live.size === 0) allLive.delete(threadId);
+}
+
 function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

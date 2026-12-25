@@ -39,4 +39,13 @@
     <color name="notify_thumb_on">#0D0D0D</color>
     <color name="notify_thumb_off">#909090</color>
     <color name="notify_action">#2E2E2E</color>
+
+    <color name="onboarding_bg">#090E16</color>
+    <color name="onboarding_accent">#87B8E8</color>
+    <color name="onboarding_accent_tint">#2487B8E8</color>
+    <color name="onboarding_btn_start">#366BA3</color>
+    <color name="onboarding_btn_end">#265282</color>
+    <color name="onboarding_glass_fill">#CC17212E</color>
+    <color name="onboarding_glass_stroke">#28FFFFFF</color>
+    <color name="onboarding_progress_inactive">#59A9B0BC</color>
 </resources>

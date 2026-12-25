@@ -532,6 +532,7 @@ export class UsageStatistics {
       harness: string;
       capability: HarnessUsageStatisticsCapability;
       ids: { id: string; fingerprint: string }[];
+      complete: boolean;
     }> = [];
     this.#progress = { sources: 0, read: 0 };
     const sources = this.#sources?.() ?? [];
@@ -556,8 +557,15 @@ export class UsageStatistics {
           // Optional display metadata must never prevent usage collection or pricing.
         }
         try {
-          const ids = [...(await capability.listSources(signal))];
-          return { harness, capability, labels, ids };
+          const listed = await capability.listSources(signal);
+          const ids = [...listed];
+          return {
+            harness,
+            capability,
+            labels,
+            ids,
+            complete: capability.listSourcesComplete?.() ?? true,
+          };
         } catch (error) {
           return { harness, capability, labels, error: message(error) };
         }
@@ -570,7 +578,12 @@ export class UsageStatistics {
         nextModelLabels.set(item.harness, item.labels);
       }
       if ("ids" in item && item.ids) {
-        listed.push({ harness: item.harness, capability: item.capability, ids: item.ids });
+        listed.push({
+          harness: item.harness,
+          capability: item.capability,
+          ids: item.ids,
+          complete: item.complete,
+        });
         this.#progress.sources += item.ids.length;
         this.#failures.delete(item.harness);
       } else if ("error" in item && item.error !== undefined) {
@@ -581,7 +594,7 @@ export class UsageStatistics {
       this.#modelLabels = nextModelLabels;
       this.#modelLabelsRevision += 1;
     }
-    for (const { harness, capability, ids } of listed) {
+    for (const { harness, capability, ids, complete } of listed) {
       // First discovery of an empty reader cannot change the data. Existing readers still need
       // the deletion pass when their last source disappears.
       if (!ids.length && !this.#caches.has(harness)) continue;
@@ -620,9 +633,11 @@ export class UsageStatistics {
         if (signal.aborted) return;
         throw error;
       }
-      for (const id of new Set([...cache.fingerprints.keys(), ...cache.sourceOrds.keys()])) {
-        if (!present.has(id)) {
-          removeHarnessSource(cache, id);
+      if (complete) {
+        for (const id of new Set([...cache.fingerprints.keys(), ...cache.sourceOrds.keys()])) {
+          if (!present.has(id)) {
+            removeHarnessSource(cache, id);
+          }
         }
       }
       if (failed) this.#failures.set(harness, failed);

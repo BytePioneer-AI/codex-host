@@ -46,6 +46,7 @@ export interface SessionImportSessionRequest {
   readonly hostId?: string | undefined;
   readonly harnessId: HarnessId;
   readonly nativeSessionId: string;
+  readonly sourceKey?: string | undefined;
   readonly signal: AbortSignal;
 }
 
@@ -101,8 +102,8 @@ export function createWebSessionImportHostAdapter(
     listSources: () => importApi.sources(),
     listCandidates: ({ harnessId, query, offset, limit }) =>
       importApi.candidates({ harnessId, query, offset, limit }),
-    importSession: ({ harnessId, nativeSessionId }) =>
-      importApi.importSession(harnessId, nativeSessionId),
+    importSession: ({ harnessId, nativeSessionId, sourceKey }) =>
+      importApi.importSession(harnessId, nativeSessionId, sourceKey),
     openSession,
     classifyError: classifyDefaultSessionImportError,
     useRemoteHarnessIcons: true,

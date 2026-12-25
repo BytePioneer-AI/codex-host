@@ -96,8 +96,9 @@ function candidateKey(
   hostId: string | undefined,
   harnessId: string,
   nativeSessionId: string,
+  sourceKey?: string,
 ): string {
-  return JSON.stringify([hostId ?? "", harnessId, nativeSessionId]);
+  return JSON.stringify([hostId ?? "", harnessId, nativeSessionId, sourceKey ?? ""]);
 }
 
 export function ImportPage({
@@ -305,7 +306,12 @@ export function ImportPage({
     ) {
       return;
     }
-    const key = candidateKey(selectedHostId, active, candidate.nativeSessionId);
+    const key = candidateKey(
+      selectedHostId,
+      active,
+      candidate.nativeSessionId,
+      candidate.sourceKey,
+    );
     let threadId = imported[key];
     pending.current = true;
     setBusy(candidate.nativeSessionId);
@@ -318,6 +324,7 @@ export function ImportPage({
           hostId: selectedHostId,
           harnessId: active,
           nativeSessionId: candidate.nativeSessionId,
+          ...(candidate.sourceKey ? { sourceKey: candidate.sourceKey } : {}),
           signal,
         });
         threadId = result.threadId;
@@ -685,7 +692,14 @@ export function ImportPage({
             {items.map((candidate) => {
               const threadId =
                 active !== null
-                  ? imported[candidateKey(selectedHostId, active, candidate.nativeSessionId)]
+                  ? imported[
+                      candidateKey(
+                        selectedHostId,
+                        active,
+                        candidate.nativeSessionId,
+                        candidate.sourceKey,
+                      )
+                    ]
                   : undefined;
               const isRunning = candidate.running === true;
               const isImporting = busy === candidate.nativeSessionId;

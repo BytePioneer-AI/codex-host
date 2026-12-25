@@ -16,6 +16,8 @@ export interface HarnessUsageStatisticsCapability {
   readModelLabels?(signal: AbortSignal): Promise<Readonly<Record<string, string>>>;
   /** Every unit of native storage that may hold usage, with a fingerprint read without content. */
   listSources(signal: AbortSignal): Promise<readonly HarnessUsageSource[]>;
+  /** Whether the last listing covered every native store. */
+  listSourcesComplete?(): boolean;
   /** The usage entries in one unit. A copied history (a fork) may repeat entry IDs.
    * Throw HarnessUsageSourceChangedError if the listed fingerprint no longer describes the read.
    */

@@ -386,6 +386,7 @@ export function createAntigravityUsageStatistics(
   );
   /** Fingerprints and resolved conversation metadata of the latest listing. */
   let listed = new Map<string, ListedSourceState>();
+  let lastListingComplete = true;
   const summaryCaches = new Map<
     string,
     {
@@ -442,6 +443,9 @@ export function createAntigravityUsageStatistics(
   }
 
   return Object.freeze({
+    listSourcesComplete(): boolean {
+      return lastListingComplete;
+    },
     async listSources(signal: AbortSignal): Promise<HarnessUsageSource[]> {
       const listedStores = await Promise.allSettled(
         stores.map(async (store) => ({
@@ -500,6 +504,7 @@ export function createAntigravityUsageStatistics(
         throw firstStoreError;
       }
       listed = nextListed;
+      lastListingComplete = failedStores.length === 0;
       return sources;
     },
     async readSource(id: string, signal: AbortSignal) {

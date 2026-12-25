@@ -36,6 +36,7 @@ import {
 import { antigravityHome } from "./usage-statistics.js";
 import {
   appDataDirFromNativeRef,
+  appDataDirFromSourceKey,
   antigravityStoreRoot,
   type AntigravityAppDataDir,
 } from "./native-app-data.js";
@@ -70,7 +71,8 @@ export function validNativeSessionRef(ref: NativeSessionRef, harnessId: HarnessI
   return (
     nativeSessionRefSchema.safeParse(ref).success &&
     ref.harnessId === harnessId &&
-    /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(ref.nativeSessionId)
+    /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(ref.nativeSessionId) &&
+    (ref.formatVersion !== 2 || appDataDirFromSourceKey(ref.sourceKey) !== undefined)
   );
 }
 
@@ -451,6 +453,7 @@ export async function openDerivedAntigravitySession(
     const persistedPromptWindows = await readPromptWindows(
       sourceRef.nativeSessionId,
       environment,
+      appDataDir,
     ).catch(() => []);
     const resolveSourcePromptWindows = () =>
       mergePromptWindows(
@@ -485,7 +488,9 @@ export async function openDerivedAntigravitySession(
     );
     if (inheritedWindows.length) {
       // Auxiliary replay metadata must not block Fork or Rollback.
-      await savePromptWindows(derivedId, inheritedWindows, environment).catch(() => undefined);
+      await savePromptWindows(derivedId, inheritedWindows, environment, appDataDir).catch(
+        () => undefined,
+      );
     }
     // Brain files have neither a snapshot nor a Turn boundary. Resume can load the SQLite prefix alone.
     if (fork?.activeTurnIndex === undefined)
@@ -533,7 +538,7 @@ export async function openDerivedAntigravitySession(
       removeDerivedDb(derivedId, home, appDataDir),
       rm(nativeBrainDirPath(derivedId, home, appDataDir), { recursive: true, force: true }),
       removeDerivedSummary(derivedId, home, appDataDir),
-      removePromptWindows(derivedId, environment).catch(() => undefined),
+      removePromptWindows(derivedId, environment, appDataDir).catch(() => undefined),
     ]);
   }
 }

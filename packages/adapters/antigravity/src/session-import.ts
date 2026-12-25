@@ -31,6 +31,8 @@ import {
 import {
   DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
   DESKTOP_ANTIGRAVITY_APP_DATA_DIR,
+  appDataDirFromSourceKey,
+  sourceKeyFromAppDataDir,
   type AntigravityAppDataDir,
 } from "./native-app-data.js";
 import { antigravityHome } from "./usage-statistics.js";
@@ -114,13 +116,14 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
       const signal = options?.signal ? AbortSignal.any([scopeSignal, options.signal]) : scopeSignal;
       const candidates: HarnessSessionImportCandidate[] = [];
       const seen = new Set<string>();
+      const nextListedSources = new Map<string, AntigravityAppDataDir>();
       for (const row of await this.#rows(signal)) {
         signal.throwIfAborted();
         try {
           const source = await this.#source(row, signal);
           if (source && !seen.has(source.candidate.nativeSessionId)) {
             seen.add(source.candidate.nativeSessionId);
-            this.#listedSources.set(
+            nextListedSources.set(
               source.candidate.nativeSessionId,
               (source.nativeRef.locator as { appDataDir?: AntigravityAppDataDir } | undefined)
                 ?.appDataDir ?? DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
@@ -131,6 +134,8 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
           if (!(error instanceof SessionImportChangedError)) throw error;
         }
       }
+      this.#listedSources.clear();
+      for (const [id, appDataDir] of nextListedSources) this.#listedSources.set(id, appDataDir);
       return candidates;
     });
   }
@@ -138,12 +143,15 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
   async resolveCandidate(
     nativeSessionId: string,
     options?: { signal?: AbortSignal },
+    sourceKey?: string,
   ): Promise<HarnessResult<HarnessSessionImportSource>> {
     return this.#scope.resolve(async (scopeSignal) => {
       const signal = options?.signal ? AbortSignal.any([scopeSignal, options.signal]) : scopeSignal;
       if (!SESSION_ID.test(nativeSessionId)) return null;
       const rows = await this.#rows(signal, nativeSessionId);
-      const selectedStore = this.#listedSources.get(nativeSessionId);
+      const requestedStore = appDataDirFromSourceKey(sourceKey);
+      const selectedStore = requestedStore ?? this.#listedSources.get(nativeSessionId);
+      if (sourceKey !== undefined && requestedStore === undefined) return null;
       const selectedRows = selectedStore
         ? rows.filter((row) => row.__appDataDir === selectedStore)
         : rows;
@@ -242,6 +250,7 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
         signal.throwIfAborted();
         const candidate = sessionImportCandidate({
           nativeSessionId: id,
+          sourceKey: sourceKeyFromAppDataDir(appDataDir),
           cwd,
           title,
           updatedAt: row.last_modified_time,
@@ -258,7 +267,8 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
               nativeRef: nativeSessionRefSchema.parse({
                 harnessId: "antigravity",
                 nativeSessionId: id,
-                formatVersion: 1,
+                formatVersion: 2,
+                sourceKey: sourceKeyFromAppDataDir(appDataDir),
                 ...(appDataDir === DESKTOP_ANTIGRAVITY_APP_DATA_DIR
                   ? { locator: { appDataDir } }
                   : {}),

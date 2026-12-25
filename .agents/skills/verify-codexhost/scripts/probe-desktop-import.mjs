@@ -58,7 +58,9 @@ function sameFingerprints(before, after) {
 function logicalSnapshot(file) {
   const db = new DatabaseSync(file, { readOnly: true, readBigInts: true });
   try {
-    const tables = [...db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").iterate()]
+    const tables = [
+      ...db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").iterate(),
+    ]
       .map((row) => row.name)
       .filter((name) => typeof name === "string" && !name.startsWith("sqlite_"));
     const normalize = (value) => {
@@ -69,7 +71,11 @@ function logicalSnapshot(file) {
     return tables.map((name) => {
       const rows = [...db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`).iterate()];
       const normalized = JSON.stringify(rows, (_key, value) => normalize(value));
-      return { name, sha256: createHash("sha256").update(normalized).digest("hex"), count: rows.length };
+      return {
+        name,
+        sha256: createHash("sha256").update(normalized).digest("hex"),
+        count: rows.length,
+      };
     });
   } finally {
     db.close();
@@ -119,10 +125,7 @@ function selectedSummarySnapshot() {
 async function terminate(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   child.kill();
-  await Promise.race([
-    once(child, "exit"),
-    new Promise((resolve) => setTimeout(resolve, 5_000)),
-  ]);
+  await Promise.race([once(child, "exit"), new Promise((resolve) => setTimeout(resolve, 5_000))]);
 }
 
 let child;
@@ -207,9 +210,10 @@ try {
   report.listed = listed;
   if (!listed) throw new Error("Desktop conversation was not listed by ACP");
   const selected = listedResult.sessions.find((entry) => entry.sessionId === conversationId);
-  const cwd = typeof selected?.cwd === "string" && path.isAbsolute(selected.cwd)
-    ? selected.cwd
-    : preferredCwd;
+  const cwd =
+    typeof selected?.cwd === "string" && path.isAbsolute(selected.cwd)
+      ? selected.cwd
+      : preferredCwd;
   report.cwd = cwd;
   const resumeId = send("session/resume", { sessionId: conversationId, cwd });
   await waitFor(resumeId);
@@ -222,36 +226,46 @@ try {
   await terminate(child);
   readline?.close();
   if (summaryPath && conversationPath) {
-    report.after = {
-      summary: await nativeFingerprints(summaryPath),
-      conversation: await nativeFingerprints(conversationPath),
-      logicalSummary: logicalSnapshot(summaryPath),
-      logicalConversation: logicalSnapshot(conversationPath),
-      selectedSummary: selectedSummarySnapshot(),
-    };
-    report.summarySha256Unchanged = sameFingerprints(
-      report.before?.summary,
-      report.after.summary,
-    );
-    report.conversationSha256Unchanged = sameFingerprints(
-      report.before?.conversation,
-      report.after.conversation,
-    );
-    report.logicalSnapshotUnchanged =
-      JSON.stringify(report.before?.logicalSummary) === JSON.stringify(report.after.logicalSummary) &&
-      JSON.stringify(report.before?.logicalConversation) === JSON.stringify(report.after.logicalConversation);
-    report.nativeHistoryUnchanged =
-      JSON.stringify(report.before?.logicalConversation) ===
-      JSON.stringify(report.after.logicalConversation);
-    if (
-      report.status === "passed" &&
-      !report.nativeHistoryUnchanged
-    ) {
+    try {
+      report.after = {
+        summary: await nativeFingerprints(summaryPath),
+        conversation: await nativeFingerprints(conversationPath),
+        logicalSummary: logicalSnapshot(summaryPath),
+        logicalConversation: logicalSnapshot(conversationPath),
+        selectedSummary: selectedSummarySnapshot(),
+      };
+      report.summarySha256Unchanged = sameFingerprints(
+        report.before?.summary,
+        report.after.summary,
+      );
+      report.conversationSha256Unchanged = sameFingerprints(
+        report.before?.conversation,
+        report.after.conversation,
+      );
+      report.logicalSnapshotUnchanged =
+        JSON.stringify(report.before?.logicalSummary) ===
+          JSON.stringify(report.after.logicalSummary) &&
+        JSON.stringify(report.before?.logicalConversation) ===
+          JSON.stringify(report.after.logicalConversation);
+      report.nativeHistoryUnchanged =
+        JSON.stringify(report.before?.logicalConversation) ===
+        JSON.stringify(report.after.logicalConversation);
+      if (report.status === "passed" && !report.nativeHistoryUnchanged) {
+        report.status = "failed";
+        report.error = "Desktop native database rows changed during read-only probe";
+      }
+    } catch (error) {
       report.status = "failed";
-      report.error = "Desktop native database rows changed during read-only probe";
+      report.error = report.error ?? (error instanceof Error ? error.message : String(error));
+      report.cleanupError = "Post-probe snapshot failed";
     }
   }
-  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  try {
+    await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  } catch (error) {
+    report.status = "failed";
+    report.error = error instanceof Error ? error.message : String(error);
+  }
 }
 process.stdout.write(`${JSON.stringify({ ...report, reportPath })}\n`);
 if (report.status !== "passed") process.exitCode = 1;

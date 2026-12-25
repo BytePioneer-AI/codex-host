@@ -612,7 +612,11 @@ export class AntigravitySession implements HarnessSession {
   }
   async #readPersistedPromptWindows(nativeSessionId: string): Promise<AntigravityPromptWindow[]> {
     try {
-      return await readPromptWindows(nativeSessionId, this.#options.environment);
+      return await readPromptWindows(
+        nativeSessionId,
+        this.#options.environment,
+        appDataDirFromNativeRef(this.nativeRef ?? this.#options.nativeRef),
+      );
     } catch {
       // Prompt windows are auxiliary replay metadata; degrade to unmerged wakes instead of failing open/history.
       return [];
@@ -639,7 +643,12 @@ export class AntigravitySession implements HarnessSession {
     const attempt = this.#promptWindowWrites.then(async () => {
       const batch = mergePromptWindows(this.#unsavedPromptWindows);
       if (!batch.length) return;
-      await savePromptWindows(nativeSessionId, batch, this.#options.environment);
+      await savePromptWindows(
+        nativeSessionId,
+        batch,
+        this.#options.environment,
+        appDataDirFromNativeRef(this.nativeRef ?? this.#options.nativeRef),
+      );
       const saved = new Set(batch.map((entry) => `${entry.submittedAtMs}:${entry.returnedAtMs}`));
       this.#unsavedPromptWindows = this.#unsavedPromptWindows.filter(
         (entry) => !saved.has(`${entry.submittedAtMs}:${entry.returnedAtMs}`),
@@ -1063,7 +1072,14 @@ export class AntigravitySession implements HarnessSession {
       if (current.effort) effective.effectiveThinkingOptionId = current.effort;
     }
     this.#state = {
-      nativeRef: { harnessId, nativeSessionId: opened.sessionId, formatVersion: 1, locator },
+      nativeRef: {
+        harnessId,
+        nativeSessionId: opened.sessionId,
+        ...(this.#options.nativeRef?.formatVersion === 2
+          ? { formatVersion: 2 as const, sourceKey: this.#options.nativeRef.sourceKey }
+          : { formatVersion: 1 as const }),
+        ...(locator !== undefined ? { locator } : {}),
+      },
       ...effective,
       effectivePermissionModeId: harnessPermissionModeIdSchema.parse(
         skip ? SKIP : (opened.modes?.currentModeId ?? "default"),
@@ -2173,7 +2189,11 @@ export class AntigravitySession implements HarnessSession {
           formatVersion: 1,
           nativeTurnKey: key,
         };
-        outcome = { ...outcome, checkpoint: { ...ref, checkpointId: key } };
+        const { formatVersion: _formatVersion, ...checkpointBase } = ref;
+        outcome = {
+          ...outcome,
+          checkpoint: { ...checkpointBase, checkpointId: key, formatVersion: 1 },
+        };
         this.#confirmedCount = confirmedCount;
         confirmedCheckpoint = key;
       }
@@ -3162,7 +3182,9 @@ export class AntigravityAdapter implements HarnessAdapter {
     }
     if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
       const source = [...this.#sessions].find(
-        (session) => session.nativeRef?.nativeSessionId === input.sourceRef.nativeSessionId,
+        (session) =>
+          session.nativeRef?.nativeSessionId === input.sourceRef.nativeSessionId &&
+          appDataDirFromNativeRef(session.nativeRef) === appDataDirFromNativeRef(input.sourceRef),
       );
       // A live fork reads only a WAL snapshot. It never reserves the writer's Session.
       const liveSource = input.kind === "fork" && source?.isActive ? source : undefined;
@@ -3283,6 +3305,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       const promptWindows = await readPromptWindows(
         input.nativeRef.nativeSessionId,
         environment,
+        appDataDirFromNativeRef(input.nativeRef),
       ).catch(() => []);
       const { events, eventTimestamps } = await readNativeHistory(
         input.nativeRef.nativeSessionId,

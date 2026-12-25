@@ -107,6 +107,7 @@ export function sessionImportCandidate(input: {
   /** Epoch milliseconds or a date string. Fractions are dropped. */
   updatedAt: unknown;
   running?: unknown;
+  sourceKey?: unknown;
 }): HarnessSessionImportCandidate | null {
   const time =
     typeof input.updatedAt === "number"
@@ -121,6 +122,7 @@ export function sessionImportCandidate(input: {
     updatedAt: Math.floor(time),
     // Unknown must stay unknown; only an explicit boolean is a native statement.
     running: typeof input.running === "boolean" ? input.running : null,
+    ...(typeof input.sourceKey === "string" ? { sourceKey: input.sourceKey } : {}),
   });
   return parsed.success ? parsed.data : null;
 }

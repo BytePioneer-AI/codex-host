@@ -123,7 +123,7 @@ export class SessionImportRequests {
       };
     }
     const imported = harnessSessionImportParamsSchema.parse(parsed.data);
-    const outcome = await importer.import(imported.nativeSessionId);
+    const outcome = await importer.import(imported.nativeSessionId, imported.sourceKey);
     if (!outcome.ok) return { body: { error: { ...outcome.error } } };
     const notify = !this.#notified.has(outcome.threadId);
     if (notify) this.#notified.add(outcome.threadId);

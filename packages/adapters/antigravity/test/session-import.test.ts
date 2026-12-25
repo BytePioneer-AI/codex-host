@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { AntigravitySessionImport } from "../src/session-import.js";
+import { validNativeSessionRef } from "../src/fork.js";
 
 let home: string;
 let root: string;
@@ -243,7 +244,14 @@ describe("Antigravity read-only Session import", () => {
     const resolved = await discovery.resolveCandidate(id);
     expect(resolved).toMatchObject({
       ok: true,
-      value: { nativeRef: { nativeSessionId: id, locator: { appDataDir: "antigravity" } } },
+      value: {
+        nativeRef: {
+          nativeSessionId: id,
+          formatVersion: 2,
+          sourceKey: "antigravity-desktop",
+          locator: { appDataDir: "antigravity" },
+        },
+      },
     });
   });
 
@@ -254,7 +262,37 @@ describe("Antigravity read-only Session import", () => {
     expect(result).toMatchObject({ ok: true, value: [{ nativeSessionId: id, title: "CLI copy" }] });
     const resolved = await discovery.resolveCandidate(id);
     expect(resolved).toMatchObject({ ok: true, value: { nativeRef: { nativeSessionId: id } } });
-    if (resolved.ok) expect(resolved.value.nativeRef.locator).toBeUndefined();
+    if (resolved.ok) {
+      expect(resolved.value.nativeRef).toMatchObject({
+        formatVersion: 2,
+        sourceKey: "antigravity-cli",
+      });
+      expect(resolved.value.nativeRef.locator).toBeUndefined();
+    }
+  });
+
+  it("resolves the submitted opaque source key after a duplicate appears", async () => {
+    const id = await desktopConversation();
+    await conversation({ conversation_id: id, title: "CLI copy" });
+    const resolved = await discovery.resolveCandidate(id, undefined, "antigravity-desktop");
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: { nativeRef: { formatVersion: 2, sourceKey: "antigravity-desktop" } },
+    });
+  });
+
+  it("rejects a V2 reference with an unknown source key", async () => {
+    expect(
+      validNativeSessionRef(
+        {
+          harnessId: "antigravity",
+          nativeSessionId: randomUUID(),
+          sourceKey: "unknown-store",
+          formatVersion: 2,
+        },
+        "antigravity",
+      ),
+    ).toBe(false);
   });
 
   it("keeps the source selected during listing when a duplicate changes stores", async () => {

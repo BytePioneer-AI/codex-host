@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(JavaScriptCore)
+import JavaScriptCore
+#endif
 import Testing
 @testable import CodexHostCore
 
@@ -167,6 +170,147 @@ struct RelayTransportPolicyTests {
         #expect(scriptWithRelay.contains("sendWebSocketText"))
         #expect(scriptWithRelay.contains("sendWebSocketBinary"))
         #expect(scriptWithRelay.contains("closeWebSocket"))
+        #expect(scriptWithRelay.contains("notifySessionReady"))
+        #expect(scriptWithRelay.contains("window.__codexhostDispatchRelayEvents = function"))
+
+        let batch = NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: [
+            #"{"type":"wsMessage","id":"a","kind":"text","data":"1"}"#,
+            #"{"type":"wsClose","id":"a","code":1000}"#,
+        ])
+        #expect(batch.hasSuffix(#"([{"type":"wsMessage","id":"a","kind":"text","data":"1"},{"type":"wsClose","id":"a","code":1000}]);"#))
+    }
+
+    #if canImport(JavaScriptCore)
+    @Test func relayEventsAreScopedToTheOpeningDocument() throws {
+        let script = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: "Relay Mac",
+            allowedOrigins: [officialEntry],
+            observeAuthStatus401: false,
+            enableNativeRelayTransport: true
+        )
+        func openDocument(withCrypto: Bool) throws -> JSContext {
+            let context = try #require(JSContext())
+            context.exceptionHandler = { _, error in Issue.record("Bridge error: \(String(describing: error))") }
+            context.evaluateScript("""
+            var window = this, top = this, sent = [], received = [];
+            if (\(withCrypto)) window.crypto = {getRandomValues: words => words.fill(42)};
+            var document = {readyState: "loading", addEventListener() {}};
+            var webkit = {messageHandlers: {\(NativeBridgeScript.messageHandlerName): {postMessage(p) { sent.push(p); }}}};
+            \(script)
+            var bridge = __codexhostNativeRelayTransport;
+            bridge.fetchJson({url: "https://ws.chost.dev"}).then(r => received.push(r.bodyText));
+            var id = bridge.openWebSocket({url: "wss://ws.chost.dev"});
+            bridge.subscribeWebSocket(id, {
+              onMessage: e => received.push(e.data), onClose: () => received.push("closed")
+            });
+            bridge.sendWebSocketText(id, "hello");
+            bridge.sendWebSocketBinary(id, "YQ==");
+            bridge.closeWebSocket(id);
+            """)
+            return context
+        }
+
+        let a = try openDocument(withCrypto: false)
+        let b = try openDocument(withCrypto: true)
+        let old = try #require(a.evaluateScript("sent[0].docId")?.toString())
+        #expect(old != "undefined" && !old.isEmpty)
+        #expect(b.evaluateScript("sent[0].docId")?.toString() == "42-42-42-42")
+        b.setObject(old, forKeyedSubscript: "old" as NSString)
+        #expect(b.evaluateScript("""
+        sent.length === 5 && sent.every(p => p.docId !== old && p.docId === sent[0].docId)
+        """)?.toBool() == true)
+        b.evaluateScript("""
+        var current = sent[0].docId;
+        __codexhostDispatchRelayEvent({type:"fetchResolve", id:"rf_1", docId:old, bodyText:"stale"});
+        __codexhostDispatchRelayEvents([
+          {type:"fetchResolve", id:"rf_1", bodyText:"untagged"},
+          {type:"wsMessage", id, docId:old, data:"stale"},
+          {type:"wsClose", id, docId:old},
+          {type:"wsMessage", id, docId:current, data:"live"}
+        ]);
+        """)
+        #expect(b.evaluateScript("received.join()")?.toString() == "live")
+        b.evaluateScript("""
+        __codexhostDispatchRelayEvent({type:"fetchResolve", id:"rf_1", docId:current, bodyText:"fresh"});
+        """)
+        #expect(b.evaluateScript("received.join()")?.toString() == "live,fresh")
+    }
+    #endif
+
+    @Test func persistsAndRestoresOfficialCatalogAcrossColdStartWithSevenDayTTL() throws {
+        let suiteName = "codexhost.test.catalog.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsOfficialRelayCatalogStore(userDefaults: defaults)
+
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let catalogBody = """
+        {
+          "nodes": [
+            {"id": "hk-1", "url": "https://hk-1.n.chost.dev", "healthy": true}
+          ],
+          "pinnedNodes": [
+            {"id": "cn-1", "url": "https://8.8.8.10:28443", "pin": "\(validPinA)", "healthy": true},
+            {"id": "lan-1", "url": "https://192.168.1.10:28443", "pin": "\(validPinA)", "healthy": true}
+          ]
+        }
+        """
+
+        var initialPolicy = RelayTransportPolicy(
+            entryOrigin: officialEntry,
+            pairedRelayOrigin: officialRelay,
+            catalogStore: store,
+            now: { baseDate }
+        )
+        #expect(initialPolicy.ingestCatalog(bodyText: catalogBody) != nil)
+
+        // Cold start within 7 days restores official domain and public pinned IP authorization.
+        let withinTTL = baseDate.addingTimeInterval(RelayTransportPolicy.catalogCacheTTL - 60)
+        let restored = RelayTransportPolicy(
+            entryOrigin: officialEntry,
+            pairedRelayOrigin: officialRelay,
+            catalogStore: store,
+            now: { withinTTL }
+        )
+        if case .denied(let reason) = restored.authorizeWebSocket(url: "wss://hk-1.n.chost.dev/v2/connect/h1") {
+            Issue.record("Expected cached official domain node to be authorized, got \(reason)")
+        }
+        if case .denied(let reason) = restored.authorizeWebSocket(url: "wss://8.8.8.10:28443/v2/connect/h1", pin: validPinA) {
+            Issue.record("Expected cached official pinned IP to be authorized, got \(reason)")
+        }
+        if case .allowed = restored.authorizeWebSocket(url: "wss://8.8.8.10:28443/v2/connect/h1", pin: nil) {
+            Issue.record("Pinned IP without matching pin must never be authorized")
+        }
+        if case .allowed = restored.authorizeWebSocket(url: "wss://192.168.1.10:28443/v2/connect/h1", pin: validPinA) {
+            Issue.record("Private IP in persisted catalog must never be authorized")
+        }
+
+        // Self-hosted entry never inherits persisted official catalog.
+        let selfEntry = Origin.parse("https://relay.example.com")!
+        let selfPolicy = RelayTransportPolicy(
+            entryOrigin: selfEntry,
+            pairedRelayOrigin: selfEntry,
+            catalogStore: store,
+            now: { withinTTL }
+        )
+        if case .allowed = selfPolicy.authorizeWebSocket(url: "wss://hk-1.n.chost.dev/v2/connect/h1") {
+            Issue.record("Self-hosted entry must not authorize cached official nodes")
+        }
+
+        // Expired cache (> 7 days) is ignored on cold start.
+        let expired = baseDate.addingTimeInterval(RelayTransportPolicy.catalogCacheTTL + 60)
+        let expiredPolicy = RelayTransportPolicy(
+            entryOrigin: officialEntry,
+            pairedRelayOrigin: officialRelay,
+            catalogStore: store,
+            now: { expired }
+        )
+        if case .allowed = expiredPolicy.authorizeWebSocket(url: "wss://hk-1.n.chost.dev/v2/connect/h1") {
+            Issue.record("Expired official catalog must not be authorized")
+        }
+        if case .allowed = expiredPolicy.authorizeWebSocket(url: "wss://8.8.8.10:28443/v2/connect/h1", pin: validPinA) {
+            Issue.record("Expired official pinned node must not be authorized")
+        }
     }
 
     @Test func parsesHttp11ContentLengthAndChunkedResponses() throws {

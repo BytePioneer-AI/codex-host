@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
-import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
+import {
+  DEFAULT_MAX_CACHED_GIT_DIFF_BYTES,
+  DEFAULT_MAX_CACHED_GIT_SESSIONS,
+  GitWorkbenchStore,
+} from "../src/client/git/git-store.ts";
 import {
   WEB_GIT_ERROR_CODES,
   type GitRepoDescriptor,
@@ -908,5 +912,258 @@ describe("GitWorkbenchStore", () => {
     expect(
       store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.stashFilesBySha[stashEntryB.sha],
     ).toBeDefined();
+  });
+
+  it("bounds cross-session diff bytes by evicting inactive sessions first while keeping repo status and active diffs", async () => {
+    expect(DEFAULT_MAX_CACHED_GIT_SESSIONS).toBe(8);
+    expect(DEFAULT_MAX_CACHED_GIT_DIFF_BYTES).toBe(8 * 1024 * 1024);
+
+    const makeLargeDiff = (path: string, chars: number): WebGitDiffResult => ({
+      ...makeDiff(path, "head"),
+      patch: "p".repeat(chars),
+      oldContent: "o".repeat(chars),
+      newContent: "n".repeat(chars),
+    });
+
+    const api = createFakeApi({
+      diff: vi.fn(async (params) => makeLargeDiff(params.path, 200)), // 600 chars * 2 = 1200 bytes each
+    });
+    const store = new GitWorkbenchStore({
+      api,
+      storage: null,
+      maxCachedDiffBytes: 2500, // fits 2 diffs (2400B), 3rd diff (3600B) forces eviction
+    });
+
+    // s1 is actively subscribed; s2 is inactive; s3 becomes current.
+    const unsubS1 = store.subscribe("s1", () => {});
+    await store.refreshStatus("s1");
+    await store.selectTarget("s1", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+
+    await store.refreshStatus("s2");
+    await store.selectTarget("s2", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+    expect(store.cachedDiffBytes).toBe(2400);
+
+    await store.refreshStatus("s3");
+    await store.selectTarget("s3", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+
+    // Inactive s2 diff must be evicted first; active s1 and just-loaded s3 keep their diffs.
+    expect(store.getSnapshot("s1").diff).toBeDefined();
+    expect(store.getSnapshot("s2").diff).toBeUndefined();
+    expect(store.getSnapshot("s2").status?.isGitRepo).toBe(true);
+    expect(store.getSnapshot("s3").diff).toBeDefined();
+    expect(store.cachedDiffBytes).toBe(2400);
+
+    // Cold cleanup clears inactive s3 diff while preserving subscribed s1 diff and s3 status summary.
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("s1").diff).toBeDefined();
+    expect(store.getSnapshot("s3").diff).toBeUndefined();
+    expect(store.getSnapshot("s3").status?.isGitRepo).toBe(true);
+    expect(store.cachedDiffBytes).toBe(1200);
+
+    // Once s1 unsubscribes, cold cleanup clears s1 diff too.
+    unsubS1();
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("s1").diff).toBeUndefined();
+    expect(store.getSnapshot("s1").status?.isGitRepo).toBe(true);
+    expect(store.cachedDiffBytes).toBe(0);
+    store.dispose();
+  });
+
+  it("re-checks inactive diff byte budget after an in-flight diff completes or a busy action finishes", async () => {
+    let resolveDiffA!: (value: WebGitDiffResult) => void;
+    let resolveStageA!: (value: WebGitStatusResult) => void;
+    const makeLargeDiff = (path: string, chars: number): WebGitDiffResult => ({
+      ...makeDiff(path, "head"),
+      patch: "p".repeat(chars),
+      oldContent: "o".repeat(chars),
+      newContent: "n".repeat(chars),
+    });
+
+    const api = createFakeApi({
+      diff: vi.fn((params) => {
+        if (params.sessionId === "async-a") {
+          return new Promise<WebGitDiffResult>((resolve) => {
+            resolveDiffA = resolve;
+          });
+        }
+        return Promise.resolve(makeLargeDiff(params.path, 200)); // 1200B
+      }),
+      stage: vi.fn(
+        () =>
+          new Promise<WebGitStatusResult>((resolve) => {
+            resolveStageA = resolve;
+          }),
+      ),
+    });
+
+    const store = new GitWorkbenchStore({
+      api,
+      storage: null,
+      maxCachedDiffBytes: 1500, // fits 1 diff (1200B), not 2 (2400B)
+    });
+
+    // Session A starts loading an oversized diff, then user switches away (unsubscribes A).
+    const unsubA = store.subscribe("async-a", () => {});
+    await store.refreshStatus("async-a");
+    const pendingDiffA = store.selectTarget("async-a", {
+      scope: "head",
+      path: "src/app.ts",
+      repoRoot: "/repo",
+    });
+    unsubA();
+
+    // Active session B loads a 1200B diff and stays subscribed.
+    const unsubB = store.subscribe("async-b", () => {});
+    await store.refreshStatus("async-b");
+    await store.selectTarget("async-b", {
+      scope: "head",
+      path: "src/app.ts",
+      repoRoot: "/repo",
+    });
+    expect(store.cachedDiffBytes).toBe(1200);
+
+    // Session A's in-flight oversized diff finishes (2400B > 1500B).
+    // Once diffAbort clears in finally, inactive session A must be evicted back within budget.
+    resolveDiffA(makeLargeDiff("src/app.ts", 400));
+    await pendingDiffA;
+    expect(store.getSnapshot("async-a").diff).toBeUndefined();
+    expect(store.getSnapshot("async-b").diff).toBeDefined();
+    expect(store.cachedDiffBytes).toBe(1200);
+
+    // Busy action case: session C has a cached diff and a busy action while unsubscribed;
+    // once busyAction clears in finally, inactive session C's diff is evicted back within budget.
+    const unsubC = store.subscribe("busy-c", () => {});
+    await store.refreshStatus("busy-c");
+    await store.selectTarget("busy-c", {
+      scope: "head",
+      path: "src/app.ts",
+      repoRoot: "/repo",
+    });
+    expect(store.cachedDiffBytes).toBe(2400);
+    const pendingStage = store.stage("busy-c", ["src/app.ts"]);
+    unsubC();
+    // Still protected while busyAction is active.
+    expect(store.getSnapshot("busy-c").diff).toBeDefined();
+    resolveStageA(makeStatus());
+    await pendingStage;
+    // Once busyAction finishes, inactive session C's diff is evicted back within budget.
+    expect(store.getSnapshot("busy-c").diff).toBeUndefined();
+    expect(store.getSnapshot("async-b").diff).toBeDefined();
+    expect(store.cachedDiffBytes).toBe(1200);
+
+    unsubB();
+    store.dispose();
+  });
+
+  it("coalesces refreshDiff: true onto an in-flight silent refreshStatus so returning to a cold-evicted session reloads diff", async () => {
+    let resolveStatus!: (value: WebGitStatusResult) => void;
+    let notifyStatusStarted!: () => void;
+    const statusStarted = new Promise<void>((resolve) => {
+      notifyStatusStarted = resolve;
+    });
+    let statusCalls = 0;
+    const diffFn = vi.fn(async (params: { path: string }) => makeDiff(params.path, "head"));
+
+    const api = createFakeApi({
+      status: vi.fn(() => {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return Promise.resolve(makeStatus());
+        }
+        return new Promise<WebGitStatusResult>((resolve) => {
+          resolveStatus = resolve;
+          notifyStatusStarted();
+        });
+      }),
+      diff: diffFn,
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("coalesce-s1");
+    await store.selectTarget("coalesce-s1", {
+      scope: "head",
+      path: "src/app.ts",
+      repoRoot: "/repo",
+    });
+    expect(store.getSnapshot("coalesce-s1").diff).toBeDefined();
+    expect(diffFn).toHaveBeenCalledTimes(1);
+
+    // Cold-evict inactive diff while preserving selectedTarget.
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("coalesce-s1").diff).toBeUndefined();
+    expect(store.getSnapshot("coalesce-s1").selectedTarget?.path).toBe("src/app.ts");
+
+    // Start background refreshStatus without refreshDiff.
+    const bgRefresh = store.refreshStatus("coalesce-s1", { silent: true });
+    // User switches back and triggers refreshStatus with refreshDiff: true while bgRefresh is still in flight.
+    const fgRefresh = store.refreshStatus("coalesce-s1", { silent: true, refreshDiff: true });
+
+    await statusStarted;
+    resolveStatus(makeStatus());
+    await Promise.all([bgRefresh, fgRefresh]);
+
+    // Status request was coalesced (no duplicate api.status call) and diff reloaded after settling.
+    expect(statusCalls).toBe(2);
+    expect(diffFn).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot("coalesce-s1").diff).toBeDefined();
+    store.dispose();
+  });
+
+  it("sets diffLoading when silently reloading an evicted diff for the same working or commit target", async () => {
+    let resolveDiff!: (value: WebGitDiffResult) => void;
+    let callCount = 0;
+    const api = createFakeApi({
+      diff: vi.fn((params) => {
+        callCount += 1;
+        if (callCount === 1 || callCount === 3) {
+          return Promise.resolve(makeDiff(params.path, params.scope));
+        }
+        return new Promise<WebGitDiffResult>((resolve) => {
+          resolveDiff = resolve;
+        });
+      }),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("reload-loading");
+
+    // Working-tree target evicted -> silent selectTarget enters diffLoading.
+    await store.selectTarget("reload-loading", {
+      scope: "head",
+      path: "src/app.ts",
+      repoRoot: "/repo",
+    });
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("reload-loading").diff).toBeUndefined();
+
+    const reloadWorking = store.selectTarget(
+      "reload-loading",
+      { scope: "head", path: "src/app.ts", repoRoot: "/repo" },
+      { silent: true },
+    );
+    expect(store.getSnapshot("reload-loading").diffLoading).toBe(true);
+    resolveDiff(makeDiff("src/app.ts", "head"));
+    await reloadWorking;
+    expect(store.getSnapshot("reload-loading").diffLoading).toBe(false);
+    expect(store.getSnapshot("reload-loading").diff).toBeDefined();
+
+    // Commit target evicted -> refreshStatus with refreshDiff enters diffLoading.
+    const commitTarget = {
+      scope: "commit" as const,
+      path: "src/app.ts",
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      repoRoot: "/repo",
+    };
+    await store.selectTarget("reload-loading", commitTarget);
+    expect(store.evictInactiveDiffs()).toBe(1);
+    const reloadCommit = store.refreshStatus("reload-loading", { silent: true, refreshDiff: true });
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("reload-loading").diffLoading).toBe(true);
+    });
+    resolveDiff(makeDiff("src/app.ts", "commit"));
+    await reloadCommit;
+    expect(store.getSnapshot("reload-loading").diffLoading).toBe(false);
+    expect(store.getSnapshot("reload-loading").diff).toBeDefined();
+    store.dispose();
   });
 });

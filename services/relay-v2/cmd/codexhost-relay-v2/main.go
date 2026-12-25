@@ -28,10 +28,39 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
-	if len(args) > 0 && args[0] == "link" {
-		return runLink(args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "link":
+			return runLink(args[1:], stdout, stderr)
+		case "self-update":
+			return runSelfUpdate(args[1:], stdout, stderr)
+		}
 	}
 	return runServe(args, stdout, stderr)
+}
+
+func runSelfUpdate(args []string, stdout, stderr io.Writer) error {
+	opts := relay.SelfUpdateOptions{
+		ServiceName: relay.DefaultSelfUpdateServiceName,
+		Stdout:      stdout,
+		Stderr:      stderr,
+	}
+	fs := flag.NewFlagSet("codexhost-relay-v2 self-update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.BoolVar(&opts.CheckOnly, "check-only", false, "check whether a newer official release is available without downloading or restarting")
+	fs.StringVar(&opts.ManifestURL, "manifest-url", "", "override primary release manifest URL (must be an allowlisted HTTPS host)")
+	fs.StringVar(&opts.ServiceName, "service-name", opts.ServiceName, "systemd service name to restart after updating")
+	fs.StringVar(&opts.BinaryPath, "binary-path", "", "override target binary path (defaults to current executable)")
+	fs.BoolVar(&opts.NoRestart, "no-restart", false, "replace binary without restarting the systemd service")
+	fs.BoolVar(&opts.ApplyDetached, "apply-detached", false, "launch self-update inside a detached transient systemd unit via systemd-run")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	_, err := relay.RunSelfUpdate(context.Background(), opts)
+	return err
 }
 
 func bindCommonFlags(fs *flag.FlagSet, cfg *relay.Config) {
@@ -109,11 +138,14 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.IntVar(&cfg.SoftMaxConns, "soft-max-conns", cfg.SoftMaxConns, "soft concurrent connection cap for load-aware multi-node routing (0 = disabled)")
 	var softBandwidthStr string
 	fs.StringVar(&softBandwidthStr, "soft-bandwidth", "0", "soft throughput watermark for load-aware multi-node routing (e.g. 3Mbps, 500KB/s, 0 = disabled)")
-	var monthlyQuotaStr, dailyQuotaStr, rateStr string
+	var monthlyQuotaStr, dailyQuotaStr, accountDailyQuotaStr, rateStr string
 	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
 	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
 	fs.StringVar(&dailyQuotaStr, "daily-quota", "0", "per-host UTC daily relay traffic cap (e.g. 10GB, 0 = unlimited)")
+	fs.StringVar(&accountDailyQuotaStr, "account-daily-quota", "0", "per-account UTC daily relay traffic cap (e.g. 50GB, 0 = unlimited)")
 	fs.StringVar(&rateStr, "rate", "0", "per-host bidirectional throughput cap in bytes/sec (e.g. 10MB, 0 = unlimited)")
+	fs.StringVar(&cfg.AccountPubkeys, "account-pubkeys", "", "comma-separated Ed25519 account public keys (kid:<base64url> or <base64url>)")
+	fs.StringVar(&cfg.AccountIssuer, "account-issuer", cfg.AccountIssuer, "expected iss claim for Ed25519 account relayTokens")
 	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional loopback-only HTTP listen address for admin API and /status (e.g. 127.0.0.1:8444)")
 	fs.StringVar(&cfg.AdminToken, "admin-token", "", "optional bearer token protecting /api/* endpoints on --admin-listen")
 	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
@@ -125,6 +157,8 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&cfg.APNSTopic, "apns-topic", cfg.APNSTopic, "APNs bundle identifier topic")
 	fs.BoolVar(&cfg.APNSAllowSandbox, "apns-allow-sandbox", cfg.APNSAllowSandbox, "allow APNs sandbox environment requests")
 	fs.StringVar(&cfg.APNSAuthToken, "apns-auth-token", "", "optional bearer token protecting POST /v2/push/apns")
+	fs.BoolVar(&cfg.RemoteSelfUpdate, "remote-self-update", false, "enable authenticated POST /v2/admin/self-update for 1-click UI updates (requires access key and sudoers rule)")
+	fs.StringVar(&cfg.RemoteSelfUpdateService, "remote-self-update-service", cfg.RemoteSelfUpdateService, "systemd service name used by --remote-self-update")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -147,6 +181,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	if cfg.DailyQuotaBytes, err = relay.ParseByteSize(dailyQuotaStr); err != nil {
 		return fmt.Errorf("invalid --daily-quota: %w", err)
+	}
+	if cfg.AccountDailyQuotaBytes, err = relay.ParseByteSize(accountDailyQuotaStr); err != nil {
+		return fmt.Errorf("invalid --account-daily-quota: %w", err)
 	}
 	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
 		return fmt.Errorf("invalid --rate: %w", err)

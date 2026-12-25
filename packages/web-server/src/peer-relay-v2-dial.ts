@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
+import type { ServerResponse } from "node:http";
 import type { WebSocket, RawData } from "ws";
 import {
   encodePingAckPayload,
+  isValidHttpToken,
   MUX_ACK,
   MUX_PING,
   MUX_PONG,
   RelayV2CryptoError,
+  sanitizeHttpHeaderValue,
   type MuxFrame,
   type MuxHeaders,
 } from "./remote-relay-v2/crypto.ts";
@@ -15,6 +18,7 @@ import { RpcError } from "./transport.ts";
 
 export const DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS = 5_000;
 export const DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS = 300;
+export const DEFAULT_FAILOVER_PRIMARY_PREFETCH_DELAY_MS = 1_500;
 export const SUBSTANTIVE_INBOUND_FRAME_BYTES = 1024;
 
 export function resolveDialAttemptTimeoutMs(
@@ -24,6 +28,77 @@ export function resolveDialAttemptTimeoutMs(
 ): number {
   const remainingMs = totalTimeoutMs - (Date.now() - startedAt);
   return Math.max(100, Math.floor(remainingMs / Math.max(1, remainingAttempts)));
+}
+
+/**
+ * Cap the primary dial timeout when sibling failover is configured so a blackholed primary node
+ * leaves at least half of the failover budget for sibling node attempts.
+ */
+export function resolvePrimaryDialTimeoutMs(
+  handshakeTimeoutMs: number,
+  failoverBudgetMs: number,
+  hasFallbackResolver: boolean,
+): number {
+  if (!hasFallbackResolver) return handshakeTimeoutMs;
+  return Math.max(100, Math.min(handshakeTimeoutMs, Math.floor(failoverBudgetMs / 2)));
+}
+
+export function createDelayedFallbackPrefetch(
+  resolveFallbackRelayUrls: ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined,
+  failedRelayUrl: string,
+  primaryTimeoutMs: number,
+): {
+  cancel: () => void;
+  resolveWithin: (maxWaitMs: number) => Promise<readonly string[]>;
+} {
+  let prefetchPromise: Promise<readonly string[]> | undefined;
+  const startFetch = (): Promise<readonly string[]> => {
+    if (!resolveFallbackRelayUrls) return Promise.resolve([]);
+    if (!prefetchPromise) {
+      prefetchPromise = Promise.resolve()
+        .then(() => resolveFallbackRelayUrls(failedRelayUrl))
+        .catch(() => []);
+    }
+    return prefetchPromise;
+  };
+  let delayTimer: NodeJS.Timeout | undefined;
+  if (resolveFallbackRelayUrls) {
+    const prefetchDelayMs = Math.min(
+      DEFAULT_FAILOVER_PRIMARY_PREFETCH_DELAY_MS,
+      Math.max(50, Math.floor(primaryTimeoutMs / 2)),
+    );
+    delayTimer = setTimeout(() => {
+      delayTimer = undefined;
+      void startFetch();
+    }, prefetchDelayMs);
+    delayTimer.unref();
+  }
+  return {
+    cancel: () => {
+      if (delayTimer !== undefined) {
+        clearTimeout(delayTimer);
+        delayTimer = undefined;
+      }
+    },
+    resolveWithin: async (maxWaitMs: number) => {
+      if (delayTimer !== undefined) {
+        clearTimeout(delayTimer);
+        delayTimer = undefined;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([
+          startFetch(),
+          new Promise<readonly string[]>((resolve) => {
+            timer = setTimeout(() => resolve([]), Math.max(50, Math.min(3_000, maxWaitMs)));
+            timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    },
+  };
 }
 
 export const CLOSE_UNAUTHORIZED = 4401;
@@ -77,11 +152,34 @@ export function sanitizeLocalHeaders(
   for (const [rawKey, value] of Object.entries(incoming)) {
     if (value === undefined) continue;
     const key = rawKey.toLowerCase();
+    if (!isValidHttpToken(key)) continue;
     if (HOP_BY_HOP_HEADERS.has(key)) continue;
     if (stripHost && key === "host") continue;
-    out[key] = value;
+    const sanitized = sanitizeHttpHeaderValue(value);
+    if (sanitized === undefined) continue;
+    out[key] = sanitized;
   }
   return out;
+}
+
+export function writeLocalResponseHead(
+  res: ServerResponse,
+  status: number,
+  headers: Record<string, string | string[] | undefined>,
+): boolean {
+  if (res.destroyed || res.writableEnded) return false;
+  try {
+    res.writeHead(status, sanitizeLocalHeaders(headers, false));
+    res.flushHeaders();
+    return true;
+  } catch {
+    if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+      res.writeHead(502, { "content-type": "text/plain" }).end("Invalid remote HTTP response");
+    } else if (!res.destroyed) {
+      res.destroy();
+    }
+    return false;
+  }
 }
 
 export function toHttpPolicyUrl(relayUrl: string): URL {

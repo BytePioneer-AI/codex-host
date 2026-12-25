@@ -48,6 +48,7 @@ import {
   type RelayV2Cipher,
   RelayV2CryptoError,
   RelayV2ReplayRing,
+  truncateWsCloseReason,
   type MuxFrame,
 } from "./remote-relay-v2/crypto.ts";
 import {
@@ -65,6 +66,7 @@ import {
   classifyUnexpectedRelayHttpResponse,
   CLOSE_OFFLINE,
   CLOSE_UNAUTHORIZED,
+  createDelayedFallbackPrefetch,
   DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS,
   DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS,
   isSendableWsCloseCode,
@@ -73,8 +75,10 @@ import {
   RelayV2KeepaliveController,
   resolveDialAttemptTimeoutMs,
   resolvePeerRelayV2DialTransports,
+  resolvePrimaryDialTimeoutMs,
   sanitizeLocalHeaders,
   toHttpPolicyUrl,
+  writeLocalResponseHead,
 } from "./peer-relay-v2-dial.ts";
 import {
   parsePeerUrl,
@@ -595,9 +599,20 @@ export class PeerRelayV2Tunnel {
     let primaryReportedOffline = false;
     let primaryFailoverEligible = true;
     const roundStartedAt = Date.now();
+    const primaryTimeoutMs = resolvePrimaryDialTimeoutMs(
+      this.handshakeTimeoutMs,
+      this.failoverBudgetMs,
+      hasFallbackResolver,
+    );
+    const fallbackPrefetch = createDelayedFallbackPrefetch(
+      this.options.resolveFallbackRelayUrls,
+      this.activeRelayUrl,
+      primaryTimeoutMs,
+    );
     try {
       await this.dialRelayWithTransports(this.activeRelayUrl, {
         deferDropOnOffline: hasFallbackResolver,
+        timeoutMs: primaryTimeoutMs,
         onOfflineClose: () => {
           primaryReportedOffline = true;
         },
@@ -605,6 +620,7 @@ export class PeerRelayV2Tunnel {
           primaryFailoverEligible = eligible;
         },
       });
+      fallbackPrefetch.cancel();
       return;
     } catch (primaryErr) {
       if (
@@ -614,6 +630,7 @@ export class PeerRelayV2Tunnel {
         primaryErr instanceof PeerHostPolicyError ||
         !this.options.resolveFallbackRelayUrls
       ) {
+        fallbackPrefetch.cancel();
         if (primaryReportedOffline) {
           this.clearResumeState();
           this.failActiveStreams(
@@ -626,6 +643,7 @@ export class PeerRelayV2Tunnel {
       const deadline = roundStartedAt + this.failoverBudgetMs;
       const remainingBeforeResolve = deadline - Date.now();
       if (remainingBeforeResolve <= 100) {
+        fallbackPrefetch.cancel();
         if (primaryReportedOffline) {
           this.clearResumeState();
           this.failActiveStreams(
@@ -635,29 +653,7 @@ export class PeerRelayV2Tunnel {
         throw primaryErr;
       }
 
-      let candidates: readonly string[];
-      try {
-        let resolveTimer: NodeJS.Timeout | undefined;
-        try {
-          candidates = await Promise.race([
-            this.options.resolveFallbackRelayUrls(this.activeRelayUrl),
-            new Promise<readonly string[]>((resolve) => {
-              resolveTimer = setTimeout(() => resolve([]), Math.min(3_000, remainingBeforeResolve));
-              resolveTimer.unref();
-            }),
-          ]);
-        } finally {
-          if (resolveTimer !== undefined) clearTimeout(resolveTimer);
-        }
-      } catch {
-        if (primaryReportedOffline) {
-          this.clearResumeState();
-          this.failActiveStreams(
-            primaryErr instanceof Error ? primaryErr.message : "Remote peer is offline on Relay v2",
-          );
-        }
-        throw primaryErr;
-      }
+      const candidates = await fallbackPrefetch.resolveWithin(remainingBeforeResolve);
 
       for (const candidateUrl of candidates) {
         if (this.closed || this.authRejected) break;
@@ -1107,16 +1103,18 @@ export class PeerRelayV2Tunnel {
       }
 
       const rawBuf = rawDataToBuffer(data);
+      let stage = "decrypt";
       let frame: MuxFrame;
       try {
         frame = cipher.decryptMuxFrame(rawBuf);
+        stage = "frame";
+        this.handleInboundMuxFrame(ws, frame);
       } catch {
         this.clearResumeState();
-        this.failActiveStreams("Relay v2 decrypt error");
-        ws.close(4400, "decrypt error");
+        this.failActiveStreams(`Relay v2 ${stage} error`);
+        ws.close(4400, `${stage} error`);
         return;
       }
-      this.handleInboundMuxFrame(ws, frame);
       this.keepalive.noteInboundTraffic(ws, frame, rawBuf.length);
       if (
         this.tunnelSessionId &&
@@ -1203,8 +1201,9 @@ export class PeerRelayV2Tunnel {
         const entry = this.httpStreams.get(frame.streamId);
         if (!entry || entry.finished || entry.headersSent) return;
         entry.headersSent = true;
-        entry.res.writeHead(frame.head.status, sanitizeLocalHeaders(frame.head.headers, false));
-        entry.res.flushHeaders();
+        if (writeLocalResponseHead(entry.res, frame.head.status, frame.head.headers)) return;
+        entry.finished = true;
+        this.httpStreams.delete(frame.streamId);
         return;
       }
       case MUX_HTTP_RES_BODY: {
@@ -1272,8 +1271,9 @@ export class PeerRelayV2Tunnel {
         const assembled = entry.rxAssembler.push(frame);
         if (assembled.status === "incomplete") return;
         if (assembled.status === "error") {
+          const reason = truncateWsCloseReason(assembled.reason);
           if (entry.ws.readyState === WebSocket.OPEN) {
-            entry.ws.close(assembled.closeCode, assembled.reason.slice(0, 123));
+            entry.ws.close(assembled.closeCode, reason);
           } else {
             entry.closed = true;
             this.wsStreams.delete(frame.streamId);
@@ -1282,7 +1282,7 @@ export class PeerRelayV2Tunnel {
               type: MUX_WS_CLOSE,
               streamId: frame.streamId,
               code: isSendableWsCloseCode(assembled.closeCode) ? assembled.closeCode : 1002,
-              reason: assembled.reason.slice(0, 123),
+              reason,
             });
           }
           return;
@@ -1302,7 +1302,7 @@ export class PeerRelayV2Tunnel {
         this.wsStreams.delete(frame.streamId);
         if (entry.ws.readyState === WebSocket.OPEN) {
           if (isSendableWsCloseCode(frame.code)) {
-            entry.ws.close(frame.code, frame.reason.slice(0, 123));
+            entry.ws.close(frame.code, truncateWsCloseReason(frame.reason));
           } else {
             entry.ws.close();
           }
@@ -1530,7 +1530,7 @@ export class PeerRelayV2Tunnel {
           type: MUX_WS_CLOSE,
           streamId,
           code: isSendableWsCloseCode(code) ? code : 1000,
-          reason: reason.toString("utf8").slice(0, 123),
+          reason: truncateWsCloseReason(reason.toString("utf8")),
         });
       });
 

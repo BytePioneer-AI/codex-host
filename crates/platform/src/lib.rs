@@ -83,12 +83,16 @@ pub use process_identity::{
     observe_process_identity, process_identity, process_instance,
 };
 mod desktop_shell_runtime;
+mod process_supervision;
+mod process_termination;
+mod process_tree;
+mod system_fonts;
 pub use desktop_shell_runtime::{
     DesktopShellRuntimeManifest, RUNTIME_CACHE_DIR_ENV, RUNTIME_INSTALL_LOCK_FILE,
     RUNTIME_MANIFEST_RELATIVE, RUNTIME_READY_FILE, current_runtime_target, runtime_cache_root,
 };
-mod process_supervision;
-mod process_termination;
+pub use process_tree::{process_tree, terminate_process_tree};
+pub use system_fonts::{list_system_font_families, normalize_font_families};
 mod proxy_environment;
 #[cfg(target_os = "macos")]
 mod system_proxy;
@@ -104,6 +108,7 @@ mod windows_process;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_proxy;
+mod windows_shortcut_path;
 #[cfg(all(target_os = "windows", feature = "windows-task-dialog"))]
 #[allow(unsafe_code)]
 mod windows_task_dialog;
@@ -176,6 +181,11 @@ pub use system_proxy::{SystemProxySettings, system_proxy_settings};
 pub use windows_desktop::{resume_packaged_application, taskbar_shortcut::WindowsTaskbarShortcut};
 #[cfg(target_os = "windows")]
 pub use windows_installer::shutdown_processes_for_executables;
+#[cfg(target_os = "windows")]
+pub use windows_shortcut_path::{
+    is_npm_platform_package_path, windows_shortcut_working_directory,
+    windows_working_directory_matches,
+};
 #[cfg(all(target_os = "windows", feature = "windows-task-dialog"))]
 pub use windows_task_dialog::{RunningDesktopChoice, prompt_running_desktop};
 #[cfg(target_os = "windows")]

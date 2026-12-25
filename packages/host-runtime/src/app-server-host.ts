@@ -738,6 +738,9 @@ export interface AppServerHostOptions {
     runPinnedList(read: () => Promise<void>): Promise<void>;
     listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null;
     projectSectionPlacements(placements: StoredSectionPlacementV1[]): StoredSectionPlacementV1[];
+    findInMemoryExternalThread?(
+      threadId: string,
+    ): Pick<StoredThreadRecordV1, "harnessId" | "roleSnapshot"> | undefined;
   };
   /** In-process SSH fronts send external Delegations to the same owner as GUI requests. */
   sharedDelegation?: DelegationControlRegistration;
@@ -1489,8 +1492,7 @@ export class AppServerHost {
   readonly #schedules: ScheduleEngine;
   readonly #ownsSchedules: boolean;
   readonly #closeSchedules: () => void;
-  readonly #uiCards: uiCardsBridge.UiCardsService;
-  readonly #closeUiCards: () => void;
+  readonly #uiCardsHost: uiCardsBridge.HostUiCardsBinding;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -1622,6 +1624,7 @@ export class AppServerHost {
     this.#externalSteering = new ExternalTurnSteering(options.externalSteerTimeoutMs, {
       sharedHarnessDisabled: (thread) => this.#sharedHarnessDisabled(thread.harnessId),
       hasActiveAdapter: (thread) => this.#externalAdapters.has(thread.harnessId),
+      isManualCompactionTurn: (t, id) => this.#manualCompactionTurns.get(t) === id,
     });
     this.#modelPrices = options.modelPrices ?? new ModelPriceCatalog();
     this.#observedSessionUsage = new ObservedSessionUsage(
@@ -1734,10 +1737,7 @@ export class AppServerHost {
       onNativeTurnStart: () => this.#options.productTelemetry?.recordHarness("codex"),
       onNativeDirectInput: (threadId) => this.#groups.clearStickyReply(threadId),
       onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
-      onNativeThreadArchived: (threadId) =>
-        uiCardsBridge.expireArchivedThreadUiCards(this.#uiCards, threadId, (e) =>
-          this.#diagnose(e),
-        ),
+      onNativeThreadArchived: (threadId) => this.#uiCardsHost.expireArchived(threadId),
       ...(this.#options.externalOnly
         ? {
             native: {
@@ -2161,7 +2161,9 @@ export class AppServerHost {
         for (const threadId of threadIds) {
           const parsedThreadId = hostThreadIdSchema.safeParse(threadId);
           if (!parsedThreadId.success) continue;
-          const record = await this.#repository.findSummary(threadId);
+          const record =
+            (await this.#repository.findSummary(threadId)) ??
+            sharedStoreOwner.findInMemoryExternalThread?.(threadId);
           if (record) {
             entries.set(threadId, {
               threadId: parsedThreadId.data,
@@ -2313,8 +2315,7 @@ export class AppServerHost {
     this.#schedules = aux.schedules.engine;
     this.#ownsSchedules = aux.schedules.owns;
     this.#closeSchedules = aux.schedules.close;
-    this.#uiCards = aux.uiCards.service;
-    this.#closeUiCards = aux.uiCards.close;
+    this.#uiCardsHost = aux.uiCards;
     let suppressDelegationNotification: DelegationTurnNotificationFilter | undefined;
     this.clientEvents.setTurnNotificationClassifier((threadId, turnId, status) => {
       const group = this.#groups.classifyTurnNotification(threadId, turnId);
@@ -2434,7 +2435,7 @@ export class AppServerHost {
               groups: this.#groups,
               waitForPlugins: () => this.#waitForPlugins(),
               schedules: this.#schedules,
-              uiCards: this.#uiCards,
+              uiCards: this.#uiCardsHost.service,
               repository: this.#repository,
               delegationCoordinator: this.#delegationCoordinator,
               activeNativeThreadIds: () =>
@@ -2658,7 +2659,7 @@ export class AppServerHost {
         requestParams: requestObject,
         groups: this.#groups,
         schedules: this.#schedules,
-        uiCards: this.#uiCards,
+        uiCards: this.#uiCardsHost.service,
         writeJson: (value) => this.#writer.json(value),
         diagnose: (error) => this.#diagnose(error),
       }),
@@ -2891,7 +2892,7 @@ export class AppServerHost {
     return this.#schedules;
   }
   get uiCards(): uiCardsBridge.UiCardsService {
-    return this.#uiCards;
+    return this.#uiCardsHost.service;
   }
 
   /** True while a schedule-originated Turn is executing on `threadId`. */
@@ -2916,7 +2917,7 @@ export class AppServerHost {
   async #closeOfficialRuntime(): Promise<void> {
     this.#remoteGroupMembers.close();
     this.#closeSchedules();
-    this.#closeUiCards();
+    this.#uiCardsHost.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
     this.#unsubscribeRoleLookup?.();
@@ -3436,6 +3437,9 @@ export class AppServerHost {
       runPinnedList: (read) => this.#runSectionOperation(read),
       listRuntimeState: (threadId) => this.#listRuntimeState(threadId),
       projectSectionPlacements: (placements) => this.#sectionDefinitions.project(placements),
+      findInMemoryExternalThread: (threadId) =>
+        this.#externalPrewarms.getSuspended(threadId)?.record ??
+        this.#externalRuntime.get(threadId)?.record,
     };
   }
 
@@ -3509,7 +3513,7 @@ export class AppServerHost {
     await uiCardsBridge.cleanupDeletedThreadPersistence({
       threadId,
       repository: this.#repository,
-      uiCards: this.#uiCards,
+      uiCards: this.#uiCardsHost.service,
       diagnose: (error) => this.#diagnose(error),
     });
     this.#treeWatch.forget(threadId);
@@ -5389,9 +5393,7 @@ export class AppServerHost {
         this.#clearOfficialBlockingRequestsForThread(closedThreadId);
       }
     }
-    uiCardsBridge.observeOfficialArchivedUiCards(forwarded.method, params, this.#uiCards, (e) =>
-      this.#diagnose(e),
-    );
+    this.#uiCardsHost.observeOfficialArchived(forwarded.method, params);
     if (
       forwarded.method === "item/tool/requestUserInput" &&
       typeof forwarded.id === "string" &&
@@ -5831,7 +5833,8 @@ export class AppServerHost {
   }
 
   async #hasLocalThread(threadId: string): Promise<boolean> {
-    if (this.#externalRuntime.get(threadId)) return true;
+    if (this.#externalRuntime.get(threadId) || this.#externalPrewarms.isSuspended(threadId))
+      return true;
     const parsed = hostThreadIdSchema.safeParse(threadId);
     if (parsed.success && (await this.#repository.find(parsed.data)) !== null) return true;
     return this.#hasLocalNativeThread(threadId);
@@ -6936,18 +6939,14 @@ export class AppServerHost {
     origin: HostRequestOrigin,
   ): Promise<void> {
     const { roleSlug: _slug, developerInstructions, ...params } = requestObject(request);
-    const roleDevInstructions =
-      typeof developerInstructions === "string" && developerInstructions
-        ? `${developerInstructions}\n\n${roleInstructions(role)}`
-        : roleInstructions(role);
     const nativeParams = {
       ...params,
-      developerInstructions:
-        origin === "client" || this.#options.externalOnly === true
-          ? uiCardsBridge.appendUiCardsDeveloperInstructions(roleDevInstructions, {
-              environment: this.#options.environment,
-            })
-          : roleDevInstructions,
+      developerInstructions: uiCardsBridge.roleThreadDeveloperInstructions(
+        developerInstructions,
+        roleInstructions(role),
+        origin === "client" || this.#options.externalOnly === true,
+        this.#options.environment,
+      ),
     };
     let started: JsonObject;
     if (origin === "client") {
@@ -9387,11 +9386,7 @@ export class AppServerHost {
     });
     if (archived) {
       if (location.thread) this.#externalRuntime.idleRelease.releaseArchived(location.thread);
-      void uiCardsBridge.expireArchivedThreadUiCards(
-        this.#uiCards,
-        updated.record.hostThreadId,
-        (e) => this.#diagnose(e),
-      );
+      void this.#uiCardsHost.expireArchived(updated.record.hostThreadId);
     }
   }
 
@@ -10232,12 +10227,16 @@ export class AppServerHost {
       const shared = includeRoleSnapshots
         ? undefined
         : await this.#options.sharedThreads?.ownership(params.data.threadIds, requireComplete);
+      const findRecord = async (threadId: HostThreadId) =>
+        (await this.#repository.find(threadId)) ??
+        this.#externalPrewarms.getSuspended(threadId)?.record ??
+        this.#externalRuntime.get(threadId)?.record;
       const threads = await Promise.all(
         params.data.threadIds.map(async (threadId) => {
           if (includeRoleSnapshots) {
             const sharedEntry = sharedDetails?.get(threadId);
             if (sharedEntry?.owner === "external") return sharedEntry;
-            const record = await this.#repository.find(threadId);
+            const record = await findRecord(threadId);
             if (record) {
               return {
                 threadId,
@@ -10259,7 +10258,7 @@ export class AppServerHost {
           const sharedHarness = shared?.get(threadId);
           if (sharedHarness)
             return { threadId, owner: "external" as const, harnessId: sharedHarness };
-          const record = await this.#repository.find(threadId);
+          const record = await findRecord(threadId);
           return record
             ? { threadId, owner: "external" as const, harnessId: record.harnessId }
             : { threadId, owner: "codex" as const };
@@ -12976,13 +12975,11 @@ export class AppServerHost {
       }
       const injected = beforeGroupStart
         ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
-        : uiCardsBridge.withFirstTurnUiCardsInjectedText(
+        : uiCardsBridge.externalFirstTurnUiCardsText(
             stored,
             await this.#rewriteExternalDelegationMentions(text),
-            {
-              injectUiCards: this.#options.externalOnly === true ? undefined : false,
-              environment: this.#options.environment,
-            },
+            this.#options.externalOnly === true,
+            this.#options.environment,
           );
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
@@ -14031,15 +14028,12 @@ export class AppServerHost {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
       const stored = await this.#repository.find(thread.id);
-      const allowUiCardsPrompt = publishInput === true || this.#options.externalOnly === true;
-      const injected = uiCardsBridge.withFirstTurnUiCardsInjectedText(
+      const injected = uiCardsBridge.externalFirstTurnUiCardsText(
         stored,
         await this.#rewriteExternalDelegationMentions(text),
-        {
-          hideInput,
-          injectUiCards: allowUiCardsPrompt ? undefined : false,
-          environment: this.#options.environment,
-        },
+        publishInput === true || this.#options.externalOnly === true,
+        this.#options.environment,
+        hideInput,
       );
       await this.#drainPendingAutonomousOutputs(thread);
       if (
@@ -15623,12 +15617,13 @@ export class AppServerHost {
     return thread.usageMeter.observeTurn(event);
   }
 
-  /**
-   * Desktop restores a plan only from turn/plan/updated, never from Thread history. Only a
-   * Harness whose plan outlives its Turn gets it replayed; other plans stay with their Turn.
-   */
+  /** On reconnect Desktop needs the active plan again. Only persistent plans outlive a Turn. */
   async #replayExternalPlan(thread: ExternalThread): Promise<void> {
-    if (thread.session.capabilities.persistentPlan !== true) return;
+    if (
+      thread.session.capabilities.persistentPlan !== true &&
+      (!thread.activeTurnId || thread.livePlan?.turnId !== thread.activeTurnId)
+    )
+      return;
     const update = thread.livePlan
       ? { method: "turn/plan/updated", params: thread.livePlan }
       : historicalPlanUpdate(

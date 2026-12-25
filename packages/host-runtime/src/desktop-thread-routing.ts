@@ -102,7 +102,11 @@ export interface DesktopThreadRoutingHost {
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean; cwd?: string },
+    options?: {
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+      recreateEmptySessionOnNotFound?: boolean;
+    },
   ): Promise<ExternalThreadResolution>;
   replayExternalSteer(request: JsonRpcRequest, threadId: string): Promise<boolean>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
@@ -859,12 +863,14 @@ export class DesktopThreadRouting {
         params.cwd.length > 0
           ? params.cwd
           : undefined;
+      // Reading or resuming a never-run Thread rebuilds its Native Session instead of reporting
+      // the missing Session forever, as a group wake does. Nothing was persisted in it.
       const resolution =
         typeof params.threadId === "string"
-          ? await this.#host.resolveExternalThread(
-              params.threadId,
-              requestedCwd ? { cwd: requestedCwd } : undefined,
-            )
+          ? await this.#host.resolveExternalThread(params.threadId, {
+              recreateEmptySessionOnNotFound: true,
+              ...(requestedCwd ? { cwd: requestedCwd } : {}),
+            })
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, resolution)) return true;
       if (resolution.kind === "external") {

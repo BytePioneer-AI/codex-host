@@ -414,7 +414,9 @@ internal class PinnedWebResourceLoader(
             val result = LinkedHashMap<String, String>(grouped.size)
             for ((lower, values) in grouped) {
                 val canonical = canonicalNames[lower] ?: continue
-                result[canonical] = values.joinToString(", ")
+                // RFC 9110 §5.3 forbids comma-joining Set-Cookie (Expires contains commas), and
+                // WebResourceResponse.responseHeaders is a single-value-per-name Map<String, String>.
+                result[canonical] = if (lower == "set-cookie") values.first() else values.joinToString(", ")
             }
             return result
         }

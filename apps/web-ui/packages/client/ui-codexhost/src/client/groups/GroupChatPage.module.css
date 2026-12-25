@@ -909,7 +909,7 @@
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: grab;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
@@ -1670,7 +1670,8 @@
 .userBubble {
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
   padding: 10px 16px;
-  border-radius: var(--dsw-radius-xl, 16px);
+  border-radius: var(--dsw-radius-user-bubble, 22px);
+  corner-shape: round;
   background: var(--dsw-specific-bubble);
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsh-content-font-size, 14px);
@@ -1693,7 +1694,8 @@
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.76), 88%);
   min-width: 0;
   padding: 10px 14px;
-  border-radius: var(--dsw-radius-xl, 16px);
+  border-radius: var(--dsw-radius-user-bubble, 22px);
+  corner-shape: round;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
@@ -4084,7 +4086,7 @@
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: grab;
   touch-action: manipulation;
   -webkit-app-region: no-drag;
   -webkit-tap-highlight-color: transparent;

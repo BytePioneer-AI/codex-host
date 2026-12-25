@@ -702,4 +702,101 @@ describe("PeerRelayV2Tunnel resilience & fake-online fixes", () => {
     await until(() => sawResumeHello && managedTunnel.connected, 4_000);
     assert.deepEqual(changedHostIds, [client.hostId, client.hostId]);
   });
+
+  it("sanitizes malformed remote HTTP response headers and rejects out-of-range status codes without crashing the tunnel", async (t) => {
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    t.after(() => wss.close());
+    await once(wss, "listening");
+    const relayUrl = `http://127.0.0.1:${String((wss.address() as { port: number }).port)}`;
+
+    let closedCode: number | undefined;
+    wss.on("connection", (ws) => {
+      let cipher: RelayV2Cipher | undefined;
+      ws.send(JSON.stringify({ type: "paired" }));
+      ws.on("message", (data, isBinary) => {
+        if (!isBinary) return;
+        const buf = rawToBuffer(data);
+        if (!cipher) {
+          const hs = completeServerHandshake({
+            clientHelloFrame: buf,
+            hostId: TEST_HOST_ID,
+            pskCandidates: [TEST_TOKEN],
+            appVersion: "0.56.1",
+          });
+          cipher = hs.cipher;
+          ws.send(hs.serverHelloFrame, { binary: true });
+          return;
+        }
+        const frame = cipher.decryptMuxFrame(buf);
+        if (frame.type !== MUX_HTTP_REQ_HEAD) return;
+        if (frame.head.path === "/api/bad-headers") {
+          ws.send(
+            cipher.encryptMuxFrame({
+              type: MUX_HTTP_RES_HEAD,
+              streamId: frame.streamId,
+              head: {
+                status: 200,
+                headers: {
+                  "bad header": "oops",
+                  "x-non-latin1": "非法值",
+                  "x-ok": "preserved",
+                },
+              },
+            }),
+            { binary: true },
+          );
+          ws.send(
+            cipher.encryptMuxFrame({
+              type: MUX_HTTP_RES_BODY,
+              streamId: frame.streamId,
+              chunk: Buffer.from("clean-body", "utf8"),
+            }),
+            { binary: true },
+          );
+          ws.send(cipher.encryptMuxFrame({ type: MUX_HTTP_RES_END, streamId: frame.streamId }), {
+            binary: true,
+          });
+          return;
+        }
+        if (frame.head.path === "/api/bad-status") {
+          ws.send(
+            cipher.encryptMuxFrame({
+              type: MUX_HTTP_RES_HEAD,
+              streamId: frame.streamId,
+              head: { status: 9999, headers: {} },
+            }),
+            { binary: true },
+          );
+        }
+      });
+      ws.once("close", (code) => {
+        closedCode = code;
+      });
+    });
+
+    const tunnel = new PeerRelayV2Tunnel({
+      relayUrl,
+      hostId: TEST_HOST_ID,
+      token: TEST_TOKEN,
+      allowLoopback: true,
+      resumeGraceMs: 0,
+      keepaliveIntervalMs: 0,
+      env: {},
+    });
+    t.after(() => tunnel.close());
+
+    const localPort = await tunnel.ensureConnected();
+
+    // 1) Invalid response header names & non-Latin-1 values are stripped cleanly instead of throwing inside writeHead.
+    const okRes = await fetch(`http://127.0.0.1:${String(localPort)}/api/bad-headers`);
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get("x-ok"), "preserved");
+    assert.equal(okRes.headers.get("x-non-latin1"), null);
+    assert.equal(await okRes.text(), "clean-body");
+
+    // 2) Out-of-range HTTP status code fails the stream cleanly with 502 and closes the malformed relay session with 4400.
+    const badRes = await fetch(`http://127.0.0.1:${String(localPort)}/api/bad-status`);
+    assert.equal(badRes.status, 502);
+    await until(() => closedCode === 4400);
+  });
 });

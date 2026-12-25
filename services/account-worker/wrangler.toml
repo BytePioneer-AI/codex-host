@@ -1,0 +1,24 @@
+name = "codexhost-account"
+main = "src/index.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[[routes]]
+pattern = "account.chost.dev"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "codexhost-account"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "SYNC_BUCKET"
+bucket_name = "codexhost-account-sync"
+
+[vars]
+ACCOUNT_ISSUER = "https://account.chost.dev"
+RELAY_AUDIENCE = "codexhost-relay-v2"
+SYNC_QUOTA_BYTES = "104857600"
+ALLOW_DEV_AUTH = "false"

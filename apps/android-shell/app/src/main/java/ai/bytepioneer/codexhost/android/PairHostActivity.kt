@@ -1,6 +1,8 @@
 package ai.bytepioneer.codexhost.android
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
@@ -118,7 +120,7 @@ internal class PairHostActivity : NativeActivity() {
             showTab(false)
         }
 
-        val scan = savedInstanceState?.getBoolean(SCAN_MODE) ?: true
+        val scan = savedInstanceState?.getBoolean(SCAN_MODE) ?: !intent.getBooleanExtra(EXTRA_START_MANUAL, false)
         showTab(scan)
         if (scan && savedInstanceState == null && !hasCameraPermission()) {
             cameraPermission.launch(Manifest.permission.CAMERA)
@@ -199,18 +201,51 @@ internal class PairHostActivity : NativeActivity() {
         lifecycleScope.launch {
             try {
                 if (link.isRelayV2) {
-                    val profile = store.profileFor(link)
-                    store.save(profile, link.token)
-                    token.text?.clear()
-                    address.text?.clear()
-                    startActivity(SessionWebActivity.intent(this@PairHostActivity, profile.id))
-                    finish()
+                    when (val plan = store.prepareRelayV2Pairing(link)) {
+                        is RelayV2PairingPlan.SaveImmediately -> {
+                            store.save(plan.profile, plan.token)
+                            OnboardingPrefs.markCompleted(this@PairHostActivity)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(SessionWebActivity.intent(this@PairHostActivity, plan.profile.id))
+                            finish()
+                        }
+                        is RelayV2PairingPlan.StageUntilVerified -> {
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.stagedRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.existingProfile.id,
+                                    relayV2 = plan.relayV2,
+                                    token = plan.token,
+                                ),
+                            )
+                            finish()
+                        }
+                        is RelayV2PairingPlan.SaveWithDeferredCleanup -> {
+                            store.save(plan.newProfile, plan.token)
+                            OnboardingPrefs.markCompleted(this@PairHostActivity)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.deferredCleanupRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.newProfile.id,
+                                    hostId = plan.newProfile.relayV2?.hostId.orEmpty(),
+                                    supersededProfileIds = plan.supersededProfileIds,
+                                ),
+                            )
+                            finish()
+                        }
+                    }
                     return@launch
                 }
                 when (val result = withContext(Dispatchers.IO) { AuthSessionClient().login(link.origin, link.token) }) {
                     is AuthResult.Authenticated -> {
                         val profile = store.profileFor(link)
                         store.save(profile, link.token)
+                        OnboardingPrefs.markCompleted(this@PairHostActivity)
                         if (BrowserBoundary.supportsMultiProfile()) {
                             BrowserBoundary.initialize(uiExecutor)
                             if (!BrowserBoundary.setCookie(profile.id, link.origin, result.setCookie)) {
@@ -253,5 +288,9 @@ internal class PairHostActivity : NativeActivity() {
     companion object {
         const val EXTRA_ORIGIN = "origin"
         private const val SCAN_MODE = "scanMode"
+        private const val EXTRA_START_MANUAL = "startManual"
+
+        fun intent(context: Context, startInManualMode: Boolean = false): Intent =
+            Intent(context, PairHostActivity::class.java).putExtra(EXTRA_START_MANUAL, startInManualMode)
     }
 }

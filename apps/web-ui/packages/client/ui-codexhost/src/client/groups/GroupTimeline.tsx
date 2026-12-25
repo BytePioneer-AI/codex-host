@@ -37,7 +37,7 @@ import {
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
-import type { GroupAttachmentImageSource } from "./attachment-images.ts";
+import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -452,6 +452,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const openPreviewInGallery = useCallback((image: GroupPreviewImageState): void => {
     const rpcSource = image.rpcSource;
     const directUrl = rpcSource !== undefined ? undefined : image.url;
+    const rpcPeeked = rpcSource !== undefined ? peekGroupAttachmentImage(rpcSource) : undefined;
     const fallbackKey =
       image.galleryKey ??
       (rpcSource !== undefined
@@ -470,11 +471,12 @@ export const GroupTimeline = memo(function GroupTimeline({
       returnFocusTarget: image.returnFocusTarget,
       fallbackEntry: {
         key: fallbackKey,
-        src: directUrl ?? "",
+        src: directUrl ?? rpcPeeked ?? "",
         alt: image.name,
         fileName: image.name,
         filePath: image.filePath,
-        loadUrl: rpcSource !== undefined ? () => leaseGroupAttachmentImage(rpcSource) : undefined,
+        loadOriginal:
+          rpcSource !== undefined ? () => leaseGroupAttachmentImage(rpcSource) : undefined,
         returnFocusTarget: image.returnFocusTarget,
       },
     });

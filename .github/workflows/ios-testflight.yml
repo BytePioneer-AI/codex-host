@@ -130,7 +130,7 @@ jobs:
               CHANGED_FILES=$(git show -m --first-parent --name-only --pretty="" "$HEAD_SHA")
             fi
 
-            if printf '%s\n' "$CHANGED_FILES" | grep -E '^apps/ios-shell/(App/|Core/|project\.yml$)' >/dev/null; then
+            if printf '%s\n' "$CHANGED_FILES" | grep -E '^apps/ios-shell/(App/|Core/|LiveActivityExtension/|Shared/|project\.yml$)' >/dev/null; then
               IOS_SOURCE_CHANGED="true"
             fi
           fi
@@ -249,6 +249,31 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
+
+          # Archiving with CODE_SIGNING_ALLOWED=NO skips ProcessProductPackaging,
+          # so stamp the target entitlements onto the archived app bundle before
+          # exportArchive re-signs it with App Store Connect cloud signing.
+          ARCHIVE_APP_PATH="${ARCHIVE_PATH}/Products/Applications/CodexHost.app"
+          ARCHIVE_EXTENSION_PATH="${ARCHIVE_APP_PATH}/PlugIns/CodexHostLiveActivity.appex"
+          ENTITLEMENTS_PATH="apps/ios-shell/App/Resources/CodexHost.entitlements"
+
+          codesign --force --sign "-" "$ARCHIVE_EXTENSION_PATH"
+          codesign --force --sign "-" --entitlements "$ENTITLEMENTS_PATH" "$ARCHIVE_APP_PATH"
+
+          python3 - "$ARCHIVE_APP_PATH" <<'PY'
+          import plistlib, subprocess, sys
+          raw = subprocess.check_output(
+              ["codesign", "-d", "--entitlements", "-", "--xml", sys.argv[1]],
+              stderr=subprocess.DEVNULL,
+          )
+          entitlements = plistlib.loads(raw)
+          aps_env = entitlements.get("aps-environment")
+          if aps_env != "production":
+              raise SystemExit(
+                  f"Expected aps-environment=production in archive entitlements, got: {aps_env!r}"
+              )
+          print(f"Verified archive entitlements: aps-environment={aps_env}")
+          PY
 
           xcodebuild -exportArchive \
             -archivePath "$ARCHIVE_PATH" \

@@ -200,6 +200,7 @@ describe("WorkBuddy command invocation", () => {
       WORKBUDDY_CONFIG_DIR: "/Users/test/.workbuddy-ai",
       ELECTRON_RUN_AS_NODE: "1",
       DISABLE_AUTOUPDATER: "1",
+      CODEBUDDY_INCLUDE_TOPIC_MESSAGE: "1",
     });
     expect(invocation.environment).not.toHaveProperty("CODEBUDDY_HOST");
     expect(invocation.environment).not.toHaveProperty("WORKBUDDY_DATA_FOLDER_NAME");
@@ -222,6 +223,96 @@ describe("WorkBuddy command invocation", () => {
     });
 
     expect(invocation.environment.ACC_PRODUCT_CONFIG_PATH).toBe(productConfigPath);
+  });
+
+  it("forwards the newest WorkBuddy 5.13 account snapshot from product-snapshots", () => {
+    const root = "/Users/test/.workbuddy-ai";
+    const directory = `${root}/product-snapshots`;
+    const older = `${directory}/acc-product-config-v3-20261201.json`;
+    const newer = `${directory}/acc-product-config-v3-20261224.json`;
+    const snapshotMetadata = (mtimeMs: number) => ({ ...productConfigMetadata(), mtimeMs });
+    const invocation = workBuddyInvocation({ HOME: "/Users/test" }, true, {
+      platform: "darwin",
+      readProduct: internationalRelease,
+      isExecutable: isBundledExecutable,
+      readDirectory: (candidate: string) => {
+        expect(candidate).toBe(directory);
+        return [
+          "acc-product-config-v3-20261201.json",
+          "acc-product-config-v3-20261224.json",
+          "notes.json",
+        ];
+      },
+      lstat: (candidate: string) => {
+        if (candidate === older) return snapshotMetadata(100);
+        if (candidate === newer) return snapshotMetadata(200);
+        if (candidate === directory || candidate === root) return productConfigDirectoryMetadata();
+        throw new Error("ENOENT");
+      },
+      getuid: () => 501,
+      readText: internationalSnapshot,
+    });
+
+    expect(invocation.environment.ACC_PRODUCT_CONFIG_PATH).toBe(newer);
+  });
+
+  it.each([
+    ["a newer account snapshot", 100, 200, "snapshot"],
+    ["a newer legacy cache snapshot", 300, 200, "legacy"],
+  ] as const)(
+    "orders the legacy cache snapshot and product-snapshots by modification time (%s)",
+    (_name, legacyMtime, snapshotMtime, expected) => {
+      const root = "/Users/test/.workbuddy-ai";
+      const legacy = `${root}/cache/acc-product-config-v3.json`;
+      const snapshot = `${root}/product-snapshots/acc-product-config-v3-1.json`;
+      const snapshotMetadata = (mtimeMs: number) => ({ ...productConfigMetadata(), mtimeMs });
+      const invocation = workBuddyInvocation({ HOME: "/Users/test" }, true, {
+        platform: "darwin",
+        readProduct: internationalRelease,
+        isExecutable: isBundledExecutable,
+        readDirectory: () => ["acc-product-config-v3-1.json"],
+        lstat: (candidate: string) => {
+          if (candidate === legacy) return snapshotMetadata(legacyMtime);
+          if (candidate === snapshot) return snapshotMetadata(snapshotMtime);
+          if (
+            candidate === root ||
+            candidate === `${root}/cache` ||
+            candidate === `${root}/product-snapshots`
+          )
+            return productConfigDirectoryMetadata();
+          throw new Error("ENOENT");
+        },
+        getuid: () => 501,
+        readText: internationalSnapshot,
+      });
+
+      expect(invocation.environment.ACC_PRODUCT_CONFIG_PATH).toBe(
+        expected === "snapshot" ? snapshot : legacy,
+      );
+    },
+  );
+
+  it("rejects a foreign product snapshot under product-snapshots", () => {
+    const root = "/Users/test/.workbuddy-ai";
+    const directory = `${root}/product-snapshots`;
+    const snapshot = `${directory}/acc-product-config-v3-1.json`;
+    expect(() =>
+      workBuddyInvocation({ HOME: "/Users/test" }, true, {
+        platform: "darwin",
+        readProduct: internationalRelease,
+        isExecutable: isBundledExecutable,
+        readDirectory: () => ["acc-product-config-v3-1.json"],
+        lstat: (candidate: string) => {
+          if (candidate === snapshot) return { ...productConfigMetadata(), mtimeMs: 1 };
+          if (candidate === directory || candidate === root)
+            return productConfigDirectoryMetadata();
+          throw new Error("ENOENT");
+        },
+        getuid: () => 501,
+        readText: () =>
+          JSON.stringify({ dataFolderName: ".workbuddy", endpoint: "https://www.workbuddy.cn" }),
+      }),
+    ).toThrow("The product snapshot in this WorkBuddy root declares WorkBuddy CN, not WorkBuddy");
   });
 
   it("forwards the Linux product snapshot from the app data root", () => {
@@ -409,6 +500,7 @@ describe("WorkBuddy command invocation", () => {
       WORKBUDDY_CONFIG_DIR: "/custom/workbuddy-root",
     });
     expect(invocation.environment).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+    expect(invocation.environment).not.toHaveProperty("CODEBUDDY_INCLUDE_TOPIC_MESSAGE");
   });
 
   it("does not infer a private product snapshot for an explicit command", () => {

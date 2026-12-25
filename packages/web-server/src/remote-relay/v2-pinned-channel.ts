@@ -10,9 +10,13 @@
 import type { AccessTokenStore } from "../access-tokens.ts";
 import type { WebRelayKind, WebRelayProtocol, WebRelayState } from "@codexhost/shared-contracts";
 import type { relayIdentity } from "./identity.ts";
-import { OFFICIAL_RELAY_V2_URL } from "./settings.ts";
+import { OFFICIAL_RELAY_V2_URL, OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./settings.ts";
 import type { connectRelayV2, RelayV2ClientHandle } from "../remote-relay-v2/client.ts";
-import type { RelayV2TransportMode } from "../remote-relay-v2/links.ts";
+import {
+  formatRelayV2AccessUrl,
+  type RelayV2TransportMode,
+  type triggerRelayV2RemoteSelfUpdate,
+} from "../remote-relay-v2/links.ts";
 import {
   normalizeRelayV2NodeUrl,
   probeRelayV2Node,
@@ -32,6 +36,7 @@ export interface RemoteRelayV2Options {
   peerId?: string | undefined;
   accessTokens?: AccessTokenStore | undefined;
   getPskCandidates?: (() => readonly string[]) | undefined;
+  getRelayToken?: (() => string | undefined) | undefined;
   connectV2?: typeof connectRelayV2 | undefined;
   fetchNodes?: RelayV2NodeFetcher | undefined;
   probeNode?: RelayV2NodeProber | undefined;
@@ -41,6 +46,12 @@ export interface RemoteRelayV2Options {
   allDrainingRetryMs?: number | undefined;
   optimizeIntervalMs?: number | undefined;
   optimizeCooldownMs?: number | undefined;
+  fetchLatestVersion?: (() => Promise<string | undefined>) | undefined;
+  latestVersionNow?: (() => number) | undefined;
+  latestVersionTtlMs?: number | undefined;
+  triggerSelfHostedUpdate?: typeof triggerRelayV2RemoteSelfUpdate | undefined;
+  onStateChanged?: (() => void) | undefined;
+  auxiliaryExcludeTtlMs?: number | undefined;
 }
 
 export interface RelaySetConfiguration {
@@ -90,6 +101,8 @@ export interface PendingRelayV2Migration {
   webEntryUrlProvided: boolean;
   handle?: RelayV2ClientHandle | undefined;
   supportsCompactLink?: boolean | undefined;
+  serverVersion?: string | undefined;
+  remoteSelfUpdateSupported?: boolean | undefined;
   state: WebRelayState;
   promotedSession?: number | undefined;
   detachCallbacks?: (() => void) | undefined;
@@ -126,6 +139,7 @@ export interface OfficialV2PinnedChannelDeps {
   readonly getPeerId: () => string | undefined;
   readonly resolveLocalPort: () => number | undefined;
   readonly resolvePskCandidates: () => readonly string[];
+  readonly getRelayToken?: (() => string | undefined) | undefined;
   readonly isOfficialActive: () => boolean;
   readonly getConnectV2: () => typeof connectRelayV2;
   readonly getProbeNode: () => RelayV2NodeProber;
@@ -154,6 +168,29 @@ export function pickOfficialV2FallbackNode(
   if (candidates.length === 0) return undefined;
   const defaultKey = OFFICIAL_RELAY_V2_URL.toLowerCase();
   return candidates.find((node) => node.url.toLowerCase() === defaultKey) ?? candidates[0];
+}
+
+export function buildOfficialConnectedV2State(params: {
+  relayUrl: string;
+  hostId: string;
+  officialNodeUrls: readonly string[];
+  nodeId?: string | undefined;
+  nodeLabel?: string | undefined;
+}): WebRelayState {
+  return {
+    status: "connected",
+    protocol: "v2",
+    url: formatRelayV2AccessUrl({
+      webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+      relayUrl: params.relayUrl,
+      hostId: params.hostId,
+      officialNodeUrls: params.officialNodeUrls,
+    }),
+    hostId: params.hostId,
+    relayUrl: params.relayUrl,
+    ...(params.nodeId && params.nodeId !== "default" ? { nodeId: params.nodeId } : {}),
+    ...(params.nodeLabel ? { nodeLabel: params.nodeLabel } : {}),
+  };
 }
 
 export class OfficialV2PinnedChannel {
@@ -188,6 +225,11 @@ export class OfficialV2PinnedChannel {
     for (const handle of [...this.drainingHandles]) {
       handle.revokeInvalidSessions();
     }
+  }
+
+  refreshAuth(relayToken: string): void {
+    if (!this.deps.isOfficialActive()) return;
+    this.activeSlot?.handle.refreshAuth?.(relayToken);
   }
 
   stop(): void {
@@ -383,6 +425,7 @@ export class OfficialV2PinnedChannel {
       ...(transport !== undefined ? { transport } : {}),
       localPort: this.deps.resolveLocalPort,
       getPskCandidates: this.deps.resolvePskCandidates,
+      ...(this.deps.getRelayToken ? { getRelayToken: this.deps.getRelayToken } : {}),
       onDrained: () => {
         if (handleRef.current) this.drainingHandles.delete(handleRef.current);
       },

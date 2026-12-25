@@ -19,6 +19,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  HARNESS_INSTALLATION_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
@@ -927,4 +928,51 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
+});
+
+it("returns JSON-RPC errors with HTTP 200 for unavailable Harness installation checks", async (t) => {
+  const host = new FakeChChannel();
+  let errorCode = -32077;
+  t.mock.method(host, "request", async () => {
+    throw Object.assign(new Error("Could not check Harness versions"), { code: errorCode });
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (action: string) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: HARNESS_INSTALLATION_METHOD,
+        params: { harnessId: "pi", action },
+      }),
+    });
+
+  for (const code of [-32077, -32078]) {
+    errorCode = code;
+    const reply = await post("check");
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), {
+      error: { code, message: "Could not check Harness versions" },
+    });
+  }
+
+  errorCode = -32077;
+  const updateReply = await post("update");
+  assert.equal(updateReply.status, 400);
+  assert.deepEqual(await updateReply.json(), {
+    error: { code: -32077, message: "Could not check Harness versions" },
+  });
+
+  errorCode = -32602;
+  const invalidReply = await post("check");
+  assert.equal(invalidReply.status, 400);
 });

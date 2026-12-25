@@ -197,7 +197,7 @@ describe("composer Markdown runtime integration", () => {
       expect(root.querySelectorAll("li").length).toBe(2);
       expect(root.querySelector("strong")?.textContent).toBe("Step 1");
       expect(root.querySelector("code")?.textContent).toBe("code");
-      expect(runtime.projection.clipboardText).toBe("# Plan\n\n- **Step 1**\n- `code`");
+      expect(runtime.projection.clipboardText).toBe("# Plan\n\n- **Step 1**\n- `code`\n\n");
 
       expect(runtime.undo()).toBe(true);
       expect(runtime.projection.clipboardText).toBe("");
@@ -231,10 +231,10 @@ describe("composer Markdown runtime integration", () => {
     try {
       runtime.paste("- first\n- inspect");
       const end = runtime.detectText.length;
-      runtime.replaceText({ start: end, end }, " @");
-      const triggerEnd = runtime.detectText.length;
+      runtime.replaceText({ start: end - 1, end: end - 1 }, " @");
+      const triggerStart = runtime.detectText.indexOf("@");
       const inserted = runtime.insertReference(
-        { start: triggerEnd - 1, end: triggerEnd },
+        { start: triggerStart, end: triggerStart + 1 },
         {
           source: "file",
           ref: "src/app.ts",
@@ -246,7 +246,7 @@ describe("composer Markdown runtime integration", () => {
       );
       expect(inserted).toBe(true);
       const { clipboardText, occurrences } = runtime.projection;
-      expect(clipboardText).toBe("- first\n- inspect @src/app.ts ");
+      expect(clipboardText).toBe("- first\n- inspect @src/app.ts \n\n");
       expect(occurrences).toHaveLength(1);
       const chip = occurrences[0]!;
       expect(clipboardText.slice(chip.offset, chip.offset + chip.length)).toBe("@src/app.ts");
@@ -272,7 +272,7 @@ describe("composer Markdown runtime integration", () => {
       const anchors = [...root.querySelectorAll("a")];
       expect(anchors.map((a) => a.getAttribute("href"))).toEqual(["https://example.org"]);
       expect(runtime.projection.clipboardText).toBe(
-        "- Use [$demo-skill](/skills/demo/SKILL.md) and [docs](https://example.org)",
+        "- Use [$demo-skill](/skills/demo/SKILL.md) and [docs](https://example.org)\n\n",
       );
       expect(runtime.projection.occurrences).toHaveLength(1);
     } finally {
@@ -384,18 +384,18 @@ describe("composer Markdown runtime integration", () => {
       runtime.paste("---");
       const hr = root.querySelector("hr");
       expect(hr).not.toBeNull();
-      root.focus();
-      const range = document.createRange();
-      range.selectNode(hr!);
-      const sel = document.getSelection()!;
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event("selectionchange"));
+      expect(root.lastElementChild?.tagName).toBe("P");
+      const view = (
+        runtime as unknown as {
+          view: { state: EditorState; dispatch(tr: unknown): void };
+        }
+      ).view;
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
       runtime.flush();
       expect(runtime.projection.selection).toEqual({ start: 0, end: 0 });
       runtime.paste("hello");
       expect(root.querySelector("hr")).toBeNull();
-      expect(runtime.projection.clipboardText).toBe("hello");
+      expect(runtime.projection.clipboardText).toBe("hello\n");
     } finally {
       runtime.dispose();
       root.remove();
@@ -433,7 +433,7 @@ describe("composer Markdown runtime integration", () => {
       for (const source of ["# /", "> /"]) {
         shell.setDraft("");
         shell.paste(source);
-        expect(shell.editor.detectText).toBe("/");
+        expect(shell.editor.detectText).toBe("/\n");
         const applied = shell.beginCommand(
           {
             name: "goal",
@@ -447,17 +447,17 @@ describe("composer Markdown runtime integration", () => {
         );
         expect(applied).toBe(true);
         expect(shell.snapshot.phase).toBe("claimed");
-        expect(shell.snapshot.draft).toBe("/goal ");
+        expect(shell.snapshot.draft).toBe("/goal \n");
         expect(root.querySelector("h1, blockquote")).toBeNull();
         shell.paste("ship it");
         expect(shell.snapshot.phase).toBe("claimed");
-        expect(shell.snapshot.draft).toBe("/goal ship it");
+        expect(shell.snapshot.draft).toBe("/goal ship it\n");
         shell.submit("queue", "enter");
         await vi.waitFor(() => {
           expect(shell.snapshot.phase).toBe("plain");
         });
       }
-      expect(submitted).toEqual(["ship it", "ship it"]);
+      expect(submitted).toEqual(["ship it\n", "ship it\n"]);
       expect(defaultSink).not.toHaveBeenCalled();
     } finally {
       shell.dispose();
@@ -472,10 +472,20 @@ describe("composer Markdown runtime integration", () => {
     runtime.setRootElement(root);
     try {
       runtime.paste("```ts\nconst a = 1;\n```");
+      // Move the caret back inside the code block (paste leaves it in the trailing paragraph).
+      expect(
+        runtime.replaceText(
+          {
+            start: runtime.detectText.indexOf("```\n") - 1,
+            end: runtime.detectText.indexOf("```\n") - 1,
+          },
+          "",
+        ),
+      ).toBe(true);
       root.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }),
       );
-      expect(runtime.projection.clipboardText).toBe("```ts\nconst a = 1;\n\n```");
+      expect(runtime.projection.clipboardText).toBe("```ts\nconst a = 1;\n\n```\n\n");
 
       // Backspace at offset 0 of a heading converts it to a paragraph.
       runtime.setDraft("");
@@ -488,14 +498,14 @@ describe("composer Markdown runtime integration", () => {
       runtime.replaceText({ start: 0, end: 0 }, "");
       root.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
       expect(root.querySelector("h1")).toBeNull();
-      expect(runtime.projection.clipboardText).toBe("Heading");
+      expect(runtime.projection.clipboardText).toBe("Heading\n");
 
       // Backspace at offset 0 of a list item lifts it out of the list.
       runtime.setDraft("");
       runtime.paste("- alpha\n- beta");
       runtime.replaceText({ start: 0, end: 0 }, "");
       root.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
-      expect(runtime.projection.clipboardText).toBe("alpha\n\n- beta");
+      expect(runtime.projection.clipboardText).toBe("alpha\n\n- beta\n\n");
     } finally {
       runtime.dispose();
       root.remove();

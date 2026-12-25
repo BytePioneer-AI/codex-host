@@ -101,6 +101,30 @@ describe("completed autonomous Turn validation", () => {
               },
               outcome: { status: "succeeded" },
             },
+            {
+              item: {
+                type: "mcpToolCall",
+                itemId: "mcp-1",
+                server: "docs",
+                tool: "search",
+                arguments: { query: "broker" },
+                output: { content: [{ type: "text", text: "matched" }] },
+                durationMs: 12,
+              },
+              outcome: { status: "succeeded" },
+            },
+            {
+              item: {
+                type: "webSearch",
+                itemId: "search-1",
+                query: "codexhost",
+                output: { content: [{ type: "text", text: "timed out" }] },
+              },
+              outcome: {
+                status: "failed",
+                error: { code: "unavailable", message: "timed out", retryable: true },
+              },
+            },
           ],
         },
       }),
@@ -126,6 +150,23 @@ describe("completed autonomous Turn validation", () => {
       { snapshot: { ...snapshot, input: [{ type: "text", text: 123 }] } },
       { snapshot: { ...snapshot, items: [entry, entry] } },
       { snapshot: { ...snapshot, items: [{ ...entry, item: { ...entry.item, extra: true } }] } },
+      {
+        snapshot: {
+          ...snapshot,
+          items: [
+            {
+              item: {
+                type: "mcpToolCall",
+                itemId: "mcp-bad",
+                server: "docs",
+                toolName: "search",
+                arguments: {},
+              },
+              outcome: { status: "succeeded" },
+            },
+          ],
+        },
+      },
       { snapshot: { ...snapshot, items: [{ ...entry, outcome: { status: "unknown" } }] } },
       { snapshot: { ...snapshot, outcome: { status: "failed" } } },
       { snapshot: { ...snapshot, completedAtMs: 0 } },

@@ -11,17 +11,10 @@ import type { ReactNode } from "react";
 import { PencilEdit01Icon } from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
-  parseAnnotatedMessage,
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
-import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
-import { parseScheduleDeliveryMessage } from "@codexhost/shared-contracts/schedules";
-import {
-  parseThreadWatchNoticeSections,
-  parseUiCardReceiptMessage,
-} from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -68,7 +61,7 @@ import { SentMessageEditor } from "./SentMessageEditor.tsx";
 import { MessageRewindControl } from "./MessageRewindControl.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
-import { userBubbleText } from "./user-bubble-text.ts";
+import { resolveUserBubbleEnvelope, userBubbleText } from "./user-bubble-text.ts";
 import css from "./MessageItem.module.css";
 
 type UserImage = Extract<UserMessageNode["content"][number], { type: "image" }>;
@@ -139,10 +132,10 @@ export function isSuppressedUiCardReceiptNode(
   if (Array.isArray(data.responseAnnotations) && data.responseAnnotations.length > 0) {
     return false;
   }
-  const { text, attachments, rest } = contentParts(data.content);
+  const { rawTexts, attachments, rest } = contentParts(data.content);
   if (attachments.length > 0 || rest.length > 0) return false;
-  const receipt = parseUiCardReceiptMessage(text);
-  return receipt !== null && renderedUiCardIds.has(receipt.cardId);
+  const { uiCardReceipt } = resolveUserBubbleEnvelope(rawTexts);
+  return uiCardReceipt !== null && renderedUiCardIds.has(uiCardReceipt.cardId);
 }
 
 function subscribeToNothing(): () => void {
@@ -218,26 +211,23 @@ function AttachmentUploadProgress({
 }
 
 function contentParts(content: readonly unknown[]): {
-  text: string;
+  rawTexts: string[];
   attachments: PresentedAttachment[];
   rest: unknown[];
 } {
-  const texts: string[] = [];
+  const rawTexts: string[] = [];
   const attachments: PresentedAttachment[] = [];
   const rest: unknown[] = [];
   for (const block of content) {
     const b = block as { type?: string; text?: string; attachment?: unknown };
-    // The annotation block is context for the model, shown as chips beside
-    // the bubble instead of raw JSON inside it.
-    if (b.type === "text" && typeof b.text === "string")
-      texts.push(parseAnnotatedMessage(b.text).body);
+    if (b.type === "text" && typeof b.text === "string") rawTexts.push(b.text);
     else if (b.type === "image" && b.attachment !== undefined) {
       attachments.push({ type: "image", image: { attachment: (b as UserImage).attachment } });
     } else if (b.type === "file" && b.attachment !== undefined) {
       attachments.push({ type: "file", file: (b as UserFile).attachment });
     } else rest.push(block);
   }
-  return { text: texts.join(""), attachments, rest };
+  return { rawTexts, attachments, rest };
 }
 
 function retrySeconds(milliseconds: number): number {
@@ -405,7 +395,9 @@ function UserStyleBubble({
   onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }): ReactNode {
-  const { text, attachments: contentAttachments, rest } = contentParts(content);
+  const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
+  const { text, notice, groupContext, scheduleDelivery, uiCardReceipt } =
+    resolveUserBubbleEnvelope(rawTexts);
   const renderedUiCardIds = useContext(RenderedUiCardIdsContext);
   const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
@@ -413,11 +405,6 @@ function UserStyleBubble({
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
-  const notice = parseThreadWatchNoticeSections(text);
-  const groupContext = notice ? null : parseGroupContextMessage(text);
-  const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(text);
-  const uiCardReceipt =
-    notice || groupContext || scheduleDelivery ? null : parseUiCardReceiptMessage(text);
   const canCollapse =
     !notice && !groupContext && !scheduleDelivery && !uiCardReceipt && !editor && showBubble;
   const collapse = useUserBubbleCollapse(
@@ -497,6 +484,7 @@ function UserStyleBubble({
               </div>
             ) : groupContext ? (
               <div
+                className={css.structuredEnvelope}
                 onClick={(event) => {
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}
@@ -513,6 +501,7 @@ function UserStyleBubble({
               </div>
             ) : scheduleDelivery ? (
               <div
+                className={css.structuredEnvelope}
                 onClick={(event) => {
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}

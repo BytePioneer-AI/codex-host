@@ -4,12 +4,15 @@ import { detectEnvironment } from "../src/client/dom.ts";
 function makeDocument(options?: {
   platform?: string;
   tauriShell?: boolean;
+  codexhostShell?: boolean;
   defaultView?: Record<string, unknown>;
 }): Document {
   return {
     documentElement: {
       dataset: options?.platform === undefined ? {} : { platform: options.platform },
-      hasAttribute: (name: string) => name === "data-tauri-shell" && Boolean(options?.tauriShell),
+      hasAttribute: (name: string) =>
+        (name === "data-tauri-shell" && Boolean(options?.tauriShell)) ||
+        (name === "data-codexhost-shell" && Boolean(options?.codexhostShell)),
     },
     defaultView: options?.defaultView ?? {},
   } as unknown as Document;
@@ -51,10 +54,19 @@ describe("detectEnvironment", () => {
     });
   });
 
-  it("keeps Tauri shells on web runtime even when data-platform is stamped", () => {
+  it("keeps CodexHost desktop shells on web runtime even when data-platform is stamped", () => {
     expect(
       detectEnvironment(
         makeDocument({ platform: "darwin", tauriShell: true, defaultView: { dshDesktop: {} } }),
+        { platform: "MacIntel" } as Navigator,
+      ),
+    ).toEqual({
+      runtime: "web",
+      platform: "macos",
+    });
+    expect(
+      detectEnvironment(
+        makeDocument({ platform: "darwin", codexhostShell: true, defaultView: { dshDesktop: {} } }),
         { platform: "MacIntel" } as Navigator,
       ),
     ).toEqual({

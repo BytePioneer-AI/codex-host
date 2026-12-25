@@ -21,6 +21,7 @@ import {
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
+  HARNESS_INSTALLATION_METHOD,
   harnessEnablementGetResultSchema,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -42,6 +43,7 @@ import { compressResponse } from "./compression.ts";
 import { remoteGroupRoomIdentity } from "./groups.ts";
 import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
+import { serveUiCardAsset, UI_CARD_ASSETS_PREFIX } from "./ui-card-assets-http.ts";
 import { RpcError } from "./transport.ts";
 
 export interface ChClientGatewayOptions {
@@ -104,6 +106,8 @@ export async function serveChClientGateway(
     });
     return;
   }
+  let rpcMethod: string | undefined;
+  let rpcParams: Record<string, unknown> | undefined;
   try {
     const url = new URL(request.url ?? "/", "http://localhost");
     const route = url.pathname.slice("/api/ch".length);
@@ -238,6 +242,8 @@ export async function serveChClientGateway(
       typeof input.params === "object" &&
       !Array.isArray(input.params)
     ) {
+      rpcMethod = input.method;
+      rpcParams = input.params as Record<string, unknown>;
       if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
         await reply(403, {
           error: {
@@ -456,11 +462,53 @@ export async function serveChClientGateway(
         : error instanceof Error && "code" in error
           ? error.code
           : undefined;
-    await reply(400, {
+    const isSilentInstallationCheckMiss =
+      rpcMethod === HARNESS_INSTALLATION_METHOD &&
+      rpcParams?.action === "check" &&
+      (code === -32077 || code === -32078);
+    await reply(isSilentInstallationCheckMiss ? 200 : 400, {
       error: {
         code: typeof code === "number" ? code : -32603,
         message: error instanceof Error ? error.message : "Client operation failed",
       },
     });
   }
+}
+
+/** Dispatch `/api/ch/v1/*` gateway calls and `/api/ui-cards/assets/*` proxy requests. */
+export async function tryServeChGatewayOrUiCardAsset(
+  pathname: string,
+  chHost: ChHostClient,
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: {
+    readonly trust: RequestTrust;
+    readonly hasAuth: boolean;
+    readonly requestAuth: RequestAuth | undefined;
+    readonly safeMode: boolean;
+    readonly resolvePeerHost?: (hostId: string) => ChHostClient | undefined;
+  },
+): Promise<boolean> {
+  if (pathname.startsWith("/api/ch/v1/")) {
+    if (!options.trust.sameOrigin(request)) {
+      response
+        .writeHead(403, { "content-type": "text/plain" })
+        .end("cross-origin request rejected");
+      return true;
+    }
+    await serveChClientGateway(chHost, request, response, {
+      authenticated: options.requestAuth !== undefined,
+      safeMode: options.safeMode,
+      localOwner: isLocalOwnerRequest(request, options.trust, options.hasAuth, options.requestAuth),
+      ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
+    });
+    return true;
+  }
+  if (pathname.startsWith(UI_CARD_ASSETS_PREFIX)) {
+    await serveUiCardAsset(chHost, request, response, {
+      ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
+    });
+    return true;
+  }
+  return false;
 }

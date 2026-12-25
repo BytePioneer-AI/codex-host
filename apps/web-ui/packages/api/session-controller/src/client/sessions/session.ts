@@ -64,6 +64,7 @@ import {
   userCommandRequestId,
   type SubmissionReceipt,
 } from "./submission-events.ts";
+import { readSessionAttachment } from "./attachment-http.ts";
 
 /** Normalize non-RemoteFailure open/stream exceptions into RemoteError so UI enters openState = "error". */
 function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFailure {
@@ -599,14 +600,7 @@ export class Session implements SessionFace {
   async readAttachment(
     attachmentId: AttachmentIdType,
   ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>> {
-    const result = await this.remote.session.attachment({
-      sessionId: this.sessionId,
-      attachmentId,
-    });
-    if (!result.ok) return result;
-    const binary = atob(result.value.data);
-    const data = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    return { ok: true, value: { attachment: result.value.attachment, data } };
+    return readSessionAttachment(this.remote, this.sessionId, attachmentId);
   }
 
   /** Load exactly the projected tool fragment referenced by this Session. */
@@ -763,7 +757,7 @@ export class Session implements SessionFace {
           if (pending.beforeSeq >= before) return;
         }
       } catch (error) {
-        if (!isRemoteFailure(error)) {
+        if (!isRemoteFailure(error) && !(error instanceof Error && error.name === "AbortError")) {
           console.error("[session-controller] loadThrough failed:", error);
         }
       } finally {
@@ -1000,7 +994,7 @@ export class Session implements SessionFace {
     } catch (error) {
       if (generation !== this.openGeneration || this.events !== events) return;
       const failure = toRemoteOpenFailure(error, "Failed to open session history.");
-      if (!isRemoteFailure(error)) {
+      if (!isRemoteFailure(error) && !(error instanceof Error && error.name === "AbortError")) {
         console.error(`[session-controller] session open failed (${this.sessionId}):`, error);
       }
       this.events = undefined;
@@ -1482,7 +1476,7 @@ export class Session implements SessionFace {
   private failEventStream(events: SessionEventStream, generation: number, error: unknown): void {
     if (generation !== this.openGeneration || this.events !== events) return;
     const failure = toRemoteOpenFailure(error, "Session event stream failed.");
-    if (!isRemoteFailure(error)) {
+    if (!isRemoteFailure(error) && !(error instanceof Error && error.name === "AbortError")) {
       console.error(`[session-controller] session stream failed (${this.sessionId}):`, error);
     }
     this.openGeneration++;

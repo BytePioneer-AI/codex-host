@@ -110,6 +110,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
   opacity: 0.45;
   flex-shrink: 0;
@@ -150,6 +151,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsh-row-surface);
   color: var(--ch-peer-dot-color);
   pointer-events: none;
@@ -206,6 +208,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
   margin-inline-start: auto;
   margin-inline-end: 4px;
   background: var(--dsw-alias-label-tertiary);
@@ -238,6 +241,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
   opacity: 0.55;
 }
@@ -314,7 +318,6 @@
     var(--dsw-specific-sidebar-fill)
   );
   color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
-  font-weight: 500;
 }
 
 :is(.projectRow[aria-current="location"], .sessionRow.selected):is(
@@ -358,7 +361,7 @@
   }
 }
 
-/* Codex-aligned sidebar row typography: 14px / 20px, 430 weight (500 on selection). */
+/* Codex-aligned sidebar row typography: 14px / 20px, 430 weight. */
 .sessionRow,
 .searchResultRow {
   font-family: var(--dsw-font-family);
@@ -727,6 +730,24 @@
 
 .sessionRow .title {
   margin-inline-end: calc(6px - var(--dsh-title-ink-bleed));
+}
+
+:global([data-sidebar-pinned]) .sessionRow .title {
+  display: block;
+  min-width: 0;
+  margin-inline-end: 8px;
+  padding-inline-end: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global([data-sidebar-pinned]) .sessionRow .title > .titleText {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 .projectRow .projectText > .title > .titleText,

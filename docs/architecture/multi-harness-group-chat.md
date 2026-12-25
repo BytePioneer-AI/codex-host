@@ -89,6 +89,12 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
   - `codexhost group memory read <roomId> [--format text|json|compact]` — read-only (`/v1/group/memory/read`); managed sessions (`agent`) may read rooms they belong to (including muted members) or created (`createdByThreadId`).
   - `codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]` — writes or clears `<roomId>.memory.md` (`/v1/group/memory/update`) with optimistic `expectedVersion` conflict detection and per-room UTF-8 size limit (`room.memoryMaxBytes`, default `4 KiB`, range `1–256 KiB`); managed sessions (`agent`) must be `active` members of the room or its non-member creator (`createdByThreadId`; muted/removed/other non-members are rejected).
 
+## Member display order
+
+Drag a member in the Group Chat header or drag their avatar in **Manage members**. On touch screens, hold before dragging. With keyboard focus on the member or avatar, press Space, move with the arrow keys, then press Space to drop or Escape to cancel.
+
+Both lists share a client-local preference scoped to the Relay host and room. It stores only member IDs. Removed seats are skipped, new seats follow in roster order, and a Thread rebind keeps the same seat. The Host continues to use the original roster for leader selection and message delivery.
+
 ## Official Codex Desktop sidebar
 
 The **Group Chats** section sits after the single-column navigation options and directly above the first native Thread section, sharing the native section gap; when that section renders later, the mounted section moves in place. The **Group Chats** section can expand each room into its current direct members without adding a second summary row; the expand/collapse toggle appears on row hover, keyboard focus, or while expanded (and remains visible on touch pointers). Opening a local member's Thread from this list keeps the source room as the return destination and mounts the return pill inline in the Thread header action bar to the left of the `CH` settings button (falling back below the titlebar when no inline action bar is mounted). Opening a member or expanding a room leaves its group read cursor unchanged. Remote members are listed with their avatar and status. The member row is disabled when the embedded sidebar has no native route to its Host.

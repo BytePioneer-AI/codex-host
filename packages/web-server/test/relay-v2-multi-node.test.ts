@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   computeRelayV2NodeScore,
   DEFAULT_OFFICIAL_NODE,
   filterRelayV2CandidateNodes,
+  findLegacyFallbackRelayV2Nodes,
   findSiblingRelayV2Nodes,
   isEnvProxyActiveForUrl,
   parseRelayV2NodesPayload,
@@ -22,7 +25,18 @@ import {
   type RelayV2DirectoryNode,
   type RelayV2TransportMode,
 } from "../src/remote-relay-v2/nodes.ts";
-import { createRelayV2WsOptions, parseRelayV2PeerLink } from "../src/remote-relay-v2/links.ts";
+import {
+  computeSpkiPin,
+  createRelayV2WsOptions,
+  parseRelayV2PeerLink,
+  triggerRelayV2RemoteSelfUpdate,
+} from "../src/remote-relay-v2/links.ts";
+import {
+  fetchLatestRelayV2Version,
+  parseLatestRelayV2Version,
+  RelayV2LatestVersionCache,
+} from "../src/remote-relay-v2/latest-version.ts";
+import { registerRelayRpc } from "../src/remote-relay/rpc.ts";
 import { RemoteRelay } from "../src/remote-relay/state.ts";
 import {
   relayV2WebEntryUrl,
@@ -37,6 +51,7 @@ import {
   type RelayV2ClientHandle,
 } from "../src/remote-relay-v2/client.ts";
 import { OfficialV2AuxiliaryPool } from "../src/remote-relay/v2-official-pool.ts";
+import { V2_CATALOG_CACHE_RELATIVE_PATH } from "../src/remote-relay/v2-catalog-cache.ts";
 import { relayIdentity } from "../src/remote-relay/identity.ts";
 import { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
@@ -328,6 +343,23 @@ describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
     assert.deepEqual(findSiblingRelayV2Nodes("https://old-hk.n.chost.dev", catalog), [
       "https://eu-1.n.chost.dev",
     ]);
+
+    // P0-8: Official *.n.chost.dev node completely removed from nodes.json still discovers
+    // current healthy official siblings, while self-hosted/pinned/insecure URLs return [].
+    const removedOldCatalog: RelayV2DirectoryNode[] = [
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    assert.deepEqual(findSiblingRelayV2Nodes("https://hk-1.n.chost.dev", removedOldCatalog), [
+      "https://jp-1.n.chost.dev",
+    ]);
+    assert.deepEqual(
+      findSiblingRelayV2Nodes("https://hk-1.n.chost.dev", removedOldCatalog, {
+        pin: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+      }),
+      [],
+    );
+    assert.deepEqual(findSiblingRelayV2Nodes("http://hk-1.n.chost.dev", removedOldCatalog), []);
 
     // Private self-hosted relay never probes public directory nodes.
     assert.deepEqual(findSiblingRelayV2Nodes("https://relay.private.example", catalog), []);
@@ -1143,7 +1175,7 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
     });
 
     try {
-      // Self-hosted host must NEVER query official directory.
+      // Background refresh on a self-hosted host must NEVER query official directory.
       relay.setEnabled(true, undefined, {
         kind: "self-hosted",
         protocol: "v2",
@@ -1153,22 +1185,30 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       assert.equal(fetchCalls, 0);
       assert.equal(relay.access.v2Nodes, undefined);
 
+      // Explicit UI preview probe returns official nodes without mutating self-hosted routing cache or aux slots.
+      const previewNodes = await relay.probeV2Nodes();
+      assert.equal(fetchCalls, 1);
+      assert.equal(previewNodes.length, 2);
+      assert.equal(previewNodes.find((n) => n.id === "hk-1")?.rttMs, 35);
+      assert.equal(relay.access.v2Nodes, undefined);
+      assert.equal(relay.activeAuxiliaryV2Slots.length, 0);
+
       // Disable self-hosted, switch to official -> legitimate empty directory clears stale cache.
       relay.setEnabled(false);
       relay.setEnabled(false, undefined, { kind: "official", protocol: "v2" });
       await relay.refreshV2Nodes(true);
-      assert.equal(fetchCalls, 1);
+      assert.equal(fetchCalls, 2);
       assert.equal(relay.access.v2Nodes?.length, 2);
 
-      // Fetch failure keeps short-lived cached directory.
+      // Fetch failure keeps last trusted directory.
       directoryResult = { ok: false, nodes: [] };
       await relay.refreshV2Nodes(true);
       assert.equal(relay.access.v2Nodes?.length, 2);
 
-      // Legitimate empty directory clears stale cache cleanly.
+      // Empty directory response also preserves last trusted directory instead of wiping it.
       directoryResult = { ok: true, nodes: [] };
       await relay.refreshV2Nodes(true);
-      assert.equal(relay.access.v2Nodes, undefined);
+      assert.equal(relay.access.v2Nodes?.length, 2);
 
       // Restore 2-node directory -> v1->v2 beginV2Migration uses unified selection and picks hk-1!
       directoryResult = {
@@ -1268,13 +1308,37 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
         reason: "unreachable",
       });
 
-      // 3) Explicitly healthy:false catalog must NEVER connect or invent ws.chost.dev.
+      // 3) Explicitly healthy:false catalog never picks a primary, keeps ws.chost.dev as
+      //    auxiliary compatibility anchor unless legacyConnect: false is declared.
       relay.setEnabled(false);
       attempts.length = 0;
       wsMode = "us-succeeds";
       catalog = [
         { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: false },
         { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+      ];
+      await relay.refreshV2Nodes(true);
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(primaryAttempts().length, 0);
+      assert.deepEqual(
+        relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl),
+        ["https://ws.chost.dev"],
+      );
+      assert.equal(relay.state.status, "connected");
+
+      // Declaring legacyConnect: false on ws.chost.dev disables even the compatibility anchor.
+      relay.setEnabled(false);
+      attempts.length = 0;
+      catalog = [
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: false },
+        {
+          id: "us-1",
+          url: "https://ws.chost.dev",
+          tier: "official",
+          healthy: false,
+          legacyConnect: false,
+        },
       ];
       await relay.refreshV2Nodes(true);
       relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
@@ -2526,6 +2590,87 @@ describe("PeerRelayV2Tunnel & PeerHostManager P1 fixes", () => {
       cleanup();
     }
   });
+
+  it("caps primary blackhole timeout and prefetches sibling directory so Peer failover succeeds within budget (P1-7)", async () => {
+    const hostId = "dddddddddddddddddddddddddd";
+    const token = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    // Primary relay accepts WebSocket but never sends `paired` (simulates network blackhole).
+    const blackholeSockets = new Set<import("ws").WebSocket>();
+    const blackholeWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    blackholeWss.on("connection", (ws) => {
+      blackholeSockets.add(ws);
+      ws.on("close", () => blackholeSockets.delete(ws));
+    });
+
+    // Healthy sibling completes pairing + E2EE handshake promptly.
+    const siblingWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    siblingWss.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "paired" }));
+      ws.once("message", (data, isBinary) => {
+        if (!isBinary) return;
+        const raw = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+        const hs = completeServerHandshake({
+          clientHelloFrame: raw,
+          hostId,
+          pskCandidates: [token],
+          appVersion: "0.60.0",
+        });
+        ws.send(hs.serverHelloFrame, { binary: true });
+      });
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => blackholeWss.once("listening", () => r())),
+      new Promise<void>((r) => siblingWss.once("listening", () => r())),
+    ]);
+    const primaryUrl = `http://127.0.0.1:${(blackholeWss.address() as { port: number }).port}`;
+    const siblingUrl = `http://127.0.0.1:${(siblingWss.address() as { port: number }).port}`;
+
+    let resolvedAt = 0;
+    let switchedTo = "";
+    const startedAt = Date.now();
+    // Simulate default 15s handshake vs 18s budget scaled down 15x (1000ms handshake, 1200ms budget):
+    // without capping primary to half the budget, primary would burn 1000ms + 250ms catalog fetch > 1200ms.
+    const tunnel = new PeerRelayV2Tunnel({
+      relayUrl: primaryUrl,
+      hostId,
+      token,
+      allowLoopback: true,
+      handshakeTimeoutMs: 1_000,
+      failoverBudgetMs: 1_200,
+      keepaliveIntervalMs: 0,
+      resolveFallbackRelayUrls: async (failed) => {
+        assert.equal(failed, primaryUrl);
+        await new Promise((r) => setTimeout(r, 250));
+        resolvedAt = Date.now();
+        return [siblingUrl];
+      },
+      onRelayUrlChanged: (nextUrl) => {
+        switchedTo = nextUrl;
+      },
+    });
+
+    try {
+      await tunnel.ensureConnected();
+      const elapsedMs = Date.now() - startedAt;
+      assert.equal(tunnel.connected, true);
+      assert.equal(tunnel.currentRelayUrl, siblingUrl);
+      assert.equal(switchedTo, siblingUrl);
+      assert.ok(resolvedAt > 0, "expected fallback catalog resolver to run");
+      assert.ok(
+        elapsedMs < 1_150,
+        `expected failover to finish within budget with capped primary + parallel prefetch, took ${elapsedMs}ms`,
+      );
+    } finally {
+      tunnel.close();
+      for (const s of blackholeSockets) s.terminate();
+      await Promise.all([
+        new Promise<void>((r) => blackholeWss.close(() => r())),
+        new Promise<void>((r) => siblingWss.close(() => r())),
+      ]);
+    }
+  });
 });
 
 describe("RemoteRelay official multi-node parallel control pool", () => {
@@ -3170,15 +3315,28 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       await new Promise((r) => setTimeout(r, 15));
     }
     const jpAux = handles.get("https://jp-1.n.chost.dev:aux")!;
+    const wsAux = handles.get("https://ws.chost.dev:aux")!;
     assert.ok(jpAux);
+    assert.ok(wsAux);
     probeQuota = true;
     handles.get("https://hk-1.n.chost.dev:primary")!.opts.quotaWarning?.({});
     const drainDeadline = Date.now() + 1_000;
-    while (relay.activeAuxiliaryV2Slots.length > 0 && Date.now() < drainDeadline) {
+    while (
+      relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1") &&
+      Date.now() < drainDeadline
+    ) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(jpAux.drained, true);
     assert.equal(jpAux.closed, false);
+    // P1-A: Healthy official compatibility anchor ws.chost.dev is preserved when only primary
+    // candidates hit quota_draining.
+    assert.equal(wsAux.drained, false);
+    assert.equal(wsAux.closed, false);
+    assert.deepEqual(
+      relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl),
+      ["https://ws.chost.dev"],
+    );
 
     // Drained auxiliary handle must continue receiving revocation callbacks.
     tokens.current();
@@ -3197,20 +3355,27 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
       await new Promise((r) => setTimeout(r, 15));
     }
     const jpAux2 = handles.get("https://jp-1.n.chost.dev:aux")!;
+    const wsAux2 = handles.get("https://ws.chost.dev:aux")!;
     probeQuota = true;
     handles.get("https://hk-1.n.chost.dev:primary")!.opts.attemptFailed?.({
       consecutiveFailures: 1,
       reason: "draining",
     });
     const secondDrainDeadline = Date.now() + 1_000;
-    while (relay.activeAuxiliaryV2Slots.length > 0 && Date.now() < secondDrainDeadline) {
+    while (
+      relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1") &&
+      Date.now() < secondDrainDeadline
+    ) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(jpAux2.drained, true);
     assert.equal(jpAux2.closed, false);
+    assert.equal(wsAux2.drained, false);
+    assert.equal(wsAux2.closed, false);
 
     relay.close();
     assert.equal(jpAux2.closed, true);
+    assert.equal(wsAux2.closed, true);
   });
 
   it("preserves relay URL in staged migrationPairingUrl for non-default official nodes", async (t) => {
@@ -3262,5 +3427,1772 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     assert.ok(pairLink.includes("#v=2&"));
     const parsed = parseRelayV2PeerLink(pairLink);
     assert.equal(parsed?.relayUrl, "https://hk-1.n.chost.dev");
+  });
+
+  it("auto re-registers a failed primary node into the auxiliary pool on background optimize recovery and on backoff TTL expiry (without manual probeV2Nodes)", async () => {
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true },
+    ];
+
+    // Subcase A: background optimize probe sees recovered HK and clears exclusion before TTL expires.
+    {
+      const { data, cleanup } = makeTempDataDir();
+      const server = createServer();
+      const trust = new RequestTrust(undefined);
+      let hkHealthy = true;
+      let hkFailedOnce = false;
+      const attempts: ConnectRelayV2Options[] = [];
+      const primaryAttempts = (): ConnectRelayV2Options[] =>
+        attempts.filter((a) => a.standbyPoolSize !== 0);
+
+      const relay = new RemoteRelay(data, true, server, trust, undefined, {
+        fetchNodes: async () => ({ ok: true, nodes: catalog }),
+        optimizeIntervalMs: 25,
+        optimizeCooldownMs: 0,
+        failoverCooldownMs: 0,
+        failoverFailureThreshold: 1,
+        auxiliaryExcludeTtlMs: 60_000,
+        probeNode: async (url) => {
+          if (url.includes("hk-1")) {
+            if (!hkHealthy) {
+              return { reachable: false, successCount: 0, totalCount: 2 };
+            }
+            // After recovery, HK is similar latency to JP so JP stays primary while HK rejoins aux.
+            return {
+              reachable: true,
+              rttMs: hkFailedOnce ? 60 : 20,
+              accepting: true,
+              activeConns: 1,
+              capacity: 100,
+              successCount: 2,
+              totalCount: 2,
+            };
+          }
+          return {
+            reachable: true,
+            rttMs: url.includes("jp-1") ? 55 : 160,
+            accepting: true,
+            activeConns: 1,
+            capacity: 100,
+            successCount: 2,
+            totalCount: 2,
+          };
+        },
+        connectV2: (opts): RelayV2ClientHandle => {
+          attempts.push(opts);
+          queueMicrotask(() => {
+            opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+          });
+          return {
+            close: () => {},
+            drainForCutover: () => {},
+            activeBridgeCount: () => 0,
+            hasActiveTunnels: () => false,
+            revokeInvalidSessions: () => {},
+          };
+        },
+      });
+
+      try {
+        relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+        const initDeadline = Date.now() + 1_000;
+        while (
+          (relay.state.status !== "connected" ||
+            relay.state.relayUrl !== "https://hk-1.n.chost.dev" ||
+            relay.activeAuxiliaryV2Slots.length < 2) &&
+          Date.now() < initDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(relay.state.status, "connected");
+        if (relay.state.status === "connected") {
+          assert.equal(relay.state.relayUrl, "https://hk-1.n.chost.dev");
+        }
+
+        // HK primary fails -> fails over to JP; HK enters auxiliary exclusion backoff.
+        hkHealthy = false;
+        hkFailedOnce = true;
+        primaryAttempts()[0]?.attemptFailed?.({ consecutiveFailures: 1, reason: "draining" });
+        const failoverDeadline = Date.now() + 1_000;
+        while (
+          (relay.state.status !== "connected" ||
+            relay.state.relayUrl !== "https://jp-1.n.chost.dev") &&
+          Date.now() < failoverDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(relay.state.status, "connected");
+        if (relay.state.status === "connected") {
+          assert.equal(relay.state.relayUrl, "https://jp-1.n.chost.dev");
+        }
+        assert.equal(
+          relay.activeAuxiliaryV2Slots.some((s) => s.relayUrl === "https://hk-1.n.chost.dev"),
+          false,
+          "failed HK must initially be backed off from auxiliary pool",
+        );
+
+        // HK recovers -> background optimize check (NEVER manual probeV2Nodes()) clears exclusion
+        // and automatically re-registers HK as a connected auxiliary slot while JP remains primary.
+        hkHealthy = true;
+        const recoverDeadline = Date.now() + 1_500;
+        while (
+          !relay.activeAuxiliaryV2Slots.some(
+            (s) => s.relayUrl === "https://hk-1.n.chost.dev" && s.status === "connected",
+          ) &&
+          Date.now() < recoverDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        assert.equal(relay.state.status, "connected");
+        if (relay.state.status === "connected") {
+          assert.equal(relay.state.relayUrl, "https://jp-1.n.chost.dev");
+        }
+        assert.ok(
+          relay.activeAuxiliaryV2Slots.some(
+            (s) => s.relayUrl === "https://hk-1.n.chost.dev" && s.status === "connected",
+          ),
+          "recovered HK must automatically re-register in auxiliary pool via background optimize",
+        );
+      } finally {
+        relay.close();
+        server.close();
+        cleanup();
+      }
+    }
+
+    // Subcase B: even with background optimize disabled, exclusion TTL expiry auto-re-registers HK.
+    {
+      const { data, cleanup } = makeTempDataDir();
+      const server = createServer();
+      const trust = new RequestTrust(undefined);
+      let hkHealthy = true;
+      const attempts: ConnectRelayV2Options[] = [];
+      const primaryAttempts = (): ConnectRelayV2Options[] =>
+        attempts.filter((a) => a.standbyPoolSize !== 0);
+
+      const relay = new RemoteRelay(data, true, server, trust, undefined, {
+        fetchNodes: async () => ({ ok: true, nodes: catalog }),
+        optimizeIntervalMs: 0,
+        failoverCooldownMs: 0,
+        failoverFailureThreshold: 1,
+        auxiliaryExcludeTtlMs: 45,
+        probeNode: async (url) => {
+          if (url.includes("hk-1") && !hkHealthy) {
+            return { reachable: false, successCount: 0, totalCount: 2 };
+          }
+          return {
+            reachable: true,
+            rttMs: url.includes("hk-1") ? 20 : url.includes("jp-1") ? 60 : 160,
+            accepting: true,
+            activeConns: 1,
+            capacity: 100,
+            successCount: 2,
+            totalCount: 2,
+          };
+        },
+        connectV2: (opts): RelayV2ClientHandle => {
+          attempts.push(opts);
+          queueMicrotask(() => {
+            opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+          });
+          return {
+            close: () => {},
+            drainForCutover: () => {},
+            activeBridgeCount: () => 0,
+            hasActiveTunnels: () => false,
+            revokeInvalidSessions: () => {},
+          };
+        },
+      });
+
+      try {
+        relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+        const initDeadline = Date.now() + 1_000;
+        while (
+          (relay.state.status !== "connected" ||
+            relay.state.relayUrl !== "https://hk-1.n.chost.dev") &&
+          Date.now() < initDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+
+        hkHealthy = false;
+        primaryAttempts()[0]?.attemptFailed?.({ consecutiveFailures: 1, reason: "draining" });
+        const failoverDeadline = Date.now() + 1_000;
+        while (
+          (relay.state.status !== "connected" ||
+            relay.state.relayUrl !== "https://jp-1.n.chost.dev") &&
+          Date.now() < failoverDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(
+          relay.activeAuxiliaryV2Slots.some((s) => s.relayUrl === "https://hk-1.n.chost.dev"),
+          false,
+        );
+
+        // Once backoff TTL elapses, HK automatically re-registers as an auxiliary slot.
+        hkHealthy = true;
+        const ttlDeadline = Date.now() + 1_000;
+        while (
+          !relay.activeAuxiliaryV2Slots.some(
+            (s) => s.relayUrl === "https://hk-1.n.chost.dev" && s.status === "connected",
+          ) &&
+          Date.now() < ttlDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        assert.ok(
+          relay.activeAuxiliaryV2Slots.some(
+            (s) => s.relayUrl === "https://hk-1.n.chost.dev" && s.status === "connected",
+          ),
+          "HK must re-register into auxiliary pool once exclusion TTL expires",
+        );
+      } finally {
+        relay.close();
+        server.close();
+        cleanup();
+      }
+    }
+  });
+
+  it("preserves trusted catalog and healthy auxiliary slots across >120s directory outages and falls back to persisted disk catalog on restart", async () => {
+    const { data, cleanup } = makeTempDataDir();
+    const server = createServer();
+    const trust = new RequestTrust(undefined);
+    const trustedCatalog: RelayV2DirectoryNode[] = [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        label: "Hong Kong",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        label: "Tokyo",
+        tier: "official",
+        healthy: true,
+      },
+    ];
+
+    let fetchMode: "ok" | "fail" | "empty" | "corrupt" | "throw" = "ok";
+    let fetchCount = 0;
+    const realDateNow = Date.now;
+    let clockOffsetMs = 0;
+    Date.now = () => realDateNow() + clockOffsetMs;
+
+    const auxHandles: Array<{ url: string; closed: boolean; drained: boolean }> = [];
+    const makeConnectV2 =
+      () =>
+      (opts: ConnectRelayV2Options): RelayV2ClientHandle => {
+        const record = { url: opts.relayUrl, closed: false, drained: false };
+        if (opts.standbyPoolSize === 0) auxHandles.push(record);
+        queueMicrotask(() => {
+          if (record.closed || record.drained) return;
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            record.closed = true;
+          },
+          drainForCutover: () => {
+            record.drained = true;
+          },
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      };
+
+    const fetchNodes = async (): Promise<
+      { ok: boolean; nodes: RelayV2DirectoryNode[] } | RelayV2DirectoryNode[]
+    > => {
+      fetchCount += 1;
+      if (fetchMode === "ok") return { ok: true, nodes: trustedCatalog };
+      if (fetchMode === "fail") return { ok: false, nodes: [] };
+      if (fetchMode === "empty") return { ok: true, nodes: [] };
+      if (fetchMode === "corrupt") {
+        return "not-a-catalog" as unknown as RelayV2DirectoryNode[];
+      }
+      throw new Error("directory timeout");
+    };
+
+    const probeNode = async (url: string) => ({
+      reachable: true,
+      rttMs: url.includes("hk-1") ? 20 : 80,
+      accepting: true,
+      activeConns: 1,
+      capacity: 100,
+      successCount: 2,
+      totalCount: 2,
+    });
+
+    const relay1 = new RemoteRelay(data, true, server, trust, undefined, {
+      optimizeIntervalMs: 25,
+      optimizeCooldownMs: 0,
+      fetchNodes,
+      probeNode,
+      connectV2: makeConnectV2(),
+    });
+    let relay2: RemoteRelay | undefined;
+
+    try {
+      relay1.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      const initDeadline = realDateNow() + 1_000;
+      while (
+        (relay1.state.status !== "connected" ||
+          relay1.activeAuxiliaryV2Slots.filter((s) => s.status === "connected").length < 2) &&
+        realDateNow() < initDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(relay1.state.status, "connected");
+      assert.deepEqual(relay1.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(), [
+        "https://jp-1.n.chost.dev",
+        "https://ws.chost.dev",
+      ]);
+
+      // Verify trusted catalog was persisted atomically on disk with savedAt.
+      const cachePath = data.path(V2_CATALOG_CACHE_RELATIVE_PATH);
+      assert.equal(existsSync(cachePath), true, "expected trusted official catalog cache on disk");
+      const persisted = JSON.parse(readFileSync(cachePath, "utf8")) as {
+        version: number;
+        savedAt: number;
+        nodes: RelayV2DirectoryNode[];
+      };
+      assert.equal(persisted.version, 1);
+      assert.ok(persisted.savedAt > 0);
+      assert.deepEqual(
+        persisted.nodes.map((n) => n.id),
+        ["hk-1", "jp-1"],
+      );
+
+      // Advance wall clock well past 120s (15 minutes) and inject every failure mode while
+      // background optimize keeps firing: trusted catalog & healthy aux slots MUST survive!
+      clockOffsetMs = 15 * 60_000;
+      for (const mode of ["fail", "empty", "corrupt", "throw"] as const) {
+        fetchMode = mode;
+        const beforeCount = fetchCount;
+        await relay1.refreshV2Nodes(true);
+        const optDeadline = realDateNow() + 500;
+        while (fetchCount < beforeCount + 2 && realDateNow() < optDeadline) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        assert.deepEqual(
+          relay1.access.v2Nodes?.map((n) => n.id),
+          ["hk-1", "jp-1"],
+          `catalog must not be cleared on ${mode}`,
+        );
+        assert.deepEqual(
+          relay1.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(),
+          ["https://jp-1.n.chost.dev", "https://ws.chost.dev"],
+          `healthy auxiliary slots must not be torn down on ${mode}`,
+        );
+      }
+      for (const handle of auxHandles) {
+        assert.equal(handle.closed, false, `aux ${handle.url} must stay open across outage`);
+        assert.equal(handle.drained, false, `aux ${handle.url} must not be drained across outage`);
+      }
+
+      // Restart into a brand-new RemoteRelay instance while online directory is still failing ->
+      // must fall back to the persisted disk catalog and attach primary + auxiliary nodes!
+      relay1.close();
+      fetchMode = "fail";
+      relay2 = new RemoteRelay(data, true, server, trust, undefined, {
+        optimizeIntervalMs: 0,
+        fetchNodes,
+        probeNode,
+        connectV2: makeConnectV2(),
+      });
+      relay2.start();
+      const restartDeadline = realDateNow() + 1_000;
+      while (
+        (relay2.state.status !== "connected" ||
+          relay2.activeAuxiliaryV2Slots.filter((s) => s.status === "connected").length < 2) &&
+        realDateNow() < restartDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(relay2.state.status, "connected");
+      if (relay2.state.status === "connected") {
+        assert.equal(relay2.state.relayUrl, "https://hk-1.n.chost.dev");
+      }
+      assert.deepEqual(relay2.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(), [
+        "https://jp-1.n.chost.dev",
+        "https://ws.chost.dev",
+      ]);
+      relay2.close();
+
+      // Corrupt disk cache file is ignored safely without throwing.
+      writeFileSync(cachePath, "{not valid json");
+      const relay3 = new RemoteRelay(data, true, server, trust, undefined, {
+        optimizeIntervalMs: 0,
+        fetchNodes: async () => ({ ok: false, nodes: [] }),
+        probeNode,
+        connectV2: makeConnectV2(),
+      });
+      try {
+        const res = await relay3.refreshV2Nodes(true);
+        assert.deepEqual(res, []);
+      } finally {
+        relay3.close();
+      }
+    } finally {
+      Date.now = realDateNow;
+      relay1.close();
+      relay2?.close();
+      server.close();
+      cleanup();
+    }
+  });
+
+  it("supports primaryEligible/legacyConnect, keeps historical healthy:false nodes in auxiliary pool, and starts compatibility anchors when all primaries are unhealthy", async () => {
+    // 1) Payload parsing & primary candidate filtering honor primaryEligible ?? healthy.
+    const parsed = parseRelayV2NodesPayload({
+      nodes: [
+        {
+          id: "hk-1",
+          url: "https://hk-1.n.chost.dev",
+          healthy: true,
+          primaryEligible: false,
+          legacyConnect: true,
+        },
+        {
+          id: "jp-1",
+          url: "https://jp-1.n.chost.dev",
+          healthy: false,
+          primaryEligible: true,
+        },
+        {
+          id: "us-1",
+          url: "https://ws.chost.dev",
+          healthy: false,
+          legacyConnect: false,
+        },
+      ],
+    });
+    assert.deepEqual(parsed, [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        tier: "official",
+        healthy: true,
+        primaryEligible: false,
+        legacyConnect: true,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        tier: "official",
+        healthy: false,
+        primaryEligible: true,
+      },
+      {
+        id: "us-1",
+        url: "https://ws.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: false,
+      },
+    ]);
+    assert.deepEqual(
+      filterRelayV2CandidateNodes(parsed).map((n) => n.id),
+      ["jp-1"],
+    );
+
+    // 2) Historical node (hk-1) flips to healthy:false (without legacyConnect:false) AND sg-1
+    //    declares explicit legacyConnect:true -> primary skips both, auxiliary retains both;
+    //    explicit legacyConnect:false removes hk-1 cleanly.
+    {
+      const { data, cleanup } = makeTempDataDir();
+      const server = createServer();
+      const trust = new RequestTrust(undefined);
+      let catalog: RelayV2DirectoryNode[] = [
+        { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+        {
+          id: "sg-1",
+          url: "https://sg-1.n.chost.dev",
+          tier: "official",
+          healthy: false,
+          legacyConnect: true,
+        },
+      ];
+      const primaryDials: string[] = [];
+
+      const relay = new RemoteRelay(data, true, server, trust, undefined, {
+        optimizeIntervalMs: 0,
+        fetchNodes: async () => ({ ok: true, nodes: catalog }),
+        probeNode: async (url) => ({
+          reachable: true,
+          rttMs: url.includes("jp-1") ? 20 : 60,
+          accepting: true,
+          activeConns: 1,
+          capacity: 100,
+          successCount: 2,
+          totalCount: 2,
+        }),
+        connectV2: (opts): RelayV2ClientHandle => {
+          if (opts.standbyPoolSize !== 0) primaryDials.push(opts.relayUrl);
+          queueMicrotask(() => {
+            opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+          });
+          return {
+            close: () => {},
+            drainForCutover: () => {},
+            activeBridgeCount: () => 0,
+            hasActiveTunnels: () => false,
+            revokeInvalidSessions: () => {},
+          };
+        },
+      });
+
+      try {
+        relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+        const initDeadline = Date.now() + 1_000;
+        while (
+          (relay.state.status !== "connected" ||
+            relay.activeAuxiliaryV2Slots.filter((s) => s.status === "connected").length < 3) &&
+          Date.now() < initDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.deepEqual(primaryDials, ["https://jp-1.n.chost.dev"]);
+        assert.deepEqual(relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(), [
+          "https://hk-1.n.chost.dev",
+          "https://sg-1.n.chost.dev",
+          "https://ws.chost.dev",
+        ]);
+
+        // Catalog transitions previously registered hk-1 to healthy:false (no legacyConnect:false).
+        catalog = [
+          { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+          { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: false },
+          {
+            id: "sg-1",
+            url: "https://sg-1.n.chost.dev",
+            tier: "official",
+            healthy: false,
+            legacyConnect: true,
+          },
+        ];
+        await relay.refreshV2Nodes(true);
+        assert.deepEqual(
+          filterRelayV2CandidateNodes(catalog).map((n) => n.id),
+          ["jp-1"],
+        );
+        assert.deepEqual(
+          relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(),
+          ["https://hk-1.n.chost.dev", "https://sg-1.n.chost.dev", "https://ws.chost.dev"],
+          "previously registered hk-1 and explicit legacyConnect sg-1 must stay in auxiliary pool",
+        );
+
+        // Explicitly opting hk-1 out with legacyConnect:false removes it from auxiliary pool.
+        catalog = [
+          { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+          {
+            id: "hk-1",
+            url: "https://hk-1.n.chost.dev",
+            tier: "official",
+            healthy: false,
+            legacyConnect: false,
+          },
+          {
+            id: "sg-1",
+            url: "https://sg-1.n.chost.dev",
+            tier: "official",
+            healthy: false,
+            legacyConnect: true,
+          },
+        ];
+        await relay.refreshV2Nodes(true);
+        assert.deepEqual(relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(), [
+          "https://sg-1.n.chost.dev",
+          "https://ws.chost.dev",
+        ]);
+      } finally {
+        relay.close();
+        server.close();
+        cleanup();
+      }
+    }
+
+    // 3) Startup when ALL primary candidates are unhealthy still connects ws.chost.dev & legacyConnect anchors.
+    {
+      const { data, cleanup } = makeTempDataDir();
+      const server = createServer();
+      const trust = new RequestTrust(undefined);
+      const catalog: RelayV2DirectoryNode[] = [
+        {
+          id: "hk-1",
+          url: "https://hk-1.n.chost.dev",
+          tier: "official",
+          healthy: false,
+          legacyConnect: true,
+        },
+        { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+      ];
+      const primaryDials: string[] = [];
+
+      const relay = new RemoteRelay(data, true, server, trust, undefined, {
+        optimizeIntervalMs: 0,
+        allDrainingRetryMs: 60_000,
+        fetchNodes: async () => ({ ok: true, nodes: catalog }),
+        probeNode: async () => ({ reachable: false, successCount: 0, totalCount: 2 }),
+        connectV2: (opts): RelayV2ClientHandle => {
+          if (opts.standbyPoolSize !== 0) primaryDials.push(opts.relayUrl);
+          queueMicrotask(() => {
+            opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+          });
+          return {
+            close: () => {},
+            drainForCutover: () => {},
+            activeBridgeCount: () => 0,
+            hasActiveTunnels: () => false,
+            revokeInvalidSessions: () => {},
+          };
+        },
+      });
+
+      try {
+        relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+        const deadline = Date.now() + 1_000;
+        while (
+          (relay.state.status !== "connected" ||
+            relay.activeAuxiliaryV2Slots.filter((s) => s.status === "connected").length < 2) &&
+          Date.now() < deadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(primaryDials.length, 0, "no unhealthy node may be dialed as primary");
+        assert.deepEqual(relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(), [
+          "https://hk-1.n.chost.dev",
+          "https://ws.chost.dev",
+        ]);
+        assert.equal(relay.state.status, "connected");
+      } finally {
+        relay.close();
+        server.close();
+        cleanup();
+      }
+    }
+  });
+
+  it("keeps healthy auxiliary connections alive and reports availability during primary quota drain / failure, while revocation and disable tear down primary + auxiliary", async () => {
+    const { data, cleanup } = makeTempDataDir();
+    const server = createServer();
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+    const catalog: RelayV2DirectoryNode[] = [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        label: "Hong Kong",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        label: "Tokyo",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "us-1",
+        url: "https://ws.chost.dev",
+        label: "US West",
+        tier: "official",
+        healthy: true,
+      },
+    ];
+
+    let failoverProbeOutage = false;
+    let blockNewPrimaryStaging = false;
+    interface TrackedHandle {
+      role: "primary" | "aux";
+      url: string;
+      opts: ConnectRelayV2Options;
+      closed: boolean;
+      drained: boolean;
+      revoked: number;
+    }
+    const handles: TrackedHandle[] = [];
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      accessTokens: tokens,
+      optimizeIntervalMs: 0,
+      failoverCooldownMs: 0,
+      failoverFailureThreshold: 1,
+      cutoverTimeoutMs: 60,
+      allDrainingRetryMs: 60_000,
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => {
+        if (failoverProbeOutage) {
+          if (url.includes("hk-1")) {
+            return {
+              reachable: true,
+              rttMs: 20,
+              accepting: false,
+              reason: "quota_draining",
+              activeConns: 10,
+              capacity: 100,
+              successCount: 2,
+              totalCount: 2,
+            };
+          }
+          // Sibling healthz probe temporarily unreachable so no new primary can be ranked/staged,
+          // while the already-open auxiliary connection on JP/US stays alive!
+          return { reachable: false, successCount: 0, totalCount: 2 };
+        }
+        return {
+          reachable: true,
+          rttMs: url.includes("hk-1") ? 20 : url.includes("jp-1") ? 70 : 150,
+          accepting: true,
+          activeConns: 1,
+          capacity: 100,
+          successCount: 2,
+          totalCount: 2,
+        };
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        const role = opts.standbyPoolSize === 0 ? "aux" : "primary";
+        const entry: TrackedHandle = {
+          role,
+          url: opts.relayUrl,
+          opts,
+          closed: false,
+          drained: false,
+          revoked: 0,
+        };
+        handles.push(entry);
+        queueMicrotask(() => {
+          if (entry.closed || entry.drained) return;
+          if (role === "primary" && blockNewPrimaryStaging) {
+            opts.connecting("unreachable");
+            opts.attemptFailed?.({ consecutiveFailures: 1, reason: "unreachable" });
+            return;
+          }
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            entry.closed = true;
+          },
+          drainForCutover: () => {
+            entry.drained = true;
+          },
+          activeBridgeCount: () => (entry.url.includes("hk-1") || entry.role === "aux" ? 1 : 0),
+          hasActiveTunnels: () => true,
+          revokeInvalidSessions: () => {
+            entry.revoked += 1;
+          },
+        };
+      },
+    });
+
+    try {
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      const initDeadline = Date.now() + 1_000;
+      while (
+        (relay.state.status !== "connected" ||
+          relay.activeAuxiliaryV2Slots.filter((s) => s.status === "connected").length < 2) &&
+        Date.now() < initDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const primaryHk = handles.find((h) => h.role === "primary" && h.url.includes("hk-1"))!;
+      const auxJp = handles.find((h) => h.role === "aux" && h.url.includes("jp-1"))!;
+      const auxUs = handles.find((h) => h.role === "aux" && h.url.includes("ws.chost.dev"))!;
+      assert.ok(primaryHk && auxJp && auxUs);
+
+      // 1) Primary HK enters quota_warning and no primary replacement can be staged:
+      //    HK is drained/backed off, while healthy aux JP & US MUST stay alive (NOT stopped!)
+      //    and relay.state MUST remain connected via surviving auxiliary availability.
+      failoverProbeOutage = true;
+      blockNewPrimaryStaging = true;
+      primaryHk.opts.quotaWarning?.({ retryAfterMs: 60_000, reason: "monthly_quota_draining" });
+      const drainDeadline = Date.now() + 1_000;
+      while (!primaryHk.drained && Date.now() < drainDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(primaryHk.drained, true, "quota-draining primary must be drained");
+      assert.equal(
+        auxJp.closed,
+        false,
+        "healthy auxiliary JP must NOT be closed on primary quota drain",
+      );
+      assert.equal(
+        auxJp.drained,
+        false,
+        "healthy auxiliary JP must NOT be drained on primary quota drain",
+      );
+      assert.equal(
+        auxUs.closed,
+        false,
+        "healthy auxiliary US must NOT be closed on primary quota drain",
+      );
+      assert.deepEqual(relay.activeAuxiliaryV2Slots.map((s) => s.relayUrl).sort(), [
+        "https://jp-1.n.chost.dev",
+        "https://ws.chost.dev",
+      ]);
+      assert.equal(
+        relay.state.status,
+        "connected",
+        "relay.state must reflect connected auxiliary availability instead of false offline",
+      );
+
+      // 2) Token revocation immediately invalidates sessions across draining primary AND all surviving auxiliaries.
+      tokens.current();
+      tokens.regenerate();
+      assert.equal(primaryHk.revoked, 1, "draining primary must revoke old-token sessions");
+      assert.equal(auxJp.revoked, 1, "surviving auxiliary JP must revoke old-token sessions");
+      assert.equal(auxUs.revoked, 1, "surviving auxiliary US must revoke old-token sessions");
+
+      // 3) Explicitly disabling remote access hard-closes both primary/draining and all auxiliary slots.
+      relay.setEnabled(false);
+      assert.equal(relay.state.status, "off");
+      assert.equal(relay.activeAuxiliaryV2Slots.length, 0);
+      assert.equal(primaryHk.closed, true, "primary/draining HK must be closed on disable");
+      assert.equal(auxJp.closed, true, "auxiliary JP must be closed on disable");
+      assert.equal(auxUs.closed, true, "auxiliary US must be closed on disable");
+    } finally {
+      relay.close();
+      server.close();
+      cleanup();
+    }
+  });
+
+  it("provides final-round official legacy fallback (ws.chost.dev / legacyConnect !== false) for Desktop Peers while excluding self-hosted and pinned peers", async () => {
+    const catalog: RelayV2DirectoryNode[] = [
+      {
+        id: "old-sg",
+        url: "https://old-sg.n.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: true,
+      },
+      {
+        id: "us-legacy",
+        url: "https://ws.chost.dev",
+        tier: "official",
+        healthy: false,
+      },
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "dead-eu",
+        url: "https://dead-eu.n.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: false,
+      },
+      {
+        id: "compat-us2",
+        url: "https://us-2.n.chost.dev",
+        tier: "official",
+        healthy: true,
+        primaryEligible: false,
+      },
+    ];
+
+    // Primary sibling search still returns only healthy primary-eligible official siblings.
+    const primarySiblings = findSiblingRelayV2Nodes("https://hk-1.n.chost.dev", catalog);
+    assert.deepEqual(primarySiblings, ["https://jp-1.n.chost.dev"]);
+
+    // Final-round legacy fallback prioritizes ws.chost.dev first, includes non-primary legacyConnect !== false
+    // official nodes, and strictly excludes legacyConnect:false, primarySiblings, and failedRelayUrl.
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", catalog, {
+        excludeUrls: primarySiblings,
+      }),
+      ["https://ws.chost.dev", "https://old-sg.n.chost.dev", "https://us-2.n.chost.dev"],
+    );
+
+    // When ws.chost.dev explicitly declares legacyConnect:false, it is excluded too.
+    const noWsLegacyCatalog = catalog.map((n) =>
+      n.url === "https://ws.chost.dev" ? { ...n, legacyConnect: false } : n,
+    );
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", noWsLegacyCatalog, {
+        excludeUrls: primarySiblings,
+      }),
+      ["https://old-sg.n.chost.dev", "https://us-2.n.chost.dev"],
+    );
+
+    // Strictly excludes self-hosted URLs, trustDomain: "self-hosted", and pinned Peers.
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://relay.selfhosted.example", catalog),
+      [],
+    );
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", catalog, {
+        trustDomain: "self-hosted",
+      }),
+      [],
+    );
+    assert.deepEqual(
+      findLegacyFallbackRelayV2Nodes("https://hk-1.n.chost.dev", catalog, {
+        pin: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+      }),
+      [],
+    );
+
+    // Verify PeerHostManager.resolveRelayV2FallbackUrls appends legacy fallbacks AFTER primary siblings.
+    const { data, cleanup } = makeTempDataDir();
+    try {
+      const store = new PeerHostStore(data);
+      const events = new EventHub();
+      const manager = new PeerHostManager(store, async () => [], events, {
+        fetchRelayV2Nodes: async () => ({ ok: true, nodes: catalog }),
+      });
+      try {
+        const resolveFn = (
+          manager as unknown as {
+            resolveRelayV2FallbackUrls: (
+              failedUrl: string,
+              opts?: { pin?: string; trustDomain?: "official" | "self-hosted" },
+            ) => Promise<readonly string[]>;
+          }
+        ).resolveRelayV2FallbackUrls.bind(manager);
+
+        assert.deepEqual(await resolveFn("https://hk-1.n.chost.dev", { trustDomain: "official" }), [
+          "https://jp-1.n.chost.dev",
+          "https://ws.chost.dev",
+          "https://old-sg.n.chost.dev",
+          "https://us-2.n.chost.dev",
+        ]);
+        assert.deepEqual(
+          await resolveFn("https://hk-1.n.chost.dev", { trustDomain: "self-hosted" }),
+          [],
+        );
+        assert.deepEqual(
+          await resolveFn("https://hk-1.n.chost.dev", {
+            pin: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_",
+            trustDomain: "official",
+          }),
+          [],
+        );
+      } finally {
+        manager.close();
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("excludes quota-draining/exceeded auxiliary slots on registered and quotaWarning while draining active bridges", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+
+    // Subcase A: direct pool checks for quotaDraining, quotaExceeded, and subsequent quotaWarning.
+    for (const mode of ["sync-quota-draining", "quota-exceeded", "quota-warning"] as const) {
+      let statusChanges = 0;
+      const handles: Array<{
+        opts: ConnectRelayV2Options;
+        drained: boolean;
+        closed: boolean;
+        bridges: number;
+      }> = [];
+      const pool = new OfficialV2AuxiliaryPool({
+        getIdentity: () => relayIdentity(data),
+        getAppVersion: () => "0.0.0-test",
+        getPeerId: () => undefined,
+        resolveLocalPort: () => undefined,
+        resolvePskCandidates: () => ["test-psk"],
+        isOfficialActive: () => true,
+        onStatusChanged: () => {
+          statusChanges += 1;
+        },
+        getConnectV2: () => (opts) => {
+          const record = { opts, drained: false, closed: false, bridges: 1 };
+          handles.push(record);
+          if (mode === "sync-quota-draining" && opts.relayUrl.includes("jp-1")) {
+            opts.registered({
+              hostId: opts.identity.id,
+              heartbeatIntervalMs: 25_000,
+              quotaDraining: true,
+            });
+          }
+          return {
+            close: () => {
+              record.closed = true;
+            },
+            drainForCutover: () => {
+              record.drained = true;
+            },
+            activeBridgeCount: () => record.bridges,
+            hasActiveTunnels: () => record.bridges > 0,
+            revokeInvalidSessions: () => {},
+          };
+        },
+        getProbeResults: () => new Map(),
+      });
+      t.after(() => pool.stop());
+
+      const catalog: RelayV2DirectoryNode[] = [
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+        { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+        {
+          id: "us-1",
+          url: "https://ws.chost.dev",
+          tier: "official",
+          healthy: false,
+          legacyConnect: false,
+        },
+      ];
+      pool.sync(1, "https://hk-1.n.chost.dev", catalog);
+      const jp = handles.find((h) => h.opts.relayUrl === "https://jp-1.n.chost.dev")!;
+      assert.ok(jp, mode);
+
+      if (mode === "quota-exceeded") {
+        jp.opts.registered({ hostId: jp.opts.identity.id, heartbeatIntervalMs: 25_000 });
+        assert.equal(pool.firstConnectedSlot()?.nodeId, "jp-1");
+        assert.equal(statusChanges, 1);
+        jp.opts.registered({
+          hostId: jp.opts.identity.id,
+          heartbeatIntervalMs: 25_000,
+          quotaExceeded: true,
+        });
+        assert.equal(statusChanges, 2);
+      } else if (mode === "quota-warning") {
+        jp.opts.registered({ hostId: jp.opts.identity.id, heartbeatIntervalMs: 25_000 });
+        assert.equal(pool.firstConnectedSlot()?.nodeId, "jp-1");
+        assert.equal(statusChanges, 1);
+        jp.opts.quotaWarning?.({ retryAfterMs: 30_000, reason: "quota_draining" });
+        assert.equal(statusChanges, 2);
+      }
+
+      assert.equal(pool.hasConnectedSlot(), false, mode);
+      assert.equal(pool.firstConnectedSlot(), undefined, mode);
+      assert.equal(jp.drained, true, mode);
+      assert.equal(jp.closed, false, mode);
+    }
+
+    // Subcase B: RemoteRelay transitions out of false connected state when the sole aux slot warns quota.
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+      {
+        id: "us-1",
+        url: "https://ws.chost.dev",
+        tier: "official",
+        healthy: false,
+        legacyConnect: false,
+      },
+    ];
+    let auxJpHandle: { opts: ConnectRelayV2Options; drained: boolean; closed: boolean } | undefined;
+    let primaryHkHandle: ConnectRelayV2Options | undefined;
+    let probeAllQuota = false;
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      failoverCooldownMs: 0,
+      allDrainingRetryMs: 60_000,
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) =>
+        probeAllQuota
+          ? {
+              reachable: true,
+              rttMs: 20,
+              accepting: false,
+              reason: "quota_draining",
+              successCount: 2,
+              totalCount: 2,
+            }
+          : {
+              reachable: true,
+              rttMs: url.includes("hk-1") ? 15 : 55,
+              accepting: true,
+              activeConns: 1,
+              capacity: 100,
+              successCount: 2,
+              totalCount: 2,
+            },
+      connectV2: (opts): RelayV2ClientHandle => {
+        const record = { opts, drained: false, closed: false };
+        if (opts.standbyPoolSize === 0 && opts.relayUrl.includes("jp-1")) {
+          auxJpHandle = record;
+        } else if (opts.standbyPoolSize !== 0 && opts.relayUrl.includes("hk-1")) {
+          primaryHkHandle = opts;
+        }
+        queueMicrotask(() => {
+          if (record.closed || record.drained) return;
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            record.closed = true;
+          },
+          drainForCutover: () => {
+            record.drained = true;
+          },
+          activeBridgeCount: () => 1,
+          hasActiveTunnels: () => true,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    const readyDeadline = Date.now() + 1_000;
+    while (
+      (relay.state.status !== "connected" ||
+        !relay.activeAuxiliaryV2Slots.some(
+          (s) => s.nodeId === "jp-1" && s.status === "connected",
+        )) &&
+      Date.now() < readyDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(primaryHkHandle && auxJpHandle);
+
+    // Primary drops to connecting while aux JP is still connected -> state stays connected via JP.
+    primaryHkHandle.connecting("unreachable");
+    assert.equal(relay.state.status, "connected");
+    assert.equal(
+      relay.state.protocol === "v2" ? relay.state.relayUrl : undefined,
+      "https://jp-1.n.chost.dev",
+    );
+
+    // Sole aux JP receives quota_warning -> excluded, drained (bridge preserved), relay becomes connecting.
+    probeAllQuota = true;
+    auxJpHandle.opts.quotaWarning?.({ retryAfterMs: 30_000, reason: "quota_draining" });
+    assert.equal(auxJpHandle.drained, true);
+    assert.equal(auxJpHandle.closed, false);
+    assert.equal(relay.state.status, "connecting");
+  });
+
+  it("ignores stale-session probeV2Nodes and selectOfficialV2Nodes results so new-session aux slots are not drained", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    let releaseStaleProbe: (() => void) | undefined;
+    let staleProbeStarted: (() => void) | undefined;
+    const staleStartedPromise = new Promise<void>((resolve) => {
+      staleProbeStarted = resolve;
+    });
+    let staleMode = false;
+    let jpAuxClosedOrDrained = false;
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      failoverCooldownMs: 0,
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => {
+        if (staleMode && url.includes("jp-1")) {
+          staleMode = false;
+          staleProbeStarted?.();
+          await new Promise<void>((resolve) => {
+            releaseStaleProbe = resolve;
+          });
+          return {
+            reachable: true,
+            rttMs: 20,
+            accepting: false,
+            reason: "quota_draining",
+            successCount: 2,
+            totalCount: 2,
+          };
+        }
+        return {
+          reachable: true,
+          rttMs: url.includes("hk-1") ? 15 : 55,
+          accepting: true,
+          activeConns: 1,
+          capacity: 100,
+          successCount: 2,
+          totalCount: 2,
+        };
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        const isAuxJp = opts.standbyPoolSize === 0 && opts.relayUrl.includes("jp-1");
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            if (isAuxJp) jpAuxClosedOrDrained = true;
+          },
+          drainForCutover: () => {
+            if (isAuxJp) jpAuxClosedOrDrained = true;
+          },
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    const waitReady = async (): Promise<void> => {
+      const deadline = Date.now() + 1_000;
+      while (
+        (relay.state.status !== "connected" ||
+          !relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1")) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+    await waitReady();
+
+    // Start a probeV2Nodes() in session 1 and stall it on jp-1.
+    staleMode = true;
+    const staleProbePromise = relay.probeV2Nodes();
+    await waitWithTimeout(staleStartedPromise, 1_000, "stale probe start");
+
+    // Start a new session 2 with healthy jp-1 aux slot, then let the stale session 1 probe resolve.
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    await waitReady();
+    jpAuxClosedOrDrained = false;
+    releaseStaleProbe?.();
+    await staleProbePromise;
+    assert.equal(jpAuxClosedOrDrained, false);
+    assert.ok(relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1"));
+
+    // Same guarantee for stale selectOfficialV2Nodes().
+    staleMode = true;
+    const selectInternal = (
+      relay as unknown as { selectOfficialV2Nodes: () => Promise<unknown> }
+    ).selectOfficialV2Nodes.bind(relay);
+    const staleSelectPromise = selectInternal();
+    await new Promise((r) => setTimeout(r, 20));
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    await waitReady();
+    jpAuxClosedOrDrained = false;
+    releaseStaleProbe?.();
+    await staleSelectPromise;
+    assert.equal(jpAuxClosedOrDrained, false);
+    assert.ok(relay.activeAuxiliaryV2Slots.some((s) => s.nodeId === "jp-1"));
+  });
+
+  it("retains the promoted official node in historicalRegisteredUrls after commitV2Migration syncs the new session", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    let catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => ({
+        reachable: true,
+        rttMs: url.includes("hk-1") ? 15 : 60,
+        accepting: true,
+        activeConns: 1,
+        capacity: 100,
+        successCount: 2,
+        totalCount: 2,
+      }),
+      connectV2: (opts): RelayV2ClientHandle => {
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {},
+          drainForCutover: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    await relay.beginV2Migration({ kind: "official" });
+    relay.commitV2Migration();
+
+    // Mark the migrated primary node healthy: false (without legacyConnect: false) and move primary to jp-1.
+    catalog = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: false },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    const pool = (relay as unknown as { v2AuxiliaryPool: OfficialV2AuxiliaryPool }).v2AuxiliaryPool;
+    const session = (relay as unknown as { v2Session: number }).v2Session;
+    pool.sync(session, "https://jp-1.n.chost.dev", catalog);
+    assert.ok(
+      pool.activeSlots.some((s) => s.relayUrl === "https://hk-1.n.chost.dev"),
+      "expected promoted node hk-1 to remain in historicalRegisteredUrls after commitV2Migration",
+    );
+  });
+
+  it("projects self-hosted Relay v2 server version, remoteSelfUpdateSupported, and event-driven v2LatestVersion", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+
+    let nowMs = 1_000_000;
+    let latestFetchCalls = 0;
+    let stateChanges = 0;
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      appVersion: "0.60.0",
+      accessTokens: tokens,
+      latestVersionNow: () => nowMs,
+      onStateChanged: () => {
+        stateChanges += 1;
+      },
+      fetchLatestVersion: async () => {
+        latestFetchCalls += 1;
+        return latestFetchCalls === 1 ? "0.60.0" : "0.61.0";
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, {
+      kind: "self-hosted",
+      protocol: "v2",
+      relayUrl: "https://relay.example.com",
+      accessKey: "chrv2_test_key",
+    });
+    assert.ok(capturedOpts);
+
+    // Before connected, v2CustomServerVersion & remoteSelfUpdateSupported must not leak, and update notifies listeners once.
+    capturedOpts.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
+    assert.equal(stateChanges, 1);
+
+    // Duplicate server info does not emit redundant notifications.
+    capturedOpts.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+    assert.equal(stateChanges, 1);
+
+    // Wait a tick for Event 1 fire-and-forget latest-version fetch to settle.
+    await relay.ensureLatestRelayV2Version();
+    assert.equal(latestFetchCalls, 1);
+
+    // Once connected, server version, remoteSelfUpdateSupported, and v2LatestVersion are projected.
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, true);
+    assert.equal(relay.access.v2LatestVersion, "0.60.0");
+
+    // Reconnecting clears stale server version & capability and notifies listeners once.
+    capturedOpts.connecting("unreachable");
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
+    assert.equal(stateChanges, 2);
+    capturedOpts.connecting("unreachable");
+    assert.equal(stateChanges, 2);
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+
+    // Fresh async /v2/info updates version and fires onStateChanged without blocking registration.
+    capturedOpts.serverInfoUpdated?.({ version: "0.54.0", remoteSelfUpdateSupported: true });
+    assert.equal(relay.access.v2CustomServerVersion, "0.54.0");
+    assert.equal(stateChanges, 3);
+
+    // Repeated ensure within 24h TTL uses in-memory cache with zero extra fetches.
+    nowMs += 60 * 60 * 1_000;
+    assert.equal(await relay.ensureLatestRelayV2Version(), "0.60.0");
+    assert.equal(latestFetchCalls, 1);
+
+    // After 24h TTL expires, next event-driven ensure fetches fresh latest version.
+    nowMs += 24 * 60 * 60 * 1_000;
+    assert.equal(await relay.ensureLatestRelayV2Version(), "0.61.0");
+    assert.equal(latestFetchCalls, 2);
+    assert.equal(relay.access.v2LatestVersion, "0.61.0");
+
+    // Closing clears live server version & capability flag.
+    relay.close();
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
+  });
+
+  it("clears stale v2CustomServerVersion on reconnect and notifies onStateChanged for promoted migration connections", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    let stateChanges = 0;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      appVersion: "0.60.0",
+      accessTokens: tokens,
+      fetchLatestVersion: async () => "0.60.0",
+      onStateChanged: () => {
+        stateChanges += 1;
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+          opts.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+        });
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    await relay.beginV2Migration({
+      kind: "self-hosted",
+      relayUrl: "https://relay.example.com",
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    relay.commitV2Migration();
+    assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, true);
+    assert.equal(stateChanges, 0);
+
+    assert.ok(capturedOpts);
+    capturedOpts.connecting("unreachable");
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(stateChanges, 1);
+    capturedOpts.connecting("unreachable");
+    assert.equal(stateChanges, 1);
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+
+    capturedOpts.serverInfoUpdated?.({ version: "0.55.0", remoteSelfUpdateSupported: true });
+    assert.equal(relay.access.v2CustomServerVersion, "0.55.0");
+    assert.equal(stateChanges, 2);
+  });
+
+  it("never projects self-hosted fields or fetches latest.json in official Relay v2 mode", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+
+    let latestFetchCalls = 0;
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      appVersion: "0.60.0",
+      accessTokens: tokens,
+      fetchLatestVersion: async () => {
+        latestFetchCalls += 1;
+        return "0.60.0";
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+    assert.ok(capturedOpts);
+    capturedOpts.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    capturedOpts.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+    assert.equal(await relay.ensureLatestRelayV2Version(), undefined);
+    assert.equal(latestFetchCalls, 0);
+    assert.equal(relay.access.v2CustomServerVersion, undefined);
+    assert.equal(relay.access.v2CustomRemoteSelfUpdateSupported, undefined);
+    assert.equal(relay.access.v2LatestVersion, undefined);
+  });
+
+  it("dedups single-flight latest-version fetches and fails silently when offline", async () => {
+    assert.equal(parseLatestRelayV2Version({ version: "v0.60.1" }), "0.60.1");
+    assert.equal(parseLatestRelayV2Version({ version: "not-semver" }), undefined);
+    assert.equal(
+      await fetchLatestRelayV2Version({
+        url: "http://dl.chost.dev/relay-v2/latest.json",
+      }),
+      undefined,
+    );
+
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const cache = new RelayV2LatestVersionCache({
+      fetcher: async () => {
+        calls += 1;
+        await gate;
+        return "0.60.0";
+      },
+    });
+    const p1 = cache.ensure();
+    const p2 = cache.ensure();
+    release();
+    assert.deepEqual(await Promise.all([p1, p2]), ["0.60.0", "0.60.0"]);
+    assert.equal(calls, 1);
+
+    const offlineCache = new RelayV2LatestVersionCache({
+      fetcher: async () => {
+        throw new Error("ENETUNREACH");
+      },
+    });
+    assert.equal(await offlineCache.ensure(), undefined);
+  });
+
+  it("delivers /v2/info version and remoteSelfUpdateSupported through connectRelayV2", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+
+    const httpSrv = createServer((req, res) => {
+      if (req.url === "/v2/info") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            protocol: 2,
+            version: "0.53.0",
+            features: ["compact-link"],
+            remoteSelfUpdateSupported: true,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const wss = new WebSocketServer({ server: httpSrv, path: "/v2/host" });
+    wss.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "challenge", nonce: "nonce-version-test" }));
+      ws.once("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8")) as { hostId?: string };
+        ws.send(
+          JSON.stringify({
+            type: "registered",
+            hostId: msg.hostId ?? "host-1",
+            heartbeatIntervalMs: 25_000,
+          }),
+        );
+      });
+    });
+    httpSrv.listen(0, "127.0.0.1");
+    await once(httpSrv, "listening");
+    t.after(() => {
+      wss.close();
+      httpSrv.close();
+    });
+    const port = (httpSrv.address() as { port: number }).port;
+
+    let observedInfo:
+      { version?: string | undefined; remoteSelfUpdateSupported?: boolean | undefined } | undefined;
+    const infoPromise = new Promise<void>((resolve) => {
+      const handle = connectRelayV2({
+        relayUrl: `http://127.0.0.1:${String(port)}`,
+        identity: relayIdentity(data),
+        appVersion: "0.60.0",
+        enableStandby: false,
+        localPort: () => 8080,
+        getPskCandidates: () => ["secret"],
+        connecting: () => {},
+        registered: () => {},
+        stopped: () => {},
+        serverInfoUpdated: (info) => {
+          observedInfo = info;
+          resolve();
+        },
+      });
+      t.after(() => handle.close());
+    });
+
+    await waitWithTimeout(infoPromise, 5_000, "serverInfoUpdated");
+    assert.deepEqual(observedInfo, { version: "0.53.0", remoteSelfUpdateSupported: true });
+  });
+
+  it("triggers SPKI-pinned POST /v2/admin/self-update via codexhost/relayUpdateSelfHosted and preserves cached version until reconnect", async (t) => {
+    const cert = readFileSync(fileURLToPath(new URL("./fixtures/relay/cert.pem", import.meta.url)));
+    const key = readFileSync(fileURLToPath(new URL("./fixtures/relay/key.pem", import.meta.url)));
+    const validPin = computeSpkiPin(cert);
+    const wrongPin = "B".repeat(43);
+
+    let receivedAuth: string | undefined;
+    let receivedMethod: string | undefined;
+    const httpsSrv = createHttpsServer({ cert, key }, (req, res) => {
+      if (req.url === "/v2/admin/self-update") {
+        receivedAuth = req.headers.authorization;
+        receivedMethod = req.method;
+        if (req.headers.authorization !== "Bearer chrv2_pin_secret") {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unauthorized" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "updating",
+            currentVersion: "0.53.0",
+            targetVersion: "0.60.0",
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    httpsSrv.listen(0, "127.0.0.1");
+    await once(httpsSrv, "listening");
+    t.after(() => httpsSrv.close());
+    const httpsPort = (httpsSrv.address() as { port: number }).port;
+    const relayUrl = `https://127.0.0.1:${String(httpsPort)}`;
+
+    // Wrong SPKI pin must fail TLS verification before sending the request.
+    await assert.rejects(
+      () =>
+        triggerRelayV2RemoteSelfUpdate(relayUrl, {
+          accessKey: "chrv2_pin_secret",
+          pin: wrongPin,
+        }),
+      /SPKI pin mismatch/i,
+    );
+
+    // Non-loopback plaintext http:/ws: URLs must be rejected before sending the access key.
+    for (const insecureUrl of [
+      "http://relay.example.com",
+      "ws://relay.example.com",
+      "http://198.51.100.10:18443",
+      "http://127.example.com",
+    ]) {
+      await assert.rejects(
+        () =>
+          triggerRelayV2RemoteSelfUpdate(insecureUrl, {
+            accessKey: "chrv2_pin_secret",
+          }),
+        /unencrypted connection/i,
+      );
+    }
+
+    // Loopback plaintext http:/ws: remains allowed for local testing.
+    const loopbackHttpSrv = createServer((req, res) => {
+      if (req.url === "/v2/admin/self-update" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "up-to-date",
+            currentVersion: "0.60.0",
+            targetVersion: "0.60.0",
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    loopbackHttpSrv.listen(0, "127.0.0.1");
+    await once(loopbackHttpSrv, "listening");
+    t.after(() => loopbackHttpSrv.close());
+    const loopbackPort = (loopbackHttpSrv.address() as { port: number }).port;
+    const loopbackResult = await triggerRelayV2RemoteSelfUpdate(
+      `ws://127.0.0.1:${String(loopbackPort)}`,
+      { accessKey: "chrv2_pin_secret" },
+    );
+    assert.equal(loopbackResult.status, "up-to-date");
+
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data);
+    let capturedOpts: ConnectRelayV2Options | undefined;
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      accessTokens: tokens,
+      fetchLatestVersion: async () => "0.60.0",
+      connectV2: (opts): RelayV2ClientHandle => {
+        capturedOpts = opts;
+        return {
+          close: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    relay.setEnabled(true, undefined, {
+      kind: "self-hosted",
+      protocol: "v2",
+      relayUrl,
+      accessKey: "chrv2_pin_secret",
+      pin: validPin,
+    });
+    capturedOpts?.registered({ hostId: capturedOpts.identity.id, heartbeatIntervalMs: 25_000 });
+    capturedOpts?.serverInfoUpdated?.({ version: "0.53.0", remoteSelfUpdateSupported: true });
+
+    const rpc = new RpcRegistry();
+    registerRelayRpc(rpc, tokens, relay);
+    const reply = await rpc.dispatch(
+      "codexhost/relayUpdateSelfHosted",
+      { args: {} },
+      { credential: LOCAL_CREDENTIAL, local: true },
+    );
+
+    assert.equal(receivedMethod, "POST");
+    assert.equal(receivedAuth, "Bearer chrv2_pin_secret");
+    assert.deepEqual(reply, {
+      ok: true,
+      value: {
+        status: "updating",
+        currentVersion: "0.53.0",
+        targetVersion: "0.60.0",
+      },
+    });
+    // Cached version stays 0.53.0 until the relay reconnects and reports the new /v2/info version.
+    assert.equal(relay.access.v2CustomServerVersion, "0.53.0");
+    capturedOpts?.serverInfoUpdated?.({ version: "0.60.0", remoteSelfUpdateSupported: true });
+    assert.equal(relay.access.v2CustomServerVersion, "0.60.0");
   });
 });

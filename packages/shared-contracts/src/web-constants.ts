@@ -40,7 +40,9 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/tailscaleServeSet",
   "codexhost/relaySet",
   "codexhost/relayProbeV2Nodes",
+  "codexhost/relayUpdateSelfHosted",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/getEditable",
   "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",
@@ -82,6 +84,7 @@ export const COMPOSER_SUGGESTION_EVENT = "codexhost/composer-suggestion" as cons
 export const WATCH_SETS_LIST_METHOD = "codexhost/watchSets/list" as const;
 export const WATCH_SETS_HOST_LIST_METHOD = "codexhost/watchSets/hostList" as const;
 export const WATCH_SETS_CHANGED_EVENT = "codexhost/watch-sets-changed" as const;
+export const WEB_RELAY_STATE_CHANGED_EVENT = "codexhost/relay/stateChanged" as const;
 export const RELATED_THREAD_HIDDEN_ERROR_CODE = "session/related-thread-hidden" as const;
 export const RELATED_THREAD_IMAGE_PATH = "/api/codexhost/related-threads/image" as const;
 export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;

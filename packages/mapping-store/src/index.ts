@@ -7,6 +7,7 @@ export type {
   MappingStoreOptions,
   UpsertTurnMappingsMetadataBatch,
 } from "./mapping-store.js";
+export type { TurnMappingsCacheOptions, TurnMappingsCacheStats } from "./turn-mappings-cache.js";
 export type { ReadGroupMessagesOptions } from "./group-rooms.js";
 export { SchedulesStore } from "./schedules.js";
 export type { ListScheduleRunsOptions } from "./schedules.js";

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod active_update;
+mod app_launch;
 mod autostart;
 mod cli_help;
 mod compatibility;
@@ -16,11 +17,13 @@ mod desktop_proxy;
 mod desktop_shell;
 mod host_service;
 mod installation_layout;
+mod internal_commands;
 mod launch_preferences;
 mod loopback_http;
 #[cfg(any(target_os = "macos", test))]
 mod macos_desktop_screenshot;
 mod native_harness_broker;
+mod runtime_delivery;
 mod runtime_instance;
 #[cfg(unix)]
 mod secure_storage;
@@ -287,7 +290,7 @@ const USAGE: &str = "usage:
   codexhost --help
   codexhost --version
   codexhost inspect [--json] [--custom-install <absolute-directory>]
-  codexhost app [--onboarding]
+  codexhost app [--onboarding | --install-runtime [--force]]
   codexhost launch-prefs get --json
   codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
   codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
@@ -1991,16 +1994,6 @@ fn desktop_route(
     }
 }
 
-fn launch_app(shell: Option<&Path>, onboarding: bool) -> Result<(), Box<dyn Error>> {
-    services::open_app(shell, onboarding)?;
-    if onboarding {
-        startup_record::stage("Desktop Shell onboarding launched");
-    }
-    startup_record::finish(StartupOutcome::Ready, None);
-    console::show_for_launch(None);
-    Ok(())
-}
-
 fn launch_default(interactive: bool) -> Result<(), Box<dyn Error>> {
     if !services::graphical_session() {
         services::run("web", &[])?;
@@ -2017,26 +2010,27 @@ fn launch_default(interactive: bool) -> Result<(), Box<dyn Error>> {
     let preferences = Preferences::read(&data)?;
     let installation = discover_desktop(None);
     let installed = InstalledResources::from_current_executable()?;
-    let shell = installed.desktop_shell.as_deref();
-    match desktop_route(preferences, installation.is_ok(), shell.is_some()) {
+    let shell = installed.desktop_shell_available();
+    let launch_app = |onboarding| app_launch::launch_app(&installed, onboarding);
+    match desktop_route(preferences, installation.is_ok(), shell) {
         DesktopRoute::CodexDesktop => launch_official_desktop(options, installation, interactive),
-        DesktopRoute::App => launch_app(shell, false),
-        DesktopRoute::Onboarding => launch_app(shell, true),
+        DesktopRoute::App => launch_app(false),
+        DesktopRoute::Onboarding => launch_app(true),
         DesktopRoute::RememberNative => {
             Preferences::new(Surface::NativeShell, true).save(&data)?;
-            if shell.is_none() {
+            if !shell {
                 eprintln!("Codex Desktop is not installed; opening Web instead");
             }
-            launch_app(shell, false)
+            launch_app(false)
         }
         DesktopRoute::CodexUnavailable => {
-            let fallback = if shell.is_some() {
+            let fallback = if shell {
                 "the codexhost desktop shell"
             } else {
                 "Web"
             };
             eprintln!("Your default Codex Desktop could not be found; opening {fallback} instead");
-            launch_app(shell, false)
+            launch_app(false)
         }
     }
 }
@@ -2059,27 +2053,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some(START_MENU_ARGUMENT) if arguments.len() == 1 => launch_default(true),
         Some("launch-prefs") => launch_preferences::run(&arguments[1..]),
-        Some("app") => {
-            let onboarding = match &arguments[1..] {
-                [] => false,
-                [flag] if flag == "--onboarding" => true,
-                [flag] if flag == "--update-recovery" => {
-                    let shell = InstalledResources::from_current_executable()?
-                        .desktop_shell
-                        .ok_or("Desktop Shell executable is missing from the installation")?;
-                    let data = startup_record::data_directory()
-                        .ok_or("User data directory is unavailable")?;
-                    service_update::ensure_start_allowed(&data)?;
-                    return desktop_shell::spawn_for_update(&shell, &data);
-                }
-                _ => return Err("usage: codexhost app [--onboarding]".into()),
-            };
-            shortcut::maybe_prompt_on_first_run();
-            autostart::refresh();
-            start_launch_console(&default_launch_options());
-            let installed = InstalledResources::from_current_executable()?;
-            launch_app(installed.desktop_shell.as_deref(), onboarding)
-        }
+        Some("app") => app_launch::run(&arguments[1..]),
         Some("inspect") => {
             let options = parse_inspect_options(&arguments[1..])?;
             let custom_install_root = options
@@ -2234,8 +2208,10 @@ fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 fn run_internal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match arguments.first().map(String::as_str) {
         Some("ssh-askpass") => ssh_askpass::run(&arguments[1..]),
+        Some("process-identity") => internal_commands::process_identity(&arguments[1..]),
+        Some("list-fonts") => internal_commands::list_fonts(&arguments[1..]),
         _ => Err(
-            "usage: codexhost internal <ssh-askpass [prompt...] | exec-disclaimed -- <absolute-program> [args...]>"
+            "usage: codexhost internal <ssh-askpass [prompt...] | process-identity [--pid <u32>] | list-fonts | exec-disclaimed -- <absolute-program> [args...]>"
                 .into(),
         ),
     }
@@ -2512,6 +2488,9 @@ fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     if start_menu_launch || appx_resume {
         hide_console_window();
+        if start_menu_launch {
+            shortcut::leave_npm_platform_working_directory();
+        }
     }
     let launching = is_launch_command(&arguments);
     if launching {

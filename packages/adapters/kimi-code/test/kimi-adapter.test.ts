@@ -793,4 +793,86 @@ effort = "medium"
       expect(adapter.commandCatalog).toEqual(KIMI_DEFAULT_COMMAND_CATALOG);
     });
   });
+
+  it("updates contextWindowTokens after model.select so refreshUsage uses the new model window", async () => {
+    const kimiHome = path.join(tempDir, ".kimi");
+    const sessionId = "session-ctx-window";
+    const sessionDir = path.join(kimiHome, "sessions", sessionId);
+    await mkdir(path.join(sessionDir, "agents", "main"), { recursive: true });
+    await writeFile(
+      path.join(kimiHome, "config.toml"),
+      [
+        'default_model = "small"',
+        "",
+        "[models.small]",
+        'model = "kimi-small"',
+        "max_context_size = 100000",
+        "",
+        "[models.large]",
+        'model = "kimi-large"',
+        "max_context_size = 250000",
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(kimiHome, "session_index.jsonl"),
+      `${JSON.stringify({ sessionId, sessionDir })}\n`,
+    );
+    await writeFile(
+      path.join(sessionDir, "state.json"),
+      JSON.stringify({ id: sessionId, version: 2, cwd: tempDir }),
+    );
+    await writeFile(
+      path.join(sessionDir, "agents", "main", "wire.jsonl"),
+      `${JSON.stringify({ type: "token_counting.measured", tokens: 50_000 })}\n`,
+    );
+
+    const transport: KimiAcpTransportLike = {
+      sessionId,
+      isClosed: false,
+      setActivePromptHandler: vi.fn(),
+      setSessionEventHandler: vi.fn(),
+      inspect: vi.fn(),
+      prompt: vi.fn(),
+      cancel: vi.fn(),
+      close: vi.fn(async () => undefined),
+      openSession: vi.fn(async () => ({
+        sessionId,
+        configOptions: [{ id: "model", currentValue: "small" }],
+      })),
+      setConfigOption: vi.fn(async (_id: string, value: string) => [
+        { id: "model", currentValue: value },
+      ]),
+    };
+    const adapter = new KimiAdapter(
+      { environment: { KIMI_CODE_HOME: kimiHome } },
+      { resolveExecutable: () => "kimi", createTransport: () => transport },
+    );
+    const opened = await adapter.open({ kind: "create", cwd: tempDir });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const usageEvents: Array<{ contextWindowTokens?: number; contextUsagePercent?: number }> = [];
+    const draining = (async () => {
+      for await (const output of opened.value.outputs) {
+        if (output.kind === "event" && output.event.type === "session.usage.changed") {
+          usageEvents.push(output.event.usage);
+        }
+      }
+    })();
+    try {
+      expect(
+        await opened.value.execute({
+          type: "model.select",
+          model: encodeKimiModelRef("large"),
+        }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      await opened.value.refreshUsage?.();
+      await vi.waitFor(() => expect(usageEvents).toHaveLength(1));
+      expect(usageEvents[0]).toMatchObject({
+        contextWindowTokens: 250_000,
+        contextUsagePercent: 20,
+      });
+    } finally {
+      await adapter.close();
+      await draining;
+    }
+  });
 });

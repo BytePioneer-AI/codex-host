@@ -12,6 +12,12 @@ export const WINDOW_HIDDEN_ATTRIBUTE = "data-codexhost-window-hidden";
 /** CustomEvent dispatched on `window` by the desktop shell when its hidden state changes. */
 export const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 
+/** Default continuous hidden duration before cold render caches are trimmed (60 seconds). */
+export const SUSTAINED_WINDOW_HIDDEN_DELAY_MS = 60_000;
+
+/** Event dispatched on `window` once the window stays continuously hidden for the sustained delay. */
+export const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
+
 /** DOM id of the dynamically generated targeted animation/backdrop pause stylesheet. */
 export const WINDOW_HIDDEN_GATE_STYLE_ID = "codexhost-window-hidden-gate";
 
@@ -53,12 +59,186 @@ export interface WindowVisibilityTarget {
   __codexhostWindowHidden?: boolean;
   addEventListener(type: string, listener: (event: Event) => void): void;
   removeEventListener(type: string, listener: (event: Event) => void): void;
+  dispatchEvent?(event: Event): boolean;
 }
 
 /** Optional seams for {@link installWindowVisibilityGate}. */
 export interface WindowVisibilityGateOptions {
   readonly document?: WindowVisibilityDocument;
   readonly window?: WindowVisibilityTarget;
+  /** Continuous hidden duration before dispatching {@link SUSTAINED_WINDOW_HIDDEN_EVENT} (default 60s). */
+  readonly sustainedHiddenDelayMs?: number;
+}
+
+interface ActiveVisibilityGate {
+  hidden: boolean;
+  readonly win: WindowVisibilityTarget | undefined;
+  readonly sustainedDelayMs: number;
+}
+
+interface SustainedHiddenEntry {
+  readonly callback: () => void;
+  readonly getDelayMs: () => number;
+  readonly isActive: () => boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  fired: boolean;
+}
+
+interface WindowSustainedEventRecord {
+  readonly gates: Set<ActiveVisibilityGate>;
+  readonly entry: SustainedHiddenEntry;
+}
+
+const activeVisibilityGates = new Set<ActiveVisibilityGate>();
+const sustainedHiddenEntries = new Set<SustainedHiddenEntry>();
+const windowSustainedEventRecords = new Map<WindowVisibilityTarget, WindowSustainedEventRecord>();
+
+function normalizeSustainedDelayMs(delayMs: number | undefined): number {
+  if (delayMs === undefined || !Number.isFinite(delayMs)) return SUSTAINED_WINDOW_HIDDEN_DELAY_MS;
+  return Math.max(0, Math.floor(delayMs));
+}
+
+function invokeSustainedCallback(callback: () => void): void {
+  try {
+    callback();
+  } catch {
+    // Isolate individual cold-cache cleanup failures.
+  }
+}
+
+function isAnyGateHidden(): boolean {
+  for (const gate of activeVisibilityGates) {
+    if (gate.hidden) return true;
+  }
+  return false;
+}
+
+function isWindowHidden(win: WindowVisibilityTarget): boolean {
+  const record = windowSustainedEventRecords.get(win);
+  if (record === undefined) return false;
+  for (const gate of record.gates) {
+    if (gate.hidden) return true;
+  }
+  return false;
+}
+
+function resolveWindowSustainedDelayMs(win: WindowVisibilityTarget): number {
+  const record = windowSustainedEventRecords.get(win);
+  if (record === undefined) return SUSTAINED_WINDOW_HIDDEN_DELAY_MS;
+  let minDelay = Infinity;
+  for (const gate of record.gates) {
+    if (gate.hidden && gate.sustainedDelayMs < minDelay) {
+      minDelay = gate.sustainedDelayMs;
+    }
+  }
+  if (Number.isFinite(minDelay)) return minDelay;
+  for (const gate of record.gates) {
+    if (gate.sustainedDelayMs < minDelay) {
+      minDelay = gate.sustainedDelayMs;
+    }
+  }
+  return Number.isFinite(minDelay) ? minDelay : SUSTAINED_WINDOW_HIDDEN_DELAY_MS;
+}
+
+function resetSustainedEntry(entry: SustainedHiddenEntry): void {
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  entry.fired = false;
+}
+
+function syncSustainedEntry(entry: SustainedHiddenEntry): void {
+  if (entry.isActive()) {
+    if (entry.fired || entry.timer !== null) return;
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (!entry.isActive() || entry.fired) return;
+      entry.fired = true;
+      invokeSustainedCallback(entry.callback);
+    }, entry.getDelayMs());
+  } else {
+    resetSustainedEntry(entry);
+  }
+}
+
+function syncAllSustainedEntries(): void {
+  for (const entry of [...sustainedHiddenEntries]) {
+    syncSustainedEntry(entry);
+  }
+}
+
+function dispatchSustainedHiddenEvent(win: WindowVisibilityTarget): void {
+  if (typeof win.dispatchEvent !== "function") return;
+  try {
+    const event =
+      typeof Event === "function"
+        ? new Event(SUSTAINED_WINDOW_HIDDEN_EVENT)
+        : ({ type: SUSTAINED_WINDOW_HIDDEN_EVENT } as Event);
+    win.dispatchEvent(event);
+  } catch {
+    // Ignore dispatch failures in restricted runtimes.
+  }
+}
+
+function attachWindowSustainedEvent(gate: ActiveVisibilityGate): void {
+  const { win } = gate;
+  if (win === undefined) return;
+  let record = windowSustainedEventRecords.get(win);
+  if (record === undefined) {
+    const entry: SustainedHiddenEntry = {
+      callback: () => dispatchSustainedHiddenEvent(win),
+      getDelayMs: () => resolveWindowSustainedDelayMs(win),
+      isActive: () => isWindowHidden(win),
+      timer: null,
+      fired: false,
+    };
+    record = { gates: new Set(), entry };
+    windowSustainedEventRecords.set(win, record);
+    sustainedHiddenEntries.add(entry);
+  }
+  record.gates.add(gate);
+}
+
+function detachWindowSustainedEvent(gate: ActiveVisibilityGate): void {
+  const { win } = gate;
+  if (win === undefined) return;
+  const record = windowSustainedEventRecords.get(win);
+  if (record === undefined) return;
+  record.gates.delete(gate);
+  if (record.gates.size === 0) {
+    resetSustainedEntry(record.entry);
+    sustainedHiddenEntries.delete(record.entry);
+    windowSustainedEventRecords.delete(win);
+  }
+}
+
+/**
+ * Register a callback fired once after the window remains continuously hidden
+ * for `delayMs` (default 60s). Returning to visible cancels the pending timer;
+ * the callback fires at most once per visible -> hidden cycle.
+ * @param callback - Cold cleanup callback to run after sustained hidden state.
+ * @param delayMs - Continuous hidden duration in milliseconds (default 60_000).
+ * @returns Disposer that cancels any pending timer and removes the callback.
+ */
+export function onSustainedWindowHidden(
+  callback: () => void,
+  delayMs = SUSTAINED_WINDOW_HIDDEN_DELAY_MS,
+): () => void {
+  const normalizedDelay = normalizeSustainedDelayMs(delayMs);
+  const entry: SustainedHiddenEntry = {
+    callback,
+    getDelayMs: () => normalizedDelay,
+    isActive: isAnyGateHidden,
+    timer: null,
+    fired: false,
+  };
+  sustainedHiddenEntries.add(entry);
+  syncSustainedEntry(entry);
+  return () => {
+    resetSustainedEntry(entry);
+    sustainedHiddenEntries.delete(entry);
+  };
 }
 
 const CSS_INERT_VALUES = new Set(["", "none", "unset", "initial", "revert", "revert-layer"]);
@@ -293,6 +473,14 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
   let gateStyleEl: WindowVisibilityStyleElement | null = null;
   let headObserver: MutationObserver | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const sustainedDelayMs = normalizeSustainedDelayMs(options?.sustainedHiddenDelayMs);
+  const gate: ActiveVisibilityGate = {
+    hidden: false,
+    win,
+    sustainedDelayMs,
+  };
+  activeVisibilityGates.add(gate);
+  attachWindowSustainedEvent(gate);
   const pendingLinkLoads = new Map<HTMLLinkElement, () => void>();
   const pausedAnimations = new Set<Animation>();
 
@@ -460,6 +648,8 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
       if (lastHidden === true) resumeLiveAnimations();
     }
     lastHidden = hidden;
+    gate.hidden = hidden;
+    syncAllSustainedEntries();
   };
 
   const onVisibilityChange = (): void => {
@@ -478,6 +668,10 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
   sync();
 
   return () => {
+    activeVisibilityGates.delete(gate);
+    gate.hidden = false;
+    detachWindowSustainedEvent(gate);
+    syncAllSustainedEntries();
     stopHeadObserver();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     win?.removeEventListener(SHELL_WINDOW_HIDDEN_EVENT, onShellHiddenChange);

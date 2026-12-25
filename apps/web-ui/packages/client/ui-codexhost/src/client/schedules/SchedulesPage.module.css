@@ -119,7 +119,7 @@
 
 .searchBox:focus-within {
   box-shadow:
-    0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    inset 0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
     0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
       color-mix(
         in srgb,
@@ -244,8 +244,9 @@
 }
 
 .emptyIllustration {
-  width: 210px;
-  margin-bottom: -4px;
+  width: min(360px, 100%);
+  margin-top: -30px;
+  margin-bottom: -24px;
 }
 
 .onboardingTitle {
@@ -525,17 +526,12 @@
 .rowSchedule {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   white-space: nowrap;
   font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
-}
-
-.metaDot {
-  opacity: 0.55;
 }
 
 .rowControls {
@@ -684,9 +680,19 @@
     text-overflow: ellipsis;
   }
 
+  .rowControls {
+    margin-inline-start: auto;
+  }
+
   .onboarding {
     padding-top: 12px;
     gap: 18px;
+  }
+
+  .emptyIllustration {
+    width: min(300px, 100%);
+    margin-top: -22px;
+    margin-bottom: -18px;
   }
 
   .templateGrid {

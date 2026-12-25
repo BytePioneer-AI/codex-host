@@ -73,6 +73,7 @@ import {
   type PreviewSlot,
 } from "./GroupMemberPreview.tsx";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
+import { createMemberOrder } from "./group-members.ts";
 import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
 import { GroupMemberActionModals } from "./GroupMemberActionModals.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
@@ -398,6 +399,7 @@ export function GroupChatPage({
   }, []);
 
   const activeRoomId = effectiveActiveRoomId(state);
+  const memberOrder = useMemo(() => createMemberOrder(activeRoomId), [activeRoomId]);
   const prevLoadedRoomIdRef = useRef<string | null>(activeRoomId);
   mountedRoomIdRef.current = activeRoomId;
   const room =
@@ -1869,6 +1871,9 @@ export function GroupChatPage({
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const pendingLeaderMemberId = state.pendingLeaderByRoom[room.roomId];
+  const effectiveLeaderMemberId =
+    pendingLeaderMemberId === undefined ? room.leaderMemberId : pendingLeaderMemberId;
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
 
@@ -1877,6 +1882,7 @@ export function GroupChatPage({
       <div className={css.pageSplit}>
         <div ref={handlePageMainRef} className={css.pageMain} data-group-width-host="true">
           <GroupChatHeader
+            memberOrder={memberOrder}
             preview={previewControl}
             room={room}
             sessionList={sessionList}
@@ -2064,11 +2070,7 @@ export function GroupChatPage({
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}
               draftStore={groupStore.composerDrafts}
-              leaderMemberId={
-                state.pendingLeaderByRoom[room.roomId] !== undefined
-                  ? state.pendingLeaderByRoom[room.roomId]
-                  : (room.leaderMemberId ?? null)
-              }
+              leaderMemberId={effectiveLeaderMemberId ?? null}
               replyFocusRequest={
                 replyFocusRequest?.roomId === room.roomId ? replyFocusRequest : null
               }
@@ -2162,13 +2164,11 @@ export function GroupChatPage({
         mode="add-member"
         existingRoom={room}
         memberManagement={{
+          memberOrder,
           groupStore,
           sessionStatuses,
           harnessLabelOf,
-          effectiveLeaderMemberId:
-            state.pendingLeaderByRoom[room.roomId] !== undefined
-              ? (state.pendingLeaderByRoom[room.roomId] ?? undefined)
-              : room.leaderMemberId,
+          effectiveLeaderMemberId: effectiveLeaderMemberId ?? undefined,
           memberSidebarVisibilitySupported: canToggleMemberSidebarVisibility(
             room,
             supportsMemberSidebarVisibility,

@@ -100,10 +100,18 @@ export interface ConnectRelayV2Options {
   transport?: RelayV2TransportMode | undefined;
   localPort: () => number | undefined;
   getPskCandidates: () => readonly string[];
+  getRelayToken?: (() => string | undefined) | undefined;
   connecting(reason?: RelayV2ConnectingReason, detail?: RelayV2ConnectingDetail): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
   featuresUpdated?: ((features: readonly string[]) => void) | undefined;
+  serverVersionUpdated?: ((version: string) => void) | undefined;
+  serverInfoUpdated?:
+    | ((info: {
+        version?: string | undefined;
+        remoteSelfUpdateSupported?: boolean | undefined;
+      }) => void)
+    | undefined;
   quotaWarning?:
     ((info: { retryAfterMs: number; reason?: string | undefined }) => void) | undefined;
   attemptFailed?:
@@ -128,6 +136,7 @@ export interface RelayV2ClientHandle {
   drainForCutover?(): void;
   activeBridgeCount?(): number;
   hasActiveTunnels?(): boolean;
+  refreshAuth?(relayToken: string): void;
   revokeInvalidSessions(): void;
 }
 
@@ -228,6 +237,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
   let retryTimer: NodeJS.Timeout | undefined;
   let disposeAttempt: (() => void) | undefined;
   let controlGeneration = 0;
+  let sendRefreshAuth: ((relayToken: string) => void) | undefined;
   let standbyEnabled = false;
   let standbyTarget = 0;
   let standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
@@ -715,6 +725,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     ): void => {
       if (finished) return;
       finished = true;
+      if (attemptGeneration === controlGeneration) {
+        sendRefreshAuth = undefined;
+      }
       clearTimers();
       if (attemptGeneration === controlGeneration) {
         clearStandbyPool();
@@ -742,6 +755,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
 
     disposeAttempt = () => {
       finished = true;
+      sendRefreshAuth = undefined;
       clearTimers();
       clearStandbyPool();
       ws.terminate();
@@ -837,12 +851,19 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         };
         if (options.accessKey) payload.accessKey = options.accessKey;
         if (options.region) payload.region = options.region;
+        const relayToken = options.getRelayToken?.();
+        if (relayToken) payload.relayToken = relayToken;
         ws.send(JSON.stringify(payload));
         return;
       }
 
       if (type === "registered" && challenged && !registered) {
         registered = true;
+        sendRefreshAuth = (nextRelayToken: string) => {
+          if (!finished && !closed && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "refresh_auth", relayToken: nextRelayToken }));
+          }
+        };
         backoff = INITIAL_BACKOFF_MS;
         consecutiveFailures = 0;
         lastLoggedFailure = undefined;
@@ -875,9 +896,15 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           ...(quotaExceeded ? { quotaExceeded: true } : {}),
         });
 
-        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
+        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link")
+        // and the self-hosted server version without adding extra HTTP requests.
         const standbyDisabled = options.enableStandby === false || options.standbyPoolSize === 0;
-        if (options.featuresUpdated === undefined && standbyDisabled) {
+        if (
+          options.featuresUpdated === undefined &&
+          options.serverVersionUpdated === undefined &&
+          options.serverInfoUpdated === undefined &&
+          standbyDisabled
+        ) {
           return;
         }
         void fetchRelayV2Info(transportUrl, {
@@ -887,6 +914,15 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           if (closed || finished || attemptGeneration !== controlGeneration) return;
           if (info?.features) {
             options.featuresUpdated?.(info.features);
+          }
+          if (info?.version) {
+            options.serverVersionUpdated?.(info.version);
+          }
+          if (info !== undefined) {
+            options.serverInfoUpdated?.({
+              version: info.version,
+              remoteSelfUpdateSupported: info.remoteSelfUpdateSupported,
+            });
           }
           if (quotaDraining || quotaExceeded || standbyDisabled) return;
           if (!info?.features.includes("standby-pool")) return;
@@ -1000,6 +1036,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     },
     hasActiveTunnels(): boolean {
       return activeBridges.size > 0 || pendingAccepts.size > 0;
+    },
+    refreshAuth(relayToken: string): void {
+      if (closed || drainingForCutover) return;
+      sendRefreshAuth?.(relayToken);
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));

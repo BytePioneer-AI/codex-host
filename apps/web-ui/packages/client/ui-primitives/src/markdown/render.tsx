@@ -49,6 +49,10 @@ import { useImageLightboxGallery } from "../ImageLightboxGallery.tsx";
 import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
 import { normalizeLightboxImageUrl } from "./extract-images.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
+import {
+  isControlledSameOriginImageUrl,
+  useControlledImagePreview,
+} from "../image-downsample/index.ts";
 import { IconLoadingOutlineRegular } from "../icons/index.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
@@ -1084,33 +1088,68 @@ function LoadedMarkdownImage({
 }): ReactNode {
   const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
+  const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const gallery = useImageLightboxGallery();
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const effectiveSrc =
     cacheBustable && retryLoad !== undefined ? freshImageUrl(src, retryLoad) : src;
+  const controlledPreviewEligible = cacheBustable && isControlledSameOriginImageUrl(effectiveSrc);
+  const controlledPreview = useControlledImagePreview({
+    originalUrl: effectiveSrc,
+    enabled: controlledPreviewEligible,
+    scopeKey: preview?.scopeKey,
+    displayWidthPx: standalone ? 320 : 640,
+    maxLongEdgePx: 1280,
+  });
+  const useThumbnailUrl =
+    controlledPreviewEligible &&
+    controlledPreview.url !== undefined &&
+    thumbnailFailedSrc !== controlledPreview.url;
+  const displaySrc = !controlledPreviewEligible
+    ? effectiveSrc
+    : useThumbnailUrl
+      ? controlledPreview.url
+      : controlledPreview.fallbackToDirect || thumbnailFailedSrc !== null
+        ? effectiveSrc
+        : undefined;
+  const observeImgDirectly = preview === undefined && !standalone;
+  const observeRef = controlledPreview.observeRef;
+  const attachButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      buttonRef.current = node;
+      observeRef(node);
+    },
+    [observeRef],
+  );
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef(effectiveSrc);
-  srcRef.current = effectiveSrc;
-  const attachImgRef = useCallback((node: HTMLImageElement | null) => {
-    const prev = imgRef.current;
-    imgRef.current = node;
-    if (prev !== null && prev !== node) {
-      prev.removeAttribute("src");
-    }
-    if (node !== null && !node.hasAttribute("src")) {
-      node.src = srcRef.current;
-    }
-  }, []);
+  const srcRef = useRef<string | undefined>(displaySrc);
+  srcRef.current = displaySrc;
+  const attachImgRef = useCallback(
+    (node: HTMLImageElement | null) => {
+      const prev = imgRef.current;
+      imgRef.current = node;
+      if (prev !== null && prev !== node) {
+        prev.removeAttribute("src");
+      }
+      if (node !== null && !node.hasAttribute("src") && srcRef.current !== undefined) {
+        node.src = srcRef.current;
+      }
+      if (observeImgDirectly) {
+        observeRef(node);
+      }
+    },
+    [observeImgDirectly, observeRef],
+  );
   const close = useCallback(() => {
     setOpen(false);
   }, []);
   useLayoutEffect(() => {
     const el = imgRef.current;
-    if (el !== null && el.complete && el.naturalWidth > 0) {
+    if (el !== null && displaySrc !== undefined && el.complete && el.naturalWidth > 0) {
       setStatus("ready");
     }
-  }, [effectiveSrc]);
+  }, [displaySrc]);
   if (status === "failed")
     return (
       <span className={css.imageAlt}>
@@ -1128,7 +1167,7 @@ function LoadedMarkdownImage({
         framed && loading && css.imageLoading,
         status === "revealed" && css.imageReveal,
       )}
-      src={effectiveSrc}
+      src={displaySrc}
       alt={alt}
       onLoad={(event) => {
         if (imgRef.current !== event.currentTarget) return;
@@ -1136,9 +1175,14 @@ function LoadedMarkdownImage({
       }}
       onError={(event) => {
         if (imgRef.current !== event.currentTarget) return;
+        if (useThumbnailUrl && controlledPreview.url !== undefined) {
+          setThumbnailFailedSrc(controlledPreview.url);
+          return;
+        }
         if (cacheBustable && retryLoad === undefined) {
           const load = nextImageLoad();
           if (freshImageUrl(src, load) !== effectiveSrc) {
+            setThumbnailFailedSrc(null);
             setRetryLoad(load);
             return;
           }
@@ -1161,6 +1205,7 @@ function LoadedMarkdownImage({
     if (!standalone) return img;
     return (
       <span
+        ref={observeRef}
         className={clsx(css.imageFrame, loading && css.imageFrameLoading)}
         aria-busy={loading || undefined}
       >
@@ -1172,7 +1217,7 @@ function LoadedMarkdownImage({
   return (
     <>
       <button
-        ref={buttonRef}
+        ref={attachButtonRef}
         type="button"
         className={clsx(
           css.imageButton,

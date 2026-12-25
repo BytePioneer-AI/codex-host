@@ -27,15 +27,22 @@ struct PairHostView: View {
     @State private var addressText: String = ""
     @State private var tokenText: String = ""
     @State private var nameText: String = ""
+    @State private var autoSeededName: String = ""
     @State private var errorMessage: String?
 
-    init(appState: AppState, initialAddress: String = "", initialName: String = "") {
+    init(
+        appState: AppState,
+        initialAddress: String = "",
+        initialName: String = "",
+        initialMode: Mode? = nil
+    ) {
         self.appState = appState
         self.initialAddress = initialAddress
         self.initialName = initialName
         _addressText = State(initialValue: initialAddress)
         _nameText = State(initialValue: initialName)
-        _mode = State(initialValue: initialAddress.isEmpty ? .scan : .manual)
+        _autoSeededName = State(initialValue: initialName)
+        _mode = State(initialValue: initialMode ?? (initialAddress.isEmpty ? .scan : .manual))
     }
 
     private var parsedLink: PairingLink? {
@@ -178,7 +185,9 @@ struct PairHostView: View {
         addressText = link.manualAddress
         tokenText = link.token
         if nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nameText = link.suggestedName ?? ""
+            let suggested = link.suggestedName ?? ""
+            nameText = suggested
+            autoSeededName = suggested
         }
         mode = .manual
     }
@@ -188,8 +197,10 @@ struct PairHostView: View {
             errorMessage = L10n.Pair.invalidLinkError
             return
         }
+        let trimmed = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUserEditedName = !trimmed.isEmpty && trimmed != autoSeededName.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try appState.savePairing(link: link, customName: nameText)
+            _ = try appState.savePairing(link: link, customName: nameText, isUserEditedName: isUserEditedName)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

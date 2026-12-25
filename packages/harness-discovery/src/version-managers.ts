@@ -43,9 +43,19 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
     );
     directories.push(pathFlavor.join(localAppData, "Volta", "bin"));
     directories.push(pathFlavor.join(home, ".bun", "bin"));
-    const pnpmHome = value("PNPM_HOME");
-    if (pnpmHome) directories.push(pnpmHome);
-    directories.push(pathFlavor.join(localAppData, "pnpm"));
+    const pnpmDirectories = [
+      value("PNPM_HOME"),
+      pathFlavor.join(localAppData, "pnpm"),
+      pathFlavor.join(appData, "pnpm"),
+    ];
+    for (const directory of pnpmDirectories) {
+      if (
+        directory &&
+        !directories.some((existing) => existing.toLowerCase() === directory.toLowerCase())
+      ) {
+        directories.push(directory);
+      }
+    }
     return directories;
   }
 
@@ -79,10 +89,18 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
 
   directories.push(pathFlavor.join(home, ".bun", "bin"));
 
-  const pnpmHome = value("PNPM_HOME");
-  if (pnpmHome) directories.push(pnpmHome);
-  directories.push(pathFlavor.join(home, "Library", "pnpm"));
-  directories.push(pathFlavor.join(home, ".local", "share", "pnpm"));
+  const xdgDataHome = value("XDG_DATA_HOME")?.trim();
+  const pnpmDirectories = [
+    value("PNPM_HOME"),
+    ...(xdgDataHome ? [pathFlavor.join(xdgDataHome, "pnpm")] : []),
+    pathFlavor.join(home, "Library", "pnpm"),
+    pathFlavor.join(home, ".local", "share", "pnpm"),
+  ];
+  for (const directory of pnpmDirectories) {
+    if (directory && !directories.includes(directory)) {
+      directories.push(directory);
+    }
+  }
 
   // Homebrew keg-only Node.js formulae (node@22, node@24) are never on PATH.
   for (const prefix of ["/opt/homebrew/opt", "/usr/local/opt"]) {

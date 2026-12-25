@@ -37,15 +37,23 @@ const (
 
 // InfoResponse is returned by GET /v2/info.
 type InfoResponse struct {
-	Protocol          int      `json:"protocol"`
-	Version           string   `json:"version"`
-	Features          []string `json:"features"`
-	AccessKeyRequired bool     `json:"accessKeyRequired"`
-	CDNBaseURL        string   `json:"cdnBaseUrl"`
-	Regions           []string `json:"regions"`
-	QuotaDraining     bool     `json:"quotaDraining,omitempty"`
-	QuotaExceeded     bool     `json:"quotaExceeded,omitempty"`
-	APNSPushSupported bool     `json:"apnsPushSupported,omitempty"`
+	Protocol                  int      `json:"protocol"`
+	Version                   string   `json:"version"`
+	Features                  []string `json:"features"`
+	AccessKeyRequired         bool     `json:"accessKeyRequired"`
+	CDNBaseURL                string   `json:"cdnBaseUrl"`
+	Regions                   []string `json:"regions"`
+	QuotaDraining             bool     `json:"quotaDraining,omitempty"`
+	QuotaExceeded             bool     `json:"quotaExceeded,omitempty"`
+	APNSPushSupported         bool     `json:"apnsPushSupported,omitempty"`
+	RemoteSelfUpdateSupported bool     `json:"remoteSelfUpdateSupported,omitempty"`
+}
+
+// RemoteSelfUpdateResponse is returned by POST /v2/admin/self-update.
+type RemoteSelfUpdateResponse struct {
+	Status         string `json:"status"`
+	CurrentVersion string `json:"currentVersion,omitempty"`
+	TargetVersion  string `json:"targetVersion,omitempty"`
 }
 
 // HealthzResponse is returned by GET /healthz when JSON is requested via Accept or ?format=json.
@@ -73,6 +81,13 @@ type RegisterMessage struct {
 	AccessKey  string `json:"accessKey,omitempty"`
 	AppVersion string `json:"appVersion,omitempty"`
 	Region     string `json:"region,omitempty"`
+	RelayToken string `json:"relayToken,omitempty"`
+}
+
+// RefreshAuthMessage updates or clears a host session's verified account relayToken on /v2/host.
+type RefreshAuthMessage struct {
+	Type       string `json:"type"`
+	RelayToken string `json:"relayToken"`
 }
 
 // RegisteredMessage confirms host registration on /v2/host.

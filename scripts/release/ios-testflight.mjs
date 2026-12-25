@@ -22,6 +22,32 @@ const TRANSIENT_EXTERNAL_STATES = new Set([
   "READY_FOR_BETA_TESTING",
 ]);
 const FAILED_PROCESSING_STATES = new Set(["FAILED", "INVALID"]);
+const ANOTHER_BUILD_IN_REVIEW_CODE = "ENTITY_UNPROCESSABLE.ANOTHER_BUILD_IN_REVIEW";
+const MAX_REVIEW_SUBMISSION_ATTEMPTS = 3;
+
+function isAnotherBuildInReviewResponse(status, body) {
+  if (status !== 422) {
+    return false;
+  }
+  const errors = Array.isArray(body?.errors) ? body.errors : [];
+  return errors.some(
+    (entry) =>
+      entry?.code === ANOTHER_BUILD_IN_REVIEW_CODE ||
+      /another build.*in review/i.test(String(entry?.detail ?? "")),
+  );
+}
+
+function isStrictlyOlderBuildNumber(candidateBuildNumber, targetBuildNumber) {
+  const candidate = Number(candidateBuildNumber);
+  const target = Number(targetBuildNumber);
+  return (
+    Number.isInteger(candidate) &&
+    Number.isInteger(target) &&
+    candidate > 0 &&
+    target > 0 &&
+    candidate < target
+  );
+}
 
 function encodeBase64UrlJson(value) {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
@@ -809,24 +835,84 @@ export async function distributeTestFlightBuild({
     betaDetail = await readBetaDetail();
   }
   let submittedForReview = false;
+  const expiredSupersededBuilds = [];
 
   if (betaDetail.externalBuildState === "READY_FOR_BETA_SUBMISSION") {
-    await client.request("POST", "/v1/betaAppReviewSubmissions", {
-      body: {
-        data: {
-          type: "betaAppReviewSubmissions",
-          relationships: {
-            build: {
-              data: {
-                type: "builds",
-                id: targetBuild.id,
-              },
+    const reviewSubmissionBody = {
+      data: {
+        type: "betaAppReviewSubmissions",
+        relationships: {
+          build: {
+            data: {
+              type: "builds",
+              id: targetBuild.id,
             },
           },
         },
       },
-      acceptedStatuses: [200, 201, 409],
-    });
+    };
+
+    const submitForReview = () =>
+      client.request("POST", "/v1/betaAppReviewSubmissions", {
+        body: reviewSubmissionBody,
+        acceptedStatuses: [200, 201, 409, 422],
+      });
+
+    let submissionResp = await submitForReview();
+    if (isAnotherBuildInReviewResponse(submissionResp.status, submissionResp.body)) {
+      const allBuilds = await fetchAllBuilds(client, appId);
+      const blockingBuilds = allBuilds.filter(
+        (build) =>
+          build.id !== targetBuild.id &&
+          !build.expired &&
+          IN_REVIEW_EXTERNAL_STATES.has(build.externalBuildState),
+      );
+      const olderBlockingBuilds = blockingBuilds.filter((build) =>
+        isStrictlyOlderBuildNumber(build.buildNumber, targetBuildNumber),
+      );
+
+      if (blockingBuilds.length > 0 && olderBlockingBuilds.length === blockingBuilds.length) {
+        for (const blockingBuild of olderBlockingBuilds) {
+          await client.request("PATCH", `/v1/builds/${encodeURIComponent(blockingBuild.id)}`, {
+            body: {
+              data: {
+                type: "builds",
+                id: blockingBuild.id,
+                attributes: {
+                  expired: true,
+                },
+              },
+            },
+          });
+          expiredSupersededBuilds.push(blockingBuild.buildNumber);
+          log(
+            `[ios-testflight] Expired superseded in-review build v${blockingBuild.marketingVersion ?? "UNKNOWN"} (#${blockingBuild.buildNumber}) to unblock Beta App Review.`,
+          );
+        }
+
+        for (let attempt = 1; attempt < MAX_REVIEW_SUBMISSION_ATTEMPTS; attempt += 1) {
+          submissionResp = await submitForReview();
+          if (!isAnotherBuildInReviewResponse(submissionResp.status, submissionResp.body)) {
+            break;
+          }
+          if (attempt + 1 < MAX_REVIEW_SUBMISSION_ATTEMPTS) {
+            await sleepImpl(settleDelayMs);
+          }
+        }
+      }
+    }
+
+    if (submissionResp.status === 422) {
+      const detail = sanitizeErrorDetail(JSON.stringify(submissionResp.body ?? {}), [
+        keyId,
+        issuerId,
+        privateKeyPem,
+      ]);
+      throw new Error(
+        `App Store Connect API POST /v1/betaAppReviewSubmissions failed with HTTP 422${detail ? `: ${detail}` : ""}`,
+      );
+    }
+
     submittedForReview = true;
     betaDetail = await readBetaDetail();
     log(
@@ -850,6 +936,7 @@ export async function distributeTestFlightBuild({
     updatedLocales,
     attachedGroups,
     submittedForReview,
+    ...(expiredSupersededBuilds.length > 0 ? { expiredSupersededBuilds } : {}),
     internalBuildState: betaDetail.internalBuildState,
     externalBuildState: betaDetail.externalBuildState,
   };

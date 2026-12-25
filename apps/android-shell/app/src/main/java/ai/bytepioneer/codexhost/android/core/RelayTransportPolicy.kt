@@ -76,10 +76,22 @@ internal sealed interface RelayBridgeCommand {
     ) : RelayBridgeCommand
 }
 
+internal data class CachedOfficialCatalog(
+    val bodyText: String,
+    val savedAtMillis: Long,
+)
+
+internal interface OfficialCatalogStore {
+    fun load(): CachedOfficialCatalog?
+    fun save(bodyText: String, savedAtMillis: Long)
+}
+
 internal class RelayTransportPolicy(
     private val entryOrigin: Origin,
     private val pairedRelayOrigin: Origin?,
     pairedRelayPin: String?,
+    private val catalogStore: OfficialCatalogStore? = null,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val pairedPin: String? = pairedRelayPin?.takeIf(SpkiPinVerifier::isValidPin)
     private val lock = Any()
@@ -88,6 +100,10 @@ internal class RelayTransportPolicy(
     private var committedSequence = 0L
     private var officialNodes: Set<Origin> = emptySet()
     private var officialPinnedNodes: Set<PinnedRelayNode> = emptySet()
+
+    init {
+        restorePersistedOfficialCatalog()
+    }
 
     data class CatalogRequest(val generation: Long, val sequence: Long)
 
@@ -157,9 +173,8 @@ internal class RelayTransportPolicy(
         )
     }
 
-    fun ingestOfficialNodesJson(bodyText: String, request: CatalogRequest): Boolean {
-        if (entryOrigin != OFFICIAL_ENTRY_ORIGIN) return false
-        val root = runCatching { Json.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return false
+    private fun parseOfficialCatalogSnapshot(bodyText: String): Pair<Set<Origin>, Set<PinnedRelayNode>>? {
+        val root = runCatching { Json.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
 
         val parsedNodes = LinkedHashSet<Origin>()
         val rawNodes = root["nodes"] as? JsonArray
@@ -184,14 +199,40 @@ internal class RelayTransportPolicy(
                 parsedPinned.add(PinnedRelayNode(origin = origin, pin = pin))
             }
         }
+        return parsedNodes.toSet() to parsedPinned.toSet()
+    }
 
+    private fun restorePersistedOfficialCatalog() {
+        if (entryOrigin != OFFICIAL_ENTRY_ORIGIN) return
+        val cached = runCatching { catalogStore?.load() }.getOrNull() ?: return
+        val now = nowMillis()
+        if (cached.savedAtMillis <= 0L) return
+        val ageMs = now - cached.savedAtMillis
+        if (ageMs > CATALOG_CACHE_TTL_MS || ageMs < -CATALOG_MAX_FUTURE_SKEW_MS) return
+        if (cached.bodyText.length > MAX_PERSISTED_CATALOG_BYTES) return
+        val (nodes, pinned) = parseOfficialCatalogSnapshot(cached.bodyText) ?: return
+        if (nodes.isEmpty() && pinned.isEmpty()) return
         synchronized(lock) {
-            if (request.generation != sessionGeneration || request.sequence < committedSequence) return false
-            committedSequence = request.sequence
-            officialNodes = parsedNodes.toSet()
-            officialPinnedNodes = parsedPinned.toSet()
+            officialNodes = nodes
+            officialPinnedNodes = pinned
         }
-        return true
+    }
+
+    fun ingestOfficialNodesJson(bodyText: String, request: CatalogRequest): Boolean {
+        if (entryOrigin != OFFICIAL_ENTRY_ORIGIN) return false
+        val (parsedNodes, parsedPinned) = parseOfficialCatalogSnapshot(bodyText) ?: return false
+
+        val committed = synchronized(lock) {
+            if (request.generation != sessionGeneration || request.sequence < committedSequence) return@synchronized false
+            committedSequence = request.sequence
+            officialNodes = parsedNodes
+            officialPinnedNodes = parsedPinned
+            true
+        }
+        if (committed) {
+            runCatching { catalogStore?.save(bodyText, nowMillis()) }
+        }
+        return committed
     }
 
     private fun isOriginAuthorized(origin: Origin, pin: String?, isOfficialCatalog: Boolean = false): Boolean {
@@ -224,6 +265,9 @@ internal class RelayTransportPolicy(
         const val DEFAULT_FETCH_TIMEOUT_MS: Long = 10_000L
         const val MIN_FETCH_TIMEOUT_MS: Long = 1_000L
         const val MAX_FETCH_TIMEOUT_MS: Long = 30_000L
+        const val CATALOG_CACHE_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L
+        const val CATALOG_MAX_FUTURE_SKEW_MS: Long = 5L * 60L * 1000L
+        const val MAX_PERSISTED_CATALOG_BYTES: Int = 64 * 1024
         const val MAX_RESPONSE_BODY_BYTES: Int = 2 * 1024 * 1024
         const val POLICY_VIOLATION_CLOSE_CODE: Int = 1008
         const val POLICY_VIOLATION_REASON: String = "policy_violation"

@@ -16,12 +16,7 @@ const defaultBaselinePath = resolve(repositoryRoot, "tools", "file-size-baseline
 
 export const DEFAULT_MAX_LINES = 1500;
 
-export const SCAN_ROOTS = [
-  "packages",
-  "apps/web-ui/packages",
-  "apps/desktop-shell/src-tauri/src",
-  "crates",
-];
+export const SCAN_ROOTS = ["packages", "apps/web-ui/packages", "apps/desktop-shell/src", "crates"];
 
 export const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".mjs", ".js", ".rs"]);
 

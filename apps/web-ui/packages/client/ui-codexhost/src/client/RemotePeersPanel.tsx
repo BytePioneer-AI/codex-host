@@ -1,5 +1,5 @@
 /** Remote peer host management: pair, test, reconnect, edit, and remove remote CodexHost peers. */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown01Icon, PencilEdit01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
@@ -34,6 +34,7 @@ import type {
   RemotePeerUpgradeState,
 } from "@codexhost/shared-contracts";
 import { remotePeersApi } from "./api.ts";
+import { AccountDevicesCard } from "./AccountDevicesCard.tsx";
 import {
   useConnectDevicesAdapter,
   type ConnectDevicesRemotePeersApi,
@@ -305,8 +306,14 @@ export function RemotePeersPanel({
       : { kind: "loading" },
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [unpairedAccountDevices, setUnpairedAccountDevices] = useState(0);
   const [addModalTab, setAddModalTab] = useState<"standard" | "ssh" | null>(null);
   const [syncMeshOpen, setSyncMeshOpen] = useState(false);
+  const pairedNodeIds = useMemo(
+    () =>
+      new Set(view.kind === "ready" ? view.peers.flatMap((p) => (p.nodeId ? [p.nodeId] : [])) : []),
+    [view],
+  );
   const [topologyExpanded, setTopologyExpanded] = useState(false);
   const topologyPanelId = useId();
   const [openMenuPeerId, setOpenMenuPeerId] = useState<string | null>(null);
@@ -936,7 +943,7 @@ export function RemotePeersPanel({
               />
             );
           })()}
-          {view.peers.length === 0 ? (
+          {view.peers.length === 0 && unpairedAccountDevices === 0 ? (
             <RemotePeersEmptyState
               onAddStandard={() => setAddModalTab("standard")}
               onAddSsh={() => setAddModalTab("ssh")}
@@ -1357,6 +1364,12 @@ export function RemotePeersPanel({
               );
             })
           )}
+          <AccountDevicesCard
+            t={t}
+            mode="inline-peers"
+            pairedNodeIds={pairedNodeIds}
+            onUnpairedCountChange={setUnpairedAccountDevices}
+          />
         </SettingsGroup>
       )}
 

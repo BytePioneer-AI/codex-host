@@ -20,9 +20,13 @@ public enum NativeBridgeScript {
         allowedOrigins: [Origin],
         observeAuthStatus401: Bool = true,
         enableNativeRelayTransport: Bool = false,
-        initialNotificationRegistrationJSON: String? = nil
+        initialNotificationRegistrationJSON: String? = nil,
+        stagedAttemptId: String? = nil
     ) -> String {
         let encodedHostName = jsonStringLiteral(initialHostName)
+        let encodedStagedAttemptId = jsonStringLiteral(
+            stagedAttemptId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        )
         let allowedWsOriginsJson = jsonStringArrayLiteral(
             allowedOrigins.map { origin in
                 let wsScheme = origin.secure ? "wss" : "ws"
@@ -49,6 +53,7 @@ public enum NativeBridgeScript {
           if (window.top !== window) return;
 
           var currentHostName = \(encodedHostName);
+          var stagedAttemptId = \(encodedStagedAttemptId);
           var handlerName = \(handlerName);
           var allowedWsOrigins = new Set(\(allowedWsOriginsJson));
 
@@ -71,6 +76,19 @@ public enum NativeBridgeScript {
           var bridge = Object.freeze({
             getCurrentHostName: function () {
               return currentHostName;
+            },
+            getStagedAttemptId: function () {
+              return stagedAttemptId;
+            },
+            clearStagedAttempt: function (attemptId) {
+              if (typeof attemptId !== "string" || !attemptId) return;
+              if (stagedAttemptId === attemptId) {
+                stagedAttemptId = "";
+              }
+              postToNative({
+                action: "clearStagedAttempt",
+                attemptId: attemptId
+              });
             },
             openHostSwitcher: function () {
               postToNative({ action: "openHostSwitcher" });
@@ -96,6 +114,21 @@ public enum NativeBridgeScript {
                 hostId: hostId,
                 nextRelayUrl: nextRelayUrl
               });
+            },
+            notifySessionReady: function (hostId, relayUrl, attemptId) {
+              if (typeof hostId !== "string") return;
+              var payload = {
+                action: "notifySessionReady",
+                hostId: hostId,
+                relayUrl: typeof relayUrl === "string" ? relayUrl : ""
+              };
+              if (typeof attemptId === "string" && attemptId) {
+                payload.attemptId = attemptId;
+                if (stagedAttemptId === attemptId) {
+                  stagedAttemptId = "";
+                }
+              }
+              postToNative(payload);
             }
           });
 
@@ -519,6 +552,7 @@ public enum NativeBridgeScript {
             var headerChromeBridge = Object.freeze({
               version: 1,
               platform: "ios",
+              hideSafe: true,
               update: function (state) {
                 postToNative({
                   action: "updateHeaderChrome",
@@ -658,6 +692,13 @@ public enum NativeBridgeScript {
                 if (reason) payload.reason = reason;
                 postNotificationToNative(payload);
               },
+              reportRegistrationSync: function (result) {
+                var ok = !!(result && result.ok);
+                var reason = result && typeof result.reason === "string" ? result.reason : "";
+                var payload = { action: "reportRegistrationSync", ok: ok };
+                if (reason) payload.reason = reason;
+                postNotificationToNative(payload);
+              },
               onNotificationClick: function (listener) {
                 if (typeof listener !== "function") {
                   return function () {};
@@ -712,6 +753,13 @@ public enum NativeBridgeScript {
     private static func makeRelayTransportSnippet() -> String {
         """
           if (!window.__codexhostNativeRelayTransport) {
+            // A navigation can reuse request IDs while WebKit still holds the previous document's events.
+            var docId = (function () {
+              if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+                return window.crypto.getRandomValues(new Uint32Array(4)).join("-");
+              }
+              return Date.now() + "-" + Math.random() + "-" + Math.random();
+            })();
             var fetchSeq = 0;
             var wsSeq = 0;
             var pendingFetches = new Map();
@@ -748,8 +796,13 @@ public enum NativeBridgeScript {
               } catch (_e) {}
             }
 
+            function postRelayCommand(payload) {
+              payload.docId = docId;
+              postToNative(payload);
+            }
+
             window.__codexhostDispatchRelayEvent = function (ev) {
-              if (!ev || typeof ev !== "object") return;
+              if (!ev || typeof ev !== "object" || ev.docId !== docId) return;
               var id = typeof ev.id === "string" ? ev.id : "";
               if (!id) return;
 
@@ -798,6 +851,13 @@ public enum NativeBridgeScript {
               }
             };
 
+            window.__codexhostDispatchRelayEvents = function (events) {
+              if (!Array.isArray(events)) return;
+              for (var i = 0; i < events.length; i++) {
+                try { window.__codexhostDispatchRelayEvent(events[i]); } catch (_e) {}
+              }
+            };
+
             var relayBridge = Object.freeze({
               version: 1,
               supportsPinnedIp: true,
@@ -830,7 +890,7 @@ public enum NativeBridgeScript {
                     }
                     payload.headers = cleanHeaders;
                   }
-                  postToNative(payload);
+                  postRelayCommand(payload);
                 });
               },
               openWebSocket: function (req, handlers) {
@@ -850,8 +910,8 @@ public enum NativeBridgeScript {
                   (!Array.isArray(req.protocols) || req.protocols.some(function (p) { return typeof p !== "string"; }));
                 if (!req || typeof req !== "object" || typeof req.url !== "string" || invalidPin || invalidProtocols) {
                   Promise.resolve().then(function () {
-                    window.__codexhostDispatchRelayEvent({ type: "wsError", id: id, message: "policy_violation" });
-                    window.__codexhostDispatchRelayEvent({ type: "wsClose", id: id, code: 1008, reason: "policy_violation", wasClean: false });
+                    window.__codexhostDispatchRelayEvent({ type: "wsError", docId: docId, id: id, message: "policy_violation" });
+                    window.__codexhostDispatchRelayEvent({ type: "wsClose", docId: docId, id: id, code: 1008, reason: "policy_violation", wasClean: false });
                   });
                   return id;
                 }
@@ -862,7 +922,7 @@ public enum NativeBridgeScript {
                 };
                 if (typeof req.pin === "string" && req.pin.length > 0) payload.pin = req.pin;
                 if (Array.isArray(req.protocols)) payload.protocols = req.protocols.slice();
-                postToNative(payload);
+                postRelayCommand(payload);
                 return id;
               },
               subscribeWebSocket: function (id, handlers) {
@@ -900,7 +960,7 @@ public enum NativeBridgeScript {
               },
               sendWebSocketText: function (id, data) {
                 if (typeof id !== "string" || typeof data !== "string" || !wsSlots.has(id)) return;
-                postToNative({
+                postRelayCommand({
                   action: "relayWsSendText",
                   id: id,
                   data: data
@@ -908,7 +968,7 @@ public enum NativeBridgeScript {
               },
               sendWebSocketBinary: function (id, base64Data) {
                 if (typeof id !== "string" || typeof base64Data !== "string" || !wsSlots.has(id)) return;
-                postToNative({
+                postRelayCommand({
                   action: "relayWsSendBinary",
                   id: id,
                   base64Data: base64Data
@@ -922,7 +982,7 @@ public enum NativeBridgeScript {
                 };
                 if (typeof code === "number" && isFinite(code)) payload.code = Math.trunc(code);
                 if (typeof reason === "string") payload.reason = reason;
-                postToNative(payload);
+                postRelayCommand(payload);
               }
             });
             try {
@@ -951,12 +1011,18 @@ public enum NativeBridgeScript {
         "window.__codexhostDispatchRelayEvent && window.__codexhostDispatchRelayEvent(\(payloadJSON));"
     }
 
+    /// One script for every relay event that arrived in the same main-queue turn, so a burst of
+    /// WebSocket frames costs one WebContent round trip and one parse instead of one per frame.
+    public static func makeRelayEventBatchDispatchScript(payloadJSONs: [String]) -> String {
+        "window.__codexhostDispatchRelayEvents && window.__codexhostDispatchRelayEvents([\(payloadJSONs.joined(separator: ","))]);"
+    }
+
     public static func makeVoiceRecorderEventDispatchScript(payloadJSON: String) -> String {
         "(function(){if(typeof window.__codexhostDispatchVoiceRecorderEvent!==\"function\")return;try{window.__codexhostDispatchVoiceRecorderEvent(JSON.parse(\(jsonStringLiteral(payloadJSON))));}catch(_e){}})();"
     }
 
     public static func makeNotificationRegistrationDispatchScript(payloadJSON: String) -> String {
-        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"registration\",payload:\(payloadJSON)});"
+        "(function(){if(typeof window.__codexhostDispatchNotificationEvent!==\"function\")return false;window.__codexhostDispatchNotificationEvent({type:\"registration\",payload:\(payloadJSON)});return true;})();"
     }
 
     public static func makeNotificationTestRequestDispatchScript(deviceId: String) -> String {

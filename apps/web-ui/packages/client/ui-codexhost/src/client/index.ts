@@ -26,6 +26,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   RELATED_THREADS_CHANGED_EVENT,
   WATCH_SETS_CHANGED_EVENT,
+  WEB_RELAY_STATE_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AgentRole,
@@ -162,6 +163,7 @@ import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import { registerUiCards } from "./ui-cards/register-ui-cards.ts";
 import {
   dispatchRelayMigrationProgress,
+  dispatchRelayStateChanged,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
@@ -185,6 +187,12 @@ import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
+import { LazyAccountSettingsSection } from "./LazyAccountSettingsSection.tsx";
+import {
+  ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
+  dispatchDevicePairChangedEvent,
+  normalizeDevicePairStatus,
+} from "./account-api.ts";
 import {
   createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
@@ -206,6 +214,7 @@ import {
 } from "./RemoteSessionBanner.tsx";
 import {
   dispatchRemotePeersServerChanged,
+  dispatchRemotePeersUpdated,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
   type OpenAddRemoteWorkspaceDetail,
@@ -213,7 +222,7 @@ import {
 import type { PluginsSectionFace } from "./PluginsSection.tsx";
 import { LazyPluginsSection } from "./LazyPluginsSection.tsx";
 import { PluginsAction, type PluginsActionFace } from "./PluginsIcon.tsx";
-import { hostUpdateBadge } from "./update-badge-store.ts";
+import { hostUpdateBadge, selfHostedRelayUpdateBadge } from "./update-badge-store.ts";
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/appearance.ts";
 import { watchAuthentication } from "./auth-watch.ts";
@@ -261,6 +270,7 @@ import {
   ShellZoomController,
 } from "./shell-zoom.ts";
 import type { ShellZoomFace } from "./ShellZoomRow.tsx";
+import { registerShellMenuBarIconSetting } from "./shell-menu-bar-setting.ts";
 import { installMenuCommands } from "./menu-commands.ts";
 import type { ImportPageFace } from "./ImportPage.tsx";
 import { LazyImportPage } from "./LazyImportPage.tsx";
@@ -526,6 +536,7 @@ export function apply(ctx: ClientContext): void {
       );
     });
   }
+  registerShellMenuBarIconSetting(ctx, NS);
   ctx.inject(["shortcuts"], (scope) => {
     scope.effect(
       () => installMenuCommands(window, (commandId) => scope.shortcuts.invokeCommand(commandId)),
@@ -2043,6 +2054,20 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
+      ctx.remote.$on(ACCOUNT_DEVICE_PAIR_CHANGED_EVENT, (payload) => {
+        const status = normalizeDevicePairStatus(payload);
+        dispatchDevicePairChangedEvent(status);
+        if (
+          status.outgoing?.status === "completed" ||
+          status.incoming.some((item) => item.status === "completed")
+        ) {
+          dispatchRemotePeersUpdated();
+        }
+      }),
+    "ui-codexhost: account device pair changed",
+  );
+  ctx.effect(
+    () =>
       ctx.remote.$on(RELAY_MIGRATION_PROGRESS_EVENT, (payload) => {
         const parsed = parseRelayMigrationProgressPayload(payload);
         if (parsed !== null) dispatchRelayMigrationProgress(parsed);
@@ -2056,6 +2081,13 @@ export function apply(ctx: ClientContext): void {
         if (parsed !== null) dispatchRelayV2Ready(parsed);
       }),
     "ui-codexhost: relay v2 ready notification",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(WEB_RELAY_STATE_CHANGED_EVENT, () => {
+        dispatchRelayStateChanged();
+      }),
+    "ui-codexhost: relay state changed notification",
   );
   ctx.effect(
     () =>
@@ -2230,10 +2262,25 @@ export function apply(ctx: ClientContext): void {
         order: 20,
         group: "connectivity",
         icon: "remote",
+        badge: selfHostedRelayUpdateBadge,
         label: () => t("remoteAccess"),
         locale: NS,
       },
       LazyConnectDevicesSection,
+    ),
+  );
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "codexhost-account-sync",
+        order: 21,
+        group: "connectivity",
+        icon: "accounts",
+        label: () => t("settings.accountSync"),
+        locale: NS,
+      },
+      LazyAccountSettingsSection,
     ),
   );
   HOST_SETTINGS_PAGES.forEach((entry) => {

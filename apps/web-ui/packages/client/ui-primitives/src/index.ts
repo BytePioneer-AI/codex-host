@@ -100,6 +100,53 @@ export type {
   ExtractMarkdownImagesOptions,
   ExtractedMarkdownImage,
 } from "./markdown/extract-images.ts";
+export {
+  BoundedImageDecodeQueue,
+  ControlledImageThumbnailCache,
+  clearControlledImageThumbnailCache,
+  computeThumbnailDimensions,
+  computeThumbnailTargetMaxEdge,
+  createAbortError,
+  currentDevicePixelRatio,
+  currentImageCacheHostIdentity,
+  defaultDecodeConcurrency,
+  defaultDownloadConcurrency,
+  detectAnimatedImageHeader,
+  downsampleImageBlob,
+  estimateDecodedImageBytes,
+  isAbortError,
+  isAnimatedImageHeader,
+  isControlledSameOriginImageUrl,
+  isMobileDecodeEnvironment,
+  isMutableControlledImageUrl,
+  normalizeImageMediaType,
+  normalizePositiveBytes,
+  normalizePositiveDimension,
+  observeControlledImageViewport,
+  quantizeTargetWidthSpec,
+  resetControlledImageViewportObservers,
+  resolveControlledImageUrl,
+  sharedControlledImageThumbnailCache,
+  sharedImageDecodeQueue,
+  shouldAttemptImageDownsample,
+  supportsBrowserImageDownsample,
+  useControlledImagePreview,
+} from "./image-downsample/index.ts";
+export { evictUnleasedControlledImageThumbnails } from "./image-downsample/thumbnail-cache.ts";
+export type {
+  AcquireControlledImageOptions,
+  AnimatedImageHeaderStatus,
+  BoundedImageDecodeQueueOptions,
+  ControlledImageCacheOptions,
+  ControlledImageCacheStats,
+  ControlledImageLease,
+  ControlledImagePreviewState,
+  DecodeQueueStats,
+  ImageDownsampleOptions,
+  PreparedImageBlob,
+  RawByteBudgetLease,
+  UseControlledImagePreviewOptions,
+} from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
 export {
@@ -292,6 +339,8 @@ export type {
 } from "./WebBlock.tsx";
 export { CodeBlock } from "./markdown/CodeBlock.tsx";
 export type { CodeBlockProps } from "./markdown/CodeBlock.tsx";
+export { clearHighlightResultCaches } from "./markdown/highlight.ts";
+export { clearSettledMarkdownAstCache } from "./markdown/parse.ts";
 export { JsonBlock } from "./markdown/JsonBlock.tsx";
 export { MarkdownDelegateProvider, useMarkdownDelegate } from "./markdown/MarkdownDelegate.tsx";
 export type {

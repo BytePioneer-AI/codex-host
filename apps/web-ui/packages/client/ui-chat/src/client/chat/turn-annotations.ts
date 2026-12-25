@@ -13,6 +13,7 @@ import type { ChatNodeStore } from "../contract/snapshot.ts";
 /** Message data read from the Turn's user source. */
 interface AnnotatedMessage {
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 }
 
 const NOTHING: readonly ResponseAnnotation[] = [];
@@ -23,13 +24,17 @@ const EMPTY_SOURCE: ObservableSnapshot<readonly ResponseAnnotation[]> = {
 };
 
 /** Subscribe to a Turn's user annotations, with an identity stable until their content is. */
-function sourceOf(
+export function turnAnnotationsSource(
   users: ObservableSnapshot<readonly AnnotatedMessage[]>,
 ): ObservableSnapshot<readonly ResponseAnnotation[]> {
   let cached: readonly ResponseAnnotation[] = NOTHING;
   return {
     getSnapshot: () => {
-      const next = users.getSnapshot().flatMap((message) => message.responseAnnotations ?? []);
+      const next = users
+        .getSnapshot()
+        .flatMap(
+          (message) => message.responseAnnotations ?? message.groupResponseAnnotations ?? [],
+        );
       if (next.length === cached.length && next.every((entry, at) => entry === cached[at]))
         return cached;
       cached = next.length === 0 ? NOTHING : next;
@@ -50,7 +55,10 @@ export function useTurnAnnotations(
   turn: number | undefined,
 ): readonly ResponseAnnotation[] {
   const source = useMemo(
-    () => (turn === undefined ? EMPTY_SOURCE : sourceOf(nodeStore.turnDataSource(turn, "user"))),
+    () =>
+      turn === undefined
+        ? EMPTY_SOURCE
+        : turnAnnotationsSource(nodeStore.turnDataSource(turn, "user")),
     [nodeStore, turn],
   );
   return useSyncExternalStore(source.subscribe, source.getSnapshot);

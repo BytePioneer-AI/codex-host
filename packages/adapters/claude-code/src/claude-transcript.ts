@@ -3,6 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { readdir, stat } from "node:fs/promises";
 
+import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
+
+const CLAUDE_NATIVE_TITLE_MAX_LENGTH = 120;
+const CLAUDE_TITLE_RECORD = /"(?:ai-title|custom-title|summary)"/u;
+
 function projectDirectoryName(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/gu, "-");
 }
@@ -108,4 +113,55 @@ export async function readClaudeTranscript(input: {
     messages.set(entry.uuid, { ...entry, session_id: input.sessionId });
   }
   return [...messages.values()];
+}
+
+/** Normalizes a title Claude Code persisted for its own Session. */
+export function normalizeClaudeNativeTitle(value: unknown): string | null {
+  return sessionImportTitle(value, CLAUDE_NATIVE_TITLE_MAX_LENGTH);
+}
+
+/**
+ * Reads the title Claude Code persisted into the Session transcript. A native `custom-title`
+ * wins over the generator's `ai-title`, which wins over a legacy `summary` record; within each
+ * kind the last record wins, like Session import. A missing or unreadable transcript, or a
+ * record stamped for another Session, contributes nothing: the title is only ever read from
+ * what Claude Code wrote, never derived from message text.
+ */
+export async function readClaudeNativeTitle(input: {
+  cwd: string;
+  environment: NodeJS.ProcessEnv;
+  sessionId: string;
+}): Promise<string | null> {
+  let transcript: string | null;
+  try {
+    transcript = await findClaudeTranscript(input);
+  } catch {
+    return null;
+  }
+  if (!transcript) return null;
+  let customTitle: string | null = null;
+  let generatedTitle: string | null = null;
+  try {
+    for await (const line of transcriptLines(transcript)) {
+      if (!CLAUDE_TITLE_RECORD.test(line)) continue;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isRecord(entry) || entry.isSidechain === true) continue;
+      if (typeof entry.sessionId === "string" && entry.sessionId !== input.sessionId) continue;
+      if (entry.type === "custom-title") {
+        customTitle = normalizeClaudeNativeTitle(entry.customTitle);
+      } else if (entry.type === "ai-title") {
+        generatedTitle = normalizeClaudeNativeTitle(entry.aiTitle);
+      } else if (entry.type === "summary") {
+        generatedTitle = normalizeClaudeNativeTitle(entry.summary) ?? generatedTitle;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return customTitle ?? generatedTitle;
 }

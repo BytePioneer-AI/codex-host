@@ -1,0 +1,669 @@
+import vm from "node:vm";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+interface JsdomInstance {
+  readonly window: Window & {
+    document: Document;
+    File: typeof File;
+  };
+  getInternalVMContext(): vm.Context;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { JSDOM } = require("jsdom") as {
+  JSDOM: new (
+    html: string,
+    options?: { url?: string; runScripts?: "dangerously" | "outside-only" },
+  ) => JsdomInstance;
+};
+
+import { APP_ORIGIN, LOADING_PATH, ONBOARDING_PATH } from "../../src/main/core/security.js";
+import type { PreloadBootstrapConfig } from "../../src/main/core/types.js";
+import {
+  bootstrapPreload,
+  sanitizeDroppedFolderPath,
+  type MainPreloadElectronDeps,
+} from "../../src/preload/main-preload.js";
+import {
+  buildMainWorldBootstrapScript,
+  installMainWorldBridge,
+  type MainWorldShellEvent,
+  type MainWorldWindow,
+  type PreloadBridgeTransport,
+} from "../../src/preload/main-world-bridge.js";
+import { ZOOM_LADDER } from "../../src/shared/contracts.js";
+
+function createConfig(overrides: Partial<PreloadBootstrapConfig> = {}): PreloadBootstrapConfig {
+  return {
+    appOrigin: APP_ORIGIN,
+    onboarding: ONBOARDING_PATH,
+    loading: LOADING_PATH,
+    isWindows: false,
+    isMacos: true,
+    supportsNativeDownloads: true,
+    supportsSidebarBrowser: true,
+    sidebarBrowserVersion: 2,
+    zoomLadder: ZOOM_LADDER,
+    initialZoomPercent: 100,
+    bootId: "boot-1",
+    homeOrigin: "http://127.0.0.1:4400",
+    homeOriginNonce: "nonce-abc",
+    ...overrides,
+  };
+}
+
+function createFakeTransport() {
+  const invokeCalls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const listeners = new Set<(event: MainWorldShellEvent) => void>();
+  let folderPathResult = "/Users/alice/projects/demo";
+  let pendingNotificationClick: Record<string, string> | null = null;
+
+  const transport: PreloadBridgeTransport = {
+    invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      invokeCalls.push({ command, args });
+      if (command === "window_zoom_get") {
+        return { percent: 100, ladder: ZOOM_LADDER, revision: 0 };
+      }
+      if (command === "window_zoom_set") {
+        return { percent: Number(args?.percent ?? 100), ladder: ZOOM_LADDER, revision: 1 };
+      }
+      if (command === "menu_bar_icon_get") {
+        return { visible: true, revision: 0 };
+      }
+      if (command === "menu_bar_icon_set") {
+        return { visible: Boolean(args?.visible), revision: 1 };
+      }
+      if (command === "window_visibility_get") {
+        return { hidden: false, revision: 0 };
+      }
+      if (command === "window_chrome_state") {
+        return { maximized: false, fullscreen: false };
+      }
+      if (command === "list_system_fonts") {
+        return ["Inter", "SF Pro"];
+      }
+      if (command === "codex_desktop_installed") {
+        return true;
+      }
+      if (command === "notification_take_click") {
+        const next = pendingNotificationClick;
+        pendingNotificationClick = null;
+        return next;
+      }
+      return undefined;
+    }),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getFolderPath(file) {
+      return file ? folderPathResult : "";
+    },
+  };
+
+  return {
+    transport,
+    invokeCalls,
+    setFolderPathResult(next: string) {
+      folderPathResult = next;
+    },
+    setPendingNotificationClick(next: Record<string, string> | null) {
+      pendingNotificationClick = next;
+    },
+    emit(event: MainWorldShellEvent) {
+      for (const listener of [...listeners]) {
+        listener(event);
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("preload main-world bridge contract", () => {
+  it("mounts Embedded page bridge without HomeWeb privileged globals and sets Windows caption DOM", async () => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: `${APP_ORIGIN}${ONBOARDING_PATH}?zoom=125`,
+    });
+    const win = dom.window as unknown as MainWorldWindow;
+    const { transport } = createFakeTransport();
+
+    installMainWorldBridge(
+      win,
+      dom.window.document,
+      transport,
+      createConfig({ isWindows: true, isMacos: false }),
+    );
+
+    // Synchronously reads `?zoom=125` before async `window_zoom_get` resolves
+    expect(
+      (win.__codexhostZoom as { getState: () => { percent: number } }).getState().percent,
+    ).toBe(125);
+
+    if (dom.window.document.readyState === "loading") {
+      await new Promise<void>((resolve) => {
+        dom.window.document.addEventListener("DOMContentLoaded", () => resolve(), { once: true });
+      });
+    }
+
+    expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_ELECTRON_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
+    expect(typeof (win.__codexhostShell as Record<string, unknown>)?.chooseSurface).toBe(
+      "function",
+    );
+    expect(typeof (win.__codexhostShell as Record<string, unknown>)?.getState).toBe("function");
+    // After async `window_zoom_get` resolves, syncs to shell-reported zoom
+    expect(
+      (win.__codexhostZoom as { getState: () => { percent: number } }).getState().percent,
+    ).toBe(100);
+    expect(win.__codexhostNotifications).toBeUndefined();
+    expect(win.__codexhostDownloads).toBeUndefined();
+    expect(win.__DSH_HOST_PATHS__).toBeUndefined();
+    expect(
+      (win.__codexhostShell as { sidebarBrowser?: unknown } | undefined)?.sidebarBrowser,
+    ).toBeUndefined();
+
+    expect(dom.window.document.documentElement.hasAttribute("data-codexhost-shell")).toBe(true);
+    expect(dom.window.document.documentElement.hasAttribute("data-windows-titlebar")).toBe(true);
+    const caption = dom.window.document.getElementById("codexhost-win-caption");
+    expect(caption).not.toBeNull();
+    expect(caption?.shadowRoot?.querySelectorAll("button").length).toBe(3);
+  });
+
+  it("mounts full HomeWeb 24-global contract, dispatches all 4 CustomEvents, updates __codexhostWindowHidden, and resolves folderPath", async () => {
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/?session=s1",
+    });
+    const win = dom.window as unknown as MainWorldWindow;
+    const fake = createFakeTransport();
+
+    installMainWorldBridge(win, dom.window.document, fake.transport, createConfig());
+
+    // All key globals exist on HomeWeb
+    expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_ELECTRON_SHELL__).toBe(true);
+    expect(win.__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
+    expect(win.__codexhostDesktopHostSwitcher).toBeDefined();
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).navigate).toBe(
+      "function",
+    );
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).returnHome).toBe(
+      "function",
+    );
+    expect(win.__codexhostZoom).toBeDefined();
+    expect(win.__codexhostNotifications).toBeDefined();
+    expect(win.__codexhostDownloads).toBeDefined();
+    expect(win.__codexhostFonts).toBeDefined();
+    expect(win.__codexhostWindows).toBeDefined();
+    expect(typeof (win.__codexhostWindows as Record<string, unknown>).allowForeground).toBe(
+      "function",
+    );
+    expect(win.__codexhostHostNavigation).toBeDefined();
+    expect(win.__codexhostShortcutRecording).toBeDefined();
+    expect(win.__codexhostCodexDesktop).toBeDefined();
+    expect(typeof win.__codexhostSetDraftInMemory).toBe("function");
+    expect(win.__DSH_HOST_PATHS__).toBeDefined();
+    expect((win.__codexhostShell as { sidebarBrowser?: unknown })?.sidebarBrowser).toBeDefined();
+    const cookieImport = (
+      win.__codexhostShell as {
+        sidebarBrowser?: {
+          cookieImport?: {
+            listSources: () => Promise<unknown>;
+            listSites: (browserId: string, profileId: string) => Promise<unknown>;
+            importSites: (
+              browserId: string,
+              profileId: string,
+              sites: readonly string[],
+            ) => Promise<unknown>;
+            cancel: () => Promise<unknown>;
+            listImported: () => Promise<unknown>;
+            removeImportedSite: (site: string) => Promise<unknown>;
+            findOffer: (url: string) => Promise<unknown>;
+          };
+        };
+      }
+    )?.sidebarBrowser?.cookieImport;
+    expect(cookieImport).toBeDefined();
+    expect(Object.isFrozen(cookieImport)).toBe(true);
+    await cookieImport!.listSources();
+    await cookieImport!.listSites("chrome", "Default");
+    await cookieImport!.importSites("chrome", "Default", ["github.com"]);
+    await cookieImport!.cancel();
+    await cookieImport!.listImported();
+    await cookieImport!.removeImportedSite("github.com");
+    await cookieImport!.findOffer("https://github.com/login");
+    expect(
+      fake.invokeCalls.filter((call) => call.command.startsWith("sidebar_browser_import_")),
+    ).toEqual([
+      { command: "sidebar_browser_import_list_sources", args: undefined },
+      {
+        command: "sidebar_browser_import_list_sites",
+        args: { browserId: "chrome", profileId: "Default" },
+      },
+      {
+        command: "sidebar_browser_import_run",
+        args: { browserId: "chrome", profileId: "Default", sites: ["github.com"] },
+      },
+      { command: "sidebar_browser_import_cancel", args: undefined },
+      { command: "sidebar_browser_import_manage", args: { action: "list" } },
+      { command: "sidebar_browser_import_manage", args: { action: "remove", site: "github.com" } },
+      {
+        command: "sidebar_browser_import_find_offer",
+        args: { url: "https://github.com/login" },
+      },
+    ]);
+    expect(dom.window.document.documentElement.getAttribute("data-platform")).toBe("darwin");
+
+    // No ipcRenderer or Node leakage
+    expect(win.ipcRenderer).toBeUndefined();
+    expect(win.require).toBeUndefined();
+
+    // 1. Dynamic __codexhostWindowHidden + codexhost:window-hidden-change event
+    const hiddenEvents: Array<{ hidden: boolean }> = [];
+    win.addEventListener("codexhost:window-hidden-change", (event) => {
+      hiddenEvents.push((event as CustomEvent<{ hidden: boolean }>).detail);
+    });
+    expect(win.__codexhostWindowHidden).toBe(false);
+    fake.emit({ type: "window-hidden", hidden: true, revision: 1 });
+    expect(win.__codexhostWindowHidden).toBe(true);
+    expect(hiddenEvents).toEqual([{ hidden: true }]);
+    expect(dom.window.document.documentElement.hasAttribute("data-codexhost-window-hidden")).toBe(
+      true,
+    );
+
+    // 2. codexhost:menu-command event
+    const menuEvents: Array<{ command: string }> = [];
+    win.addEventListener("codexhost:menu-command", (event) => {
+      menuEvents.push((event as CustomEvent<{ command: string }>).detail);
+    });
+    fake.emit({ type: "menu-command", commandId: "new-thread" });
+    expect(menuEvents).toEqual([{ command: "new-thread" }]);
+
+    // 3. codexhost:sidebar-browser-state event
+    const sidebarEvents: unknown[] = [];
+    win.addEventListener("codexhost:sidebar-browser-state", (event) => {
+      sidebarEvents.push((event as CustomEvent).detail);
+    });
+    fake.emit({
+      type: "sidebar-browser",
+      payload: { tabId: "tab-1", kind: "state", loading: false },
+    });
+    expect(sidebarEvents).toEqual([{ tabId: "tab-1", kind: "state", loading: false }]);
+
+    // 4. codexhost://notification-click pulls via notification_take_click (atomic single-consume)
+    const notifEvents: unknown[] = [];
+    win.addEventListener("codexhost://notification-click", (event) => {
+      notifEvents.push((event as CustomEvent).detail);
+    });
+    fake.setPendingNotificationClick({ sessionId: "sess-9" });
+    fake.emit({ type: "notification-click", payload: { sessionId: "hint-ignored" } });
+    await vi.waitFor(() => expect(notifEvents).toEqual([{ sessionId: "sess-9" }]));
+    expect(fake.invokeCalls.filter((c) => c.command === "notification_take_click")).toHaveLength(1);
+
+    // Duplicate signal when pendingClick is already null must not dispatch again
+    fake.emit({ type: "notification-click", payload: { sessionId: "stale-hint" } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(notifEvents).toEqual([{ sessionId: "sess-9" }]);
+
+    const replayedClicks: unknown[] = [];
+    const notifications = win.__codexhostNotifications as {
+      onClick: (cb: (p: unknown) => void) => () => void;
+      setSound: (patch: Record<string, unknown>) => Promise<unknown>;
+      previewSound: (override?: Record<string, unknown>) => Promise<boolean>;
+      pickSoundFile: () => Promise<string | null>;
+    };
+    notifications.onClick((payload) => replayedClicks.push(payload));
+    expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
+
+    await notifications.setSound({ sound: "chime", soundVolume: 60 });
+    await notifications.previewSound({ sound: "ping" });
+    await notifications.pickSoundFile();
+    expect(
+      fake.invokeCalls.filter(
+        (c) =>
+          c.command === "notification_set_sound" ||
+          c.command === "notification_preview_sound" ||
+          c.command === "notification_pick_sound_file",
+      ),
+    ).toEqual([
+      { command: "notification_set_sound", args: { patch: { sound: "chime", soundVolume: 60 } } },
+      { command: "notification_preview_sound", args: { patch: { sound: "ping" } } },
+      { command: "notification_pick_sound_file", args: undefined },
+    ]);
+
+    // Verify elevated drag style specificity and reduced-motion zoom toast CSS
+    const dragStyle = dom.window.document.getElementById("codexhost-electron-drag-style");
+    expect(dragStyle?.textContent).toContain(
+      "html[data-codexhost-shell] header[data-window-drag][tabindex='-1']{-webkit-app-region:drag;}",
+    );
+    await (win.__codexhostZoom as { setPercent: (p: number) => Promise<unknown> }).setPercent(110);
+    const toastStyle = dom.window.document
+      .getElementById("codexhost-zoom-toast")
+      ?.shadowRoot?.querySelector("style")?.textContent;
+    expect(toastStyle).toContain("@media (prefers-reduced-motion:reduce)");
+
+    // Download pending queue coalesces non-terminal progress and replays on subscribe
+    fake.emit({ type: "download", payload: { id: "d1", phase: "progress", receivedBytes: 10 } });
+    fake.emit({ type: "download", payload: { id: "d1", phase: "progress", receivedBytes: 50 } });
+    fake.emit({
+      type: "download",
+      payload: { id: "d1", phase: "completed", filePath: "/tmp/a.zip" },
+    });
+    const dlEvents: unknown[] = [];
+    (win.__codexhostDownloads as { subscribe: (cb: (e: unknown) => void) => () => void }).subscribe(
+      (ev) => dlEvents.push(ev),
+    );
+    expect(dlEvents).toEqual([
+      { id: "d1", phase: "progress", receivedBytes: 50 },
+      { id: "d1", phase: "completed", filePath: "/tmp/a.zip" },
+    ]);
+
+    // folderPath uses transport.getFolderPath (webUtils.getPathForFile) for File instances
+    const file = new win.File(["x"], "demo");
+    const hostPaths = win.__DSH_HOST_PATHS__ as {
+      pathFor: (f: unknown) => string;
+      folderPath: (f: unknown) => Promise<string>;
+    };
+    expect(hostPaths.pathFor(file)).toBe("");
+    expect(await hostPaths.folderPath(file)).toBe("/Users/alice/projects/demo");
+    expect(await hostPaths.folderPath("not-a-file")).toBe("");
+    fake.setFolderPathResult("/bad\u0000path");
+    expect(await hostPaths.folderPath(file)).toBe("");
+    fake.setFolderPathResult("a".repeat(4097));
+    expect(await hostPaths.folderPath(file)).toBe("");
+  });
+
+  it("exposes the macOS menu bar icon bridge only on macOS main web pages and syncs visibility", async () => {
+    const makeWindow = (url: string) =>
+      new JSDOM("<!doctype html><html><body></body></html>", { url })
+        .window as unknown as MainWorldWindow;
+
+    const windowsWin = makeWindow("http://127.0.0.1:4400/");
+    installMainWorldBridge(
+      windowsWin,
+      (windowsWin as unknown as { document: Document }).document,
+      createFakeTransport().transport,
+      createConfig({ isMacos: false, isWindows: true }),
+    );
+    expect(windowsWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const embeddedWin = makeWindow(`${APP_ORIGIN}${LOADING_PATH}`);
+    installMainWorldBridge(
+      embeddedWin,
+      (embeddedWin as unknown as { document: Document }).document,
+      createFakeTransport().transport,
+      createConfig({ initialMenuBarIconVisible: false }),
+    );
+    expect(embeddedWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const win = makeWindow("http://127.0.0.1:4400/");
+    const fake = createFakeTransport();
+    const doc = (win as unknown as { document: Document }).document;
+    installMainWorldBridge(
+      win,
+      doc,
+      fake.transport,
+      createConfig({ initialMenuBarIconVisible: false }),
+    );
+    const bridge = win.__codexhostMenuBarIcon as {
+      getState: () => { visible: boolean };
+      refresh: () => Promise<{ visible: boolean }>;
+      setVisible: (visible: boolean) => Promise<{ visible: boolean }>;
+      subscribe: (listener: (state: { visible: boolean }) => void) => () => void;
+    };
+    expect(bridge).toBeDefined();
+    // Reads the shell-provided initial state synchronously so the row does not flash.
+    expect(bridge.getState()).toEqual({ visible: false });
+    await vi.waitFor(() => expect(bridge.getState()).toEqual({ visible: true }));
+    expect(fake.invokeCalls).toContainEqual({ command: "menu_bar_icon_get", args: undefined });
+
+    const states: Array<{ visible: boolean }> = [];
+    const unsubscribe = bridge.subscribe((state) => states.push(state));
+    expect(await bridge.setVisible(false)).toEqual({ visible: false });
+    expect(fake.invokeCalls).toContainEqual({
+      command: "menu_bar_icon_set",
+      args: { visible: false },
+    });
+    expect(states).toEqual([{ visible: false }]);
+    unsubscribe();
+    // An older revision from `menu_bar_icon_get` does not roll back the newer write.
+    expect(await bridge.refresh()).toEqual({ visible: false });
+    expect(await bridge.setVisible(true)).toEqual({ visible: true });
+    expect(states).toEqual([{ visible: false }]);
+  });
+
+  it("gates the macOS menu bar icon bridge on the main window and home origin", async () => {
+    const makeWindow = (url: string) =>
+      new JSDOM("<!doctype html><html><body></body></html>", { url })
+        .window as unknown as MainWorldWindow;
+    const mount = (win: MainWorldWindow, overrides: Partial<PreloadBootstrapConfig> = {}) => {
+      const fake = createFakeTransport();
+      installMainWorldBridge(
+        win,
+        (win as unknown as { document: Document }).document,
+        fake.transport,
+        createConfig(overrides),
+      );
+      return fake;
+    };
+    type MenuBarBridge = {
+      getState: () => { visible: boolean };
+      refresh: () => Promise<{ visible: boolean }>;
+      setVisible: (visible: boolean) => Promise<{ visible: boolean }>;
+      subscribe: (listener: (state: { visible: boolean }) => void) => () => void;
+    };
+
+    // Standalone session windows and remote peer pages never get the bridge.
+    const sessionWin = makeWindow("http://127.0.0.1:4400/");
+    mount(sessionWin, { isMainWindow: false });
+    expect(sessionWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const remoteWin = makeWindow("http://10.0.0.8:4400/");
+    mount(remoteWin);
+    expect(remoteWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const win = makeWindow("http://127.0.0.1:4400/");
+    const fake = mount(win);
+    const first = win.__codexhostMenuBarIcon as MenuBarBridge;
+    await vi.waitFor(() => expect(first.getState()).toEqual({ visible: true }));
+    const staleStates: Array<{ visible: boolean }> = [];
+    first.subscribe((state) => staleStates.push(state));
+    expect(await first.setVisible(false)).toEqual({ visible: false });
+
+    // Leaving the home origin removes the bridge.
+    fake.emit({ type: "home-origin", origin: "http://10.0.0.8:4400" });
+    expect(win.__codexhostMenuBarIcon).toBeUndefined();
+
+    // Returning installs a fresh bridge: cached state, no inherited listeners or revisions.
+    fake.emit({ type: "home-origin", origin: "http://127.0.0.1:4400" });
+    const restored = win.__codexhostMenuBarIcon as MenuBarBridge;
+    expect(restored).not.toBe(first);
+    expect(restored.getState()).toEqual({ visible: false });
+    await vi.waitFor(() => expect(restored.getState()).toEqual({ visible: true }));
+    const states: Array<{ visible: boolean }> = [];
+    restored.subscribe((state) => states.push(state));
+    expect(await restored.setVisible(false)).toEqual({ visible: false });
+    expect(states).toEqual([{ visible: false }]);
+    // The listener of the removed bridge is not carried over, and an older revision from
+    // `menu_bar_icon_get` still does not roll back the newer write.
+    expect(await restored.refresh()).toEqual({ visible: false });
+    expect(staleStates).toEqual([{ visible: false }]);
+  });
+
+  it("sanitizes dropped folder paths and exposes __codexhostShell synchronously on embedded pages without racing", async () => {
+    expect(sanitizeDroppedFolderPath("/Users/alice/workspace")).toBe("/Users/alice/workspace");
+    expect(sanitizeDroppedFolderPath("a".repeat(4096))).toHaveLength(4096);
+    expect(sanitizeDroppedFolderPath("")).toBe("");
+    expect(sanitizeDroppedFolderPath("a".repeat(4097))).toBe("");
+    expect(sanitizeDroppedFolderPath("/tmp/bad\nline")).toBe("");
+    expect(sanitizeDroppedFolderPath("/tmp/bad\u0000null")).toBe("");
+    expect(sanitizeDroppedFolderPath("/tmp/bad\u007fdel")).toBe("");
+    expect(sanitizeDroppedFolderPath(null)).toBe("");
+
+    // Embedded page: bootstrapPreload exposes __codexhostShell synchronously before executeJavaScript resolves
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: `${APP_ORIGIN}${LOADING_PATH}`,
+      runScripts: "outside-only",
+    });
+    const exposed = new Map<string, unknown>();
+    let capturedScript = "";
+    const ipcInvokes: Array<{ channel: string; args: unknown[] }> = [];
+    const deps: MainPreloadElectronDeps = {
+      contextBridge: {
+        exposeInMainWorld(key, api) {
+          exposed.set(key, api);
+          Object.defineProperty(dom.window, key, {
+            value: api,
+            writable: false,
+            configurable: false,
+          });
+        },
+      },
+      ipcRenderer: {
+        sendSync: () => createConfig(),
+        invoke: async (channel, ...args) => {
+          ipcInvokes.push({ channel, args });
+          return { status: "starting" };
+        },
+        on: () => {},
+      },
+      webFrame: {
+        executeJavaScript: async (code) => {
+          capturedScript = code;
+        },
+      },
+      webUtils: {
+        getPathForFile: () => "/tmp/bad\u0007bell",
+      },
+    };
+
+    bootstrapPreload(deps, dom.window);
+
+    // Synchronously available before executeJavaScript runs (prevents loading/onboarding first-frame race)
+    const syncShell = (dom.window as unknown as Record<string, unknown>).__codexhostShell as {
+      getState: () => Promise<unknown>;
+      retry: () => Promise<unknown>;
+    };
+    expect(syncShell).toBeDefined();
+    expect(await syncShell.getState()).toEqual({ status: "starting" });
+    expect(ipcInvokes).toEqual([{ channel: "codexhost:cmd:get_state", args: [undefined] }]);
+
+    // Running the deferred main-world script does not throw on the read-only __codexhostShell
+    expect(() => vm.runInContext(capturedScript, dom.getInternalVMContext())).not.toThrow();
+    expect((dom.window as unknown as MainWorldWindow).__CODEXHOST_ELECTRON_SHELL__).toBe(true);
+    expect((dom.window as unknown as MainWorldWindow).__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
+
+    // Main web page: does NOT eagerly freeze __codexhostShell via contextBridge
+    const mainWebDom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "http://127.0.0.1:4400/",
+    });
+    const mainWebExposed = new Set<string>();
+    bootstrapPreload(
+      {
+        ...deps,
+        contextBridge: {
+          exposeInMainWorld(key) {
+            mainWebExposed.add(key);
+          },
+        },
+      },
+      mainWebDom.window,
+    );
+    expect(mainWebExposed.has("__codexhostShell")).toBe(false);
+  });
+
+  it("declines queued hostRoute after 5s timeout when unsubscribed, and uninstalls HomeWeb bridges on remote origin sync", () => {
+    vi.useFakeTimers();
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/?session=s1",
+    });
+    const win = dom.window as unknown as MainWorldWindow;
+    const fake = createFakeTransport();
+
+    installMainWorldBridge(win, dom.window.document, fake.transport, createConfig());
+
+    // Queue a hostRoute with no subscriber -> after 5000ms declines via resolve_host_route_dispatch
+    fake.emit({ type: "host-route", route: "/?session=s2", revision: 7 });
+    vi.advanceTimersByTime(4999);
+    expect(fake.invokeCalls.some((c) => c.command === "resolve_host_route_dispatch")).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(
+      fake.invokeCalls.some(
+        (c) =>
+          c.command === "resolve_host_route_dispatch" &&
+          c.args?.revision === 7 &&
+          c.args?.accepted === false,
+      ),
+    ).toBe(true);
+
+    // Syncing homeOrigin to a different origin uninstalls all HomeWeb-only bridges
+    const syncHomeOrigin = win.__codexhostSyncHomeOrigin as (nonce: string, origin: string) => void;
+    // Wrong nonce does nothing
+    syncHomeOrigin("wrong-nonce", "http://127.0.0.1:9999");
+    expect(win.__codexhostNotifications).toBeDefined();
+
+    // Correct nonce uninstalls HomeWeb bridges while keeping host switcher & openSession
+    syncHomeOrigin("nonce-abc", "http://127.0.0.1:9999");
+    expect(win.__codexhostNotifications).toBeUndefined();
+    expect(win.__codexhostDownloads).toBeUndefined();
+    expect(win.__codexhostCodexDesktop).toBeUndefined();
+    expect(win.__codexhostFonts).toBeUndefined();
+    expect(win.__codexhostHostNavigation).toBeUndefined();
+    expect(win.__codexhostShell).toBeUndefined();
+    expect(win.__DSH_HOST_PATHS__).toBeUndefined();
+    expect(win.__codexhostSetDraftInMemory).toBeUndefined();
+    expect(win.__codexhostDesktopHostSwitcher).toBeDefined();
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).getState).toBe(
+      "function",
+    );
+    expect(typeof (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).returnHome).toBe(
+      "function",
+    );
+    expect(
+      (win.__codexhostDesktopHostSwitcher as Record<string, unknown>).navigate,
+    ).toBeUndefined();
+    expect(typeof (win.__codexhostWindows as Record<string, unknown>).openSession).toBe("function");
+    expect((win.__codexhostWindows as Record<string, unknown>).allowForeground).toBeUndefined();
+  });
+
+  it("serializes cleanly via buildMainWorldBootstrapScript and consumes one-time claim token", () => {
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/",
+      runScripts: "outside-only",
+    });
+    const fake = createFakeTransport();
+    const claimKey = "__codexhostBridgeClaim_test";
+    const claimToken = "tok-secret-123";
+    let claimed = false;
+
+    const claimer = Object.freeze({
+      claim(token: unknown) {
+        if (claimed || token !== claimToken) return null;
+        claimed = true;
+        return fake.transport;
+      },
+    });
+    Object.defineProperty(dom.window, claimKey, {
+      value: claimer,
+      configurable: false,
+      writable: false,
+    });
+
+    const script = buildMainWorldBootstrapScript(claimKey, claimToken, createConfig());
+    const context = dom.getInternalVMContext();
+    vm.runInContext(script, context);
+
+    const win = dom.window as unknown as MainWorldWindow;
+    expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
+    expect(win.__codexhostNotifications).toBeDefined();
+    // Subsequent claim attempts always return null even with the right token
+    expect(claimer.claim(claimToken)).toBeNull();
+  });
+});

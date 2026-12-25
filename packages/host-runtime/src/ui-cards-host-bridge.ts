@@ -24,6 +24,7 @@ import { handleScheduleRequest } from "./schedule-requests.js";
 import {
   appendUiCardsDeveloperInstructions,
   withFirstTurnUiCardsInjectedText,
+  type ExternalFirstTurnPromptRecord,
 } from "./ui-cards-prompt.js";
 import { handleUiCardsRequest } from "./ui-cards-requests.js";
 import {
@@ -123,6 +124,8 @@ export interface HostUiCardsBinding {
   readonly service: UiCardsService;
   readonly owns: boolean;
   readonly close: () => void;
+  readonly expireArchived: (threadId: string) => Promise<void>;
+  readonly observeOfficialArchived: (method: unknown, params: unknown) => void;
 }
 
 function withRoomLock<T>(
@@ -153,11 +156,15 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
   };
 
   if (input.sharedUiCards) {
-    const unsubscribe = input.sharedUiCards.subscribeChanged(emitChanged);
+    const shared = input.sharedUiCards;
+    const unsubscribe = shared.subscribeChanged(emitChanged);
     return {
-      service: input.sharedUiCards,
+      service: shared,
       owns: false,
       close: unsubscribe,
+      expireArchived: (threadId) => expireArchivedThreadUiCards(shared, threadId, input.diagnose),
+      observeOfficialArchived: (method, params) =>
+        observeOfficialArchivedUiCards(method, params, shared, input.diagnose),
     };
   }
 
@@ -259,6 +266,9 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
     service,
     owns: true,
     close: () => service.close(),
+    expireArchived: (threadId) => expireArchivedThreadUiCards(service, threadId, input.diagnose),
+    observeOfficialArchived: (method, params) =>
+      observeOfficialArchivedUiCards(method, params, service, input.diagnose),
   };
 }
 
@@ -434,4 +444,29 @@ export function observeOfficialArchivedUiCards(
       diagnose,
     );
   }
+}
+
+export function roleThreadDeveloperInstructions(
+  existing: unknown,
+  roleEnvelope: string,
+  allowUiCards: boolean,
+  environment: NodeJS.ProcessEnv | undefined,
+): string {
+  const combined =
+    typeof existing === "string" && existing ? `${existing}\n\n${roleEnvelope}` : roleEnvelope;
+  return allowUiCards ? appendUiCardsDeveloperInstructions(combined, { environment }) : combined;
+}
+
+export function externalFirstTurnUiCardsText(
+  stored: ExternalFirstTurnPromptRecord | null | undefined,
+  text: string,
+  allowUiCards: boolean,
+  environment: NodeJS.ProcessEnv | undefined,
+  hideInput = false,
+) {
+  return withFirstTurnUiCardsInjectedText(stored, text, {
+    hideInput,
+    injectUiCards: allowUiCards ? undefined : false,
+    environment,
+  });
 }

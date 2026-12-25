@@ -39,12 +39,18 @@
   gap: 6px;
 }
 
+.structuredEnvelope {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .bubble {
   --dsh-chat-content-width: initial;
   --dsh-chat-viewport-width: initial;
   max-width: 100%;
   background: var(--dsw-specific-bubble);
-  border-radius: var(--dsw-radius-panel);
+  border-radius: var(--dsw-radius-user-bubble, 22px);
+  corner-shape: round;
   padding: 10px 16px;
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(23px + var(--dsh-content-font-delta, 0px));
@@ -112,7 +118,8 @@
   box-sizing: border-box;
   padding: 3px 10px;
   border: 0;
-  border-radius: var(--dsw-radius-md, 8px);
+  border-radius: calc(var(--dsw-radius-user-bubble, 22px) - 6px);
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-family: inherit;
@@ -609,8 +616,8 @@ button.fileCard:active {
 
 .editAction svg {
   display: block;
-  width: calc(16px + var(--dsh-content-font-delta, 0px));
-  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
   transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 

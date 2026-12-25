@@ -89,6 +89,7 @@ import type {
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
+  WebRelaySelfUpdateResult,
   WebRelayState,
   WebRelayV2Node,
   WebTailscaleState,
@@ -101,12 +102,14 @@ import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
 import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshInstallResult,
   parseSshListConfigHostsResult,
   parseSshTestResult,
   REMOTE_PEER_SSH_METHODS,
+  type RemotePeerEditableResult,
   type RemotePeerSshConnectParams,
   type RemotePeerSshRespondAuthParams,
   type RemotePeerSummaryWithSsh,
@@ -738,6 +741,8 @@ export const accessTokenApi = {
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
   probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
     call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
+  updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
+    call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,
@@ -963,6 +968,10 @@ export const remotePeersApi = {
         REMOTE_PEERS_METHODS.list,
         options?.refreshLatest ? { refreshLatest: true } : {},
       ),
+    ),
+  getEditable: async (peerId: string): Promise<RemotePeerEditableResult> =>
+    parseRemotePeerEditableResult(
+      await call<unknown>(REMOTE_PEERS_METHODS.getEditable, { peerId }),
     ),
   setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
     call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),

@@ -762,3 +762,38 @@ export function syncLogWithUiCards(
   }
   return { changed: true, reconnected: true };
 }
+
+export interface MutableUiCardTurnView {
+  readonly turn: number;
+  startSeq: number;
+  endSeq?: number;
+  readonly itemSeqs: Map<string, number>;
+}
+
+/** Synchronize UI Card nodes into `log` and remap `turns` coordinates in place. */
+export function syncTurnViewsWithUiCards(
+  log: SessionLog,
+  turns: ReadonlyMap<string, MutableUiCardTurnView>,
+  cards: readonly UiCardRecord[],
+  deferUnmatchedTurns = false,
+): boolean {
+  const turnById = new Map<string, UiCardTurnAnchor>();
+  for (const [turnId, view] of turns) {
+    turnById.set(turnId, {
+      renderTurn: view.turn,
+      startSeq: view.startSeq,
+      endSeq: view.endSeq,
+      itemEndSeqs: view.itemSeqs,
+    });
+  }
+  return syncLogWithUiCards(log, cards, { turnById, deferUnmatchedTurns }, (seqMap) => {
+    for (const view of turns.values()) {
+      view.startSeq = seqMap.get(view.startSeq) ?? view.startSeq;
+      if (view.endSeq !== undefined) view.endSeq = seqMap.get(view.endSeq) ?? view.endSeq;
+      for (const [itemId, seq] of view.itemSeqs) {
+        const mapped = seqMap.get(seq);
+        if (mapped !== undefined) view.itemSeqs.set(itemId, mapped);
+      }
+    }
+  }).changed;
+}

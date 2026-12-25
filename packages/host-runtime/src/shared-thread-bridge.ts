@@ -26,6 +26,7 @@ import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_PREWARM_DISCARD_METHOD,
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
@@ -698,6 +699,23 @@ export class SharedThreadBridge {
     const peer = await this.#connect();
     if (!peer) throw new Error("Shared Thread Host is disconnected");
     const reply = await peer.request(request.method, params);
+    if (
+      reply.error === undefined &&
+      object(reply.result) &&
+      object(reply.result.thread) &&
+      reply.result.thread.modelProvider === "codexhost" &&
+      typeof reply.result.thread.id === "string"
+    ) {
+      this.#known.add(reply.result.thread.id);
+    } else if (
+      request.method === THREAD_PREWARM_DISCARD_METHOD &&
+      routedThreadId !== null &&
+      reply.error === undefined &&
+      object(reply.result) &&
+      reply.result.discarded === true
+    ) {
+      this.#known.delete(routedThreadId);
+    }
     if (LIST_CHANGING_METHODS.has(request.method)) this.#invalidateLists();
     return { ...reply, id: request.id };
   }

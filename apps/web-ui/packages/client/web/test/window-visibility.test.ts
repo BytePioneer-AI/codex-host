@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SHELL_WINDOW_HIDDEN_EVENT,
+  SUSTAINED_WINDOW_HIDDEN_DELAY_MS,
+  SUSTAINED_WINDOW_HIDDEN_EVENT,
   WINDOW_HIDDEN_ATTRIBUTE,
   WINDOW_HIDDEN_GATE_STYLE_ID,
   collectDynamicEffectGateCss,
   installWindowVisibilityGate,
+  onSustainedWindowHidden,
   type WindowVisibilityDocument,
   type WindowVisibilityStyleElement,
   type WindowVisibilityTarget,
@@ -37,6 +40,7 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
     },
   };
 
+  const dispatchedEvents: string[] = [];
   const win: WindowVisibilityTarget = {
     ...(initial.shellHidden === undefined ? {} : { __codexhostWindowHidden: initial.shellHidden }),
     addEventListener: (type, listener) => {
@@ -50,11 +54,19 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
     removeEventListener: (type, listener) => {
       winListeners.get(type)?.delete(listener);
     },
+    dispatchEvent: (event) => {
+      dispatchedEvents.push(event.type);
+      for (const listener of [...(winListeners.get(event.type) ?? [])]) {
+        listener(event);
+      }
+      return true;
+    },
   };
 
   return {
     doc,
     win,
+    dispatchedEvents,
     isMarkedHidden: () => attributes.has(WINDOW_HIDDEN_ATTRIBUTE),
     setDocumentHidden: (next: boolean) => {
       documentHidden = next;
@@ -454,10 +466,145 @@ describe("installWindowVisibilityGate", () => {
       globalThis.Element = originalElement;
     }
   });
+
+  it("triggers sustained hidden callbacks and event once after 60s, cancels on early visibility, and re-arms on next cycle", () => {
+    vi.useFakeTimers();
+    try {
+      expect(SUSTAINED_WINDOW_HIDDEN_DELAY_MS).toBe(60_000);
+      const harness = createHarness({ documentHidden: false });
+      const disposeGate = installWindowVisibilityGate({
+        document: harness.doc,
+        window: harness.win,
+      });
+
+      const onHidden = vi.fn();
+      const unsub = onSustainedWindowHidden(onHidden);
+
+      // Hide for 59.9s then restore -> timer must cancel without firing.
+      harness.setDocumentHidden(true);
+      vi.advanceTimersByTime(59_900);
+      expect(onHidden).not.toHaveBeenCalled();
+      expect(harness.dispatchedEvents).toEqual([]);
+
+      harness.setDocumentHidden(false);
+      vi.advanceTimersByTime(10_000);
+      expect(onHidden).not.toHaveBeenCalled();
+      expect(harness.dispatchedEvents).toEqual([]);
+
+      // Hide again and remain hidden for 60s -> fires exactly once even when shell hidden also toggles on.
+      harness.setDocumentHidden(true);
+      vi.advanceTimersByTime(30_000);
+      harness.emitShellHidden(true);
+      vi.advanceTimersByTime(29_999);
+      expect(onHidden).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(harness.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+
+      // Staying hidden much longer never fires a second time in the same hidden cycle.
+      vi.advanceTimersByTime(180_000);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(harness.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+
+      // Partial visibility (doc visible while shell still hidden) keeps the hidden cycle intact.
+      harness.setDocumentHidden(false);
+      vi.advanceTimersByTime(60_000);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+
+      // Full visibility resets the cycle; next hide -> 60s fires a second time.
+      harness.emitShellHidden(false);
+      harness.setDocumentHidden(true);
+      vi.advanceTimersByTime(60_000);
+      expect(onHidden).toHaveBeenCalledTimes(2);
+      expect(harness.dispatchedEvents).toEqual([
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+      ]);
+
+      // Dispose cancels pending timers cleanly.
+      harness.setDocumentHidden(false);
+      harness.setDocumentHidden(true);
+      unsub();
+      disposeGate();
+      vi.advanceTimersByTime(120_000);
+      expect(onHidden).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps sustained-hidden timers unified across multiple gate instances without cross-dispose cancellation or duplicate events", () => {
+    vi.useFakeTimers();
+    try {
+      const shared = createHarness({ documentHidden: false });
+      const other = createHarness({ documentHidden: false });
+      const onHidden = vi.fn();
+      const unsub = onSustainedWindowHidden(onHidden);
+
+      // Gate A hides first.
+      const disposeA = installWindowVisibilityGate({
+        document: shared.doc,
+        window: shared.win,
+      });
+      shared.setDocumentHidden(true);
+      vi.advanceTimersByTime(20_000);
+
+      // Installing and disposing a second visible gate (different doc/window) must NOT cancel Gate A's timer.
+      const disposeOther = installWindowVisibilityGate({
+        document: other.doc,
+        window: other.win,
+      });
+      vi.advanceTimersByTime(10_000);
+      disposeOther();
+      expect(other.dispatchedEvents).toEqual([]);
+
+      // Installing a second hidden gate sharing the same window must NOT dispatch duplicate sustained events.
+      const sharedDoc2 = createHarness({ documentHidden: true });
+      const disposeShared2 = installWindowVisibilityGate({
+        document: sharedDoc2.doc,
+        window: shared.win,
+      });
+      vi.advanceTimersByTime(30_000);
+
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(shared.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+      expect(other.dispatchedEvents).toEqual([]);
+
+      // Disposing one gate while the sibling on the same window stays hidden preserves the hidden cycle;
+      // only after all hidden gates turn visible/dispose does the cycle reset.
+      disposeShared2();
+      vi.advanceTimersByTime(120_000);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+      expect(shared.dispatchedEvents).toEqual([SUSTAINED_WINDOW_HIDDEN_EVENT]);
+
+      // Reset via visibility, hide again with both gates, dispose one mid-flight -> still fires once at 60s.
+      shared.setDocumentHidden(false);
+      const disposeShared3 = installWindowVisibilityGate({
+        document: sharedDoc2.doc,
+        window: shared.win,
+      });
+      shared.setDocumentHidden(true);
+      vi.advanceTimersByTime(25_000);
+      disposeShared3();
+      vi.advanceTimersByTime(35_000);
+
+      expect(onHidden).toHaveBeenCalledTimes(2);
+      expect(shared.dispatchedEvents).toEqual([
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+        SUSTAINED_WINDOW_HIDDEN_EVENT,
+      ]);
+
+      unsub();
+      disposeA();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("installWindowDragRecall", () => {
-  it("skips installing the Electron drag recall observer inside the Tauri shell", () => {
+  it("skips installing the Electron drag recall observer inside the legacy Tauri shell", () => {
     let scheduled = 0;
     const doc = {
       documentElement: {
@@ -475,4 +622,49 @@ describe("installWindowDragRecall", () => {
     expect(scheduled).toBe(0);
     dispose();
   });
+
+  it.each([
+    ["__CODEXHOST_ELECTRON_SHELL__", { __CODEXHOST_ELECTRON_SHELL__: true }],
+    ["legacy __CODEXHOST_NATIVE_SHELL__", { __CODEXHOST_NATIVE_SHELL__: true }],
+  ])(
+    "installs the drag recall observer inside the Electron CodexHost shell on macOS (%s)",
+    (_label, defaultView) => {
+      const originalMO = globalThis.MutationObserver;
+      let scheduled = 0;
+      let disconnected = false;
+      globalThis.MutationObserver = class {
+        observe() {}
+        disconnect() {
+          disconnected = true;
+        }
+      } as unknown as typeof MutationObserver;
+      try {
+        const doc = {
+          defaultView,
+          documentElement: {
+            dataset: { platform: "darwin" },
+            hasAttribute: (name: string) =>
+              name === "data-codexhost-shell" || name === "data-tauri-shell",
+          },
+          body: {
+            removeAttribute: () => {},
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        } as unknown as Document;
+        const dispose = installWindowDragRecall({
+          document: doc,
+          scheduleFrame: () => {
+            scheduled += 1;
+            return () => {};
+          },
+        });
+        expect(scheduled).toBe(1);
+        dispose();
+        expect(disconnected).toBe(true);
+      } finally {
+        globalThis.MutationObserver = originalMO;
+      }
+    },
+  );
 });

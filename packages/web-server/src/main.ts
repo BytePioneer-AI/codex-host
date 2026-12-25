@@ -2,9 +2,8 @@
  * codexhost Web server entry point.
  *
  *   node --import tsx src/main.ts [--port 4400] [--host 127.0.0.1] [--data <dir>]
- *        [--adapters <dir>[,<dir>...]] [--harness <id>[,<id>...]]
+ *        [--adapters <dir>[,<dir>...]] [--harness <id>[,<id>...]] [--dev-web-ui <apps/web-ui>]
  *        [--token <value>] [--trusted-proxy <ip>[,<ip>...]] [--public-url <url>] [--relay <control-host>] [--no-auth]
- *        [--dev-web-ui <apps/web-ui>]
  *
  * `--dev-web-ui` (or `CODEXHOST_DEV_WEB_UI`) serves the Web UI from that source checkout instead of
  * the packed copy and pushes rebuilt bundles to open pages (used by `npm start web` / `npm start app`).
@@ -19,7 +18,7 @@ import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled } from "./peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { resolvePeerSelfOrigin, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { createPeerUpdateController } from "./peer-update-http.ts";
 import { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { servePeerV1Request } from "./peer-v1-http.ts";
@@ -51,6 +50,7 @@ import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
+import { createWebAccountServices, registerAccountAndSyncRpc } from "./account-rpc.ts";
 import {
   autostartState,
   registerBackgroundControls,
@@ -94,6 +94,7 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
+import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import {
   createLocalTerminalWorkspaceResolver,
@@ -141,8 +142,7 @@ import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
-import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
-import { serveUiCardAsset, UI_CARD_ASSETS_PREFIX } from "./ui-card-assets-http.ts";
+import { tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -159,6 +159,7 @@ import { nativeProjectCommands } from "./ch-project-commands.ts";
 import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
+import { SESSION_ATTACHMENT_HTTP_PATH, serveSessionAttachment } from "./session-attachment-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
@@ -751,6 +752,30 @@ const peerLatestRelease = new PeerLatestReleaseCache({
     events.emit(REMOTE_PEERS_CHANGED_EVENT);
   },
 });
+const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const localComputerNameStore: LocalComputerNameStore = {
+  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
+  set: (name) =>
+    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+};
+const resolveSelfShare: ResolvePeerSelfShare = async (preferredOrigin) => {
+  if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
+  const { networkUrls } = await readNetworkAccess();
+  const self = resolvePeerSelfOrigin(
+    networkUrls,
+    preferredOrigin,
+    allowLoopbackPeers ? `http://127.0.0.1:${listeningPort}` : undefined,
+  );
+  if ("error" in self) return self;
+  const localName = localComputerNameStore.get().localHostname.trim().slice(0, 120);
+  return {
+    origin: self.origin,
+    token: accessTokens.current().secret,
+    name:
+      localName || hostname().trim().slice(0, 120) || new URL(self.origin).hostname.slice(0, 120),
+    ...(self.relayV2 !== undefined ? { relayV2: self.relayV2 } : {}),
+  };
+};
 const peerManager = new PeerHostManager(
   new PeerHostStore(data),
   async () => [
@@ -779,29 +804,9 @@ const peerManager = new PeerHostManager(
         peerWatchNudge.close();
       };
     },
-    resolveSelfShare: async (preferredOrigin) => {
-      if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
-      const { networkUrls } = await readNetworkAccess();
-      const self = resolvePeerSelfOrigin(
-        networkUrls,
-        preferredOrigin,
-        allowLoopbackPeers ? `http://127.0.0.1:${listeningPort}` : undefined,
-      );
-      if ("error" in self) return self;
-      return {
-        origin: self.origin,
-        token: accessTokens.current().secret,
-        name: hostname().trim().slice(0, 120) || new URL(self.origin).hostname.slice(0, 120),
-      };
-    },
+    resolveSelfShare,
   },
 );
-const defaultLocalComputerName = resolveDefaultLocalComputerName();
-const localComputerNameStore: LocalComputerNameStore = {
-  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
-  set: (name) =>
-    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
-};
 peerManager.register(rpc, {
   localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
@@ -889,6 +894,7 @@ peerManager.onPeerRemoved = (hostId) => {
     peerPortForwardClient.closePeer(hostId);
     remoteTerminals.dropPeer(hostId);
     stateVector.bumpMany(["catalogRev", "workspaceRev"]);
+    accountServices.devicePairing?.syncPairedPeersState();
   }
 };
 remoteSessions.install(rpc, streams);
@@ -903,10 +909,15 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
-const roles = new WebRoles(chHost, events, {
-  peer: (hostId) => peerManager.groupPeer(hostId),
-  subscribe: (listener) => peerManager.onRolesChange(listener),
-});
+const roles = new WebRoles(
+  chHost,
+  events,
+  {
+    peer: (hostId) => peerManager.groupPeer(hostId),
+    subscribe: (listener) => peerManager.onRolesChange(listener),
+  },
+  () => accountServices.syncEngine.scheduleAutoSync(),
+);
 roles.register(rpc);
 new WebGit(
   {
@@ -982,6 +993,12 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   }
   if (relay.isOfficialV2DirectoryAllowed()) {
     void relay.refreshV2Nodes(options?.forceRefresh === true);
+  }
+  if (relay.access.enabled && relay.access.kind === "self-hosted") {
+    await Promise.race([
+      relay.ensureLatestRelayV2Version(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1_500).unref()),
+    ]);
   }
   return {
     host,
@@ -1171,6 +1188,10 @@ const server = createWebServer((request, response) => {
       );
       return;
     }
+    if (pathname === SESSION_ATTACHMENT_HTTP_PATH) {
+      await serveSessionAttachment({ sessions, remoteSessions }, trust, request, response);
+      return;
+    }
     if (pathname === "/api/file" && (request.method === "GET" || request.method === "HEAD")) {
       const params = new URL(url, "http://localhost").searchParams;
       const path = params.get("path");
@@ -1228,6 +1249,7 @@ const server = createWebServer((request, response) => {
         hasAuth: auth !== undefined,
         sameOrigin: trust.sameOrigin(request),
         serverVersion: SERVER_VERSION,
+        localHostname: () => localComputerNameStore.get().localHostname,
         peerManager,
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
@@ -1247,25 +1269,15 @@ const server = createWebServer((request, response) => {
       });
       return;
     }
-    if (pathname.startsWith("/api/ch/v1/")) {
-      if (!trust.sameOrigin(request)) {
-        response
-          .writeHead(403, { "content-type": "text/plain" })
-          .end("cross-origin request rejected");
-        return;
-      }
-      await serveChClientGateway(chHost, request, response, {
-        authenticated: requestAuth !== undefined,
+    if (
+      await tryServeChGatewayOrUiCardAsset(pathname, chHost, request, response, {
+        trust,
+        hasAuth: auth !== undefined,
+        requestAuth,
         safeMode: values["safe-mode"],
-        localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
         resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
-      });
-      return;
-    }
-    if (pathname.startsWith(UI_CARD_ASSETS_PREFIX)) {
-      await serveUiCardAsset(chHost, request, response, {
-        resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
-      });
+      })
+    ) {
       return;
     }
     if (request.method === "POST" && pathname.startsWith("/api/")) {
@@ -1302,6 +1314,9 @@ const server = createWebServer((request, response) => {
       }
       if (pathname === "/api/codexhost/roles/avatar") {
         await serveRoleAvatarUpload(request, response, displayDirectory);
+        if (response.statusCode === 200) {
+          accountServices.syncEngine.scheduleAutoSync();
+        }
         return;
       }
       if (pathname === groupAvatars.GROUP_AVATAR_UPLOAD_PATH) {
@@ -1570,12 +1585,62 @@ const server = createWebServer((request, response) => {
   });
 });
 
+const accountServices = createWebAccountServices({
+  data,
+  displayDirectory,
+  events,
+  settings,
+  devicePairing: {
+    localDeviceId: localPeerNodeId,
+    getLocalName: () => localComputerNameStore.get().localHostname,
+    platform: process.platform,
+    appVersion: SERVER_VERSION,
+    getRelayHostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
+    resolveSelfShare: () => resolveSelfShare(),
+    introducePeer: (input, options) =>
+      peerManager.introducePeer(input, undefined, undefined, options),
+    listPairedPeers: () =>
+      peerManager.allPeerClients().map((client) => ({
+        peerId: client.record.peerId,
+        nodeId: client.manifest?.nodeId ?? client.record.nodeId,
+        online: client.record.enabled ? client.isHttpReady : false,
+        enabled: client.record.enabled,
+      })),
+    removePairedPeerByNodeId: (nodeId) => {
+      for (const c of peerManager.allPeerClients())
+        if ((c.manifest?.nodeId ?? c.record.nodeId) === nodeId) peerManager.remove(c.record.peerId);
+    },
+    onDevicesObserved: (devices) => peerManager.syncObservedDeviceNames(devices),
+    onAfterBidirectionalFinalize: (targetDeviceId) => {
+      const timer = setTimeout(() => {
+        const hostId = peerManager.hostIdForNodeId(targetDeviceId);
+        const client = hostId ? peerManager.client(hostId) : undefined;
+        if (!client || !client.record.enabled) return;
+        void client.probe().then(
+          () => {
+            events.emit(REMOTE_PEERS_CHANGED_EVENT);
+            peerManager.onChange?.(hostId);
+          },
+          () => undefined,
+        );
+      }, 2_000);
+      timer.unref();
+    },
+  },
+});
+registerAccountAndSyncRpc(rpc, accountServices);
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,
   peerId: localPeerNodeId,
   accessTokens,
+  getRelayToken: () => accountServices.accountClient.currentRelayToken(),
+  onStateChanged: () => {
+    events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
+  },
 });
+accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
+accountServices.accountClient.start();
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
@@ -1719,6 +1784,9 @@ function shutdown(exitCode = 0): Promise<void> {
       peerPortForwardClient.close();
       peerPortForwardServer.close();
       peerManager.close();
+      accountServices.devicePairing?.stop();
+      accountServices.syncEngine.stop();
+      accountServices.accountClient.close();
       relay.close();
       shellReload?.close();
       accessTokens?.close();
@@ -1792,6 +1860,7 @@ const { port, host } = bound;
 listeningPort = port;
 listenHost = host;
 values.host = host;
+accountServices.devicePairing?.start();
 const wildcard = isWildcardHost(host);
 // The local token works only on a local address, so a specific interface's link carries none.
 const local = wildcard || isLoopbackHost(host);

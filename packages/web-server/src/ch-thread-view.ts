@@ -27,7 +27,7 @@ import {
 } from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
-import { isUiCardWireEvent, syncLogWithUiCards, type UiCardTurnAnchor } from "./ch-ui-cards.ts";
+import { isUiCardWireEvent, syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
@@ -53,6 +53,7 @@ import {
 } from "./projector.ts";
 
 import { displayItems, REALTIME_HANDOFF } from "./ch-thread-display.ts";
+import { estimateViewBytes, type ViewBytesCache } from "./view-memory-budget.ts";
 import {
   isFinishedTurnStatus,
   type ChItem,
@@ -633,11 +634,25 @@ export class ChThreadView {
   private finishedInProgressTurn = false;
   private retired = false;
   private rewindCapabilities: ChRewindCapabilities | null | undefined;
+  private estimatedBytesCache: ViewBytesCache | undefined;
   get lastUpdateFinishedInProgressTurn(): boolean {
     return this.finishedInProgressTurn;
   }
+  /** Lightweight cached byte estimate across turns, projected events, and live tool output. */
+  estimatedBytes(): number {
+    this.estimatedBytesCache = estimateViewBytes(
+      this.thread.turns,
+      this.log.events,
+      this.log.firstSeq,
+      this.log.lastSeq,
+      this.liveOutput,
+      this.estimatedBytesCache,
+    );
+    return this.estimatedBytesCache.bytes;
+  }
   retire(): void {
     this.clearDeltaBatch();
+    this.estimatedBytesCache = undefined;
     this.retired = true;
   }
   private clearDeltaBatch(): void {
@@ -906,25 +921,7 @@ export class ChThreadView {
   /** Synchronize Thread-scoped UI Card nodes into this view's `SessionLog`. */
   syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
     this.ensureCurrent();
-    const turnById = new Map<string, UiCardTurnAnchor>();
-    for (const [turnId, view] of this.turns) {
-      turnById.set(turnId, {
-        renderTurn: view.turn,
-        startSeq: view.startSeq,
-        endSeq: view.endSeq,
-        itemEndSeqs: view.itemSeqs,
-      });
-    }
-    return syncLogWithUiCards(this.log, cards, { turnById, deferUnmatchedTurns }, (seqMap) => {
-      for (const view of this.turns.values()) {
-        view.startSeq = seqMap.get(view.startSeq) ?? view.startSeq;
-        if (view.endSeq !== undefined) view.endSeq = seqMap.get(view.endSeq) ?? view.endSeq;
-        for (const [itemId, seq] of view.itemSeqs) {
-          const mapped = seqMap.get(seq);
-          if (mapped !== undefined) view.itemSeqs.set(itemId, mapped);
-        }
-      }
-    }).changed;
+    return syncTurnViewsWithUiCards(this.log, this.turns, cards, deferUnmatchedTurns);
   }
 
   /** Older native pages are projected separately, without changing the visible tail. */
@@ -965,6 +962,7 @@ export class ChThreadView {
       : turns;
     this.thread.turns = [...storedTurns, ...this.thread.turns];
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
+    this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
     this.publishFileChanges();
     this.publishMessageRewind();
@@ -1121,6 +1119,7 @@ export class ChThreadView {
     }
     this.pendingDeltas.clear();
     this.lastDeltaFlushAt = now;
+    this.estimatedBytesCache = undefined;
     if (commandUpdated) {
       this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     }
@@ -1255,6 +1254,7 @@ export class ChThreadView {
           : null,
     );
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
+    this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
     this.publishFileChanges();
     this.publishMessageRewind();

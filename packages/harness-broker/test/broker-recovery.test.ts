@@ -492,4 +492,155 @@ describe("broker recovery ownership", () => {
       }
     },
   );
+
+  it.each([false, true])(
+    "negotiates create prewarm via hello capability (supportsCreatePrewarm=%s)",
+    async (supportsCreatePrewarm) => {
+      const f = await fixture();
+      const native = new FakeHarnessAdapter(id);
+      const open = vi.spyOn(native, "open");
+      const server = await startHarnessBrokerServer({ ...f, adapter: native });
+      cleanup.push(() => server.close());
+
+      const proxySocketPath = f.endpoint("prewarm-proxy");
+      const proxyDescriptorPath = path.join(f.root, "prewarm-proxy.json");
+      const observedCreateParams: Array<Record<string, unknown>> = [];
+      const sockets = new Set<Socket>();
+      const proxy = net.createServer((down) => {
+        const up = net.createConnection(server.descriptor.socketPath);
+        sockets.add(down);
+        sockets.add(up);
+        down.on("close", () => up.destroy());
+        up.on("close", () => down.destroy());
+        down.on("error", () => up.destroy());
+        up.on("error", () => down.destroy());
+        consumeBrokerFrames(
+          down,
+          (raw) => {
+            const frame = raw as {
+              method?: string;
+              id?: string;
+              generation?: string;
+              sequence?: number;
+              params?: Record<string, unknown>;
+            };
+            if (frame.method === "adapter.open" && frame.params?.kind === "create") {
+              observedCreateParams.push(frame.params);
+              if (!supportsCreatePrewarm && "prewarm" in frame.params) {
+                down.write(
+                  `${JSON.stringify({
+                    version: 1,
+                    generation: frame.generation,
+                    sequence: frame.sequence,
+                    kind: "response",
+                    id: frame.id,
+                    ok: false,
+                    error: {
+                      code: "protocolError",
+                      message: "Unrecognized key(s) in object: 'prewarm'",
+                      retryable: false,
+                    },
+                  })}\n`,
+                );
+                return;
+              }
+            }
+            up.write(`${JSON.stringify(raw)}\n`);
+          },
+          () => down.destroy(),
+        );
+        consumeBrokerFrames(
+          up,
+          (raw) => {
+            const frame = harnessBrokerServerFrameSchema.parse(raw);
+            if (
+              !supportsCreatePrewarm &&
+              frame.kind === "response" &&
+              frame.sequence === 1 &&
+              frame.ok
+            ) {
+              down.write(
+                `${JSON.stringify({
+                  ...frame,
+                  value: { ready: true, supportsRestoreSelection: true },
+                })}\n`,
+              );
+              return;
+            }
+            down.write(`${JSON.stringify(frame)}\n`);
+          },
+          () => down.destroy(),
+        );
+      });
+      await new Promise<void>((resolve, reject) => {
+        proxy.once("error", reject);
+        proxy.listen(proxySocketPath, resolve);
+      });
+      if (process.platform !== "win32") await chmod(proxySocketPath, 0o600);
+      cleanup.push(async () => {
+        for (const s of sockets) s.destroy();
+        await new Promise<void>((r) => proxy.close(() => r()));
+      });
+      await writeFile(
+        proxyDescriptorPath,
+        JSON.stringify({ ...server.descriptor, socketPath: proxySocketPath }),
+        { mode: 0o600 },
+      );
+
+      const client = new BrokeredHarnessAdapter({
+        harnessId: id,
+        descriptorPath: proxyDescriptorPath,
+      });
+      cleanup.push(() => client.close());
+      const opened = await client.open({ kind: "create", cwd: f.root, prewarm: true });
+      expect(opened.ok).toBe(true);
+      expect(observedCreateParams).toHaveLength(1);
+      if (supportsCreatePrewarm) {
+        expect(observedCreateParams[0]).toMatchObject({ kind: "create", prewarm: true });
+        expect(open).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "create", prewarm: true }),
+        );
+      } else {
+        expect(observedCreateParams[0]).toMatchObject({ kind: "create" });
+        expect("prewarm" in observedCreateParams[0]!).toBe(false);
+      }
+    },
+  );
+
+  it("preserves sibling active Sessions when broker rejects an invalid adapter.open RPC", async () => {
+    const f = await fixture();
+    const native = new FakeHarnessAdapter(id);
+    const server = await startHarnessBrokerServer({ ...f, adapter: native });
+    cleanup.push(() => server.close());
+    const client = new BrokeredHarnessAdapter({ harnessId: id, descriptorPath: f.descriptorPath });
+    cleanup.push(() => client.close());
+
+    const active = await client.open({ kind: "create", cwd: f.root });
+    if (!active.ok) throw Error(active.error.message);
+    const nativeActive = native.sessions[0];
+    if (!nativeActive) throw Error("Missing native active Session");
+    const nativeClose = vi.spyOn(nativeActive, "close");
+
+    // Simulate a schema-rejected adapter.open request on the same shared connection.
+    const rejected = await client.open({
+      kind: "create",
+      cwd: f.root,
+      unexpectedField: true,
+    } as Parameters<BrokeredHarnessAdapter["open"]>[0]);
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: { code: "protocolError", retryable: false },
+    });
+    expect(nativeClose).not.toHaveBeenCalled();
+
+    // The sibling active Session must remain healthy on the same broker connection.
+    await expect(
+      active.value.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("sibling-after-rejected-open"),
+        input: [{ type: "text", text: "still alive" }],
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    nativeActive.succeedTurn();
+  });
 });

@@ -1880,6 +1880,21 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
   );
 
   thread[THREAD_STEER_STRICT_TARGET_FIELD] = true;
+  const compactionItem = {
+    id: "compact-item",
+    type: "contextCompaction",
+    status: "inProgress",
+  };
+  thread.turns.at(-1)!.items.push(compactionItem);
+  const compactingSteer = await steer("current-turn");
+  assert.equal(compactingSteer.ok, false);
+  assert.equal(compactingSteer.error.code, "session/busy");
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method.startsWith("turn/")),
+    [],
+  );
+
+  compactionItem.status = "completed";
   assert.deepEqual(await steer("current-turn"), { ok: true, value: { accepted: true } });
   assert.deepEqual(
     host.requests.filter(({ method }) => method.startsWith("turn/")),

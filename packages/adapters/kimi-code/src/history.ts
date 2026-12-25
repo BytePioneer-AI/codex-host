@@ -848,8 +848,9 @@ export function extractKimiUsageFromWireLog(
     cachedInputTokens,
     cacheWriteInputTokens,
     totalTokens,
-    contextWindowTokens: windowTokens,
-    ...(effectiveUsedTokens !== undefined ? { contextUsedTokens: effectiveUsedTokens } : {}),
+    ...(effectiveUsedTokens !== undefined
+      ? { contextWindowTokens: windowTokens, contextUsedTokens: effectiveUsedTokens }
+      : {}),
     ...(contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
     ...(cacheHitRatePercent !== undefined ? { cacheHitRatePercent } : {}),
   });

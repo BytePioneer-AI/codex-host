@@ -86,23 +86,13 @@ function toolCall(part: JsonRecord): { id: string; name: string; input: unknown 
 
 type QwenCodeToolResultStatus = "succeeded" | "failed" | "cancelled";
 
-function toolResult(record: JsonRecord): {
-  id: string;
-  output: unknown;
-  status: QwenCodeToolResultStatus;
-} | null {
-  const result = isRecord(record.toolCallResult) ? record.toolCallResult : null;
-  const part = messageParts(record).find(
-    (candidate) => isRecord(candidate) && (candidate.functionResponse || candidate.tool_result),
-  );
-  const response =
-    part && isRecord(part)
-      ? isRecord(part.functionResponse)
-        ? part.functionResponse
-        : part.tool_result
-      : null;
-  const source = result ?? (isRecord(response) ? response : null);
-  if (!source) return null;
+interface QwenCodeToolResult {
+  readonly id: string;
+  readonly output: unknown;
+  readonly status: QwenCodeToolResultStatus;
+}
+
+function parseToolResultSource(source: JsonRecord): QwenCodeToolResult | null {
   const id =
     typeof source.callId === "string"
       ? source.callId
@@ -126,6 +116,31 @@ function toolResult(record: JsonRecord): {
     output: source.resultDisplay ?? source.response ?? source.result ?? source.content ?? "",
     status: cancelled ? "cancelled" : failed ? "failed" : "succeeded",
   };
+}
+
+function toolResults(record: JsonRecord): QwenCodeToolResult[] {
+  const results: QwenCodeToolResult[] = [];
+  const seen = new Set<string>();
+  const topLevel = isRecord(record.toolCallResult)
+    ? parseToolResultSource(record.toolCallResult)
+    : null;
+  for (const candidate of messageParts(record)) {
+    if (!isRecord(candidate)) continue;
+    const response = isRecord(candidate.functionResponse)
+      ? candidate.functionResponse
+      : isRecord(candidate.tool_result)
+        ? candidate.tool_result
+        : null;
+    if (!response) continue;
+    const parsed = parseToolResultSource(response);
+    if (!parsed || seen.has(parsed.id)) continue;
+    results.push(topLevel && topLevel.id === parsed.id ? topLevel : parsed);
+    seen.add(parsed.id);
+  }
+  if (topLevel && !seen.has(topLevel.id)) {
+    results.push(topLevel);
+  }
+  return results;
 }
 
 function toolResultOutcome(status: QwenCodeToolResultStatus): HostItemSnapshot["outcome"] {
@@ -242,11 +257,12 @@ function projectHistory(
     if (record.type === "system") continue;
     if (record.type === "user") {
       const subtype = record.subtype;
-      const result = toolResult(record);
-      if (result) {
+      const results = toolResults(record);
+      if (results.length > 0) {
         if (input.length > 0) observeTime(record);
-        const tool = tools.get(result.id);
-        if (tool) {
+        for (const result of results) {
+          const tool = tools.get(result.id);
+          if (!tool) continue;
           tools.delete(result.id);
           const projection = projectQwenCodeToolOutput(undefined, result.output, toolOutputLimit);
           finishItem(
@@ -267,9 +283,9 @@ function projectHistory(
     }
     if (record.type === "tool_result") {
       if (input.length > 0) observeTime(record);
-      const result = toolResult(record);
-      const tool = result ? tools.get(result.id) : undefined;
-      if (result && tool) {
+      for (const result of toolResults(record)) {
+        const tool = tools.get(result.id);
+        if (!tool) continue;
         tools.delete(result.id);
         const projection = projectQwenCodeToolOutput(undefined, result.output, toolOutputLimit);
         finishItem(

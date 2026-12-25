@@ -44,9 +44,19 @@ mod tests {
         #[cfg(target_os = "windows")]
         {
             assert!(ua.contains("Windows NT"));
-            let version = tauri::webview_version().expect("WebView2 runtime");
-            let major = version.split('.').next().unwrap().parse::<u32>().unwrap();
-            assert!(ua.contains(&format!(" Chrome/{major}.0.0.0 Safari/537.36 ")));
+            match tauri::webview_version() {
+                Ok(version) => {
+                    let major = version.split('.').next().unwrap().parse::<u32>().unwrap();
+                    assert!(ua.contains(&format!(" Chrome/{major}.0.0.0 Safari/537.36 ")));
+                }
+                Err(_) => assert_eq!(
+                    ua,
+                    format!(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CodexHostShell/{}",
+                        env!("CARGO_PKG_VERSION")
+                    )
+                ),
+            }
         }
         #[cfg(target_os = "linux")]
         assert!(ua.contains("Linux"));

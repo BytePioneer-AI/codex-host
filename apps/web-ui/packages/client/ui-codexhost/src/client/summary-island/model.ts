@@ -284,6 +284,23 @@ export interface SummaryIslandSubagentsSectionData {
   readonly totalCount: number;
 }
 
+export interface SummaryIslandUiCardItem {
+  readonly cardId: string;
+  readonly title: string;
+  readonly cardKind: "decide" | "spec" | "html";
+  readonly status: "pending" | "submitted" | "dismissed" | "expired";
+  readonly passive: boolean;
+  readonly summary?: string | undefined;
+  readonly updatedAt: number;
+}
+
+export interface SummaryIslandUiCardsSectionData {
+  readonly kind: "ui-cards";
+  readonly items: readonly SummaryIslandUiCardItem[];
+  readonly pendingCount: number;
+  readonly totalCount: number;
+}
+
 export interface SummaryIslandChangesSectionData {
   readonly kind: "changes";
   readonly repoName: string;
@@ -297,6 +314,7 @@ export interface SummaryIslandChangesSectionData {
 export type SummaryIslandSection =
   | SummaryIslandMemorySectionData
   | SummaryIslandSubagentsSectionData
+  | SummaryIslandUiCardsSectionData
   | SummaryIslandSubsessionsSectionData
   | SummaryIslandChangesSectionData;
 
@@ -816,7 +834,7 @@ export function deriveRelatedSubagentsSummary(
 }
 
 export interface BuildSummaryIslandSectionsInput {
-  readonly order: readonly ("memory" | "subagents" | "subsessions" | "changes")[];
+  readonly order: readonly ("memory" | "subagents" | "ui-cards" | "subsessions" | "changes")[];
   readonly memory?:
     | {
         readonly version: number;
@@ -825,6 +843,7 @@ export interface BuildSummaryIslandSectionsInput {
     | null
     | undefined;
   readonly subagents?: SummaryIslandSubagentsSectionData | null | undefined;
+  readonly uiCards?: SummaryIslandUiCardsSectionData | null | undefined;
   readonly subsessions?: readonly SummaryIslandSubsessionInput[] | undefined;
   readonly changes?: SummaryIslandChangesSectionData | null | undefined;
   readonly maxVisibleSubsessions?: number | undefined;
@@ -852,6 +871,8 @@ export function buildSummaryIslandSections(
       });
     } else if (kind === "subagents" && input.subagents != null && input.subagents.totalCount > 0) {
       sections.push(input.subagents);
+    } else if (kind === "ui-cards" && input.uiCards != null && input.uiCards.totalCount > 0) {
+      sections.push(input.uiCards);
     } else if (kind === "subsessions" && input.subsessions !== undefined) {
       const selection = selectActiveSubsessionsForIsland(
         input.subsessions,

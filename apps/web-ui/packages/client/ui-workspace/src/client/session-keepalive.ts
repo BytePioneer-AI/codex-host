@@ -47,6 +47,14 @@ export interface SessionKeepaliveOptions {
   readonly speculativeWarmTtlMs?: number;
 }
 
+export interface SessionKeepaliveDiagnostics {
+  readonly heldCount: number;
+  readonly runningCount: number;
+  /** Sum of raw `ISessions.estimatedBytes` across currently retained warm sessions (including speculative). */
+  readonly estimatedBytes: number;
+  readonly speculativeActive: boolean;
+}
+
 interface HeldSession {
   readonly reference: SessionReference;
   readonly binding: SessionBinding;
@@ -189,6 +197,32 @@ export class SessionKeepalive {
     this.speculative = undefined;
     clearTimeout(current.timer);
     current.reference.release();
+  }
+
+  /** Read-only snapshot of retained warm session counts and estimated bytes. */
+  getDiagnostics(): SessionKeepaliveDiagnostics {
+    let runningCount = 0;
+    let estimatedBytes = 0;
+    for (const id of this.held.keys()) {
+      if (this.running.has(id)) runningCount += 1;
+      const raw = this.sessions.estimatedBytes?.(id) ?? 0;
+      if (Number.isFinite(raw) && raw > 0) {
+        estimatedBytes += raw;
+      }
+    }
+    const speculative = this.speculative;
+    if (speculative !== undefined && !this.held.has(speculative.sessionId)) {
+      const raw = this.sessions.estimatedBytes?.(speculative.sessionId) ?? 0;
+      if (Number.isFinite(raw) && raw > 0) {
+        estimatedBytes += raw;
+      }
+    }
+    return {
+      heldCount: this.held.size,
+      runningCount,
+      estimatedBytes,
+      speculativeActive: speculative !== undefined,
+    };
   }
 
   /** Called only after accepted navigation, before releasing the previous main-view reference. */

@@ -32,7 +32,7 @@ import {
   type MainWorldWindow,
   type PreloadBridgeTransport,
 } from "../../src/preload/main-world-bridge.js";
-import { ZOOM_LADDER } from "../../src/shared/contracts.js";
+import { IPC_MEMORY_DIAG_REQUEST, ZOOM_LADDER } from "../../src/shared/contracts.js";
 
 function createConfig(overrides: Partial<PreloadBootstrapConfig> = {}): PreloadBootstrapConfig {
   return {
@@ -767,5 +767,68 @@ describe("preload main-world bridge contract", () => {
     expect(
       sessionDom.window.document.documentElement.hasAttribute("data-codexhost-window-unfocused"),
     ).toBe(false);
+  });
+
+  it("samples jsHeapUsedKiB in main-web preload without invoking DOM traversal or reading page privacy fields", async () => {
+    const dom = new JSDOM(
+      "<!doctype html><html><head><title>Secret Chat</title></head><body></body></html>",
+      {
+        url: "http://127.0.0.1:4400/?session=secret-thread",
+      },
+    );
+    const queryAllSpy = vi.spyOn(dom.window.document, "querySelectorAll");
+    const getAnimationsSpy = vi.fn(() => []);
+    Object.defineProperty(dom.window.document, "getAnimations", {
+      value: getAnimationsSpy,
+      configurable: true,
+    });
+    Object.defineProperty(dom.window, "performance", {
+      value: { memory: { usedJSHeapSize: 32 * 1024 * 1024 } },
+      configurable: true,
+    });
+
+    const listeners = new Map<string, Array<(event: unknown, payload: unknown) => void>>();
+    const invokeCalls: Array<{ channel: string; args: unknown[] }> = [];
+    const deps: MainPreloadElectronDeps = {
+      contextBridge: { exposeInMainWorld: vi.fn() },
+      ipcRenderer: {
+        sendSync: () => createConfig({ isMainWindow: true }),
+        invoke: vi.fn(async (channel: string, ...args: unknown[]) => {
+          invokeCalls.push({ channel, args });
+          return undefined;
+        }),
+        on: (channel, listener) => {
+          const list = listeners.get(channel) ?? [];
+          list.push(listener);
+          listeners.set(channel, list);
+        },
+      },
+      webFrame: { executeJavaScript: vi.fn(async () => {}) },
+      webUtils: { getPathForFile: () => "" },
+      getProcessMemoryInfo: async () => ({ private: 180_000, residentSet: 200_000, shared: 4_000 }),
+    };
+
+    bootstrapPreload(deps, dom.window);
+    for (const listener of listeners.get(IPC_MEMORY_DIAG_REQUEST) ?? []) {
+      listener({}, undefined);
+    }
+    await vi.waitFor(() => {
+      expect(invokeCalls).toHaveLength(1);
+    });
+    expect(invokeCalls[0]).toEqual({
+      channel: "codexhost:cmd:memory_diagnostic_report",
+      args: [
+        {
+          sample: {
+            private: 180_000,
+            residentSet: 200_000,
+            shared: 4_000,
+            jsHeapUsedKiB: 32_768,
+          },
+        },
+      ],
+    });
+    expect(queryAllSpy).not.toHaveBeenCalled();
+    expect(getAnimationsSpy).not.toHaveBeenCalled();
   });
 });

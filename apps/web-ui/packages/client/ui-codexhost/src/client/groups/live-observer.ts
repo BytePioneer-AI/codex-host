@@ -64,6 +64,13 @@ export interface GroupLiveMetaSnapshot {
   readonly needsYouMemberIds: readonly string[];
 }
 
+export interface GroupLiveDiagnostics {
+  readonly activeRoomId: string | null;
+  readonly retainedCount: number;
+  readonly graceCount: number;
+  readonly estimatedBytes: number;
+}
+
 export interface GroupLiveStopGuard {
   readonly roomId?: string | null | undefined;
   readonly threadId?: string | undefined;
@@ -331,6 +338,28 @@ export class GroupLiveObserver {
   };
 
   getMetaSnapshot = (): GroupLiveMetaSnapshot => this.metaSnapshot;
+
+  getDiagnostics(): GroupLiveDiagnostics {
+    let retainedCount = 0;
+    let graceCount = 0;
+    let estimatedBytes = 0;
+    for (const slot of this.slots.values()) {
+      if (slot.inGracePeriod) graceCount += 1;
+      if (slot.ref !== null) {
+        retainedCount += 1;
+        const raw = this.sessions?.estimatedBytes?.(slot.threadId as SessionId) ?? 0;
+        if (Number.isFinite(raw) && raw > 0) {
+          estimatedBytes += raw;
+        }
+      }
+    }
+    return {
+      activeRoomId: this.disposed ? null : this.roomId,
+      retainedCount,
+      graceCount,
+      estimatedBytes,
+    };
+  }
 
   sync(input: GroupLiveObserverSyncInput): void {
     if (this.disposed) return;
@@ -678,6 +707,7 @@ export class GroupLiveObserver {
     if (this.disposed) return;
     this.disposed = true;
     this.releaseAllSlots();
+    this.roomId = null;
     if (this.throttleTimer !== null) {
       clearTimeout(this.throttleTimer);
       this.throttleTimer = null;

@@ -1070,6 +1070,64 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
   }
 });
 
+it("reports accurate read-only SessionKeepalive diagnostics across held, running, speculative, and stopped states", () => {
+  const [stoppedA, runningB, coldC] = ["diag-stopped", "diag-running", "diag-cold"].map((id) =>
+    SessionId(id),
+  ) as [SessionId, SessionId, SessionId];
+  const harness = createKeepaliveHarness({
+    sessionIds: [stoppedA, runningB, coldC],
+    runningIds: [runningB],
+    bytesById: {
+      [stoppedA]: 10_000,
+      [runningB]: 25_000,
+      [coldC]: 8_000,
+    },
+  });
+  try {
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 0,
+      runningCount: 0,
+      estimatedBytes: 0,
+      speculativeActive: false,
+    });
+
+    harness.openInMain(stoppedA);
+    harness.openInMain(runningB);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 35_000,
+      speculativeActive: false,
+    });
+
+    harness.keepalive.speculativeWarm(coldC);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 43_000,
+      speculativeActive: true,
+    });
+
+    harness.keepalive.cancelSpeculativeWarm();
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 35_000,
+      speculativeActive: false,
+    });
+  } finally {
+    harness.releaseMain();
+    harness.stop();
+  }
+
+  assert.deepEqual(harness.keepalive.getDiagnostics(), {
+    heldCount: 0,
+    runningCount: 0,
+    estimatedBytes: 0,
+    speculativeActive: false,
+  });
+});
+
 it("opens a handed-off source session itself and restores it on startup without redirecting", async () => {
   const source = SessionId("agy-source");
   const successor = SessionId("codex-successor");

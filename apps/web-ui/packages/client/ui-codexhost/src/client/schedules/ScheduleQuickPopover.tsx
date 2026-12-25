@@ -28,7 +28,7 @@ import {
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ScheduleRecord, ScheduleTarget } from "@codexhost/shared-contracts/schedules";
-import { formatScheduleTimestamp, formatTriggerSummary } from "./format.ts";
+import { formatNextRunTime, formatTriggerSummary } from "./format.ts";
 import type { SchedulesStore } from "./store.ts";
 import css from "./ScheduleQuickPopover.module.css";
 
@@ -181,9 +181,26 @@ export function ScheduleQuickPopover({
           {schedules.map((schedule) => {
             const busy = state.busyIds.has(schedule.id);
             const checked = schedule.enabled && schedule.status === "active";
+            const triggerText = formatTriggerSummary(schedule.trigger, t, locale);
+            const metaTitle = `${triggerText} (${schedule.trigger.timezone})`;
+            const metaText =
+              schedule.nextRunAt !== null
+                ? t("card.nextRun", {
+                    time: formatNextRunTime(schedule.nextRunAt, t, {
+                      timezone: schedule.trigger.timezone,
+                      locale,
+                    }),
+                  })
+                : schedule.status === "paused"
+                  ? t("status.paused")
+                  : schedule.status === "completed"
+                    ? t("status.completed")
+                    : schedule.status === "auto_paused"
+                      ? null
+                      : t("card.nextRunNone");
             return (
               <li key={schedule.id} className={css.item}>
-                <div className={css.itemMain}>
+                <div className={css.itemMain} title={metaText === null ? metaTitle : undefined}>
                   <div className={css.itemTitleRow}>
                     <span className={css.itemName} title={schedule.name}>
                       {schedule.name}
@@ -192,17 +209,11 @@ export function ScheduleQuickPopover({
                       <Tag tone="warning">{t("status.auto_paused")}</Tag>
                     )}
                   </div>
-                  <div className={css.itemMeta}>
-                    <span>{formatTriggerSummary(schedule.trigger, t, locale)}</span>
-                    {schedule.nextRunAt !== null && (
-                      <span className={css.tabular}>
-                        {formatScheduleTimestamp(schedule.nextRunAt, {
-                          timezone: schedule.trigger.timezone,
-                          locale,
-                        })}
-                      </span>
-                    )}
-                  </div>
+                  {metaText !== null && (
+                    <div className={clsx(css.itemMeta, css.tabular)} title={metaTitle}>
+                      {metaText}
+                    </div>
+                  )}
                 </div>
                 <div className={css.itemControls}>
                   <Tooltip label={t("card.runNow")} side="top" portal>

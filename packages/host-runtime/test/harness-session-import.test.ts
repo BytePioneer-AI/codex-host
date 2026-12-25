@@ -203,6 +203,7 @@ describe("Generic native Session import", () => {
       adapter,
       repository: f.repository,
     });
+    expect(await importer.list()).toMatchObject({ ok: true, candidates: [] });
     expect(await importer.import("same-native-id", "antigravity-cli")).toMatchObject({
       ok: true,
       threadId: legacy.hostThreadId,

@@ -2254,14 +2254,19 @@ export class MappingStore {
   ): Promise<void> {
     const current = replaced.nativeSessionRef?.nativeSessionId;
     if (!current || current === previous.nativeSessionId) return;
-    const previousSourceKey = "sourceKey" in previous ? previous.sourceKey : undefined;
+    const sourceKey = (ref: NativeSessionRef): string | undefined =>
+      "sourceKey" in ref
+        ? ref.sourceKey
+        : ref.harnessId === "antigravity"
+          ? "antigravity-cli"
+          : undefined;
+    const previousSourceKey = sourceKey(previous);
     const same = (session: StoredSupersededSessionV1, nativeSessionId: string) =>
       session.harnessId === previous.harnessId &&
       session.nativeSessionId === nativeSessionId &&
-      (session.sourceKey === previousSourceKey ||
-        (session.sourceKey === undefined &&
-          previous.harnessId === "antigravity" &&
-          previousSourceKey === "antigravity-cli"));
+      (session.sourceKey ??
+        (session.harnessId === "antigravity" ? "antigravity-cli" : undefined)) ===
+        previousSourceKey;
     await this.#enqueue(async () => {
       this.#supersededSessions = await writeSupersededSessionsFile(this.#supersededSessionsPath, [
         // A Session a Thread returned to is current again, and a repeated entry moves to the end.

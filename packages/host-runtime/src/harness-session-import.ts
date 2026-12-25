@@ -160,7 +160,13 @@ export class HarnessSessionImporter {
         if (record.subagent || record.state !== "ready") continue;
         for (const ref of [record.nativeSessionRef, record.importSourceRef]) {
           if (ref?.harnessId === this.#harnessId) {
-            const key = `${ref.nativeSessionId}\u0000${"sourceKey" in ref ? ref.sourceKey : ""}`;
+            const sourceKey =
+              "sourceKey" in ref
+                ? ref.sourceKey
+                : this.#harnessId === "antigravity"
+                  ? "antigravity-cli"
+                  : "";
+            const key = `${ref.nativeSessionId}\u0000${sourceKey}`;
             mapped.set(key, record);
           }
         }
@@ -360,7 +366,7 @@ export class HarnessSessionImporter {
     } catch {
       return { ok: false, error: fixedError(-32081, "Session import could not be persisted") };
     }
-    // The persisted request also excludes concurrent importers and survives Host restarts.
+    // The persisted request excludes concurrent importers and survives Host restarts.
     if (provisional.hostThreadId !== input.hostThreadId) return this.#existing(provisional);
     let prepared;
     try {

@@ -890,8 +890,10 @@ it("recovers overwritten same-path imageView snapshots from the thread's rollout
   const refs = assistantImageRefs(rendered);
   assert.equal(refs.length, 2);
   const [refA, refB] = refs;
-  assert.ok(refA && refB);
-  assert.equal((await attachments.readAsync(rendered, refA.attachmentId)).data, b64A);
+  assert.ok(refA && refB && refA.fingerprint && refB.fingerprint);
+  const hitA = await attachments.readBytesAsync(rendered, refA.attachmentId);
+  assert.deepEqual(hitA.bytes, imageA);
+  assert.equal(hitA.etag, `"${refA.fingerprint}"`);
   assert.equal((await attachments.readAsync(rendered, refB.attachmentId)).data, b64B);
 
   // Evict both entries from the in-memory LRU and delete the live file; rollout recovery still serves A and B.
@@ -900,7 +902,9 @@ it("recovers overwritten same-path imageView snapshots from the thread's rollout
   for (let index = 0; index < 64; index++) {
     attachments.projectImageView(row.id, join(root, "other.png"), `evict-${index}`);
   }
-  assert.equal((await attachments.readAsync(rendered, refA.attachmentId)).data, b64A);
+  const recoveredA = await attachments.readBytesAsync(rendered, refA.attachmentId);
+  assert.deepEqual(recoveredA.bytes, imageA);
+  assert.equal(recoveredA.etag, `"${refA.fingerprint}"`);
   assert.equal((await attachments.readAsync(rendered, refB.attachmentId)).data, b64B);
 });
 

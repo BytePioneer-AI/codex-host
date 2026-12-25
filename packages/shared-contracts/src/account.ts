@@ -85,6 +85,12 @@ export const syncUsageSchema = z.object({
 });
 export type SyncUsage = z.infer<typeof syncUsageSchema>;
 
+export const browserPreferencesMapSchema = z.record(
+  z.string().min(1),
+  z.record(z.string(), z.unknown()),
+);
+export type BrowserPreferencesMap = z.infer<typeof browserPreferencesMapSchema>;
+
 export const syncStatusSnapshotSchema = z.object({
   enabled: z.boolean(),
   backend: syncBackendKindSchema,
@@ -93,6 +99,7 @@ export const syncStatusSnapshotSchema = z.object({
   lastSyncedAt: z.iso.datetime().nullable().optional(),
   lastError: z.string().nullable().optional(),
   usage: syncUsageSchema.optional(),
+  appliedBrowserPreferences: browserPreferencesMapSchema.optional(),
 });
 export type SyncStatusSnapshot = z.infer<typeof syncStatusSnapshotSchema>;
 
@@ -102,3 +109,8 @@ export const syncSetConfigParamsSchema = z.object({
   domains: syncDomainsSchema.partial().optional(),
 });
 export type SyncSetConfigParams = z.infer<typeof syncSetConfigParamsSchema>;
+
+export const syncRunNowParamsSchema = z.object({
+  browserPreferences: browserPreferencesMapSchema.optional(),
+});
+export type SyncRunNowParams = z.infer<typeof syncRunNowParamsSchema>;

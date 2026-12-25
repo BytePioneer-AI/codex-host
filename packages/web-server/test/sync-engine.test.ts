@@ -524,4 +524,51 @@ describe("CloudSyncEngine two-machine sync, conflict merge, whitelist filtering,
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("bridges browserPreferences from Machine A to Machine B and resets local sync state on resetLocalSyncState", async () => {
+    const backend = new InMemorySyncStorage();
+    const machineA = makeSignedInMachine("codexhost-sync-bp-a-");
+    const machineB = makeSignedInMachine("codexhost-sync-bp-b-");
+    const engineA = new CloudSyncEngine({
+      data: machineA.data,
+      codexhostHome: machineA.codexhostDir,
+      accountClient: machineA.accountClient,
+      backend,
+    });
+    const engineB = new CloudSyncEngine({
+      data: machineB.data,
+      codexhostHome: machineB.codexhostDir,
+      accountClient: machineB.accountClient,
+      backend,
+    });
+
+    try {
+      const resA = await engineA.runNow(undefined, {
+        browserPreferences: {
+          "ui-theme": { preference: "dark", fontSize: 16, secretToken: "strip-me" },
+          locale: { preference: "en" },
+        },
+      });
+      assert.deepEqual(resA.appliedBrowserPreferences?.["ui-theme"], {
+        preference: "dark",
+        fontSize: 16,
+      });
+      assert.deepEqual(resA.appliedBrowserPreferences?.locale, { preference: "en" });
+
+      const resB = await engineB.runNow(undefined, {});
+      assert.deepEqual(resB.appliedBrowserPreferences?.["ui-theme"], {
+        preference: "dark",
+        fontSize: 16,
+      });
+      assert.deepEqual(resB.appliedBrowserPreferences?.locale, { preference: "en" });
+
+      const syncStatePath = machineA.data.path("sync-state-v1.json");
+      assert.equal(existsSync(syncStatePath), true);
+      engineA.resetLocalSyncState();
+      assert.equal(existsSync(syncStatePath), false);
+    } finally {
+      machineA.cleanup();
+      machineB.cleanup();
+    }
+  });
 });

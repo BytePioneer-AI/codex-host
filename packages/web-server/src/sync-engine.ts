@@ -8,6 +8,8 @@ import {
   agentRoleSchema,
   harnessDisplayEntriesSchema,
   type AgentRole,
+  type BrowserPreferencesMap,
+  type SyncRunNowParams,
   type SyncSetConfigParams,
   type SyncStatusSnapshot,
   type SyncUsage,
@@ -79,6 +81,7 @@ type RemoteSkillsDocument = z.infer<typeof remoteSkillsDocumentSchema>;
 
 interface LocalSyncState {
   version: 1;
+  userId?: string | undefined;
   roles: {
     etag?: string | undefined;
     syncedItems: Record<string, string>; // slug -> updatedAt
@@ -177,6 +180,7 @@ export class CloudSyncEngine {
     if (!raw || raw.version !== 1) return emptyLocalSyncState();
     return {
       version: 1,
+      ...(typeof raw.userId === "string" && raw.userId.length > 0 ? { userId: raw.userId } : {}),
       roles: {
         ...(typeof raw.roles?.etag === "string" ? { etag: raw.roles.etag } : {}),
         syncedItems:
@@ -236,7 +240,58 @@ export class CloudSyncEngine {
     return snapshot;
   }
 
-  async runNow(signal?: AbortSignal): Promise<SyncStatusSnapshot> {
+  resetLocalSyncState(): void {
+    this.state = emptyLocalSyncState();
+    this.usage = undefined;
+    this.lastError = null;
+    rmSync(this.options.data.path(SYNC_STATE_FILENAME), { force: true });
+    this.emitSyncChanged();
+  }
+
+  private mergeIncomingBrowserPreferences(browserPreferences: BrowserPreferencesMap): void {
+    const wrapped: Record<string, { user: Record<string, unknown> }> = {};
+    for (const [ns, userVal] of Object.entries(browserPreferences)) {
+      if (userVal && typeof userVal === "object" && !Array.isArray(userVal)) {
+        wrapped[ns] = { user: userVal };
+      }
+    }
+    const sanitized = sanitizeUiSettingsRecord(wrapped);
+    if (!sanitized || Object.keys(sanitized).length === 0) return;
+
+    const settingsPath = this.options.data.path("settings.json");
+    const existingRaw = existsSync(settingsPath) ? readJsonSafe(settingsPath) : undefined;
+    const settingsObj =
+      existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)
+        ? {
+            ...(existingRaw as Record<
+              string,
+              { user?: Record<string, unknown>; revision?: number }
+            >),
+          }
+        : {};
+
+    let changed = false;
+    const updatedNamespaces: string[] = [];
+    for (const [ns, incomingUser] of Object.entries(sanitized)) {
+      if (!incomingUser) continue;
+      const prev = settingsObj[ns];
+      const mergedUser = { ...(prev?.user ?? {}), ...incomingUser };
+      if (JSON.stringify(prev?.user ?? {}) === JSON.stringify(mergedUser)) continue;
+      settingsObj[ns] = {
+        user: mergedUser,
+        revision: (prev?.revision ?? 0) + 1,
+      };
+      updatedNamespaces.push(ns);
+      changed = true;
+    }
+
+    if (changed) {
+      atomicWriteFileSync(settingsPath, `${JSON.stringify(settingsObj, null, 2)}\n`, 0o600);
+      this.options.onPreferencesApplied?.(updatedNamespaces, false);
+    }
+  }
+
+  async runNow(signal?: AbortSignal, runOptions?: SyncRunNowParams): Promise<SyncStatusSnapshot> {
     if (this.inflightRun) return this.inflightRun;
 
     const accountStatus = this.options.accountClient.status();
@@ -249,6 +304,14 @@ export class CloudSyncEngine {
       this.lastError = null;
       this.emitSyncChanged();
       try {
+        const activeUserId = accountStatus.user?.id;
+        if (this.state.userId && activeUserId && this.state.userId !== activeUserId) {
+          this.state = emptyLocalSyncState();
+        }
+        if (activeUserId) {
+          this.state.userId = activeUserId;
+        }
+
         const listResult = await this.backend.list(signal);
         this.usage = extractSyncUsage(listResult);
         const remoteObjects = new Map<string, SyncObjectMeta>(
@@ -259,8 +322,19 @@ export class CloudSyncEngine {
         if (config.domains.roles) {
           await this.syncRolesDomain(remoteObjects, signal);
         }
+        let appliedBrowserPreferences: BrowserPreferencesMap | undefined;
         if (config.domains.preferences) {
+          if (runOptions?.browserPreferences) {
+            this.mergeIncomingBrowserPreferences(runOptions.browserPreferences);
+          }
           await this.syncPreferencesDomain(remoteObjects, signal);
+          const settingsPath = this.options.data.path("settings.json");
+          const finalUiSettings = existsSync(settingsPath)
+            ? sanitizeUiSettingsRecord(readJsonSafe(settingsPath))
+            : undefined;
+          if (finalUiSettings && Object.keys(finalUiSettings).length > 0) {
+            appliedBrowserPreferences = finalUiSettings as BrowserPreferencesMap;
+          }
         }
         if (config.domains.skills) {
           await this.syncSkillsDomain(remoteObjects, signal);
@@ -271,7 +345,8 @@ export class CloudSyncEngine {
         this.options.accountClient.setLastSyncedAt(new Date(this.now()).toISOString());
         this.saveState();
         this.syncing = false;
-        return this.status();
+        const snapshot = this.status();
+        return appliedBrowserPreferences ? { ...snapshot, appliedBrowserPreferences } : snapshot;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.lastError = message;

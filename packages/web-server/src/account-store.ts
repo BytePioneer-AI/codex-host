@@ -148,4 +148,9 @@ export class AccountSessionStore {
       ...(current.lastSyncedAt !== undefined ? { lastSyncedAt: current.lastSyncedAt } : {}),
     }));
   }
+
+  resetAll(): PersistedAccountSession {
+    rmSync(this.filePath, { force: true });
+    return emptySession();
+  }
 }

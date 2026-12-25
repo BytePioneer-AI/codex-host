@@ -498,6 +498,79 @@ export function setAccountRpcTransport(transport: AccountRpcTransport | undefine
   activeTransport = transport ?? defaultAccountRpcTransport;
 }
 
+const SYNCED_BROWSER_PREF_NAMESPACES = [
+  "ui-theme",
+  "locale",
+  "ui-chat",
+  "ui-conversation",
+  "ui-settings",
+] as const;
+
+const BROWSER_PREF_STORAGE_PREFIX = "codexhost.web.preferences.v1:";
+
+/** Collect whitelisted per-browser UI preferences from localStorage for cloud sync upload. */
+export function collectLocalBrowserPreferences(): Record<string, Record<string, unknown>> {
+  if (typeof localStorage === "undefined") return {};
+  const result: Record<string, Record<string, unknown>> = {};
+  for (const ns of SYNCED_BROWSER_PREF_NAMESPACES) {
+    try {
+      const raw = localStorage.getItem(`${BROWSER_PREF_STORAGE_PREFIX}${ns}`);
+      if (!raw) continue;
+      const parsed: unknown = JSON.parse(raw);
+      const rec = asRecord(parsed);
+      const user = rec ? asRecord(rec.user) : null;
+      if (user && Object.keys(user).length > 0) {
+        result[ns] = { ...user };
+      }
+    } catch {
+      // Ignore corrupt or unavailable localStorage entries.
+    }
+  }
+  return result;
+}
+
+/** Merge cloud-synced browser preferences back into localStorage so other machines reflect updates. */
+export function applySyncedBrowserPreferences(raw: unknown): boolean {
+  if (typeof localStorage === "undefined") return false;
+  const incoming = asRecord(raw);
+  if (!incoming) return false;
+  let anyChanged = false;
+  for (const ns of SYNCED_BROWSER_PREF_NAMESPACES) {
+    const incomingUser = asRecord(incoming[ns]);
+    if (!incomingUser || Object.keys(incomingUser).length === 0) continue;
+    const key = `${BROWSER_PREF_STORAGE_PREFIX}${ns}`;
+    try {
+      const existingRaw = localStorage.getItem(key);
+      const existingRec = existingRaw ? asRecord(JSON.parse(existingRaw)) : null;
+      const existingUser = existingRec ? (asRecord(existingRec.user) ?? {}) : {};
+      const existingRev =
+        existingRec &&
+        typeof existingRec.revision === "number" &&
+        Number.isSafeInteger(existingRec.revision) &&
+        existingRec.revision >= 0
+          ? existingRec.revision
+          : 0;
+      const mergedUser = { ...existingUser, ...incomingUser };
+      if (JSON.stringify(existingUser) === JSON.stringify(mergedUser)) continue;
+      const nextSerialized = JSON.stringify({ user: mergedUser, revision: existingRev + 1 });
+      localStorage.setItem(key, nextSerialized);
+      anyChanged = true;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key,
+            oldValue: existingRaw,
+            newValue: nextSerialized,
+          }),
+        );
+      }
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
+  return anyChanged;
+}
+
 export const accountApi = {
   status: async (options?: AccountRpcCallOptions): Promise<AccountStatus> => {
     try {
@@ -551,7 +624,14 @@ export const accountApi = {
     return normalizeSyncStatus(raw);
   },
   syncRunNow: async (options?: AccountRpcCallOptions): Promise<SyncStatus> => {
-    const raw = await activeTransport<unknown>(SYNC_RUN_NOW_METHOD, {}, options);
+    const browserPreferences = collectLocalBrowserPreferences();
+    const args: Record<string, unknown> =
+      Object.keys(browserPreferences).length > 0 ? { browserPreferences } : {};
+    const raw = await activeTransport<unknown>(SYNC_RUN_NOW_METHOD, args, options);
+    const rec = asRecord(raw);
+    if (rec?.appliedBrowserPreferences !== undefined) {
+      applySyncedBrowserPreferences(rec.appliedBrowserPreferences);
+    }
     return normalizeSyncStatus(raw);
   },
 };

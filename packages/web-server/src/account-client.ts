@@ -62,6 +62,7 @@ export interface AccountClientOptions {
   minPollIntervalMs?: number | undefined;
   now?: (() => number) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
+  onAccountDeleted?: (() => void) | undefined;
 }
 
 export function normalizeAccountServiceUrl(raw: string | undefined): string | undefined {
@@ -763,7 +764,15 @@ export class AccountClient {
       );
     }
     this.cancelPendingLoginInternal(false);
-    this.clearSignedInState(undefined);
+    this.clearRefreshTimer();
+    this.accessToken = undefined;
+    this.accessTokenExpiresAtMs = 0;
+    this.relayToken = undefined;
+    this.relayTokenExpiresAtMs = 0;
+    this.lastError = undefined;
+    this.session = this.store.resetAll();
+    this.options.onRelayTokenChanged?.("");
+    this.options.onAccountDeleted?.();
     this.emitAccountChanged();
     return this.status();
   }

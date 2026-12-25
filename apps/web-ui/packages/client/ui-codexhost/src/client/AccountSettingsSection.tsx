@@ -233,6 +233,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
   }, [loadAll]);
 
   const isSigningIn = account?.state === "signing-in" && account.pendingDeviceCode !== null;
+  const isSignedIn = account?.state === "signed-in" && account.user !== null;
 
   // Poll account status every 2 seconds while waiting for browser authorization.
   useEffect(() => {
@@ -248,12 +249,6 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
         setAccount(nextAccount);
         if (nextAccount.state === "signed-in") {
           setActionError(null);
-          try {
-            const nextSync = await accountApi.syncStatus({ signal: controller.signal });
-            if (!cancelled && mountedRef.current) setSync(nextSync);
-          } catch {
-            // Keep signed-in view responsive even if sync status fetch fails transiently.
-          }
           return;
         }
         if (nextAccount.state === "signing-in" && nextAccount.pendingDeviceCode !== null) {
@@ -273,6 +268,23 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       if (timerId !== undefined) window.clearTimeout(timerId);
     };
   }, [isSigningIn]);
+
+  // Load sync status whenever entering the signed-in state without being aborted by isSigningIn cleanup.
+  useEffect(() => {
+    if (!isSignedIn) return;
+    const controller = new AbortController();
+    void accountApi
+      .syncStatus({ signal: controller.signal })
+      .then((nextSync) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          setSync(nextSync);
+        }
+      })
+      .catch(() => {
+        // Keep signed-in view responsive even if sync status fetch fails transiently.
+      });
+    return () => controller.abort();
+  }, [isSignedIn]);
 
   const handleStartSignIn = useCallback(async () => {
     if (authBusy) return;
@@ -653,7 +665,9 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
             title={t("accountSync.syncGroup")}
             description={t("accountSync.storageBackendFooter")}
           >
-            {!syncSupported ? (
+            {sync === null ? (
+              <p className={css.syncNoticeRow}>{t("accountSync.loading")}</p>
+            ) : !syncSupported ? (
               <p className={css.syncNoticeRow}>{t("accountSync.syncUnsupported")}</p>
             ) : (
               <>

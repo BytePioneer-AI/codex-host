@@ -469,12 +469,13 @@
   }
 
   .storageControl {
-    align-items: flex-start;
-    width: 100%;
+    align-items: flex-end;
+    min-width: 0;
+    width: auto;
   }
 
   .storageBar {
-    width: 100%;
+    width: 96px;
   }
 }
 

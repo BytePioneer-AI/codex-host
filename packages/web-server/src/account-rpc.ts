@@ -2,6 +2,7 @@ import {
   ACCOUNT_RPC,
   ROLES_CHANGED_EVENT,
   SYNC_RPC,
+  syncRunNowParamsSchema,
   syncSetConfigParamsSchema,
 } from "@codexhost/shared-contracts";
 import { AccountClient } from "./account-client.ts";
@@ -21,9 +22,13 @@ export function createWebAccountServices(options: {
   events: EventHub;
   settings: Settings;
 }): WebAccountServices {
+  let syncEngineRef: CloudSyncEngine | undefined;
   const accountClient = new AccountClient({
     data: options.data,
     events: options.events,
+    onAccountDeleted: () => {
+      syncEngineRef?.resetLocalSyncState();
+    },
   });
   const syncEngine = new CloudSyncEngine({
     data: options.data,
@@ -42,6 +47,7 @@ export function createWebAccountServices(options: {
       }
     },
   });
+  syncEngineRef = syncEngine;
   return { accountClient, syncEngine };
 }
 
@@ -56,5 +62,7 @@ export function registerAccountAndSyncRpc(rpc: RpcRegistry, services: WebAccount
   rpc.register(SYNC_RPC.setConfig, (args) =>
     syncEngine.setConfig(syncSetConfigParamsSchema.parse(args ?? {})),
   );
-  rpc.register(SYNC_RPC.runNow, (_args, context) => syncEngine.runNow(context.signal));
+  rpc.register(SYNC_RPC.runNow, (args, context) =>
+    syncEngine.runNow(context.signal, syncRunNowParamsSchema.parse(args ?? {})),
+  );
 }

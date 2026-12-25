@@ -755,6 +755,11 @@ describe("AppServerHost idle resource release", () => {
       expect(open).not.toHaveBeenCalled();
       expect(inspect).not.toHaveBeenCalled();
       expect(readSnapshot).toHaveBeenCalledTimes(2);
+      expect((await fixture.host.clientSnapshot(threadId)).turnPlan).toEqual({
+        turnId,
+        plan: [{ step: "Verify cold plan replay", status: "inProgress" }],
+      });
+      expect(open).not.toHaveBeenCalled();
     } finally {
       await stopFixture(fixture);
       vi.useRealTimers();

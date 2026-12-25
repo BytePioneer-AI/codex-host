@@ -929,6 +929,18 @@ export const clientThreadSnapshotSchema = z.object({
   interactions: z.array(clientInteractionSchema),
   handoff: threadHandoffMetadataSchema.optional(),
   threadProgress: nativeThreadProgressSchema.optional(),
+  /** Latest applicable turn/plan/updated. An explicit empty plan clears the checklist. */
+  turnPlan: z
+    .object({
+      turnId: z.string().min(1),
+      plan: z.array(
+        z.object({
+          step: z.string(),
+          status: z.enum(["pending", "inProgress", "completed"]),
+        }),
+      ),
+    })
+    .optional(),
 });
 export type ClientThreadSnapshot = z.infer<typeof clientThreadSnapshotSchema>;
 export type ClientFileOperation = NonNullable<

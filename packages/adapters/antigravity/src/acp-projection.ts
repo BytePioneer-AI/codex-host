@@ -45,6 +45,7 @@ import {
 } from "./skill-discovery.js";
 import { ANTIGRAVITY_COMMAND_CATALOG } from "./slash-commands.js";
 import {
+  antigravityStepTodos,
   compactToolName,
   displayPath,
   isAntigravityFileMutatingTool,
@@ -388,6 +389,8 @@ export interface AntigravityToolTrackerOptions {
   cwd: string;
   outputLimit?: number;
   parentConfiguration?: SubagentConfiguration;
+  /** Preserve native reply boundaries and call order even when presentation waits for a result. */
+  onItemStart?: (item: HostItem) => void;
   emit: (event: HostEvent) => void;
   onSubagentSpawned?: (subagentId: string, item: HostItemSnapshot) => void;
   readNativeToolOutput?: (toolCallId: string) => string | undefined;
@@ -396,6 +399,7 @@ type ToolEvent = Extract<AntigravityAcpEvent, { type: "tool.call" | "tool.update
 interface ToolState {
   event: ToolEvent;
   item: HostItem | null;
+  readonly deferSteps: boolean;
   snapshot?: HostItemSnapshot;
   detached?: boolean;
   diffItem?: Extract<HostItem, { type: "fileChange" }>;
@@ -612,7 +616,7 @@ export class AntigravityToolTracker {
     if (state?.snapshot) return;
     const previous = state?.item;
     if (!state) {
-      state = { event, item: null };
+      state = { event, item: null, deferSteps: (event.name ?? event.title) === "update_steps" };
       this.#tools.set(event.toolCallId, state);
     } else state.event = mergeToolEvent(state.event, event);
     const tool = state.event;
@@ -643,7 +647,11 @@ export class AntigravityToolTracker {
         );
     const subagentInput = unwrapSubagentInput(args);
     const swarmAdd = isSwarmAddTool(name, subagentInput);
-    if (!isSchedule && (command || tool.kind === "execute" || compactName === "runcommand")) {
+    if (
+      !state.deferSteps &&
+      !isSchedule &&
+      (command || tool.kind === "execute" || compactName === "runcommand")
+    ) {
       state.item = {
         type: "commandExecution",
         itemId,
@@ -834,8 +842,7 @@ export class AntigravityToolTracker {
           : {}),
       };
     }
-    if (!previous)
-      this.#emit({ type: "item.started", turnId: this.options.turnId, item: state.item });
+    if (!previous) this.#start(state.item, state.deferSteps);
     else if (
       state.item.type === "commandExecution" &&
       state.item.output &&
@@ -851,7 +858,7 @@ export class AntigravityToolTracker {
           itemId,
           update: { type: "output.append", text: delta },
         });
-    } else if (state.item.type === "toolExecution" && state.item.output)
+    } else if (!state.deferSteps && state.item.type === "toolExecution" && state.item.output)
       this.#emit({
         type: "item.updated",
         turnId: this.options.turnId,
@@ -865,7 +872,7 @@ export class AntigravityToolTracker {
         itemId,
         update: { type: "subagents.replace", subagents: state.item.subagents },
       });
-    this.#diff(state, tool.content, limit);
+    if (!state.deferSteps) this.#diff(state, tool.content, limit);
     if (terminal) this.#complete(state, outcome);
   }
 
@@ -907,8 +914,7 @@ export class AntigravityToolTracker {
       sourceItemIds: [state.item.itemId],
       changes: [...byPath.values()],
     };
-    if (!previous)
-      this.#emit({ type: "item.started", turnId: this.options.turnId, item: state.diffItem });
+    if (!previous) this.#start(state.diffItem);
     else
       this.#emit({
         type: "item.updated",
@@ -918,11 +924,30 @@ export class AntigravityToolTracker {
       });
   }
 
+  #start(item: HostItem, deferred = false): void {
+    this.options.onItemStart?.(item);
+    if (!deferred) this.#emit({ type: "item.started", turnId: this.options.turnId, item });
+  }
+
   #emit(event: HostEvent): void {
     this.options.emit(event);
   }
   #complete(state: ToolState, outcome: HostItemOutcome): void {
     if (state.item && !state.snapshot) {
+      if (state.deferSteps && state.item.type === "toolExecution") {
+        // Arguments may arrive with the result. Keep the start payload empty so the
+        // projector only publishes the accepted list once, on completion.
+        const todos =
+          state.event.status === "completed"
+            ? antigravityStepTodos(state.item.arguments)
+            : undefined;
+        if (todos) state.item = { ...state.item, toolName: "TodoWrite", arguments: todos };
+        this.#emit({
+          type: "item.started",
+          turnId: this.options.turnId,
+          item: todos ? { ...state.item, arguments: {} } : state.item,
+        });
+      }
       state.snapshot = { item: state.item, outcome };
       this.#emit({ type: "item.completed", turnId: this.options.turnId, snapshot: state.snapshot });
     }
@@ -1071,13 +1096,14 @@ export function projectReplayedEventsToTurns(params: {
       turnId,
       cwd: params.cwd,
       ...(params.outputLimit !== undefined ? { outputLimit: params.outputLimit } : {}),
+      onItemStart(item) {
+        textItem = undefined;
+        reply = undefined;
+        positions.set(item.itemId, turn.items.length);
+        turn.items.push({ item, outcome: succeeded });
+      },
       emit(event) {
-        if (event.type === "item.started") {
-          textItem = undefined;
-          reply = undefined;
-          positions.set(event.item.itemId, turn.items.length);
-          turn.items.push({ item: event.item, outcome: succeeded });
-        } else if (event.type === "item.completed") {
+        if (event.type === "item.completed") {
           const position = positions.get(event.snapshot.item.itemId);
           if (position !== undefined) turn.items[position] = event.snapshot;
         }

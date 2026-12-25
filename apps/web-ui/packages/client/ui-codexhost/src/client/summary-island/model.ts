@@ -80,6 +80,26 @@ export interface SummaryIslandResolvedState {
   readonly isOverlay: boolean;
 }
 
+const CSS_WIDTH_VALUE_PATTERN = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|%)$/i;
+
+/**
+ * Parse an explicit CSS length (`<number>px`) or percentage (`<number>%`) width into pixels.
+ * Unresolved expressions (`calc(...)`, `min(...)`, `auto`, unitless numbers, empty strings)
+ * return `undefined` so `computeSummaryIslandLayout` uses its safe fallback width.
+ */
+export function parseSummaryIslandChatWidthPx(raw: string, hostWidth: number): number | undefined {
+  const match = CSS_WIDTH_VALUE_PATTERN.exec(raw.trim());
+  if (match === null) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  if (match[2] === "%") {
+    if (!Number.isFinite(hostWidth) || hostWidth <= 0) return undefined;
+    const px = (value / 100) * hostWidth;
+    return Number.isFinite(px) && px > 0 ? px : undefined;
+  }
+  return value;
+}
+
 /**
  * Compute Codex-aligned floating-island geometry & display mode (`gutter` / `shift` / `overlay`)
  * from the main column width and centered chat column width.

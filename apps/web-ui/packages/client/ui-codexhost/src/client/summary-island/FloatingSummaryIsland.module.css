@@ -9,11 +9,14 @@
     0 16px 36px -12px rgb(15 23 42 / 5%);
 
   position: absolute;
-  top: 50px;
+  top: calc(var(--csp-top, 50px) + env(safe-area-inset-top, 0px));
   right: var(--csp-right, 14px);
   z-index: 20;
   width: var(--csp-width, 300px);
-  max-height: calc(100% - 68px);
+  max-height: calc(
+    100% - var(--csp-top, 50px) - 18px - env(safe-area-inset-top, 0px) -
+      env(safe-area-inset-bottom, 0px)
+  );
   display: flex;
   flex-direction: column;
   padding: 10px 0;

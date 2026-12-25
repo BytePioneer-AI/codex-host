@@ -344,7 +344,7 @@ export class UsageStatistics {
     await this.#load();
     if (this.#sources) {
       const enabled = new Set(this.#sources().map(({ harness }) => harness));
-      for (const harness of this.#caches.keys()) {
+      for (const harness of new Set([...this.#caches.keys(), ...this.#failures.keys()])) {
         if (enabled.has(harness)) continue;
         this.#caches.delete(harness);
         this.#failures.delete(harness);
@@ -375,7 +375,11 @@ export class UsageStatistics {
       to: pure.to,
       filters: pure.filters,
       reading: {
-        complete: !aggregated.incomplete && this.#refreshedAtMs > 0 && this.#refreshing === null,
+        complete:
+          !aggregated.incomplete &&
+          this.#failures.size === 0 &&
+          this.#refreshedAtMs > 0 &&
+          this.#refreshing === null,
         sources: this.#progress.sources,
         read: this.#progress.read,
       },

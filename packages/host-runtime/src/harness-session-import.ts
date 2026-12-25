@@ -154,23 +154,18 @@ export class HarnessSessionImporter {
       ) {
         return { ok: false, error: fixedError(-32082, "Harness Session list is invalid") };
       }
-      const mapped = new Set(
-        (await this.#repository.listSummaries()).flatMap((record) =>
-          !record.subagent && record.state === "ready"
-            ? [record.nativeSessionRef, record.importSourceRef].flatMap((ref) =>
-                ref?.harnessId === this.#harnessId ? [ref.nativeSessionId] : [],
-              )
-            : [],
-        ),
-      );
-      // An earlier version of an existing Thread is not a Session the user still has to bring in.
-      const superseded = this.#repository.supersededNativeSessionIds(this.#harnessId);
+      const summaries = await this.#repository.listSummaries();
       const query = input.query?.trim().toLowerCase() ?? "";
       const candidates = parsed.data
         .filter(
           (candidate) =>
-            !mapped.has(candidate.nativeSessionId) &&
-            (!superseded.has(candidate.nativeSessionId) || candidate.sourceKey !== undefined) &&
+            !this.#mappedRecord(summaries, candidate.nativeSessionId, candidate.sourceKey) &&
+            !this.#repository
+              .supersededNativeSessionIds(
+                this.#harnessId,
+                ...(candidate.sourceKey === undefined ? [] : [candidate.sourceKey]),
+              )
+              .has(candidate.nativeSessionId) &&
             (!query ||
               [candidate.title, candidate.nativeSessionId, candidate.cwd].some((value) =>
                 value?.toLowerCase().includes(query),
@@ -220,8 +215,12 @@ export class HarnessSessionImporter {
     if (existing) return this.#existing(existing);
     // A stale page or a direct request must not turn a replaced Session into a second Thread.
     if (
-      sourceKey === undefined &&
-      this.#repository.supersededNativeSessionIds(this.#harnessId).has(nativeSessionId)
+      this.#repository
+        .supersededNativeSessionIds(
+          this.#harnessId,
+          ...(sourceKey === undefined ? [] : [sourceKey]),
+        )
+        .has(nativeSessionId)
     )
       return { ok: false, error: fixedError(-32079, "Native Session is no longer available") };
     const capability = this.#capability;

@@ -25,6 +25,7 @@ const storedSupersededSessionV1Schema = z
   .object({
     harnessId: harnessIdSchema,
     nativeSessionId: z.string().min(1).max(1_024),
+    sourceKey: z.string().min(1).max(256).optional(),
     /** The Thread that moved on. Kept after the Thread is removed: nobody wants its old versions. */
     hostThreadId: hostThreadIdSchema,
     supersededAt: z.string().refine((value) => !Number.isNaN(Date.parse(value)), {

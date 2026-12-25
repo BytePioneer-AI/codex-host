@@ -126,4 +126,24 @@ describe("Broker Session import capability", () => {
       sourceKey: "antigravity-desktop",
     });
   });
+
+  it("matches legacy Antigravity CLI references through the broker", () => {
+    const capability = createBrokerSessionImportCapability({
+      ...options,
+      harnessId: harnessIdSchema.parse("antigravity"),
+      request: vi.fn(),
+    });
+    expect(
+      capability.matchesNativeRefSource?.(
+        { harnessId: "antigravity", nativeSessionId: "legacy", formatVersion: 1 },
+        "antigravity-cli",
+      ),
+    ).toBe(true);
+    expect(
+      capability.matchesNativeRefSource?.(
+        { harnessId: "antigravity", nativeSessionId: "legacy", formatVersion: 1 },
+        "antigravity-desktop",
+      ),
+    ).toBe(false);
+  });
 });

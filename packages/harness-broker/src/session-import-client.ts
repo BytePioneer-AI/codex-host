@@ -66,6 +66,10 @@ export function createBrokerSessionImportCapability(input: {
     }
   };
   return {
+    matchesNativeRefSource(ref, sourceKey) {
+      if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
+      return input.harnessId === "antigravity" && sourceKey === "antigravity-cli";
+    },
     listCandidates() {
       if (input.isClosed()) return Promise.resolve(closed());
       listing ??= list().finally(() => {

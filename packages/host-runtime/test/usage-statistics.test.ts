@@ -262,7 +262,7 @@ describe("UsageStatistics", () => {
         { harness: "codex-usage", message: "source keeps changing" },
       ]);
       expect(result.totals.requests).toBe(2);
-      expect(result.reading).toEqual({ complete: true, sources: 2, read: 2 });
+      expect(result.reading).toEqual({ complete: false, sources: 2, read: 2 });
     } finally {
       stats.close();
     }

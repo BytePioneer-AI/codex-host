@@ -104,7 +104,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   rebindSubagentSession(input: RebindSubagentSessionInput): Promise<StoredThreadRecordV1>;
   replaceReadySession(input: ReplaceReadySessionInput): Promise<StoredThreadRecordV1>;
   /** Optional so a Store without this knowledge simply filters nothing. */
-  supersededNativeSessionIds?(harnessId: HarnessId): string[];
+  supersededNativeSessionIds?(harnessId: HarnessId, sourceKey?: string): string[];
   replaceReadySessionAfterLastTurn(
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1>;
@@ -467,8 +467,8 @@ export class ExternalThreadRepository {
   }
 
   /** Native Sessions a Thread of this Harness left behind when a message was edited or rolled back. */
-  supersededNativeSessionIds(harnessId: HarnessId): ReadonlySet<string> {
-    return new Set(this.store.supersededNativeSessionIds?.(harnessId) ?? []);
+  supersededNativeSessionIds(harnessId: HarnessId, sourceKey?: string): ReadonlySet<string> {
+    return new Set(this.store.supersededNativeSessionIds?.(harnessId, sourceKey) ?? []);
   }
 
   async find(threadId: string): Promise<StoredThreadRecordV1 | null> {

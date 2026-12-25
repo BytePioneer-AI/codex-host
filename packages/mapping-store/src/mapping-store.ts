@@ -2229,10 +2229,18 @@ export class MappingStore {
   }
 
   /** Native Sessions that an existing or former Thread of this Harness moved on from. */
-  supersededNativeSessionIds(harnessId: HarnessId): string[] {
+  supersededNativeSessionIds(harnessId: HarnessId, sourceKey?: string): string[] {
     this.#requireInitialized();
     return this.#supersededSessions
-      .filter((session) => session.harnessId === harnessId)
+      .filter(
+        (session) =>
+          session.harnessId === harnessId &&
+          (sourceKey === undefined ||
+            session.sourceKey === sourceKey ||
+            (session.sourceKey === undefined &&
+              harnessId === "antigravity" &&
+              sourceKey === "antigravity-cli")),
+      )
       .map(({ nativeSessionId }) => nativeSessionId);
   }
 
@@ -2257,6 +2265,9 @@ export class MappingStore {
         {
           harnessId: previous.harnessId,
           nativeSessionId: previous.nativeSessionId,
+          ...("sourceKey" in previous && previous.sourceKey
+            ? { sourceKey: previous.sourceKey }
+            : {}),
           hostThreadId: replaced.hostThreadId,
           supersededAt: this.#now().toISOString(),
         },

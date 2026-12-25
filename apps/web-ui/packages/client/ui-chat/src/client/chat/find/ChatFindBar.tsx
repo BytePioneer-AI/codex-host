@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDown01Icon,
@@ -27,7 +27,61 @@ export interface ChatFindBarProps {
   readonly t: ChatViewSlotProps["t"];
 }
 
+const DEFAULT_ISLAND_TOP_PX = 50;
+const FIND_BAR_TOP_MARGIN_PX = 6;
+const FIND_BAR_FALLBACK_HEIGHT_PX = 40;
+const FIND_BAR_ISLAND_GAP_PX = 12;
+
 export function ChatFindBar({ find, topOffset = 0, portalTarget, t }: ChatFindBarProps) {
+  const barRef = useRef<HTMLElement | null>(null);
+
+  // Measure the rendered Find Bar bottom relative to the conversation region so FloatingSummaryIsland
+  // stays clear across desktop tabs, mobile single/double-row headers, and 44px coarse touch controls.
+  useLayoutEffect(() => {
+    if (!find.open) return;
+    const barEl = barRef.current;
+    if (barEl === null) return;
+    const region = barEl.closest<HTMLElement>('[data-cx-region="conversation"]');
+    if (region === null) return;
+
+    const syncIslandOffset = (): void => {
+      const barRect = barEl.getBoundingClientRect();
+      const regionRect = region.getBoundingClientRect();
+      const computedTop =
+        barRect.height > 0
+          ? Math.ceil(barRect.bottom - regionRect.top + FIND_BAR_ISLAND_GAP_PX)
+          : Math.ceil(
+              topOffset +
+                FIND_BAR_TOP_MARGIN_PX +
+                FIND_BAR_FALLBACK_HEIGHT_PX +
+                FIND_BAR_ISLAND_GAP_PX,
+            );
+      const nextTop = Math.max(DEFAULT_ISLAND_TOP_PX, computedTop);
+      region.style.setProperty("--chat-find-island-top", `${String(nextTop)}px`);
+    };
+
+    syncIslandOffset();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        region.style.removeProperty("--chat-find-island-top");
+      };
+    }
+    const observer = new ResizeObserver(syncIslandOffset);
+    observer.observe(barEl);
+    observer.observe(region);
+    const contentHost =
+      portalTarget instanceof HTMLElement
+        ? portalTarget
+        : barEl.closest<HTMLElement>("[data-conversation-content]");
+    if (contentHost !== null && contentHost !== region) {
+      observer.observe(contentHost);
+    }
+    return () => {
+      observer.disconnect();
+      region.style.removeProperty("--chat-find-island-top");
+    };
+  }, [find.open, portalTarget, topOffset]);
+
   if (!find.open) return null;
 
   const hasQuery = find.query.trim().length > 0;
@@ -63,6 +117,7 @@ export function ChatFindBar({ find, topOffset = 0, portalTarget, t }: ChatFindBa
 
   const bar = (
     <search
+      ref={barRef}
       className={css.bar}
       style={barStyle}
       aria-label={t("find.ariaLabel")}

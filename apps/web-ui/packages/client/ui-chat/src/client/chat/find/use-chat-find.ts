@@ -25,6 +25,7 @@ import {
   findMessageElement,
   findRangesInElement,
   locateLoadedMatchRange,
+  resolveLoadedMatchScope,
   scrollRangeIntoViewWithMargin,
   shouldHandleChatFindKeyEvent,
 } from "./find-dom.ts";
@@ -49,6 +50,7 @@ import {
 } from "./find-model.ts";
 
 const REMOTE_DEBOUNCE_MS = 150;
+const STREAM_REINDEX_THROTTLE_MS = 120;
 const JUMP_TRANSIENT_HIGHLIGHT_MS = 2600;
 const FIND_SCROLL_TOP_MARGIN_PX = 76;
 const MAX_DOM_LOCATE_RETRIES = 6;
@@ -194,6 +196,11 @@ export function useChatFind({
   const [query, setQueryState] = useState("");
   const [committedQuery, setCommittedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [pinnedMatch, setPinnedMatch] = useState<{
+    readonly criteriaKey: string;
+    readonly matchId: string;
+  } | null>(null);
+  const [contentRevision, setContentRevision] = useState(0);
   const [navTick, setNavTick] = useState(0);
   const [olderRemoteHits, setOlderRemoteHits] =
     useState<readonly RemoteFindMessageHit[]>(EMPTY_REMOTE_HITS);
@@ -208,12 +215,15 @@ export function useChatFind({
   const composingRef = useRef(false);
   const navTickRef = useRef(0);
   const pendingScrollTickRef = useRef<number | null>(null);
-  const transientCodeTogglesRef = useRef<HTMLButtonElement[]>([]);
+  const transientCodeTogglesRef = useRef<
+    Array<{ readonly button: HTMLButtonElement; readonly cleanup: () => void }>
+  >([]);
+  const programmaticCodeToggleRef = useRef(false);
   const pendingUnloadedJumpRef = useRef<PendingUnloadedJump | null>(null);
   const prevCriteriaRef = useRef<{ readonly sessionId: SessionId; readonly folded: string } | null>(
     null,
   );
-  const activeLoadedMatchIdRef = useRef<string | null>(null);
+  const lastReindexAtRef = useRef(0);
   const requestSeqRef = useRef(0);
   const jumpSeqRef = useRef(0);
   const transientClearTimerRef = useRef<number | undefined>(undefined);
@@ -243,15 +253,43 @@ export function useChatFind({
     setNavTick(nextTick);
   }, []);
 
-  /** 自动收起仅由搜索临时展开的代码折叠块，恢复原阅读态。 */
-  const restoreTransientCodeBlocks = useCallback(() => {
-    const buttons = transientCodeTogglesRef.current;
-    if (buttons.length === 0) return;
-    transientCodeTogglesRef.current = [];
+  /** 记录由搜索临时展开的代码折叠按钮；一旦用户后续手动点击该按钮即移交手动控制，不再自动收起。 */
+  const trackTransientCodeToggles = useCallback((buttons: readonly HTMLButtonElement[]) => {
     for (const button of buttons) {
-      if (button.isConnected && button.getAttribute("aria-expanded") === "true") {
-        button.click();
+      if (transientCodeTogglesRef.current.some((entry) => entry.button === button)) continue;
+      const onClick = (): void => {
+        if (programmaticCodeToggleRef.current) return;
+        const idx = transientCodeTogglesRef.current.findIndex((entry) => entry.button === button);
+        if (idx >= 0) {
+          const [removed] = transientCodeTogglesRef.current.splice(idx, 1);
+          removed?.cleanup();
+        }
+      };
+      button.addEventListener("click", onClick, true);
+      transientCodeTogglesRef.current.push({
+        button,
+        cleanup: () => {
+          button.removeEventListener("click", onClick, true);
+        },
+      });
+    }
+  }, []);
+
+  /** 自动收起仅由搜索临时展开的代码折叠块，恢复原阅读态并保留用户后续手动切换。 */
+  const restoreTransientCodeBlocks = useCallback(() => {
+    const entries = transientCodeTogglesRef.current;
+    if (entries.length === 0) return;
+    transientCodeTogglesRef.current = [];
+    programmaticCodeToggleRef.current = true;
+    try {
+      for (const entry of entries) {
+        entry.cleanup();
+        if (entry.button.isConnected && entry.button.getAttribute("aria-expanded") === "true") {
+          entry.button.click();
+        }
       }
+    } finally {
+      programmaticCodeToggleRef.current = false;
     }
   }, []);
 
@@ -268,7 +306,6 @@ export function useChatFind({
     composingRef.current = false;
     pendingScrollTickRef.current = null;
     pendingUnloadedJumpRef.current = null;
-    activeLoadedMatchIdRef.current = null;
     clearTransientTimer();
     restoreTransientCodeBlocks();
     virtualUiState?.setSearchReveal(null);
@@ -277,6 +314,7 @@ export function useChatFind({
     prevCriteriaRef.current = null;
     openRef.current = false;
     setOpen(false);
+    setPinnedMatch(null);
     setOlderRemoteHits(EMPTY_REMOTE_HITS);
     setSearching(false);
     setJumping(false);
@@ -303,7 +341,6 @@ export function useChatFind({
     composingRef.current = false;
     pendingScrollTickRef.current = null;
     pendingUnloadedJumpRef.current = null;
-    activeLoadedMatchIdRef.current = null;
     clearTransientTimer();
     restoreTransientCodeBlocks();
     virtualUiState?.setSearchReveal(null);
@@ -316,6 +353,7 @@ export function useChatFind({
     setQueryState("");
     setCommittedQuery("");
     setActiveIndex(-1);
+    setPinnedMatch(null);
     setOlderRemoteHits(EMPTY_REMOTE_HITS);
     setSearching(false);
     setJumping(false);
@@ -351,10 +389,50 @@ export function useChatFind({
   ]);
 
   const foldedQuery = foldFindQuery(committedQuery);
+  const criteriaKey = `${sessionId}\0${foldedQuery}`;
+
+  // 仅在搜索打开且存在查询词时订阅节点原地更新，按帧合并并做轻量节流，避免流式输出卡顿。
+  useEffect(() => {
+    if (!open || foldedQuery.length === 0 || nodeStore.subscribe === undefined) return;
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingRaf: number | null = null;
+
+    const flush = (): void => {
+      pendingTimer = null;
+      pendingRaf = null;
+      lastReindexAtRef.current = Date.now();
+      setContentRevision((rev) => rev + 1);
+    };
+
+    const scheduleReindex = (): void => {
+      if (pendingTimer !== null || pendingRaf !== null) return;
+      const elapsed = Date.now() - lastReindexAtRef.current;
+      if (elapsed >= STREAM_REINDEX_THROTTLE_MS) {
+        if (typeof requestAnimationFrame === "function") {
+          pendingRaf = requestAnimationFrame(flush);
+        } else {
+          pendingTimer = setTimeout(flush, 0);
+        }
+        return;
+      }
+      pendingTimer = setTimeout(flush, STREAM_REINDEX_THROTTLE_MS - elapsed);
+    };
+
+    const unsubscribe = nodeStore.subscribe(scheduleReindex);
+    return () => {
+      unsubscribe();
+      if (pendingTimer !== null) clearTimeout(pendingTimer);
+      if (pendingRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(pendingRaf);
+      }
+    };
+  }, [foldedQuery, nodeStore, open]);
 
   // 模型层同步扫描当前已加载窗口（含未挂载虚拟行、折叠轮次、过程组、思考正文与工具摘要）。
   const loadedMatches = useMemo<readonly LoadedChatFindMatch[]>(() => {
+    void contentRevision;
     if (!open || foldedQuery.length === 0) return [];
+    lastReindexAtRef.current = Date.now();
     return collectLoadedChatMatches({
       entries,
       groupedView,
@@ -362,7 +440,16 @@ export function useChatFind({
       pendingInputs,
       query: committedQuery,
     }).matches;
-  }, [open, foldedQuery, entries, groupedView, nodeStore, pendingInputs, committedQuery]);
+  }, [
+    open,
+    foldedQuery,
+    entries,
+    groupedView,
+    nodeStore,
+    pendingInputs,
+    committedQuery,
+    contentRevision,
+  ]);
 
   // 过滤后端分页命中，仅保留严格早于当前前端已加载窗口 `firstSeq` 的未加载条目。
   const activeOlderHits = useMemo<readonly RemoteFindMessageHit[]>(() => {
@@ -378,12 +465,26 @@ export function useChatFind({
 
   const totalMatches = olderMatchCount + loadedMatches.length;
 
+  // 在渲染期纯推导有效索引与当前本地命中：远程更早历史返回令 `olderMatchCount` 增长时，
+  // 依据显式 `pinnedMatch` 同步平移索引，杜绝焦点跳变与折叠块闪烁。
+  const activePinnedId =
+    open &&
+    foldedQuery.length > 0 &&
+    pinnedMatch !== null &&
+    pinnedMatch.criteriaKey === criteriaKey
+      ? pinnedMatch.matchId
+      : null;
+  const pinnedLoadedIndex =
+    activePinnedId === null ? -1 : loadedMatches.findIndex((match) => match.id === activePinnedId);
+  const effectiveActiveIndex =
+    pinnedLoadedIndex >= 0 ? olderMatchCount + pinnedLoadedIndex : activeIndex;
+
   const activeLoadedMatch: LoadedChatFindMatch | undefined =
-    activeIndex >= olderMatchCount ? loadedMatches[activeIndex - olderMatchCount] : undefined;
+    effectiveActiveIndex >= olderMatchCount
+      ? loadedMatches[effectiveActiveIndex - olderMatchCount]
+      : undefined;
 
-  activeLoadedMatchIdRef.current = activeLoadedMatch?.id ?? null;
-
-  // 协调搜索词变更、跨分页加载落地与历史前插时的焦点稳定。
+  // 协调搜索词变更、跨分页加载落地与历史前插/流式更新时的焦点稳定。
   useLayoutEffect(() => {
     if (!open) {
       prevCriteriaRef.current = null;
@@ -405,6 +506,7 @@ export function useChatFind({
       if (foldedQuery.length === 0) {
         pendingScrollTickRef.current = null;
         setActiveIndex(-1);
+        setPinnedMatch(null);
         virtualUiState?.setSearchReveal(null);
         clearFindHighlights(highlightOwner);
         return;
@@ -412,10 +514,12 @@ export function useChatFind({
 
       if (loadedMatches.length > 0) {
         setActiveIndex(0);
+        setPinnedMatch({ criteriaKey, matchId: loadedMatches[0]!.id });
         requestScrollNav();
       } else {
         pendingScrollTickRef.current = null;
         setActiveIndex(-1);
+        setPinnedMatch(null);
         virtualUiState?.setSearchReveal(null);
       }
       return;
@@ -429,33 +533,55 @@ export function useChatFind({
       if (landedLoadedIdx >= 0) {
         pendingUnloadedJumpRef.current = null;
         setJumping(false);
+        setPinnedMatch({ criteriaKey, matchId: loadedMatches[landedLoadedIdx]!.id });
         setActiveIndex(olderMatchCount + landedLoadedIdx);
         requestScrollNav();
         return;
       }
     }
 
-    const pinnedId = activeLoadedMatchIdRef.current;
-    if (pinnedId !== null) {
-      const nextLoadedIdx = loadedMatches.findIndex((m) => m.id === pinnedId);
-      if (nextLoadedIdx >= 0) {
-        const nextCombinedIdx = olderMatchCount + nextLoadedIdx;
-        if (nextCombinedIdx !== activeIndexRef.current) {
-          setActiveIndex(nextCombinedIdx);
-        }
-        return;
+    if (pinnedLoadedIndex >= 0) {
+      const nextCombinedIdx = olderMatchCount + pinnedLoadedIndex;
+      if (nextCombinedIdx !== activeIndexRef.current) {
+        setActiveIndex(nextCombinedIdx);
       }
+      return;
+    }
+
+    if (activePinnedId !== null) {
+      const clampedIdx =
+        totalMatches > 0 ? Math.min(Math.max(activeIndexRef.current, 0), totalMatches - 1) : -1;
+      const fallbackMatch =
+        clampedIdx >= olderMatchCount ? loadedMatches[clampedIdx - olderMatchCount] : undefined;
+      setPinnedMatch(
+        fallbackMatch === undefined ? null : { criteriaKey, matchId: fallbackMatch.id },
+      );
+      if (clampedIdx !== activeIndexRef.current) {
+        setActiveIndex(clampedIdx);
+      }
+      return;
+    }
+
+    // 流式输出首次在当前窗口产出命中时，平滑更新激活索引而不强制抢占滚动位置。
+    if (activeIndexRef.current < 0 && loadedMatches.length > 0 && !jumping) {
+      setPinnedMatch({ criteriaKey, matchId: loadedMatches[0]!.id });
+      setActiveIndex(olderMatchCount);
+      return;
     }
 
     if (activeIndexRef.current >= totalMatches) {
       setActiveIndex(totalMatches > 0 ? totalMatches - 1 : -1);
     }
   }, [
+    activePinnedId,
+    criteriaKey,
     foldedQuery,
     highlightOwner,
+    jumping,
     loadedMatches,
     olderMatchCount,
     open,
+    pinnedLoadedIndex,
     requestScrollNav,
     restoreTransientCodeBlocks,
     sessionId,
@@ -574,13 +700,38 @@ export function useChatFind({
       }
 
       const allRanges = collectVisibleFindRanges(columnEl, foldedQuery);
-      const activeRange = locateLoadedMatchRange(columnEl, activeLoadedMatch, foldedQuery);
+      const matchScope = resolveLoadedMatchScope(columnEl, activeLoadedMatch);
+      const hasFoldedCodeInScope =
+        matchScope !== null &&
+        matchScope.scope.querySelector('button[data-code-fold-toggle][aria-expanded="false"]') !==
+          null;
+      const activeRange = locateLoadedMatchRange(columnEl, activeLoadedMatch, foldedQuery, {
+        strictOccurrence: isScrollPending() && hasFoldedCodeInScope,
+      });
+
+      // 折叠态长代码块仅渲染截断预览，若命中位于折叠区外，需先展开作用域内的折叠代码块再下一帧重定位。
+      if (
+        activeRange === null &&
+        isScrollPending() &&
+        hasFoldedCodeInScope &&
+        matchScope !== null
+      ) {
+        const toggledButtons = expandTransientCodeBlocks(matchScope.scope);
+        if (toggledButtons.length > 0) {
+          trackTransientCodeToggles(toggledButtons);
+          if (attempts < MAX_DOM_LOCATE_RETRIES) {
+            attempts += 1;
+            rafId = requestAnimationFrame(syncDom);
+            return;
+          }
+        }
+      }
 
       if (activeRange !== null) {
         if (isScrollPending()) {
           const toggledButtons = expandTransientCodeBlocks(activeRange.startContainer);
           if (toggledButtons.length > 0) {
-            transientCodeTogglesRef.current.push(...toggledButtons);
+            trackTransientCodeToggles(toggledButtons);
             if (attempts < MAX_DOM_LOCATE_RETRIES) {
               attempts += 1;
               rafId = requestAnimationFrame(syncDom);
@@ -623,6 +774,7 @@ export function useChatFind({
     renderedKey,
     revealRowByKey,
     scrollTopMarginPx,
+    trackTransientCodeToggles,
   ]);
 
   // 监听可视列内异步 DOM 更新（如 Shiki 语法高亮或流式渲染），保持高亮同步。
@@ -672,22 +824,35 @@ export function useChatFind({
       if (totalMatches <= 0 || jumping) return;
       if (searching && loadedMatches.length === 0) return;
 
-      const nextIndex = stepFindIndex(activeIndex, totalMatches, delta);
+      const nextIndex = stepFindIndex(effectiveActiveIndex, totalMatches, delta);
       if (nextIndex < 0) return;
 
-      restoreTransientCodeBlocks();
-
       if (nextIndex >= olderMatchCount) {
+        const nextMatch = loadedMatches[nextIndex - olderMatchCount];
+        const sameScope =
+          nextMatch !== undefined &&
+          activeLoadedMatch !== undefined &&
+          nextMatch.rowKey === activeLoadedMatch.rowKey &&
+          nextMatch.flowKey === activeLoadedMatch.flowKey &&
+          nextMatch.nodeKey === activeLoadedMatch.nodeKey &&
+          nextMatch.reasoningBlockIndex === activeLoadedMatch.reasoningBlockIndex;
+        if (!sameScope) {
+          restoreTransientCodeBlocks();
+        }
         pendingUnloadedJumpRef.current = null;
+        setPinnedMatch(nextMatch === undefined ? null : { criteriaKey, matchId: nextMatch.id });
         setActiveIndex(nextIndex);
         requestScrollNav();
         return;
       }
 
+      restoreTransientCodeBlocks();
+
       const target = resolveVirtualTarget(activeOlderHits, nextIndex);
       if (target === null) return;
       const myJumpSeq = ++jumpSeqRef.current;
       const isCancelled = () => jumpSeqRef.current !== myJumpSeq;
+      setPinnedMatch(null);
       setJumping(true);
       pendingUnloadedJumpRef.current = {
         seq: target.seq,
@@ -724,7 +889,7 @@ export function useChatFind({
         if (isCancelled() || messageEl === null) return;
         const toggled = expandTransientCodeBlocks(messageEl);
         if (toggled.length > 0) {
-          transientCodeTogglesRef.current.push(...toggled);
+          trackTransientCodeToggles(toggled);
           await waitAnimationFrame();
           if (isCancelled()) return;
         }
@@ -735,19 +900,22 @@ export function useChatFind({
       })();
     },
     [
-      activeIndex,
+      activeLoadedMatch,
       activeOlderHits,
       columnRef,
       committedQuery,
+      criteriaKey,
+      effectiveActiveIndex,
       foldedQuery,
       jumping,
       loadThrough,
-      loadedMatches.length,
+      loadedMatches,
       olderMatchCount,
       requestScrollNav,
       restoreTransientCodeBlocks,
       searching,
       totalMatches,
+      trackTransientCodeToggles,
     ],
   );
 
@@ -960,7 +1128,7 @@ export function useChatFind({
   return {
     open,
     query,
-    activeIndex,
+    activeIndex: effectiveActiveIndex,
     totalMatches,
     searching: effectiveSearching,
     jumping,

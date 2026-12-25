@@ -47,8 +47,8 @@
 
 /* Stack FloatingSummaryIsland cleanly below the open Find Bar in the same pane without overlap. */
 :global([data-cx-region="conversation"]:has([data-chat-find-bar]) [data-floating-summary-island]) {
-  top: 108px;
-  max-height: calc(100% - 126px);
+  top: var(--chat-find-island-top, 108px);
+  max-height: calc(100% - var(--chat-find-island-top, 108px) - 18px);
 }
 
 .inputWrap {

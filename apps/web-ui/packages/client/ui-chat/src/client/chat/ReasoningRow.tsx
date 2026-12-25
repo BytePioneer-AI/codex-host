@@ -188,12 +188,17 @@ export const ReasoningRow = memo(function ReasoningRow({
   );
   const effectiveExpanded = expanded || searchForcedOpen;
   const handleToggle = useCallback(() => {
-    if (searchForcedOpen && !expanded && virtualState !== null) {
-      virtualState.setSearchReveal(null);
-      return;
+    if (
+      searchForcedOpen &&
+      virtualState !== null &&
+      nodeKey !== undefined &&
+      blockIndex !== undefined
+    ) {
+      virtualState.clearSearchRevealReasoning(nodeKey, blockIndex);
+      if (!expanded) return;
     }
     toggle();
-  }, [expanded, searchForcedOpen, toggle, virtualState]);
+  }, [blockIndex, expanded, nodeKey, searchForcedOpen, toggle, virtualState]);
   const labels = useMemo(() => markdownLabels(t), [t]);
   const summaryTrackerRef = useRef<ReasoningSummaryTracker | null>(null);
   const summaryText = running

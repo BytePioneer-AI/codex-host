@@ -95,19 +95,41 @@ export interface CollectLoadedChatMatchesInput {
 }
 
 /**
- * 轻量剥离常见 Markdown 行内标记（粗体、斜体、行内代码、链接语法、标题前缀），
+ * 轻量剥离常见 Markdown 语法标记（保留围栏代码块原文，不误删代码里的星号或反引号），
  * 使模型层文本匹配与渲染后的纯文本视图保持一致，不丢失文字顺序。
  */
 export function normalizeMarkdownForSearch(raw: string): string {
   if (raw.length === 0) return "";
-  return raw
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/`{1,3}([^`\n]+)`{1,3}/gu, "$1")
-    .replace(/\*\*([^*]+)\*\*/gu, "$1")
-    .replace(/__([^_]+)__/gu, "$1")
-    .replace(/~~([^~]+)~~/gu, "$1")
-    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gmu, "");
+  const stripProseMarkdown = (segment: string): string =>
+    segment
+      .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+      .replace(/`{1,3}([^`\n]+)`{1,3}/gu, "$1")
+      .replace(/\*\*([^*]+)\*\*/gu, "$1")
+      .replace(/__([^_]+)__/gu, "$1")
+      .replace(/~~([^~]+)~~/gu, "$1")
+      .replace(
+        /(^|[\s(（【「『"'])\*([^*\s](?:[^*]*[^*\s])?)\*(?=$|[\s.,!?;:)）】」』"'])/gmu,
+        "$1$2",
+      )
+      .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gmu, "");
+
+  // 按围栏代码块切分：代码块正文原样保留（仅去掉围栏标记行），普通段落剥离行内 Markdown。
+  const parts: string[] = [];
+  const fenceRe = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^[ \t]{0,3}\1[ \t]*$/gmu;
+  let lastIndex = 0;
+  for (const match of raw.matchAll(fenceRe)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      parts.push(stripProseMarkdown(raw.slice(lastIndex, start)));
+    }
+    parts.push(match[2] ?? "");
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex < raw.length) {
+    parts.push(stripProseMarkdown(raw.slice(lastIndex)));
+  }
+  return parts.join("");
 }
 
 /** 统计已折叠关键词在归一化文本中的非重叠出现次数。 */

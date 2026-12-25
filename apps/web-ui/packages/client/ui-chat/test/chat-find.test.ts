@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act, createElement, useRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type {
   ConversationGroupedView,
@@ -8,6 +10,7 @@ import type {
   RenderEntry,
   ToolArgs,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { SessionId } from "@deepseek-ai/dsh-session";
 import type { ChatNode } from "../src/client/contract/chat-nodes.ts";
 import type {
   ChatNodeProcessSource,
@@ -15,9 +18,22 @@ import type {
   ChatNodeStore,
   ChatTurnProcessPresentation,
 } from "../src/client/contract/snapshot.ts";
+import type { ChatViewSlotProps } from "../src/client/contract/slots.ts";
 import type { ChatStoreState } from "../src/client/contract/store.ts";
+import en from "../src/client/locales/en.json";
+import { ChatSnapshotBuilder } from "../src/client/conversation-nodes/chat-snapshot-builder.ts";
+import { ReasoningRow } from "../src/client/chat/ReasoningRow.tsx";
+import { useUserBubbleCollapse } from "../src/client/chat/use-user-bubble-collapse.ts";
 import { buildVirtualRows } from "../src/client/chat/virtual-rows.ts";
-import { ChatVirtualUiState } from "../src/client/chat/virtual-state-context.tsx";
+import {
+  ChatVirtualStateContext,
+  ChatVirtualUiState,
+} from "../src/client/chat/virtual-state-context.tsx";
+import {
+  ChatFindBar,
+  useChatFind,
+  type ChatFindState,
+} from "../src/client/chat/find/ChatFindBar.tsx";
 import {
   consumeChatMessageJump,
   dispatchChatMessageJump,
@@ -687,6 +703,9 @@ describe("find-loaded-model and transient search reveal", () => {
     expect(normalizeMarkdownForSearch("修复**连接池**与`pool.ts`的[文档](https://x)")).toBe(
       "修复连接池与pool.ts的文档",
     );
+    expect(normalizeMarkdownForSearch("a *pool* b\n```ts\nconst x = '**pool**';\n```")).toBe(
+      "a pool b\nconst x = '**pool**';\n",
+    );
     const { entries, nodeStore, groupedView, groupKey } = buildFoldedTurnFixture();
     const result = collectLoadedChatMatches({
       entries,
@@ -778,5 +797,638 @@ describe("find-loaded-model and transient search reveal", () => {
       '["node","tp1",null]',
       '["node","a2","response"]',
     ]);
+  });
+
+  it("locates clickable file-path buttons in tool summary rows and excludes expanded tool output panels", () => {
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <div data-chat-flow-kind="tool-call" data-chat-flow-key="t1" data-chat-node-key="t1">
+        <div data-chat-call-id="call-1">
+          <div data-variant="read" data-tool="read_file">
+            <div data-open="true">
+              <div data-disclosure-row>
+                <span>Read</span>
+                <button type="button" class="fileLink"><span>src/order/pool.ts</span></button>
+              </div>
+              <div data-phase="open">
+                <div class="bodyWrap">
+                  <pre>const outputNoise = "src/order/pool.ts";</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div data-subcalls>
+            <div data-chat-call-id="call-2">
+              <div data-variant="others" data-tool="ask_user_question">
+                <div data-disclosure-row>
+                  <span>Ask</span>
+                  <button type="button"><svg></svg>pool.ts panel</button>
+                </div>
+              </div>
+            </div>
+            <div data-chat-call-id="call-3">
+              <div class="card">
+                <div data-sample="bash" data-variant="bash"><span>cat pool.ts</span></div>
+                <div class="bodyWrap"><pre>expanded terminal output pool.ts</pre></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Visible highlights match only tool summary headers (read path button + bash header),
+    // excluding expanded tool output panels and action buttons.
+    const visible = collectVisibleFindRanges(container, foldFindQuery("pool.ts"));
+    expect(visible).toHaveLength(2);
+    expect(visible[0]?.toString()).toBe("pool.ts");
+    expect(visible[1]?.toString()).toBe("pool.ts");
+
+    const located = locateLoadedMatchRange(
+      container,
+      {
+        id: "t1|t1||call-1|0",
+        rowKey: '["node","t1",null]',
+        flowKey: "t1",
+        nodeKey: "t1",
+        callId: "call-1",
+        occurrenceInTarget: 0,
+      },
+      foldFindQuery("pool.ts"),
+    );
+    expect(located?.toString()).toBe("pool.ts");
+    expect(located?.startContainer.parentElement?.closest("button.fileLink")).not.toBeNull();
+  });
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const testT = ((key: string, params?: Record<string, unknown>) => {
+  const raw = (en as Record<string, string>)[key] ?? key;
+  if (!params) return raw;
+  return raw.replace(/\{(\w+)\}/gu, (_, name: string) => String(params[name] ?? ""));
+}) as ChatViewSlotProps["t"];
+
+function dispatchOpenFindShortcut(): void {
+  const mac = /mac|iphone|ipad|ipod/iu.test(navigator.platform || navigator.userAgent);
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "f",
+      metaKey: mac,
+      ctrlKey: !mac,
+      bubbles: true,
+    }),
+  );
+}
+
+describe("useChatFind, fold toggle, and bar layout regressions", () => {
+  it("refreshes match count on in-place streaming updates and keeps local focus pinned when remote older hits arrive", async () => {
+    document.body.innerHTML = "";
+    vi.useFakeTimers();
+
+    // Verify real ChatSnapshotBuilder notifies store-wide subscribers on in-place apply + publish.
+    const builder = new ChatSnapshotBuilder();
+    const emptyTimeline = { turnOrder: [], turns: new Map() };
+    const snap1 = builder.replace({
+      nodes: [
+        {
+          key: "n1",
+          kind: "assistant-step",
+          id: "m1",
+          anchorSeq: 1,
+          visibility: "visible",
+          location: { kind: "turn", turn: { turn: 1, status: "open", data: undefined as never } },
+          data: {
+            status: "streaming",
+            turn: 1,
+            step: 1,
+            time: 100,
+            blocks: [{ kind: "text", text: "first" }],
+          },
+        } as unknown as ChatNode,
+      ],
+      timeline: emptyTimeline,
+    });
+    builder.publish();
+    const storeNotified = vi.fn();
+    const unsubStore = snap1.nodes.subscribe?.(storeNotified);
+    builder.apply({
+      upserts: [
+        {
+          key: "n1",
+          kind: "assistant-step",
+          id: "m1",
+          anchorSeq: 1,
+          visibility: "visible",
+          location: { kind: "turn", turn: { turn: 1, status: "open", data: undefined as never } },
+          data: {
+            status: "streaming",
+            turn: 1,
+            step: 1,
+            time: 100,
+            blocks: [{ kind: "text", text: "first pool" }],
+          },
+        } as unknown as ChatNode,
+      ],
+      timeline: emptyTimeline,
+    });
+    builder.publish();
+    expect(storeNotified).toHaveBeenCalledTimes(1);
+    unsubStore?.();
+    const listeners = new Set<() => void>();
+    let currentText = "Initial pool status";
+    const assistantNode = (): ChatNode =>
+      ({
+        key: "a1",
+        kind: "assistant-step",
+        id: "m-a1",
+        anchorSeq: 20,
+        location: { kind: "step", turn: { turn: 2, status: "open", data: undefined as never } },
+        data: {
+          status: "streaming",
+          turn: 2,
+          step: 1,
+          time: 2000,
+          blocks: [{ kind: "text", text: currentText }],
+          finalNode: { messageId: "m-a1", seq: 20 },
+        },
+      }) as unknown as ChatNode;
+    let nodeSnapshot = assistantNode();
+    const noop = () => () => {};
+    const nodeStore = {
+      get: (key: string) => (key === "a1" ? (nodeSnapshot as never) : undefined),
+      source: (): ChatNodeSource => ({ getSnapshot: () => nodeSnapshot as never, subscribe: noop }),
+      processSource: (): ChatNodeProcessSource => ({
+        getSnapshot: () => undefined,
+        subscribe: noop,
+      }),
+      values: () => [nodeSnapshot as never],
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    } as unknown as ChatNodeStore;
+    const stableEntries: readonly RenderEntry[] = [{ kind: "node", key: "a1" as NodeKey }];
+
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        result: {
+          ok: true,
+          value: {
+            items: [{ seq: 5, messageId: "m-old", role: "user", matchCount: 3 }],
+            totalMatches: 3,
+          },
+        },
+      }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    let latestFind: ChatFindState | null = null;
+
+    function Harness() {
+      const columnRef = useRef<HTMLDivElement | null>(null);
+      const scopeRef = useRef<HTMLDivElement | null>(null);
+      const find = useChatFind({
+        sessionId: "s-stream" as SessionId,
+        openState: "open",
+        hasMore: true,
+        firstSeq: 15,
+        renderedCount: 1,
+        entries: stableEntries,
+        groupedView: undefined,
+        nodeStore,
+        scopeRef,
+        columnRef,
+        loadThrough: async () => {},
+        flushTailHydration: () => {},
+      });
+      latestFind = find;
+      return createElement(
+        "div",
+        { ref: scopeRef, "data-chat-find-scope": "" },
+        createElement(
+          "div",
+          { ref: columnRef },
+          createElement(
+            "div",
+            { "data-chat-flow-kind": "assistant-step", "data-chat-flow-key": "a1" },
+            currentText,
+          ),
+        ),
+      );
+    }
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+      act(() => {
+        dispatchOpenFindShortcut();
+      });
+      act(() => {
+        latestFind!.setQuery("pool");
+      });
+      expect(latestFind!.totalMatches).toBe(1);
+      expect(latestFind!.activeIndex).toBe(0);
+
+      // Remote older hits arrive after debounce: activeIndex must shift to keep the local hit pinned (index 3 -> 4/4).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(latestFind!.totalMatches).toBe(4);
+      expect(latestFind!.activeIndex).toBe(3);
+
+      // Multiple in-place streaming chunks coalesce via throttle without changing entries or nodeStore identity.
+      act(() => {
+        currentText = "Initial pool status, second pool";
+        nodeSnapshot = assistantNode();
+        for (const listener of listeners) listener();
+        currentText = "Initial pool status, second pool and third pool";
+        nodeSnapshot = assistantNode();
+        for (const listener of listeners) listener();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(latestFind!.totalMatches).toBe(6);
+      expect(latestFind!.activeIndex).toBe(3);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("expands truncated folded code blocks when a match lies beyond the collapsed preview and re-collapses on close", async () => {
+    document.body.innerHTML = "";
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCancelRaf = globalThis.cancelAnimationFrame;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let rafSeq = 0;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = ++rafSeq;
+      rafQueue.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafQueue.delete(id);
+    }) as typeof cancelAnimationFrame;
+    const flushRaf = () => {
+      const batch = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of batch) cb(16);
+    };
+
+    const fullCode = "intro needle\n```ts\nline1\nline2\nfolded needle below preview\n```";
+    const assistantNode = {
+      key: "a-code",
+      kind: "assistant-step",
+      id: "m-code",
+      anchorSeq: 10,
+      location: { kind: "step", turn: { turn: 1, status: "closed", data: undefined as never } },
+      data: {
+        status: "settled",
+        turn: 1,
+        step: 1,
+        time: 1000,
+        blocks: [{ kind: "text", text: fullCode }],
+        finalNode: { messageId: "m-code", seq: 10 },
+      },
+    } as unknown as ChatNode;
+    const noop = () => () => {};
+    const nodeStore = {
+      get: (key: string) => (key === "a-code" ? (assistantNode as never) : undefined),
+      source: (): ChatNodeSource => ({
+        getSnapshot: () => assistantNode as never,
+        subscribe: noop,
+      }),
+      processSource: (): ChatNodeProcessSource => ({
+        getSnapshot: () => undefined,
+        subscribe: noop,
+      }),
+      values: () => [assistantNode as never],
+    } as unknown as ChatNodeStore;
+    const entries: readonly RenderEntry[] = [{ kind: "node", key: "a-code" as NodeKey }];
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    let latestFind: ChatFindState | null = null;
+    let codeExpanded = false;
+
+    function Harness() {
+      const columnRef = useRef<HTMLDivElement | null>(null);
+      const scopeRef = useRef<HTMLDivElement | null>(null);
+      const find = useChatFind({
+        sessionId: "s-code" as SessionId,
+        openState: "open",
+        hasMore: false,
+        firstSeq: 10,
+        renderedCount: 1,
+        entries,
+        groupedView: undefined,
+        nodeStore,
+        scopeRef,
+        columnRef,
+        loadThrough: async () => {},
+        flushTailHydration: () => {},
+      });
+      latestFind = find;
+      return createElement(
+        "div",
+        { ref: scopeRef, "data-chat-find-scope": "" },
+        createElement(
+          "div",
+          { ref: columnRef },
+          createElement(
+            "div",
+            { "data-chat-flow-kind": "assistant-step", "data-chat-flow-key": "a-code" },
+            createElement("p", null, "intro needle"),
+            createElement(
+              "div",
+              { className: "md-code-block" },
+              createElement(
+                "div",
+                { "data-code-block-content": "" },
+                createElement(
+                  "pre",
+                  null,
+                  createElement(
+                    "code",
+                    { id: "code-body" },
+                    codeExpanded ? "line1\nline2\nfolded needle below preview" : "line1\nline2",
+                  ),
+                ),
+              ),
+              createElement(
+                "div",
+                { "data-code-block-controls": "" },
+                createElement(
+                  "button",
+                  {
+                    type: "button",
+                    "data-code-fold-toggle": "",
+                    "aria-expanded": String(codeExpanded),
+                    onClick: (event: MouseEvent) => {
+                      codeExpanded = !codeExpanded;
+                      const btn = event.currentTarget as HTMLButtonElement;
+                      btn.setAttribute("aria-expanded", String(codeExpanded));
+                      const codeEl = host.querySelector("#code-body");
+                      if (codeEl !== null) {
+                        codeEl.textContent = codeExpanded
+                          ? "line1\nline2\nfolded needle below preview"
+                          : "line1\nline2";
+                      }
+                    },
+                  },
+                  "Toggle",
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+      act(() => {
+        dispatchOpenFindShortcut();
+      });
+      act(() => {
+        latestFind!.setQuery("needle");
+      });
+      // First match is in the intro paragraph; folded code block stays collapsed.
+      expect(latestFind!.totalMatches).toBe(2);
+      expect(latestFind!.activeIndex).toBe(0);
+      expect(codeExpanded).toBe(false);
+
+      // Stepping to the 2nd match (beyond collapsed preview) expands the folded code block and locates it.
+      act(() => {
+        latestFind!.step(1);
+      });
+      act(() => {
+        flushRaf();
+      });
+      expect(latestFind!.activeIndex).toBe(1);
+      expect(codeExpanded).toBe(true);
+
+      // Closing find automatically re-collapses the transiently expanded code block.
+      act(() => {
+        latestFind!.close();
+      });
+      expect(codeExpanded).toBe(false);
+
+      // If the user manually interacts with a search-expanded code block, closing find respects their choice.
+      act(() => {
+        dispatchOpenFindShortcut();
+      });
+      act(() => {
+        latestFind!.setQuery("needle");
+      });
+      act(() => {
+        latestFind!.step(1);
+      });
+      act(() => {
+        flushRaf();
+      });
+      expect(codeExpanded).toBe(true);
+      const toggleBtn = host.querySelector<HTMLButtonElement>("[data-code-fold-toggle]")!;
+      act(() => {
+        toggleBtn.click(); // user collapses
+        toggleBtn.click(); // user manually re-expands
+      });
+      expect(codeExpanded).toBe(true);
+      act(() => {
+        latestFind!.close();
+      });
+      expect(codeExpanded).toBe(true);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      host.remove();
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
+
+  it("collapses manually expanded reasoning blocks and long user bubbles on the first click while search-revealed", () => {
+    document.body.innerHTML = "";
+    const uiState = new ChatVirtualUiState();
+    uiState.setSearchReveal({
+      turn: 1,
+      groupKey: "g1",
+      nodeKey: "a1",
+      reasoningBlockIndex: 0,
+      bubbleKey: "u1",
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+
+    let manualReasoningExpanded = true;
+    const toggleReasoning = vi.fn(() => {
+      manualReasoningExpanded = !manualReasoningExpanded;
+    });
+    let bubbleState: ReturnType<typeof useUserBubbleCollapse> | null = null;
+    uiState.setBubbleExpanded("u1", true);
+
+    function Inner() {
+      bubbleState = useUserBubbleCollapse(true, "long-msg", "u1");
+      return createElement(ReasoningRow, {
+        nodeKey: "a1",
+        blockIndex: 0,
+        text: "Reasoning body with hit",
+        running: false,
+        useDisclosure: () => ({
+          expanded: manualReasoningExpanded,
+          setExpanded: (next: boolean) => {
+            manualReasoningExpanded = next;
+          },
+          toggle: toggleReasoning,
+        }),
+        usePresentation: ((selector: (policy: { settledReasoningPreview: boolean }) => unknown) =>
+          selector({ settledReasoningPreview: true })) as never,
+        t: testT,
+      });
+    }
+
+    function Harness() {
+      return createElement(
+        ChatVirtualStateContext.Provider,
+        { value: uiState },
+        createElement(Inner),
+      );
+    }
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+      expect(host.querySelector('[data-variant="think"]')?.getAttribute("data-expanded")).toBe(
+        "true",
+      );
+
+      // First click on a manually-expanded & search-revealed reasoning row collapses it immediately
+      // without disturbing the outer Turn/Group reveal.
+      const rowBtn = host.querySelector<HTMLElement>("[data-disclosure-row]")!;
+      act(() => {
+        rowBtn.click();
+      });
+      expect(toggleReasoning).toHaveBeenCalledTimes(1);
+      expect(manualReasoningExpanded).toBe(false);
+      expect(uiState.isReasoningSearchRevealed("a1", 0)).toBe(false);
+      expect(uiState.isTurnSearchRevealed(1)).toBe(true);
+      expect(uiState.isGroupSearchRevealed("g1")).toBe(true);
+
+      // First toggle on a manually-expanded & search-revealed user bubble collapses it immediately.
+      expect(bubbleState!.expanded).toBe(true);
+      act(() => {
+        bubbleState!.toggle();
+      });
+      expect(bubbleState!.expanded).toBe(false);
+      expect(uiState.isBubbleExpanded("u1")).toBe(false);
+      expect(uiState.isBubbleSearchRevealed("u1")).toBe(false);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("publishes measured --chat-find-island-top on the conversation region for double-row mobile headers and clears it on close", () => {
+    document.body.innerHTML = "";
+    const region = document.createElement("div");
+    region.setAttribute("data-cx-region", "conversation");
+    const content = document.createElement("div");
+    content.setAttribute("data-conversation-content", "");
+    region.appendChild(content);
+    document.body.appendChild(region);
+
+    region.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 844, height: 844, left: 0, right: 390, width: 390 }) as DOMRect;
+
+    const host = document.createElement("div");
+    content.appendChild(host);
+    const root: Root = createRoot(host);
+
+    const makeFind = (open: boolean): ChatFindState => ({
+      open,
+      query: "pool",
+      activeIndex: 0,
+      totalMatches: 2,
+      searching: false,
+      jumping: false,
+      error: false,
+      inputRef: { current: null },
+      setQuery: () => {},
+      setComposing: () => {},
+      step: () => {},
+      close: () => {},
+    });
+
+    const originalGetRect = HTMLElement.prototype.getBoundingClientRect;
+    let mockBarBottom = 148; // 88px double-row mobile header + 6px gap + 54px touch-height bar
+    HTMLElement.prototype.getBoundingClientRect = function mockRect(this: HTMLElement) {
+      if (this.hasAttribute("data-chat-find-bar")) {
+        return {
+          top: mockBarBottom - 54,
+          bottom: mockBarBottom,
+          height: 54,
+          left: 8,
+          right: 382,
+          width: 374,
+        } as DOMRect;
+      }
+      return originalGetRect.call(this);
+    };
+
+    try {
+      act(() => {
+        root.render(
+          createElement(ChatFindBar, {
+            find: makeFind(true),
+            topOffset: 88,
+            portalTarget: content,
+            t: testT,
+          }),
+        );
+      });
+      expect(region.style.getPropertyValue("--chat-find-island-top")).toBe("160px");
+
+      // Closing clears the dynamic island offset override.
+      act(() => {
+        root.render(
+          createElement(ChatFindBar, {
+            find: makeFind(false),
+            topOffset: 88,
+            portalTarget: content,
+            t: testT,
+          }),
+        );
+      });
+      expect(region.style.getPropertyValue("--chat-find-island-top")).toBe("");
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+      act(() => {
+        root.unmount();
+      });
+      region.remove();
+    }
   });
 });

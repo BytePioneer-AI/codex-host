@@ -121,6 +121,44 @@ export class ChatVirtualUiState {
     this.setSearchReveal(null);
   }
 
+  clearSearchRevealReasoning(nodeKey: string, blockIndex: number): void {
+    const current = this.searchReveal;
+    if (
+      current === null ||
+      current.nodeKey !== nodeKey ||
+      current.reasoningBlockIndex !== blockIndex
+    ) {
+      return;
+    }
+    const next: ChatSearchRevealTarget = {
+      ...(current.turn !== undefined ? { turn: current.turn } : {}),
+      ...(current.groupKey !== undefined ? { groupKey: current.groupKey } : {}),
+      ...(current.bubbleKey !== undefined ? { bubbleKey: current.bubbleKey } : {}),
+    };
+    const isEmpty =
+      next.turn === undefined && next.groupKey === undefined && next.bubbleKey === undefined;
+    this.setSearchReveal(isEmpty ? null : next);
+  }
+
+  clearSearchRevealBubble(bubbleKey: string): void {
+    const current = this.searchReveal;
+    if (current === null || current.bubbleKey !== bubbleKey) return;
+    const next: ChatSearchRevealTarget = {
+      ...(current.turn !== undefined ? { turn: current.turn } : {}),
+      ...(current.groupKey !== undefined ? { groupKey: current.groupKey } : {}),
+      ...(current.nodeKey !== undefined ? { nodeKey: current.nodeKey } : {}),
+      ...(current.reasoningBlockIndex !== undefined
+        ? { reasoningBlockIndex: current.reasoningBlockIndex }
+        : {}),
+    };
+    const isEmpty =
+      next.turn === undefined &&
+      next.groupKey === undefined &&
+      next.nodeKey === undefined &&
+      next.reasoningBlockIndex === undefined;
+    this.setSearchReveal(isEmpty ? null : next);
+  }
+
   isTurnSearchRevealed(turn: number | undefined): boolean {
     return turn !== undefined && this.searchReveal?.turn === turn;
   }

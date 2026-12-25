@@ -182,9 +182,21 @@ export function useUserBubbleCollapse(
   }, [effectiveExpanded]);
 
   const toggle = useCallback(() => {
-    if (searchForcedOpen && !expanded && virtualState !== null) {
-      virtualState.setSearchReveal(null);
-      return;
+    const prepareCollapseScroll = (): void => {
+      const bubbleEl = bubbleRef.current;
+      const scroller = bubbleEl === null ? null : findScrollContainer(bubbleEl);
+      if (bubbleEl !== null && scroller !== null) {
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        const bubbleTop = bubbleEl.getBoundingClientRect().top;
+        restoreTopOnCollapseRef.current = bubbleTop < scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET;
+      }
+    };
+    if (searchForcedOpen && bubbleKey !== undefined && virtualState !== null) {
+      virtualState.clearSearchRevealBubble(bubbleKey);
+      if (!expanded) {
+        prepareCollapseScroll();
+        return;
+      }
     }
     setExpanded((current) => {
       const next = !current;
@@ -192,13 +204,7 @@ export function useUserBubbleCollapse(
         virtualState.setBubbleExpanded(bubbleKey, next);
       }
       if (current) {
-        const bubbleEl = bubbleRef.current;
-        const scroller = bubbleEl === null ? null : findScrollContainer(bubbleEl);
-        if (bubbleEl !== null && scroller !== null) {
-          const scrollerTop = scroller.getBoundingClientRect().top;
-          const bubbleTop = bubbleEl.getBoundingClientRect().top;
-          restoreTopOnCollapseRef.current = bubbleTop < scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET;
-        }
+        prepareCollapseScroll();
       } else {
         restoreTopOnCollapseRef.current = false;
       }

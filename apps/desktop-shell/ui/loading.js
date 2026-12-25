@@ -110,6 +110,10 @@
       },
       errorLabel: "Resumen del error",
       errorFallback: "El Host no estuvo listo a tiempo. Revisa los registros o inténtalo de nuevo.",
+      crashLoopError:
+        "El proceso de renderizado se cerró varias veces. Pulsa «Reintentar» para volver a cargar.",
+      oomCrashLoopError:
+        "El proceso de renderizado se quedó sin memoria y se cerró varias veces. Cierra algunas pestañas o ventanas y pulsa «Reintentar» para volver a cargar.",
       retryBtn: "Reintentar",
       retryingBtn: "Reintentando…",
       consoleBtn: "Abrir consola de diagnóstico",

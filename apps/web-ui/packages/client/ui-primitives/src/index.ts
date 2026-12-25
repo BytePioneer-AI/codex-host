@@ -194,7 +194,7 @@ export type {
   ZoomPreset,
 } from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
-export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 

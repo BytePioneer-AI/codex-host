@@ -4,10 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { ACCOUNT_RPC, SYNC_RPC } from "@codexhost/shared-contracts";
+import { ACCOUNT_RPC, ROLES_SAVE_METHOD, SYNC_RPC } from "@codexhost/shared-contracts";
 import { AccountClient } from "../src/account-client.ts";
 import { createWebAccountServices, registerAccountAndSyncRpc } from "../src/account-rpc.ts";
 import { ACCOUNT_SESSION_FILENAME } from "../src/account-store.ts";
+import { WebRoles } from "../src/roles.ts";
 import { Settings } from "../src/settings.ts";
 import { DataDir } from "../src/store.ts";
 import { CloudSyncEngine } from "../src/sync-engine.ts";
@@ -566,6 +567,143 @@ describe("CloudSyncEngine two-machine sync, conflict merge, whitelist filtering,
       assert.equal(existsSync(syncStatePath), true);
       engineA.resetLocalSyncState();
       assert.equal(existsSync(syncStatePath), false);
+    } finally {
+      machineA.cleanup();
+      machineB.cleanup();
+    }
+  });
+
+  it("debounces scheduleAutoSync, suppresses self-triggered sync loops, and notifies WebRoles on local edits", async () => {
+    const backend = new InMemorySyncStorage();
+    const machineA = makeSignedInMachine("codexhost-autosync-a-");
+    const machineB = makeSignedInMachine("codexhost-autosync-b-");
+    let putCallsOnRoles = 0;
+
+    try {
+      const rolesDirA = join(machineA.codexhostDir, "roles");
+      mkdirSync(rolesDirA, { recursive: true });
+      writeFileSync(
+        join(rolesDirA, "helper.md"),
+        [
+          "---",
+          "name: Helper",
+          "description: Helps",
+          "avatar: builtin:pm-otter",
+          "accentColor: mist",
+          "harnessId: codex",
+          "updatedAt: 2026-12-25T01:00:00.000Z",
+          "---",
+          "",
+          "Help out.",
+        ].join("\n"),
+      );
+
+      let engineA!: CloudSyncEngine;
+      engineA = new CloudSyncEngine({
+        data: machineA.data,
+        codexhostHome: machineA.codexhostDir,
+        accountClient: machineA.accountClient,
+        backend,
+        onRolesChanged: () => {
+          // Simulate WebRoles / EventHub callback trying to schedule auto-sync during pull:
+          engineA.scheduleAutoSync(10);
+        },
+      });
+      const origPut = backend.put.bind(backend);
+      backend.put = async (key, body, contentType, ifMatch) => {
+        if (key === "v1/roles.json") putCallsOnRoles += 1;
+        return origPut(key, body, contentType, ifMatch);
+      };
+
+      // Debounce: 3 rapid calls result in only 1 upload
+      engineA.scheduleAutoSync(30);
+      engineA.scheduleAutoSync(30);
+      engineA.scheduleAutoSync(30);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(putCallsOnRoles, 1);
+
+      // Machine B pushes a newer role; Machine A pulls it and invokes onRolesChanged -> must NOT loop
+      const rolesDirB = join(machineB.codexhostDir, "roles");
+      mkdirSync(rolesDirB, { recursive: true });
+      writeFileSync(
+        join(rolesDirB, "planner.md"),
+        [
+          "---",
+          "name: Planner",
+          "description: Plans",
+          "avatar: builtin:architect-otter",
+          "accentColor: sage",
+          "harnessId: codex",
+          "updatedAt: 2026-12-25T02:00:00.000Z",
+          "---",
+          "",
+          "Plan cleanly.",
+        ].join("\n"),
+      );
+      const engineB = new CloudSyncEngine({
+        data: machineB.data,
+        codexhostHome: machineB.codexhostDir,
+        accountClient: machineB.accountClient,
+        backend,
+      });
+      await engineB.runNow();
+
+      const putsBeforePull = putCallsOnRoles;
+      await engineA.runNow();
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(putCallsOnRoles, putsBeforePull);
+
+      // Disabled syncConfig or stop() prevents scheduled sync
+      engineA.setConfig({ enabled: false });
+      engineA.scheduleAutoSync(10);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(putCallsOnRoles, putsBeforePull);
+
+      engineA.setConfig({ enabled: true });
+      engineA.scheduleAutoSync(40);
+      engineA.stop();
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(putCallsOnRoles, putsBeforePull);
+
+      // WebRoles invokes onLocalRolesChanged on local role save
+      let localRoleEdits = 0;
+      const rpc = new RpcRegistry();
+      const events = new EventHub(machineA.webDir);
+      const webRoles = new WebRoles(
+        {
+          request: async () => ({
+            role: {
+              slug: "helper",
+              name: "Helper",
+              description: "Helps",
+              avatar: "builtin:pm-otter",
+              accentColor: "mist",
+              harnessId: "codex",
+              instructions: "Help out.",
+              updatedAt: "2026-12-25T03:00:00.000Z",
+            },
+          }),
+        },
+        events,
+        undefined,
+        () => {
+          localRoleEdits += 1;
+        },
+      );
+      webRoles.register(rpc);
+      const saveResult = await rpc.dispatch(ROLES_SAVE_METHOD, {
+        args: {
+          name: "Helper",
+          description: "Helps",
+          avatar: "builtin:pm-otter",
+          accentColor: "mist",
+          harnessId: "codex",
+          instructions: "Help out.",
+        },
+      });
+      assert.equal(saveResult.ok, true);
+      assert.equal(localRoleEdits, 1);
+      webRoles.close();
     } finally {
       machineA.cleanup();
       machineB.cleanup();

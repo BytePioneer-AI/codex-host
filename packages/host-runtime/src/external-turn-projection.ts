@@ -1,3 +1,4 @@
+import type { StoredThreadRecordV1, StoredTurnMappingV1 } from "@codexhost/mapping-store";
 import type { HostEvent } from "@codexhost/harness-adapter";
 import {
   CodexTurnProjector,
@@ -15,7 +16,12 @@ import {
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 import type { ExternalThreadQueue } from "./external-thread-queue.js";
-import type { ExternalThreadRepository, FailedTurn } from "./external-thread-repository.js";
+import {
+  externalThreadValue,
+  type ExternalThreadRepository,
+  type FailedTurn,
+} from "./external-thread-repository.js";
+import { ownTurns } from "./external-thread-side-chat.js";
 import type { ExternalTurnSteering } from "./external-turn-steering.js";
 
 export interface ProjectedTurn {
@@ -149,6 +155,99 @@ export function withFailedTurns(
     insertedAfter.set(failure.afterTurnId, failure.hostTurnId);
   }
   return turns;
+}
+
+export type HostFailedTurnStatus = "none" | "unconfirmed" | "prunable";
+
+/** Retain only live user/assistant message Items when recording a failed Turn in memory. */
+export function liveFailedTurnItems(turn: JsonObject): JsonObject[] {
+  return Array.isArray(turn.items)
+    ? turn.items.filter(
+        (item): item is JsonObject =>
+          isJsonObject(item) && (item.type === "userMessage" || item.type === "agentMessage"),
+      )
+    : [];
+}
+
+/** Merge durable and live failed Turns in order even if a live store write failed. */
+export function orderedFailedTurns(
+  record: StoredThreadRecordV1,
+  live: ReadonlyMap<string, LiveFailedTurn> | undefined,
+): FailedTurn[] {
+  const durable = record.failedTurns ?? [];
+  if (!live?.size) return durable;
+  return [
+    ...durable.filter(({ hostTurnId }) => !live.has(hostTurnId)),
+    ...Array.from(live.values(), ({ failure }) => failure),
+  ];
+}
+
+/** Classify whether a Turn is a known Host failure and whether its native identity is still pending. */
+export function classifyHostFailedTurn(
+  record: StoredThreadRecordV1,
+  live: ReadonlyMap<string, LiveFailedTurn> | undefined,
+  turnId: string,
+): HostFailedTurnStatus {
+  const liveEntry = live?.get(turnId);
+  const storedEntry = record.failedTurns?.find(({ hostTurnId }) => hostTurnId === turnId);
+  if (!liveEntry && !storedEntry) return "none";
+  if (
+    liveEntry?.failure.submissionId ||
+    record.failedTurnSubmissions?.[turnId as HostTurnId] !== undefined
+  ) {
+    return "unconfirmed";
+  }
+  return "prunable";
+}
+
+/** Drop undone or explicitly removed live failures and refresh retained nativeTurnRef links. */
+export function pruneLiveFailures(
+  live: Map<string, LiveFailedTurn> | undefined,
+  previousMappings: readonly StoredTurnMappingV1[],
+  retainedMappings: readonly StoredTurnMappingV1[],
+  extraRemovedIds?: ReadonlySet<string>,
+): void {
+  if (!live) return;
+  const undone = new Set<string>(
+    previousMappings.slice(retainedMappings.length).map(({ hostTurnId }) => hostTurnId),
+  );
+  for (const [id, entry] of live) {
+    const { afterTurnId } = entry.failure;
+    if (extraRemovedIds?.has(id) || undone.has(id) || (afterTurnId && undone.has(afterTurnId))) {
+      live.delete(id);
+    } else {
+      entry.failure = {
+        ...entry.failure,
+        nativeTurnRef: retainedMappings.find(({ hostTurnId }) => hostTurnId === id)?.nativeTurnRef,
+      };
+    }
+  }
+}
+
+/** Update in-memory Thread state after pruning Host-only failed Turns. */
+export function applyHostFailedTurnPrune(
+  current: ExternalThread,
+  record: StoredThreadRecordV1,
+  live: Map<string, LiveFailedTurn> | undefined,
+  removeFailedTurnIds: ReadonlySet<string>,
+  running: boolean,
+): JsonObject {
+  pruneLiveFailures(live, current.record.turnMappings, record.turnMappings, removeFailedTurnIds);
+  const turns = current.turns.filter(
+    (turn) => typeof turn.id !== "string" || !removeFailedTurnIds.has(turn.id),
+  );
+  if (current.projectedTerminalTurnId && removeFailedTurnIds.has(current.projectedTerminalTurnId)) {
+    current.projectedTerminalTurnId = null;
+  }
+  current.record = record;
+  current.turns = turns;
+  current.thread = externalThreadValue({
+    record,
+    turns: ownTurns(record, turns),
+    sessionId: current.sessionId,
+    running,
+  });
+  return current.thread;
 }
 
 /** Harness events that belong to one Turn, as opposed to Session, usage and subagent events. */

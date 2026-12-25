@@ -52,6 +52,7 @@ import {
   type TurnMappingsCacheOptions,
   type TurnMappingsCacheStats,
 } from "./turn-mappings-cache.js";
+import { failuresBeforeRollback, removeUnmappedFailedTurns } from "./failed-turns.js";
 import { withoutUrlCredentials } from "./url-credentials.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
@@ -67,6 +68,7 @@ import {
   type FindRecentDelegationInput,
   type InjectedTurnPrefix,
   type RebindSubagentSessionInput,
+  type RemoveFailedTurnsInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
   type StoredDelegationRecordV1,
@@ -235,27 +237,6 @@ function sameTurns(left: StoredTurnMappingV1[], right: StoredTurnMappingV1[]): b
       );
     })
   );
-}
-
-function failuresBeforeRollback(
-  record: StoredThreadRecordV1,
-  retained: StoredTurnMappingV1[],
-): StoredThreadRecordV1["failedTurns"] {
-  if (!record.failedTurns) return;
-  const undone = new Set(
-    record.turnMappings.slice(retained.length).map(({ hostTurnId }) => hostTurnId),
-  );
-  const kept = record.failedTurns
-    .filter(
-      ({ hostTurnId, afterTurnId }) =>
-        !undone.has(hostTurnId) && (afterTurnId === undefined || !undone.has(afterTurnId)),
-    )
-    .map((failure) => ({
-      ...failure,
-      nativeTurnRef: retained.find(({ hostTurnId }) => hostTurnId === failure.hostTurnId)
-        ?.nativeTurnRef,
-    }));
-  return kept.length ? kept : undefined;
 }
 
 function retainedTurnTimes(
@@ -1018,7 +999,7 @@ export class MappingStore {
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
         forkSource: input.forkSource,
-        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+        ...failuresBeforeRollback(current, input.turnMappings),
       };
     });
   }
@@ -1068,7 +1049,7 @@ export class MappingStore {
         ...current,
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
-        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+        ...failuresBeforeRollback(current, input.turnMappings, input.removeFailedTurnIds),
       };
     });
   }
@@ -1096,7 +1077,7 @@ export class MappingStore {
         ...current,
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
-        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+        ...failuresBeforeRollback(current, input.turnMappings, input.removeFailedTurnIds),
       };
     });
   }
@@ -1484,6 +1465,16 @@ export class MappingStore {
           : {}),
       };
     });
+  }
+
+  async removeFailedTurns(input: RemoveFailedTurnsInput): Promise<StoredThreadRecordV1> {
+    return this.#update(input.hostThreadId, (current) =>
+      removeUnmappedFailedTurns(
+        current,
+        input,
+        (message) => new MappingStoreError("MAPPING_CONFLICT", message),
+      ),
+    );
   }
 
   /** Rekey only confirmed Antigravity foreground boundaries, without replacing Host identities. */

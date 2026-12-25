@@ -19,6 +19,7 @@ import {
   type InjectedTurnPrefix,
   type ListScheduleRunsOptions,
   type RebindSubagentSessionInput,
+  type RemoveFailedTurnsInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
   type ReplaceReadySessionPrefixInput,
@@ -133,6 +134,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     batch?: UpsertTurnMappingsMetadataBatch,
   ): Promise<StoredThreadRecordV1>;
   saveFailedTurn: MappingStore["saveFailedTurn"];
+  removeFailedTurns?(input: RemoveFailedTurnsInput): Promise<StoredThreadRecordV1>;
   repairAntigravityTurnMappings: MappingStore["repairAntigravityTurnMappings"];
   reconcileTurnMappings(
     hostThreadId: HostThreadId,
@@ -806,6 +808,25 @@ export class ExternalThreadRepository {
     return this.store.saveFailedTurn(record.hostThreadId, failure, submissionId);
   }
 
+  async removeFailedTurns(
+    current: StoredThreadRecordV1,
+    hostTurnIds: readonly HostTurnId[],
+  ): Promise<StoredThreadRecordV1> {
+    if (hostTurnIds.length === 0) return current;
+    const removeIds = new Set<string>(hostTurnIds);
+    if (!this.store.removeFailedTurns) {
+      if (current.failedTurns?.some(({ hostTurnId }) => removeIds.has(hostTurnId))) {
+        throw new Error("Mapping store does not support removing failed Turns");
+      }
+      return current;
+    }
+    return this.store.removeFailedTurns({
+      hostThreadId: current.hostThreadId,
+      expectedRevision: current.revision,
+      hostTurnIds,
+    });
+  }
+
   async commitDerivedSnapshot(
     record: StoredThreadRecordV1,
     nativeSessionRef: NativeSessionRef,
@@ -833,6 +854,33 @@ export class ExternalThreadRepository {
     const committed = await this.commitNative(record.hostThreadId, nativeSessionRef, mappings);
     const nextRecord = await this.#syncTurnTimes(committed, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot);
+  }
+
+  #mapRollbackTurnMappings(
+    current: StoredThreadRecordV1,
+    nativeSessionRef: NativeSessionRef,
+    snapshot: HostThreadSnapshot,
+    errorMessage: string,
+  ): StoredTurnMappingV1[] {
+    return snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
+      const previous = current.turnMappings[index];
+      if (
+        !previous ||
+        turn.nativeTurnRef.harnessId !== current.harnessId ||
+        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
+        (turn.checkpoint &&
+          (turn.checkpoint.harnessId !== current.harnessId ||
+            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
+      ) {
+        throw new Error(errorMessage);
+      }
+      return {
+        hostTurnId: previous.hostTurnId,
+        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
+        nativeTurnRef: turn.nativeTurnRef,
+        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+      };
+    });
   }
 
   async commitForkRollback(
@@ -876,25 +924,12 @@ export class ExternalThreadRepository {
       throw new Error("External rollback did not create a distinct Native Session");
     }
 
-    const mappings = snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
-      const previous = derived.turnMappings[index];
-      if (
-        !previous ||
-        turn.nativeTurnRef.harnessId !== derived.harnessId ||
-        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
-        (turn.checkpoint &&
-          (turn.checkpoint.harnessId !== derived.harnessId ||
-            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
-      ) {
-        throw new Error("External rollback Snapshot identity is invalid");
-      }
-      return {
-        hostTurnId: previous.hostTurnId,
-        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
-        nativeTurnRef: turn.nativeTurnRef,
-        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-      };
-    });
+    const mappings = this.#mapRollbackTurnMappings(
+      derived,
+      nativeSessionRef,
+      snapshot,
+      "External rollback Snapshot identity is invalid",
+    );
     const replaced = await this.store.replaceReadySession({
       hostThreadId: derived.hostThreadId,
       expectedRevision: derived.revision,
@@ -910,45 +945,11 @@ export class ExternalThreadRepository {
     return this.#projectSnapshot(nextRecord, snapshot, derived);
   }
 
-  async commitLastTurnRollback(
+  async #finishRollbackReplacement(
     current: StoredThreadRecordV1,
-    nativeSessionRef: NativeSessionRef,
+    replaced: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
   ): Promise<AlignedExternalSnapshot> {
-    if (
-      current.state !== "ready" ||
-      !current.nativeSessionRef ||
-      nativeSessionRef.harnessId !== current.harnessId ||
-      snapshot.turns.length !== current.turnMappings.length - 1
-    ) {
-      throw new Error("Last-Turn rollback is not an exact ready Session replacement");
-    }
-    const mappings = snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
-      const previous = current.turnMappings[index];
-      if (
-        !previous ||
-        turn.nativeTurnRef.harnessId !== current.harnessId ||
-        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
-        (turn.checkpoint &&
-          (turn.checkpoint.harnessId !== current.harnessId ||
-            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
-      ) {
-        throw new Error("Last-Turn rollback Snapshot identity is invalid");
-      }
-      return {
-        hostTurnId: previous.hostTurnId,
-        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
-        nativeTurnRef: turn.nativeTurnRef,
-        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-      };
-    });
-    const replaced = await this.store.replaceReadySessionAfterLastTurn({
-      hostThreadId: current.hostThreadId,
-      expectedRevision: current.revision,
-      expectedNativeSessionRef: current.nativeSessionRef,
-      nativeSessionRef,
-      turnMappings: mappings,
-    });
     const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
     const projection = await projectExternalSnapshot(
       this.store,
@@ -968,11 +969,43 @@ export class ExternalThreadRepository {
     };
   }
 
+  async commitLastTurnRollback(
+    current: StoredThreadRecordV1,
+    nativeSessionRef: NativeSessionRef,
+    snapshot: HostThreadSnapshot,
+    removeFailedTurnIds?: readonly HostTurnId[],
+  ): Promise<AlignedExternalSnapshot> {
+    if (
+      current.state !== "ready" ||
+      !current.nativeSessionRef ||
+      nativeSessionRef.harnessId !== current.harnessId ||
+      snapshot.turns.length !== current.turnMappings.length - 1
+    ) {
+      throw new Error("Last-Turn rollback is not an exact ready Session replacement");
+    }
+    const mappings = this.#mapRollbackTurnMappings(
+      current,
+      nativeSessionRef,
+      snapshot,
+      "Last-Turn rollback Snapshot identity is invalid",
+    );
+    const replaced = await this.store.replaceReadySessionAfterLastTurn({
+      hostThreadId: current.hostThreadId,
+      expectedRevision: current.revision,
+      expectedNativeSessionRef: current.nativeSessionRef,
+      nativeSessionRef,
+      turnMappings: mappings,
+      ...(removeFailedTurnIds?.length ? { removeFailedTurnIds } : {}),
+    });
+    return this.#finishRollbackReplacement(current, replaced, snapshot);
+  }
+
   async commitTurnPrefixRollback(
     current: StoredThreadRecordV1,
     nativeSessionRef: NativeSessionRef,
     snapshot: HostThreadSnapshot,
     expectedRetainedCount: number,
+    removeFailedTurnIds?: readonly HostTurnId[],
   ): Promise<AlignedExternalSnapshot> {
     if (
       current.state !== "ready" ||
@@ -984,25 +1017,12 @@ export class ExternalThreadRepository {
     ) {
       throw new Error("Prefix rollback is not an exact ready Session replacement");
     }
-    const mappings = snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
-      const previous = current.turnMappings[index];
-      if (
-        !previous ||
-        turn.nativeTurnRef.harnessId !== current.harnessId ||
-        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
-        (turn.checkpoint &&
-          (turn.checkpoint.harnessId !== current.harnessId ||
-            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
-      ) {
-        throw new Error("Prefix rollback Snapshot identity is invalid");
-      }
-      return {
-        hostTurnId: previous.hostTurnId,
-        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
-        nativeTurnRef: turn.nativeTurnRef,
-        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-      };
-    });
+    const mappings = this.#mapRollbackTurnMappings(
+      current,
+      nativeSessionRef,
+      snapshot,
+      "Prefix rollback Snapshot identity is invalid",
+    );
     const replacePrefix = this.store.replaceReadySessionPrefix
       ? this.store.replaceReadySessionPrefix.bind(this.store)
       : expectedRetainedCount === current.turnMappings.length - 1
@@ -1017,24 +1037,9 @@ export class ExternalThreadRepository {
       expectedNativeSessionRef: current.nativeSessionRef,
       nativeSessionRef,
       turnMappings: mappings,
+      ...(removeFailedTurnIds?.length ? { removeFailedTurnIds } : {}),
     });
-    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
-    const projection = await projectExternalSnapshot(
-      this.store,
-      nextRecord,
-      snapshot,
-      current,
-      this.onSubagentChanged,
-    );
-    return {
-      record: await this.#updatePreviewBestEffort(
-        nextRecord,
-        ownTurns(nextRecord, projection.turns),
-        true,
-        nextRecord.failedTurns ?? [],
-      ),
-      ...projection,
-    };
+    return this.#finishRollbackReplacement(current, replaced, snapshot);
   }
 
   async sessionTreeId(record: StoredThreadRecordV1): Promise<string> {

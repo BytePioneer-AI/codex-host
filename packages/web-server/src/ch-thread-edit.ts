@@ -11,6 +11,12 @@ export interface EditReceipt {
   message?: string;
 }
 
+function ensureSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return /[.!?。！？]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 /** Prevent overlapping edits/rewinds of one Thread; other operations keep their existing Host checks. */
 export class ChThreadEditing {
   private readonly busy: Set<string>;
@@ -77,12 +83,17 @@ export class ChThreadEditing {
       return { status: "accepted" };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const detail = ensureSentence(reason);
       return {
         status: reverted ? "reverted" : dispatched ? "unconfirmed" : "rejected",
         message: reverted
-          ? `Host confirmed the rollback, but did not confirm the rerun. ${reason} No automatic resend; check current history.`
+          ? detail
+            ? `Host confirmed the rollback, but did not confirm the rerun. ${detail} No automatic resend; check current history.`
+            : "Host confirmed the rollback, but did not confirm the rerun. No automatic resend; check current history."
           : dispatched
-            ? `Host did not confirm the edit. ${reason} No automatic resend; check current history.`
+            ? detail
+              ? `Host did not confirm the edit. ${detail} No automatic resend; check current history.`
+              : "Host did not confirm the edit. No automatic resend; check current history."
             : reason,
       };
     } finally {

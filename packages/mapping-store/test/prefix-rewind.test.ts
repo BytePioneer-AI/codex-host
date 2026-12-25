@@ -175,4 +175,92 @@ describe("MappingStore.replaceReadySessionPrefix", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("removes unmapped failedTurns with CAS checks and honors removeFailedTurnIds on prefix replacement", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-failed-turn-prune-"));
+    try {
+      const store = new MappingStore({ directory });
+      await store.initialize();
+      const hostThreadId = hostThreadIdSchema.parse("thread-failed-prune");
+      const originalRef = nativeSessionRefSchema.parse({
+        harnessId,
+        nativeSessionId: "session-orig",
+        formatVersion: 1,
+      });
+      await store.createProvisional({
+        hostThreadId,
+        createRequestId: "create-failed-prune",
+        harnessId,
+        cwd: "/repo",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+      await store.commitReady({
+        hostThreadId,
+        nativeSessionRef: originalRef,
+        turnMappings: [makeMapping("session-orig", 0), makeMapping("session-orig", 1)],
+      });
+      const failedMid = hostTurnIdSchema.parse("failed-mid");
+      const failedTail = hostTurnIdSchema.parse("failed-tail");
+      await store.saveFailedTurn(
+        hostThreadId,
+        {
+          hostTurnId: failedMid,
+          afterTurnId: hostTurnIdSchema.parse("turn-0"),
+          error: "executionFailed",
+        },
+        "sub-mid",
+      );
+      const withTail = await store.saveFailedTurn(hostThreadId, {
+        hostTurnId: failedTail,
+        afterTurnId: hostTurnIdSchema.parse("turn-1"),
+        error: "executionFailed",
+      });
+
+      // Stale revision and mapped turn removals must fail closed.
+      await expect(
+        store.removeFailedTurns({
+          hostThreadId,
+          expectedRevision: withTail.revision - 1,
+          hostTurnIds: [failedTail],
+        }),
+      ).rejects.toThrow(/stale/i);
+      await expect(
+        store.removeFailedTurns({
+          hostThreadId,
+          expectedRevision: withTail.revision,
+          hostTurnIds: [hostTurnIdSchema.parse("turn-1")],
+        }),
+      ).rejects.toThrow(/Native history/i);
+
+      const prunedTail = await store.removeFailedTurns({
+        hostThreadId,
+        expectedRevision: withTail.revision,
+        hostTurnIds: [failedTail],
+      });
+      expect(prunedTail.failedTurns?.map((f) => f.hostTurnId)).toEqual([failedMid]);
+      expect(prunedTail.turnMappings.map((m) => m.hostTurnId)).toEqual(["turn-0", "turn-1"]);
+
+      // Rewinding to failedMid drops both turn-1 and failedMid (whose afterTurnId is retained turn-0).
+      const rewoundRef = nativeSessionRefSchema.parse({
+        harnessId,
+        nativeSessionId: "session-after-mid",
+        formatVersion: 1,
+      });
+      const rewound = await store.replaceReadySessionPrefix({
+        hostThreadId,
+        expectedRevision: prunedTail.revision,
+        expectedNativeSessionRef: originalRef,
+        nativeSessionRef: rewoundRef,
+        turnMappings: [makeMapping("session-after-mid", 0)],
+        removeFailedTurnIds: [failedMid],
+      });
+      expect(rewound.turnMappings.map((m) => m.hostTurnId)).toEqual(["turn-0"]);
+      expect(rewound.failedTurns).toBeUndefined();
+      expect(rewound.failedTurnSubmissions).toBeUndefined();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

@@ -58,9 +58,19 @@ export interface MainPreloadLocationLike {
   pathname: string;
 }
 
+export interface MainPreloadPerformanceMemoryLike {
+  readonly usedJSHeapSize?: unknown;
+}
+
+export interface MainPreloadPerformanceLike {
+  readonly now?: () => number;
+  readonly memory?: MainPreloadPerformanceMemoryLike;
+}
+
 export interface MainPreloadWindowLike {
   readonly top: unknown;
   readonly location: MainPreloadLocationLike;
+  readonly performance?: MainPreloadPerformanceLike;
 }
 
 function generateRandomHex(bytesLength: number): string {
@@ -205,6 +215,23 @@ function normalizeOriginStrict(raw: string | null | undefined): string | null {
   }
 }
 
+function readJsHeapUsedKiB(targetWindow: MainPreloadWindowLike): number | null {
+  try {
+    const perf =
+      targetWindow.performance ??
+      (typeof globalThis.performance === "object" && globalThis.performance !== null
+        ? (globalThis.performance as { memory?: MainPreloadPerformanceMemoryLike })
+        : undefined);
+    const usedBytes = perf?.memory?.usedJSHeapSize;
+    if (typeof usedBytes !== "number" || !Number.isFinite(usedBytes) || usedBytes < 0) {
+      return null;
+    }
+    return Math.round(usedBytes / 1024);
+  } catch {
+    return null;
+  }
+}
+
 function registerTrustedRendererMemorySampler(
   deps: MainPreloadElectronDeps,
   targetWindow: MainPreloadWindowLike,
@@ -278,6 +305,10 @@ function registerTrustedRendererMemorySampler(
         }
         if (typeof info.shared === "number" && Number.isFinite(info.shared) && info.shared >= 0) {
           sample.shared = Math.round(info.shared);
+        }
+        const jsHeapUsedKiB = readJsHeapUsedKiB(targetWindow);
+        if (jsHeapUsedKiB !== null) {
+          sample.jsHeapUsedKiB = jsHeapUsedKiB;
         }
         lastReportedMs = now();
         await deps.ipcRenderer.invoke(`${IPC_CMD_PREFIX}memory_diagnostic_report`, { sample });

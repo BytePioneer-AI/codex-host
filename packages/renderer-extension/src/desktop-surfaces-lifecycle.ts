@@ -336,9 +336,8 @@ export interface DesktopSurfacesLifecycleOptions {
   getWorkspaceRoots(): readonly string[];
   openThread(threadId: HostThreadId, signal: AbortSignal): Promise<void>;
   openRoleDraft(role: AgentRole, signal: AbortSignal): Promise<void>;
-  onBeforeOpen?(): void;
-  /** Opens the CodexHost settings shell after a Main-pane surface closes. */
-  openSettings?(): void;
+  /** Settings shell: closes before a surface opens, and opens from a surface's header entry. */
+  settingsLifecycle?: { close(): void; openSettings?(): void };
   onRolesUpdated?(): void;
 }
 
@@ -2153,10 +2152,10 @@ export function installDesktopSurfacesLifecycle(
       close();
     },
     // A surface shows its settings entry only when the host can open settings.
-    ...(options.openSettings && {
+    ...(options.settingsLifecycle?.openSettings && {
       onOpenSettings(): void {
         close();
-        options.openSettings?.();
+        options.settingsLifecycle?.openSettings?.();
       },
     }),
   };
@@ -2176,7 +2175,7 @@ export function installDesktopSurfacesLifecycle(
       }
       return true;
     }
-    options.onBeforeOpen?.();
+    options.settingsLifecycle?.close();
     close();
     if (kind === "groups") removeReturnBanner();
 

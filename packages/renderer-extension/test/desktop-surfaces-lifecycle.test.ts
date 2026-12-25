@@ -91,7 +91,10 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       openRoleDraft: async () => undefined,
     } satisfies Parameters<typeof installDesktopSurfacesLifecycle>[1];
     const openSettings = vi.fn();
-    const lifecycle = installDesktopSurfacesLifecycle(window, { ...hostOptions, openSettings });
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      ...hostOptions,
+      settingsLifecycle: { close: vi.fn(), openSettings },
+    });
     lifecycle.open("roles");
     expect(lifecycle.activeKind).toBe("roles");
 
@@ -106,8 +109,10 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(openSettings).toHaveBeenCalledTimes(1);
     lifecycle.dispose();
 
-    installDesktopSurfacesLifecycle(window, hostOptions).open("roles");
+    const webLifecycle = installDesktopSurfacesLifecycle(window, hostOptions);
+    webLifecycle.open("roles");
     expect(capturedAdapters.at(-1)?.onOpenSettings).toBeUndefined();
+    webLifecycle.dispose();
   });
 
   it("defers Harness inspection until a surface subscribes, uses background priority, and streams ready Harnesses", async () => {
@@ -457,7 +462,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getWorkspaceRoots: () => ["/repo/a"],
       openThread,
       openRoleDraft,
-      onBeforeOpen,
+      settingsLifecycle: { close: onBeforeOpen },
     });
 
     // Roles rail trigger sits right before Settings, and Group Chats is prepended inside sidebar scroll.

@@ -1495,8 +1495,7 @@ export function installRendererBindingProbe(
     getWorkspaceRoots: () => [...draftWorkspaces.values()],
     openThread: (threadId, signal) => openLocalDesktopThread(threadId, signal),
     openRoleDraft: (role, signal) => openRoleDraft(role, signal),
-    onBeforeOpen: () => settingsLifecycle.close(),
-    openSettings: () => settingsLifecycle.openSettings(),
+    settingsLifecycle,
     onRolesUpdated: () => {
       void refreshPickerRoles();
     },

@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_DELETE_METHOD,
+  ACCOUNT_DEVICES_LIST_METHOD,
+  ACCOUNT_DEVICE_PAIR_APPROVE_METHOD,
+  ACCOUNT_DEVICE_PAIR_CANCEL_METHOD,
+  ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
+  ACCOUNT_DEVICE_PAIR_REJECT_METHOD,
+  ACCOUNT_DEVICE_PAIR_START_METHOD,
+  ACCOUNT_DEVICE_PAIR_STATUS_METHOD,
   ACCOUNT_LOGIN_CANCEL_METHOD,
   ACCOUNT_LOGIN_START_METHOD,
   ACCOUNT_LOGOUT_METHOD,
@@ -11,14 +18,19 @@ import {
   SYNC_STATUS_METHOD,
   accountApi,
   accountInitials,
+  dispatchDevicePairChangedEvent,
+  formatSasCode,
   formatSyncBytes,
   formatSyncUsage,
   isAccountRpcUnsupportedError,
+  normalizeAccountDevicesList,
   normalizeAccountStatus,
+  normalizeDevicePairStatus,
   normalizeLoginStartResult,
   normalizeSyncStatus,
   providerDisplayName,
   setAccountRpcTransport,
+  subscribeDevicePairChangedEvent,
   syncUsagePercent,
 } from "../src/client/account-api.ts";
 
@@ -286,6 +298,249 @@ describe("account-api", () => {
       expect(providerDisplayName("apple")).toBe("Apple");
       expect(providerDisplayName("google")).toBe("Google");
       expect(providerDisplayName("custom")).toBe("Custom");
+    });
+  });
+
+  describe("same-account devices & pairing", () => {
+    it("normalizes devices list and respects explicit supported: false", () => {
+      const unsupported = normalizeAccountDevicesList({
+        supported: false,
+        selfDeviceId: "dev_self",
+        devices: [{ deviceId: "dev_1", name: "MacBook" }],
+      });
+      expect(unsupported).toEqual({
+        supported: false,
+        selfDeviceId: "dev_self",
+        devices: [],
+      });
+
+      const list = normalizeAccountDevicesList({
+        supported: true,
+        selfDeviceId: "dev_self",
+        devices: [
+          {
+            deviceId: "dev_self",
+            name: "Work Mac",
+            platform: "darwin",
+            appVersion: "0.9.0",
+            online: true,
+            shareable: true,
+            lastSeenAt: 1_766_600_000,
+            paired: false,
+            isSelf: true,
+          },
+          {
+            deviceId: "dev_other",
+            name: "Home Linux",
+            platform: "linux",
+            online: true,
+            shareable: false,
+            lastSeenAt: 1_766_600_120_000,
+            paired: true,
+            pairedPeerId: "peer_home",
+            isSelf: false,
+          },
+          { name: "Missing ID" },
+        ],
+      });
+
+      expect(list).toEqual({
+        supported: true,
+        selfDeviceId: "dev_self",
+        devices: [
+          {
+            deviceId: "dev_self",
+            name: "Work Mac",
+            platform: "darwin",
+            appVersion: "0.9.0",
+            online: true,
+            shareable: true,
+            lastSeenAt: 1_766_600_000_000,
+            paired: false,
+            isSelf: true,
+          },
+          {
+            deviceId: "dev_other",
+            name: "Home Linux",
+            platform: "linux",
+            online: true,
+            shareable: false,
+            lastSeenAt: 1_766_600_120_000,
+            paired: true,
+            pairedPeerId: "peer_home",
+            isSelf: false,
+          },
+        ],
+      });
+    });
+
+    it("normalizes outgoing and incoming device pairing payloads and formats 6-digit SAS codes", () => {
+      expect(formatSasCode("482-917")).toBe("482 917");
+      expect(formatSasCode("482917")).toBe("482 917");
+      expect(formatSasCode(" 482 917 ")).toBe("482 917");
+      expect(formatSasCode(null)).toBe("");
+
+      const pairStatus = normalizeDevicePairStatus({
+        outgoing: {
+          requestId: "req_out",
+          targetDeviceId: "dev_b",
+          targetName: "Studio Mac",
+          targetPlatform: "darwin",
+          status: "verifying",
+          sasCode: "482-917",
+          bidirectional: true,
+          expiresAt: 1_766_600_180,
+        },
+        incoming: [
+          {
+            requestId: "req_in",
+            fromDeviceId: "dev_c",
+            fromName: "Windows Desktop",
+            fromPlatform: "win32",
+            status: "verifying",
+            sasCode: "193847",
+            expiresAt: 1_766_600_180_000,
+          },
+        ],
+      });
+
+      expect(pairStatus).toEqual({
+        outgoing: {
+          requestId: "req_out",
+          targetDeviceId: "dev_b",
+          targetName: "Studio Mac",
+          targetPlatform: "darwin",
+          status: "verifying",
+          sasCode: "482-917",
+          bidirectional: true,
+          expiresAt: 1_766_600_180_000,
+        },
+        incoming: [
+          {
+            requestId: "req_in",
+            fromDeviceId: "dev_c",
+            fromName: "Windows Desktop",
+            fromPlatform: "win32",
+            status: "verifying",
+            sasCode: "193847",
+            expiresAt: 1_766_600_180_000,
+          },
+        ],
+      });
+    });
+
+    it("degrades listDevices, devicePairStatus, devicePairCancel, and devicePairReject on older servers", async () => {
+      for (const error of [
+        new AccountApiError("No handler", "gateway/not-found"),
+        new AccountApiError("Method not found", "method_not_found", undefined, -32601),
+        new AccountApiError("Not found", "http", 404),
+        new AccountApiError("Not implemented", "http", 501),
+      ]) {
+        setAccountRpcTransport(async () => {
+          throw error;
+        });
+
+        await expect(accountApi.listDevices()).resolves.toEqual({
+          supported: false,
+          selfDeviceId: "",
+          devices: [],
+        });
+        await expect(accountApi.devicePairStatus()).resolves.toEqual({
+          outgoing: null,
+          incoming: [],
+        });
+        await expect(accountApi.devicePairCancel("req_1")).resolves.toEqual({ ok: true });
+        await expect(accountApi.devicePairReject("req_1")).resolves.toEqual({ ok: true });
+      }
+    });
+
+    it("dispatches all 6 device discovery & pairing RPC methods with expected payloads", async () => {
+      const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+      setAccountRpcTransport(
+        async <T>(method: string, args: Record<string, unknown>): Promise<T> => {
+          calls.push({ method, args });
+          if (method === ACCOUNT_DEVICES_LIST_METHOD) {
+            return { supported: true, selfDeviceId: "dev_self", devices: [] } as T;
+          }
+          if (method === ACCOUNT_DEVICE_PAIR_STATUS_METHOD) {
+            return { outgoing: null, incoming: [] } as T;
+          }
+          if (method === ACCOUNT_DEVICE_PAIR_START_METHOD) {
+            return {
+              requestId: "req_start",
+              targetDeviceId: "dev_target",
+              targetName: "Target Mac",
+              targetPlatform: "darwin",
+              status: "pending",
+              sasCode: null,
+              expiresAt: 1_766_600_180_000,
+            } as T;
+          }
+          if (method === ACCOUNT_DEVICE_PAIR_APPROVE_METHOD) {
+            return { ok: true, status: "completed", bidirectional: true } as T;
+          }
+          return { ok: true } as T;
+        },
+      );
+
+      const list = await accountApi.listDevices();
+      expect(list).toEqual({ supported: true, selfDeviceId: "dev_self", devices: [] });
+
+      const pairStatus = await accountApi.devicePairStatus();
+      expect(pairStatus).toEqual({ outgoing: null, incoming: [] });
+
+      const started = await accountApi.devicePairStart("dev_target");
+      expect(started.requestId).toBe("req_start");
+      expect(started.status).toBe("pending");
+
+      await expect(accountApi.devicePairCancel("req_start")).resolves.toEqual({ ok: true });
+
+      const approved = await accountApi.devicePairApprove("req_in");
+      expect(approved).toEqual({ ok: true, status: "completed", bidirectional: true });
+
+      await expect(accountApi.devicePairReject("req_in")).resolves.toEqual({ ok: true });
+
+      expect(calls).toEqual([
+        { method: ACCOUNT_DEVICES_LIST_METHOD, args: {} },
+        { method: ACCOUNT_DEVICE_PAIR_STATUS_METHOD, args: {} },
+        { method: ACCOUNT_DEVICE_PAIR_START_METHOD, args: { targetDeviceId: "dev_target" } },
+        { method: ACCOUNT_DEVICE_PAIR_CANCEL_METHOD, args: { requestId: "req_start" } },
+        { method: ACCOUNT_DEVICE_PAIR_APPROVE_METHOD, args: { requestId: "req_in" } },
+        { method: ACCOUNT_DEVICE_PAIR_REJECT_METHOD, args: { requestId: "req_in" } },
+      ]);
+      expect(ACCOUNT_DEVICE_PAIR_CHANGED_EVENT).toBe("codexhost/account/device-pair-changed");
+    });
+
+    it("bridges device-pair-changed updates through browser CustomEvent listeners", () => {
+      const target = new EventTarget();
+      const origWindow = globalThis.window;
+      vi.stubGlobal("window", target);
+      try {
+        const received: unknown[] = [];
+        const unsubscribe = subscribeDevicePairChangedEvent((status) => {
+          received.push(status);
+        });
+        const payload = normalizeDevicePairStatus({
+          outgoing: null,
+          incoming: [
+            {
+              requestId: "req_evt",
+              fromDeviceId: "dev_from",
+              fromName: "From Mac",
+              fromPlatform: "darwin",
+              status: "verifying",
+              sasCode: "654321",
+              expiresAt: 1_766_600_180_000,
+            },
+          ],
+        });
+        dispatchDevicePairChangedEvent(payload);
+        unsubscribe();
+        dispatchDevicePairChangedEvent({ outgoing: null, incoming: [] });
+        expect(received).toEqual([payload]);
+      } finally {
+        vi.stubGlobal("window", origWindow);
+      }
     });
   });
 });

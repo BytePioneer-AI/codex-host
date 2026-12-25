@@ -16,6 +16,16 @@ export const SYNC_STATUS_METHOD = "codexhost/sync/status";
 export const SYNC_SET_CONFIG_METHOD = "codexhost/sync/setConfig";
 export const SYNC_RUN_NOW_METHOD = "codexhost/sync/runNow";
 
+export const ACCOUNT_DEVICES_LIST_METHOD = "codexhost/account/devices/list";
+export const ACCOUNT_DEVICE_PAIR_STATUS_METHOD = "codexhost/account/devices/pair-status";
+export const ACCOUNT_DEVICE_PAIR_START_METHOD = "codexhost/account/devices/pair-start";
+export const ACCOUNT_DEVICE_PAIR_CANCEL_METHOD = "codexhost/account/devices/pair-cancel";
+export const ACCOUNT_DEVICE_PAIR_APPROVE_METHOD = "codexhost/account/devices/pair-approve";
+export const ACCOUNT_DEVICE_PAIR_REJECT_METHOD = "codexhost/account/devices/pair-reject";
+export const ACCOUNT_DEVICE_PAIR_CHANGED_EVENT = "codexhost/account/device-pair-changed";
+export const ACCOUNT_DEVICE_PAIR_UPDATED_BROWSER_EVENT = "codexhost:account-device-pair-changed";
+export const ACCOUNT_AUTH_UPDATED_BROWSER_EVENT = "codexhost:account-auth-updated";
+
 export type AccountAuthState = "signed-out" | "signing-in" | "signed-in";
 
 export type AccountOAuthProvider = "github" | "apple" | "google" | (string & {});
@@ -82,6 +92,65 @@ export interface SyncStatus {
 export interface SyncSetConfigParams {
   readonly enabled?: boolean | undefined;
   readonly domains?: Partial<SyncDomainsConfig> | undefined;
+}
+
+export interface AccountDeviceView {
+  readonly deviceId: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly appVersion?: string | undefined;
+  readonly online: boolean;
+  readonly shareable: boolean;
+  readonly lastSeenAt: number;
+  readonly paired: boolean;
+  readonly pairedPeerId?: string | undefined;
+  readonly isSelf: boolean;
+}
+
+export interface AccountDevicesListResult {
+  readonly supported: boolean;
+  readonly selfDeviceId: string;
+  readonly devices: readonly AccountDeviceView[];
+}
+
+export type DevicePairStatusPhase =
+  "pending" | "verifying" | "approved" | "completed" | "rejected" | "expired" | "failed";
+
+export type IncomingDevicePairStatusPhase = Exclude<DevicePairStatusPhase, "pending">;
+
+export interface OutgoingDevicePairView {
+  readonly requestId: string;
+  readonly targetDeviceId: string;
+  readonly targetName: string;
+  readonly targetPlatform: string;
+  readonly status: DevicePairStatusPhase;
+  readonly sasCode: string | null;
+  readonly bidirectional?: boolean | undefined;
+  readonly error?: string | null | undefined;
+  readonly expiresAt: number;
+}
+
+export interface IncomingDevicePairView {
+  readonly requestId: string;
+  readonly fromDeviceId: string;
+  readonly fromName: string;
+  readonly fromPlatform: string;
+  readonly status: IncomingDevicePairStatusPhase;
+  readonly sasCode: string;
+  readonly bidirectional?: boolean | undefined;
+  readonly error?: string | null | undefined;
+  readonly expiresAt: number;
+}
+
+export interface DevicePairStatus {
+  readonly outgoing: OutgoingDevicePairView | null;
+  readonly incoming: readonly IncomingDevicePairView[];
+}
+
+export interface DevicePairApproveResult {
+  readonly ok: true;
+  readonly status: "approved" | "completed";
+  readonly bidirectional: boolean;
 }
 
 export interface AccountRpcCallOptions {
@@ -169,6 +238,21 @@ export function createUnsupportedSyncStatus(): SyncStatus {
     lastSyncedAt: null,
     lastError: null,
     usage: null,
+  };
+}
+
+export function createUnsupportedAccountDevicesList(): AccountDevicesListResult {
+  return {
+    supported: false,
+    selfDeviceId: "",
+    devices: [],
+  };
+}
+
+export function createEmptyDevicePairStatus(): DevicePairStatus {
+  return {
+    outgoing: null,
+    incoming: [],
   };
 }
 
@@ -348,6 +432,190 @@ export function normalizeSyncStatus(raw: unknown): SyncStatus {
     lastSyncedAt: readTimestampMs(rec.lastSyncedAt),
     lastError: readString(rec.lastError),
     usage: normalizeSyncUsage(rec.usage),
+  };
+}
+
+const VALID_PAIR_PHASES = new Set<DevicePairStatusPhase>([
+  "pending",
+  "verifying",
+  "approved",
+  "completed",
+  "rejected",
+  "expired",
+  "failed",
+]);
+
+const VALID_INCOMING_PAIR_PHASES = new Set<IncomingDevicePairStatusPhase>([
+  "verifying",
+  "approved",
+  "completed",
+  "rejected",
+  "expired",
+  "failed",
+]);
+
+export function normalizeAccountDevice(raw: unknown): AccountDeviceView | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  const deviceId = readString(rec.deviceId);
+  if (deviceId === null) return null;
+  const name = readString(rec.name) ?? deviceId;
+  const platform = readString(rec.platform) ?? "unknown";
+  const appVersion = readString(rec.appVersion);
+  const pairedPeerId = readString(rec.pairedPeerId);
+  return {
+    deviceId,
+    name,
+    platform,
+    ...(appVersion !== null ? { appVersion } : {}),
+    online: rec.online === true,
+    shareable: rec.shareable !== false,
+    lastSeenAt: readTimestampMs(rec.lastSeenAt) ?? 0,
+    paired: rec.paired === true,
+    ...(pairedPeerId !== null ? { pairedPeerId } : {}),
+    isSelf: rec.isSelf === true,
+  };
+}
+
+export function normalizeAccountDevicesList(raw: unknown): AccountDevicesListResult {
+  const rec = asRecord(raw);
+  if (rec === null || rec.supported === false) {
+    return {
+      supported: false,
+      selfDeviceId: readString(rec?.selfDeviceId) ?? "",
+      devices: [],
+    };
+  }
+  const devices: AccountDeviceView[] = [];
+  if (Array.isArray(rec.devices)) {
+    for (const item of rec.devices) {
+      const normalized = normalizeAccountDevice(item);
+      if (normalized !== null) devices.push(normalized);
+    }
+  }
+  return {
+    supported: true,
+    selfDeviceId: readString(rec.selfDeviceId) ?? "",
+    devices,
+  };
+}
+
+export function normalizeOutgoingDevicePair(raw: unknown): OutgoingDevicePairView | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  const requestId = readString(rec.requestId);
+  const targetDeviceId = readString(rec.targetDeviceId);
+  if (requestId === null || targetDeviceId === null) return null;
+  const rawStatus = readString(rec.status);
+  const status: DevicePairStatusPhase =
+    rawStatus !== null && VALID_PAIR_PHASES.has(rawStatus as DevicePairStatusPhase)
+      ? (rawStatus as DevicePairStatusPhase)
+      : "pending";
+  const error = rec.error === undefined ? undefined : readString(rec.error);
+  return {
+    requestId,
+    targetDeviceId,
+    targetName: readString(rec.targetName) ?? targetDeviceId,
+    targetPlatform: readString(rec.targetPlatform) ?? "unknown",
+    status,
+    sasCode: readString(rec.sasCode),
+    ...(typeof rec.bidirectional === "boolean" ? { bidirectional: rec.bidirectional } : {}),
+    ...(error !== undefined ? { error } : {}),
+    expiresAt: readTimestampMs(rec.expiresAt) ?? 0,
+  };
+}
+
+export function normalizeIncomingDevicePair(raw: unknown): IncomingDevicePairView | null {
+  const rec = asRecord(raw);
+  if (rec === null) return null;
+  const requestId = readString(rec.requestId);
+  const fromDeviceId = readString(rec.fromDeviceId);
+  if (requestId === null || fromDeviceId === null) return null;
+  const rawStatus = readString(rec.status);
+  const status: IncomingDevicePairStatusPhase =
+    rawStatus !== null && VALID_INCOMING_PAIR_PHASES.has(rawStatus as IncomingDevicePairStatusPhase)
+      ? (rawStatus as IncomingDevicePairStatusPhase)
+      : "verifying";
+  const error = rec.error === undefined ? undefined : readString(rec.error);
+  return {
+    requestId,
+    fromDeviceId,
+    fromName: readString(rec.fromName) ?? fromDeviceId,
+    fromPlatform: readString(rec.fromPlatform) ?? "unknown",
+    status,
+    sasCode: readString(rec.sasCode) ?? "",
+    ...(typeof rec.bidirectional === "boolean" ? { bidirectional: rec.bidirectional } : {}),
+    ...(error !== undefined ? { error } : {}),
+    expiresAt: readTimestampMs(rec.expiresAt) ?? 0,
+  };
+}
+
+export function normalizeDevicePairStatus(raw: unknown): DevicePairStatus {
+  const rec = asRecord(raw);
+  if (rec === null) return createEmptyDevicePairStatus();
+  const incoming: IncomingDevicePairView[] = [];
+  if (Array.isArray(rec.incoming)) {
+    for (const item of rec.incoming) {
+      const normalized = normalizeIncomingDevicePair(item);
+      if (normalized !== null) incoming.push(normalized);
+    }
+  }
+  return {
+    outgoing: normalizeOutgoingDevicePair(rec.outgoing),
+    incoming,
+  };
+}
+
+/** Format a 6-digit SAS verification code as `XXX XXX` (e.g. `482 917`). */
+export function formatSasCode(sasCode: string | null | undefined): string {
+  const trimmed = sasCode?.trim() ?? "";
+  if (trimmed === "") return "";
+  const compact = trimmed.replace(/[\s-]+/gu, "");
+  if (/^\d{6}$/u.test(compact)) {
+    return `${compact.slice(0, 3)} ${compact.slice(3)}`;
+  }
+  return trimmed;
+}
+
+/** Broadcast a `codexhost/account/device-pair-changed` update across mounted UI listeners. */
+export function dispatchDevicePairChangedEvent(status: DevicePairStatus): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<DevicePairStatus>(ACCOUNT_DEVICE_PAIR_UPDATED_BROWSER_EVENT, {
+      detail: status,
+    }),
+  );
+}
+
+/** Subscribe to real-time device pairing updates bridged from Host events. */
+export function subscribeDevicePairChangedEvent(
+  listener: (status: DevicePairStatus) => void,
+): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<DevicePairStatus | undefined>).detail;
+    if (detail !== undefined) {
+      listener(detail);
+    }
+  };
+  window.addEventListener(ACCOUNT_DEVICE_PAIR_UPDATED_BROWSER_EVENT, handler);
+  return () => {
+    window.removeEventListener(ACCOUNT_DEVICE_PAIR_UPDATED_BROWSER_EVENT, handler);
+  };
+}
+
+/** Notify mounted account device cards when auth state changes (sign-in/out/delete). */
+export function dispatchAccountAuthUpdatedEvent(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(ACCOUNT_AUTH_UPDATED_BROWSER_EVENT));
+}
+
+export function subscribeAccountAuthUpdatedEvent(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const handler = () => listener();
+  window.addEventListener(ACCOUNT_AUTH_UPDATED_BROWSER_EVENT, handler);
+  return () => {
+    window.removeEventListener(ACCOUNT_AUTH_UPDATED_BROWSER_EVENT, handler);
   };
 }
 
@@ -633,5 +901,81 @@ export const accountApi = {
       applySyncedBrowserPreferences(rec.appliedBrowserPreferences);
     }
     return normalizeSyncStatus(raw);
+  },
+  listDevices: async (options?: AccountRpcCallOptions): Promise<AccountDevicesListResult> => {
+    try {
+      const raw = await activeTransport<unknown>(ACCOUNT_DEVICES_LIST_METHOD, {}, options);
+      return normalizeAccountDevicesList(raw);
+    } catch (error) {
+      if (isAccountRpcUnsupportedError(error)) return createUnsupportedAccountDevicesList();
+      throw error;
+    }
+  },
+  devicePairStatus: async (options?: AccountRpcCallOptions): Promise<DevicePairStatus> => {
+    try {
+      const raw = await activeTransport<unknown>(ACCOUNT_DEVICE_PAIR_STATUS_METHOD, {}, options);
+      return normalizeDevicePairStatus(raw);
+    } catch (error) {
+      if (isAccountRpcUnsupportedError(error)) return createEmptyDevicePairStatus();
+      throw error;
+    }
+  },
+  devicePairStart: async (
+    targetDeviceId: string,
+    options?: AccountRpcCallOptions,
+  ): Promise<OutgoingDevicePairView> => {
+    const raw = await activeTransport<unknown>(
+      ACCOUNT_DEVICE_PAIR_START_METHOD,
+      { targetDeviceId },
+      options,
+    );
+    const normalized = normalizeOutgoingDevicePair(raw);
+    if (normalized === null) {
+      throw new AccountApiError(
+        "Invalid device pair response: missing request metadata.",
+        "account/invalid-response",
+      );
+    }
+    return normalized;
+  },
+  devicePairCancel: async (
+    requestId: string,
+    options?: AccountRpcCallOptions,
+  ): Promise<{ ok: true }> => {
+    try {
+      await activeTransport<unknown>(ACCOUNT_DEVICE_PAIR_CANCEL_METHOD, { requestId }, options);
+      return { ok: true };
+    } catch (error) {
+      if (isAccountRpcUnsupportedError(error)) return { ok: true };
+      throw error;
+    }
+  },
+  devicePairApprove: async (
+    requestId: string,
+    options?: AccountRpcCallOptions,
+  ): Promise<DevicePairApproveResult> => {
+    const raw = await activeTransport<unknown>(
+      ACCOUNT_DEVICE_PAIR_APPROVE_METHOD,
+      { requestId },
+      options,
+    );
+    const rec = asRecord(raw);
+    return {
+      ok: true,
+      status: rec?.status === "completed" ? "completed" : "approved",
+      bidirectional: rec?.bidirectional === true,
+    };
+  },
+  devicePairReject: async (
+    requestId: string,
+    options?: AccountRpcCallOptions,
+  ): Promise<{ ok: true }> => {
+    try {
+      await activeTransport<unknown>(ACCOUNT_DEVICE_PAIR_REJECT_METHOD, { requestId }, options);
+      return { ok: true };
+    } catch (error) {
+      if (isAccountRpcUnsupportedError(error)) return { ok: true };
+      throw error;
+    }
   },
 };

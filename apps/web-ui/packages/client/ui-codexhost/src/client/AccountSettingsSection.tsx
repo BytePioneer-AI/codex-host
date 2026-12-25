@@ -30,6 +30,7 @@ import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   accountApi,
   accountInitials,
+  dispatchAccountAuthUpdatedEvent,
   formatSyncUsage,
   providerDisplayName,
   syncUsagePercent,
@@ -37,6 +38,7 @@ import {
   type SyncDomainsConfig,
   type SyncStatus,
 } from "./account-api.ts";
+import { AccountDevicesCard } from "./AccountDevicesCard.tsx";
 import { copyText } from "./api.ts";
 import css from "./AccountSettingsSection.module.css";
 
@@ -249,6 +251,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
         setAccount(nextAccount);
         if (nextAccount.state === "signed-in") {
           setActionError(null);
+          dispatchAccountAuthUpdatedEvent();
           return;
         }
         if (nextAccount.state === "signing-in" && nextAccount.pendingDeviceCode !== null) {
@@ -360,6 +363,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       if (!mountedRef.current) return;
       setAccount(refreshed);
       setSync(null);
+      dispatchAccountAuthUpdatedEvent();
     } catch (cause) {
       if (!mountedRef.current) return;
       setActionError(t("accountSync.actionFailed", { message: messageOf(cause) }));
@@ -445,7 +449,10 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
         pendingDeviceCode: null,
         lastError: null,
       }));
-      if (mountedRef.current) setAccount(refreshed);
+      if (mountedRef.current) {
+        setAccount(refreshed);
+        dispatchAccountAuthUpdatedEvent();
+      }
     } catch (cause) {
       if (mountedRef.current) {
         setDeleteError(t("accountSync.actionFailed", { message: messageOf(cause) }));
@@ -769,6 +776,8 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
               </>
             )}
           </SettingsGroup>
+
+          <AccountDevicesCard t={t} signedIn />
 
           <SettingsGroup title={t("accountSync.dangerGroup")}>
             <SettingsRow

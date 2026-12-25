@@ -54,6 +54,9 @@ jobs:
             const fs = require("node:fs");
             const cfg = JSON.parse(fs.readFileSync("scripts/release/electron-runtime-config.json", "utf8"));
             const runtimeVersion = (process.env.INPUT_RUNTIME_VERSION || cfg.runtimeVersion).trim();
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$/.test(runtimeVersion)) {
+              throw new Error(`Invalid runtime_version: ${runtimeVersion}`);
+            }
             const prefix = cfg.releaseTagPrefix || "electron-runtime-v";
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `runtime_version=${runtimeVersion}\n`);
@@ -68,8 +71,18 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           RUNTIME_VERSION: ${{ steps.meta.outputs.runtime_version }}
           SKIP_NOTARIZE: ${{ inputs.skip_notarize }}
+          WORKFLOW_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          if [[ "$WORKFLOW_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "error: formal Electron runtime releases (dry_run=false) must run from the default branch (refs/heads/${DEFAULT_BRANCH}); got ${WORKFLOW_REF}." >&2
+            exit 1
+          fi
+          if [[ ! "$RUNTIME_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+            echo "error: invalid runtime_version '${RUNTIME_VERSION}'." >&2
+            exit 1
+          fi
           if [[ "$SKIP_NOTARIZE" == "true" ]]; then
             echo "error: skip_notarize=true is only allowed when dry_run=true; formal macOS skeleton releases require Apple notarization." >&2
             exit 1
@@ -112,7 +125,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: |
           npm --prefix apps/desktop-shell ci --prefer-offline
-          npm install --no-save --no-package-lock @electron/fuses@2.1.3 rcedit@5.0.2
+          npm --prefix apps/desktop-shell install --no-save --no-package-lock @electron/fuses@2.1.3 rcedit@5.0.2
 
       - name: Build desktop-shell bootstrap
         run: node apps/desktop-shell/scripts/build.mjs --js-only
@@ -123,6 +136,8 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           SKIP_NOTARIZE: ${{ inputs.skip_notarize }}
+          WORKFLOW_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
           MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
@@ -130,6 +145,10 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
+          if [[ "$DRY_RUN" != "true" && "$WORKFLOW_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "error: formal macOS signing requires the default branch (refs/heads/${DEFAULT_BRANCH}); got ${WORKFLOW_REF}." >&2
+            exit 1
+          fi
           if [[ "$DRY_RUN" != "true" && "$SKIP_NOTARIZE" == "true" ]]; then
             echo "error: skip_notarize=true is forbidden for formal Electron runtime releases (dry_run=false)." >&2
             exit 1
@@ -161,6 +180,31 @@ jobs:
           install -m 0600 /dev/null "$P12_PATH"
           printf '%s' "$MACOS_SIGN_P12_BASE64" | base64 --decode > "$P12_PATH"
 
+          CA_PEM="${RUNNER_TEMP}/codexhost-runtime-signing-ca.pem"
+          if ! openssl pkcs12 -legacy -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null; then
+            openssl pkcs12 -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null || true
+          fi
+          if [[ -s "$CA_PEM" ]] && grep -Fq "BEGIN CERTIFICATE" "$CA_PEM"; then
+            CA_SPLIT_DIR="${RUNNER_TEMP}/codexhost-runtime-signing-ca-certs"
+            rm -rf "$CA_SPLIT_DIR"
+            mkdir -p "$CA_SPLIT_DIR"
+            awk -v dir="$CA_SPLIT_DIR" '/-----BEGIN CERTIFICATE-----/{n++; out=sprintf("%s/ca-%02d.pem", dir, n)} out{print > out} /-----END CERTIFICATE-----/{if (out) close(out); out=""}' "$CA_PEM"
+            for cert_file in "$CA_SPLIT_DIR"/ca-*.pem; do
+              [[ -s "$cert_file" ]] || continue
+              if ! add_err="$(sudo security add-certificates -k /Library/Keychains/System.keychain "$cert_file" 2>&1)"; then
+                if [[ "$add_err" == *"already in"* ]]; then
+                  echo "Skipping intermediate CA already present in System.keychain: $(basename "$cert_file")"
+                else
+                  echo "$add_err" >&2
+                  rm -rf "$CA_SPLIT_DIR" "$CA_PEM"
+                  exit 1
+                fi
+              fi
+            done
+            rm -rf "$CA_SPLIT_DIR"
+          fi
+          rm -f "$CA_PEM"
+
           security create-keychain -p "$KC_PASS" "$KC_PATH"
           security set-keychain-settings -lut 21600 "$KC_PATH"
           security unlock-keychain -p "$KC_PASS" "$KC_PATH"
@@ -187,13 +231,21 @@ jobs:
       # skeletons are verified via SHA-256 manifests until Authenticode signing secrets are added
       # (when configured, Authenticode signing and signtool verify run after fuses and before zipping).
       - name: Build Electron runtime skeleton
+        shell: bash
         env:
+          TARGET: ${{ matrix.target }}
+          RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version }}
           CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID: ${{ !inputs.dry_run && runner.os == 'macOS' && '1' || '0' }}
-        run: >
-          node scripts/release/build-electron-runtime.mjs
-          --target ${{ matrix.target }}
-          --runtime-version ${{ needs.resolve.outputs.runtime_version }}
-          --output-dir build/electron-runtime/${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUNTIME_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+            echo "error: invalid runtime_version '${RUNTIME_VERSION}'." >&2
+            exit 1
+          fi
+          node scripts/release/build-electron-runtime.mjs \
+            --target "$TARGET" \
+            --runtime-version "$RUNTIME_VERSION" \
+            --output-dir "build/electron-runtime/${TARGET}"
 
       - name: Notarize, staple, and assess macOS skeleton bundle
         if: >-
@@ -325,7 +377,7 @@ jobs:
 
   publish:
     name: Publish Electron runtime skeletons
-    if: ${{ !inputs.dry_run && !inputs.skip_notarize }}
+    if: ${{ !inputs.dry_run && !inputs.skip_notarize && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     needs: [resolve, build]
     runs-on: ubuntu-22.04
     permissions:

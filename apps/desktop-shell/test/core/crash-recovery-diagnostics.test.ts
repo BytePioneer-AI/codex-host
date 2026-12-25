@@ -25,6 +25,7 @@ interface FakeWebContents extends EventEmitter {
   isDestroyed(): boolean;
   setUserAgent: ReturnType<typeof vi.fn>;
   setZoomFactor: ReturnType<typeof vi.fn>;
+  setZoomMode: ReturnType<typeof vi.fn>;
   setWindowOpenHandler: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   reload: ReturnType<typeof vi.fn>;
@@ -116,6 +117,7 @@ const mockEnv = vi.hoisted(() => {
         isDestroyed: () => wc.destroyed,
         setUserAgent: vi.fn(),
         setZoomFactor: vi.fn(),
+        setZoomMode: vi.fn(),
         setWindowOpenHandler: vi.fn(),
         send: vi.fn(),
         reload: vi.fn(),

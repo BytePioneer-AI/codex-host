@@ -650,6 +650,10 @@ export class ShellApplication {
         this.mainWindow?.emitEvent({ type: "menu-command", commandId });
       },
       activateMainWindow: (action) => {
+        if (!this.setupComplete) {
+          this.startupPendingActivations.push(action);
+          return;
+        }
         if (action === "onboarding") this.showOnboarding();
         else if (action === "show") this.showMain(null);
         else this.showMain(action.route);

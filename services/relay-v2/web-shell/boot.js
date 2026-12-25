@@ -2150,6 +2150,17 @@ function maskAccessKey(key) {
  * without invoking native brand-checked getters/setters and tracks outbound `bufferedAmount`.
  */
 export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWebSocket) {
+  const createCloseEvent = (code, reason, wasClean) => {
+    if (typeof CloseEvent === "function") {
+      return new CloseEvent("close", { code, reason, wasClean });
+    }
+    const ev = new Event("close");
+    ev.code = code;
+    ev.reason = reason;
+    ev.wasClean = wasClean;
+    return ev;
+  };
+
   class TunnelWebSocket extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -2178,7 +2189,7 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
         queueMicrotask(() => {
           this._readyState = 3;
           this._emit("error", new Event("error"));
-          this._emit("close", new CloseEvent("close", { code: 1006, reason: "Tunnel inactive" }));
+          this._emit("close", createCloseEvent(1006, "Tunnel inactive", false));
         });
         return;
       }
@@ -2216,11 +2227,7 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
           this._readyState = 3;
           this._emit(
             "close",
-            new CloseEvent("close", {
-              code: typeof code === "number" ? code : 1000,
-              reason: reason || "",
-              wasClean: code === 1000,
-            }),
+            createCloseEvent(typeof code === "number" ? code : 1000, reason || "", code === 1000),
           );
         },
       });
@@ -2368,7 +2375,7 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       void closeDone.finally(() => {
         if (this._readyState !== 3) {
           this._readyState = 3;
-          this._emit("close", new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
+          this._emit("close", createCloseEvent(code, reason, code === 1000));
         }
       });
     }

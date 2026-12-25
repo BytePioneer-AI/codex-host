@@ -375,7 +375,7 @@ code,
 .hero {
   position: relative;
   width: 100%;
-  height: clamp(196px, 34vh, 316px);
+  height: clamp(220px, 34vh, 336px);
   flex-shrink: 0;
   overflow: hidden;
   background: var(--bg-card);
@@ -383,33 +383,49 @@ code,
 }
 
 .immersive-shell[data-view="onboarding"] .hero {
-  height: clamp(236px, 37vh, 330px);
+  height: clamp(268px, 41vh, 372px);
 }
 
 .immersive-shell[data-view="add"] .hero {
-  height: clamp(190px, 28vh, 276px);
+  height: clamp(206px, 30vh, 286px);
 }
 
 .immersive-shell[data-view="add"] .hero-img {
-  object-position: 50% 48%;
+  object-position: 50% 62%;
 }
 
 .immersive-shell[data-view="add"] .hero-img--night {
-  object-position: 50% 64%;
+  object-position: 50% 62%;
 }
 
 .hero-img {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 560px);
   height: 100%;
   object-fit: cover;
   object-position: 50% 62%;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 99%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 99%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 99%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 99%);
   transition: opacity 460ms ease;
   user-select: none;
   pointer-events: none;
+}
+
+@media (min-width: 561px) {
+  .hero-img {
+    -webkit-mask-image:
+      linear-gradient(to right, transparent 0%, #000 14%, #000 86%, transparent 100%),
+      linear-gradient(to bottom, #000 0%, #000 72%, transparent 99%);
+    -webkit-mask-composite: source-in;
+    mask-image:
+      linear-gradient(to right, transparent 0%, #000 14%, #000 86%, transparent 100%),
+      linear-gradient(to bottom, #000 0%, #000 72%, transparent 99%);
+    mask-composite: intersect;
+  }
 }
 
 .hero-img--day {

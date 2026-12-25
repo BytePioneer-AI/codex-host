@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
@@ -15,6 +15,8 @@ import { MenuSurface } from "./MenuSurface.tsx";
 import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import { SlidingListHighlight } from "./SlidingListHighlight.tsx";
 import { usePresenceExit } from "./usePresenceExit.ts";
+import { MenuContext, MenuSubmenuItemContext } from "./menu-context.ts";
+import type { MenuContextValue } from "./menu-context.ts";
 import css from "./Menu.module.css";
 
 const MENU_EXIT_MS = 140;
@@ -128,6 +130,7 @@ export function MenuItemButton({
   separatorBefore = false,
   onSelect,
 }: MenuItemButtonProps) {
+  const inSubmenu = useContext(MenuSubmenuItemContext);
   return (
     <div className={css.itemWrap}>
       {separatorBefore && <div className={css.separator} role="separator" />}
@@ -136,6 +139,7 @@ export function MenuItemButton({
         role="menuitem"
         className={clsx(css.item, danger && css.danger)}
         data-danger={danger ? "" : undefined}
+        data-menu-submenu-item={inSubmenu ? "" : undefined}
         disabled={disabled}
         aria-keyshortcuts={shortcut?.aria}
         onClick={onSelect}
@@ -173,9 +177,11 @@ function isMenuItemRole(role: string | null): boolean {
   return role === "menuitem" || role === "menuitemcheckbox" || role === "menuitemradio";
 }
 
-function MenuSubmenu({
+function DataMenuSubmenu({
+  id,
   open,
   items,
+  focusRequestRef,
   compact,
   dense,
   phoneView,
@@ -186,8 +192,10 @@ function MenuSubmenu({
   onSelect,
   onAfterSelect,
 }: {
+  id: string;
   open: boolean;
   items: readonly MenuItem[];
+  focusRequestRef: { current: string | null };
   compact: boolean;
   dense: boolean;
   phoneView: boolean;
@@ -198,12 +206,23 @@ function MenuSubmenu({
   onSelect: ((id: string) => void) | undefined;
   onAfterSelect: () => void;
 }) {
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const { mounted, leaving } = usePresenceExit(open && !phoneView, SUBMENU_EXIT_MS);
   const show = phoneView ? open : mounted;
+  // Keyboard entry (ArrowRight on the parent row): focus the first enabled row
+  // once the card has mounted.
+  useLayoutEffect(() => {
+    if (!show || phoneView) return;
+    if (focusRequestRef.current !== id) return;
+    focusRequestRef.current = null;
+    surfaceRef.current?.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR)?.focus();
+  }, [show, phoneView, id, focusRequestRef]);
   if (!show) return null;
 
   return (
     <MenuSurface
+      ref={surfaceRef}
+      data-menu-submenu-card=""
       compact={compact}
       animateSide={phoneView ? undefined : "right"}
       animateAlign={phoneView ? undefined : side === "top" ? "end" : "start"}
@@ -443,6 +462,15 @@ export function Menu({
   const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
   const openSubmenuIdRef = useRef(openSubmenuId);
   openSubmenuIdRef.current = openSubmenuId;
+  /** Keyboard-opened submenu the card should focus the first row of once mounted. */
+  const focusRequestRef = useRef<string | null>(null);
+  const [componentSubmenuCount, setComponentSubmenuCount] = useState(0);
+  const registerComponentSubmenu = useCallback(() => {
+    setComponentSubmenuCount((count) => count + 1);
+    return () => {
+      setComponentSubmenuCount((count) => Math.max(0, count - 1));
+    };
+  }, []);
   const [fixedPlacement, setFixedPlacement] = useState<{
     style: CSSProperties;
     side: "bottom" | "top" | "right";
@@ -670,6 +698,26 @@ export function Menu({
       if (e.key === "Escape" && !e.shiftKey) {
         e.preventDefault();
         if (e.repeat) return;
+        // Escape closes the open submenu first; a second press closes the menu.
+        if (openSubmenuIdRef.current !== null) {
+          const submenuId = openSubmenuIdRef.current;
+          setOpenSubmenuId(null);
+          const list = listRef.current;
+          if (list !== null) {
+            for (const button of list.querySelectorAll<HTMLButtonElement>(
+              'button[aria-haspopup="menu"]',
+            )) {
+              if (
+                button.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") ===
+                submenuId
+              ) {
+                button.focus();
+                break;
+              }
+            }
+          }
+          return;
+        }
         // Closing hands the keyboard back when the menu had it — and, as this
         // primitive always did for autoFocus menus, when it held the keyboard
         // and lost it again (a row that unmounted under it).
@@ -719,6 +767,67 @@ export function Menu({
         walkIndex.current = 0;
         return;
       }
+      // ArrowLeft leaves a submenu card (or closes an open one from its parent
+      // row); ArrowRight enters a submenu parent row's card. Phone rows toggle
+      // in place with click/tap instead.
+      const submenuCard =
+        focused instanceof Element ? focused.closest("[data-menu-submenu-card]") : null;
+      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !phoneView) {
+        const list = listRef.current;
+        if (list === null || !anchored) return;
+        if (e.key === "ArrowLeft") {
+          if (submenuCard !== null && list.contains(submenuCard)) {
+            e.preventDefault();
+            const submenuId =
+              submenuCard.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") ??
+              openSubmenuIdRef.current;
+            setOpenSubmenuId(null);
+            if (submenuId !== null) {
+              for (const button of list.querySelectorAll<HTMLButtonElement>(
+                'button[aria-haspopup="menu"]',
+              )) {
+                if (
+                  button.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") ===
+                  submenuId
+                ) {
+                  button.focus();
+                  break;
+                }
+              }
+            }
+            return;
+          }
+          if (
+            focused instanceof HTMLButtonElement &&
+            focused.getAttribute("aria-haspopup") === "menu" &&
+            focused.getAttribute("aria-expanded") === "true"
+          ) {
+            e.preventDefault();
+            setOpenSubmenuId(null);
+          }
+          return;
+        }
+        const menuContainer = hasSearch ? searchRowsRef.current : list;
+        if (
+          !(focused instanceof HTMLButtonElement) ||
+          focused.getAttribute("aria-haspopup") !== "menu" ||
+          focused.closest('[role="menu"]') !== menuContainer
+        )
+          return;
+        const wrapper = focused.closest("[data-menu-submenu-id]");
+        const submenuId = wrapper?.getAttribute("data-menu-submenu-id") ?? null;
+        if (submenuId === null) return;
+        e.preventDefault();
+        const card = wrapper?.querySelector<HTMLElement>("[data-menu-submenu-card]");
+        const first = card?.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR) ?? null;
+        if (first !== null) {
+          focusWithoutRing(first);
+          return;
+        }
+        focusRequestRef.current = submenuId;
+        setOpenSubmenuId(submenuId);
+        return;
+      }
       // Arrows walk the list whether or not the menu focused its first item on
       // open, so `autoFocus` chooses only that entry behavior. A keyboard still
       // on the anchor enters at the end the step comes from — unless it already
@@ -726,17 +835,32 @@ export function Menu({
       // from where it last put focus, not from `document.activeElement`: a row
       // that refused focus (a hidden portal frame, a detached node) would
       // otherwise re-enter at the near end on every press and the walk would
-      // alternate between two rows.
+      // alternate between two rows. Inside an open submenu card the walk stays
+      // within that card.
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
       if (inSearch && (e.key === "Home" || e.key === "End")) return;
       const list = listRef.current;
       if (list === null || !anchored) return;
+      const inSubmenuCard = submenuCard !== null && list.contains(submenuCard);
+      const scope: HTMLElement = inSubmenuCard ? (submenuCard as HTMLElement) : list;
       const buttons = Array.from(
-        list.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR),
+        scope.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR),
+      ).filter(
+        (button) =>
+          inSubmenuCard ||
+          (button.closest("[data-menu-submenu-component]") === null &&
+            button.closest("[data-menu-submenu-collapsed]") === null),
       );
       if (buttons.length === 0) return;
       const index = buttons.indexOf(focused as HTMLButtonElement);
-      const from = index >= 0 ? index : inSearch || onClearSearch ? null : walkIndex.current;
+      const from =
+        index >= 0
+          ? index
+          : inSearch || onClearSearch
+            ? null
+            : inSubmenuCard
+              ? null
+              : walkIndex.current;
       const next =
         e.key === "Home"
           ? 0
@@ -748,7 +872,7 @@ export function Menu({
                 : buttons.length - 1
               : (from + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
       e.preventDefault();
-      walkIndex.current = next;
+      if (!inSubmenuCard) walkIndex.current = next;
       buttons[next]?.focus();
     };
     // A pointerdown inside a cross-origin iframe (a sandboxed HTML preview)
@@ -787,13 +911,15 @@ export function Menu({
 
   // The submenu card is absolutely positioned outside the list box; the
   // scroll clip would crop it, so only submenu-free menus get the height cap.
-  const scrollable = !items.some(
-    (entry) =>
-      !isSeparator(entry) &&
-      !isLabel(entry) &&
-      entry.submenu !== undefined &&
-      entry.submenu.length > 0,
-  );
+  const scrollable =
+    componentSubmenuCount === 0 &&
+    !items.some(
+      (entry) =>
+        !isSeparator(entry) &&
+        !isLabel(entry) &&
+        entry.submenu !== undefined &&
+        entry.submenu.length > 0,
+    );
 
   const renderEntry = (entry: MenuEntry) => {
     if (isSeparator(entry)) {
@@ -815,6 +941,7 @@ export function Menu({
       <div
         key={entry.id}
         className={css.itemWrap}
+        data-menu-submenu-id={hasSub ? entry.id : undefined}
         onMouseEnter={
           hasSub && !phoneView
             ? () => {
@@ -880,7 +1007,9 @@ export function Menu({
           )}
         </button>
         {hasSub && entry.submenu !== undefined && (
-          <MenuSubmenu
+          <DataMenuSubmenu
+            id={entry.id}
+            focusRequestRef={focusRequestRef}
             open={subOpen}
             items={entry.submenu}
             compact={compact}
@@ -921,6 +1050,20 @@ export function Menu({
   const effectivePositioned = menuLeaving
     ? effectivePlacement !== null || !anchoredPortal
     : positioned;
+
+  const menuContextValue: MenuContextValue = {
+    openSubmenuId,
+    setOpenSubmenuId: (next) => {
+      setOpenSubmenuId(next);
+    },
+    phoneView,
+    side: effectiveSide,
+    compact,
+    dense,
+    focusRequestRef,
+    registerComponentSubmenu,
+    onAfterSelect: refocusAfterSelection,
+  };
 
   const rows = (
     <>
@@ -991,39 +1134,41 @@ export function Menu({
       onMouseOver={menuLeaving ? undefined : collapseSubmenuFrom}
       onFocus={menuLeaving ? undefined : collapseSubmenuFrom}
     >
-      {search === undefined ? (
-        rows
-      ) : (
-        <>
-          <SearchField
-            inputRef={searchRef}
-            rootRef={searchFieldRef}
-            className={css.search}
-            role="searchbox"
-            aria-label={search.label}
-            placeholder={search.label}
-            value={search.value}
-            onChange={updateSearch}
-            clearLabel={search.clearLabel}
-            onClear={() => {
-              updateSearch("");
-              searchRef.current?.focus({ preventScroll: true });
-            }}
-          />
-          {search.emptyMessage !== undefined && items.length === 0 && (
-            <div role="status" className={css.searchStatus}>
-              {search.emptyMessage}
+      <MenuContext.Provider value={menuContextValue}>
+        {search === undefined ? (
+          rows
+        ) : (
+          <>
+            <SearchField
+              inputRef={searchRef}
+              rootRef={searchFieldRef}
+              className={css.search}
+              role="searchbox"
+              aria-label={search.label}
+              placeholder={search.label}
+              value={search.value}
+              onChange={updateSearch}
+              clearLabel={search.clearLabel}
+              onClear={() => {
+                updateSearch("");
+                searchRef.current?.focus({ preventScroll: true });
+              }}
+            />
+            {search.emptyMessage !== undefined && items.length === 0 && (
+              <div role="status" className={css.searchStatus}>
+                {search.emptyMessage}
+              </div>
+            )}
+            <div
+              ref={searchRowsRef}
+              className={css.searchRows}
+              role={items.length > 0 || children != null || !!footer?.length ? "menu" : undefined}
+            >
+              {rows}
             </div>
-          )}
-          <div
-            ref={searchRowsRef}
-            className={css.searchRows}
-            role={items.length > 0 || children != null || !!footer?.length ? "menu" : undefined}
-          >
-            {rows}
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </MenuContext.Provider>
     </MenuSurface>
   );
 

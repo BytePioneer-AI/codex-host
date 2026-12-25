@@ -416,6 +416,11 @@
   width: 10px;
 }
 
+.submenu[data-side="left"]::before {
+  left: auto;
+  right: -10px;
+}
+
 /* Only menus explicitly projected into the phone sidebar use this layout. */
 .phoneList.phoneList {
   --dsw-menu-surface-fill: transparent;

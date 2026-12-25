@@ -36,6 +36,7 @@ import {
   handleSyncPut,
   resolveSyncQuotaBytes,
 } from "./sync.mjs";
+import { handleWebApiRoute } from "./web-api.mjs";
 import { handleHostedPageRoute } from "./web-routes.mjs";
 
 const SERVICE_NAME = "codexhost-account";
@@ -243,6 +244,18 @@ export function createAccountWorkerHandler(options = {}) {
       nowMs,
     });
     if (adminResponse) return adminResponse;
+
+    const webApiResponse = await handleWebApiRoute({
+      request,
+      url,
+      pathname,
+      env,
+      db,
+      bucket,
+      keyInfo,
+      nowMs,
+    });
+    if (webApiResponse) return webApiResponse;
 
     const hostedResponse = await handleHostedPageRoute({
       request,

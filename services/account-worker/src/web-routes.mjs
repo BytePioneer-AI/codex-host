@@ -1,14 +1,5 @@
-import { loadAccountPortalData, renderAccountPortalPage } from "./account-portal.mjs";
-import { isAdminUser } from "./admin-routes.mjs";
 import { constantTimeEqual } from "./crypto.mjs";
-import {
-  approveOrDenyDeviceCode,
-  deleteUserCascade,
-  getDeviceCodeByUserCode,
-  normalizeUserCode,
-  revokeAllUserSessions,
-  revokeUserDeviceOrSession,
-} from "./db.mjs";
+import { approveOrDenyDeviceCode, getDeviceCodeByUserCode, normalizeUserCode } from "./db.mjs";
 import {
   jsonResponse,
   readFormBody,
@@ -18,12 +9,12 @@ import {
 } from "./http.mjs";
 import { clearSessionCookieHeader, readWebSessionState } from "./oauth.mjs";
 import {
-  renderDeletedPage,
   renderDevicePage,
   renderDeviceResultPage,
   renderErrorPage,
   renderLoginPage,
 } from "./pages.mjs";
+import { getWebsiteOrigin } from "./web-api.mjs";
 
 function renderDisabledAccountResponse({ url, lang }) {
   const resp = renderErrorPage({
@@ -59,7 +50,9 @@ export async function handleHostedPageRoute({
       return renderDisabledAccountResponse({ url, lang: resolveLang(request, url) });
     }
     if (sessionState) {
-      return redirectResponse(`/account${langSuffix}`);
+      const lang = resolveLang(request, url);
+      const targetPath = lang === "en" ? "/en/account" : "/account";
+      return redirectResponse(`${getWebsiteOrigin(env)}${targetPath}`);
     }
     return redirectResponse(`/login${langSuffix}`);
   }
@@ -168,8 +161,8 @@ export async function handleHostedPageRoute({
   }
 
   if (pathname === "/account") {
-    if (request.method !== "GET") {
-      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" });
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET, HEAD" });
     }
     const lang = resolveLang(request, url);
     const sessionState = await readWebSessionState(request, { env, db, keyInfo, nowMs });
@@ -179,153 +172,8 @@ export async function handleHostedPageRoute({
     if (!sessionState) {
       return redirectResponse(`/login?next=/account&lang=${lang}`);
     }
-    const confirmDelete = url.searchParams.get("confirm_delete") === "1";
-    const notice = url.searchParams.get("notice") || "";
-    const data = await loadAccountPortalData(db, sessionState.user.id, nowMs);
-    return renderAccountPortalPage({
-      url,
-      lang,
-      session: sessionState,
-      data,
-      nowMs,
-      confirmDelete,
-      isAdmin: isAdminUser(sessionState.user, env),
-      notice,
-    });
-  }
-
-  if (pathname === "/account/devices/revoke") {
-    if (request.method !== "POST") {
-      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
-    }
-    const form = await readFormBody(request);
-    if (form.errorStatus) {
-      return jsonResponse(form.errorStatus, { ok: false, error: form.error });
-    }
-    const lang = form.params.get("lang") === "zh" ? "zh" : resolveLang(request, url);
-    const sessionState = await readWebSessionState(request, { env, db, keyInfo, nowMs });
-    if (sessionState?.disabled) {
-      return renderDisabledAccountResponse({ url, lang });
-    }
-    if (!sessionState) {
-      return redirectResponse(`/login?next=/account&lang=${lang}`);
-    }
-    const csrf = form.params.get("csrf") || "";
-    if (!constantTimeEqual(csrf, sessionState.csrfToken)) {
-      return renderErrorPage({
-        status: 403,
-        url,
-        lang,
-        titleKey: "oauth_state_invalid_title",
-        messageKey: "oauth_state_invalid_body",
-        backHref: "/account",
-      });
-    }
-    const deviceId = (form.params.get("device_id") || "").trim() || null;
-    const sessionId = (form.params.get("session_id") || "").trim() || null;
-    if (deviceId || sessionId) {
-      await revokeUserDeviceOrSession(db, {
-        userId: sessionState.user.id,
-        deviceId,
-        sessionId,
-        nowMs,
-      });
-    }
-    return redirectResponse(`/account?notice=device_revoked&lang=${lang}#devices`);
-  }
-
-  if (pathname === "/account/logout-all") {
-    if (request.method !== "POST") {
-      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
-    }
-    const form = await readFormBody(request);
-    if (form.errorStatus) {
-      return jsonResponse(form.errorStatus, { ok: false, error: form.error });
-    }
-    const lang = form.params.get("lang") === "zh" ? "zh" : resolveLang(request, url);
-    const sessionState = await readWebSessionState(request, { env, db, keyInfo, nowMs });
-    if (sessionState?.disabled) {
-      return renderDisabledAccountResponse({ url, lang });
-    }
-    if (!sessionState) {
-      return redirectResponse(`/login?lang=${lang}`);
-    }
-    const csrf = form.params.get("csrf") || "";
-    if (!constantTimeEqual(csrf, sessionState.csrfToken)) {
-      return renderErrorPage({
-        status: 403,
-        url,
-        lang,
-        titleKey: "oauth_state_invalid_title",
-        messageKey: "oauth_state_invalid_body",
-        backHref: "/account",
-      });
-    }
-    await revokeAllUserSessions(db, sessionState.user.id, nowMs);
-    return redirectResponse(`/login?lang=${lang}`, [
-      ["set-cookie", clearSessionCookieHeader(url.protocol === "https:")],
-    ]);
-  }
-
-  if (pathname === "/account/logout") {
-    if (request.method !== "POST") {
-      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
-    }
-    const form = await readFormBody(request);
-    if (form.errorStatus) {
-      return jsonResponse(form.errorStatus, { ok: false, error: form.error });
-    }
-    const lang = form.params.get("lang") === "zh" ? "zh" : resolveLang(request, url);
-    const sessionState = await readWebSessionState(request, { env, db, keyInfo, nowMs });
-    if (sessionState && !sessionState.disabled) {
-      const csrf = form.params.get("csrf") || "";
-      if (!constantTimeEqual(csrf, sessionState.csrfToken)) {
-        return renderErrorPage({
-          status: 403,
-          url,
-          lang,
-          titleKey: "oauth_state_invalid_title",
-          messageKey: "oauth_state_invalid_body",
-          backHref: "/account",
-        });
-      }
-    }
-    return redirectResponse(`/login?lang=${lang}`, [
-      ["set-cookie", clearSessionCookieHeader(url.protocol === "https:")],
-    ]);
-  }
-
-  if (pathname === "/account/delete") {
-    if (request.method !== "POST") {
-      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
-    }
-    const form = await readFormBody(request);
-    if (form.errorStatus) {
-      return jsonResponse(form.errorStatus, { ok: false, error: form.error });
-    }
-    const lang = form.params.get("lang") === "zh" ? "zh" : resolveLang(request, url);
-    const sessionState = await readWebSessionState(request, { env, db, keyInfo, nowMs });
-    if (sessionState?.disabled) {
-      return renderDisabledAccountResponse({ url, lang });
-    }
-    if (!sessionState) {
-      return redirectResponse(`/login?lang=${lang}`);
-    }
-    const csrf = form.params.get("csrf") || "";
-    if (!constantTimeEqual(csrf, sessionState.csrfToken)) {
-      return renderErrorPage({
-        status: 403,
-        url,
-        lang,
-        titleKey: "oauth_state_invalid_title",
-        messageKey: "oauth_state_invalid_body",
-        backHref: "/account",
-      });
-    }
-    await deleteUserCascade(db, bucket, sessionState.user.id);
-    const resp = renderDeletedPage({ url, lang });
-    resp.headers.append("set-cookie", clearSessionCookieHeader(url.protocol === "https:"));
-    return resp;
+    const targetPath = lang === "en" ? "/en/account" : "/account";
+    return redirectResponse(`${getWebsiteOrigin(env)}${targetPath}`);
   }
 
   return null;

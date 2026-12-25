@@ -55,6 +55,12 @@ import {
   SCHEDULE_CLI_UPDATE,
   routeScheduleCliRequest,
 } from "./schedule-cli.js";
+import {
+  isUiCardsControlPostRoute,
+  parseUiCardsGetRoute,
+  routeUiCardsGetRequest,
+  routeUiCardsPostRequest,
+} from "./ui-cards-control-routes.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
@@ -574,6 +580,9 @@ export async function routeDelegationRequest(
       return handlers.api.list(attachCallerAuth(body, callerAuth) as unknown as ThreadListInput);
     }
     default:
+      if (isUiCardsControlPostRoute(route)) {
+        return routeUiCardsPostRequest(handlers.api.uiCards, route!, body, callerAuth);
+      }
       throw new DelegationControlError("INVALID_ARGUMENT", "Unknown Runtime control route");
   }
 }
@@ -587,7 +596,8 @@ export async function startDelegationControlServer(input: {
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
     void (async () => {
-      if (request.method !== "POST") {
+      const uiCardsGet = request.method === "GET" ? parseUiCardsGetRoute(request.url) : null;
+      if (request.method !== "POST" && !uiCardsGet) {
         writeJson(response, 405, {
           error: { code: "INVALID_ARGUMENT", message: "POST is required" },
         });
@@ -604,6 +614,14 @@ export async function startDelegationControlServer(input: {
         verified.kind === "thread"
           ? { kind: "agent", boundThreadId: verified.threadId }
           : { kind: "agent" };
+      if (uiCardsGet) {
+        writeJson(
+          response,
+          200,
+          await routeUiCardsGetRequest(input.api.uiCards, uiCardsGet, callerAuth),
+        );
+        return;
+      }
       const body = await jsonBody(request);
       writeJson(response, 200, await routeDelegationRequest(input, request.url, body, callerAuth));
     })().catch((error) => {

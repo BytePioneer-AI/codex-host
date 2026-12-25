@@ -12,11 +12,7 @@ import {
   type UiCardHtmlSubmission,
   type UiCardRecord,
 } from "@codexhost/shared-contracts";
-import {
-  DecisionCardBody,
-  DecisionModeTabs,
-  resolveInitialCompareMode,
-} from "./DecisionCardBody.tsx";
+import { DecisionCardBody, resolveInitialCompareMode } from "./DecisionCardBody.tsx";
 import { HtmlCardBody, HtmlCardHeaderActions } from "./HtmlCardBody.tsx";
 import {
   buildDecisionLabels,
@@ -238,11 +234,6 @@ export const UiCardView = memo(function UiCardView({
         ? summarizeUiCardSubmission(card)
         : undefined;
 
-  const headerCenter =
-    card.payload.kind === "decide" ? (
-      <DecisionModeTabs mode={compareMode} onChange={setCompareMode} labels={decisionLabels} />
-    ) : undefined;
-
   const headerActions =
     card.payload.kind === "html" ? (
       <HtmlCardHeaderActions
@@ -270,7 +261,6 @@ export const UiCardView = memo(function UiCardView({
         recipientLabel={recipientLabel}
         error={entry.error}
         onRetry={entry.error ? handleRetry : undefined}
-        headerCenter={headerCenter}
         headerActions={headerActions}
         labels={shellLabels}
       >
@@ -282,6 +272,7 @@ export const UiCardView = memo(function UiCardView({
             submitting={entry.submitting}
             hostId={hostId}
             mode={compareMode}
+            onModeChange={setCompareMode}
             onSubmit={handleDecideSubmit}
             onDismiss={() => handleDismiss()}
             labels={decisionLabels}

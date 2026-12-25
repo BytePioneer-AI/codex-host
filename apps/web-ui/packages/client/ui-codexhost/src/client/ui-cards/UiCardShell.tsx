@@ -1,5 +1,5 @@
 /**
- * Calm single-surface shell for all V1a UI Cards (Proofing Bench design language).
+ * Gallery-inspired single-surface shell for all V1a UI Cards.
  * Supports all 8 lifecycle states: loading, pending, submitting, submitted (collapsed),
  * readonly (expanded review), dismissed, expired, and inline error.
  */
@@ -12,7 +12,6 @@ import {
   IconWarningOutlineRegular,
   Skeleton,
   StateDot,
-  Tag,
   TextShimmer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { UiCardStatus } from "@codexhost/shared-contracts";
@@ -98,12 +97,13 @@ export function UiCardShell({
       <section
         className={clsx(css.card, css.loadingCard, className)}
         data-ui-card={cardId}
+        data-ui-card-shell=""
         data-ui-card-status="loading"
         aria-busy="true"
         aria-label={title || labels.loading}
       >
         <header className={css.header}>
-          <div className={css.headerLead}>
+          <div className={css.loadingLead}>
             <StateDot state="ongoing" size={14} />
             <TextShimmer active className={css.loadingLabel}>
               {title ? `${title} · ${labels.loading}` : labels.loading}
@@ -111,10 +111,10 @@ export function UiCardShell({
           </div>
         </header>
         <div className={css.skeletonBody}>
-          <Skeleton height={220} radius="var(--dsw-radius-sm)" />
+          <Skeleton height={220} radius="var(--dsw-radius-lg)" />
           <div className={css.skeletonRows}>
-            <Skeleton height={40} radius="var(--dsw-radius-sm)" />
-            <Skeleton height={40} radius="var(--dsw-radius-sm)" />
+            <Skeleton height={40} radius="var(--dsw-radius-md)" />
+            <Skeleton height={40} radius="var(--dsw-radius-md)" />
           </div>
         </div>
       </section>
@@ -160,6 +160,8 @@ export function UiCardShell({
     );
   }
 
+  const hasControls = headerCenter !== undefined || headerActions !== undefined || isCollapsible;
+
   return (
     <section
       className={clsx(
@@ -169,59 +171,71 @@ export function UiCardShell({
         className,
       )}
       data-ui-card={cardId}
+      data-ui-card-shell=""
       data-ui-card-status={submitting ? "submitting" : status}
       data-ui-card-collapsed={collapsed ? "true" : "false"}
       aria-label={title}
     >
       <header className={css.header}>
-        <div className={css.headerLead}>
-          {submitting ? (
-            <StateDot state="ongoing" size={14} />
-          ) : isPending ? (
-            <StateDot state="warning" size={8} />
-          ) : isSubmitted ? (
-            <StateDot state="done" appearance="step" size={14} />
-          ) : (
-            <StateDot state="idle" size={8} />
-          )}
-          <div className={css.titleGroup}>
-            <div className={css.titleRow}>
-              <h3 className={css.title}>{title}</h3>
-              {isSubmitted && <Tag tone="neutral">{labels.submittedReadonly}</Tag>}
-              {isDismissed && <Tag tone="neutral">{labels.dismissed}</Tag>}
-              {isExpired && <Tag tone="neutral">{labels.expired}</Tag>}
-            </div>
-            {(description || (recipientLabel && (isPending || submitting))) && (
-              <div className={css.metaRow}>
-                {description && <p className={css.description}>{description}</p>}
-                {recipientLabel && (isPending || submitting) && (
-                  <span className={css.recipient}>{recipientLabel}</span>
-                )}
-              </div>
+        <div className={css.headerTop}>
+          <div className={css.eyebrowRow}>
+            {submitting ? (
+              <span className={css.statusPill} data-status="submitting">
+                <StateDot state="ongoing" size={11} />
+                <span>{labels.submitting}</span>
+              </span>
+            ) : isPending ? (
+              <span className={css.statusPill} data-status="pending">
+                <span className={css.pendingBeacon} aria-hidden="true" />
+                <span>{labels.pendingBadge}</span>
+              </span>
+            ) : isSubmitted ? (
+              <span className={css.statusPill} data-status="submitted">
+                <StateDot state="done" appearance="step" size={12} />
+                <span>{labels.submittedReadonly}</span>
+              </span>
+            ) : isDismissed ? (
+              <span className={css.statusPill} data-status="neutral">
+                <StateDot state="idle" size={7} />
+                <span>{labels.dismissed}</span>
+              </span>
+            ) : (
+              <span className={css.statusPill} data-status="neutral">
+                <StateDot state="idle" size={7} />
+                <span>{labels.expired}</span>
+              </span>
+            )}
+            {recipientLabel && (isPending || submitting) && (
+              <span className={css.recipient}>{recipientLabel}</span>
             )}
           </div>
+
+          {hasControls && (
+            <div className={css.headerControls}>
+              {headerCenter !== undefined && <div className={css.headerCenter}>{headerCenter}</div>}
+              <div className={css.headerActions}>
+                {headerActions}
+                {isCollapsible && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={css.collapseButton}
+                    aria-expanded={!collapsed}
+                    onClick={onToggleCollapsed}
+                  >
+                    <span>{labels.collapse}</span>
+                    <IconChevronUpOutlineRegular size={13} />
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
-        {(headerCenter !== undefined || headerActions !== undefined || isCollapsible) && (
-          <div className={css.headerControls}>
-            {headerCenter !== undefined && <div className={css.headerCenter}>{headerCenter}</div>}
-            <div className={css.headerActions}>
-              {headerActions}
-              {isCollapsible && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className={css.collapseButton}
-                  aria-expanded={!collapsed}
-                  onClick={onToggleCollapsed}
-                >
-                  <span>{labels.collapse}</span>
-                  <IconChevronUpOutlineRegular size={13} />
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
+        <div className={css.titleGroup}>
+          <h3 className={css.title}>{title}</h3>
+          {description && <p className={css.description}>{description}</p>}
+        </div>
       </header>
 
       {error && (

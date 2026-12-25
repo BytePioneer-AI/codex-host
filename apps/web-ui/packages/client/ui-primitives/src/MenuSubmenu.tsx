@@ -261,15 +261,21 @@ export function MenuSubmenu({
   const cardStyle: CSSProperties | undefined = phoneView
     ? showCard
       ? undefined
-      : { display: "none" }
-    : {
-        // Clear the old data-submenu upward rule's bottom so inline top is the only constraint.
-        bottom: "auto",
-        ...(showCard ? {} : { display: "none" }),
-        ...(placement === null
-          ? { visibility: "hidden" as const, left: 0, top: -SUBMENU_EDGE_OFFSET }
-          : { left: placement.left, top: placement.top }),
-      };
+      : { display: "none", visibility: "hidden" }
+    : showCard && placement !== null
+      ? {
+          // Clear the old data-submenu upward rule's bottom so inline top is the only constraint.
+          bottom: "auto",
+          left: placement.left,
+          top: placement.top,
+        }
+      : {
+          bottom: "auto",
+          display: showCard ? undefined : "none",
+          visibility: "hidden",
+          left: 0,
+          top: -SUBMENU_EDGE_OFFSET,
+        };
 
   return (
     <div

@@ -1526,4 +1526,154 @@ describe("ScheduleEngine & delivery integration", () => {
       await store.close();
     }
   });
+
+  it("restores once terminal state after failed delete and keeps turn ownership when initial running write throws", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-schedule-cr2998-r2-"));
+    tempDirs.push(dir);
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    let nowMs = Date.parse("2026-06-15T10:00:00Z");
+
+    const onceTurnStarted = Promise.withResolvers<void>();
+    const onceReadCompleted = Promise.withResolvers<void>();
+    let onceTurnCompleted = false;
+    const deleteStarted = Promise.withResolvers<void>();
+    const deleteRelease = Promise.withResolvers<void>();
+    let failDeleteId: string | undefined;
+
+    const errTurnStarted = Promise.withResolvers<void>();
+    let errTurnCompleted = false;
+    let failRunningWriteId: string | undefined;
+    const diagnose = vi.fn();
+
+    const wrappedStore = {
+      listSchedules: () => store.listSchedules(),
+      getSchedule: (id: string) => store.getSchedule(id),
+      saveSchedule: (record: Parameters<typeof store.saveSchedule>[0]) =>
+        store.saveSchedule(record),
+      deleteSchedule: async (id: string) => {
+        if (id === failDeleteId) {
+          failDeleteId = undefined;
+          deleteStarted.resolve();
+          await deleteRelease.promise;
+          throw new Error("disk unlink failed");
+        }
+        return store.deleteSchedule(id);
+      },
+      listScheduleRuns: (id: string, opts?: Parameters<typeof store.listScheduleRuns>[1]) =>
+        store.listScheduleRuns(id, opts),
+      appendScheduleRun: (run: Parameters<typeof store.appendScheduleRun>[0]) =>
+        store.appendScheduleRun(run),
+      updateScheduleRun: async (run: Parameters<typeof store.updateScheduleRun>[0]) => {
+        if (run.scheduleId === failRunningWriteId && run.status === "running") {
+          failRunningWriteId = undefined;
+          throw new Error("running write failed");
+        }
+        return store.updateScheduleRun(run);
+      },
+      appendOrCoalesceSkipScheduleRun: (
+        run: Parameters<typeof store.appendOrCoalesceSkipScheduleRun>[0],
+        opts?: Parameters<typeof store.appendOrCoalesceSkipScheduleRun>[1],
+      ) => store.appendOrCoalesceSkipScheduleRun(run, opts),
+      markRunningScheduleRunsInterrupted: (ms: number, reason?: string) =>
+        store.markRunningScheduleRunsInterrupted(ms, reason),
+    };
+
+    const engine = new ScheduleEngine({
+      store: wrappedStore,
+      now: () => nowMs,
+      pollTurnIntervalMs: 10,
+      diagnose,
+      sendDirectThread: async ({ threadId }) => ({
+        threadId,
+        turnId: threadId === "t-once-fail" ? "turn-once-fail" : "turn-running-err",
+        harnessId: "codex",
+        status: "running",
+        next: { read: "", wait: "" },
+      }),
+      startNewThread: async () => {
+        throw new Error("unused");
+      },
+      readThread: async ({ threadId }) => {
+        if (threadId === "t-once-fail") {
+          onceTurnStarted.resolve();
+          if (onceTurnCompleted) {
+            onceReadCompleted.resolve();
+            return completedSnapshot(threadId, "turn-once-fail");
+          }
+          return runningSnapshot(threadId, "turn-once-fail");
+        }
+        errTurnStarted.resolve();
+        return errTurnCompleted
+          ? completedSnapshot(threadId, "turn-running-err")
+          : runningSnapshot(threadId, "turn-running-err");
+      },
+      postGroupMessage: async () => {
+        throw new Error("unused");
+      },
+    });
+
+    try {
+      await engine.start();
+
+      // 1. Once schedule completes while deleteSchedule is pending, then deleteSchedule fails.
+      const { schedule: sOnce } = await engine.create({
+        name: "Once Failed Delete",
+        prompt: "ping",
+        trigger: { kind: "once", runAt: nowMs + 60_000, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-once-fail" },
+      });
+      nowMs += 60_000;
+      await engine.tickNow();
+      await onceTurnStarted.promise;
+
+      failDeleteId = sOnce.id;
+      const deletePromise = engine.delete({ id: sOnce.id });
+      await deleteStarted.promise;
+      onceTurnCompleted = true;
+      await onceReadCompleted.promise;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      deleteRelease.resolve();
+
+      await expect(deletePromise).rejects.toThrow("disk unlink failed");
+      await engine.waitForIdle();
+
+      const recovered = (await engine.get({ id: sOnce.id })).schedule!;
+      expect(recovered.status).toBe("completed");
+      expect(recovered.enabled).toBe(false);
+      expect(recovered.nextRunAt).toBeNull();
+      expect(recovered.completedRuns).toBe(1);
+      expect(recovered.lastRunStatus).toBe("completed");
+      expect((await store.getSchedule(sOnce.id))?.status).toBe("completed");
+      expect((await store.listScheduleRuns(sOnce.id))[0]?.status).toBe("completed");
+
+      // 2. Initial running updateScheduleRun error is diagnosed without dropping turn ownership.
+      const { schedule: sErr } = await engine.create({
+        name: "Running Write Error",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-running-err" },
+      });
+      failRunningWriteId = sErr.id;
+      await engine.runNow({ id: sErr.id });
+      await errTurnStarted.promise;
+      await vi.waitFor(() => expect(diagnose).toHaveBeenCalledTimes(1));
+      expect(diagnose.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+      expect((diagnose.mock.calls[0]?.[0] as Error).message).toBe("running write failed");
+      expect(engine.isScheduleOriginatedTurn("t-running-err")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(engine.isScheduleOriginatedTurn("t-running-err")).toBe(true);
+
+      errTurnCompleted = true;
+      await vi.waitFor(() => expect(engine.isScheduleOriginatedTurn("t-running-err")).toBe(false));
+      await engine.waitForIdle();
+      const finishedErr = (await engine.get({ id: sErr.id })).schedule!;
+      expect(finishedErr.completedRuns).toBe(1);
+      expect(finishedErr.lastRunStatus).toBe("completed");
+      expect((await store.listScheduleRuns(sErr.id))[0]?.status).toBe("completed");
+    } finally {
+      engine.close();
+      await store.close();
+    }
+  });
 });

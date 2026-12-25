@@ -141,7 +141,7 @@ export class ScheduleEngine {
   readonly #byThreadId = new Map<string, Set<string>>();
   readonly #byRoomId = new Map<string, Set<string>>();
   readonly #activeScheduleIds = new Set<string>();
-  readonly #deletingCounts = new Map<string, number>();
+  readonly #deleting = new Map<string, Promise<void>>();
   readonly #pendingStoreWrites = new Map<string, Set<Promise<unknown>>>();
   readonly #inFlightRuns = new Set<Promise<void>>();
   readonly #scheduleOriginatedThreads = new Map<string, number>();
@@ -430,7 +430,11 @@ export class ScheduleEngine {
 
   async delete(params: SchedulesDeleteParams): Promise<SchedulesDeleteResult> {
     const { id } = params;
-    this.#deletingCounts.set(id, (this.#deletingCounts.get(id) ?? 0) + 1);
+    while (this.#deleting.has(id)) {
+      await this.#deleting.get(id);
+    }
+    const { promise: deleteGate, resolve: finishDelete } = Promise.withResolvers<void>();
+    this.#deleting.set(id, deleteGate);
     try {
       const pending = this.#pendingStoreWrites.get(id);
       if (pending) await Promise.allSettled([...pending]);
@@ -443,9 +447,8 @@ export class ScheduleEngine {
       this.#armTimer();
       throw error;
     } finally {
-      const next = (this.#deletingCounts.get(id) ?? 1) - 1;
-      if (next <= 0) this.#deletingCounts.delete(id);
-      else this.#deletingCounts.set(id, next);
+      this.#deleting.delete(id);
+      finishDelete();
     }
   }
 
@@ -752,8 +755,9 @@ export class ScheduleEngine {
     const slot = await this.#acquireSlot();
     if (!slot) return;
     try {
+      if (!(await this.#waitUntilNotDeleting(scheduleId))) return;
       const schedule = this.#schedules.get(scheduleId);
-      if (!schedule || !this.#isLive(scheduleId) || this.#closed) return;
+      if (!schedule) return;
 
       if (schedule.target.kind === "group") {
         await this.#executeGroupRun(schedule, initialRun);
@@ -790,7 +794,8 @@ export class ScheduleEngine {
     );
     if (!updatedRun) return;
     await this.#updateScheduleStatusOnly(schedule.id, { lastRunStatus: "running" });
-    if (!this.#isLive(schedule.id)) return;
+    while (this.#deleting.has(schedule.id)) await this.#deleting.get(schedule.id);
+    if (this.#closed || !this.#schedules.has(schedule.id)) return;
 
     try {
       const posted = await this.#options.postGroupMessage({
@@ -866,7 +871,8 @@ export class ScheduleEngine {
             );
             return;
           }
-          if (!this.#isLive(schedule.id)) return;
+          while (this.#deleting.has(schedule.id)) await this.#deleting.get(schedule.id);
+          if (this.#closed || !this.#schedules.has(schedule.id)) return;
           try {
             const mailed = await this.#options.mailDirectThread({
               threadId,
@@ -1039,15 +1045,19 @@ export class ScheduleEngine {
       status: "running",
       deliveryRef: { threadId, turnId },
     };
-    const updatedRun = await this.#writeRunIfLive(schedule.id, () =>
-      this.#options.store.updateScheduleRun(runningRun),
-    );
-    if (updatedRun) {
-      await this.#updateScheduleStatusOnly(schedule.id, { lastRunStatus: "running" });
+    try {
+      const updatedRun = await this.#writeRunIfLive(schedule.id, () =>
+        this.#options.store.updateScheduleRun(runningRun),
+      );
+      if (updatedRun) {
+        await this.#updateScheduleStatusOnly(schedule.id, { lastRunStatus: "running" });
+      }
+    } catch (error) {
+      this.#options.diagnose?.(error);
     }
 
     const outcome = await this.#awaitTurnCompletion(threadId, turnId, slot);
-    if (this.#closed || !this.#isLive(schedule.id)) return;
+    if (!(await this.#waitUntilNotDeleting(schedule.id))) return;
     const finishedAt = this.#now();
 
     if (outcome.status === "completed") {
@@ -1361,8 +1371,11 @@ export class ScheduleEngine {
     }
   }
 
-  #isLive(id: string): boolean {
-    return this.#schedules.has(id) && !this.#deletingCounts.has(id);
+  async #waitUntilNotDeleting(id: string): Promise<boolean> {
+    while (this.#deleting.has(id)) {
+      await this.#deleting.get(id);
+    }
+    return !this.#closed && this.#schedules.has(id);
   }
 
   async #trackStoreWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
@@ -1382,14 +1395,15 @@ export class ScheduleEngine {
   }
 
   async #writeRunIfLive(scheduleId: string, write: () => Promise<unknown>): Promise<boolean> {
-    if (!this.#isLive(scheduleId)) return false;
+    while (this.#deleting.has(scheduleId)) await this.#deleting.get(scheduleId);
+    if (this.#closed || !this.#schedules.has(scheduleId)) return false;
     await this.#trackStoreWrite(scheduleId, write);
-    return this.#isLive(scheduleId);
+    return this.#waitUntilNotDeleting(scheduleId);
   }
 
   #requireSchedule(id: string): ScheduleRecord {
     const record = this.#schedules.get(id);
-    if (!record || this.#deletingCounts.has(id)) {
+    if (!record || this.#deleting.has(id)) {
       throw new DelegationControlError("THREAD_NOT_FOUND", `Schedule not found: ${id}`);
     }
     return record;
@@ -1411,7 +1425,8 @@ export class ScheduleEngine {
   }
 
   async #persistSchedule(record: ScheduleRecord): Promise<ScheduleRecord | null> {
-    if (!this.#isLive(record.id)) return null;
+    while (this.#deleting.has(record.id)) await this.#deleting.get(record.id);
+    if (this.#closed || !this.#schedules.has(record.id)) return null;
     const saved = await this.#trackStoreWrite(record.id, () =>
       this.#options.store.saveSchedule(record),
     );

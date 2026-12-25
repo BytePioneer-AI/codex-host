@@ -27,6 +27,9 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   groupsAddMemberParamsSchema,
   groupsCancelWakeParamsSchema,
   groupsSteerWakeParamsSchema,
@@ -54,6 +57,9 @@ import {
   groupsUploadAttachmentParamsSchema,
   groupsReadAttachmentImageParamsSchema,
   groupsOpenLocalFileParamsSchema,
+  groupsListInteractionsParamsSchema,
+  groupsRespondInteractionParamsSchema,
+  groupsRecordInteractionAnswerParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -89,6 +95,9 @@ export type GroupRoomRpc = Pick<
   | "uploadAttachment"
   | "readAttachmentImage"
   | "openLocalFile"
+  | "listInteractions"
+  | "respondInteraction"
+  | "recordInteractionAnswer"
 >;
 
 function endpoint<T>(
@@ -104,7 +113,7 @@ function endpoint<T>(
 }
 
 const handlers = {
-  [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups) => groups.list()),
+  [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups, params) => groups.list(params)),
   [GROUPS_GET_METHOD]: endpoint(groupsGetParamsSchema, (groups, params) => groups.get(params)),
   [GROUPS_CREATE_METHOD]: endpoint(groupsCreateParamsSchema, (groups, params) =>
     groups.create(params),
@@ -183,6 +192,18 @@ const handlers = {
   ),
   [GROUPS_OPEN_LOCAL_FILE_METHOD]: endpoint(groupsOpenLocalFileParamsSchema, (groups, params) =>
     groups.openLocalFile(params),
+  ),
+  [GROUPS_LIST_INTERACTIONS_METHOD]: endpoint(
+    groupsListInteractionsParamsSchema,
+    (groups, params) => groups.listInteractions(params),
+  ),
+  [GROUPS_RESPOND_INTERACTION_METHOD]: endpoint(
+    groupsRespondInteractionParamsSchema,
+    (groups, params) => groups.respondInteraction(params),
+  ),
+  [GROUP_RECORD_INTERACTION_ANSWER_METHOD]: endpoint(
+    groupsRecordInteractionAnswerParamsSchema,
+    (groups, params) => groups.recordInteractionAnswer(params),
   ),
 };
 

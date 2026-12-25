@@ -41,7 +41,7 @@ import { createQuestionDraftStore } from "./draft-store.ts";
 import { QuestionComposer } from "./QuestionComposer.tsx";
 import { questionReplyDefinition } from "./question-reply.ts";
 import { QuestionReplyView } from "./QuestionReplyView.tsx";
-import { en, zh, type QuestionKey } from "./locales.ts";
+import { type QuestionKey, loaders as localeLoaders } from "./locales.ts";
 
 export type {
   ApprovalReview,
@@ -430,7 +430,7 @@ function publishContinuedQuestions(ctx: ClientContext, cards: QuestionCards): ()
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-user-questions: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-user-questions: dictionaries");
   const questionDraftStore = createQuestionDraftStore();
   const registerPendingInteraction = ctx.uiSession.registerPendingInteraction<PendingQuestion>(
     (pending) => (pending.kind === "approval" ? 0 : pending.kind === "plan-review" ? 2 : 1),

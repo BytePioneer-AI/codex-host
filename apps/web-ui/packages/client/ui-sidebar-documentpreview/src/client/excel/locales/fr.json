@@ -1,0 +1,17 @@
+{
+  "charts": "graphiques",
+  "conditionalFormatting": "mise en forme conditionnelle",
+  "encoding": "Impossible de lire cet encodage de texte. Enregistrez le fichier en UTF-8 ou UTF-16 avec BOM et réessayez.",
+  "featureSeparator": ", ",
+  "formulaWarning": "Ce classeur contient des formules. Les résultats affichés peuvent être incomplets ou inexacts.",
+  "images": "images",
+  "invalid": "Impossible d'ouvrir ce tableur. Vérifiez son format, son contenu ou sa protection par mot de passe.",
+  "language": "fr",
+  "loading": "Rendu du document...",
+  "retry": "Réessayer",
+  "shapes": "formes",
+  "timeout": "Délai dépassé lors de l'ouverture de ce classeur. Essayez un fichier plus petit.",
+  "title": "Tableur",
+  "tooLarge": "Ce classeur dépasse la limite de taille pour l'aperçu.",
+  "unsupportedNotice": "Cet aperçu ne prend pas en charge {features} dans ce classeur. Ouvrez-le dans une application système pour une expérience complète."
+}

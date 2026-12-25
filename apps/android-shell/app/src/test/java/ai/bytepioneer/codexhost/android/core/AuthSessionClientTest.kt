@@ -61,6 +61,13 @@ class AuthSessionClientTest {
         assertSame(AuthResult.Rejected, parse(200, https = true, cookies = arrayOf("__Host-$cookie")))
     }
 
+    @Test fun `plain HTTP also accepts instance-scoped codexhost cookies`() {
+        val scopedCookie = "codexhost_token_0123456789ab=s%2B1; Path=/; HttpOnly; SameSite=Lax; Max-Age=60"
+        assertEquals(scopedCookie, (parse(200, https = false, cookies = arrayOf(scopedCookie)) as AuthResult.Authenticated).setCookie)
+        assertSame(AuthResult.Rejected, parse(200, https = true, cookies = arrayOf("$scopedCookie; Secure")))
+        assertSame(AuthResult.Rejected, parse(200, https = false, cookies = arrayOf("codexhost_token_nothex=s%2B1; Path=/; HttpOnly; SameSite=Lax; Max-Age=60")))
+    }
+
     private fun parse(code: Int, https: Boolean = false, body: String = "{\"ok\":true}", cookies: Array<String> = emptyArray()): AuthResult {
         val origin = Origin.parse(if (https) "https://localhost" else "http://localhost")!!
         val response = Response.Builder().request(Request.Builder().url(origin.url).build())

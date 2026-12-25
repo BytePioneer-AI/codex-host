@@ -7,20 +7,21 @@
   max-width: 100%;
 }
 
-/* Keep the Harness in normal flow only while measuring intrinsic demand. */
-:global([data-phone-toolbar]:not([data-toolbar-measuring])) .harnessSeat {
-  position: absolute;
-  inset-block: 2px 6px;
-  right: calc(
-    var(--dsh-composer-edge-inset) + var(--dsh-composer-end-width, 44px) +
-      var(--dsh-composer-edge-gap)
-  );
-  z-index: 1;
-  align-items: center;
+:global([data-phone-toolbar]) .controls {
+  gap: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+:global([data-phone-toolbar]) .harnessSeat {
+  order: -2;
+  flex: none;
 }
 
 :global([data-phone-toolbar]) .harnessSeat .trigger {
-  width: var(--dsh-composer-harness-width);
+  width: 30px;
+  min-width: 30px;
   padding: 0;
 }
 
@@ -145,6 +146,14 @@
   overscroll-behavior: contain;
 }
 
+.columnHighlight {
+  min-width: 0;
+}
+
+.slideIndicator {
+  border-radius: var(--dsw-radius-sm);
+}
+
 /* A bound Role shows its portrait and name; the plain Harness trigger stays icon-only. */
 .trigger.roleTrigger {
   width: auto;
@@ -214,6 +223,7 @@
 
 .row {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
 }
@@ -241,10 +251,17 @@
   transition: background-color 120ms ease;
 }
 
-.rowButton:hover:not(:disabled),
 .rowButton:focus-visible:not(:disabled) {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.menu:not(.menuTwoCol) [data-highlight-disabled] .rowButton:hover:not(:disabled),
+.menu:not(.menuTwoCol) [data-highlight-disabled] .rowButton:focus-visible:not(:disabled),
+.columnHighlight[data-highlight-disabled] .rowButton:hover:not(:disabled),
+.columnHighlight[data-highlight-disabled] .rowButton:focus-visible:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
-  outline: none;
 }
 
 .rowButton[data-current],
@@ -379,6 +396,8 @@
 }
 
 .moreToggle {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -421,6 +440,8 @@
 }
 
 .manageLink {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   width: 100%;
@@ -446,6 +467,8 @@
 }
 
 .hideUnusedCta {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -505,6 +528,12 @@
     max-height: none;
     padding-bottom: 6px;
     overflow-y: visible;
+  }
+}
+
+@media (pointer: coarse) {
+  .rowButton:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
   }
 }
 

@@ -23,6 +23,7 @@ import type {
 import { UiConversation } from "./conversation/assembly.ts";
 import type { ViewTab } from "./contract/views.ts";
 import type {
+  ComposerAttachment,
   ComposerBarInjected,
   ConversationInjected,
   ConversationSessionHeaderInjected,
@@ -32,8 +33,13 @@ import type {
 } from "./contract/slots.ts";
 import type { InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
-import { createConversationStore, readConversationViewPreference } from "./stores.ts";
+import {
+  createConversationStore,
+  readConversationViewPreference,
+  writeConversationViewPreference,
+} from "./stores.ts";
 import { describeDroppedFolder, hostPathReferenceInsert } from "./host-path-reference.ts";
+import { imageSizeText } from "./image-labels.ts";
 import { ConversationController, isImageMediaType } from "./service.ts";
 import type { IConversation } from "./service.ts";
 import { ComposerBlockRegistry } from "./input/blocks.ts";
@@ -45,6 +51,8 @@ import { ComposerSubmissionPolicy } from "./input/submission-policy.ts";
 import { queueDockEntry } from "./queue/QueueDock.tsx";
 import { EnterBehaviorRow } from "./settings/EnterBehaviorRow.tsx";
 import type { EnterBehaviorRowInjected } from "./settings/EnterBehaviorRow.tsx";
+import { PasteMarkdownRow } from "./settings/PasteMarkdownRow.tsx";
+import type { PasteMarkdownRowInjected } from "./settings/PasteMarkdownRow.tsx";
 import { ConversationRoot } from "./skeleton/ConversationRoot.tsx";
 import { ConversationContent } from "./skeleton/ConversationContent.tsx";
 import {
@@ -57,8 +65,10 @@ import { InputBar } from "./skeleton/InputBar.tsx";
 import { todoDockEntry } from "./skeleton/TodoPanel.tsx";
 import { SplitPaneController } from "./split/controller.ts";
 import { installStopShortcut } from "./stop-shortcut.ts";
+import { installComposerFocusShortcut } from "./composer-focus-shortcut.ts";
+import { focusDraftEditor } from "./input/editor/view-binding.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
-import { en, NS, zh, type ConversationKey } from "./locales.ts";
+import { NS, loaders as localeLoaders } from "./locales.ts";
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
   type ConversationSettings,
@@ -200,9 +210,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   const workspaceNavigation = ctx.get("uiWorkspace") as unknown as WorkspaceNavigation;
   const uiConversation = new UiConversation(ctx, sessions);
 
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
+  const viewSetters = new Map<SessionId, (view: string) => void>();
   const registerFileIntake = createComposerFileIntake();
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.configForms.get<ConversationSettings>(CONVERSATION_SETTINGS_NAMESPACE),
@@ -227,6 +238,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         }),
       },
       EnterBehaviorRow,
+    ),
+  );
+
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "composer-paste-markdown",
+        order: 25,
+        locale: NS,
+        inject: (): PasteMarkdownRowInjected => ({
+          hooks: { pasteMarkdownMode: submissionPolicy.pasteMarkdownMode },
+          setPasteMarkdownMode: (mode) => {
+            submissionPolicy.setPasteMarkdownMode(mode);
+          },
+        }),
+      },
+      PasteMarkdownRow,
     ),
   );
 
@@ -293,7 +322,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: View selection");
 
-  const pendingDraft = new PendingDraftBuffer();
+  const readPasteMarkdownMode = () => submissionPolicy.pasteMarkdownMode.getSnapshot();
+  const pendingDraft = new PendingDraftBuffer(readPasteMarkdownMode);
   ctx.effect(() => {
     const source = workspaceNavigation.creating;
     if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
@@ -305,7 +335,12 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       pendingDraft.dispose();
     };
   }, "ui-conversation: pending new-session draft");
-  const inputHub = new InputHub(ctx, t, pendingDraft);
+  const inputHub = new InputHub(ctx, t, pendingDraft, readPasteMarkdownMode);
+  ctx.provide("chatComposerRestore", {
+    restoreRewoundPrompt: (sessionId, input) => {
+      inputHub.restoreRewoundPrompt(sessionId, input);
+    },
+  });
   ctx.effect(
     () => () => {
       inputHub.dispose();
@@ -399,6 +434,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         dispose();
       };
     }, "ui-conversation: fixed stop reference");
+    scope.effect(
+      () =>
+        installComposerFocusShortcut(scope.shortcuts, {
+          label: () => t("shortcut.composerFocus"),
+          unavailableReason: () => t("shortcut.composerFocusUnavailable"),
+          sessions,
+          focus: (sessionId) => {
+            if (sessions.binding(sessionId) === undefined) return;
+            inputHub.shell(sessionId).focus();
+          },
+          canFocusPendingDraft: () => pendingDraft.editor.getRootElement()?.isConnected === true,
+          focusPendingDraft: () => {
+            focusDraftEditor(pendingDraft.editor, () => {});
+          },
+        }),
+      "ui-conversation: composer focus shortcut",
+    );
   });
 
   const composerBlocks = new ComposerBlockRegistry();
@@ -491,16 +543,17 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.composer": { kind: "chain", scope: "session" },
           "conversation.composer.bar": { kind: "single", scope: "session-maybe" },
           "conversation.input.dock": { kind: "list", scope: "session" },
-          "conversation.hero.brand.mark": { kind: "single", scope: "root" },
           "conversation.hero.workspace": { kind: "single", scope: "root" },
           "conversation.hero.agentPreset": { kind: "single", scope: "session-maybe" },
+          "conversation.hero.recent": { kind: "single", scope: "root" },
         },
         slots: {
           views: { scope: "session" },
           widthControls: { scope: "root" },
         },
         inject: (sessionId: SessionId | undefined): ConversationInjected => ({
-          referenceEditor: sessionId === undefined ? undefined : inputHub.shell(sessionId).editor,
+          referenceEditor:
+            sessionId === undefined ? undefined : inputHub.keyboard(sessionId).editor,
           retrySessionCreation: () => {
             workspaceNavigation.retryCreating?.();
           },
@@ -548,6 +601,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           sessionId: SessionId,
           actions: BoundActions<typeof conversationStore>,
         ): ConversationSessionInjected => {
+          viewSetters.set(sessionId, actions.setView);
           const openView = (view: string, focus: string): void => {
             if (!viewTabs().some((tab) => tab.id === view)) return;
             activateView(sessionId, view);
@@ -726,11 +780,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.input.notice": { kind: "list", scope: "session" },
           "conversation.input.permission": { kind: "single", scope: "session" },
           "conversation.input.left": { kind: "list", scope: "session" },
+          "conversation.input.suggestion": { kind: "single", scope: "session" },
           "conversation.input.plan": { kind: "single", scope: "session" },
           "conversation.input.right": { kind: "list", scope: "session" },
           "conversation.input.model": { kind: "single", scope: "session" },
           "conversation.input.activity": { kind: "single", scope: "session" },
+          "conversation.input.emptyAction": { kind: "single", scope: "session" },
           "conversation.composer.dock": { kind: "list", scope: "session" },
+          "conversation.hero.dock": { kind: "list", scope: "session" },
         },
         inject: (sessionId: SessionId | undefined): ComposerBarInjected => {
           if (sessionId === undefined) {
@@ -745,6 +802,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               registerFileIntake,
               addFiles: undefined,
               removeAttachment: undefined,
+              replaceAttachment: undefined,
               resolveDraftAttachments: undefined,
               retryFileUpload: undefined,
               revealResponseAnnotation: undefined,
@@ -860,6 +918,69 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             removeAttachment: (id) => {
               if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id);
             },
+            replaceAttachment: async (oldId, file, limits) => {
+              if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
+              if (!shell.beginAttachmentReplacement(oldId)) return t("attachment.dropBlocked");
+              let replacementDraft: ComposerAttachment | undefined;
+              try {
+                const staged = await conversation.stageAndUploadReplacement(sessionId, file);
+                if (!staged.ok) {
+                  const message = staged.message ?? t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  return message;
+                }
+                replacementDraft = staged.draft;
+                if (replacementDraft.kind === "image") {
+                  // Re-validate image count and total bytes against the latest draft right before
+                  // atomic commit so concurrent additions while uploading cannot exceed the cap.
+                  const latestAttachments = conversation.resolveDraftAttachments(
+                    shell.snapshot.attachmentIds,
+                  );
+                  const remainingImages = latestAttachments.filter(
+                    (attachment) => attachment.kind === "image" && attachment.id !== oldId,
+                  );
+                  const maxMessageBytes = limits?.maxMessageImageBytes ?? 50 * 1024 * 1024;
+                  if (
+                    limits !== undefined &&
+                    remainingImages.length + 1 > limits.maxImagesPerMessage
+                  ) {
+                    const message = t("image.tooMany", { count: limits.maxImagesPerMessage });
+                    shell.finishAttachmentReplacement(oldId, null, message);
+                    conversation.releaseDraftAttachments([replacementDraft]);
+                    return message;
+                  }
+                  const totalBytes =
+                    remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) +
+                    replacementDraft.file.size;
+                  if (totalBytes > maxMessageBytes) {
+                    const message = t("image.totalTooLarge", {
+                      size: imageSizeText(maxMessageBytes),
+                    });
+                    shell.finishAttachmentReplacement(oldId, null, message);
+                    conversation.releaseDraftAttachments([replacementDraft]);
+                    return message;
+                  }
+                }
+                if (
+                  sessions.binding(sessionId) === undefined ||
+                  !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
+                ) {
+                  const message = t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                  return message;
+                }
+                conversation.releaseDraftAttachment(oldId);
+                return null;
+              } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : String(error);
+                shell.finishAttachmentReplacement(oldId, null, message);
+                if (replacementDraft !== undefined) {
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                }
+                return message;
+              }
+            },
             resolveDraftAttachments: (ids) => conversation.resolveDraftAttachments(ids),
             retryFileUpload: (id) => {
               if (sessions.binding(sessionId) !== undefined)
@@ -961,6 +1082,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     splitWorkspace: splitController.visibleWorkspaceSnapshot,
     focusSplitSession: (sessionId) => {
       splitController.focusSession(sessionId);
+    },
+    activateChatView: (sessionId) => {
+      const active = resolveActiveView(viewTabs(), "chat");
+      if (active === undefined) return;
+      activateView(sessionId, active.id);
+      const setView = viewSetters.get(sessionId);
+      if (setView !== undefined) setView(active.id);
+      else writeConversationViewPreference(sessionId, active.id);
     },
   });
   ctx.plugin(todoDockEntry);

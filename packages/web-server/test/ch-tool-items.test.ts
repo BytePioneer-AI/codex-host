@@ -166,6 +166,47 @@ it("shows CH MCP tool calls and web searches as named DSH tool calls", () => {
   assert.equal(results[2]?.isError, false);
 });
 
+it("points to the official Codex Desktop beside the native browser host error", () => {
+  const view = new ChThreadView(thread(), "codex", () => {});
+  view.update(
+    thread([
+      {
+        id: "browser-1",
+        type: "mcpToolCall",
+        server: "cua_repl",
+        tool: "js",
+        status: "failed",
+        arguments: {},
+        result: null,
+        error: { message: "The browser access host is unavailable" },
+      },
+      {
+        id: "browser-2",
+        type: "mcpToolCall",
+        server: "cua_repl",
+        tool: "js",
+        status: "failed",
+        arguments: {},
+        result: null,
+        error: { message: "The browser extension is not connected" },
+      },
+    ]),
+  );
+  const results = view.log.events
+    .filter((entry) => entry.type === "tool/result")
+    .map((entry) => {
+      const message = (entry.data as { message: { content: unknown; isError: boolean } }).message;
+      return { content: JSON.stringify(message.content), isError: message.isError };
+    });
+  assert.match(results[0]?.content ?? "", /The browser access host is unavailable/u);
+  assert.match(results[0]?.content ?? "", /Settings → General → Open official Codex Desktop/u);
+  assert.equal(results[0]?.isError, true);
+  assert.match(results[1]?.content ?? "", /browser extension is not connected/u);
+  assert.doesNotMatch(results[1]?.content ?? "", /Settings → General/u);
+  const original = view.thread.turns[0]?.items[1] as { error?: { message?: string } } | undefined;
+  assert.equal(original?.error?.message, "The browser access host is unavailable");
+});
+
 it("completes a live CH web search row while its Turn is still running", () => {
   const view = new ChThreadView(thread(), "claude-code", () => {});
   view.update(
@@ -459,4 +500,30 @@ it("projects the official native spawn activity as a card for its exact child", 
   assert.equal(payload.itemId, "spawn-1");
   assert.equal(payload.tool, "spawnAgent");
   assert.deepEqual(payload.receiverThreadIds, ["child-a"]);
+});
+
+it("keeps the browser activity hint on a large MCP preview without forwarding raw metadata", () => {
+  const view = new ChThreadView(thread(), "codex", () => {});
+  view.update(
+    thread([
+      {
+        id: "browser",
+        type: "mcpToolCall",
+        server: "cua_repl",
+        tool: "js",
+        status: "completed",
+        arguments: { code: "await inspect()", title: "Inspect page" },
+        result: {
+          content: [{ type: "text", text: "x".repeat(50000) }],
+          _meta: { "codex/toolSurface": { kind: "browserUse", browserId: "private-browser-id" } },
+        },
+        error: null,
+      },
+    ]),
+  );
+  const result = view.log.events.find((event) => event.type === "tool/result")?.data as {
+    meta?: { browserUse?: boolean };
+  };
+  assert.equal(result.meta?.browserUse, true);
+  assert.doesNotMatch(JSON.stringify(result), /private-browser-id/);
 });

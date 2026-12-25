@@ -4,6 +4,9 @@ import { visibleRoomMembers } from "./derive.ts";
 
 export const USER_SENDER_FILTER_ID = "__user__";
 export const EMPTY_SENDER_FILTER: ReadonlySet<string> = new Set();
+export const EMPTY_SENDER_FILTER_OPTIONS: readonly GroupSenderFilterOption[] = [];
+export const noopToggleSenderFilter = (_senderId: string): void => {};
+export const noopClearSenderFilter = (): void => {};
 
 export interface GroupSenderFilterOption {
   readonly id: string;

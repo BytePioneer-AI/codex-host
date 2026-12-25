@@ -18,6 +18,8 @@ export interface ResponseAnnotation {
   readonly annotation?: string;
   /** Optional source speaker name (used by Group Chat). */
   readonly from?: string;
+  /** Optional source Thread or conversation ID (e.g. a Side Chat ID). */
+  readonly sourceId?: string;
   /** Optional source message sequence number (used by Group Chat). */
   readonly seq?: number;
 }
@@ -57,10 +59,11 @@ export const RESPONSE_ANNOTATIONS_GUIDANCE =
  */
 export function formatResponseAnnotations(annotations: readonly ResponseAnnotation[]): string {
   if (annotations.length === 0) return "";
-  const payload = annotations.map(({ text, annotation, from, seq }) => ({
+  const payload = annotations.map(({ text, annotation, from, sourceId, seq }) => ({
     text,
     ...(annotation === undefined ? {} : { annotation }),
     ...(typeof from === "string" && from.length > 0 ? { from } : {}),
+    ...(typeof sourceId === "string" && sourceId.length > 0 ? { sourceId } : {}),
     ...(typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? { seq } : {}),
   }));
   return (
@@ -99,14 +102,19 @@ function readSectionSpan(
   // The block is always the message prefix (a body that happens to quote the
   // heading is not a block), so the heading must open the message.
   const start = text.trimStart().startsWith(RESPONSE_ANNOTATIONS_HEADER) ? 0 : text.length;
-  const open = text.indexOf(`\n${RESPONSE_ANNOTATIONS_OPEN}\n`, start);
-  if (open < 0) return undefined;
-  const from = open + 1 + RESPONSE_ANNOTATIONS_OPEN.length + 1;
-  const close = text.indexOf(`\n${RESPONSE_ANNOTATIONS_CLOSE}`, from);
-  if (close < 0) return undefined;
+  // Delimiter lines may end in LF or CRLF.
+  const openPattern = new RegExp(`\\r?\\n${RESPONSE_ANNOTATIONS_OPEN}\\r?\\n`, "gu");
+  openPattern.lastIndex = start;
+  const open = openPattern.exec(text);
+  if (open === null) return undefined;
+  const from = openPattern.lastIndex;
+  const closePattern = new RegExp(`\\r?\\n${RESPONSE_ANNOTATIONS_CLOSE}`, "gu");
+  closePattern.lastIndex = from;
+  const close = closePattern.exec(text);
+  if (close === null) return undefined;
   return {
-    json: text.slice(from, close),
-    closeEnd: close + 1 + RESPONSE_ANNOTATIONS_CLOSE.length,
+    json: text.slice(from, close.index),
+    closeEnd: closePattern.lastIndex,
   };
 }
 
@@ -177,17 +185,20 @@ function parseAnnotationJson(json: string): readonly ResponseAnnotation[] {
   const annotations: ResponseAnnotation[] = [];
   for (const entry of parsed) {
     if (!isRecord(entry)) return [];
-    const { text: value, annotation, from, seq } = entry;
+    const { text: value, annotation, from, sourceId, seq } = entry;
     if (typeof value !== "string" || value.length === 0) return [];
     if (annotation !== undefined && (typeof annotation !== "string" || annotation.length === 0))
       return [];
     if (from !== undefined && (typeof from !== "string" || from.length === 0)) return [];
+    if (sourceId !== undefined && (typeof sourceId !== "string" || sourceId.length === 0))
+      return [];
     if (seq !== undefined && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0))
       return [];
     annotations.push({
       text: value,
       ...(annotation === undefined ? {} : { annotation }),
       ...(from === undefined ? {} : { from }),
+      ...(sourceId === undefined ? {} : { sourceId }),
       ...(seq === undefined ? {} : { seq }),
     });
   }

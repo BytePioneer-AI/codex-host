@@ -34,7 +34,7 @@ import {
   stopFixture,
 } from "./app-server-host-fixture.js";
 
-it("persists migrated Model Refs and retries only Harnesses without a catalog", async () => {
+it("persists migrated Model Refs and retries unresolved favorites and unavailable catalogs", async () => {
   const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const model = adapter.catalog.models[1]?.ref;
   assert(model, "Expected a second Model in the fake catalog");
@@ -755,6 +755,11 @@ describe("AppServerHost idle resource release", () => {
       expect(open).not.toHaveBeenCalled();
       expect(inspect).not.toHaveBeenCalled();
       expect(readSnapshot).toHaveBeenCalledTimes(2);
+      expect((await fixture.host.clientSnapshot(threadId)).turnPlan).toEqual({
+        turnId,
+        plan: [{ step: "Verify cold plan replay", status: "inProgress" }],
+      });
+      expect(open).not.toHaveBeenCalled();
     } finally {
       await stopFixture(fixture);
       vi.useRealTimers();

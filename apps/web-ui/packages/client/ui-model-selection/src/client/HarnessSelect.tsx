@@ -9,6 +9,7 @@ import {
   IconWarningOutlineRegular,
   Menu,
   type MenuEntry,
+  SlidingListHighlight,
   StateDot,
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -26,6 +27,7 @@ const noopHandoffStatus = (): HarnessHandoffStatus => "unsupported";
 const noopNull = () => null;
 const EMPTY_ROLES: AgentRoleState = { roles: [], status: "idle", error: null };
 const emptyRoles = () => EMPTY_ROLES;
+const COLUMN_SLIDE_ITEM_SELECTOR = 'button[role="menuitem"]';
 
 function HandoffSwapIcon({ className }: { className?: string }) {
   return (
@@ -132,10 +134,12 @@ export function HarnessSelect({
     state.notInstalled.find((missing) => missing.id === id)?.name ??
     id;
   const currentName = harnessName(currentId);
-  const busy = state.pending !== null;
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
   const draftMode = state.isBlank && boundHarnessId === null && roleSnapshot === null;
+  const optimisticDraft = draftMode && state.optimistic === true;
+  const busy = state.pending !== null && !optimisticDraft;
+  const showSpinner = busy && state.pendingSource === "harness";
   const draftRole: AgentRole | undefined =
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
@@ -538,6 +542,7 @@ export function HarnessSelect({
         portal
         side="top"
         align="end"
+        slidingHighlight={!twoColumn}
         listClassName={
           twoColumn
             ? `${css.menu} ${css.menuTwoCol}`
@@ -550,14 +555,14 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
-            data-toolbar-fixed="harness"
+            data-harness-trigger=""
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}
             aria-label={triggerAria}
             aria-haspopup="menu"
             aria-expanded={open}
-            aria-busy={busy}
+            aria-busy={showSpinner}
             disabled={locked || busy}
             onClick={() => {
               if (open) close();
@@ -568,7 +573,7 @@ export function HarnessSelect({
               }
             }}
           >
-            {busy ? (
+            {showSpinner ? (
               <StateDot state="ongoing" />
             ) : shownRole !== undefined ? (
               <>
@@ -612,14 +617,30 @@ export function HarnessSelect({
                 {t("roles.section")}
               </div>
               <div className={css.columnScroll}>
-                <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                <SlidingListHighlight
+                  className={css.columnHighlight}
+                  itemSelector={COLUMN_SLIDE_ITEM_SELECTOR}
+                  indicatorClassName={css.slideIndicator}
+                  disabled={!open || locked || busy}
+                >
+                  <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                </SlidingListHighlight>
               </div>
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
               <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
                 {t("roles.harnessSection")}
               </div>
-              <div className={css.columnScroll}>{harnessListContent}</div>
+              <div className={css.columnScroll}>
+                <SlidingListHighlight
+                  className={css.columnHighlight}
+                  itemSelector={COLUMN_SLIDE_ITEM_SELECTOR}
+                  indicatorClassName={css.slideIndicator}
+                  disabled={!open || locked || busy}
+                >
+                  {harnessListContent}
+                </SlidingListHighlight>
+              </div>
             </div>
           </div>
         ) : (

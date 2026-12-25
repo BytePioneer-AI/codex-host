@@ -1,81 +1,63 @@
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 16px;
-  padding: 16px 0;
+.timeoutWrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.text {
-  flex: 1 1 160px;
+.timeoutWrap[data-phase="entering"],
+.timeoutWrap[data-phase="closing"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.timeoutWrap[data-phase="closing"] {
+  pointer-events: none;
+}
+
+.timeoutInner {
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
-.timeoutRow {
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+.timeoutWrap[data-phase="entering"] .timeoutInner,
+.timeoutWrap[data-phase="closing"] .timeoutInner {
+  transform: translateY(-4px);
+}
+
+.timeoutRow::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--dsw-alias-border-l1);
+  pointer-events: none;
 }
 
 .menu {
   flex: none;
-  margin-inline-start: auto;
 }
 
 .selector {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 96px;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-module-platform);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  line-height: 20px;
-  cursor: pointer;
+  min-width: 92px;
 }
 
-.selector:focus-visible {
-  outline: 2px solid var(--dsw-alias-label-primary);
-  outline-offset: 2px;
-}
-
-.selector:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-@media (hover: hover) {
-  .selector:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover);
+@media (max-width: 640px) {
+  .timeoutRow::before {
+    left: 14px;
+    right: 14px;
   }
 }
 
-.error {
-  padding-bottom: 12px;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.titleLine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.title {
-  font-size: 14px;
-  line-height: 20px;
-}
-
-.description {
-  margin-top: 4px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 18px;
+@media (prefers-reduced-motion: reduce) {
+  .timeoutWrap,
+  .timeoutInner {
+    transition: none;
+  }
 }

@@ -452,35 +452,53 @@ fn spawn_detached_updater(
 ) -> io::Result<Option<SpawnedUpdater>> {
     #[cfg(target_os = "macos")]
     {
-        let log_path = updater_log_path(status_path);
-        match codexhost_platform::spawn_detached_in_gui_session(
-            command,
-            Some(&log_path),
-            UPDATER_LAUNCHD_LABEL_PREFIX,
-        ) {
-            Ok(codexhost_platform::DetachedLaunchdSpawn::Running(process)) => {
-                return Ok(Some(SpawnedUpdater::Launchd(process)));
-            }
-            Ok(codexhost_platform::DetachedLaunchdSpawn::Exited {
-                exit_code,
-                exit_reason,
-            }) => {
-                let summary =
-                    codexhost_platform::format_launchd_exit(exit_code, exit_reason.as_deref());
-                evaluate_early_exited_updater_status(
-                    read_update_status(status_path)?,
-                    service,
-                    &summary,
-                )?;
-                return Ok(None);
-            }
-            Err(codexhost_platform::PlatformError::Unsupported(_)) => {
-                // Headless / non-GUI macOS session: fall back to setsid() detachment.
-            }
-            Err(error) => return Err(io::Error::other(error.to_string())),
-        }
+        let helper = std::env::current_exe()?;
+        spawn_detached_updater_with_helper(&helper, command, status_path, service)
     }
-    let _ = service;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = service;
+        detach_updater(command)?;
+        configure_updater_stdio(command, status_path);
+        Ok(Some(SpawnedUpdater::Direct(command.spawn()?)))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_detached_updater_with_helper(
+    helper: &Path,
+    command: &mut Command,
+    status_path: &Path,
+    service: bool,
+) -> io::Result<Option<SpawnedUpdater>> {
+    let log_path = updater_log_path(status_path);
+    match codexhost_platform::spawn_detached_in_gui_session(
+        helper,
+        command,
+        Some(&log_path),
+        UPDATER_LAUNCHD_LABEL_PREFIX,
+    ) {
+        Ok(codexhost_platform::DetachedLaunchdSpawn::Running(process)) => {
+            return Ok(Some(SpawnedUpdater::Launchd(process)));
+        }
+        Ok(codexhost_platform::DetachedLaunchdSpawn::Exited {
+            exit_code,
+            exit_reason,
+        }) => {
+            let summary =
+                codexhost_platform::format_launchd_exit(exit_code, exit_reason.as_deref());
+            evaluate_early_exited_updater_status(
+                read_update_status(status_path)?,
+                service,
+                &summary,
+            )?;
+            return Ok(None);
+        }
+        Err(codexhost_platform::PlatformError::Unsupported(_)) => {
+            // Headless / non-GUI macOS session: fall back to setsid() detachment.
+        }
+        Err(error) => return Err(io::Error::other(error.to_string())),
+    }
     detach_updater(command)?;
     configure_updater_stdio(command, status_path);
     Ok(Some(SpawnedUpdater::Direct(command.spawn()?)))
@@ -570,7 +588,7 @@ mod tests {
     #[cfg(unix)]
     use super::detach_updater;
     #[cfg(target_os = "macos")]
-    use super::spawn_detached_updater;
+    use super::spawn_detached_updater_with_helper;
     use super::{ACTIVE_UPDATE_LOCK_FILE, PendingUpdate, waiting_for_launcher_exit_at};
     #[cfg(unix)]
     use super::{
@@ -1025,7 +1043,32 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_spawn_detached_updater_preserves_preflight_failure_and_logs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const TEST_NAME: &str = "active_update::tests::macos_spawn_detached_updater_preserves_preflight_failure_and_logs";
+        const HELPER_SOCKET_ENV: &str = "CODEXHOST_TEST_ACTIVE_UPDATE_HELPER_SOCKET";
+
+        if let Some(socket) = std::env::var_os(HELPER_SOCKET_ENV) {
+            codexhost_platform::run_detached_gui_spawn_helper(Path::new(&socket))
+                .expect("run detached GUI spawn helper");
+            return;
+        }
+
         let fixture = fixture_directory("macos-launchd-updater");
+        let helper = fixture.join("helper-wrapper.sh");
+        let current_exe = std::env::current_exe().expect("current test executable");
+        fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nset -eu\n[ \"$1\" = '{}' ]\nexport {HELPER_SOCKET_ENV}=\"$2\"\nexec '{}' --exact '{TEST_NAME}'\n",
+                codexhost_platform::DETACHED_GUI_SPAWN_ARGUMENT,
+                current_exe.display(),
+            ),
+        )
+        .expect("write helper wrapper");
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))
+            .expect("chmod helper wrapper");
+
         let status_path = fixture.join(STATUS_FILE);
         let log_path = fixture.join(UPDATER_LOG_FILE);
         let original_error = "macOS application directory is not writable (/Applications): EACCES";
@@ -1063,16 +1106,17 @@ mod tests {
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", &script]);
 
-        let error = match spawn_detached_updater(&mut command, &status_path, true) {
-            Ok(Some(mut updater)) => {
-                let err = wait_for_updater_ready(&mut updater, &status_path, true)
-                    .expect_err("preflight failure must surface");
-                updater.terminate();
-                err
-            }
-            Ok(None) => panic!("preflight failure must not report readiness"),
-            Err(err) => err,
-        };
+        let error =
+            match spawn_detached_updater_with_helper(&helper, &mut command, &status_path, true) {
+                Ok(Some(mut updater)) => {
+                    let err = wait_for_updater_ready(&mut updater, &status_path, true)
+                        .expect_err("preflight failure must surface");
+                    updater.terminate();
+                    err
+                }
+                Ok(None) => panic!("preflight failure must not report readiness"),
+                Err(err) => err,
+            };
         assert_eq!(error.to_string(), original_error);
 
         let log = fs::read_to_string(&log_path).expect("read updater.log");

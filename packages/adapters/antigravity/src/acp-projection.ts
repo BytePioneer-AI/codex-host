@@ -45,6 +45,7 @@ import {
 } from "./skill-discovery.js";
 import { ANTIGRAVITY_COMMAND_CATALOG } from "./slash-commands.js";
 import {
+  antigravityStepTodos,
   compactToolName,
   displayPath,
   isAntigravityFileMutatingTool,
@@ -396,6 +397,7 @@ type ToolEvent = Extract<AntigravityAcpEvent, { type: "tool.call" | "tool.update
 interface ToolState {
   event: ToolEvent;
   item: HostItem | null;
+  readonly deferSteps: boolean;
   snapshot?: HostItemSnapshot;
   detached?: boolean;
   diffItem?: Extract<HostItem, { type: "fileChange" }>;
@@ -506,12 +508,24 @@ function mergeToolEvent(existing: ToolEvent | undefined, incoming: ToolEvent): T
   } as ToolEvent;
 }
 
+function rawOutputExitCode(rawOutput: unknown): number | undefined {
+  const raw = record(rawOutput);
+  const candidate = raw.exit_code ?? raw.exitCode;
+  return typeof candidate === "number" && Number.isInteger(candidate) ? candidate : undefined;
+}
+
 function toolFullOutput(tool: ToolEvent): string {
-  return tool.rawOutput === undefined
-    ? bodyText(tool.content)
-    : typeof tool.rawOutput === "string"
-      ? tool.rawOutput
-      : JSON.stringify(tool.rawOutput);
+  if (tool.rawOutput === undefined) return bodyText(tool.content);
+  if (typeof tool.rawOutput === "string") return tool.rawOutput;
+  const raw = record(tool.rawOutput);
+  const keys = Object.keys(raw);
+  if (
+    typeof raw.output === "string" &&
+    keys.every((key) => key === "output" || key === "exit_code" || key === "exitCode")
+  ) {
+    return raw.output || bodyText(tool.content);
+  }
+  return JSON.stringify(tool.rawOutput);
 }
 
 function extractNativeSubagentId(
@@ -583,12 +597,24 @@ export class AntigravityToolTracker {
       : undefined;
   }
 
+  hasActiveNonDaemonTools(): boolean {
+    for (const state of this.#tools.values()) {
+      if (state.snapshot || state.detached) continue;
+      const compactName = compactToolName(state.event.name ?? state.event.title ?? "");
+      if (compactName === "schedule") continue;
+      const args = state.event.args ?? state.event.rawInput;
+      if (state.item?.type === "commandExecution" && isDaemonToolInput(args)) continue;
+      return true;
+    }
+    return false;
+  }
+
   handleToolEvent(event: ToolEvent): void {
     let state = this.#tools.get(event.toolCallId);
     if (state?.snapshot) return;
     const previous = state?.item;
     if (!state) {
-      state = { event, item: null };
+      state = { event, item: null, deferSteps: (event.name ?? event.title) === "update_steps" };
       this.#tools.set(event.toolCallId, state);
     } else state.event = mergeToolEvent(state.event, event);
     const tool = state.event;
@@ -619,7 +645,11 @@ export class AntigravityToolTracker {
         );
     const subagentInput = unwrapSubagentInput(args);
     const swarmAdd = isSwarmAddTool(name, subagentInput);
-    if (!isSchedule && (command || tool.kind === "execute" || compactName === "runcommand")) {
+    if (
+      !state.deferSteps &&
+      !isSchedule &&
+      (command || tool.kind === "execute" || compactName === "runcommand")
+    ) {
       state.item = {
         type: "commandExecution",
         itemId,
@@ -628,7 +658,7 @@ export class AntigravityToolTracker {
         ...(fullOutput
           ? { output, ...(fullOutput.length > limit ? { outputTruncated: true } : {}) }
           : {}),
-        ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
+        ...(terminal ? { exitCode: rawOutputExitCode(tool.rawOutput) ?? (failed ? 1 : 0) } : {}),
       };
     } else if (isSubagentToolCall(name, subagentInput)) {
       const nativeConfiguration = subagentConfiguration(subagentInput);
@@ -810,9 +840,17 @@ export class AntigravityToolTracker {
           : {}),
       };
     }
-    if (!previous)
-      this.#emit({ type: "item.started", turnId: this.options.turnId, item: state.item });
-    else if (
+    if (!previous) {
+      // Reserve the native call position without publishing unconfirmed steps.
+      // Completion supplies either the accepted list or the original tool card.
+      this.#emit({
+        type: "item.started",
+        turnId: this.options.turnId,
+        item: state.deferSteps
+          ? { type: "toolExecution", itemId, toolName: "TodoWrite", arguments: {} }
+          : state.item,
+      });
+    } else if (
       state.item.type === "commandExecution" &&
       state.item.output &&
       previous.type === "commandExecution"
@@ -827,7 +865,7 @@ export class AntigravityToolTracker {
           itemId,
           update: { type: "output.append", text: delta },
         });
-    } else if (state.item.type === "toolExecution" && state.item.output)
+    } else if (!state.deferSteps && state.item.type === "toolExecution" && state.item.output)
       this.#emit({
         type: "item.updated",
         turnId: this.options.turnId,
@@ -841,7 +879,7 @@ export class AntigravityToolTracker {
         itemId,
         update: { type: "subagents.replace", subagents: state.item.subagents },
       });
-    this.#diff(state, tool.content, limit);
+    if (!state.deferSteps) this.#diff(state, tool.content, limit);
     if (terminal) this.#complete(state, outcome);
   }
 
@@ -899,6 +937,14 @@ export class AntigravityToolTracker {
   }
   #complete(state: ToolState, outcome: HostItemOutcome): void {
     if (state.item && !state.snapshot) {
+      if (
+        state.deferSteps &&
+        state.item.type === "toolExecution" &&
+        state.event.status === "completed"
+      ) {
+        const todos = antigravityStepTodos(state.item.arguments);
+        if (todos) state.item = { ...state.item, toolName: "TodoWrite", arguments: todos };
+      }
       state.snapshot = { item: state.item, outcome };
       this.#emit({ type: "item.completed", turnId: this.options.turnId, snapshot: state.snapshot });
     }

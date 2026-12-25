@@ -2263,6 +2263,50 @@ describe("Claude Code HarnessAdapter", () => {
     });
     expect(dependencies.createInspector).toHaveBeenCalledTimes(4);
     expect(close).toHaveBeenCalledTimes(4);
+
+    // Explicit refresh: true bypasses an in-flight inspection instead of reusing it.
+    const inFlightPending = deferred<{
+      models: Array<{ value: string; displayName: string }>;
+      canSelectModel: boolean;
+      canSelectPermissionMode: boolean;
+    }>();
+    dependencies.createInspector
+      .mockReturnValueOnce({
+        inspect: () => inFlightPending.promise,
+        close,
+      })
+      .mockReturnValueOnce({
+        inspect: async () => ({
+          models: [
+            { value: "default", displayName: "Default" },
+            { value: "claude-sonnet-4-6", displayName: "Sonnet 4.6" },
+          ],
+          canSelectModel: true,
+          canSelectPermissionMode: true,
+        }),
+        close,
+      });
+    const staleInFlight = adapter.inspect({ cwd: "/refresh-in-flight" });
+    const forcedRefresh = adapter.inspect({ cwd: "/refresh-in-flight", refresh: true });
+    expect(dependencies.createInspector).toHaveBeenCalledTimes(6);
+    await expect(forcedRefresh).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([expect.objectContaining({ label: "Sonnet 4.6" })]),
+      },
+    });
+    inFlightPending.resolve({
+      models: [{ value: "default", displayName: "Default" }],
+      canSelectModel: true,
+      canSelectPermissionMode: true,
+    });
+    await staleInFlight;
+    await expect(adapter.inspect({ cwd: "/refresh-in-flight" })).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([expect.objectContaining({ label: "Sonnet 4.6" })]),
+      },
+    });
   });
 
   it("reports a missing installation without starting a Transport", async () => {

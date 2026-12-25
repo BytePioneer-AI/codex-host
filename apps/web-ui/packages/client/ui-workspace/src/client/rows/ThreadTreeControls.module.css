@@ -1,14 +1,10 @@
 .branch {
   --dsh-thread-row-height: 30px;
-  --dsh-thread-icon-size: 18px;
+  --dsh-thread-icon-size: 22px;
   --dsh-thread-icon-center-y: calc(var(--dsh-thread-row-height) / 2);
   --dsh-thread-row-gap: 1px;
   position: relative;
   min-width: 0;
-}
-
-.branch:has(> :first-child [data-role-avatar]) > .children {
-  --dsh-thread-guide-parent-gap: 14px;
 }
 
 .children {
@@ -17,11 +13,13 @@
   flex-direction: column;
   gap: var(--dsh-thread-row-gap);
   margin-top: var(--dsh-thread-row-gap);
-  --dsh-thread-parent-icon-size: 18px;
-  --dsh-thread-guide-parent-gap: 12px;
+  --dsh-thread-parent-icon-size: 22px;
+  /* Expanded session rows replace the leading icon/avatar with the centered fold chevron. */
+  --dsh-thread-parent-glyph-size: 10px;
+  --dsh-thread-guide-parent-gap: 11px;
   --dsh-thread-guide-start: calc(
     var(--dsh-thread-guide-parent-gap) -
-      (var(--dsh-thread-row-height) - var(--dsh-thread-parent-icon-size)) / 2 -
+      (var(--dsh-thread-row-height) - var(--dsh-thread-parent-glyph-size)) / 2 -
       var(--dsh-thread-row-gap)
   );
   --dsh-thread-guide-axis: calc(
@@ -30,8 +28,10 @@
   );
 }
 
-.children .children {
-  --dsh-thread-guide-parent-gap: 10px;
+/* Group Chat rows keep their 22px avatar visible while expanded (chevron is trailing). */
+.branch[data-group-thread-branch] > .children {
+  --dsh-thread-parent-glyph-size: var(--dsh-thread-parent-icon-size);
+  --dsh-thread-guide-parent-gap: 5px;
 }
 
 .children[hidden] {
@@ -39,7 +39,7 @@
 }
 
 /* Leave breathing room below the parent icon; branch segments follow subtree heights. */
-.children[data-thread-guide]::before,
+.children[data-thread-guide]:has(> .branch)::before,
 .children[data-thread-guide] > .branch::before {
   content: "";
   position: absolute;
@@ -48,11 +48,15 @@
   z-index: 1;
 }
 
-.children[data-thread-guide]::before {
+.children[data-thread-guide]:has(> .branch)::before {
   top: var(--dsh-thread-guide-start);
   height: max(0px, calc(-1 * var(--dsh-thread-guide-start)));
   width: 1px;
   background: var(--dsw-alias-border-l2);
+}
+
+[data-thread-style-prompt] + .children[data-thread-guide]::before {
+  display: none;
 }
 
 /* Merge the stem and diagonal in the mask so the translucent token is painted only once. */
@@ -61,7 +65,7 @@
   --dsh-thread-guide-stem-end: 0px;
   top: 0;
   bottom: calc(-1 * var(--dsh-thread-row-gap));
-  width: calc(24px - var(--dsh-thread-parent-icon-size) / 2 - 6.5px);
+  width: 10px;
   background: var(--dsw-alias-border-l2);
   mask:
     linear-gradient(transparent var(--dsh-thread-guide-stem-start), black 0) 0 0 / 1px
@@ -104,11 +108,11 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren:hover {
+  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren[data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .moreChildren:hover {
+  .moreChildren[data-hovered="true"] {
     color: var(--dsw-alias-label-secondary);
   }
 }
@@ -131,21 +135,21 @@
 .summary {
   appearance: none;
   display: block;
-  width: calc(100% - 26px);
+  width: calc(100% - 28px);
   min-width: 0;
-  margin-inline-start: 26px;
+  margin-inline-start: 28px;
   margin-top: -2px;
   margin-block-end: 3px;
   padding: 0 0 2px;
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 86%, transparent);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  line-height: 15px;
+  line-height: 16px;
   text-align: start;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -157,67 +161,20 @@
     color 140ms ease;
 }
 
-.summaryRole {
-  display: inline;
-}
-
-.summaryRole :global([data-role-badge]) {
-  display: inline;
-  font-size: inherit;
-  line-height: inherit;
-  color: inherit;
-}
-
-.summaryRole:has([data-role-badge])::after {
-  content: " · ";
-  color: inherit;
-}
-
 .summary [data-thread-tree-activity="running"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 48%,
-    var(--dsw-alias-label-tertiary)
-  );
-  animation: summary-breathe 2.4s ease-in-out infinite;
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .summary [data-thread-tree-activity="pending"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-warn-primary) 62%,
-    var(--dsw-alias-label-tertiary)
-  );
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .summary [data-thread-tree-activity="completed"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 45%,
-    var(--dsw-alias-label-tertiary)
-  );
-}
-
-:global(body[data-ds-dark-theme]) .summary [data-thread-tree-activity="completed"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 38%,
-    var(--dsw-alias-label-secondary)
-  );
-}
-
-@keyframes summary-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.65;
-  }
+  color: var(--dsw-alias-state-business-primary);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .summary:hover {
+  :global([role="tree"]) [data-row-key][data-hovered="true"] .summary:hover {
     background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   }
 }
@@ -226,10 +183,6 @@
   .moreChildren,
   .summary {
     transition: none;
-  }
-
-  .summary [data-thread-tree-activity="running"] {
-    animation: none;
   }
 }
 

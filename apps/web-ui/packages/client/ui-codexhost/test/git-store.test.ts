@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { GitApi } from "../src/client/git/git-api.ts";
+import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
 import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
-import type {
-  GitRepoDescriptor,
-  WebGitDiffResult,
-  WebGitLogResult,
-  WebGitReposResult,
-  WebGitStatusResult,
+import {
+  WEB_GIT_ERROR_CODES,
+  type GitRepoDescriptor,
+  type WebGitDiffResult,
+  type WebGitLogResult,
+  type WebGitReposResult,
+  type WebGitStatusResult,
 } from "../src/client/git/git-workbench-types.ts";
 
 function makeRepo(overrides: Partial<GitRepoDescriptor> = {}): GitRepoDescriptor {
@@ -84,6 +85,11 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
       defaultRepoRoot: "/repo",
     })),
     removeRepo: vi.fn(async (): Promise<WebGitReposResult> => ({
+      workspaceRoot: "/repo",
+      repos: [makeRepo()],
+      defaultRepoRoot: "/repo",
+    })),
+    removeWorktree: vi.fn(async (): Promise<WebGitReposResult> => ({
       workspaceRoot: "/repo",
       repos: [makeRepo()],
       defaultRepoRoot: "/repo",
@@ -324,6 +330,28 @@ describe("GitWorkbenchStore", () => {
     expect(stashApplySpy).toHaveBeenCalledTimes(1);
     expect(stashPopSpy).toHaveBeenCalledTimes(1);
     expect(stashDropSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits concurrent status reads and keeps discovery order across a failed repository", async () => {
+    const repos = ["a", "b", "c", "d"].map((name) => makeRepo({ name, repoRoot: `/ws/${name}` }));
+    let active = 0;
+    let peak = 0;
+    const api = createFakeApi({
+      repos: async () => ({ workspaceRoot: "/ws", repos, defaultRepoRoot: "/ws/a" }),
+      status: async ({ repoPath }) => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        if (repoPath === "/ws/b") throw new Error("unavailable");
+        return makeStatus({ repoRoot: repoPath });
+      },
+    });
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+    expect(peak).toBe(2);
+    const snapshot = store.getSnapshot("s1");
+    expect(snapshot.repos.map((repo) => repo.name)).toEqual(["a", "b", "c", "d"]);
+    expect(Object.keys(snapshot.statusByRepo)).toEqual(["/ws/a", "/ws/c", "/ws/d"]);
   });
 
   it("discovers multiple repositories, aggregates change counts, and routes stage/commit by repoRoot", async () => {

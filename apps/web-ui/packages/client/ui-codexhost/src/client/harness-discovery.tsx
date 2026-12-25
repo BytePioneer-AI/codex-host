@@ -5,8 +5,8 @@ import type {} from "@deepseek-ai/dsh-client-ui-model-selection/client";
 import type {} from "@deepseek-ai/dsh-client-ui-commands/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
-  CandidateRequest,
   InputTriggerCandidate,
+  InputTriggerCrumb,
   InputTriggerPick,
 } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import { formatDelegationMentionLink } from "@codexhost/shared-contracts/mentions";
@@ -20,7 +20,20 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { harnessCommandApi } from "./api.ts";
 import { HARNESS_COMMAND_SOURCE, harnessCommandReference } from "./harness-command-reference.ts";
+import {
+  DEFAULT_MODEL_VALUE,
+  DEFAULT_THINKING_VALUE,
+  HarnessModelCatalogCache,
+  MODEL_VALUE_PREFIX,
+  RETRY_MODELS_VALUE,
+  THINKING_VALUE_PREFIX,
+  buildModelDrillCandidates,
+  buildThinkingDrillCandidates,
+  type DrillLocaleBindings,
+  type DrillModelOption,
+} from "./harness-model-drill.ts";
 import { registerRemoteHostDelegation } from "./remote-host-delegation.tsx";
+import { SessionCatalogCache } from "./session-catalog-cache.ts";
 import type {} from "./HostConnectionStatus.tsx";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -29,23 +42,69 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 const AGENTS = "codexhost-delegation";
+const AGENT_ROOT_CRUMB = "__agents_root__";
+const AGENT_MODEL_CRUMB = "__agent_models__";
+const AGENT_THINKING_CRUMB = "__agent_thinking__";
+
+type AgentDrillState =
+  | {
+      readonly level: "model";
+      readonly harnessId: string;
+      readonly harnessName: string;
+      readonly hostId: string;
+      readonly cwd?: string;
+    }
+  | {
+      readonly level: "thinking";
+      readonly harnessId: string;
+      readonly harnessName: string;
+      readonly hostId: string;
+      readonly cwd?: string;
+      readonly model: DrillModelOption;
+    };
+
+type CommandSnapshot = {
+  catalog: HarnessCommandCatalog;
+  reserved: ReadonlySet<string>;
+};
+
+function commandSnapshotsEqual(left: CommandSnapshot, right: CommandSnapshot): boolean {
+  if (left.reserved.size !== right.reserved.size) return false;
+  for (const name of left.reserved) {
+    if (!right.reserved.has(name)) return false;
+  }
+  const a = left.catalog;
+  const b = right.catalog;
+  if (a.source !== b.source) return false;
+  const aWarnings = a.warnings ?? [];
+  const bWarnings = b.warnings ?? [];
+  if (aWarnings.length !== bWarnings.length) return false;
+  for (let i = 0; i < aWarnings.length; i++) {
+    if (aWarnings[i] !== bWarnings[i]) return false;
+  }
+  if (a.commands.length !== b.commands.length) return false;
+  for (let i = 0; i < a.commands.length; i++) {
+    const ca = a.commands[i];
+    const cb = b.commands[i];
+    if (
+      ca?.id !== cb?.id ||
+      ca?.invocation !== cb?.invocation ||
+      ca?.label !== cb?.label ||
+      ca?.description !== cb?.description ||
+      ca?.argumentMode !== cb?.argumentMode ||
+      ca?.kind !== cb?.kind
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function registerHarnessDiscovery(ctx: Context): void {
   const connection = ctx.get("connection") as ConnectionHandle;
-  const cache = new Map<
-    SessionId,
-    {
-      epoch: object | undefined;
-      generation: number;
-      connection: string | undefined;
-      harnessId: string | undefined;
-      blank: boolean;
-      promise: Promise<{ catalog: HarnessCommandCatalog; reserved: ReadonlySet<string> }>;
-    }
-  >();
   const selected = new WeakMap<
     InputTriggerCandidate,
-    { command: HarnessCommandDescriptor; entry: object }
+    { command: HarnessCommandDescriptor; token: object }
   >();
   const pending = new Set<SessionId>();
   let generation = 0;
@@ -126,32 +185,21 @@ export function registerHarnessDiscovery(ctx: Context): void {
     return scope?.get("conversation")?.input.for(scope);
   };
   const notify = (id: SessionId, text: string) => input(id)?.notify("error", text);
-  const read = (id: SessionId, req: CandidateRequest) => {
-    const harnessId = harnessIdOf(id);
-    const blank = Boolean(ctx.sessions.list.getSnapshot().byId[id]?.blank);
-    let entry = cache.get(id);
-    if (
-      !entry ||
-      entry.epoch !== req.menuEpoch ||
-      entry.generation !== generation ||
-      entry.harnessId !== harnessId ||
-      entry.blank !== blank
-    ) {
-      entry = {
-        epoch: req.menuEpoch,
-        generation,
-        connection: connectionStateOf(id),
-        harnessId,
-        blank,
-        promise: Promise.all([
-          harnessCommandApi.inspect(id),
-          ctx.commandUi.reservedNames({ sessionId: id }),
-        ]).then(([catalog, reserved]) => ({ catalog, reserved })),
-      };
-      cache.set(id, entry);
-    }
-    return entry;
+  const keyOf = (id: SessionId) => {
+    const session = ctx.sessions.list.getSnapshot().byId[id];
+    return `${generation}\0${connectionStateOf(id) ?? ""}\0${harnessIdOf(id) ?? ""}\0${session?.blank ? `draft:${session.cwd ?? ""}` : "thread"}`;
   };
+  const cache = new SessionCatalogCache<CommandSnapshot>({
+    keyOf,
+    allowSwr: isLocal,
+    fetch: (id) =>
+      Promise.all([
+        harnessCommandApi.inspect(id),
+        ctx.commandUi.reservedNames({ sessionId: id }),
+      ]).then(([catalog, reserved]) => ({ catalog, reserved })),
+    equals: commandSnapshotsEqual,
+    onChange: changed,
+  });
   const subscribe = ({ sessionId }: { sessionId: SessionId }, listener: () => void) => {
     listeners.add(listener);
     const off = ctx.sessions.list.subscribe(listener);
@@ -165,11 +213,28 @@ export function registerHarnessDiscovery(ctx: Context): void {
       cache.delete(sessionId);
     };
   };
+  const modelCatalogCache = new HarnessModelCatalogCache();
+  const drilledAgent = new Map<SessionId, AgentDrillState>();
+  const sessionCwdOf = (id: SessionId): string | undefined => {
+    const cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd;
+    return typeof cwd === "string" && cwd.trim().length > 0 ? cwd : undefined;
+  };
+  const drillCopyFor = (agentName: string): DrillLocaleBindings => ({
+    selectThinking: t("discovery.selectThinking"),
+    defaultModel: t("discovery.defaultModel", { agent: agentName }),
+    defaultModelDesc: t("discovery.defaultModelDesc"),
+    defaultThinking: t("discovery.defaultThinking"),
+    defaultThinkingDesc: t("discovery.defaultThinkingDesc"),
+    defaultBadge: t("discovery.defaultBadge"),
+    retryModels: t("discovery.retryModels"),
+    noModels: t("discovery.noModels"),
+  });
   ctx.effect(
     () =>
       connection.generation.subscribe(() => {
         generation++;
         cache.clear();
+        modelCatalogCache.clear();
         changed();
       }),
     "ui-codexhost: browser connection generation",
@@ -177,9 +242,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/skills/changed", () => {
-        generation++;
-        cache.clear();
-        changed();
+        cache.markStale();
       }),
     "ui-codexhost: skills changed invalidation",
   );
@@ -187,19 +250,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
   ctx.effect(
     () =>
       ctx.sessions.list.subscribe(() => {
-        const byId = ctx.sessions.list.getSnapshot().byId;
-        let invalidated = false;
-        for (const [id, entry] of cache) {
-          if (
-            entry.connection !== connectionStateOf(id) ||
-            entry.harnessId !== harnessIdOf(id) ||
-            entry.blank !== Boolean(byId[id]?.blank)
-          ) {
-            cache.delete(id);
-            invalidated = true;
-          }
-        }
-        if (invalidated) changed();
+        cache.reconcileKeys();
       }),
     "ui-codexhost: discovery connection generation",
   );
@@ -238,6 +289,77 @@ export function registerHarnessDiscovery(ctx: Context): void {
       });
   };
 
+  const buildCommandRows = (
+    sessionId: SessionId,
+    snapshot: CommandSnapshot,
+    snapshotToken: object,
+    query: string,
+    revalidateError?: unknown,
+  ): { rows: InputTriggerCandidate[]; matchCount: number } => {
+    const { catalog, reserved } = snapshot;
+    const codex = harnessIdOf(sessionId) === "codex";
+    const rows: InputTriggerCandidate[] = catalog.commands
+      .filter((command) =>
+        `${command.invocation} ${command.label}`.toLocaleLowerCase().includes(query),
+      )
+      .map((command) => {
+        const nativeCodexSkill = codex && command.kind === "skill";
+        const disabledReason = reserved.has(command.invocation)
+          ? t("discovery.conflict")
+          : isDirectCommand(command)
+            ? reason(sessionId)
+            : undefined;
+        const row: InputTriggerCandidate = {
+          name: command.invocation,
+          label: nativeCodexSkill ? command.label.replace(/^\/?skill:/iu, "") : command.label,
+          showAlias: !nativeCodexSkill,
+          value: command.id,
+          section: t(nativeCodexSkill ? "discovery.skills" : "discovery.commands"),
+          description: command.description,
+          ...(disabledReason ? { disabledReason } : {}),
+        };
+        selected.set(row, { command, token: snapshotToken });
+        return row;
+      });
+    const matchCount = rows.length;
+    if (revalidateError !== undefined)
+      rows.push({
+        name: t("discovery.retry"),
+        value: "retry",
+        section: t("discovery.commands"),
+        description: `${t("discovery.failed")} ${revalidateError instanceof Error ? revalidateError.message : String(revalidateError)}`,
+      });
+    if (catalog.warnings?.length && !query)
+      rows.push({
+        name: t("discovery.retry"),
+        value: "retry",
+        section: t("discovery.commands"),
+        description: catalog.warnings.join("\n"),
+      });
+    if (catalog.source === "static" && !query)
+      rows.push({
+        name: t("discovery.static"),
+        disabledReason: t("discovery.static"),
+        section: t("discovery.commands"),
+      });
+    if (!catalog.commands.length && !query && catalog.source !== "static")
+      rows.push({
+        name: t("discovery.empty"),
+        disabledReason: t("discovery.empty"),
+        section: t("discovery.commands"),
+      });
+    return {
+      rows: codex
+        ? rows.toSorted(
+            (a, b) =>
+              Number(a.section === t("discovery.skills")) -
+              Number(b.section === t("discovery.skills")),
+          )
+        : rows,
+      matchCount,
+    };
+  };
+
   ctx.effect(
     () =>
       ctx.inputTriggers.registerSource({
@@ -248,6 +370,10 @@ export function registerHarnessDiscovery(ctx: Context): void {
         launcher: "command",
         order: 20,
         showGroupTitle: false,
+        warm: ({ sessionId }) => {
+          if (!supported(sessionId) || !connection.generation.getSnapshot()) return;
+          cache.warm(sessionId);
+        },
         subscribeCandidates: subscribe,
         candidates: async ({ sessionId }, req) => {
           if (!supported(sessionId)) return [];
@@ -260,63 +386,62 @@ export function registerHarnessDiscovery(ctx: Context): void {
                 description: t("discovery.offline"),
               },
             ];
-          const entry = read(sessionId, req);
+          const query = req.query.toLocaleLowerCase();
+          const entry = cache.ensure(sessionId, req.menuEpoch);
+          const shouldRevalidate = cache.needsRevalidation(entry, req.menuEpoch);
+          if (entry.resolved !== undefined && entry.snapshotToken !== undefined) {
+            const { rows, matchCount } = buildCommandRows(
+              sessionId,
+              entry.resolved,
+              entry.snapshotToken,
+              query,
+              shouldRevalidate || entry.inFlight !== undefined ? undefined : entry.lastError?.error,
+            );
+            if (
+              query.length > 0 &&
+              matchCount === 0 &&
+              (shouldRevalidate || entry.inFlight !== undefined)
+            ) {
+              try {
+                const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
+                if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
+                return buildCommandRows(
+                  sessionId,
+                  fresh,
+                  entry.snapshotToken ?? {},
+                  query,
+                  entry.lastError?.error,
+                ).rows;
+              } catch (error) {
+                if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
+                return buildCommandRows(
+                  sessionId,
+                  entry.resolved,
+                  entry.snapshotToken,
+                  query,
+                  error,
+                ).rows;
+              }
+            }
+            if (shouldRevalidate) {
+              void cache.fetch(sessionId, entry, req.menuEpoch, true).catch(() => undefined);
+            } else if (entry.inFlight !== undefined) {
+              cache.notifyOnSettle(entry);
+            }
+            return rows;
+          }
           try {
-            const { catalog, reserved } = await entry.promise;
+            if (
+              entry.lastError &&
+              req.menuEpoch !== undefined &&
+              entry.lastError.epoch === req.menuEpoch &&
+              !entry.needsRevalidate
+            ) {
+              throw entry.lastError.error;
+            }
+            const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
             if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
-            const query = req.query.toLocaleLowerCase();
-            const codex = harnessIdOf(sessionId) === "codex";
-            const rows: InputTriggerCandidate[] = catalog.commands
-              .filter((command) =>
-                `${command.invocation} ${command.label}`.toLocaleLowerCase().includes(query),
-              )
-              .map((command) => {
-                const nativeCodexSkill = codex && command.kind === "skill";
-                const disabledReason = reserved.has(command.invocation)
-                  ? t("discovery.conflict")
-                  : isDirectCommand(command)
-                    ? reason(sessionId)
-                    : undefined;
-                const row: InputTriggerCandidate = {
-                  name: command.invocation,
-                  label: nativeCodexSkill
-                    ? command.label.replace(/^\/?skill:/iu, "")
-                    : command.label,
-                  showAlias: !nativeCodexSkill,
-                  value: command.id,
-                  section: t(nativeCodexSkill ? "discovery.skills" : "discovery.commands"),
-                  description: command.description,
-                  ...(disabledReason ? { disabledReason } : {}),
-                };
-                selected.set(row, { command, entry });
-                return row;
-              });
-            if (catalog.warnings?.length && !query)
-              rows.push({
-                name: t("discovery.retry"),
-                value: "retry",
-                section: t("discovery.commands"),
-                description: catalog.warnings.join("\n"),
-              });
-            if (catalog.source === "static" && !query)
-              rows.push({
-                name: t("discovery.static"),
-                disabledReason: t("discovery.static"),
-                section: t("discovery.commands"),
-              });
-            if (!catalog.commands.length && !query && catalog.source !== "static")
-              rows.push({
-                name: t("discovery.empty"),
-                disabledReason: t("discovery.empty"),
-                section: t("discovery.commands"),
-              });
-            return codex
-              ? rows.toSorted(
-                  (a, b) =>
-                    Number(a.section === t("discovery.skills")) -
-                    Number(b.section === t("discovery.skills")),
-                )
-              : rows;
+            return buildCommandRows(sessionId, fresh, entry.snapshotToken ?? {}, query).rows;
           } catch (error) {
             if (cache.get(sessionId) !== entry) return [];
             return [
@@ -339,18 +464,13 @@ export function registerHarnessDiscovery(ctx: Context): void {
             cache.delete(id);
             return "refresh";
           }
-          const entry = cache.get(id);
-          if (!entry || entry.generation !== generation) {
-            notify(id, t("discovery.stale"));
-            return "handled";
-          }
           // Rows carry stable IDs. Re-read the exact snapshot synchronously before any edit or write.
           const commandId = pick.candidate.value;
           if (!commandId) return "handled";
           if (pick.candidate.disabledReason) return "handled";
           // Descriptor metadata is retained alongside the row, never guessed from its label.
           const snapshot = selected.get(pick.candidate);
-          const command = snapshot?.entry === entry ? snapshot.command : undefined;
+          const command = cache.isCurrentToken(id, snapshot?.token) ? snapshot?.command : undefined;
           if (!command) {
             notify(id, t("discovery.stale"));
             return "handled";
@@ -380,11 +500,53 @@ export function registerHarnessDiscovery(ctx: Context): void {
         launcherOrder: 30,
         order: 10,
         showGroupTitle: false,
+        drillExclusive: true,
         codec: { clipboardText: (ref) => ref, serialize: async (ref) => ref },
         subscribeCandidates: subscribe,
+        onClose: ({ sessionId }) => {
+          drilledAgent.delete(sessionId);
+        },
+        header: ({ sessionId }): readonly InputTriggerCrumb[] | undefined => {
+          const state = drilledAgent.get(sessionId);
+          if (!state) return undefined;
+          if (state.level === "model") {
+            return [
+              { label: t("discovery.agents"), value: AGENT_ROOT_CRUMB },
+              { label: state.harnessName, value: AGENT_MODEL_CRUMB, current: true },
+            ];
+          }
+          return [
+            { label: t("discovery.agents"), value: AGENT_ROOT_CRUMB },
+            { label: state.harnessName, value: AGENT_MODEL_CRUMB },
+            { label: state.model.label, value: AGENT_THINKING_CRUMB, current: true },
+          ];
+        },
         candidates: async ({ sessionId }, req) => {
-          if (!supportsDelegation(sessionId)) return [];
+          if (!supportsDelegation(sessionId)) {
+            drilledAgent.delete(sessionId);
+            return [];
+          }
           const remotePeer = isRemotePeer(sessionId);
+          const iconHostId = remotePeer ? hostIdOf(sessionId) : undefined;
+          const drillState = drilledAgent.get(sessionId);
+          if (drillState !== undefined) {
+            const icon = harnessAgentIcon(drillState.harnessId, iconHostId);
+            const copy = drillCopyFor(drillState.harnessName);
+            if (drillState.level === "thinking") {
+              return buildThinkingDrillCandidates(drillState.model, req.query, icon, copy);
+            }
+            const result = await modelCatalogCache.load({
+              hostId: drillState.hostId,
+              harnessId: drillState.harnessId,
+              ...(drillState.cwd !== undefined ? { cwd: drillState.cwd } : {}),
+            });
+            req.signal.throwIfAborted();
+            if (!supportsDelegation(sessionId) || drilledAgent.get(sessionId) !== drillState) {
+              return [];
+            }
+            return buildModelDrillCandidates(result, req.query, icon, copy);
+          }
+
           let groups = delegationGroupsOf(sessionId);
           if (remotePeer) {
             const directory = directoryOf(sessionId);
@@ -401,7 +563,6 @@ export function registerHarnessDiscovery(ctx: Context): void {
               groups = directory.store.getSnapshot().harnesses;
             }
           }
-          const iconHostId = remotePeer ? hostIdOf(sessionId) : undefined;
           const query = req.query.toLocaleLowerCase();
           return groups
             .filter((group) => `${group.name} ${group.id}`.toLocaleLowerCase().includes(query))
@@ -410,15 +571,214 @@ export function registerHarnessDiscovery(ctx: Context): void {
               label: group.name,
               value: group.id,
               section: t("discovery.agents"),
+              drill: true,
+              drillLabel: t("discovery.selectModel"),
               icon: harnessAgentIcon(group.id, iconHostId),
             }));
         },
         onPick: (pick) => {
-          const group = delegationGroupsOf(pick.session.sessionId).find(
-            (item) => item.id === pick.candidate.value,
-          );
-          if (!supportsDelegation(pick.session.sessionId) || !group) {
-            notify(pick.session.sessionId, t("discovery.stale"));
+          const { sessionId } = pick.session;
+          const value = pick.candidate.value ?? "";
+          const trigger = pick.trigger === "#" ? "#" : "@";
+          const drillTransition = () =>
+            pick.launcher === undefined && pick.span.end - pick.span.start > 1
+              ? ({ text: trigger, continue: true } as const)
+              : ("refresh" as const);
+
+          if (pick.action === "drill") {
+            if (value === AGENT_ROOT_CRUMB) {
+              drilledAgent.delete(sessionId);
+              return drillTransition();
+            }
+            if (value === AGENT_MODEL_CRUMB) {
+              const current = drilledAgent.get(sessionId);
+              if (current?.level === "thinking") {
+                drilledAgent.set(sessionId, {
+                  level: "model",
+                  harnessId: current.harnessId,
+                  harnessName: current.harnessName,
+                  hostId: current.hostId,
+                  ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+                });
+              }
+              return drillTransition();
+            }
+            if (!supportsDelegation(sessionId)) {
+              drilledAgent.delete(sessionId);
+              notify(sessionId, t("discovery.stale"));
+              return "handled";
+            }
+            const current = drilledAgent.get(sessionId);
+            if (current === undefined) {
+              const group = delegationGroupsOf(sessionId).find((item) => item.id === value);
+              if (!group) {
+                notify(sessionId, t("discovery.stale"));
+                return "handled";
+              }
+              const hostId = hostIdOf(sessionId);
+              const cwd = sessionCwdOf(sessionId);
+              const inspectTarget = {
+                hostId,
+                harnessId: group.id,
+                ...(cwd !== undefined ? { cwd } : {}),
+              };
+              if (modelCatalogCache.peek(inspectTarget)?.status === "error") {
+                modelCatalogCache.invalidate(inspectTarget);
+              }
+              drilledAgent.set(sessionId, {
+                level: "model",
+                harnessId: group.id,
+                harnessName: group.name,
+                hostId,
+                ...(cwd !== undefined ? { cwd } : {}),
+              });
+              void modelCatalogCache.load(inspectTarget);
+              return drillTransition();
+            }
+            if (current.level === "model" && value.startsWith(MODEL_VALUE_PREFIX)) {
+              const modelRef = value.slice(MODEL_VALUE_PREFIX.length);
+              const cached = modelCatalogCache.peek({
+                hostId: current.hostId,
+                harnessId: current.harnessId,
+                ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+              });
+              const model =
+                cached?.status === "ready"
+                  ? cached.models.find((item) => item.ref === modelRef)
+                  : undefined;
+              if (!model || model.thinkingOptions.length === 0) return "handled";
+              drilledAgent.set(sessionId, {
+                level: "thinking",
+                harnessId: current.harnessId,
+                harnessName: current.harnessName,
+                hostId: current.hostId,
+                ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+                model,
+              });
+              return drillTransition();
+            }
+            return "handled";
+          }
+
+          if (!supportsDelegation(sessionId)) {
+            drilledAgent.delete(sessionId);
+            notify(sessionId, t("discovery.stale"));
+            return "handled";
+          }
+
+          const current = drilledAgent.get(sessionId);
+          if (current !== undefined) {
+            if (value === RETRY_MODELS_VALUE && current.level === "model") {
+              void modelCatalogCache.load(
+                {
+                  hostId: current.hostId,
+                  harnessId: current.harnessId,
+                  ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+                },
+                { refresh: true },
+              );
+              return "refresh";
+            }
+            if (value === DEFAULT_MODEL_VALUE && current.level === "model") {
+              drilledAgent.delete(sessionId);
+              const ref = formatDelegationMentionLink({
+                harnessId: current.harnessId,
+                label: current.harnessName,
+              });
+              return {
+                insert: {
+                  source: AGENTS,
+                  ref,
+                  label: current.harnessName,
+                  appearance: "session",
+                  clipboardText: ref,
+                },
+              };
+            }
+            if (current.level === "model" && value.startsWith(MODEL_VALUE_PREFIX)) {
+              const modelRef = value.slice(MODEL_VALUE_PREFIX.length);
+              const cached = modelCatalogCache.peek({
+                hostId: current.hostId,
+                harnessId: current.harnessId,
+                ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+              });
+              const model =
+                cached?.status === "ready"
+                  ? cached.models.find((item) => item.ref === modelRef)
+                  : undefined;
+              drilledAgent.delete(sessionId);
+              if (!model) {
+                notify(sessionId, t("discovery.stale"));
+                return "handled";
+              }
+              const chipLabel = `${current.harnessName} · ${model.label}`;
+              const ref = formatDelegationMentionLink({
+                harnessId: current.harnessId,
+                model: model.ref,
+                label: chipLabel,
+              });
+              return {
+                insert: {
+                  source: AGENTS,
+                  ref,
+                  label: chipLabel,
+                  appearance: "session",
+                  clipboardText: ref,
+                },
+              };
+            }
+            if (current.level === "thinking") {
+              if (value === DEFAULT_THINKING_VALUE) {
+                drilledAgent.delete(sessionId);
+                const chipLabel = `${current.harnessName} · ${current.model.label}`;
+                const ref = formatDelegationMentionLink({
+                  harnessId: current.harnessId,
+                  model: current.model.ref,
+                  label: chipLabel,
+                });
+                return {
+                  insert: {
+                    source: AGENTS,
+                    ref,
+                    label: chipLabel,
+                    appearance: "session",
+                    clipboardText: ref,
+                  },
+                };
+              }
+              if (value.startsWith(THINKING_VALUE_PREFIX)) {
+                const thinkingId = value.slice(THINKING_VALUE_PREFIX.length);
+                const option = current.model.thinkingOptions.find((item) => item.id === thinkingId);
+                drilledAgent.delete(sessionId);
+                if (!option) {
+                  notify(sessionId, t("discovery.stale"));
+                  return "handled";
+                }
+                const chipLabel = `${current.harnessName} · ${current.model.label} · ${option.label}`;
+                const ref = formatDelegationMentionLink({
+                  harnessId: current.harnessId,
+                  model: current.model.ref,
+                  thinking: option.id,
+                  label: chipLabel,
+                });
+                return {
+                  insert: {
+                    source: AGENTS,
+                    ref,
+                    label: chipLabel,
+                    appearance: "session",
+                    clipboardText: ref,
+                  },
+                };
+              }
+            }
+            drilledAgent.delete(sessionId);
+            return "handled";
+          }
+
+          const group = delegationGroupsOf(sessionId).find((item) => item.id === value);
+          if (!group) {
+            notify(sessionId, t("discovery.stale"));
             return "handled";
           }
           const ref = formatDelegationMentionLink({ harnessId: group.id, label: group.name });

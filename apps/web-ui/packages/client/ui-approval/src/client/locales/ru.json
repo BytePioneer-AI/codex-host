@@ -1,0 +1,13 @@
+{
+  "allowOnce": "Разрешить раз",
+  "categoryFiles": "Правка файлов",
+  "categoryPermission": "Запрос прав",
+  "categoryTerminal": "Терминал",
+  "collapse": "Свернуть",
+  "detail.aria": "Детали подтверждения",
+  "escalation": "Разрешить запуск {toolName}?",
+  "expand": "Развернуть",
+  "moreOptions": "Варианты",
+  "reject": "Отклонить",
+  "waiting": "Ожидание подтверждения"
+}

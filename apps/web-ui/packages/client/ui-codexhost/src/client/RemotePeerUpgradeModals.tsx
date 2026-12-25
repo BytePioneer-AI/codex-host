@@ -5,6 +5,7 @@ import {
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   Modal,
+  settingsControlStyles,
   useCopyFeedback,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { normalizeHostPlatform } from "./RemoteHostIcon.tsx";
@@ -83,10 +84,16 @@ export function ConfirmRunningTasksUpgradeModal({
       className={css.confirm}
       footer={
         <>
-          <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>
+          <Button variant="ghost" className={css.inlineAction} disabled={busy} onClick={onClose}>
             {t("connectDevices.cancel")}
           </Button>
-          <Button variant="primary" size="sm" disabled={busy} aria-busy={busy} onClick={onConfirm}>
+          <Button
+            variant="tinted"
+            className={settingsControlStyles.tintedAction}
+            disabled={busy}
+            aria-busy={busy}
+            onClick={onConfirm}
+          >
             {t("remotePeers.upgrade.confirmTasks.confirm")}
           </Button>
         </>
@@ -149,7 +156,7 @@ export function LegacyPeerUpgradeModal({
       closeLabel={t("connectDevices.close")}
       className={css.upgradeGuideModal}
       footer={
-        <Button variant="primary" size="sm" onClick={onClose}>
+        <Button variant="tinted" className={settingsControlStyles.tintedAction} onClick={onClose}>
           {t("remotePeers.syncMesh.done")}
         </Button>
       }

@@ -130,7 +130,7 @@
 /* View-options dropdown card: labels are short, so a content-sized card reads
    cramped and its width shifts with the locale — hold a stable floor. */
 .viewOptionsMenu {
-  min-width: 200px;
+  min-width: 224px;
 }
 
 /* Section header: title, an inline search control, and the two trailing
@@ -147,7 +147,7 @@
   box-sizing: border-box;
   border-radius: 6px;
   overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .root:not(.rail) .sectionHeader {
@@ -167,10 +167,12 @@
 }
 
 .sectionLabel {
-  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
-  letter-spacing: -0.006em;
-  flex: none;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
   max-width: 45%;
   min-width: 0;
   overflow: hidden;
@@ -226,7 +228,7 @@
 .searchSlot {
   flex: 1;
   max-width: 26px;
-  min-width: 0;
+  min-width: 26px;
   display: flex;
   align-items: center;
   padding-left: 0;
@@ -580,9 +582,7 @@
   --dsh-scrollbar-thumb-hover: var(--ch-sidebar-scrollbar-thumb-hover, rgba(13, 13, 13, 0.26));
 }
 
-.flatList > * + *,
-.flatUnsectioned > * + *,
-.flatRows > * + *,
+.flatList > * > * + *,
 .searchTree > [role="treeitem"] + [role="treeitem"],
 .groupSection > * + *,
 .groupSessions > * + * {
@@ -730,7 +730,7 @@
   right: var(--dsh-session-list-edge-inset);
 }
 
-.listTopDropActive > .workspaceDropBefore:first-child::before {
+.listTopDropActive > * > .workspaceDropBefore:first-child::before {
   display: none;
 }
 
@@ -773,11 +773,13 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .sessionOverflowButton:hover {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .sessionOverflowButton[data-row-key][data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .sessionOverflowButton:hover {
+  .sessionOverflowButton[data-row-key][data-hovered="true"],
+  .sessionOverflowButton:not([data-row-key]):hover {
     color: var(--dsw-alias-label-secondary);
   }
 }
@@ -803,13 +805,6 @@
     min-width: 36px;
     min-height: 36px;
   }
-  .root:not(.rail) .sectionNewSessionButton,
-  .rail .sectionNewSessionButton {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
-  }
   .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
     max-width: 36px;
   }
@@ -828,9 +823,13 @@
   .root:not(.rail) .sectionHeader {
     height: 44px;
   }
-  .searchInput,
+  .searchInput {
+    font-size: var(--dsw-font-base-16-font-size);
+  }
   .renameInput {
-    font-size: 16px;
+    min-height: 44px;
+    height: 44px;
+    font-size: var(--dsw-font-base-16-font-size);
   }
 }
 
@@ -844,14 +843,6 @@
   height: 36px;
   min-width: 36px;
   min-height: 36px;
-}
-
-:global([data-phone-drawer]) .root:not(.rail) .sectionNewSessionButton,
-:global([data-phone-drawer]) .rail .sectionNewSessionButton {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
@@ -878,6 +869,48 @@
   padding: 16px 12px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 13px;
+}
+
+.pendingSkeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  animation: pending-skeleton-fade-in var(--dsw-duration-normal) var(--dsw-ease-out) 150ms both;
+}
+
+.pendingSkeletonRow {
+  display: flex;
+  align-items: center;
+  height: 1lh;
+  min-width: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes pending-skeleton-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pendingSkeleton {
+    animation: none;
+  }
 }
 
 .emptyState {
@@ -923,24 +956,89 @@
   line-height: 18px;
 }
 
-/* Rename dialog form (same figma dialog family as the create modals). */
+/* Rename dialog form matching raised form-control tokens. */
+.renameFieldLabel {
+  margin-bottom: 6px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .renameInput {
   box-sizing: border-box;
   width: 100%;
-  height: 44px;
-  padding: 7px 14px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-lg);
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
   outline: none;
-  background: transparent;
-  font-size: 14px;
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
+  font-family: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--dsw-font-xs-13-line-height);
   color: var(--dsw-alias-label-primary);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.renameInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .renameInput:hover:not(:disabled):not(:focus) {
+    box-shadow: var(--dsw-elevation-settings-control-hover);
+  }
+}
+
+.renameInput:focus {
+  box-shadow:
+    0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(
+        in srgb,
+        var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 16%,
+        transparent
+      );
+}
+
+.renameInput[aria-invalid="true"] {
+  box-shadow: 0 0 0 1px var(--dsw-alias-state-error-primary);
 }
 
 .renameInput:disabled {
-  color: var(--dsw-alias-label-dimmed);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.renamePathRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.renamePathLabel {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.renamePathValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.renameResetButton {
+  margin-inline-end: auto;
 }
 
 .defaultHarnessOptions {
@@ -1025,19 +1123,30 @@
 }
 
 .renameError {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  margin-top: 6px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-state-error-primary);
 }
 
-.deleteAction:not(:disabled) {
-  color: var(--dsw-alias-state-error-primary);
+.deleteAction {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .deleteAction:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
 }
 
 .deleteStatus {
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-label-secondary);
 }
 

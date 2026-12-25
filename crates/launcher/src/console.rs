@@ -370,6 +370,7 @@ fn desktop_json(installation: &DesktopInstallation, process_ids: &[u32]) -> Valu
         "version": installation.version,
         "build": installation.build,
         "installRoot": installation.install_root.display().to_string(),
+        "executableCodexCli": installation.executable_codex_cli.display().to_string(),
         "processIds": process_ids,
     })
 }
@@ -854,6 +855,10 @@ mod tests {
             msix_json["identity"]["appxActivation"]["appUserModelId"],
             "OpenAI.Codex_2p2nqsd0c76g0!App"
         );
+        assert_eq!(
+            msix_json["executableCodexCli"],
+            "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\resources\\codex.exe"
+        );
 
         let portable_installation = DesktopInstallation {
             identity: DesktopIdentity::WindowsPackage {
@@ -888,6 +893,10 @@ mod tests {
         assert_eq!(
             portable_json["identity"].get("appxActivation"),
             Some(&Value::Null)
+        );
+        assert_eq!(
+            portable_json["executableCodexCli"],
+            "E:\\Develop\\codex\\versions\\current\\app\\resources\\codex.exe"
         );
     }
 }

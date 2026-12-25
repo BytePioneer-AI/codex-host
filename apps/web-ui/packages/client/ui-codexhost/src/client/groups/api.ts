@@ -6,6 +6,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_STEER_WAKE_METHOD,
@@ -17,7 +18,9 @@ import {
   GROUPS_INSPECT_USAGE_METHOD,
   GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
@@ -29,6 +32,8 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  sanitizeGroupAttachmentFilename,
 } from "@codexhost/shared-contracts/group-chat";
 import { ROLES_LIST_METHOD } from "@codexhost/shared-contracts/roles";
 import type {
@@ -58,8 +63,12 @@ import type {
   GroupsInspectUsageResult,
   GroupsListParams,
   GroupsListResult,
+  GroupsOpenLocalFileParams,
+  GroupsOpenLocalFileResult,
   GroupsPostMessageParams,
   GroupsPostMessageResult,
+  GroupsReadAttachmentImageParams,
+  GroupsReadAttachmentImageResult,
   GroupsReadMemoryParams,
   GroupsReadMemoryResult,
   GroupsReadMessagesParams,
@@ -81,6 +90,7 @@ import type {
   GroupsUpdateMemoryResult,
   GroupsUpdateParams,
   GroupsUpdateResult,
+  GroupsUploadAttachmentResult,
   RolesListResult,
 } from "@codexhost/shared-contracts";
 
@@ -93,10 +103,27 @@ export type GroupRpcTransport = <TResult>(
 
 let customTransport: GroupRpcTransport | undefined;
 let attachmentsUploadEnabled = true;
+const transportChangeListeners = new Set<() => void>();
+
+/** Register a cleanup hook fired whenever the active Group Chat RPC transport changes. */
+export function onGroupRpcTransportChange(listener: () => void): () => void {
+  transportChangeListeners.add(listener);
+  return () => {
+    transportChangeListeners.delete(listener);
+  };
+}
 
 /** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
 export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
+  if (customTransport === transport) return;
   customTransport = transport;
+  for (const listener of [...transportChangeListeners]) {
+    try {
+      listener();
+    } catch {
+      // Ignore cleanup listener errors when swapping transports.
+    }
+  }
 }
 
 /** Whether a custom non-HTTP Group Chat RPC transport is installed. */
@@ -131,6 +158,49 @@ interface GroupCallOptions {
 
 const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
 
+/** Detect JSON-RPC `-32601` / `RendererMethodUnavailableError` from older Hosts. */
+export function isUnsupportedRpcMethodError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if ("name" in error && error.name === "RendererMethodUnavailableError") return true;
+  const code =
+    "code" in error ? error.code : "jsonRpcCode" in error ? error.jsonRpcCode : undefined;
+  return code === -32601;
+}
+
+function createAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  if (typeof DOMException === "function") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(createAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function groupCall<TResult>(
   method: string,
   args: Record<string, unknown>,
@@ -138,7 +208,7 @@ async function groupCall<TResult>(
 ): Promise<TResult> {
   options?.signal?.throwIfAborted();
   if (customTransport !== undefined) {
-    return customTransport<TResult>(method, args);
+    return withAbortSignal(customTransport<TResult>(method, args), options?.signal);
   }
   const url = method.startsWith("codexhost/")
     ? `api/codexhost/${method.slice("codexhost/".length)}`
@@ -208,13 +278,70 @@ const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
 const MOBILE_PHOTO_MAX_EDGE = 2048;
 const MOBILE_PHOTO_COMPRESS_BYTES = 1.5 * 1024 * 1024;
 
-function resolveImageMime(file: File): string | undefined {
+function resolveDeclaredImageMime(file: File): string | undefined {
   const raw = file.type.trim().toLowerCase();
   if (raw === "image/jpg") return "image/jpeg";
   if (UPLOAD_IMAGE_MIMES.has(raw)) return raw;
+  return undefined;
+}
+
+function resolveImageMime(file: File): string | undefined {
+  const declared = resolveDeclaredImageMime(file);
+  if (declared !== undefined) return declared;
   const extMatch = /\.[^.\s]+$/u.exec(file.name.toLowerCase());
   if (extMatch) return IMAGE_EXT_TO_MIME[extMatch[0]];
   return undefined;
+}
+
+// Multiple of 3 so every non-final chunk encodes without intermediate `=` padding.
+const BASE64_CHUNK_BYTES = 30_720;
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return "";
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_BYTES) {
+    const end = Math.min(offset + BASE64_CHUNK_BYTES, bytes.byteLength);
+    let binary = "";
+    for (let index = offset; index < end; index += 1) {
+      binary += String.fromCharCode(bytes[index]!);
+    }
+    parts.push(btoa(binary));
+  }
+  return parts.join("");
+}
+
+async function readBlobBytes(blob: Blob, signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  if (typeof blob.arrayBuffer === "function") {
+    const buffer = await withAbortSignal(blob.arrayBuffer(), signal);
+    signal?.throwIfAborted();
+    return new Uint8Array(buffer);
+  }
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const reader = new FileReader();
+    const cleanup = (): void => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = (): void => {
+      cleanup();
+      try {
+        reader.abort();
+      } catch {
+        // Ignore abort errors on completed FileReader instances.
+      }
+      reject(signal ? createAbortError(signal) : new Error("Aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    reader.onload = () => {
+      cleanup();
+      resolve(new Uint8Array(reader.result as ArrayBuffer));
+    };
+    reader.onerror = () => {
+      cleanup();
+      reject(reader.error ?? new Error("Failed to read attachment bytes"));
+    };
+    reader.readAsArrayBuffer(blob);
+  });
 }
 
 async function prepareImageForUpload(
@@ -304,8 +431,65 @@ export function formatAttachmentBytes(bytes: number): string {
 export async function uploadGroupAttachment(
   roomId: string,
   rawFile: File,
+  options?: { readonly signal?: AbortSignal | undefined },
 ): Promise<GroupAttachment> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   const { file, mime } = await prepareImageForUpload(rawFile);
+  signal?.throwIfAborted();
+  const uploadTransport = customTransport;
+  if (uploadTransport !== undefined) {
+    const maxMiB = Math.round(GROUP_ATTACHMENT_RPC_MAX_BYTES / (1024 * 1024));
+    if (file.size > GROUP_ATTACHMENT_RPC_MAX_BYTES) {
+      throw new GroupRequestError(
+        `Attachment exceeds the ${String(maxMiB)} MiB Desktop upload limit (${formatAttachmentBytes(file.size)}).`,
+        "attachment_too_large",
+      );
+    }
+    const bytes = await readBlobBytes(file, signal);
+    if (bytes.byteLength > GROUP_ATTACHMENT_RPC_MAX_BYTES) {
+      throw new GroupRequestError(
+        `Attachment exceeds the ${String(maxMiB)} MiB Desktop upload limit (${formatAttachmentBytes(bytes.byteLength)}).`,
+        "attachment_too_large",
+      );
+    }
+    const dataBase64 = bytesToBase64(bytes);
+    const trimmedName = file.name.trim();
+    const safeName =
+      trimmedName.length === 0
+        ? undefined
+        : trimmedName.length <= 256
+          ? trimmedName
+          : sanitizeGroupAttachmentFilename(trimmedName);
+    // Only send `mediaType` when declared by the File/Blob (or canvas conversion), never when
+    // guessed solely from a filename extension, so host-runtime can safely downgrade forged files.
+    const declaredMime = resolveDeclaredImageMime(file);
+    try {
+      const result = await withAbortSignal(
+        uploadTransport<GroupsUploadAttachmentResult>(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+          roomId,
+          ...(safeName !== undefined ? { name: safeName } : {}),
+          ...(declaredMime !== undefined ? { mediaType: declaredMime } : {}),
+          dataBase64,
+        }),
+        signal,
+      );
+      return result.attachment;
+    } catch (error: unknown) {
+      if (isUnsupportedRpcMethodError(error)) {
+        throw new GroupRequestError(
+          "This Host version does not support Desktop Group Chat attachment uploads yet. Update CodexHost and try again.",
+          "method_unavailable",
+        );
+      }
+      if (error instanceof GroupRequestError) throw error;
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      throw new GroupRequestError(
+        error instanceof Error && error.message ? error.message : String(error),
+        "upload",
+      );
+    }
+  }
   const params = new URLSearchParams({
     roomId,
     ...(file.name ? { name: file.name } : {}),
@@ -315,6 +499,7 @@ export async function uploadGroupAttachment(
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/octet-stream" },
+    ...(signal === undefined ? {} : { signal }),
     body: file,
   });
   const body = (await response.json().catch(() => null)) as
@@ -482,6 +667,34 @@ export const groupsApi = {
   },
   compactMember(params: GroupsCompactMemberParams): Promise<GroupsCompactMemberResult> {
     return groupCall<GroupsCompactMemberResult>(GROUPS_COMPACT_MEMBER_METHOD, params);
+  },
+  readAttachmentImage(
+    params: GroupsReadAttachmentImageParams,
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<GroupsReadAttachmentImageResult> {
+    return groupCall<GroupsReadAttachmentImageResult>(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, params, {
+      ...READ_CALL_OPTIONS,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+  },
+  async openLocalFile(
+    params: GroupsOpenLocalFileParams,
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<GroupsOpenLocalFileResult> {
+    try {
+      return await groupCall<GroupsOpenLocalFileResult>(GROUPS_OPEN_LOCAL_FILE_METHOD, params, {
+        ...READ_CALL_OPTIONS,
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      });
+    } catch (error: unknown) {
+      if (isUnsupportedRpcMethodError(error)) {
+        throw new GroupRequestError(
+          "This Host version does not support opening local files from Desktop Group Chat yet. Update CodexHost and try again.",
+          "method_unavailable",
+        );
+      }
+      throw error;
+    }
   },
   async searchSessions(
     query: string,

@@ -22,8 +22,21 @@ unsafe extern "system" {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn AllowSetForegroundWindow(process_id: u32) -> i32;
     fn ShowWindow(window: *mut c_void, command: i32) -> i32;
     fn MessageBoxW(owner: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+}
+
+const ASFW_ANY: u32 = u32::MAX;
+
+/// Grant foreground activation permission to the next external process launched
+/// or notified by a user interaction in the focused desktop shell window.
+/// Windows only permits this call to succeed when the calling process currently
+/// owns the foreground window.
+pub(super) fn allow_set_foreground_any() -> bool {
+    // SAFETY: `AllowSetForegroundWindow` accepts only a scalar process ID (`ASFW_ANY`)
+    // and dereferences no pointers.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) != 0 }
 }
 
 pub(super) fn wide_null(value: &str) -> Vec<u16> {
@@ -57,6 +70,7 @@ pub fn open_external_url(url: &str) -> io::Result<()> {
 }
 
 pub(super) fn reveal_file(path: &Path) -> io::Result<()> {
+    let _ = allow_set_foreground_any();
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)

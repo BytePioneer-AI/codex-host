@@ -25,6 +25,10 @@ const extensionActivitySessionSchema = z.strictObject({
     .optional(),
   state: z.enum(["idle", "running", "waiting", "completed", "failed"]),
   updatedAt: z.number().nonnegative(),
+  /** Native subagent identity, present only when the Thread or its spawn source carries it. */
+  parentThreadId: z.string().min(1).max(1024).optional(),
+  agentNickname: z.string().min(1).max(240).optional(),
+  agentRole: z.string().min(1).max(240).optional(),
 });
 
 export const extensionActivitySchema = z.strictObject({

@@ -15,6 +15,7 @@ import {
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 
@@ -61,6 +62,7 @@ interface DetailGroup {
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
 const HOVER_OPEN_DELAY_MS = 160;
 const HOVER_CLOSE_DELAY_MS = 140;
+const PANEL_EXIT_MS = 140;
 const TAP_SLOP_PX = 8;
 /** Countdowns stay hidden until this little time remains. */
 const INDICATOR_SHOW_WITHIN_SECONDS = 50 * 60;
@@ -1105,6 +1107,8 @@ function UsagePopover({
   disableDismiss?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const { mounted, leaving } = usePresenceExit(open, PANEL_EXIT_MS);
+  const lastPositionRef = useRef<CSSProperties | null>(null);
   useEffect(() => {
     onOpenChange?.(open);
   }, [onOpenChange, open]);
@@ -1127,6 +1131,11 @@ function UsagePopover({
     gap: 8,
     margin: 12,
   });
+  if (open && position !== null) {
+    lastPositionRef.current = position;
+  }
+  const effectivePosition = leaving ? (lastPositionRef.current ?? position) : position;
+  const isPositioned = effectivePosition !== null;
   const cancelOpen = useCallback(() => {
     if (openTimer.current === null) return;
     window.clearTimeout(openTimer.current);
@@ -1146,12 +1155,17 @@ function UsagePopover({
   const scheduleOpen = useCallback(() => {
     cancelClose();
     if (open) return;
+    if (leaving) {
+      cancelOpen();
+      setOpen(true);
+      return;
+    }
     cancelOpen();
     openTimer.current = window.setTimeout(() => {
       openTimer.current = null;
       setOpen(true);
     }, HOVER_OPEN_DELAY_MS);
-  }, [cancelClose, cancelOpen, open]);
+  }, [cancelClose, cancelOpen, leaving, open]);
   const scheduleClose = useCallback(() => {
     cancelOpen();
     cancelClose();
@@ -1244,20 +1258,24 @@ function UsagePopover({
       >
         {trigger}
       </button>
-      {open &&
+      {mounted &&
         createPortal(
           <div
             ref={panelRef}
             className={`${css.panel} ${stat === "codexhost-quota" ? css.quotaPanel : ""}`}
-            style={{ ...panelStyle, ...(position ?? MEASURE_STYLE) }}
+            data-positioned={isPositioned ? "true" : undefined}
+            data-leaving={leaving ? "true" : undefined}
+            aria-hidden={leaving || undefined}
+            inert={leaving || undefined}
+            style={{ ...panelStyle, ...(effectivePosition ?? MEASURE_STYLE) }}
             role="dialog"
             aria-label={title}
             onPointerEnter={(event) => {
-              if (event.pointerType !== "mouse") return;
+              if (event.pointerType !== "mouse" || leaving) return;
               cancelClose();
             }}
             onPointerLeave={(event) => {
-              if (event.pointerType !== "mouse") return;
+              if (event.pointerType !== "mouse" || leaving) return;
               scheduleClose();
             }}
           >

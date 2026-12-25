@@ -1,93 +1,114 @@
-/** Concise Android APK and iOS Safari Home Screen guidance for mobile access. */
+/** Collapsible native iOS & Android app download guidance for mobile access. */
 import { useId, useState, type ReactNode } from "react";
+import { ArrowDown01Icon, Download04Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
-  IconChevronDownOutlineRegular,
-  IconDownloadOutlineRegular,
-  IconRightUpOutlineRegular,
+  SettingsRow,
+  Tag,
+  settingsControlStyles,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { QrCode } from "./QrCode.tsx";
 import css from "./ConnectDevicesSection.module.css";
 
-export const ANDROID_APK_RELEASES_URL = "https://chost.dev/download#mobile";
+export const MOBILE_APP_QR_URL = "https://chost.dev/m";
+export const IOS_TESTFLIGHT_URL = "https://testflight.apple.com/join/9MjUuuSy";
+export const ANDROID_APK_DOWNLOAD_URL =
+  "https://ext-stats.chost.dev/dl/latest/codexhost-android.apk";
 
 export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] }): ReactNode {
-  const [apkQrOpen, setApkQrOpen] = useState(false);
-  const apkQrId = useId();
-  const headingId = useId();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
 
   return (
-    <section className={css.mobileSection} aria-labelledby={headingId}>
-      <div className={css.sectionHeadingRow}>
-        <h3 id={headingId} className={css.sectionHeading}>
-          {t("connectDevices.mobile.title")}
-        </h3>
-        <p className={css.meta}>{t("connectDevices.mobile.subtitle")}</p>
-      </div>
-      <div className={css.mobileGrid}>
-        <div className={css.mobileCard} data-mobile-guide="android">
-          <div className={css.mobileCardHeader}>
-            <span className={css.mobileCardTitle}>{t("connectDevices.mobile.androidTitle")}</span>
-            <span className={css.badge}>{t("connectDevices.mobile.androidBadge")}</span>
-          </div>
-          <p className={css.notice}>{t("connectDevices.mobile.androidDesc")}</p>
-          <div className={css.mobileActions}>
-            <a
-              className={css.downloadLink}
-              href={ANDROID_APK_RELEASES_URL}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <IconDownloadOutlineRegular size={15} />
-              <span>{t("connectDevices.mobile.androidDownload")}</span>
-              <IconRightUpOutlineRegular size={13} />
-            </a>
-            <Button
-              variant="outline"
-              aria-expanded={apkQrOpen}
-              aria-controls={apkQrId}
-              onClick={() => setApkQrOpen((open) => !open)}
-            >
-              <span>
-                {t(
-                  apkQrOpen
-                    ? "connectDevices.mobile.hideDownloadQr"
-                    : "connectDevices.mobile.showDownloadQr",
-                )}
-              </span>
-              <IconChevronDownOutlineRegular
-                size={14}
-                className={apkQrOpen ? css.chevronOpen : css.chevron}
-              />
-            </Button>
-          </div>
-          {apkQrOpen && (
-            <div id={apkQrId} className={css.apkQrPanel}>
+    <SettingsRow
+      title={t("connectDevices.mobile.title")}
+      description={t("connectDevices.mobile.collapsedHint")}
+      mainClassName={css.expandableRowMain}
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest("button, a, input")) return;
+        setOpen((prev) => !prev);
+      }}
+      control={
+        <Button
+          variant="ghost"
+          size="sm"
+          className={css.chevronBtn}
+          aria-expanded={open}
+          aria-controls={panelId}
+          aria-label={t("connectDevices.mobile.title")}
+          onClick={() => setOpen((prev) => !prev)}
+        >
+          <UiIcon
+            icon={ArrowDown01Icon}
+            size={15}
+            className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
+          />
+        </Button>
+      }
+      expanded={
+        open ? (
+          <div id={panelId} className={css.stack}>
+            <div className={css.apkQrPanel}>
               <span className={css.apkQrFrame}>
                 <QrCode
-                  value={ANDROID_APK_RELEASES_URL}
-                  label={t("connectDevices.mobile.androidQrLabel")}
+                  value={MOBILE_APP_QR_URL}
+                  label={t("connectDevices.mobile.qrLabel")}
                   className={css.apkQr}
                 />
               </span>
-              <p className={css.meta}>{t("connectDevices.mobile.androidQrHint")}</p>
+              <div className={css.stackSm}>
+                <p className={css.notice}>{t("connectDevices.mobile.subtitle")}</p>
+                <p className={css.meta}>{t("connectDevices.mobile.qrHint")}</p>
+              </div>
             </div>
-          )}
-        </div>
-        <div className={css.mobileCard} data-mobile-guide="ios">
-          <div className={css.mobileCardHeader}>
-            <span className={css.mobileCardTitle}>{t("connectDevices.mobile.iosTitle")}</span>
-            <span className={css.badge}>{t("connectDevices.mobile.iosBadge")}</span>
+            <div className={css.mobileGrid}>
+              <div className={css.mobileColumn} data-mobile-guide="ios">
+                <div className={css.mobileColumnHeader}>
+                  <span className={css.mobileColumnTitle}>
+                    {t("connectDevices.mobile.iosTitle")}
+                  </span>
+                  <Tag tone="neutral">{t("connectDevices.mobile.iosBadge")}</Tag>
+                </div>
+                <p className={css.notice}>{t("connectDevices.mobile.iosDesc")}</p>
+                <div className={css.actions}>
+                  <a
+                    className={`${settingsControlStyles.button} ${css.downloadLink}`}
+                    href={IOS_TESTFLIGHT_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <span>{t("connectDevices.mobile.iosDownload")}</span>
+                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                  </a>
+                </div>
+              </div>
+              <div className={css.mobileColumn} data-mobile-guide="android">
+                <div className={css.mobileColumnHeader}>
+                  <span className={css.mobileColumnTitle}>
+                    {t("connectDevices.mobile.androidTitle")}
+                  </span>
+                  <Tag tone="neutral">{t("connectDevices.mobile.androidBadge")}</Tag>
+                </div>
+                <p className={css.notice}>{t("connectDevices.mobile.androidDesc")}</p>
+                <div className={css.actions}>
+                  <a
+                    className={`${settingsControlStyles.button} ${css.downloadLink}`}
+                    href={ANDROID_APK_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <UiIcon icon={Download04Icon} size={14} />
+                    <span>{t("connectDevices.mobile.androidDownload")}</span>
+                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                  </a>
+                </div>
+              </div>
+            </div>
           </div>
-          <p className={css.notice}>{t("connectDevices.mobile.iosDesc")}</p>
-          <ol className={css.mobileSteps}>
-            <li>{t("connectDevices.mobile.iosStep1")}</li>
-            <li>{t("connectDevices.mobile.iosStep2")}</li>
-            <li>{t("connectDevices.mobile.iosStep3")}</li>
-          </ol>
-        </div>
-      </div>
-    </section>
+        ) : undefined
+      }
+    />
   );
 }

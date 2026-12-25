@@ -6,7 +6,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::launcher::{Launcher, Surface};
 use crate::readiness::{self, ShellReady};
-use crate::{Shell, launcher_action, show_main, show_onboarding};
+use crate::{Shell, launcher_action, return_to_home, show_main, show_onboarding};
 
 fn run_action(
     app: &AppHandle,
@@ -92,6 +92,7 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
         "show",
         label("打开 CodexHost 窗口", "Open CodexHost Window"),
     )?;
+    let return_home = item("return-home", label("返回本机", "Return to This Computer"))?;
     let official = item(
         "official",
         label("打开官方 Codex Desktop", "Open Official Codex Desktop"),
@@ -123,6 +124,7 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
         app,
         &[
             &show,
+            &return_home,
             &official,
             &web,
             &first_separator,
@@ -135,11 +137,19 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
             &quit_item,
         ],
     )?;
-    TrayIconBuilder::with_id("codexhost")
-        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+    #[cfg(target_os = "macos")]
+    const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-macos.png");
+    #[cfg(not(target_os = "macos"))]
+    const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
+
+    let builder = TrayIconBuilder::with_id("codexhost")
+        .icon(Image::from_bytes(TRAY_ICON_PNG)?)
         .tooltip("CodexHost")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_as_template(true);
+    builder
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -152,6 +162,7 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main(app, None),
+            "return-home" => return_to_home(app),
             "official" => run_action(app, Launcher::open_codex),
             "web" => run_action(app, |launcher| {
                 let ready = readiness::ensure_web_ready(launcher)?;

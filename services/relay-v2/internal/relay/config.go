@@ -1,11 +1,13 @@
 package relay
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/url"
 	"path"
 	"strings"
@@ -20,6 +22,7 @@ type Config struct {
 	Open              bool
 	PublicURL         string
 	CDNBaseURL        string
+	NodesFile         string
 	WebDir            string
 	EmbeddedWebFS     fs.FS
 	TLSCert           string
@@ -31,6 +34,12 @@ type Config struct {
 	MaxConns          int
 	MaxClientsPerHost int
 	MaxStandbyPerHost int
+
+	// Soft capacity thresholds for load-aware multi-node routing (0 = disabled).
+	// Reaching a soft threshold marks GET /healthz JSON as accepting=false so new
+	// admissions overflow to other nodes without disconnecting active sessions.
+	SoftMaxConns     int
+	SoftBandwidthBps int64
 
 	// Traffic protection defaults (0 = unlimited).
 	MonthlyQuotaBytes int64
@@ -44,6 +53,28 @@ type Config struct {
 	AdminHostStats bool
 	StatusPath     string
 	StatusToken    string
+
+	// APNs push gateway options. Enabled when APNSKeyPath, APNSKeyID, and APNSTeamID are all non-empty.
+	APNSKeyPath      string
+	APNSKeyID        string
+	APNSTeamID       string
+	APNSTopic        string
+	APNSAllowSandbox bool
+	APNSAuthToken    string
+
+	// Optional APNs transport overrides for deterministic tests.
+	APNSProductionBaseURL string
+	APNSSandboxBaseURL    string
+	APNSHTTPClient        *http.Client
+
+	// Optional on-demand remote self-update via POST /v2/admin/self-update (disabled by default).
+	RemoteSelfUpdate        bool
+	RemoteSelfUpdateService string
+
+	// Optional overrides for deterministic remote self-update tests.
+	RemoteSelfUpdateCheck   func(ctx context.Context) (SelfUpdateResult, error)
+	RemoteSelfUpdateTrigger func(ctx context.Context, exePath, serviceName string) error
+	RemoteSelfUpdateExePath string
 
 	// Timing parameters; zero values default to protocol specifications.
 	RegisterTimeout    time.Duration
@@ -64,20 +95,23 @@ type Config struct {
 // DefaultConfig returns a Config populated with Relay v2 protocol defaults.
 func DefaultConfig() Config {
 	return Config{
-		Listen:             ":8080",
-		DataDir:            "./data",
-		ACMEHTTPListen:     DefaultACMEHTTPListen,
-		MaxConns:           DefaultMaxConns,
-		MaxClientsPerHost:  DefaultMaxClientsHost,
-		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
-		BillingDay:         DefaultBillingDay,
-		RegisterTimeout:    10 * time.Second,
-		HeartbeatInterval:  25 * time.Second,
-		PairTimeout:        10 * time.Second,
-		FirstFrameTimeout:  15 * time.Second,
-		DrainGracePeriod:   5 * time.Second,
-		WriteTimeout:       10 * time.Second,
-		StatsFlushInterval: 30 * time.Second,
+		Listen:                  ":8080",
+		DataDir:                 "./data",
+		ACMEHTTPListen:          DefaultACMEHTTPListen,
+		MaxConns:                DefaultMaxConns,
+		MaxClientsPerHost:       DefaultMaxClientsHost,
+		MaxStandbyPerHost:       DefaultMaxStandbyPerHost,
+		BillingDay:              DefaultBillingDay,
+		APNSTopic:               DefaultAPNSTopic,
+		APNSAllowSandbox:        true,
+		RemoteSelfUpdateService: DefaultSelfUpdateServiceName,
+		RegisterTimeout:         10 * time.Second,
+		HeartbeatInterval:       25 * time.Second,
+		PairTimeout:             10 * time.Second,
+		FirstFrameTimeout:       15 * time.Second,
+		DrainGracePeriod:        5 * time.Second,
+		WriteTimeout:            10 * time.Second,
+		StatsFlushInterval:      30 * time.Second,
 	}
 }
 
@@ -125,6 +159,12 @@ func (c *Config) normalize() {
 	}
 	if c.BillingDay == 0 {
 		c.BillingDay = DefaultBillingDay
+	}
+	if strings.TrimSpace(c.APNSTopic) == "" {
+		c.APNSTopic = DefaultAPNSTopic
+	}
+	if strings.TrimSpace(c.RemoteSelfUpdateService) == "" {
+		c.RemoteSelfUpdateService = DefaultSelfUpdateServiceName
 	}
 }
 

@@ -1,9 +1,15 @@
 /** Settings row that turns notifications on or off for this browser or native shell. */
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { SegmentedControl } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  SegmentedControl,
+  Switch,
+  SettingsRow,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
+  childSessionMute,
   disableNotifications,
   enableNotifications,
   notificationBadgeMode,
@@ -13,7 +19,12 @@ import {
   type NotificationState,
 } from "./notifications.ts";
 import { refreshShellBadge, refreshShellBadgeSettings } from "./shell-badge.ts";
-import { getShellNotificationBridge, type ShellNotificationMode } from "./shell-notifications.ts";
+import {
+  getAndroidNotificationPort,
+  getMobileNotificationsBridge,
+  getShellNotificationBridge,
+  type ShellNotificationMode,
+} from "./shell-notifications.ts";
 import css from "./NotificationsRow.module.css";
 
 export type NotificationsRowProps = PropsRuntime<"settings.general.item"> &
@@ -28,8 +39,33 @@ const BADGE_PREVIEW_MS = 3000;
  * @param props - slot props with the locale seat.
  * @returns the row.
  */
-export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
+export function NotificationsRow(props: NotificationsRowProps): ReactNode {
+  const mobile = getMobileNotificationsBridge();
+  const android = getAndroidNotificationPort();
+  if (!mobile && !android) return <StandardNotificationsRow {...props} />;
+  return (
+    <SettingsRow
+      title={props.t("notifications.title")}
+      description={props.t("notifications.android.description")}
+      control={
+        <button
+          type="button"
+          className={settingsControlStyles.button}
+          onClick={() => {
+            if (mobile) mobile.openSettings();
+            else android?.postMessage("settings");
+          }}
+        >
+          {props.t("notifications.android.manage")}
+        </button>
+      }
+    />
+  );
+}
+
+function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [state, setState] = useState<NotificationState | null>(null);
+  const [muted, setMuted] = useState<boolean>();
   const [mode, setMode] = useState<ShellNotificationMode | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -56,6 +92,25 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
       window.removeEventListener("focus", refresh);
     };
   }, [shellMode]);
+
+  useEffect(() => {
+    if (shellMode || state !== "on") {
+      setMuted(undefined);
+      return;
+    }
+    let current = true;
+    void childSessionMute().then(
+      (value) => {
+        if (current) setMuted(value);
+      },
+      (reason: unknown) => {
+        if (current) setError(reason instanceof Error ? reason.message : String(reason));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [shellMode, state]);
 
   const run = <T,>(action: () => Promise<T>, onDone: (next: T) => void): void => {
     setBusy(true);
@@ -121,16 +176,61 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
     });
   };
 
-  return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title}>{t("notifications.title")}</div>
-        <div
-          className={css.desc}
-          role={error !== null ? "alert" : testSent !== null ? "status" : undefined}
+  const control =
+    state === "denied" && openSystemSettings !== undefined ? (
+      <div className={css.actions}>
+        <button
+          type="button"
+          className={settingsControlStyles.button}
+          disabled={busy || testing}
+          onClick={() => {
+            openSettings();
+          }}
         >
-          {description}
-        </div>
+          {t("notifications.openSettings")}
+        </button>
+      </div>
+    ) : state === "off" || state === "on" ? (
+      <div className={css.actions}>
+        {state === "on" && (
+          <button
+            type="button"
+            className={settingsControlStyles.button}
+            disabled={busy || testing}
+            aria-busy={testing}
+            onClick={() => {
+              test();
+            }}
+          >
+            {t(testing ? "notifications.testing" : "notifications.test")}
+          </button>
+        )}
+        <button
+          type="button"
+          className={settingsControlStyles.button}
+          disabled={busy || testing}
+          onClick={() => {
+            run(state === "on" ? disableNotifications : enableNotifications, (next) => {
+              setState(next);
+              refreshShellBadgeSettings();
+            });
+          }}
+        >
+          {state === "on" ? t("notifications.disable") : t("notifications.enable")}
+        </button>
+      </div>
+    ) : undefined;
+
+  return (
+    <>
+      <SettingsRow
+        title={t("notifications.title")}
+        description={description}
+        descriptionTone={error !== null ? "error" : "default"}
+        descriptionRole={error !== null ? "alert" : testSent !== null ? "status" : undefined}
+        control={control}
+        controlClassName={css.controlSlot}
+      >
         {shellMode && state === "on" && mode !== undefined && (
           <SegmentedControl<ShellNotificationMode>
             id={styleControlId}
@@ -154,51 +254,21 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
             }}
           />
         )}
-      </div>
-      {state === "denied" && openSystemSettings !== undefined && (
-        <div className={css.actions}>
-          <button
-            type="button"
-            className={css.button}
-            disabled={busy || testing}
-            onClick={() => {
-              openSettings();
-            }}
-          >
-            {t("notifications.openSettings")}
-          </button>
-        </div>
-      )}
-      {(state === "off" || state === "on") && (
-        <div className={css.actions}>
-          {state === "on" && (
-            <button
-              type="button"
-              className={css.button}
+      </SettingsRow>
+      {!shellMode && state === "on" && muted !== undefined && (
+        <SettingsRow
+          title={t("notifications.muteChildren")}
+          description={t("notifications.muteChildrenDescription")}
+          control={
+            <Switch
+              label={t("notifications.muteChildren")}
+              checked={muted}
               disabled={busy || testing}
-              aria-busy={testing}
-              onClick={() => {
-                test();
-              }}
-            >
-              {t(testing ? "notifications.testing" : "notifications.test")}
-            </button>
-          )}
-          <button
-            type="button"
-            className={css.button}
-            disabled={busy || testing}
-            onClick={() => {
-              run(state === "on" ? disableNotifications : enableNotifications, (next) => {
-                setState(next);
-                refreshShellBadgeSettings();
-              });
-            }}
-          >
-            {state === "on" ? t("notifications.disable") : t("notifications.enable")}
-          </button>
-        </div>
+              onChange={(value) => run(() => childSessionMute(value), setMuted)}
+            />
+          }
+        />
       )}
-    </div>
+    </>
   );
 }

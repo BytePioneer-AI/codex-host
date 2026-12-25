@@ -343,6 +343,155 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
   }
 });
 
+it("forwards Windows Desktop browser MCP arguments through the local bridge", async () => {
+  const f = await setup((streams, request) =>
+    sharedHostDesktop(
+      {
+        environment: { CODEXHOST_DATA_DIR: f.root },
+        runtimeUrl: import.meta.url,
+        stockCodex: path.join(f.root, "codex.exe"),
+        official,
+        owner: f.owner,
+        store: f.store,
+        prices: new ModelPriceCatalog({
+          directory: path.join(f.root, "prices"),
+          diagnose: () => {},
+        }),
+        delegation: () => undefined,
+        register: () => undefined,
+        connected: new Set<AppServerHost>(),
+        running: new Set<Promise<number>>(),
+      },
+      streams,
+      request,
+    ),
+  );
+  const official = await prepareLocalCodex({
+    stockCodexPath: path.join(f.root, "codex.exe"),
+    arguments: ["app-server"],
+    environment: { CODEX_HOME: path.join(f.root, "native-home"), CODEXHOST_DATA_DIR: f.root },
+    diagnosticOutput: new PassThrough(),
+    deferStart: true,
+  });
+  const configured: NodeJS.ProcessEnv[] = [];
+  vi.spyOn(official, "configureStartup").mockImplementation(async ({ environment }) => {
+    configured.push(environment);
+    throw new CodexRuntimeFilesRemovedError();
+  });
+
+  const localAppData = path.join(f.root, "local-app-data");
+  const cuaBin = path.join(
+    localAppData,
+    "OpenAI",
+    "Codex",
+    "runtimes",
+    "cua_node",
+    "f16c2a9e4b7d4031",
+    "bin",
+  );
+  const wrapper = path.join(f.root, "libexec", "codexhost-node-repl.exe");
+  const codexHome = path.join(f.root, "native-home");
+  const pluginDirectory = path.join(
+    codexHome,
+    "plugins",
+    "cache",
+    "openai-bundled",
+    "codex-app-tools",
+    "26.1209.22210",
+  );
+  mkdirSync(cuaBin, { recursive: true });
+  mkdirSync(path.dirname(wrapper), { recursive: true });
+  mkdirSync(path.join(pluginDirectory, "scripts"), { recursive: true });
+  writeFileSync(path.join(cuaBin, "node.exe"), "");
+  writeFileSync(path.join(cuaBin, "node_repl.exe"), "");
+  writeFileSync(wrapper, "");
+  writeFileSync(path.join(pluginDirectory, "scripts", "launch_codex_app_tools_mcp.cmd"), "");
+  writeFileSync(path.join(pluginDirectory, "server.mjs"), "");
+  const servers = [
+    {
+      name: "cua_repl",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: path.join(cuaBin, "node_repl.exe"),
+        args: [],
+        env: {
+          NODE_REPL_NODE_PATH: path.join(cuaBin, "node.exe"),
+          NODE_REPL_TRUSTED_SERVICES: "{}",
+        },
+        env_vars: [
+          "BROWSER_USE_ACCESS_EXECUTOR_ID",
+          "BROWSER_USE_ACCESS_PIPE_PATH",
+          "BROWSER_USE_ACCESS_VERIFYING_IDENTITY",
+          "CODEX_WINDOWS_REGISTERED_CORE",
+        ],
+        cwd: null,
+      },
+      startup_timeout_sec: null,
+      tool_timeout_sec: null,
+    },
+    {
+      name: "codex_app",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "cmd.exe",
+        cwd: pluginDirectory,
+        args: [
+          "/d",
+          "/s",
+          "/c",
+          "call",
+          "./scripts/launch_codex_app_tools_mcp.cmd",
+          "./server.mjs",
+        ],
+        env: {},
+        env_vars: ["CODEX_APP_TOOLS_PIPE_PATH", "CODEX_MCP_NODE_PATH"],
+      },
+      startup_timeout_sec: 10,
+      tool_timeout_sec: 3600,
+    },
+  ];
+  const fixture = path.join(f.root, "list-mcp.cjs");
+  writeFileSync(
+    fixture,
+    `const servers = ${JSON.stringify(servers)};\n` +
+      "process.stdout.write(JSON.stringify(servers));\nprocess.exit(0);\n",
+  );
+  const stdin = vi.spyOn(process.stdin, "pipe").mockImplementation((destination) => destination);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    await runLocalDesktopBridge(
+      {
+        ...process.env,
+        CODEXHOST_LAUNCHER_EXECUTABLE: path.join(f.root, "bin", "codexhost.exe"),
+        CODEXHOST_DATA_DIR: f.root,
+        CODEX_HOME: codexHome,
+        LOCALAPPDATA: localAppData,
+        CODEX_APP_TOOLS_PIPE_PATH: "fixture-app-tools-pipe",
+        BROWSER_USE_ACCESS_EXECUTOR_ID: "fixture-executor",
+        BROWSER_USE_ACCESS_PIPE_PATH: "fixture-browser-pipe",
+        BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "fixture-identity",
+        NODE_OPTIONS: `--require ${JSON.stringify(fixture)}`,
+      },
+      path.join(f.root, "app", "host-runtime.mjs"),
+      process.execPath,
+      ["app-server"],
+      "win32",
+    );
+    expect(configured).toHaveLength(1);
+    const overrides = String(configured[0]?.CODEXHOST_DESKTOP_BROWSER_MCP_ARGUMENTS ?? "");
+    expect(overrides).toContain("mcp_servers.cua_repl.command");
+    expect(overrides).toContain("mcp_servers.codex_app.command");
+    expect(configured[0]?.BROWSER_USE_ACCESS_PIPE_PATH).toBe("fixture-browser-pipe");
+    expect(configured[0]?.CODEX_APP_TOOLS_PIPE_PATH).toBe("fixture-app-tools-pipe");
+  } finally {
+    stdin.mockRestore();
+    stderr.mockRestore();
+    await official.close();
+  }
+});
+
 // Installed Desktops reach the shared Host service; the CodexHost window is opened there.
 it.skipIf(process.platform === "win32")(
   "opens the CodexHost window from a shared Host Desktop session",

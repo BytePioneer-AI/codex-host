@@ -16,7 +16,9 @@ import {
   remoteWorkspacePreviewBlockKey,
 } from "../src/client/failure-line.ts";
 import { createFileResourceProvider } from "../../../api/workspace-files/src/client/provider.ts";
-import { en, zh, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
+import { type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
 import { markdownImageUrl } from "../src/client/markdown/path-images.ts";
 import {
   fileMentionAccess,
@@ -434,15 +436,25 @@ describe("Remote workspace file preview failure messages, capability gating, men
     const parsed = new URL(remoteUrl ?? "");
     expect(parsed.pathname).toBe("/api/remote-peer/file");
     expect(parsed.searchParams.get("sessionId")).toBe(remoteSession);
-    expect(parsed.searchParams.get("path")).toBe("/remote/work/docs/./img/pic.png");
+    expect(parsed.searchParams.get("path")).toBe("/remote/work/docs/img/pic.png");
+
+    const outsideRelRemoteUrl = markdownImageUrl(
+      "http://localhost:4400/",
+      "/outside/docs/README.md",
+      "../images/shot.png",
+      remoteSession,
+    );
+    const parsedOutside = new URL(outsideRelRemoteUrl ?? "");
+    expect(parsedOutside.searchParams.get("path")).toBe("/outside/images/shot.png");
 
     const localUrl = markdownImageUrl(
       "http://localhost:4400/",
       "/local/work/docs/README.md",
-      "./img/pic.png",
+      "../img/pic.png",
       "local-1",
     );
     expect(localUrl).toContain("/api/file?");
+    expect(new URL(localUrl ?? "").searchParams.get("path")).toBe("/local/work/img/pic.png");
   });
 
   it("extracts target directory paths only from directory not-regular-file failures", () => {

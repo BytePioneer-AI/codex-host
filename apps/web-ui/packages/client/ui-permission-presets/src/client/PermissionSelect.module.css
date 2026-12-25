@@ -10,7 +10,7 @@
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   font-size: 13px;
   line-height: 18px;
   font-weight: 450;
@@ -109,6 +109,22 @@
   .trigger:has(.triggerIcon) .triggerLabel {
     display: none;
   }
+}
+
+/* Phone/narrow toolbar: compact shield icon only, keeping danger tone and menu trigger. */
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) {
+  gap: 0;
+  padding: 0 6px;
+}
+
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) .triggerIcon svg {
+  width: 15px;
+  height: 15px;
+}
+
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) .triggerLabel,
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) .chevron {
+  display: none;
 }
 
 .chevronOpen {

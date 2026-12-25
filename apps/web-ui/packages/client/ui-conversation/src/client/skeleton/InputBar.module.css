@@ -54,6 +54,7 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
   max-width: var(--dsh-composer-card-max-width);
 }
 
@@ -68,10 +69,12 @@
   margin-inline: 14px;
   padding: 6px 12px 22px;
   margin-bottom: -16px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  border: 0.5px solid var(--dsw-specific-input-tray-border);
   border-bottom: 0;
-  border-radius: var(--radius-tray, 16px) var(--radius-tray, 16px) 0 0;
-  background: var(--composer-tray, var(--dsw-alias-bg-layer-1));
+  border-radius: var(--radius-tray, var(--dsw-radius-composer-tray))
+    var(--radius-tray, var(--dsw-radius-composer-tray)) 0 0;
+  corner-shape: round;
+  background: var(--composer-tray, var(--dsw-specific-input-tray));
   -webkit-user-select: none;
   user-select: none;
 }
@@ -80,21 +83,28 @@
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   z-index: 1;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
-  padding-top: 10px;
+  min-width: 0;
+  padding-top: 14px;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
-  border-radius: var(--radius-composer, var(--dsw-radius-panel));
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke);
+  border-radius: var(--radius-composer, 22px);
+  corner-shape: round;
   background: var(--composer-surface, var(--dsw-specific-input-major));
-  box-shadow: var(--dsw-elevation-soft);
+  box-shadow: var(--dsw-elevation-composer);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
   font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  line-height: calc(21px + var(--dsh-content-font-delta, 0px));
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.card:not(.cardWorkspaceTrigger):not(.cardWorkspaceFileDrop):focus-within {
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke-focus);
 }
 
 /* Keep the draft, its mirror, and its backdrop at the same mobile size. */
@@ -109,29 +119,31 @@
    viewport-anchored and does not create a new stacking context on the card. */
 @supports (backdrop-filter: blur(14px)) or (-webkit-backdrop-filter: blur(14px)) {
   :global(body[data-codexhost-wallpaper]) .card,
-  :global([data-phone]) .card {
+  :global([data-phone]) .root:not(.hero) .card {
     background: transparent;
     box-shadow: none;
+    transition: none;
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
-  :global([data-phone]) .card::before {
+  :global([data-phone]) .root:not(.hero) .card::before {
     content: "";
     position: absolute;
     inset: 0;
     z-index: -1;
     border-radius: inherit;
+    corner-shape: round;
     background: color-mix(in srgb, var(--dsw-specific-input-major) 60%, transparent);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-bg-layer-3) 65%, transparent),
-      var(--dsw-elevation-soft),
+      var(--dsw-elevation-composer),
       0 8px 24px -12px var(--dsw-alias-bg-mask-2);
     pointer-events: none;
   }
 
-  :global(body:not([data-codexhost-wallpaper]) [data-phone]) .card::before {
+  :global(body:not([data-codexhost-wallpaper]) [data-phone]) .root:not(.hero) .card::before {
     background: color-mix(
       in srgb,
       var(--composer-surface, var(--dsw-specific-input-major)) 82%,
@@ -144,13 +156,13 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :global(body[data-codexhost-wallpaper]) .card,
-  :global([data-phone]) .card {
+  :global([data-phone]) .root:not(.hero) .card {
     background: var(--dsw-specific-input-major);
-    box-shadow: var(--dsw-elevation-soft);
+    box-shadow: var(--dsw-elevation-composer);
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
-  :global([data-phone]) .card::before {
+  :global([data-phone]) .root:not(.hero) .card::before {
     display: none;
   }
 }
@@ -176,7 +188,7 @@
   inset: 0;
   box-sizing: border-box;
   border: 1px dashed currentColor;
-  border-radius: var(--dsw-radius-panel);
+  border-radius: inherit;
   color: var(--dsw-alias-border-l4);
   transition: color 100ms ease;
   pointer-events: none;
@@ -198,7 +210,7 @@
 
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent),
-    var(--dsw-elevation-soft);
+    var(--dsw-elevation-composer);
 }
 
 .cardWorkspaceFileDrop::after {
@@ -207,7 +219,7 @@
   inset: 0;
   box-sizing: border-box;
   border: 1.5px dashed var(--dsw-alias-state-business-primary);
-  border-radius: var(--dsw-radius-panel);
+  border-radius: inherit;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
   pointer-events: none;
 }
@@ -310,11 +322,11 @@
 .input {
   box-sizing: border-box;
   min-height: 36px;
-  padding: 4px 10px 0 16px;
+  padding: 1px 12px 0 16px;
   font-family: var(--dsw-font-family);
   font-size: inherit;
   line-height: inherit;
-  letter-spacing: -0.006em;
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -325,8 +337,6 @@
   user-select: text;
 }
 
-/* Lexical paragraphs are <p> blocks: strip the UA margins so the surface
-   keeps the textarea's line rhythm. */
 .input p {
   margin: 0;
 }
@@ -347,15 +357,33 @@
   visibility: hidden;
 }
 
+/* The suggestion wraps over the same box as the empty editable surface and
+   never joins the Lexical document or selection. */
+.grow:has([data-composer-suggestion]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.grow:has([data-composer-suggestion]) > .input,
+.grow [data-composer-suggestion] {
+  grid-area: 1 / 1;
+}
+
+.grow:has([data-composer-suggestion]) > .placeholder,
+.grow:has(.input[data-composer-composing]) [data-composer-suggestion],
+.input[data-composer-composing] + .placeholder {
+  visibility: hidden;
+}
+
 /* figma 34:10434: #ADB2B8 light / #81858C dark — the caption pair exactly.
    Insets mirror .input's pads (the other right 4px sits on .scroll). One
    ellipsized line: a wrapped second line would clip against the docked
    36px floor. */
 .placeholder {
   position: absolute;
-  inset: 4px 10px auto 16px;
+  inset: 1px 12px auto 16px;
   color: var(--dsw-alias-label-caption);
-  letter-spacing: -0.006em;
+  letter-spacing: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -410,7 +438,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 10px 8px;
+  padding: 2px 8px 8px;
   min-width: 0;
   container-type: inline-size;
   -webkit-user-select: none;
@@ -462,11 +490,15 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -520,17 +552,21 @@
   cursor: default;
 }
 
-/* Codex Desktop monochrome circular send/stop button (solid ink in light,
-   solid soft white in dark) with crisp contrast and restrained disabled opacity. */
+/* Concentric 28px circular send/stop button matching Codex Desktop's
+   22px composer radius (14px button radius + 8px edge inset). */
 .primary {
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-foreground);
   cursor: pointer;
@@ -538,7 +574,6 @@
     background-color 140ms ease,
     opacity 140ms ease,
     transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
-  transform: translateY(-1px);
 }
 
 .primary:hover:not(:disabled) {
@@ -546,7 +581,7 @@
 }
 
 .primary:active:not(:disabled) {
-  transform: translateY(-1px) scale(0.92);
+  transform: scale(0.92);
 }
 
 .primary:disabled {
@@ -627,9 +662,9 @@
    It must not establish a containing block: the absolute seats belong to
    .row, outside this descendant scrollport's overflow clip. */
 .row[data-phone-toolbar] {
-  --dsh-composer-edge-inset: 2px;
+  --dsh-composer-edge-inset: 4px;
   --dsh-composer-edge-gap: 2px;
-  --dsh-composer-harness-width: 44px;
+  --dsh-composer-voice-width: 34px;
   padding-inline: var(--dsh-composer-edge-inset);
   flex-wrap: nowrap;
   position: relative;
@@ -654,9 +689,10 @@
   scrollbar-width: none;
 }
 
-.row[data-phone-toolbar] .controlScroll:has([data-toolbar-fixed="harness"]) {
+.row[data-phone-toolbar]:not([data-toolbar-activity])
+  .controlScroll:has([data-toolbar-fixed="voice"]) {
   margin-right: calc(
-    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-harness-width) + 2 *
+    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-voice-width, 44px) + 2 *
       var(--dsh-composer-edge-gap)
   );
 }
@@ -682,21 +718,26 @@
 
 .row[data-phone-toolbar] .modes {
   flex: none;
-  gap: 4px;
+  gap: 2px;
   width: max-content;
 }
 
 .row[data-phone-toolbar] .standardControls {
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* Measure full intrinsic demand before collapsing overflow actions into +. */
+.row[data-phone-toolbar][data-toolbar-measuring] .standardControls {
   flex: none;
   width: max-content;
-  gap: var(--dsh-composer-edge-gap);
-  min-width: 0;
-  margin-left: 0;
 }
 
 @media (pointer: coarse) {
   .row[data-phone-toolbar] .controlScroll button {
-    min-width: 44px;
+    min-width: 30px;
     min-height: 44px;
   }
 }
@@ -709,7 +750,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .row[data-phone-toolbar] .addSeat {
@@ -721,26 +762,24 @@
   margin-left: 0;
 }
 
-/* Transparent borders keep the existing 28/30px themed circles inside
-   separate 44px targets, including simultaneous Stop and Send. */
+/* Transparent borders keep the existing 28px themed circles inside
+   separate 38x44 targets, including simultaneous Stop and Send. */
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
   box-sizing: border-box;
-  width: 44px;
+  width: 38px;
   height: 44px;
   background-clip: padding-box;
 }
 
-.row[data-phone-toolbar] .add {
-  border: 8px solid transparent;
-}
-
+.row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
-  border: 7px solid transparent;
+  border-block: 8px solid transparent;
+  border-inline: 5px solid transparent;
 }
 
 .row[data-phone-toolbar] .primary:active:not(:disabled) {
-  transform: translateY(-2px) scale(0.92);
+  transform: scale(0.92);
 }
 
 /* Voice/activity takeover uses the resident desktop groups in normal flow. */

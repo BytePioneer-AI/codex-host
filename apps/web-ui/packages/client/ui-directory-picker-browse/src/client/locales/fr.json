@@ -1,0 +1,15 @@
+{
+  "browser.cancel": "Annuler",
+  "browser.create": "Créer",
+  "browser.createIn": "Nouveau dossier dans « {name} »",
+  "browser.editPath": "Modifier le chemin",
+  "browser.folderName": "Nom du dossier",
+  "browser.home": "Accueil",
+  "browser.loading": "Chargement…",
+  "browser.newFolder": "Nouveau dossier",
+  "browser.open": "Ouvrir",
+  "browser.showHidden": "Afficher les fichiers cachés",
+  "browser.title": "Sélectionner le répertoire de l’espace de travail",
+  "browser.truncated": "Trop de dossiers à afficher ; seul le début est montré.",
+  "browser.untitledFolder": "Dossier sans titre"
+}

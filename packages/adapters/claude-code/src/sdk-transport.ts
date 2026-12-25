@@ -1,14 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
-import {
+import { loadClaudeSdk } from "./claude-sdk.js";
+import type {
   query,
-  type CanUseTool,
-  type HookCallback,
-  type PermissionResult,
-  type PermissionUpdate,
-  type Query,
-  type SDKUserMessage,
-  type SpawnOptions,
+  CanUseTool,
+  HookCallback,
+  PermissionResult,
+  PermissionUpdate,
+  Query,
+  SDKUserMessage,
+  SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 import type { HarnessAccountSnapshot, HarnessThinkingOptionId } from "@codexhost/shared-contracts";
@@ -18,6 +19,7 @@ import {
   type ClaudeSlashCommandSnapshot,
 } from "./slash-commands.js";
 import { projectClaudeAccountUsage } from "./account-usage.js";
+import { isValidApprovalToolName, parseApprovalRequest } from "./approval-request.js";
 
 import { resolveClaudeCodeExecutable, withNodeRuntimeOnPath } from "./command.js";
 import { withCloseFailureDetail } from "./close-diagnostics.js";
@@ -45,8 +47,6 @@ import {
 } from "./ultracode.js";
 import {
   ClaudeSteerMissedTurnError,
-  type ClaudeApprovalRequest,
-  type ClaudeApprovalSuggestionScope,
   type ClaudeAutonomousTurnHandler,
   type ClaudeIdleTurnHandler,
   type ClaudeInteractionRequest,
@@ -65,8 +65,6 @@ const CLIENT_APP = "codexhost-claude-code-adapter/0.0.0";
 // Claude Code hides generic SDK entrypoints from its native Session picker. Keep persisted
 // CodexHost Sessions discoverable without misidentifying their transport as interactive CLI.
 const SESSION_ENTRYPOINT = "codexhost-sdk";
-const APPROVAL_TITLE_MAX_LENGTH = 120;
-const APPROVAL_DESCRIPTION_MAX_LENGTH = 500;
 const DEFAULT_ABORT_TIMEOUT_MS = 2_000;
 /** Claude Code emits `queued` as soon as it reads a steer; this only bounds a missing receipt. */
 const DEFAULT_STEER_QUEUED_TIMEOUT_MS = 5_000;
@@ -280,96 +278,6 @@ function parseQuestions(input: Record<string, unknown>): ClaudeQuestion[] | null
   return questions;
 }
 
-function boundedDisplayText(value: unknown, maxLength: number): string | null {
-  if (typeof value !== "string") return null;
-  const text = value.trim();
-  return text.length > 0 && text.length <= maxLength ? text : null;
-}
-
-const SESSION_PERMISSION_DESTINATIONS = new Set(["session", "cliArg"]);
-const PERSISTENT_PERMISSION_DESTINATIONS = new Set([
-  "userSettings",
-  "projectSettings",
-  "localSettings",
-]);
-const PERMISSION_BEHAVIORS = new Set(["allow", "deny", "ask"]);
-const PERMISSION_MODES = new Set([
-  "default",
-  "acceptEdits",
-  "bypassPermissions",
-  "plan",
-  "dontAsk",
-  "auto",
-]);
-
-function permissionUpdateDestination(value: unknown): "session" | "always" | undefined {
-  if (typeof value !== "string") return undefined;
-  if (SESSION_PERMISSION_DESTINATIONS.has(value)) return "session";
-  if (PERSISTENT_PERMISSION_DESTINATIONS.has(value)) return "always";
-  return undefined;
-}
-
-function isPermissionUpdate(value: unknown): value is PermissionUpdate {
-  if (!isRecord(value) || !permissionUpdateDestination(value.destination)) return false;
-  if (value.type === "setMode") {
-    return typeof value.mode === "string" && PERMISSION_MODES.has(value.mode);
-  }
-  if (value.type === "addDirectories" || value.type === "removeDirectories") {
-    return (
-      Array.isArray(value.directories) &&
-      value.directories.every((directory) => typeof directory === "string")
-    );
-  }
-  if (value.type === "addRules" || value.type === "replaceRules" || value.type === "removeRules") {
-    return (
-      typeof value.behavior === "string" &&
-      PERMISSION_BEHAVIORS.has(value.behavior) &&
-      Array.isArray(value.rules) &&
-      value.rules.every(
-        (rule) =>
-          isRecord(rule) &&
-          typeof rule.toolName === "string" &&
-          (rule.ruleContent === undefined || typeof rule.ruleContent === "string"),
-      )
-    );
-  }
-  return false;
-}
-
-function permissionSuggestionScope(value: unknown): ClaudeApprovalSuggestionScope | undefined {
-  if (!Array.isArray(value) || value.length === 0 || !value.every(isPermissionUpdate)) {
-    return undefined;
-  }
-  return value.some(({ destination }) => permissionUpdateDestination(destination) === "always")
-    ? "always"
-    : "session";
-}
-
-function parseApprovalRequest(
-  requestId: string,
-  toolName: string,
-  options: Parameters<CanUseTool>[2],
-  agentLabel?: string,
-): ClaudeApprovalRequest | null {
-  const toolTitle = [options.title, options.displayName, options.description, toolName]
-    .map((value) => boundedDisplayText(value, APPROVAL_TITLE_MAX_LENGTH))
-    .find((value): value is string => value !== null);
-  if (!toolTitle) return null;
-  // Name the Workflow agent asking, since several agents may ask for the same tool at once.
-  const title = agentLabel
-    ? `${agentLabel}: ${toolTitle}`.slice(0, APPROVAL_TITLE_MAX_LENGTH)
-    : toolTitle;
-  const description = boundedDisplayText(options.description, APPROVAL_DESCRIPTION_MAX_LENGTH);
-  const suggestedScope = permissionSuggestionScope(options.suggestions);
-  return {
-    type: "approval",
-    requestId,
-    title,
-    ...(description && description !== title ? { description } : {}),
-    ...(suggestedScope ? { suggestedScope } : {}),
-  };
-}
-
 function denied(toolUseId: string, message: string): PermissionResult {
   return {
     behavior: "deny",
@@ -494,7 +402,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   readonly #openMode: "create" | "resume";
   #permissionMode: ClaudePermissionMode;
   readonly #allowDangerouslySkipPermissions: boolean;
-  readonly #queryFactory: typeof query;
+  readonly #queryFactory: typeof query | undefined;
   #thinkingOptionId: HarnessThinkingOptionId;
   #active: ActiveTurn | null = null;
   readonly #steerQueuedTimeoutMs: number;
@@ -559,7 +467,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     this.#openMode = options.openMode;
     this.#permissionMode = options.permissionMode;
     this.#allowDangerouslySkipPermissions = options.allowDangerouslySkipPermissions ?? false;
-    this.#queryFactory = options.queryFactory ?? query;
+    this.#queryFactory = options.queryFactory;
     this.#thinkingOptionId = parseClaudeThinkingOptionId(options.thinkingOptionId);
   }
 
@@ -593,7 +501,10 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     const thinking = claudeThinkingConfiguration(this.#thinkingOptionId);
     const entrypoint =
       this.#environment.CODEXHOST_CLAUDE_CODE_ENTRYPOINT === "cli" ? "cli" : SESSION_ENTRYPOINT;
-    const activeQuery = this.#queryFactory({
+    const queryFactory = this.#queryFactory ?? (await loadClaudeSdk()).query;
+    if (this.#closing) throw new Error("Claude SDK transport is closing");
+    if (this.#started) return;
+    const activeQuery = queryFactory({
       prompt: this.#input,
       options: {
         cwd: this.#cwd,
@@ -1106,11 +1017,10 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
         ? options.agentID
         : undefined;
     const sink = this.#interactionSink(agentId === undefined);
-    const validToolName = boundedDisplayText(toolName, APPROVAL_TITLE_MAX_LENGTH);
     if (
       this.#closing ||
       !sink ||
-      !validToolName ||
+      !isValidApprovalToolName(toolName) ||
       typeof options.requestId !== "string" ||
       options.requestId.length === 0 ||
       typeof options.toolUseID !== "string" ||
@@ -1139,6 +1049,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
       request = parseApprovalRequest(
         requestId,
         toolName,
+        input,
         options,
         agentId ? this.#workflowAgentLabels.get(agentId) : undefined,
       );
@@ -1695,7 +1606,7 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   readonly #cwd: string;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #input = new PushableInput<SDKUserMessage>();
-  readonly #queryFactory: typeof query;
+  readonly #queryFactory: typeof query | undefined;
   #closePromise: Promise<void> | null = null;
   #query: Query | null = null;
 
@@ -1709,16 +1620,18 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
     this.#command = options.command;
     this.#cwd = options.cwd;
     this.#environment = options.environment ?? process.env;
-    this.#queryFactory = options.queryFactory ?? query;
+    this.#queryFactory = options.queryFactory;
   }
 
-  #createQuery(): Query {
+  async #createQuery(): Promise<Query> {
     if (this.#closePromise) throw new Error("Claude SDK Model inspector is closing");
     const executable = resolveClaudeCodeExecutable({
       ...(this.#command ? { command: this.#command } : {}),
       environment: this.#environment,
     });
-    const activeQuery = this.#queryFactory({
+    const queryFactory = this.#queryFactory ?? (await loadClaudeSdk()).query;
+    if (this.#closePromise) throw new Error("Claude SDK Model inspector is closing");
+    const activeQuery = queryFactory({
       prompt: this.#input,
       options: {
         cwd: this.#cwd,
@@ -1742,9 +1655,9 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
     const timeout = rejectAfter(10_000, "Claude SDK account inspection timed out");
     try {
-      const activeQuery = this.#createQuery();
       return await Promise.race([
         (async () => {
+          const activeQuery = await this.#createQuery();
           await activeQuery.initializationResult();
           const getUsage = activeQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
           if (typeof getUsage !== "function") return null;
@@ -1764,9 +1677,9 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   async inspect(): Promise<ClaudeModelInspectionSnapshot> {
     const timeout = rejectAfter(this.#inspectTimeoutMs, "Claude SDK Model inspection timed out");
     try {
-      const activeQuery = this.#createQuery();
       return await Promise.race([
         (async () => {
+          const activeQuery = await this.#createQuery();
           const initialized = await activeQuery.initializationResult();
           const candidate = activeQuery as unknown as Record<string, unknown>;
           const canSelectModel =

@@ -16,7 +16,8 @@ import {
   type RemotePeerSummaryLike,
 } from "../src/client/groups/derive.ts";
 import { formatGroupSystemNotice } from "../src/client/groups/group-system-notice.ts";
-import { en as groupsEn, zh as groupsZh } from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
+import groupsZh from "../src/client/groups/locales/zh.json";
 import {
   buildQuestionAnswerPayload,
   emptyQuestionDraftMap,

@@ -1,0 +1,15 @@
+{
+  "browser.cancel": "取消",
+  "browser.create": "建立",
+  "browser.createIn": "在\"{name}\"中新增資料夾",
+  "browser.editPath": "編輯路徑",
+  "browser.folderName": "資料夾名稱",
+  "browser.home": "家目錄",
+  "browser.loading": "載入中…",
+  "browser.newFolder": "新增資料夾",
+  "browser.open": "開啟",
+  "browser.showHidden": "顯示隱藏檔案",
+  "browser.title": "選取工作區目錄",
+  "browser.truncated": "資料夾過多，僅顯示開頭部分。",
+  "browser.untitledFolder": "未命名資料夾"
+}

@@ -5,26 +5,28 @@
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   height: calc(28px + var(--dsh-content-font-delta, 0px));
   -webkit-user-select: none;
   user-select: none;
 }
 
-/* The user clock keeps the secondary tier. */
+/* The user clock keeps the secondary tier with tabular numerals. */
 .timeStart {
-  padding-right: 12px;
+  padding-right: 10px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  line-height: calc(28px + var(--dsh-content-font-delta, 0px));
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
 }
 
 /* Assistant-tail metadata keeps the smaller information size while sharing
-   the action icons' resting color. */
+   the action icons' resting color and tabular numerals. */
 .timeEnd {
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  line-height: calc(28px + var(--dsh-content-font-delta, 0px));
+  font-variant-numeric: tabular-nums;
   color: inherit;
   white-space: nowrap;
 }
@@ -39,31 +41,109 @@
 }
 
 /* Earlier user-authored flow rows and opted-in turn tails reveal the complete
-   actions row on hover or focus-within. Opacity + subtle transform keeps layout
-   stable, and devices without hover keep every row visible. */
+   actions row on hover, focus-within, or while an in-place action is busy.
+   Opacity + subtle transform keeps layout stable, and devices without hover
+   keep every row visible. */
 @media (hover: hover) {
   [data-actions-reveal="hover"] .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     )
     .actions {
     opacity: 0;
     transform: translateY(2px);
     transition:
-      opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
-      transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+      opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-out);
   }
 
   [data-actions-reveal="hover"]:hover .actions,
   [data-actions-reveal="hover"]:focus-within .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  [data-actions-reveal="hover"][data-actions-hovered] .actions,
+  [data-actions-reveal="hover"] .actions[data-actions-busy],
+  :is(
+      [data-chat-flow-kind="assistant-step"],
+      [data-chat-flow-kind="turn-process"],
+      [data-chat-flow-kind="tool-call"],
+      [data-chat-group-key]
+    ):hover
+    + [data-chat-flow-kind="turn-tail"]
+    [data-actions-reveal="hover"]
+    .actions,
+  :is(
+      [data-chat-flow-kind="assistant-step"],
+      [data-chat-flow-kind="turn-process"],
+      [data-chat-flow-kind="tool-call"],
+      [data-chat-group-key]
+    ):hover
+    + :is(
+      [hidden],
+      [data-chat-empty],
+      [data-chat-flow-kind="turn-max-tokens"],
+      [data-chat-flow-kind="tool-call"],
+      [data-chat-flow-kind="turn-process"],
+      [data-chat-group-key]
+    )
+    + [data-chat-flow-kind="turn-tail"]
+    [data-actions-reveal="hover"]
+    .actions,
+  [data-chat-virtualized]
+    [data-index]:has(
+      > :is(
+        [data-chat-flow-kind="assistant-step"],
+        [data-chat-flow-kind="turn-process"],
+        [data-chat-flow-kind="tool-call"],
+        [data-chat-group-key]
+      )
+    ):hover
+    + [data-index]:has(> [data-chat-flow-kind="turn-tail"])
+    [data-actions-reveal="hover"]
+    .actions,
+  [data-chat-virtualized]
+    [data-index]:has(
+      > :is(
+        [data-chat-flow-kind="assistant-step"],
+        [data-chat-flow-kind="turn-process"],
+        [data-chat-flow-kind="tool-call"],
+        [data-chat-group-key]
+      )
+    ):hover
+    + :is(
+      [data-virtual-spacer="gap"],
+      [data-index]:has(
+        > :is(
+          [hidden],
+          [data-chat-empty],
+          [data-chat-flow-kind="turn-max-tokens"],
+          [data-chat-flow-kind="tool-call"],
+          [data-chat-flow-kind="turn-process"],
+          [data-chat-group-key]
+        )
+      )
+    )
+    + [data-index]:has(> [data-chat-flow-kind="turn-tail"])
+    [data-actions-reveal="hover"]
+    .actions,
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     ):hover
     .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     ):focus-within
-    .actions {
+    .actions,
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+      ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
+    )
+    .actions[data-actions-busy] {
     opacity: 1;
     transform: translateY(0);
   }
@@ -75,74 +155,98 @@
   justify-content: center;
   width: calc(28px + var(--dsh-content-font-delta, 0px));
   height: calc(28px + var(--dsh-content-font-delta, 0px));
-  padding: 6px;
+  padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-/* Action glyphs follow the same px delta as the text they serve; the
-   assistant completion row gives them two extra pixels. */
+/* Action glyphs follow the same px delta as the text they serve. */
 .action svg {
-  width: calc(15px + var(--dsh-content-font-delta, 0px));
-  height: calc(15px + var(--dsh-content-font-delta, 0px));
+  display: block;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
 }
 
-.actions[data-clock="end"] .action svg {
-  width: calc(17px + var(--dsh-content-font-delta, 0px));
-  height: calc(17px + var(--dsh-content-font-delta, 0px));
+.glyph,
+.glyphStack {
+  display: inline-grid;
+  place-items: center;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
 }
 
-.action:active:not([data-unavailable]) {
-  transform: scale(0.92);
+.action:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
-/* In-place copy <-> checkmark morph */
-.copyGlyphStack {
-  display: inline-grid;
-  place-items: center;
+/* Press compresses the inner glyph while keeping the rounded hover frame steady. */
+.action:active:not([data-unavailable]):not([data-pending]) .glyph,
+.action:active:not([data-unavailable]):not([data-pending]) .glyphStack {
+  transform: scale(0.9);
 }
 
-.copyGlyph,
-.checkGlyph {
+/* In-place morph for copy <-> check and branch <-> spinner. */
+.primaryGlyph,
+.secondaryGlyph {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   grid-area: 1 / 1;
   transition:
-    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.copyGlyph {
+.primaryGlyph {
   opacity: 1;
   transform: scale(1) rotate(0deg);
 }
 
-.checkGlyph {
+.secondaryGlyph {
   opacity: 0;
-  transform: scale(0.65) rotate(-12deg);
+  transform: scale(0.7);
 }
 
-.action[data-copied] .copyGlyph {
+.action[data-copied] .primaryGlyph {
   opacity: 0;
   transform: scale(0.65) rotate(10deg);
 }
 
-.action[data-copied] .checkGlyph {
+.action[data-copied] .secondaryGlyph {
   opacity: 1;
   transform: scale(1) rotate(0deg);
+}
+
+.action[data-pending] {
+  cursor: default;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.action[data-pending]:hover {
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.action[data-pending] .primaryGlyph {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.action[data-pending] .secondaryGlyph {
+  opacity: 1;
+  transform: scale(1);
 }
 
 /* Unavailable stays focusable and hoverable so Tooltip can explain why. */
@@ -165,11 +269,37 @@
   white-space: nowrap;
 }
 
+@media (pointer: coarse) {
+  .actions {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .action {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@keyframes dsh-branch-spinner-reduced {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .actions,
   .action,
-  .copyGlyph,
-  .checkGlyph {
+  .glyph,
+  .glyphStack,
+  .primaryGlyph,
+  .secondaryGlyph {
     transition: none;
+  }
+
+  /* Slow continuous spin preserves the sole in-progress signal under reduced motion. */
+  .branchSpinner {
+    /* ui-style-allow: slow reduced-motion spinner cadence */
+    animation: dsh-branch-spinner-reduced 2400ms linear infinite;
   }
 }

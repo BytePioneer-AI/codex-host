@@ -11,7 +11,7 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
 }
 
@@ -22,21 +22,12 @@
   margin: 0;
   padding-left: 18px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 .label {
-  color: var(--dsw-alias-label-primary);
-  font-size: 12.5px;
-  font-weight: 500;
+  cursor: pointer;
 }
 
 .textarea {
@@ -44,26 +35,29 @@
   width: 100%;
   min-height: 196px;
   padding: 10px 12px;
-  border: 1px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md, 10px);
-  background: var(--dsw-alias-bg-layer-3);
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
   color: var(--dsw-alias-label-primary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.55;
+  font-family: var(--ds-font-family-code);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   resize: vertical;
+  outline: none;
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .textarea:focus {
-  outline: none;
-  border-color: var(--dsw-alias-state-business-primary);
-  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-state-business-primary);
+  box-shadow:
+    0 0 0 1px var(--dsw-alias-state-business-primary),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
 }
 
 .status {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
+  margin: 8px 0 0;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 .status[data-tone="success"] {
@@ -95,7 +89,8 @@
   align-items: center;
   gap: 4px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   text-decoration: none;
 }
 
@@ -103,6 +98,12 @@
   color: var(--dsw-alias-label-primary);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .textarea {
+    font-size: var(--dsw-font-base-16-font-size);
+  }
 }
 
 :global([data-phone]) .footer {

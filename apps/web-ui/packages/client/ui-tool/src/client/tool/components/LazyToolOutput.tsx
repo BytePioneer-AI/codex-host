@@ -40,8 +40,17 @@ export function LazyToolOutput({
       const replacements = new Map(
         previews.map((preview, i) => [preview.reference.part, texts[i] as string]),
       );
+      const resolvedMeta =
+        typeof block.meta === "object" && block.meta !== null && !Array.isArray(block.meta)
+          ? Object.fromEntries(
+              Object.entries(block.meta as Record<string, unknown>).filter(
+                ([key]) => key !== "codexhostOutput",
+              ),
+            )
+          : block.meta;
       const value = {
         ...block,
+        ...(resolvedMeta === undefined ? {} : { meta: resolvedMeta }),
         content: block.content.map((part, i) =>
           part.type === "text" && replacements.has(i)
             ? { ...part, text: replacements.get(i) as string }
@@ -67,7 +76,6 @@ export function LazyToolOutput({
   async function expand(): Promise<void> {
     try {
       await load();
-      disclosure.setExpanded(true);
       setExpanded(true);
     } catch {
       return;
@@ -80,7 +88,7 @@ export function LazyToolOutput({
   return (
     <div data-tool-output-preview>
       {children(expanded && full ? full : block, copyOutput, () => disclosure)}
-      {!expanded && (
+      {disclosure.expanded && !expanded && (
         <Button variant="ghost" size="sm" disabled={loading} onClick={() => void expand()}>
           {loading
             ? t("tool.output.loading")
@@ -89,8 +97,8 @@ export function LazyToolOutput({
               : t("tool.output.showFull", { size: String(size) })}
         </Button>
       )}
-      {loading && <span role="status">{t("tool.output.loading")}</span>}
-      {error && <p role="alert">{error}</p>}
+      {disclosure.expanded && loading && <span role="status">{t("tool.output.loading")}</span>}
+      {disclosure.expanded && error && <p role="alert">{error}</p>}
     </div>
   );
 }

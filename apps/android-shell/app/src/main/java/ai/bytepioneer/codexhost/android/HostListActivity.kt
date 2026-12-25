@@ -21,12 +21,15 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import ai.bytepioneer.codexhost.android.core.HostProfile
 import ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy
+import ai.bytepioneer.codexhost.android.core.OnboardingPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class HostListActivity : NativeActivity() {
     private val adapter = ComputerRows()
@@ -65,13 +68,31 @@ internal class HostListActivity : NativeActivity() {
             adapter = this@HostListActivity.adapter
         }
 
-        val openPair = { if (!deleting) startActivity(Intent(this, PairHostActivity::class.java)) }
+        val openPair = { if (!deleting) startActivity(PairHostActivity.intent(this)) }
         findViewById<MaterialButton>(R.id.emptyAddButton).setOnClickListener { openPair() }
+        findViewById<View>(R.id.viewGuideButton).setOnClickListener { openGuide() }
         findViewById<MaterialButton>(R.id.addHostButton).setOnClickListener { openPair() }
+        findViewById<MaterialButton>(R.id.notificationsButton).setOnClickListener { showNotificationSettings() }
         findViewById<MaterialButton>(R.id.checkUpdateButton).setOnClickListener {
             HostActions.checkForUpdates(this, { checking }, { checking = it }, ::openInBrowser)
         }
         ApkUpdater.checkOnStartup(this, ::openInBrowser)
+        if (savedInstanceState == null) checkOnboarding()
+    }
+
+    private fun openGuide() {
+        startActivity(Intent(this, OnboardingActivity::class.java))
+    }
+
+    private fun checkOnboarding() {
+        val completed = OnboardingPrefs.hasCompleted(this)
+        if (completed) return
+        // A storage failure belongs to the list's error state, never the first-launch flow.
+        val count = runCatching { store.list().size }.getOrNull() ?: return
+        when {
+            OnboardingPolicy.shouldMarkImplicitlyCompleted(completed, count) -> OnboardingPrefs.markCompleted(this)
+            OnboardingPolicy.shouldLaunchOnStartup(completed, count) -> openGuide()
+        }
     }
 
     override fun onResume() {
@@ -124,7 +145,10 @@ internal class HostListActivity : NativeActivity() {
                             return@launch
                         }
                         BrowserBoundary.initialize(uiExecutor)
-                        BrowserBoundary.deleteProfileData(applicationContext, profile.id)
+                        val deleteIds = withContext(Dispatchers.IO) { store.deletionIds(profile.id) }
+                        for (targetId in deleteIds) {
+                            BrowserBoundary.deleteProfileData(applicationContext, targetId)
+                        }
                         store.delete(profile.id)
                         refresh()
                     } catch (cancelled: CancellationException) {

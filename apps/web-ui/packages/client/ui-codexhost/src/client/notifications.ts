@@ -2,6 +2,7 @@
 import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import { pushApi } from "./api.ts";
 import {
+  getMobileNotificationsBridge,
   getShellNotificationBridge,
   type ShellNotificationMode,
   type ShellNotificationPermission,
@@ -230,6 +231,21 @@ export async function disableNotifications(targetWindow?: Window): Promise<Notif
   return "off";
 }
 
+/** Only browser subscriptions support per-device child session filtering. */
+export async function childSessionMute(muted?: boolean): Promise<boolean | undefined> {
+  const worker = await navigator.serviceWorker.getRegistration("./");
+  const subscription = await worker?.pushManager.getSubscription();
+  if (!subscription) return undefined;
+  const config = await pushApi.config(subscription.endpoint);
+  if (
+    !vapidKeysMatch(subscription.options?.applicationServerKey, urlBase64ToBytes(config.publicKey))
+  )
+    return undefined;
+  if (muted === undefined) return config.muteChildSessions;
+  await pushApi.subscribe(subscription.toJSON(), muted);
+  return muted;
+}
+
 export async function sendTestNotification(
   copy?: TestNotificationCopy,
   targetWindow?: Window,
@@ -260,7 +276,10 @@ export async function sendTestNotification(
 export function ensureServiceWorker(targetWindow?: Window): void {
   const win = resolveWindow(targetWindow);
   if (win === undefined || !("serviceWorker" in win.navigator)) return;
-  if (getShellNotificationBridge(win) !== undefined) {
+  if (
+    getShellNotificationBridge(win) !== undefined ||
+    getMobileNotificationsBridge(win) !== undefined
+  ) {
     const sw = win.navigator.serviceWorker;
     if (typeof sw.getRegistrations === "function") {
       void sw
@@ -284,7 +303,12 @@ export function ensureServiceWorker(targetWindow?: Window): void {
 /** Restore missing subscriptions and associate them with the current sign-in token. */
 export function resubmitNotifications(targetWindow?: Window): void {
   const win = resolveWindow(targetWindow);
-  if (win === undefined || getShellNotificationBridge(win) !== undefined) return;
+  if (
+    win === undefined ||
+    getShellNotificationBridge(win) !== undefined ||
+    getMobileNotificationsBridge(win) !== undefined
+  )
+    return;
   if (
     !win.isSecureContext ||
     !("serviceWorker" in win.navigator) ||

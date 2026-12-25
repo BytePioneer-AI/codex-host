@@ -80,6 +80,34 @@ function unwrapParameters(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
+/** Each update_steps replaces the whole checklist. Never publish a partial replacement. */
+export function antigravityStepTodos(parameters: unknown): JsonValue | undefined {
+  const steps = unwrapParameters(parameters)?.steps;
+  if (!Array.isArray(steps)) return undefined;
+  const todos: JsonValue[] = [];
+  for (const step of steps) {
+    if (!isRecord(step) || typeof step.title !== "string" || !step.title.trim()) return undefined;
+    const content = step.title.trim();
+    switch (step.status) {
+      case "pending":
+      case "in_progress":
+        todos.push({ content, status: step.status });
+        break;
+      case "done":
+        todos.push({ content, status: "completed" });
+        break;
+      case "skipped":
+      case "failed":
+        // Codex has no such states. Preserve the reason without counting a success.
+        todos.push({ content: `[${step.status}] ${content}`, status: "pending" });
+        break;
+      default:
+        return undefined;
+    }
+  }
+  return { todos };
+}
+
 export function unwrapJsonString(value: string): string {
   if (
     (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||

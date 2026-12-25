@@ -4,19 +4,18 @@
   min-width: 0;
   min-height: 76px;
   padding: 8px 10px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-1);
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
   box-sizing: border-box;
   resize: none;
   outline: none;
-  transition:
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .resizeVertical {
@@ -24,17 +23,37 @@
 }
 
 .textarea::placeholder {
-  color: var(--dsw-alias-label-dimmed);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .textarea:hover:not(:disabled):not(:focus):not(.invalid):not([aria-invalid="true"]) {
+    box-shadow: var(--dsw-elevation-settings-control-hover);
+  }
 }
 
 .textarea:focus {
-  border-color: var(--dsw-alias-state-business-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  box-shadow:
+    0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(
+        in srgb,
+        var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 16%,
+        transparent
+      );
 }
 
 .invalid,
 .textarea[aria-invalid="true"] {
-  border-color: var(--dsw-alias-state-error-primary);
+  box-shadow: 0 0 0 1px var(--dsw-alias-state-error-primary);
+}
+
+.invalid:focus,
+.textarea[aria-invalid="true"]:focus {
+  box-shadow:
+    0 0 0 1px var(--dsw-alias-state-error-primary),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
 }
 
 .textarea:disabled {
@@ -44,7 +63,7 @@
 
 @media (pointer: coarse) {
   .textarea {
-    font-size: 16px;
+    font-size: var(--dsw-font-base-16-font-size);
   }
 }
 

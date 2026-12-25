@@ -1,5 +1,7 @@
 import {
   TURN_NOTIFICATION_METHOD,
+  resolveThreadDisplayName,
+  subagentIdentity,
   type ClientThreadSnapshot,
   type ExtensionActivitySnapshot,
   type ExtensionNotificationEvent,
@@ -611,6 +613,7 @@ export class ExtensionActivity {
               if (request.seeded || history.has(candidate.key)) continue;
               created.push(notification);
             }
+            const identity = native ? subagentIdentity(snapshot.thread) : undefined;
             const entry: Entry = {
               native,
               running,
@@ -619,10 +622,7 @@ export class ExtensionActivity {
               notifications,
               session: {
                 threadId: id,
-                title:
-                  typeof snapshot.thread.name === "string" && snapshot.thread.name.trim()
-                    ? snapshot.thread.name.trim().slice(0, 240)
-                    : "",
+                title: resolveThreadDisplayName(snapshot.thread, identity ?? {}).slice(0, 240),
                 project: projectName(snapshot.thread.cwd),
                 ...(harness
                   ? { harness: { id: harness.id.slice(0, 128), name: harness.name.slice(0, 128) } }
@@ -633,6 +633,15 @@ export class ExtensionActivity {
                   Number.isFinite(snapshot.thread.updatedAt)
                     ? Math.max(0, snapshot.thread.updatedAt)
                     : 0,
+                ...(identity?.parentThreadId !== undefined && identity.parentThreadId.length <= 1024
+                  ? { parentThreadId: identity.parentThreadId }
+                  : {}),
+                ...(identity?.nickname !== undefined && identity.nickname.length <= 240
+                  ? { agentNickname: identity.nickname }
+                  : {}),
+                ...(identity?.role !== undefined && identity.role.length <= 240
+                  ? { agentRole: identity.role }
+                  : {}),
               },
             };
             if (observableFingerprint(before) !== observableFingerprint(entry)) this.#revision++;

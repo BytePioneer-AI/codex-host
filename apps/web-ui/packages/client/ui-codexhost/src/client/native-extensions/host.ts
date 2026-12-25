@@ -234,8 +234,10 @@ export function startWebNativeExtensionHost(
   const groupsRelay = createCoalescedSnapshotRelay<ThreadGroupsSnapshot>({
     label: "thread groups",
     isAvailable: () => rpc.groupsList !== undefined,
-    fetchSnapshot: async (signal) =>
-      buildThreadGroupsSnapshot((await rpc.groupsList!(signal)).rooms),
+    fetchSnapshot: async (signal) => {
+      const { rooms, threads } = await rpc.groupsList!(signal);
+      return buildThreadGroupsSnapshot(rooms, threads);
+    },
     fingerprint: (snapshot) => JSON.stringify(snapshot),
   });
 

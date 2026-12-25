@@ -1,6 +1,6 @@
 # 站内登录与账号槽位切换
 
-本文档描述 `codexhost` 统一的免终端站内登录与非反代账号切换架构、安全约束，覆盖 22 个外部 Harness 以及本机文件型官方 Codex（`harnessId: "codex"`）。
+本文档描述 `codexhost` 统一的免终端站内登录与非反代账号切换架构、安全约束，覆盖 23 个外部 Harness 以及本机文件型官方 Codex（`harnessId: "codex"`）。
 
 ## 架构概览
 
@@ -49,7 +49,7 @@
    - 切号先检测外部冲突（`-32089`，支持 `force: true`；不对自身托管的 `codex app-server` 误报），再中断活跃原生 Turn（宽限 1.5s 并上报 `interruptedTurnCount`）、保存旧槽缓存额度快照（`cachedCredits` / `cachedQuotaUpdatedAt`）与停机后最新 `auth.json`、原子写入目标槽并重启校验身份，任一步失败即停机回滚。
    - 休眠 Codex 槽位不发起后台 OAuth 刷新或实时额度探测，仅展示上次切出时的缓存额度快照。
 
-## 22 个外部 Harness 覆盖矩阵
+## 23 个外部 Harness 覆盖矩阵
 
 | Harness | 账号模式 | 支持原语与方式 | 关键边界与缓存清理 |
 | --- | --- | --- | --- |
@@ -58,6 +58,7 @@
 | `kimi-code` | `single-slot` | `device-code`（支持 `mainland-cn`/`global`）、`secret-form` | 多文件槽位 + `config.toml` 段级合并 + ACP `logout`；清空检查与命令缓存 |
 | `grok` | `single-slot` | `device-code`、`secret-form`（`XAI_API_KEY`） | OAuth 与 `XAI_API_KEY` 严格互斥；切号/登出同步清空 `#credits` |
 | `doubao` | `single-slot` | `qr-image`（`doubao login --qr=png`） | 换号前先 `doubao logout`；清空 `#inspections` 全部键 |
+| `command-code` | `single-slot` | `secret-form`（`COMMAND_CODE_API_KEY` 槽位） | 原生 `~/.commandcode/auth.json` 只读展示；密钥仅走环境变量，不拼入 CLI `argv`；清空可用性缓存 |
 | `opencode` | `coexistence` | v2 SDK `browser-oauth` / `device-code` / `secret-form` | OAuth 期间保活单一 `V2Connection` 并等待配置插件就绪 |
 | `hermes` | `coexistence` | `browser-oauth`（含 Google AI Ultra）、`device-code`、`secret-form`（Python stdin） | 统一走 `HARNESS_AUTH_METHOD`；排空 `#gatewayPool` 与检查缓存 |
 | `pi` | `coexistence` | 动态加载原生 `ModelRuntime.login`/`logout`（OAuth + API Key） | 委派 `codexhost-account-*` 移除给 `credentialImports`；清空 `#inspectionInFlight` |
@@ -67,7 +68,7 @@
 | `minimax-code` | `single-slot` | `secret-form`（CN / Global env 注入）、`browser-oauth` | 密钥仅走环境变量，不拼入 CLI `argv` |
 | `codebuddy` | `single-slot` | `secret-form`（`CODEBUDDY_API_KEY` + 可选 Base URL） | 仅挂 `codebuddy` profile，不污染 `WorkBuddyAdapter`；Broker `auth: true` |
 | `devin` | `single-slot` | `secret-form`（`DEVIN_API_KEY` 槽位） | 兼容 Windows `%APPDATA%\devin\credentials.toml`；无 key 时不触发 `devin-browser` |
-| `deepseek-harness` | `single-slot` | `secret-form`（`DEEPSEEK_API_KEY` 槽位） | 锁内原子更新 `~/.dsh/.credentials.yaml` 并保留其他 `refs.*`；失效余额缓存 |
+| `deepseek-harness` | `single-slot` | `secret-form`（`DEEPSEEK_API_KEY` 槽位） | 切换 API Key 时在锁内原子更新 `$DSH_HOME/.credentials.yaml`，保留其他 `refs.*` 和 `records`，并清除余额缓存。没有活动槽位或 API Key 时，只读识别 DSH 保存在 `records["deepseek-account-platform/default"]` 的官方账号登录凭据，不用它查询 API 余额。 |
 | `copilot` | `single-slot` | `device-code`（含 `gh auth switch`）、`secret-form`（Fine-grained PAT） | 拒绝 classic `ghp_`；清空账号与额度缓存 |
 | `cursor-cli` | `single-slot` | `browser-oauth`（`NO_OPEN_BROWSER=1`）、`secret-form`（`CURSOR_API_KEY`） | 槽位原子快照 `auth.json` 与 `CURSOR_API_KEY` 互斥 |
 | `kiro-cli` | `single-slot` | `device-code`（Builder ID / Pro SSO）、`secret-form` | 活跃 Turn 与 WAL 保护下切槽；严格校验 `startUrl` 与 `region` |

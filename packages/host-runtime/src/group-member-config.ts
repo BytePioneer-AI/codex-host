@@ -19,7 +19,6 @@ import {
   type HarnessThinkingOptionId,
   type HostThreadId,
   type RemotePeerHostId,
-  sameHarnessModelRef,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 
@@ -37,6 +36,10 @@ export interface InspectedGroupMemberThread {
 }
 
 export interface GroupMemberConfigAccess {
+  normalizeSelection?(
+    member: GroupMember,
+    selection: GroupsUpdateMemberConfigParams,
+  ): Promise<Pick<GroupsUpdateMemberConfigParams, "model" | "thinkingOptionId">>;
   inspectThread(member: GroupMember): Promise<InspectedGroupMemberThread>;
   inspectHarness(
     harnessId: HarnessId,
@@ -290,7 +293,7 @@ export async function updateGroupMemberConfig(
     GroupMemberConfigAccess,
     "isBusy" | "selectModel" | "selectThinking" | "selectPermissionMode"
   > &
-    Partial<Pick<GroupMemberConfigAccess, "inspectThread">>,
+    Partial<Pick<GroupMemberConfigAccess, "inspectThread" | "normalizeSelection">>,
 ): Promise<GroupsUpdateMemberConfigResult> {
   const member = room.members.find(
     (candidate) => candidate.memberId === params.memberId && candidate.status !== "removed",
@@ -309,15 +312,6 @@ export async function updateGroupMemberConfig(
     );
   }
 
-  let previousModel: HarnessModelRef | undefined;
-  if (params.model !== undefined && params.thinkingOptionId !== undefined && access.inspectThread) {
-    try {
-      previousModel = (await access.inspectThread(member))?.effectiveModel;
-    } catch {
-      previousModel = undefined;
-    }
-  }
-
   let configuration: HarnessConfigurationState = {};
   if (params.model !== undefined) {
     configuration = mergeConfigurationState(
@@ -327,25 +321,25 @@ export async function updateGroupMemberConfig(
         : await access.selectModel(member.threadId, params.model),
     );
   }
-  const switchedModel =
-    params.model !== undefined &&
-    previousModel !== undefined &&
-    !sameHarnessModelRef(previousModel, params.model);
-  const modelRejectsThinking =
-    switchedModel &&
-    configuration.availableThinkingOptions !== undefined &&
-    !configuration.availableThinkingOptions.some((option) => option.id === params.thinkingOptionId);
+  // Only the owning live Session can validate activeModel-scoped options after a switch.
+  let thinking = params.thinkingOptionId;
+  if (thinking && !member.hostId && access.normalizeSelection) {
+    const model = configuration.effectiveModel ?? params.model;
+    const normalized = await access.normalizeSelection(member, {
+      ...params,
+      ...(model ? { model } : {}),
+    });
+    thinking = normalized.thinkingOptionId ?? thinking;
+  }
   if (
-    params.thinkingOptionId !== undefined &&
-    !modelRejectsThinking &&
-    (params.model === undefined ||
-      params.thinkingOptionId !== configuration.effectiveThinkingOptionId)
+    thinking &&
+    (params.model === undefined || thinking !== configuration.effectiveThinkingOptionId)
   ) {
     configuration = mergeConfigurationState(
       configuration,
       member.hostId !== undefined
-        ? await access.selectThinking(member.threadId, params.thinkingOptionId, member.hostId)
-        : await access.selectThinking(member.threadId, params.thinkingOptionId),
+        ? await access.selectThinking(member.threadId, thinking, member.hostId)
+        : await access.selectThinking(member.threadId, thinking),
     );
   }
   if (params.permissionModeId !== undefined) {

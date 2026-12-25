@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
@@ -146,7 +147,7 @@ export interface SidebarGroupMemberItem {
   /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
   readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
-  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  /** Whether this member Thread can be opened from the Web sidebar (false for offline uncached or transitive foreign-peer members). */
   readonly openable: boolean;
   readonly remote?:
     | {
@@ -242,6 +243,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     };
     /** Same per-session identity presentation, owned by the separate horizontal shortcuts entry. */
     "workspace.recent.shortcut.identity": {
+      kind: "list";
+      scope: "root";
+      owner: SessionRowScheduleOwnerProps;
+    };
+    /** Same per-session identity presentation, owned by the Hero recent-sessions resume strip. */
+    "workspace.hero.recent.identity": {
       kind: "list";
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
@@ -427,8 +434,8 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
-  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
-  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Open a Session or split pane; report when the Session still needs asynchronous resolution. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => "pending" | void;
   /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
   openGroupMemberThread?: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Read-only single-slot speculative prewarm for pointerdown/hover. */
@@ -624,7 +631,11 @@ export interface DeleteSessionRequest {
 export interface DeleteSessionDialogInjected {
   hooks: { deleteRequest: HostObservable<DeleteSessionRequest | null> };
   dismiss: () => void;
-  deleteSession: (request: DeleteSessionRequest, includeChildren: boolean) => Promise<void>;
+  deleteSession: (
+    request: DeleteSessionRequest,
+    includeChildren: boolean,
+    confirmed?: readonly WebSessionSideChat[],
+  ) => Promise<WebSessionSideChat[]>;
 }
 
 /**
@@ -803,4 +814,15 @@ export type WorkspacePickerProps = PropsRuntime<"conversation.hero.workspace"> &
   PropsRenderSlots<"conversation.hero.workspace.directoryFlow"> &
   Omit<WorkspacePickerInjected, "hooks"> &
   PropsHooks<WorkspacePickerInjected["hooks"]> &
+  PropsLocale<"workspace">;
+
+/** Injected callback for opening a recent Session from the Hero resume strip. */
+export type HeroRecentSessionsInjected = {
+  openSession: (id: SessionId) => void;
+};
+
+/** Full Hero recent-sessions strip props. */
+export type HeroRecentSessionsProps = PropsRuntime<"conversation.hero.recent"> &
+  PropsRenderSlots<"workspace.hero.recent.identity"> &
+  HeroRecentSessionsInjected &
   PropsLocale<"workspace">;

@@ -20,7 +20,8 @@ import type { ComposerBlocks } from "../src/client/contract/composer-blocks.ts";
 import type { SessionInputResolver } from "../src/client/contract/input.ts";
 import { HistoricalImageCache } from "../src/client/conversation/historical-images.ts";
 import { attachmentErrorText } from "../src/client/image-labels.ts";
-import { en, zh } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
 import { ConversationController, STAGED_UPLOAD_REFRESH_MS } from "../src/client/service.ts";
 
 // The browser export is a loader bundle. Load the same Gateway source in Node.

@@ -1,0 +1,167 @@
+/* In-conversation Cmd/Ctrl+F floating Find Bar and CSS Custom Highlight styles. */
+
+:global(::highlight(codexhost-find-match)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, transparent);
+  color: inherit;
+}
+
+:global(::highlight(codexhost-find-active)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 68%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-find-match)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 24%, transparent);
+  color: inherit;
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-find-active)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 72%, transparent);
+  color: var(--dsw-alias-bg-layer-1);
+}
+
+.bar {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  width: min(380px, calc(100% - 32px));
+  padding: 5px 8px;
+  border-radius: var(--dsw-radius-md, 10px);
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+  box-sizing: border-box;
+}
+
+.inputWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+}
+
+.inputWrap:focus-within {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.searchIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 20px;
+  padding: 2px 0;
+}
+
+.input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.count {
+  flex: 0 0 auto;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.countEmpty {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.fallbackBadge {
+  flex: 0 0 auto;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 16px;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-full, 999px);
+  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);
+  white-space: nowrap;
+}
+
+.divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  background: var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.iconButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.iconButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.iconButton:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (max-width: 640px) {
+  .bar {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: calc(100% - 16px);
+    padding: 4px 6px;
+  }
+
+  .input {
+    font-size: max(16px, var(--dsh-content-font-size, 14px));
+    line-height: 22px;
+  }
+}
+
+@media (pointer: coarse) {
+  .iconButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

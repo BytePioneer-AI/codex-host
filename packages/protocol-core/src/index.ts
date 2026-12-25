@@ -42,6 +42,7 @@ export type {
 export {
   decodeThreadForkRequest,
   decodeThreadRevertRequest,
+  decodeThreadRewindRequest,
   decodeThreadRollbackRequest,
   mapExternalThreadHarnessError,
   threadForkResult,
@@ -73,6 +74,7 @@ export type {
   DecodedThreadManagementRequest,
   DecodedThreadMetadataUpdateRequest,
   DecodedThreadSectionMoveRequest,
+  HostThreadListBackwardsPrefix,
   HostThreadListCursor,
   OfficialThreadListSortKey,
   OfficialThreadListPage,

@@ -5,7 +5,6 @@ import type {
   HostItem,
   HostItemOutcome,
   HostItemSnapshot,
-  HostItemUpdate,
   HostQuestionInteraction,
   HostTextInput,
   HostToolOutput,
@@ -51,6 +50,12 @@ import {
 } from "./codex-question.js";
 import { inferredFinalAnswer } from "./final-answer-phase.js";
 import { createAgentMedia, projectAgentMessageMedia } from "./codex-agent-media.js";
+import {
+  applyHostItemUpdate,
+  projectTextUpdate,
+  type ProjectedTextItem,
+} from "./codex-ui-text-update.js";
+import { applyCompactionSnapshotState } from "./context-compaction-projection.js";
 
 export type ProjectableHostEvent =
   | TurnStartedEvent
@@ -85,15 +90,11 @@ export interface HistoricalTurnProjectionInput {
   snapshot: HostTurnSnapshot;
 }
 
-interface ProjectedItem {
+interface ProjectedItem extends ProjectedTextItem {
   /** Native text is authoritative for validation and failure recovery. */
   item: HostItem;
-  media?: ReturnType<typeof createAgentMedia>;
   outcome: HostItemOutcome | null;
-  /** Incremental O(N) reasoning summary projector for active reasoning Items. */
-  reasoningStream?: IncrementalReasoningSummary;
-  streamedCommandOutput: boolean;
-  wireStarted: boolean;
+  readonly startOrder: number;
   /** Holds its place in the Turn's Item order before its wire Item starts. */
   orderReserved?: boolean;
   startedAtMs?: number;
@@ -327,6 +328,12 @@ export interface TodoPlan {
 function isTodoTool(toolName: string): boolean {
   const compact = compactToolName(toolName);
   return compact.includes("todo") || ["updateplan", "updatetodolist"].includes(compact);
+}
+
+function completedTodoPlan({ item, outcome }: HostItemSnapshot): TodoPlan | null {
+  if (item.type !== "toolExecution" || !isTodoTool(item.toolName)) return null;
+  const plan = planFromTodoValue(item.arguments) ?? planFromTodoValue(item.output);
+  return plan && (plan.plan.length > 0 || outcome.status === "succeeded") ? plan : null;
 }
 
 export function todoPlanFromTool(
@@ -589,7 +596,6 @@ function projectItem(
   item: HostItem,
   outcome: HostItemOutcome | null,
   defaultCwd: string,
-  includeCommandOutput = true,
   senderThreadId?: string,
 ): JsonObject {
   switch (item.type) {
@@ -620,7 +626,7 @@ function projectItem(
         source: "agent",
         status: itemStatus(outcome),
         commandActions: [],
-        aggregatedOutput: includeCommandOutput ? (item.output ?? null) : null,
+        aggregatedOutput: item.output ?? null,
         exitCode: item.exitCode ?? null,
         durationMs: item.durationMs ?? null,
       };
@@ -636,7 +642,7 @@ function projectItem(
           source: "agent",
           status: itemStatus(outcome),
           commandActions: [],
-          aggregatedOutput: includeCommandOutput ? toolOutputText(item) : null,
+          aggregatedOutput: toolOutputText(item),
           exitCode: null,
           durationMs: item.durationMs ?? null,
         };
@@ -803,12 +809,12 @@ export function projectHistoricalTurn(
     const mediaItem = item.type === "agentMessage" ? projectAgentMessageMedia(item, cwd) : item;
     return item.type === "reasoning"
       ? [
-          projectItem(item, outcome, cwd, true, input.threadId ?? ""),
+          projectItem(item, outcome, cwd, input.threadId ?? ""),
           projectReasoningTranscriptItem(item, outcome, cwd),
         ]
       : [
           {
-            ...projectItem(mediaItem, outcome, cwd, true, input.threadId ?? ""),
+            ...projectItem(mediaItem, outcome, cwd, input.threadId ?? ""),
             ...(item.type === "agentMessage" &&
             mediaItem.type === "agentMessage" &&
             mediaItem.text !== item.text
@@ -820,13 +826,7 @@ export function projectHistoricalTurn(
   const entries = snapshot.items.map((entry) => ({ entry, projected: projectEntry(entry) }));
   // Codex history has no Todo Item; collect the last plan separately from the wire Turn.
   if (plansByTurnId) {
-    const latestPlan = snapshot.items
-      .map(({ item, outcome }) => {
-        if (item.type !== "toolExecution" || !isTodoTool(item.toolName)) return null;
-        const plan = planFromTodoValue(item.arguments) ?? planFromTodoValue(item.output);
-        return plan && (plan.plan.length > 0 || outcome.status === "succeeded") ? plan : null;
-      })
-      .findLast((plan) => plan !== null);
+    const latestPlan = snapshot.items.map(completedTodoPlan).findLast((plan) => plan !== null);
     if (latestPlan) plansByTurnId.set(turnId, latestPlan);
   }
   const lastVisible = entries.findLast(({ projected }) => projected.length > 0)?.entry;
@@ -868,7 +868,7 @@ export function projectHistoricalTurn(
     codexhostFileOperations: projectFileOperations(
       snapshot.items,
       turn.items,
-      ({ item, outcome }) => projectItem(item, outcome, cwd, true, input.threadId ?? ""),
+      ({ item, outcome }) => projectItem(item, outcome, cwd, input.threadId ?? ""),
     ),
   };
 }
@@ -891,28 +891,6 @@ export function historicalPlanUpdate(
   return null;
 }
 
-function applyUpdate(item: HostItem, update: HostItemUpdate): HostItem {
-  if (
-    (item.type === "agentMessage" || item.type === "reasoning") &&
-    update.type === "text.append"
-  ) {
-    return { ...item, text: item.text + update.text };
-  }
-  if (item.type === "commandExecution" && update.type === "output.append") {
-    return { ...item, output: (item.output ?? "") + update.text };
-  }
-  if (item.type === "toolExecution" && update.type === "output.replace") {
-    return { ...item, output: update.output };
-  }
-  if (item.type === "fileChange" && update.type === "fileChanges.replace") {
-    return { ...item, changes: update.changes };
-  }
-  if (item.type === "subagentDelegation" && update.type === "subagents.replace") {
-    return { ...item, subagents: update.subagents };
-  }
-  throw new Error(`Host Item '${item.type}' cannot apply update '${update.type}'`);
-}
-
 function diffText(changes: HostFileChange[]): string {
   return changes.map(({ unifiedDiff }) => unifiedDiff).join("\n");
 }
@@ -932,6 +910,7 @@ export class CodexTurnProjector {
   readonly #interactions = new Map<HostInteractionId, ProjectedInteraction>();
   readonly #items = new Map<HostItemId, ProjectedItem>();
   readonly #wireItemOrder: HostItemId[] = [];
+  #lastPlanOrder = -1;
   readonly #userMessageClientIds = new Map<HostItemId, string>();
   readonly #startedAt: number;
   readonly #startedAtMs: number;
@@ -1054,7 +1033,6 @@ export class CodexTurnProjector {
           isFileSummary ? this.#fileSummary() : projected.item,
           null,
           this.#cwd,
-          true,
           this.#threadId,
         ),
       );
@@ -1149,18 +1127,13 @@ export class CodexTurnProjector {
             itemId === this.#fileItemId ? this.#fileSummary() : projected.item,
             projected.outcome,
           );
-          // Desktop's compaction wire Item has no status; snapshot clients need
-          // its own outcome even while the containing Turn continues.
-          if (projected.item.type === "contextCompaction") {
-            item.status =
-              projected.outcome?.status === "cancelled"
-                ? "interrupted"
-                : itemStatus(projected.outcome);
-            if (projected.outcome?.status === "failed")
-              item.error = { message: projected.outcome.error.message };
-            if (projected.outcome?.status === "cancelled" && projected.outcome.reason)
-              item.error = { message: projected.outcome.reason };
-          }
+          if (projected.item.type === "contextCompaction")
+            applyCompactionSnapshotState(
+              item,
+              projected.item,
+              projected.outcome,
+              itemStatus(projected.outcome),
+            );
           return [item];
         }),
       ],
@@ -1170,7 +1143,7 @@ export class CodexTurnProjector {
       codexhostFileOperations: projectFileOperations(
         [...this.#items.values()],
         turn.items,
-        ({ item, outcome }) => projectItem(item, outcome, this.#cwd, true, this.#threadId),
+        ({ item, outcome }) => projectItem(item, outcome, this.#cwd, this.#threadId),
       ),
     };
   }
@@ -1397,12 +1370,12 @@ export class CodexTurnProjector {
         : undefined;
     const projected: ProjectedItem = {
       item: { ...event.item },
+      startOrder: this.#items.size,
       ...(event.item.type === "agentMessage"
         ? { media: createAgentMedia(event.item.text, this.#cwd) }
         : {}),
       outcome: null,
       ...(reasoningStream ? { reasoningStream } : {}),
-      streamedCommandOutput: false,
       wireStarted: false,
       startedAtMs,
     };
@@ -1421,7 +1394,7 @@ export class CodexTurnProjector {
     if (event.item.type === "toolExecution") {
       if (isTodoTool(event.item.toolName)) {
         const plan = planFromTodoValue(event.item.arguments);
-        return { messages: plan?.plan.length ? [this.#planUpdated(plan)] : [] };
+        return { messages: plan?.plan.length ? this.#planUpdated(projected, plan) : [] };
       }
       const changes = fileChangeFromTool(event.item.toolName, event.item.arguments);
       if (changes) {
@@ -1461,44 +1434,32 @@ export class CodexTurnProjector {
   #updateItem(event: ItemUpdatedEvent, emittedAtMs: number): CodexTurnProjection {
     const projected = this.#activeItem(event.itemId);
     const previous = projected.item;
-    const next = applyUpdate(previous, event.update);
+    const next = applyHostItemUpdate(previous, event.update);
     projected.item = next;
+    const textMessages = projectTextUpdate({
+      update: event.update,
+      itemId: event.itemId,
+      previous,
+      next,
+      projected,
+      emittedAtMs,
+      background: this.#background.has(event.itemId),
+      cwd: this.#cwd,
+      wire: {
+        mediaItem: (item) => this.#mediaItem(item),
+        agentMedia: (itemId) => this.#agentMedia(itemId),
+        flushOpenAgentMedia: (itemId, at) => this.#flushOpenAgentMedia(itemId, at),
+        startWireItem: (item, at) => this.#startWireItem(projected, item, at),
+        startReasoningTranscript: (item, at) => this.#startReasoningTranscript(item, at),
+        reasoningOutputDelta: (itemId, delta, at) => this.#reasoningOutputDelta(itemId, delta, at),
+        reasoningSummaryMessages: (itemId, ops, at) =>
+          this.#reasoningSummaryMessages(itemId, ops, at),
+        agentDelta: (itemId, delta, at) => this.#agentDelta(itemId, delta, at),
+      },
+    });
+    if (textMessages !== undefined) return { messages: textMessages };
     const messages: JsonObject[] = [];
-    if (event.update.type === "text.append") {
-      if (event.update.text.length === 0) return { messages };
-      if (next.type === "agentMessage") {
-        const before = projected.wireStarted ? undefined : this.#mediaItem(previous);
-        const media = this.#agentMedia(event.itemId);
-        const delta =
-          media.append(event.update.text) +
-          (this.#background.has(event.itemId) ? media.flush() : "");
-        if (!delta) return { messages };
-        if (!projected.wireStarted && before) {
-          messages.push(
-            ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
-            this.#startWireItem(projected, before, emittedAtMs),
-          );
-        }
-        messages.push(this.#agentDelta(event.itemId, delta, emittedAtMs));
-      } else if (next.type === "reasoning") {
-        const stream = projected.reasoningStream;
-        if (!stream) throw new Error("Reasoning summary stream state is missing");
-        const { outputDelta, summaryOps } = stream.append(event.update.text);
-        if (!outputDelta) return { messages };
-        if (!projected.wireStarted) {
-          messages.push(
-            ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
-            this.#startWireItem(projected, { ...next, text: "" }, emittedAtMs),
-            this.#startReasoningTranscript({ ...next, text: "" }, emittedAtMs),
-          );
-        }
-        messages.push(
-          this.#reasoningOutputDelta(event.itemId, outputDelta, emittedAtMs),
-          ...this.#reasoningSummaryMessages(event.itemId, summaryOps, emittedAtMs),
-        );
-      }
-    } else if (event.update.type === "output.append") {
-      projected.streamedCommandOutput = true;
+    if (event.update.type === "output.append") {
       messages.push({
         method: "item/commandExecution/outputDelta",
         emittedAtMs,
@@ -1517,7 +1478,6 @@ export class CodexTurnProjector {
             previous.type === "toolExecution" ? (toolOutputText(previous) ?? "") : "";
           const delta = text.startsWith(previousText) ? text.slice(previousText.length) : text;
           if (delta.length > 0) {
-            projected.streamedCommandOutput = true;
             messages.push({
               method: "item/commandExecution/outputDelta",
               emittedAtMs,
@@ -1541,7 +1501,7 @@ export class CodexTurnProjector {
           threadId: this.#threadId,
           turnId: this.#turnId,
           startedAtMs: projected.startedAtMs ?? emittedAtMs,
-          item: projectItem(next, null, this.#cwd, true, this.#threadId),
+          item: projectItem(next, null, this.#cwd, this.#threadId),
         },
       });
     }
@@ -1575,7 +1535,7 @@ export class CodexTurnProjector {
     const before = this.#mediaItem(projected.item);
     const delta =
       projected.item.type === "agentMessage" ? this.#agentMedia(projected.item.itemId).flush() : "";
-    if (delta) {
+    if (delta && !projected.wireTextStale) {
       if (!projected.wireStarted) {
         mediaMessages.push(
           ...this.#flushOpenAgentMedia(projected.item.itemId, emittedAtMs),
@@ -1584,7 +1544,23 @@ export class CodexTurnProjector {
       }
       mediaMessages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));
     }
+    const previous = projected.item;
     projected.item = { ...event.snapshot.item };
+    if (
+      projected.item.type === "commandExecution" &&
+      projected.item.output === undefined &&
+      previous.type === "commandExecution" &&
+      previous.output !== undefined
+    ) {
+      projected.item = { ...projected.item, output: previous.output };
+    } else if (
+      projected.item.type === "toolExecution" &&
+      projected.item.output === undefined &&
+      previous.type === "toolExecution" &&
+      previous.output !== undefined
+    ) {
+      projected.item = { ...projected.item, output: previous.output };
+    }
     if (projected.item.type === "agentMessage" && this.#background.has(projected.item.itemId)) {
       projected.media = createAgentMedia(projected.item.text, this.#cwd);
       projected.media.flush();
@@ -1630,25 +1606,30 @@ export class CodexTurnProjector {
       },
     });
     if (!projected.wireStarted) {
-      if (event.snapshot.item.type === "webSearch") {
+      if (projected.item.type === "toolExecution" && isTodoTool(projected.item.toolName)) {
+        const plan = completedTodoPlan({ item: projected.item, outcome: projected.outcome });
+        return { messages: plan ? this.#planUpdated(projected, plan, emittedAtMs) : [] };
+      }
+      if (previous.type === "toolExecution" && isTodoTool(previous.toolName)) {
+        // A pending plan resolved to a regular tool. Restore its position only now,
+        // so successful plans never enter the visible Item order.
+        const after = this.#wireItemOrder.findIndex(
+          (id) => (this.#items.get(id)?.startOrder ?? -1) > projected.startOrder,
+        );
+        this.#wireItemOrder.splice(
+          after < 0 ? this.#wireItemOrder.length : after,
+          0,
+          previous.itemId,
+        );
+        projected.orderReserved = true;
+      }
+      if (projected.orderReserved) {
         return {
           messages: [
             this.#startWireItem(projected, projected.item, startedAtMs),
             completedItem(this.#projectItem(projected.item, projected.outcome)),
           ],
         };
-      }
-      if (projected.item.type === "toolExecution") {
-        if (isTodoTool(projected.item.toolName)) {
-          const plan =
-            planFromTodoValue(projected.item.arguments) ?? planFromTodoValue(projected.item.output);
-          return {
-            messages:
-              plan && (plan.plan.length > 0 || projected.outcome.status === "succeeded")
-                ? [this.#planUpdated(plan, emittedAtMs)]
-                : [],
-          };
-        }
       }
       return { messages: [] };
     }
@@ -1661,7 +1642,9 @@ export class CodexTurnProjector {
       completedItem(
         projected.item.type === "reasoning" && projected.reasoningStream
           ? projectReasoningPreview(projected.item.itemId, projected.reasoningStream.parts())
-          : this.#projectItem(projected.item, projected.outcome, !projected.streamedCommandOutput),
+          : // Codex Desktop replaces the Item on item/completed (and may defer collapsed live deltas),
+            // so always include final aggregatedOutput even after outputDelta notifications.
+            this.#projectItem(projected.item, projected.outcome),
       ),
     ];
     if (projected.item.type === "reasoning") {
@@ -1845,7 +1828,7 @@ export class CodexTurnProjector {
       }
       const before = this.#mediaItem(projected.item);
       const delta = this.#agentMedia(projected.item.itemId).flush();
-      if (!delta) continue;
+      if (!delta || projected.wireTextStale) continue;
       if (!projected.wireStarted)
         messages.push(this.#startWireItem(projected, before, emittedAtMs));
       messages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));
@@ -1867,22 +1850,18 @@ export class CodexTurnProjector {
         startedAtMs,
         item:
           item.type === "agentMessage"
-            ? projectItem(item, null, this.#cwd, true, this.#threadId)
+            ? projectItem(item, null, this.#cwd, this.#threadId)
             : this.#projectItem(item, null),
       },
     };
   }
 
-  #projectItem(
-    item: HostItem,
-    outcome: HostItemOutcome | null = null,
-    includeCommandOutput = true,
-  ): JsonObject {
+  #projectItem(item: HostItem, outcome: HostItemOutcome | null = null): JsonObject {
     if (item.type === "userMessage")
       return projectUserMessage(item, this.#userMessageClientIds.get(item.itemId) ?? null);
     const mediaItem = this.#mediaItem(item);
     return {
-      ...projectItem(mediaItem, outcome, this.#cwd, includeCommandOutput, this.#threadId),
+      ...projectItem(mediaItem, outcome, this.#cwd, this.#threadId),
       ...(item.type === "agentMessage" &&
       mediaItem.type === "agentMessage" &&
       mediaItem.text !== item.text
@@ -1953,7 +1932,10 @@ export class CodexTurnProjector {
     }
     const stream = projected.reasoningStream;
     if (!stream) throw new Error("Reasoning summary stream state is missing");
-    return this.#reasoningSummaryMessages(projected.item.itemId, stream.flush(), emittedAtMs);
+    const ops = stream.flush();
+    return projected.wireTextStale
+      ? []
+      : this.#reasoningSummaryMessages(projected.item.itemId, ops, emittedAtMs);
   }
 
   #reasoningSummaryMessages(
@@ -1990,22 +1972,20 @@ export class CodexTurnProjector {
   }
 
   #planUpdated(
-    plan: {
-      explanation: string | null;
-      plan: { step: string; status: "pending" | "inProgress" | "completed" }[];
-    },
+    projected: ProjectedItem,
+    plan: TodoPlan,
     emittedAtMs = this.#startedAtMs,
-  ): JsonObject {
-    return {
-      method: "turn/plan/updated",
-      emittedAtMs,
-      params: {
-        threadId: this.#threadId,
-        turnId: this.#turnId,
-        explanation: plan.explanation,
-        plan: plan.plan,
+  ): JsonObject[] {
+    // Replay selects the last accepted plan in call order, including explicit clears.
+    if (projected.startOrder < this.#lastPlanOrder) return [];
+    this.#lastPlanOrder = projected.startOrder;
+    return [
+      {
+        method: "turn/plan/updated",
+        emittedAtMs,
+        params: { threadId: this.#threadId, turnId: this.#turnId, ...plan },
       },
-    };
+    ];
   }
 
   #fileSummary(): Extract<HostItem, { type: "fileChange" }> {

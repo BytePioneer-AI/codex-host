@@ -38,7 +38,7 @@ import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 import type { HarnessModelCatalog, HostTurnId } from "@codexhost/shared-contracts";
 import {
   decodeOpenCodeModelRef,
-  decodeOpenCodeVariant,
+  resolveOpenCodeVariantSelection,
   type OpenCodeModelCatalogSnapshot,
 } from "../model-catalog.js";
 import { openCodeCommandCatalog } from "../opencode-adapter.js";
@@ -51,7 +51,15 @@ import {
   terminalItemOutcome,
 } from "./history.js";
 import { v2UsageRequest, type V2OutputTiming } from "./usage.js";
-import { errorResult, failure, harnessId, v2Permissions, v2State, v2Usage } from "./state.js";
+import {
+  V2RequestError,
+  errorResult,
+  failure,
+  harnessId,
+  v2Permissions,
+  v2State,
+  v2Usage,
+} from "./state.js";
 import {
   formInteraction,
   permissionInteraction,
@@ -280,18 +288,46 @@ export class V2Session implements HarnessSession {
           try {
             decoded = decodeOpenCodeModelRef(command.model, this.models.index);
           } catch (error) {
-            if (!this.refreshModels) throw error;
+            if (!this.refreshModels) {
+              throw new V2RequestError(
+                error instanceof Error ? error.message : String(error),
+                "invalidRequest",
+              );
+            }
             this.models = await this.refreshModels();
-            decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+            try {
+              decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+            } catch (refreshError) {
+              throw new V2RequestError(
+                refreshError instanceof Error ? refreshError.message : String(refreshError),
+                "invalidRequest",
+              );
+            }
           }
           model = { providerID: decoded.providerID, id: decoded.modelID };
         } else {
-          if (!model) throw new Error("Select a Model before a Thinking option");
+          if (!model)
+            throw new V2RequestError("Select a Model before a Thinking option", "invalidState");
           const state = v2State(this.info, this.models, this.policy);
           if (!state.availableThinkingOptions?.some((v) => v.id === command.thinkingOptionId))
-            throw new Error("Thinking option is unavailable for this Model");
-          const variant = decodeOpenCodeVariant(command.thinkingOptionId);
-          model = { providerID: model.providerID, id: model.id, ...(variant ? { variant } : {}) };
+            throw new V2RequestError(
+              "Thinking option is unavailable for this Model",
+              "invalidRequest",
+            );
+          let selection: ReturnType<typeof resolveOpenCodeVariantSelection>;
+          try {
+            selection = resolveOpenCodeVariantSelection(command.thinkingOptionId);
+          } catch (error) {
+            throw new V2RequestError(
+              error instanceof Error ? error.message : String(error),
+              "invalidRequest",
+            );
+          }
+          model = {
+            providerID: model.providerID,
+            id: model.id,
+            ...(selection.kind === "variant" ? { variant: selection.variant } : {}),
+          };
         }
         await this.client.session.switchModel({ sessionID: this.info.id, model });
       }
@@ -526,13 +562,7 @@ export class V2Session implements HarnessSession {
       )
         throw new Error("Concurrent native input cannot be assigned to this Host Turn");
       const terminal = turn.outcome.status !== "unknown";
-      for (const item of turn.items)
-        this.#projectItem(
-          active,
-          item,
-          terminal,
-          turn.outcome.status === "cancelled" || turn.outcome.status === "failed",
-        );
+      for (const item of turn.items) this.#projectItem(active, item, terminal);
       if (terminal) {
         // A durable idle closes the execution; reject a racing external writer instead of stealing its work.
         if ((await this.client.session.active())[info.id]) return;
@@ -564,12 +594,7 @@ export class V2Session implements HarnessSession {
         this.#closeInteraction(active, id, "expired");
   }
 
-  #projectItem(
-    active: ActiveTurn,
-    snapshot: HostItemSnapshot,
-    terminal: boolean,
-    interrupted = false,
-  ) {
+  #projectItem(active: ActiveTurn, snapshot: HostItemSnapshot, terminal: boolean) {
     const item = snapshot.item;
     if (active.completedItems.has(item.itemId)) return;
     const old = active.live.get(item.itemId);
@@ -585,14 +610,18 @@ export class V2Session implements HarnessSession {
     }
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
       if (old.text.startsWith(item.text) && !terminal) return; // Durable text can trail transient deltas.
-      if (terminal && interrupted && old.text.startsWith(item.text)) {
-        // v2 deltas are transient; an interrupted text block may never receive text.ended.
-        // Complete with the native durable value, which is also what cold history will show.
+      if (!item.text.startsWith(old.text)) {
+        // Ephemeral deltas can be dropped or rewritten; durable history is authoritative.
         active.live.set(item.itemId, item);
+        active.transient.set(item.itemId, item);
+        this.#emit({
+          type: "item.updated",
+          turnId: active.turnId,
+          itemId: item.itemId,
+          update: { type: "text.replace", text: item.text },
+        });
         return;
       }
-      if (!item.text.startsWith(old.text))
-        throw new Error("OpenCode v2 streamed text differs from durable history");
       const delta = item.text.slice(old.text.length);
       if (delta)
         this.#emit({

@@ -14,11 +14,11 @@ export interface Columns {
 /** Center width protected while the normal right column is open. */
 export const CENTER_MIN = 400;
 /** Sidebar drag clamp floor. */
-export const SIDEBAR_MIN = 264;
+export const SIDEBAR_MIN = 132;
 /** Sidebar drag clamp ceiling. */
-export const SIDEBAR_MAX = 420;
+export const SIDEBAR_MAX = 520;
 /** Sidebar width before any user drag. */
-export const SIDEBAR_DEFAULT = 280;
+export const SIDEBAR_DEFAULT = 275;
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56;
 /** Viewport width below which the sidebar auto-collapses to the rail (deepsuite

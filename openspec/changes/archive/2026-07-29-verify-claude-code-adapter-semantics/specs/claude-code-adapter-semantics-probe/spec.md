@@ -2,7 +2,7 @@
 
 ### Requirement: Probe uses the official SDK with the user-installed Claude Code executable
 
-The Probe SHALL use the official Claude Agent SDK as its structured integration surface and SHALL pass an explicitly resolved user-installed Claude Code executable to the SDK. The Probe MUST NOT parse TUI output, copy Paseo code, or treat raw CLI control messages as the preferred production interface when the SDK exposes the required structured operation.
+The Probe SHALL use the official Claude Agent SDK as its structured integration surface and SHALL pass an explicitly resolved user-installed Claude Code executable to the SDK. The Probe MUST NOT parse TUI output, copy third-party AGPL code, or treat raw CLI control messages as the preferred production interface when the SDK exposes the required structured operation.
 
 #### Scenario: Installed Claude Code is available
 
@@ -14,7 +14,7 @@ The Probe SHALL use the official Claude Agent SDK as its structured integration 
 
 - **WHEN** no executable can be resolved or SDK initialization fails
 - **THEN** the affected scenario MUST be `BLOCKED` with an installation, launch, authentication, or protocol category
-- **AND** the Probe MUST NOT fall back to TUI parsing, a bundled unknown Harness, or Paseo's implementation
+- **AND** the Probe MUST NOT fall back to TUI parsing or a bundled unknown Harness
 
 ### Requirement: Ordinary checks never invoke real Claude or a model
 
@@ -202,7 +202,7 @@ Raw native evidence SHALL remain in a dedicated ignored directory. Tracked repor
 
 - **WHEN** installation, authentication, network, model quota, or platform conditions prevent a required observation
 - **THEN** the scenario MUST be `BLOCKED` with a concrete解除 condition
-- **AND** unexecuted behavior MUST NOT be inferred from Paseo, SDK types, or another platform
+- **AND** unexecuted behavior MUST NOT be inferred from SDK types or another platform
 
 ### Requirement: Probe does not create Claude Code product support
 

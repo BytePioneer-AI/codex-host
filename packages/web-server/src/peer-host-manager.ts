@@ -3,24 +3,43 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { RemoteGroupPeer } from "./groups.ts";
+import {
+  buildGroupPeer,
+  buildMemberHostMeta,
+  buildSchedulePeer,
+  PeerEventChannel,
+} from "./peer-host-views.ts";
+import type { RemoteSchedulePeer } from "./schedules.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
+import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
 import {
   classifyPeerTransport,
   formatRelayV2PeerOrigin,
   formatSshPeerOrigin,
-  resolveAndValidatePeerHost,
+  isOfficialRelayV2Config,
   isRelayV2PeerRecord,
+  isSameOfficialRelayV2Binding,
   isSshPeerRecord,
+  matchesLocalRelayV2Origin,
+  normalizedPeerOrigin,
   parseConnectionLink,
   PeerHostPolicyError,
+  resolveAndValidatePeerHost,
+  sameRelayV2Identity,
   validateRelayV2UrlPolicy,
+  withRelayV2Url,
   type PeerDnsLookup,
   type PeerHostStore,
   type PeerRecord,
 } from "./peer-host-store.ts";
 import { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
-import { parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
+import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./remote-relay-v2/links.ts";
+import {
+  fetchRelayV2NodesResult,
+  findRelayV2PeerFallbackNodes,
+  type RelayV2DirectoryNode,
+} from "./remote-relay-v2/nodes.ts";
 import { PeerEndpointError } from "./peer-manifest.ts";
 import { sanitizePairingError, syncPeerMesh, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { PendingSshPeerKeys } from "./peer-ssh-pending-keys.ts";
@@ -42,6 +61,11 @@ import {
 } from "./peer-ssh-tunnel.ts";
 import type { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { PeerUpgradeCoordinator } from "./peer-upgrade-coordinator.ts";
+import { resolvePeerSwitchTarget } from "./peer-switch-target.ts";
+import {
+  resolveLocalComputerNameState,
+  type LocalComputerNameStore,
+} from "./local-computer-name.ts";
 import { PeerThreadSource, type PeerThreadProjector } from "./peer-thread-source.ts";
 import { translateContentTextParts, translateThreadLinksFromPeer } from "./peer-thread-links.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
@@ -87,41 +111,20 @@ export interface PeerHostManagerOptions {
   localVersion?: string;
   /** Override upgrade progress polling timings (used in tests). */
   upgradePoll?: { intervalMs?: number; timeoutMs?: number; terminalClearMs?: number };
+  /** Optional official Relay v2 node directory fetcher override (used in tests). */
+  fetchRelayV2Nodes?: (
+    webEntryUrl: string,
+  ) => Promise<{ ok: boolean; nodes: readonly RelayV2DirectoryNode[] }>;
 }
 
 const MAX_LINKED_PEER_IDS = 128;
 
-const normalizedPeerOrigin = (origin: string): string => {
-  const trimmed = origin.trim();
-  const parsed = URL.parse(trimmed);
-  if (parsed === null) return trimmed;
-  if (parsed.protocol === "ssh:") {
-    let user: string | undefined;
-    if (parsed.username) {
-      try {
-        user = decodeURIComponent(parsed.username);
-      } catch {
-        user = parsed.username;
-      }
-    }
-    const rawHost =
-      parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-        ? parsed.hostname.slice(1, -1)
-        : parsed.hostname;
-    const port = parsed.port ? Number.parseInt(parsed.port, 10) : 22;
-    return formatSshPeerOrigin({
-      host: rawHost.toLowerCase(),
-      port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 22,
-      ...(user ? { user } : {}),
-    });
-  }
-  return parsed.origin !== "null" ? parsed.origin : trimmed;
-};
 const peerNodeId = (client: PeerHostClient) =>
   client.manifest ? client.manifest.nodeId : client.record.nodeId;
 
 export interface PeerHostRegisterOptions {
   localHostname?: string;
+  localNameStore?: LocalComputerNameStore;
   localDelegationAvailable?: () => boolean;
   localHarnesses?: () => Promise<c.DelegationHostHarnessOption[]>;
 }
@@ -137,6 +140,17 @@ export class PeerHostManager {
   private clients = new Map<string, PeerHostClient>();
   private tunnels = new Map<string, SshTunnel>();
   private relayV2Tunnels = new Map<string, PeerRelayV2Tunnel>();
+  private relayV2NodesCache: {
+    fetchedAt: number;
+    hasSuccess: boolean;
+    nodes: readonly RelayV2DirectoryNode[];
+  } = {
+    fetchedAt: 0,
+    hasSuccess: false,
+    nodes: [],
+  };
+  private readonly fetchRelayV2NodesOverride:
+    PeerHostManagerOptions["fetchRelayV2Nodes"] | undefined;
   private peerGenerations = new Map<string, number>();
   private reconnectInFlight = new Map<
     string,
@@ -146,8 +160,9 @@ export class PeerHostManager {
   private peerHosts = new Map<string, PeerChHostClient>();
   private peerRealtimeCleanups = new Map<string, () => void>();
   private peerGroupCleanups = new Map<string, () => void>();
-  private groupChangeListeners = new Set<(event: { hostId: string; roomId?: string }) => void>();
-  private roleChangeListeners = new Set<(event: { hostId: string }) => void>();
+  private groupChangeListeners = new PeerEventChannel<{ hostId: string; roomId?: string }>();
+  private scheduleChangeListeners = new PeerEventChannel<{ hostId: string; scheduleId?: string }>();
+  private roleChangeListeners = new PeerEventChannel<{ hostId: string }>();
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
@@ -202,6 +217,7 @@ export class PeerHostManager {
     this.onPeerRealtime = options.onPeerRealtime;
     this.latestRelease = options.latestRelease;
     this.localVersion = options.localVersion;
+    this.fetchRelayV2NodesOverride = options.fetchRelayV2Nodes;
     this.upgrades = new PeerUpgradeCoordinator({
       getClient: (peerId) => this.clients.get(peerId),
       summarize: (client) => this.summarize(client),
@@ -320,6 +336,38 @@ export class PeerHostManager {
     return created;
   }
 
+  private isOfficialRelayV2Peer(config: c.RemotePeerRelayV2Config): boolean {
+    return isOfficialRelayV2Config(config, this.relayV2NodesCache.nodes);
+  }
+
+  private async resolveRelayV2FallbackUrls(
+    failedRelayUrl: string,
+    options?: {
+      readonly pin?: string | undefined;
+      readonly trustDomain?: "official" | "self-hosted" | undefined;
+    },
+  ): Promise<readonly string[]> {
+    const now = Date.now();
+    if (!this.relayV2NodesCache.hasSuccess || now - this.relayV2NodesCache.fetchedAt > 60_000) {
+      const fetcher = this.fetchRelayV2NodesOverride ?? fetchRelayV2NodesResult;
+      const result = await fetcher(OFFICIAL_RELAY_V2_WEB_ENTRY_URL);
+      if (result.ok) {
+        this.relayV2NodesCache = {
+          fetchedAt: Date.now(),
+          hasSuccess: true,
+          nodes: result.nodes,
+        };
+      } else if (now - this.relayV2NodesCache.fetchedAt > 120_000) {
+        this.relayV2NodesCache = {
+          fetchedAt: 0,
+          hasSuccess: false,
+          nodes: [],
+        };
+      }
+    }
+    return findRelayV2PeerFallbackNodes(failedRelayUrl, this.relayV2NodesCache.nodes, options);
+  }
+
   private createRelayV2Tunnel(record: PeerRecord): PeerRelayV2Tunnel {
     if (!record.relayV2) {
       throw new RpcError(
@@ -327,14 +375,51 @@ export class PeerHostManager {
         "Relay v2 peer is missing Relay v2 configuration",
       );
     }
-    return new PeerRelayV2Tunnel({
+    const isOfficialPeer = this.isOfficialRelayV2Peer(record.relayV2);
+    const createdTunnel = new PeerRelayV2Tunnel({
       relayUrl: record.relayV2.relayUrl,
       hostId: record.relayV2.hostId,
       token: record.token,
       pin: record.relayV2.pin,
       allowLoopback: this.allowLoopback,
       dnsLookup: this.dnsLookup,
+      onConnectionStateChanged: () => {
+        const ownerPeerId = this.findRelayV2TunnelOwner(createdTunnel);
+        if (ownerPeerId === undefined) return;
+        const client = this.clients.get(ownerPeerId);
+        if (!client || client.state !== "connected") return;
+        this.changed(client.hostId);
+      },
+      ...(isOfficialPeer
+        ? {
+            resolveFallbackRelayUrls: (failedUrl) =>
+              this.resolveRelayV2FallbackUrls(failedUrl, {
+                pin: record.relayV2?.pin,
+                trustDomain: record.relayV2?.trustDomain,
+              }),
+            onRelayUrlChanged: (nextRelayUrl) => {
+              // Verify ownership against the currently installed tunnel instance before mutating
+              // in-memory state and persisting atomically from live client records.
+              const ownerPeerId = this.findRelayV2TunnelOwner(createdTunnel);
+              if (ownerPeerId === undefined) return;
+              const client = this.clients.get(ownerPeerId);
+              if (!client || !client.record.relayV2) return;
+              if (client.record.relayV2.relayUrl === nextRelayUrl) return;
+              client.record = withRelayV2Url(client.record, nextRelayUrl, "official");
+              this.store.save(this.records());
+              this.changed(client.hostId);
+            },
+          }
+        : {}),
     });
+    return createdTunnel;
+  }
+
+  private findRelayV2TunnelOwner(target: PeerRelayV2Tunnel): string | undefined {
+    for (const [peerId, tunnel] of this.relayV2Tunnels) {
+      if (tunnel === target) return peerId;
+    }
+    return undefined;
   }
 
   private createClient(
@@ -358,9 +443,8 @@ export class PeerHostManager {
         : relayV2Tunnel
           ? {
               managedLoopbackPort: () => relayV2Tunnel.livePort(),
-              prepareConnection: async (signal) => {
-                await relayV2Tunnel.ensureConnected(signal);
-              },
+              isTransportConnected: () => relayV2Tunnel.connected,
+              prepareConnection: (signal) => relayV2Tunnel.ensureConnected(signal),
               stopOnAuthError: true,
             }
           : {}),
@@ -432,6 +516,7 @@ export class PeerHostManager {
       this.peerHosts.set(record.peerId, host);
       const translateInbound = (text: string) =>
         translateThreadLinksFromPeer(text, {
+          sourceHostId: next.hostId,
           sourcePeerNodes: next.manifest?.peerNodes,
           hostIdForNodeId: (nodeId) => this.hostIdForNodeId(nodeId),
         });
@@ -449,6 +534,7 @@ export class PeerHostManager {
         onSkillsChanged: () => this.onSkillsChanged?.(next.hostId),
         onConnection: (online) => {
           this.emitGroupChange({ hostId: next.hostId });
+          this.emitScheduleChange({ hostId: next.hostId });
           this.onConnection?.(next.hostId, online);
         },
         onReset: (epoch, full) => this.onReset?.(next.hostId, epoch, full),
@@ -476,10 +562,16 @@ export class PeerHostManager {
               hostId: next.hostId,
               ...(event.roomId !== undefined ? { roomId: event.roomId } : {}),
             });
+          } else if (event.type === "schedules-changed") {
+            this.emitScheduleChange({
+              hostId: next.hostId,
+              ...(event.scheduleId !== undefined ? { scheduleId: event.scheduleId } : {}),
+            });
           } else if (event.type === "roles-changed") {
             this.emitRoleChange({ hostId: next.hostId });
           } else if (event.type === "hello") {
             this.emitGroupChange({ hostId: next.hostId });
+            this.emitScheduleChange({ hostId: next.hostId });
             this.emitRoleChange({ hostId: next.hostId });
           }
         }),
@@ -492,40 +584,34 @@ export class PeerHostManager {
       }
     }
     this.emitGroupChange({ hostId: next.hostId });
+    this.emitScheduleChange({ hostId: next.hostId });
     void next.start();
     return next;
   }
 
   private emitGroupChange(event: { hostId: string; roomId?: string }): void {
-    for (const listener of this.groupChangeListeners) {
-      listener(event);
-    }
+    this.groupChangeListeners.emit(event);
   }
-
   onGroupChange(listener: (event: { hostId: string; roomId?: string }) => void): () => void {
-    this.groupChangeListeners.add(listener);
-    return () => {
-      this.groupChangeListeners.delete(listener);
-    };
+    return this.groupChangeListeners.subscribe(listener);
   }
-
+  private emitScheduleChange(event: { hostId: string; scheduleId?: string }): void {
+    this.scheduleChangeListeners.emit(event);
+  }
+  onScheduleChange(listener: (event: { hostId: string; scheduleId?: string }) => void): () => void {
+    return this.scheduleChangeListeners.subscribe(listener);
+  }
   private emitRoleChange(event: { hostId: string }): void {
-    for (const listener of this.roleChangeListeners) {
-      listener(event);
-    }
+    this.roleChangeListeners.emit(event);
   }
-
   onRolesChange(listener: (event: { hostId: string }) => void): () => void {
-    this.roleChangeListeners.add(listener);
-    return () => {
-      this.roleChangeListeners.delete(listener);
-    };
+    return this.roleChangeListeners.subscribe(listener);
   }
 
   groupPeers(): RemoteGroupPeer[] {
     const peers: RemoteGroupPeer[] = [];
     for (const client of this.clients.values()) {
-      const peer = this.toGroupPeer(client);
+      const peer = buildGroupPeer(client, this.peerHosts.get(client.record.peerId));
       if (peer !== undefined) peers.push(peer);
     }
     return peers;
@@ -533,7 +619,25 @@ export class PeerHostManager {
 
   groupPeer(hostId: string): RemoteGroupPeer | undefined {
     const client = this.client(hostId);
-    return client === undefined ? undefined : this.toGroupPeer(client);
+    return client === undefined
+      ? undefined
+      : buildGroupPeer(client, this.peerHosts.get(client.record.peerId));
+  }
+
+  schedulePeers(): RemoteSchedulePeer[] {
+    const peers: RemoteSchedulePeer[] = [];
+    for (const client of this.clients.values()) {
+      const peer = buildSchedulePeer(client, this.peerHosts.get(client.record.peerId));
+      if (peer !== undefined) peers.push(peer);
+    }
+    return peers;
+  }
+
+  schedulePeer(hostId: string): RemoteSchedulePeer | undefined {
+    const client = this.client(hostId);
+    return client === undefined
+      ? undefined
+      : buildSchedulePeer(client, this.peerHosts.get(client.record.peerId));
   }
 
   peerHost(hostId: string): PeerChHostClient | undefined {
@@ -547,38 +651,7 @@ export class PeerHostManager {
    */
   memberHostMeta(hostId: string): c.GroupMemberRemoteHost | undefined {
     const client = this.client(hostId);
-    if (!client) return undefined;
-    const online = client.record.enabled && client.state === "connected" && client.isStreamOnline;
-    return {
-      hostId: client.hostId,
-      displayName: client.record.name,
-      state: client.record.enabled ? client.state : "disabled",
-      ...(client.record.color !== undefined ? { color: client.record.color } : {}),
-      online,
-      ...(client.manifest?.capabilities?.groupAttachments === 1 ? { attachments: true } : {}),
-      ...(client.manifest?.capabilities?.attachments === 1 ? { filePreview: true } : {}),
-      ...(client.lastError !== undefined ? { lastError: client.lastError } : {}),
-    };
-  }
-
-  private toGroupPeer(client: PeerHostClient): RemoteGroupPeer | undefined {
-    if (!client.record.enabled) return undefined;
-    const host = this.peerHosts.get(client.record.peerId);
-    if (!host) return undefined;
-    return {
-      hostId: client.hostId,
-      displayName: client.record.name,
-      state: client.state,
-      ...(client.record.color !== undefined ? { color: client.record.color } : {}),
-      online: client.state === "connected" && client.isStreamOnline,
-      attachments: client.manifest?.capabilities?.groupAttachments === 1,
-      filePreview: client.manifest?.capabilities?.attachments === 1,
-      memberSidebarVisibility: client.manifest?.capabilities?.groupMemberSidebarVisibility === 1,
-      sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
-      leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
-      sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
-      host,
-    };
+    return client ? buildMemberHostMeta(client) : undefined;
   }
 
   selfNodeId(): string | undefined {
@@ -644,6 +717,13 @@ export class PeerHostManager {
     try {
       await candidateTunnel.ensureConnected(signal);
       await candidateClient.probe(signal);
+      if (nextRecord.relayV2 && candidateTunnel.currentRelayUrl !== nextRecord.relayV2.relayUrl) {
+        nextRecord.relayV2 = {
+          ...nextRecord.relayV2,
+          relayUrl: candidateTunnel.currentRelayUrl,
+        };
+        nextRecord.origin = formatRelayV2PeerOrigin(nextRecord.relayV2);
+      }
       const verifiedNodeId = candidateClient.manifest?.nodeId;
       if (
         expectedNodeId !== undefined &&
@@ -661,7 +741,7 @@ export class PeerHostManager {
       if (this.clients.get(peerId) !== client) {
         throw new RpcError("remote/offline", "Remote peer changed during Relay v2 switch");
       }
-      this.assertUniquePeer(nextRecord.origin, peerId, nextRecord.nodeId);
+      this.assertUniquePeer(nextRecord.origin, peerId, nextRecord.nodeId, nextRecord.relayV2);
       this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
       installedClient = this.install(nextRecord, candidateClient, undefined, candidateTunnel);
       this.upgrades.clearPeer(peerId);
@@ -898,36 +978,30 @@ export class PeerHostManager {
 
   private async check(origin: string, relayV2?: c.RemotePeerRelayV2Config) {
     const localOrigins = await this.origins();
-    if (localOrigins.some((s) => URL.parse(s)?.origin === origin)) {
+    if (
+      localOrigins.some((s) => URL.parse(s)?.origin === origin) ||
+      (relayV2 !== undefined &&
+        matchesLocalRelayV2Origin(localOrigins, relayV2, this.relayV2NodesCache.nodes))
+    ) {
       throw new PeerEndpointError(400, "Cannot pair this server with itself");
-    }
-    if (relayV2 !== undefined) {
-      const targetKey = formatRelayV2PeerOrigin(relayV2);
-      for (const localUrl of localOrigins) {
-        try {
-          const parsed = parseRelayV2PeerLink(localUrl);
-          if (
-            parsed !== undefined &&
-            formatRelayV2PeerOrigin({
-              relayUrl: parsed.relayUrl,
-              hostId: parsed.hostId,
-              ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
-            }) === targetKey
-          ) {
-            throw new PeerEndpointError(400, "Cannot pair this server with itself");
-          }
-        } catch (error) {
-          if (error instanceof PeerEndpointError) throw error;
-        }
-      }
     }
   }
 
-  private assertUniquePeer(origin: string, peerId?: string, nodeId?: string) {
+  private assertUniquePeer(
+    origin: string,
+    peerId?: string,
+    nodeId?: string,
+    relayV2?: c.RemotePeerRelayV2Config,
+  ) {
     const normalizedOrigin = normalizedPeerOrigin(origin);
     for (const client of this.clients.values()) {
       if (client.record.peerId === peerId) continue;
-      if (normalizedPeerOrigin(client.record.origin) === normalizedOrigin) {
+      if (
+        normalizedPeerOrigin(client.record.origin) === normalizedOrigin ||
+        (relayV2 &&
+          client.record.relayV2 &&
+          sameRelayV2Identity(client.record.relayV2, relayV2, this.relayV2NodesCache.nodes))
+      ) {
         throw new RpcError("remote/duplicate-peer", "A remote peer already uses this origin");
       }
       if (nodeId !== undefined && peerNodeId(client) === nodeId) {
@@ -1167,10 +1241,16 @@ export class PeerHostManager {
       );
       const existingByNodeId =
         nodeId === undefined ? undefined : clients.find((client) => peerNodeId(client) === nodeId);
+      const existingByOfficialHost =
+        conn.relayV2 && this.isOfficialRelayV2Peer(conn.relayV2)
+          ? clients.find((c0) =>
+              isSameOfficialRelayV2Binding(c0.record, record, this.relayV2NodesCache.nodes),
+            )
+          : undefined;
       const existingByOrigin = clients.find(
         (client) => normalizedPeerOrigin(client.record.origin) === conn.origin,
       );
-      const existing = exactMatch ?? existingByNodeId ?? existingByOrigin;
+      const existing = exactMatch ?? existingByNodeId ?? existingByOfficialHost ?? existingByOrigin;
       const old = existing?.record;
       const result = {
         peerId: old?.peerId ?? record.peerId,
@@ -1184,18 +1264,24 @@ export class PeerHostManager {
           old.token === conn.token &&
           old.relayV2?.pin === conn.relayV2?.pin &&
           (nodeId === undefined || existingNodeId === undefined || existingNodeId === nodeId);
+        const sameOfficialDrift =
+          conn.relayV2 !== undefined &&
+          isSameOfficialRelayV2Binding(old, record, this.relayV2NodesCache.nodes) &&
+          old.token === conn.token &&
+          (nodeId === undefined || existingNodeId === undefined || existingNodeId === nodeId);
         const isAuthorizedRelayV2Upgrade =
           !sameBinding &&
           conn.relayV2 !== undefined &&
-          old.enabled &&
-          !isSshPeerRecord(old) &&
-          old.token === conn.token &&
-          nodeId !== undefined &&
-          existingNodeId !== undefined &&
-          existingNodeId === nodeId &&
-          (input.replaceTransport === "relay-v2" ||
-            classifyPeerTransport(old.origin).transportKind === "relay" ||
-            isRelayV2PeerRecord(old));
+          (sameOfficialDrift ||
+            (old.enabled &&
+              !isSshPeerRecord(old) &&
+              old.token === conn.token &&
+              nodeId !== undefined &&
+              existingNodeId !== undefined &&
+              existingNodeId === nodeId &&
+              (input.replaceTransport === "relay-v2" ||
+                classifyPeerTransport(old.origin).transportKind === "relay" ||
+                isRelayV2PeerRecord(old))));
         if (!sameBinding && !isAuthorizedRelayV2Upgrade) {
           throw new PeerEndpointError(
             409,
@@ -1384,7 +1470,7 @@ export class PeerHostManager {
           ...(p.manifest?.nodeId !== undefined ? { nodeId: p.manifest.nodeId } : {}),
           displayName: p.record.name,
           online,
-          state: p.state,
+          state: p.state === "connected" && !online ? "connecting" : p.state,
           delegation: online && p.manifest?.capabilities?.delegation === 1,
           projects: (p.manifest?.projects ?? []).map(({ id, name, path }) => ({ id, name, path })),
           ...(p.manifest?.platform !== undefined ? { platform: p.manifest.platform } : {}),
@@ -1490,12 +1576,18 @@ export class PeerHostManager {
 
   register(rpc: RpcRegistry, options: PeerHostRegisterOptions = {}) {
     peerManagersByRpc.set(rpc, this);
+    const readLocalName = () => {
+      if (options.localNameStore) return options.localNameStore.get();
+      const fallback = options.localHostname?.trim().slice(0, 255) ?? "";
+      return resolveLocalComputerNameState(null, fallback);
+    };
     rpc.register(c.DELEGATION_REMOTE_HOSTS_METHOD, async (args, ctx) => {
       if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
       const { sessionHostId } = c.delegationRemoteHostsParamsSchema.parse(requestOf(args));
+      const effectiveLocalHostname = readLocalName().localHostname;
       return c.delegationRemoteHostsResultSchema.parse({
         hosts: this.delegationRemoteHosts(sessionHostId ?? "local", {
-          ...(options.localHostname === undefined ? {} : { hostname: options.localHostname }),
+          ...(effectiveLocalHostname ? { hostname: effectiveLocalHostname } : {}),
           ...(options.localDelegationAvailable === undefined
             ? {}
             : { delegationAvailable: options.localDelegationAvailable() }),
@@ -1524,12 +1616,51 @@ export class PeerHostManager {
             ? await this.latestRelease.resolve({ waitMs: 1_200, force: forceLatest })
             : undefined;
           const localVersion = c.formatRemotePeerVersion(this.localVersion);
+          const nameState = readLocalName();
+          const localClient = ctx.loopback === true && !ctx.relay;
           return {
+            ...(localClient && this.localNodeId ? { localNodeId: this.localNodeId } : {}),
+            ...(nameState.localHostname ? { localHostname: nameState.localHostname } : {}),
+            ...(nameState.localDefaultHostname
+              ? { localDefaultHostname: nameState.localDefaultHostname }
+              : {}),
+            localCustomName: nameState.localCustomName,
             localPlatform: process.platform,
             ...(localVersion !== undefined ? { localVersion } : {}),
             ...(latestVersion !== undefined ? { latestVersion } : {}),
+            localClient,
             peers: [...this.clients.values()].map((p) => this.summarize(p)),
           };
+        }
+        if (action === "getEditable") {
+          const { peerId } = c.remotePeerIdParamsSchema.parse(input);
+          return getEditablePeer(this.clients.get(peerId), this.relayV2NodesCache.nodes);
+        }
+        if (action === "setLocalName") {
+          if (!options.localNameStore) {
+            throw new RpcError(
+              "remote/unsupported",
+              "Local computer name updates are not configured on this server",
+            );
+          }
+          const { name } = c.remotePeerSetLocalNameParamsSchema.parse(input);
+          const updated = options.localNameStore.set(name);
+          this.changed();
+          return c.remotePeerSetLocalNameResultSchema.parse(updated);
+        }
+        if (action === "switchTarget") {
+          const { peerId } = c.remotePeerSwitchTargetParamsSchema.parse(input);
+          const client = this.clients.get(peerId);
+          if (!client) throw new RpcError("remote/not-found", "Remote peer not found");
+          return c.remotePeerSwitchTargetResultSchema.parse(
+            await resolvePeerSwitchTarget({
+              client,
+              tunnel: this.tunnels.get(peerId),
+              relayV2Tunnel: this.relayV2Tunnels.get(peerId),
+              isLocalClient: ctx.loopback === true && !ctx.relay,
+              signal: ctx.signal,
+            }),
+          );
         }
         if (action === "listSshConfigHosts") {
           return c.remotePeerListSshConfigHostsResultSchema.parse({
@@ -1721,7 +1852,7 @@ export class PeerHostManager {
             record.name =
               params.name ?? (client.manifest?.hostname.trim().slice(0, 120) || record.name);
             record.nodeId = client.manifest?.nodeId ?? record.nodeId;
-            this.assertUniquePeer(record.origin, record.peerId, record.nodeId);
+            this.assertUniquePeer(record.origin, record.peerId, record.nodeId, record.relayV2);
             this.store.save([...this.records(), record]);
 
             const installed = this.install(record, client, tunnel);
@@ -1764,8 +1895,8 @@ export class PeerHostManager {
             "peerId" in p && p.peerId ? this.get(p.peerId).record : p,
             linkOptions,
           );
-          await this.check(conn.origin);
-          if (add) this.assertUniquePeer(conn.origin);
+          await this.check(conn.origin, conn.relayV2);
+          if (add) this.assertUniquePeer(conn.origin, undefined, undefined, conn.relayV2);
           const now = new Date().toISOString();
           const defaultName = conn.relayV2
             ? conn.relayV2.hostId.slice(0, 12)
@@ -1809,8 +1940,16 @@ export class PeerHostManager {
           }
           record.name = add.name ?? (client.manifest?.hostname.trim().slice(0, 120) || record.name);
           record.nodeId = client.manifest?.nodeId;
+          if (
+            relayV2Tunnel &&
+            record.relayV2 &&
+            relayV2Tunnel.currentRelayUrl !== record.relayV2.relayUrl
+          ) {
+            record.relayV2 = { ...record.relayV2, relayUrl: relayV2Tunnel.currentRelayUrl };
+            record.origin = formatRelayV2PeerOrigin(record.relayV2);
+          }
           try {
-            this.assertUniquePeer(record.origin, record.peerId, record.nodeId);
+            this.assertUniquePeer(record.origin, record.peerId, record.nodeId, record.relayV2);
             this.store.save([...this.records(), record]);
           } catch (error) {
             client.close();
@@ -1855,6 +1994,7 @@ export class PeerHostManager {
             removeSshKeyFiles(client.record.sshKeyPath);
             this.clients.delete(peerId);
             this.emitGroupChange({ hostId: client.hostId });
+            this.emitScheduleChange({ hostId: client.hostId });
             this.onPeerRemoved?.(client.hostId);
             this.changed(client.hostId);
             return { removed: true };
@@ -1862,37 +2002,36 @@ export class PeerHostManager {
             const p = c.remotePeerUpdateParamsSchema.parse(input);
             const old = client.record;
             if (isSshPeerRecord(old)) {
-              if (p.connectionUrl || p.origin || p.token) {
-                throw new RpcError(
-                  "remote/ssh-invalid-config",
-                  "Cannot modify HTTP origin or token on an SSH peer",
-                );
-              }
-              if (p.enabled === false) this.upgrades.clearPeer(peerId);
-              this.bumpPeerGeneration(peerId);
-              this.cancelInFlightReconnect(peerId);
-              const nextColor = p.color === undefined ? old.color : (p.color ?? undefined);
-              const record: PeerRecord = {
-                ...old,
-                enabled: p.enabled ?? old.enabled,
-                name: p.name ?? old.name,
-                updatedAt: new Date().toISOString(),
-              };
-              if (nextColor !== undefined) {
-                record.color = nextColor;
-              } else {
-                delete record.color;
-              }
-              this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));
-              if (record.enabled === old.enabled) {
-                client.record = record;
-                this.emitGroupChange({ hostId: client.hostId });
-                this.changed(client.hostId);
-                return { peer: this.summarize(client) };
-              }
-              const next = this.install(record);
-              this.changed(next.hostId);
-              return { peer: this.summarize(next) };
+              return executeSshPeerUpdate({
+                client,
+                params: p,
+                signal: ctx.signal,
+                localNodeId: this.localNodeId,
+                keysDir: this.store.dataDir.path("ssh-keys"),
+                askpass: this.askpass,
+                sshRuntime: this.sshRuntime,
+                peerNodeId,
+                isCurrentClient: (id, expected) => this.clients.get(id) === expected,
+                assertUniquePeer: (origin, id, nodeId, relayV2) =>
+                  this.assertUniquePeer(origin, id, nodeId, relayV2),
+                createTunnel: (record) => this.createTunnel(record),
+                createClient: (record, tunnel) => this.createClient(record, undefined, tunnel),
+                saveRecord: (id, record) =>
+                  this.store.save(this.records().map((r) => (r.peerId === id ? record : r))),
+                install: (record, nextClient, nextTunnel) =>
+                  this.install(record, nextClient, nextTunnel),
+                bumpAndCancelReconnect: (id) => {
+                  this.bumpPeerGeneration(id);
+                  this.cancelInFlightReconnect(id);
+                },
+                clearUpgrade: (id) => this.upgrades.clearPeer(id),
+                emitMetadataChanged: (hostId) => {
+                  this.emitGroupChange({ hostId });
+                  this.emitScheduleChange({ hostId });
+                },
+                changed: (hostId) => this.changed(hostId),
+                summarize: (nextClient) => this.summarize(nextClient),
+              });
             }
             const conn =
               p.connectionUrl || p.origin || p.token
@@ -1910,7 +2049,7 @@ export class PeerHostManager {
                   )
                 : old;
             if (conn.origin !== old.origin) {
-              await this.check(conn.origin);
+              await this.check(conn.origin, conn.relayV2);
               if (this.get(peerId) !== client) throw Error("Peer changed");
             }
             const nextColor = p.color === undefined ? old.color : (p.color ?? undefined);
@@ -1946,6 +2085,17 @@ export class PeerHostManager {
               try {
                 if (candidateTunnel) await candidateTunnel.ensureConnected(ctx.signal);
                 await candidate.probe();
+                if (
+                  candidateTunnel &&
+                  record.relayV2 &&
+                  candidateTunnel.currentRelayUrl !== record.relayV2.relayUrl
+                ) {
+                  record.relayV2 = {
+                    ...record.relayV2,
+                    relayUrl: candidateTunnel.currentRelayUrl,
+                  };
+                  record.origin = formatRelayV2PeerOrigin(record.relayV2);
+                }
                 record.nodeId = candidate.manifest?.nodeId;
                 probedClient = candidate;
                 probedRelayV2Tunnel = candidateTunnel;
@@ -1963,7 +2113,7 @@ export class PeerHostManager {
               }
             }
             try {
-              this.assertUniquePeer(record.origin, peerId, record.nodeId);
+              this.assertUniquePeer(record.origin, peerId, record.nodeId, record.relayV2);
               this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));
             } catch (error) {
               probedClient?.close();
@@ -1977,6 +2127,7 @@ export class PeerHostManager {
             ) {
               client.record = record;
               this.emitGroupChange({ hostId: client.hostId });
+              this.emitScheduleChange({ hostId: client.hostId });
               this.changed(client.hostId);
               return { peer: this.summarize(client) };
             }
@@ -2051,6 +2202,7 @@ export class PeerHostManager {
     for (const stop of this.peerGroupCleanups.values()) stop();
     this.peerGroupCleanups.clear();
     this.groupChangeListeners.clear();
+    this.scheduleChangeListeners.clear();
     this.roleChangeListeners.clear();
     for (const s of this.sources.values()) s.close();
     this.sources.clear();

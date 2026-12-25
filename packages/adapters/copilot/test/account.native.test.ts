@@ -28,7 +28,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
           return session;
         });
       const adapter = new CopilotAdapter({ ...process.env });
-      const cleanup = createCopilotClient({ cwd, environment: process.env });
+      const cleanup = await createCopilotClient({ cwd, environment: process.env });
       try {
         const account = await adapter.inspectAccount();
         expect(account?.credits?.unit).toBe("AI Credits");

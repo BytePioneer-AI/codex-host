@@ -140,11 +140,32 @@ it("seeds native running sessions and pending approvals or questions without rep
         id,
         cwd: "/synthetic",
         modelProvider: "openai",
-        name: id,
+        name: id === "native-subagent" ? null : id,
         createdAt: 1,
         updatedAt: 2,
-        status: { type: id === "native-running" ? "active" : "idle", activeFlags: [] },
+        status: {
+          type: id === "native-running" || id === "native-subagent" ? "active" : "idle",
+          activeFlags: [],
+        },
         turns: [],
+        ...(id === "native-subagent"
+          ? {
+              parentThreadId: "native-running",
+              agentNickname: "Gauss",
+              agentRole: "reviewer",
+              agentPath: "/root/audit",
+              source: {
+                subAgent: {
+                  thread_spawn: {
+                    parent_thread_id: "native-running",
+                    agent_nickname: "Gauss",
+                    agent_role: "reviewer",
+                    agent_path: "/root/audit",
+                  },
+                },
+              },
+            }
+          : {}),
       };
       fixture.official.stdout.write(
         JSON.stringify({
@@ -168,6 +189,13 @@ it("seeds native running sessions and pending approvals or questions without rep
       params: {
         threadId: "native-running",
         turn: { id: "native-turn", status: "inProgress", items: [] },
+      },
+    });
+    writeRequest(fixture.official.stdout, {
+      method: "turn/started",
+      params: {
+        threadId: "native-subagent",
+        turn: { id: "native-subagent-turn", status: "inProgress", items: [] },
       },
     });
     writeRequest(fixture.official.stdout, {
@@ -227,10 +255,18 @@ it("seeds native running sessions and pending approvals or questions without rep
     const read = await installActivityReader(fixture);
     const snapshot = await read();
     expect(snapshot, fixture.diagnosticOutput.read()?.toString()).toMatchObject({
-      running: 1,
+      running: 2,
       waiting: 3,
       sessions: expect.arrayContaining([
         expect.objectContaining({ threadId: "native-running", state: "running" }),
+        expect.objectContaining({
+          threadId: "native-subagent",
+          title: "Gauss · audit",
+          parentThreadId: "native-running",
+          agentNickname: "Gauss",
+          agentRole: "reviewer",
+          state: "running",
+        }),
         expect.objectContaining({ threadId: "native-approval", state: "waiting" }),
         expect.objectContaining({ threadId: "native-question", state: "waiting" }),
         expect.objectContaining({ threadId: "native-async-question", state: "waiting" }),

@@ -305,3 +305,41 @@ it("keeps the shared local catalog separate from per-remote session catalogs", a
   scopedA.dispose();
   scopedB.dispose();
 });
+
+it("keeps an already-ready catalog in ready status during silent background refresh", async () => {
+  const f = fixture();
+  const initial = f.catalog.load();
+  f.reads[0]?.resolve(response(["codex", "claude-code"]));
+  await initial;
+  assert.equal(f.catalog.store.getSnapshot().status, "ready");
+
+  f.catalog.refresh();
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.catalog.store.getSnapshot().status, "ready");
+  assert.deepEqual(f.catalog.store.getSnapshot().value?.harnessOrder, ["codex", "claude-code"]);
+
+  f.reads[1]?.resolve(response(["claude-code", "codex"]));
+  await flush();
+  assert.equal(f.catalog.store.getSnapshot().status, "ready");
+  assert.deepEqual(f.catalog.store.getSnapshot().value?.harnessOrder, ["claude-code", "codex"]);
+  f.catalog.dispose();
+});
+
+it("surfaces explicit refreshModels errors even when joining an in-flight silent refresh", async () => {
+  const f = fixture();
+  const initial = f.catalog.load();
+  f.reads[0]?.resolve(response(["codex"]));
+  await initial;
+
+  f.catalog.refresh();
+  const manual = f.catalog.refreshModels("codex");
+  f.reads[1]?.resolve(response(["codex"]));
+  await flush();
+  assert.equal(f.reads.length, 3);
+  f.reads[2]?.reject(new Error("refresh boom"));
+
+  await assert.rejects(manual, /refresh boom/);
+  assert.equal(f.catalog.store.getSnapshot().status, "error");
+  assert.match(f.catalog.store.getSnapshot().error ?? "", /refresh boom/);
+  f.catalog.dispose();
+});

@@ -2,6 +2,9 @@ import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 
 const MCP_SERVER_PREFIX = "mcp_servers.";
 const SAFE_MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/u;
+const CONNECTION_TEST_BASE_INSTRUCTIONS =
+  "This is a connection test. Reply with exactly gateway-ok. Do not use tools or read files.";
+const CONNECTION_TEST_DEVELOPER_INSTRUCTIONS = "Reply with exactly gateway-ok. Do not use tools.";
 const isObject = (value: JsonValue | undefined): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -30,14 +33,33 @@ function isExplicitDisableOverride(config: JsonObject, name: string): boolean {
   return isObject(table) && table.enabled === false;
 }
 
+function isProviderConnectionTest(params: JsonObject): boolean {
+  const config = params.config;
+  return (
+    params.threadSource === undefined &&
+    params.ephemeral === true &&
+    params.sandbox === "read-only" &&
+    params.baseInstructions === CONNECTION_TEST_BASE_INSTRUCTIONS &&
+    params.developerInstructions === CONNECTION_TEST_DEVELOPER_INSTRUCTIONS &&
+    isObject(config) &&
+    config["features.plugins"] === false
+  );
+}
+
+function isDesktopMcpDisableRequest(params: JsonObject): boolean {
+  if (params.threadSource === "thread_title") return params.ephemeral === true;
+  return isProviderConnectionTest(params);
+}
+
 /**
- * Flatten only the official Desktop title request's pure MCP disable table.
+ * Flatten only official Desktop requests whose pure MCP disable table disables every tool:
+ * ephemeral title generation and the provider connection test.
  * Servers present in base/session config use dotted `.enabled = false` to avoid colliding with
  * `config.toml` HTTP `url` entries or wiping startup `-c` transports; servers absent from
  * `configuredServers` (such as plugin-injected MCP servers when plugins are disabled) use a
  * disabled stdio placeholder so native config validation accepts them.
  */
-export function normalizeDesktopTitleMcp(
+export function normalizeDesktopMcp(
   method: string,
   params: JsonValue | undefined,
   configuredServers?: ReadonlySet<string>,
@@ -45,8 +67,7 @@ export function normalizeDesktopTitleMcp(
   if (
     method !== "thread/start" ||
     !isObject(params) ||
-    params.threadSource !== "thread_title" ||
-    params.ephemeral !== true ||
+    !isDesktopMcpDisableRequest(params) ||
     !isObject(params.config) ||
     !isObject(params.config.mcp_servers)
   )

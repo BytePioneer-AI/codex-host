@@ -8,13 +8,13 @@ import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { createShortcutsStore } from "./store.ts";
 import { ShortcutReference, ShortcutsRow } from "./Reference.tsx";
-import { en, zh } from "./locales.ts";
+import { type ShortcutsLocaleKey, loaders as localeLoaders } from "./locales.ts";
 import { fixedCommands } from "./fixed.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
     /** Shortcut reference and settings entry copy. */
-    shortcuts: keyof typeof zh;
+    shortcuts: ShortcutsLocaleKey;
   }
 }
 
@@ -26,7 +26,7 @@ export const inject = ["shortcuts", "locale", "slots"];
  * @param ctx - plugin-owned client context.
  */
 export function apply(ctx: Context): void {
-  ctx.effect(() => ctx.locale.register("shortcuts", { zh, en }), "shortcuts: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy("shortcuts", localeLoaders), "shortcuts: dictionaries");
   const t = ctx.locale.bind("shortcuts");
   const handle = createShortcutsStore();
   const instance = handle.create();

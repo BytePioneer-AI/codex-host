@@ -1,4 +1,9 @@
+import type {} from "@deepseek-ai/dsh-client-ui-slots";
+import type en from "./locales/en.json";
+
 export const WATCH_SETS_LOCALE_NS = "codexhost.watchSets" as const;
+
+export type WatchSetsLocaleKey = keyof typeof en;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
@@ -6,86 +11,17 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
   }
 }
 
-export const en = {
-  "region.label": "Delegated wave progress",
-  "summary.groups": "{done}/{total} groups done",
-  "summary.attention": "Check status",
-  "action.dismissAll": "Dismiss all groups",
-  "action.expandGroups": "Expand groups",
-  "action.collapseGroups": "Collapse groups",
-  "summary.completed": "{completed}/{total} completed",
-  "summary.running": "{count} running",
-  "summary.pending": "{count} pending",
-  "summary.needsInput": "{count} needs reply",
-  "summary.failed": "{count} failed",
-  "summary.interrupted": "{count} stopped",
-  "progress.label": "{completed} of {total} completed",
-  "action.expand": "Expand wave details",
-  "action.collapse": "Collapse wave details",
-  "action.dismiss": "Dismiss completed wave",
-  "action.openMember": "Open {title}",
-  "delivery.pendingDelivery": "Queued",
-  "delivery.inFlight": "Delivering",
-  "delivery.delivered": "Delivered",
-  "delivery.settled": "Finished",
-  "delivery.revoked": "Cancelled",
-  "delivery.undeliverable": "Delivery failed",
-  "delivery.deliveryUnknown": "Delivery uncertain",
-  "reason.watchTimedOut": "Timed out",
-  "member.state.pending": "Pending",
-  "member.state.running": "Running",
-  "member.state.completed": "Completed",
-  "member.state.failed": "Failed",
-  "member.state.interrupted": "Interrupted",
-  "member.state.needsInput": "Needs reply",
-  "member.state.timedOut": "Timed out",
-  "member.state.unreadable": "Unreadable",
-  "member.state.notFound": "Not found",
-  "member.state.cancelled": "Cancelled",
-  "elapsed.seconds": "{seconds}s",
-  "elapsed.minutes": "{minutes}m {seconds}s",
-  "elapsed.hours": "{hours}h {minutes}m",
+// @i18n-loaders-start dir="./locales" export="loaders"
+export const loaders = {
+  en: () => import("./locales/en.json").then((m) => m.default),
+  zh: () => import("./locales/zh.json").then((m) => m.default),
+  de: () => import("./locales/de.json").then((m) => m.default),
+  es: () => import("./locales/es.json").then((m) => m.default),
+  fr: () => import("./locales/fr.json").then((m) => m.default),
+  ja: () => import("./locales/ja.json").then((m) => m.default),
+  ko: () => import("./locales/ko.json").then((m) => m.default),
+  "pt-BR": () => import("./locales/pt-BR.json").then((m) => m.default),
+  ru: () => import("./locales/ru.json").then((m) => m.default),
+  "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
 } as const;
-
-export type WatchSetsLocaleKey = keyof typeof en;
-
-export const zh: Record<WatchSetsLocaleKey, string> = {
-  "region.label": "委派波次进度",
-  "summary.groups": "子任务 · {done}/{total} 组已完成",
-  "summary.attention": "需关注",
-  "action.dismissAll": "关闭全部任务组",
-  "action.expandGroups": "展开任务组",
-  "action.collapseGroups": "收起任务组",
-  "summary.completed": "{completed}/{total} 已完成",
-  "summary.running": "{count} 进行中",
-  "summary.pending": "{count} 等待中",
-  "summary.needsInput": "{count} 待回复",
-  "summary.failed": "{count} 失败",
-  "summary.interrupted": "{count} 已停止",
-  "progress.label": "已完成 {completed}/{total}",
-  "action.expand": "展开波次详情",
-  "action.collapse": "收起波次详情",
-  "action.dismiss": "关闭已完成波次",
-  "action.openMember": "打开 {title}",
-  "delivery.pendingDelivery": "待汇总",
-  "delivery.inFlight": "汇总中",
-  "delivery.delivered": "已汇总",
-  "delivery.settled": "已结束",
-  "delivery.revoked": "已取消",
-  "delivery.undeliverable": "汇总失败",
-  "delivery.deliveryUnknown": "状态未知",
-  "reason.watchTimedOut": "已超时",
-  "member.state.pending": "等待中",
-  "member.state.running": "进行中",
-  "member.state.completed": "已完成",
-  "member.state.failed": "失败",
-  "member.state.interrupted": "已中断",
-  "member.state.needsInput": "待回复",
-  "member.state.timedOut": "已超时",
-  "member.state.unreadable": "不可读",
-  "member.state.notFound": "未找到",
-  "member.state.cancelled": "已取消",
-  "elapsed.seconds": "{seconds}s",
-  "elapsed.minutes": "{minutes}m {seconds}s",
-  "elapsed.hours": "{hours}h {minutes}m",
-};
+// @i18n-loaders-end

@@ -1,15 +1,15 @@
 /** Dialogs and menu for creating, renaming, and deleting custom Thread sections. */
 import { useRef, useState } from "react";
+import { MoreHorizontalIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   IconEditOutlineRegular,
-  IconEllipsisOutlineRegular,
-  IconNewChatOutlineRegular,
   IconProjectAddOutlineRegular,
   IconTrashOutlineRegular,
   Menu,
   Modal,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HostObservable, InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -18,6 +18,7 @@ import type {
   WorkspaceThreadSection,
   WorkspaceUpdateThreadSectionValue,
 } from "@deepseek-ai/dsh-api-workspace-controller/types";
+import sectionHeadingCss from "../rows/SectionHeading.module.css";
 import css from "../rows/WorkspaceBrowser.module.css";
 
 export type ThreadSectionManageRequest =
@@ -87,13 +88,13 @@ export function ThreadSectionActions({
       anchor={
         <button
           type="button"
-          className={css.iconButton}
+          className={sectionHeadingCss.action}
           aria-label={label}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          <IconEllipsisOutlineRegular size={16} />
+          <UiIcon icon={MoreHorizontalIcon} size={14} />
         </button>
       }
     />
@@ -118,11 +119,11 @@ export function ThreadSectionNewSessionButton({
     <Tooltip label={t("actions.newSession")} portal delayMs={500}>
       <button
         type="button"
-        className={`${css.iconButton} ${css.sectionNewSessionButton}`}
+        className={sectionHeadingCss.action}
         aria-label={ariaLabel}
         onClick={() => onStart(section.id)}
       >
-        <IconNewChatOutlineRegular size={16} />
+        <UiIcon icon={PencilEdit02Icon} size={14} />
       </button>
     </Tooltip>
   );
@@ -318,7 +319,7 @@ function DeleteSectionConfirm({
             {t("cancel")}
           </Button>
           <Button
-            variant="outline"
+            variant="primary"
             className={css.deleteAction}
             disabled={deleting}
             onClick={() => void confirm()}

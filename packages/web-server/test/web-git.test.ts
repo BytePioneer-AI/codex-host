@@ -22,7 +22,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
-import { WebGit } from "../src/web-git.ts";
+import { disabledReadHooksPath, WebGit } from "../src/web-git.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -466,6 +466,46 @@ test("log pagination, merge parents, ref tags, and commitFiles (root and merge)"
   }
 });
 
+test("log and commitFiles ignore log.showSignature output for signed commits", async () => {
+  const repo = await initTempRepo();
+  try {
+    await writeFile(join(repo, "file.txt"), "v1\n", "utf8");
+    await runGit(repo, ["add", "file.txt"]);
+    await runGit(repo, ["commit", "-m", "root commit"]);
+    const rootSha = await runGit(repo, ["rev-parse", "HEAD"]);
+
+    // Git reports on any signature, valid or not, so the test needs no key.
+    const signature = "-----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----";
+    const raw = await runGit(repo, ["cat-file", "commit", "HEAD"]);
+    await writeFile(join(repo, "signed"), raw.replace("\n\n", `\ngpgsig ${signature}\n\n`), "utf8");
+    const signedSha = await runGit(repo, ["hash-object", "-t", "commit", "-w", "signed"]);
+    await rm(join(repo, "signed"));
+    assert.notEqual(signedSha, rootSha);
+    await runGit(repo, ["update-ref", "HEAD", signedSha]);
+    await runGit(repo, ["config", "log.showSignature", "true"]);
+
+    const { call } = createHarness({ s1: repo });
+    const logRes = await call(WEB_GIT_METHODS.log, { sessionId: "s1" });
+    assert.equal(logRes.ok, true);
+    const { commits } = webGitLogResultSchema.parse(logRes.value);
+    assert.deepEqual(
+      commits.map(({ sha, subject }) => ({ sha, subject })),
+      [{ sha: signedSha, subject: "root commit" }],
+    );
+
+    const filesRes = await call(WEB_GIT_METHODS.commitFiles, { sessionId: "s1", sha: signedSha });
+    assert.equal(filesRes.ok, true);
+    const files = webGitCommitFilesResultSchema.parse(filesRes.value);
+    assert.equal(files.sha, signedSha);
+    assert.deepEqual(
+      files.files.map((f) => f.path),
+      ["file.txt"],
+    );
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
 test("branches, checkout (switch and create), push (setUpstream), and pull work with a bare remote", async () => {
   const repo = await initTempRepo();
   const bare = await mkdtemp(join(tmpdir(), "ch-web-git-bare-"));
@@ -540,7 +580,7 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
 
     const { call } = createHarness({ s1: repo });
 
-    // Path traversal, absolute path, empty path, NUL byte, .git internal path, symlink escape
+    // Path traversal, absolute path, empty path, NUL byte, .git internal path
     for (const badPath of [
       "../outside.txt",
       "sub/../../outside.txt",
@@ -548,7 +588,6 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
       "",
       "foo\u0000bar.txt",
       ".git/config",
-      "escape-link/secret.txt",
     ]) {
       const diffRes = await call(WEB_GIT_METHODS.diff, {
         sessionId: "s1",
@@ -572,6 +611,69 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
       });
       assert.equal(discardRes.ok, false, `discard should reject ${JSON.stringify(badPath)}`);
       assert.equal(discardRes.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+    }
+
+    // Mutating operations must still reject symlink-escaping paths (especially destructive discard).
+    for (const badWritePath of ["escape-link/secret.txt"]) {
+      const stageRes = await call(WEB_GIT_METHODS.stage, {
+        sessionId: "s1",
+        paths: [badWritePath],
+      });
+      assert.equal(stageRes.ok, false, `stage should reject ${JSON.stringify(badWritePath)}`);
+      assert.equal(stageRes.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+
+      const discardRes = await call(WEB_GIT_METHODS.discard, {
+        sessionId: "s1",
+        paths: [badWritePath],
+        includeUntracked: true,
+      });
+      assert.equal(discardRes.ok, false, `discard should reject ${JSON.stringify(badWritePath)}`);
+      assert.equal(discardRes.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+    }
+
+    // Read-only diff allows inspecting untracked and tracked symlinks pointing outside the repository.
+    await symlink(join(outside, "secret.txt"), join(repo, "ext-untracked.txt"));
+    const untrackedSymlinkDiff = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "ext-untracked.txt",
+      scope: "unstaged",
+    });
+    assert.equal(untrackedSymlinkDiff.ok, true);
+    if (untrackedSymlinkDiff.ok) {
+      const parsed = webGitDiffResultSchema.parse(untrackedSymlinkDiff.value);
+      assert.equal(parsed.status, "untracked");
+      assert.equal(parsed.newContent, "top-secret\n");
+      assert.ok(parsed.patch.includes("+top-secret"));
+    }
+
+    // Broken untracked symlink degrades gracefully to an empty untracked diff.
+    await symlink(join(outside, "missing.txt"), join(repo, "broken-untracked.txt"));
+    const brokenSymlinkDiff = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "broken-untracked.txt",
+      scope: "unstaged",
+    });
+    assert.equal(brokenSymlinkDiff.ok, true);
+    if (brokenSymlinkDiff.ok) {
+      const parsed = webGitDiffResultSchema.parse(brokenSymlinkDiff.value);
+      assert.equal(parsed.status, "untracked");
+      assert.equal(parsed.patch, "");
+      assert.equal(parsed.newContent, "");
+    }
+
+    // Tracked file replaced by a symlink pointing outside the repo exposes target content in read-only diff.
+    await rm(join(repo, "ok.txt"));
+    await symlink(join(outside, "secret.txt"), join(repo, "ok.txt"));
+    const replacedDiff = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "ok.txt",
+      scope: "head",
+    });
+    assert.equal(replacedDiff.ok, true);
+    if (replacedDiff.ok) {
+      const parsed = webGitDiffResultSchema.parse(replacedDiff.value);
+      assert.equal(parsed.oldContent, "ok\n");
+      assert.equal(parsed.newContent, "top-secret\n");
     }
 
     // Verify outside secret file was never touched
@@ -1428,4 +1530,10 @@ test("status detects in-progress merge conflicts and abortOperation cleanly rest
   } finally {
     await rm(repo, { recursive: true, force: true });
   }
+});
+
+test("disabledReadHooksPath uses NUL on win32 and /dev/null on POSIX platforms", () => {
+  assert.equal(disabledReadHooksPath("win32"), "NUL");
+  assert.equal(disabledReadHooksPath("darwin"), "/dev/null");
+  assert.equal(disabledReadHooksPath("linux"), "/dev/null");
 });

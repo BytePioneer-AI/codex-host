@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { CodeBuddyError, type CodeBuddyInvocationFactory } from "@codexhost/adapter-codebuddy";
 import {
   commandInvocation,
+  disclaimedMacosAppInvocation,
   environmentValue,
   isExecutableFile,
   isDirectory,
@@ -428,6 +429,10 @@ export function workBuddyInvocation(
           : {}),
         ...(productConfigPath ? { [WORKBUDDY_PRODUCT_CONFIG_PATH_ENV]: productConfigPath } : {}),
         ...(liteOnly ? { CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1" } : {}),
+        // The bundled CLI generates its `ai-title` only for a TTY or when this flag is set.
+        // ACP runs on pipes, so without the flag (which WorkBuddy Desktop passes to the same
+        // CLI) sessions never get a generated title and report the first prompt as the title.
+        CODEBUDDY_INCLUDE_TOPIC_MESSAGE: "1",
         ...(serve
           ? {
               CODEBUDDY_GATEWAY_AUTH: "password",
@@ -438,19 +443,21 @@ export function workBuddyInvocation(
         ELECTRON_RUN_AS_NODE: "1",
       }
     : configuredEnvironment;
+  const launchArguments = [
+    ...(bundle
+      ? ["--eval", `${WORKBUDDY_CREDENTIAL_PRELOAD}\nrequire(process.argv[1]);`, bundle.cli]
+      : []),
+    ...acpArguments,
+    ...(serve ? ["--serve", "--host", "127.0.0.1", "--port", "0", "--auth", "password"] : []),
+  ];
+  const disclaimed = disclaimedMacosAppInvocation(
+    executable,
+    launchArguments,
+    childEnvironment,
+    platform,
+  );
   return {
-    ...commandInvocation(
-      executable,
-      [
-        ...(bundle
-          ? ["--eval", `${WORKBUDDY_CREDENTIAL_PRELOAD}\nrequire(process.argv[1]);`, bundle.cli]
-          : []),
-        ...acpArguments,
-        ...(serve ? ["--serve", "--host", "127.0.0.1", "--port", "0", "--auth", "password"] : []),
-      ],
-      childEnvironment,
-      platform,
-    ),
+    ...commandInvocation(disclaimed.command, disclaimed.arguments, childEnvironment, platform),
     environment: childEnvironment,
     ...(bundle ? { bundledCliPath: bundle.cli } : {}),
   };

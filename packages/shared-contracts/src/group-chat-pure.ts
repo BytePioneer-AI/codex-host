@@ -37,6 +37,71 @@ export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
   "image/gif",
 ] as const;
 
+export const BUILTIN_GROUP_AVATAR_OTTER_IDS = [
+  "otter-core-dev",
+  "otter-design-studio",
+  "otter-architecture",
+  "otter-release-ops",
+  "otter-research",
+  "otter-brainstorm",
+  "otter-oncall-patrol",
+  "otter-qa-debug",
+  "otter-team-lounge",
+] as const;
+
+export const BUILTIN_GROUP_AVATAR_STUDIO_IDS = [
+  "studio-core-dev",
+  "studio-design-studio",
+  "studio-architecture",
+  "studio-release-ops",
+  "studio-research",
+  "studio-brainstorm",
+  "studio-oncall-patrol",
+  "studio-qa-debug",
+  "studio-team-lounge",
+] as const;
+
+export const BUILTIN_GROUP_AVATAR_IDS = [
+  ...BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  ...BUILTIN_GROUP_AVATAR_STUDIO_IDS,
+] as const;
+
+export const GROUP_AVATAR_FILENAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u;
+
+export type BuiltinGroupAvatarId = (typeof BUILTIN_GROUP_AVATAR_IDS)[number];
+export type BuiltinGroupAvatar = `builtin:${BuiltinGroupAvatarId}`;
+export type CustomGroupAvatar = `custom:${string}`;
+export type GroupRoomAvatar = "mosaic" | "stack" | BuiltinGroupAvatar | CustomGroupAvatar;
+
+const BUILTIN_GROUP_AVATAR_ID_SET: ReadonlySet<string> = new Set(BUILTIN_GROUP_AVATAR_IDS);
+
+export function isBuiltinGroupAvatarId(value: string): value is BuiltinGroupAvatarId {
+  return BUILTIN_GROUP_AVATAR_ID_SET.has(value);
+}
+
+export function isCustomGroupAvatar(value: unknown): value is CustomGroupAvatar {
+  return (
+    typeof value === "string" &&
+    value.startsWith("custom:") &&
+    GROUP_AVATAR_FILENAME_PATTERN.test(value.slice("custom:".length))
+  );
+}
+
+export function isGroupRoomAvatar(value: unknown): value is GroupRoomAvatar {
+  if (value === "mosaic" || value === "stack") return true;
+  if (isCustomGroupAvatar(value)) return true;
+  return (
+    typeof value === "string" &&
+    value.startsWith("builtin:") &&
+    isBuiltinGroupAvatarId(value.slice("builtin:".length))
+  );
+}
+
+/** Resolve an optional or unrecognized room avatar into a valid display mode (`"mosaic"` by default). */
+export function resolveGroupRoomAvatar(avatar: string | null | undefined): GroupRoomAvatar {
+  return isGroupRoomAvatar(avatar) ? avatar : "mosaic";
+}
+
 export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
   const recent = new Set<T>();
   for (let i = ids.length - 1; i >= 0 && recent.size < MAX_FORMER_THREAD_IDS_PER_SEAT; i--) {
@@ -84,6 +149,9 @@ export const GROUPS_CREATE_MEMBER_THREAD_METHOD = "codexhost/groups/member/threa
 export const GROUPS_UPLOAD_ATTACHMENT_METHOD = "codexhost/groups/attachment/upload";
 export const GROUPS_READ_ATTACHMENT_IMAGE_METHOD = "codexhost/groups/attachment/readImage";
 export const GROUPS_OPEN_LOCAL_FILE_METHOD = "codexhost/groups/file/open";
+export const GROUPS_LIST_INTERACTIONS_METHOD = "codexhost/groups/interactions/list";
+export const GROUPS_RESPOND_INTERACTION_METHOD = "codexhost/groups/interactions/respond";
+export const GROUP_RECORD_INTERACTION_ANSWER_METHOD = "codexhost/groups/interactions/record-answer";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
 
 export const GROUPS_RPC_METHODS = [
@@ -114,6 +182,8 @@ export const GROUPS_RPC_METHODS = [
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
 ] as const;
 
 export type GroupsRpcMethod = (typeof GROUPS_RPC_METHODS)[number];
@@ -532,6 +602,8 @@ export interface ParsedGroupContextEntry {
   readonly from: string;
   readonly senderType?: "user" | "agent" | "system";
   readonly private?: boolean;
+  readonly scheduled?: boolean;
+  readonly scheduleName?: string;
   readonly content: string;
 }
 
@@ -604,11 +676,15 @@ export function parseGroupContextMessage(text: string): ParsedGroupContextMessag
           ? "user"
           : "agent";
     const isPrivate = readXmlAttribute(attrs, "private") === "true";
+    const isScheduled = readXmlAttribute(attrs, "scheduled") === "true";
+    const scheduleName = readXmlAttribute(attrs, "schedule_name");
     messages.push({
       ...(seq === undefined ? {} : { seq }),
       from,
       senderType,
       ...(isPrivate ? { private: true } : {}),
+      ...(isScheduled ? { scheduled: true } : {}),
+      ...(scheduleName !== undefined ? { scheduleName } : {}),
       content: unescapeGroupXml(rawContent),
     });
   }

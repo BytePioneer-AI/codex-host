@@ -121,6 +121,16 @@ export function registerRelayRpc(
     return relay.state;
   });
 
+  rpc.register("codexhost/relayProbeV2Nodes", async () => {
+    managedAccessTokens(tokens);
+    return relay.probeV2Nodes();
+  });
+
+  rpc.register("codexhost/relayUpdateSelfHosted", async () => {
+    managedAccessTokens(tokens);
+    return relay.updateSelfHostedV2();
+  });
+
   rpc.register(RELAY_MIGRATE_TO_V2_METHOD, async (args, context) => {
     const store = managedAccessTokens(tokens);
     const parsed = relayMigrateToV2ParamsSchema

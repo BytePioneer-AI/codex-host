@@ -24,7 +24,7 @@ describe("Copilot inspection", () => {
     let now = 1_000;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     const native = client();
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     try {
       await adapter.inspect({ cwd: "/first" });
@@ -50,7 +50,7 @@ describe("Copilot inspection", () => {
     const native = client();
     native.stop.mockRejectedValueOnce(new Error("stop failed"));
     native.forceStop.mockRejectedValueOnce(new Error("force stop failed"));
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     expect(await adapter.inspect({ cwd: "/first" })).toMatchObject({
       status: "unavailable",
@@ -63,12 +63,12 @@ describe("Copilot inspection", () => {
     const native = client();
     const started = Promise.withResolvers<undefined>();
     native.start.mockReturnValue(started.promise);
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     const first = adapter.inspect({ cwd: "/first", purpose: "availability" });
     const second = adapter.inspect({ cwd: "/first/.", refresh: true });
     const third = adapter.inspect({ cwd: "/first" });
-    expect(native.start).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(native.start).toHaveBeenCalledTimes(1));
     started.resolve(undefined);
     const values = await Promise.all([first, second, third]);
     expect(values.every((value) => value.status === "ready")).toBe(true);
@@ -83,8 +83,8 @@ describe("Copilot inspection", () => {
     const gate = Promise.withResolvers<undefined>();
     first.start.mockReturnValue(gate.promise);
     vi.mocked(createCopilotClient)
-      .mockReturnValueOnce(first as unknown as CopilotClient)
-      .mockReturnValueOnce(second as unknown as CopilotClient);
+      .mockResolvedValueOnce(first as unknown as CopilotClient)
+      .mockResolvedValueOnce(second as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     const pending = adapter.inspect({ cwd: "/first" });
     expect((await adapter.inspect({ cwd: "/second" })).status).toBe("ready");
@@ -102,10 +102,10 @@ describe("Copilot inspection", () => {
     const transient = client();
     transient.getAuthStatus.mockResolvedValue({ isAuthenticated: false, authType: "gh-cli" });
     vi.mocked(createCopilotClient)
-      .mockReturnValueOnce(old as unknown as CopilotClient)
-      .mockReturnValueOnce(client() as unknown as CopilotClient)
-      .mockReturnValueOnce(transient as unknown as CopilotClient)
-      .mockReturnValue(client() as unknown as CopilotClient);
+      .mockResolvedValueOnce(old as unknown as CopilotClient)
+      .mockResolvedValueOnce(client() as unknown as CopilotClient)
+      .mockResolvedValueOnce(transient as unknown as CopilotClient)
+      .mockResolvedValue(client() as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     try {
       const pending = adapter.inspect();
@@ -124,7 +124,7 @@ describe("Copilot inspection", () => {
 
   it("joins a refresh rather than serving stale cache and retries after a failed refresh", async () => {
     const native = client();
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     await adapter.inspect({ cwd: "/first" });
     const gate = Promise.withResolvers<undefined>();
@@ -147,9 +147,10 @@ describe("Copilot inspection", () => {
     native.forceStop.mockImplementation(async () => {
       gate.reject(new Error("connection closed"));
     });
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     const pending = adapter.inspect({ cwd: "/first" });
+    await vi.waitFor(() => expect(native.start).toHaveBeenCalled());
     await adapter.close();
     expect(await pending).toMatchObject({ status: "unavailable", error: { code: "invalidState" } });
     expect(native.forceStop).toHaveBeenCalled();
@@ -160,7 +161,7 @@ describe("Copilot inspection", () => {
   });
   it("has no native Session side effects and scopes caching to cwd/refresh", async () => {
     const native = client();
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const a = new CopilotAdapter({});
     expect((await a.inspect({ cwd: "/first" })).status).toBe("ready");
     await a.inspect({ cwd: "/first" });
@@ -175,7 +176,7 @@ describe("Copilot inspection", () => {
   });
   it("separates authentication absence from protocol incompatibility and releases clients", async () => {
     const native = client();
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     native.getAuthStatus.mockResolvedValue({ isAuthenticated: false, authType: "gh-cli" });
     const a = new CopilotAdapter({});
     expect(await a.inspect({ cwd: "/first" })).toMatchObject({
@@ -199,7 +200,7 @@ describe("Copilot inspection", () => {
           "Copilot CLI was not found. Install the official CLI or set CODEXHOST_COPILOT_COMMAND.",
         );
       })
-      .mockImplementationOnce(() => client() as unknown as CopilotClient);
+      .mockResolvedValueOnce(client() as unknown as CopilotClient);
     const adapter = new CopilotAdapter({});
     try {
       expect(await adapter.inspect({ cwd: "/first" })).toMatchObject({

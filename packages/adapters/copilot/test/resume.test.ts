@@ -58,7 +58,7 @@ beforeEach(() => {
   client = fixture();
   vi.mocked(createCopilotClient)
     .mockReset()
-    .mockReturnValue(client as unknown as CopilotClient);
+    .mockResolvedValue(client as unknown as CopilotClient);
 });
 const open = () =>
   new CopilotHarnessSession(

@@ -17,8 +17,25 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  animation: none;
+  animation: phoneViewEnter 170ms cubic-bezier(0.22, 1, 0.36, 1);
   color: var(--dsw-alias-label-primary);
+}
+
+@keyframes phoneViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view.view {
+    animation: none;
+  }
 }
 
 .view.withFooter {

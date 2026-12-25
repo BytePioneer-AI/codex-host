@@ -17,6 +17,7 @@ import { Service } from "@deepseek-ai/cordis";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionBinding } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { WeakMapWithValues } from "@deepseek-ai/dsh-util-values";
 import { ModelCatalogDirectory } from "./catalog.ts";
 import { preferenceCall } from "./preferences-api.ts";
@@ -201,17 +202,11 @@ export class ModelDirectoryResolver extends Service {
       await this.catalog.refreshModels(harnessId);
       return;
     }
-    let globalError: unknown;
-    try {
-      await this.catalog.refreshModels(harnessId);
-    } catch (error) {
-      globalError = error;
-    }
-    try {
-      await sessionCatalog.refreshModels(harnessId);
-    } catch (sessionError) {
-      throw sessionError ?? globalError;
-    }
+    const [, sessionResult] = await Promise.allSettled([
+      this.catalog.refreshModels(harnessId),
+      sessionCatalog.refreshModels(harnessId),
+    ]);
+    if (sessionResult.status === "rejected") throw sessionResult.reason;
   }
 
   async setFavorite(provider: string, modelId: string, enabled: boolean) {
@@ -220,6 +215,18 @@ export class ModelDirectoryResolver extends Service {
     });
     this.refreshCatalogs();
     await this.catalog.load();
+  }
+
+  /**
+   * Wait for an existing blank-draft directory's pending selection queue without
+   * creating a directory when none has been mounted yet.
+   * @param sessionId - the owning session.
+   */
+  async waitForPendingSelection(sessionId: SessionId): Promise<RemoteResult<void>> {
+    const binding = this.ctx.sessions.binding(sessionId);
+    const directory = binding === undefined ? undefined : this.live.directories.get(binding);
+    if (directory === undefined) return { ok: true, value: undefined };
+    return directory.waitForPendingDraftSelect();
   }
 
   /**

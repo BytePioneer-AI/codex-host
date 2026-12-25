@@ -51,7 +51,7 @@ import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
 import {
-  createHarnessLaunchControls,
+  appendHarnessLaunchControls,
   type HarnessLaunchControls,
   type LaunchPathDraft,
 } from "./harness-launch-controls.js";
@@ -455,8 +455,8 @@ function renderConnectionInspector(
     body.append(error);
   }
   const notice = item.agentSnapshot?.plugin?.notice;
-  if (notice) {
-    const compatibility = document.createElement("p");
+  const compatibility = notice && document.createElement("p");
+  if (notice && compatibility) {
     compatibility.className = "settings-connection-compatibility";
     compatibility.textContent = notice[messages.locale] ?? notice.en;
     body.append(compatibility);
@@ -592,28 +592,24 @@ function renderConnectionInspector(
           });
       });
       body.append(open);
+      if (item.agentSnapshot?.agent === "deepseek-harness") {
+        const hint = document.createElement("p");
+        hint.className = "settings-connection-compatibility";
+        hint.textContent = messages.dshWebProviderHint;
+        body.append(hint);
+      }
     }
   }
 
-  let launchControls: HarnessLaunchControls | null = null;
-  const agent = item.agentSnapshot?.agent;
-  const getLaunchSettings = diagnostics?.getLaunchSettings?.bind(diagnostics);
-  const setLaunchSettings = diagnostics?.setLaunchSettings?.bind(diagnostics);
-  if (
-    hostId === "local" &&
-    agent &&
-    item.agentSnapshot?.plugin?.launchCommand &&
-    getLaunchSettings &&
-    setLaunchSettings
-  ) {
-    launchControls =
-      existingLaunchControls ??
-      createHarnessLaunchControls(document, messages, agent, {
-        get: (id = agent) => getLaunchSettings(hostId, id),
-        set: (path) => setLaunchSettings(hostId, agent, path),
-      });
-    body.append(launchControls.element);
-  }
+  const launchControls = appendHarnessLaunchControls(
+    body,
+    messages,
+    item,
+    hostId,
+    diagnostics,
+    existingLaunchControls,
+    compatibility ?? null,
+  );
   inspector.append(body);
   return launchControls;
 }
@@ -1123,6 +1119,11 @@ export function createConnectionsSettingsPage(
           return;
         }
         const key = JSON.stringify([hostId, item.key]);
+        const previousStderr =
+          inspectorSwitchKey === key
+            ? inspector.querySelector<HTMLElement>(".settings-connection-stderr")
+            : null;
+        const savedStderrScrollTop = previousStderr ? previousStderr.scrollTop : null;
         const root = inspector.getRootNode?.() as Document | ShadowRoot | undefined;
         const restoreSwitchFocus =
           inspectorSwitchKey === key && root?.activeElement === inspectorSwitch?.input;
@@ -1207,6 +1208,10 @@ export function createConnectionsSettingsPage(
           inspectorSwitch?.element,
         );
         launchControls = { hostId, itemKey: item.key, controls };
+        if (savedStderrScrollTop !== null && savedStderrScrollTop > 0) {
+          const nextStderr = inspector.querySelector<HTMLElement>(".settings-connection-stderr");
+          if (nextStderr) nextStderr.scrollTop = savedStderrScrollTop;
+        }
         if (restoreSwitchFocus) inspectorSwitch?.input.focus();
         if (versionElement) inspector.append(versionElement);
         renderedInspector = { signature, versionElement };

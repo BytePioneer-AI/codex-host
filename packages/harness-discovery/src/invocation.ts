@@ -2,10 +2,66 @@ import path from "node:path";
 
 import { environmentValue } from "./environment.js";
 
+export const LAUNCHER_EXECUTABLE_ENV = "CODEXHOST_LAUNCHER_EXECUTABLE";
+export const LAUNCHER_EXEC_DISCLAIMED_ENV = "CODEXHOST_LAUNCHER_EXEC_DISCLAIMED";
+
 export interface CommandInvocation {
   readonly command: string;
   readonly arguments: string[];
   readonly windowsVerbatimArguments: boolean;
+}
+
+function isExternalMacosAppExecutable(command: string): boolean {
+  if (!path.posix.isAbsolute(command) || command.endsWith("/")) return false;
+  const normalized = path.posix.normalize(command);
+  if (!normalized.startsWith("/") || normalized.endsWith("/")) return false;
+  const segments = normalized.split("/");
+  if (segments.some((segment) => segment.toLowerCase() === "codexhost.app")) return false;
+  let lastAppIndex = -1;
+  for (let index = 1; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment && segment.length > 4 && segment.toLowerCase().endsWith(".app")) {
+      lastAppIndex = index;
+    }
+  }
+  if (lastAppIndex < 1) return false;
+  return (
+    segments[lastAppIndex + 1] === "Contents" &&
+    segments[lastAppIndex + 2] === "MacOS" &&
+    lastAppIndex + 3 < segments.length &&
+    Boolean(segments.at(-1))
+  );
+}
+
+/**
+ * On macOS, wraps an external `.app` bundle executable with the local launcher's
+ * `internal exec-disclaimed --` helper so TCC attributes privacy prompts to that
+ * external app instead of `codexhost`. Only inspects the explicit `environment`
+ * argument (never global `process.env`).
+ */
+export function disclaimedMacosAppInvocation(
+  command: string,
+  arguments_: readonly string[],
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): CommandInvocation {
+  const launcherPath = environment[LAUNCHER_EXECUTABLE_ENV];
+  if (
+    platform === "darwin" &&
+    environment[LAUNCHER_EXEC_DISCLAIMED_ENV] === "1" &&
+    typeof launcherPath === "string" &&
+    launcherPath.length > 0 &&
+    path.posix.isAbsolute(launcherPath) &&
+    isExternalMacosAppExecutable(command) &&
+    path.posix.normalize(launcherPath) !== path.posix.normalize(command)
+  ) {
+    return {
+      command: launcherPath,
+      arguments: ["internal", "exec-disclaimed", "--", command, ...arguments_],
+      windowsVerbatimArguments: false,
+    };
+  }
+  return { command, arguments: [...arguments_], windowsVerbatimArguments: false };
 }
 
 /**

@@ -1,16 +1,19 @@
 import { h } from "../dom.js";
 import { focusKey, tooltipCard, tooltipLine } from "./controls.js";
 import {
+  addTotals,
   axisValue,
   emptyTotals,
   formatMeasure,
   measured,
   niceCeiling,
+  percent,
   type Measure,
   type Totals,
 } from "./format.js";
 
 const SVG = "http://www.w3.org/2000/svg";
+const DOT_MATRIX_ROWS = 5;
 
 function svg(document: Document, tag: string, attributes: Record<string, string | number>) {
   const element = document.createElementNS(SVG, tag);
@@ -32,6 +35,10 @@ export interface Series {
   key: string;
   label: string;
   color: string;
+  /** Formatted range total displayed on the right of the compact legend strip. */
+  valueText?: string;
+  /** True when the chart is actively filtered to this series. */
+  active?: boolean;
 }
 
 export interface Bucket {
@@ -55,7 +62,9 @@ export interface TrendOptions {
   buckets: Bucket[];
   series: Series[];
   measure: Measure;
-  labels: Record<"cost" | "tokens" | "hint", string>;
+  labels: Record<"cost" | "tokens" | "hint", string> & { todayPartial?: string };
+  /** Bucket key representing the current in-progress period; renders solid and is marked with data-today. */
+  todayKey?: string | null;
   /** Bucket key that is selected, if any; other buckets dim. */
   selected: string | null;
   /** Called with a bucket key to select, or null to clear; absent when buckets cannot be picked. */
@@ -68,14 +77,15 @@ export interface TrendOptions {
 }
 
 /**
- * Stacked columns of one measure over time, with round-number gridlines, spaced date ticks, a
- * hover card breaking a column down by series, and keyboard navigation.
+ * UsageSummary-style stacked columns of one measure over time, with round-number gridlines,
+ * spaced date ticks, hover column dimming, compact bottom Harness legend strip, and keyboard
+ * navigation.
  */
 export function trendChart(document: Document, options: TrendOptions): HTMLElement {
   const { buckets, series, measure, pointer } = options;
   const width = 720;
-  const height = 190;
-  const top = 8;
+  const height = 196;
+  const top = 10;
   const bottom = 22;
   const baseY = height - bottom;
   const values = buckets.map((bucket) => measured(bucket.totals, measure));
@@ -90,7 +100,7 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
       : 46;
   const plot = width - left;
   const slot = plot / Math.max(buckets.length, 1);
-  const bar = Math.max(1, Math.min(28, slot * 0.72));
+  const bar = Math.max(2, Math.min(28, slot * 0.72));
   const chart = svg(document, "svg", {
     viewBox: `0 0 ${width} ${height}`,
     class: "console-usage-chart",
@@ -119,7 +129,11 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
   }
 
   const columns: SVGGElement[] = buckets.map((bucket, index) => {
-    const group = svg(document, "g", { class: "console-usage-chart__column" }) as SVGGElement;
+    const isToday = Boolean(options.todayKey) && bucket.key === options.todayKey;
+    const group = svg(document, "g", {
+      class: isToday ? "console-usage-chart__column is-today" : "console-usage-chart__column",
+      ...(isToday ? { "data-today": "true" } : {}),
+    }) as SVGGElement;
     if (options.selected !== null) {
       group.classList.toggle("is-dimmed", bucket.key !== options.selected);
     }
@@ -139,16 +153,18 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
       if (segment <= 0) return;
       const topY = y - segment;
       const isTop = position === stack.length - 1;
-      const radius = isTop ? Math.min(4, bar / 2, segment) : 0;
-      // Rounded at the data end only; a thin surface stroke separates stacked segments.
-      const path = svg(document, "path", {
-        d:
-          `M${x},${y}V${topY + radius}Q${x},${topY} ${x + radius},${topY}` +
-          `H${x + bar - radius}Q${x + bar},${topY} ${x + bar},${topY + radius}V${y}Z`,
-        class: "console-usage-chart__bar",
-        fill: item.color,
-      });
-      group.append(path);
+      const radius = isTop ? Math.min(3, bar / 2, segment) : 0;
+      const d =
+        `M${x},${y}V${topY + radius}Q${x},${topY} ${x + radius},${topY}` +
+        `H${x + bar - radius}Q${x + bar},${topY} ${x + bar},${topY + radius}V${y}Z`;
+      // Rounded at the data end only; a 0.5px surface hairline separates stacked segments cleanly.
+      group.append(
+        svg(document, "path", {
+          d,
+          class: "console-usage-chart__bar",
+          fill: item.color,
+        }),
+      );
       y = topY;
     });
     chart.append(group);
@@ -190,29 +206,38 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
   );
   wrapper.append(chart);
   const tooltip = tooltipCard(document, wrapper, options.signal);
+
+  const visibleLegendSeries = series.filter((item) => item.label.length > 0);
   const legend =
-    series.length > 1
+    visibleLegendSeries.length > 0
       ? h(
           document,
           "div",
           { className: "console-usage-legend" },
-          ...series.map((item) => {
+          ...visibleLegendSeries.map((item) => {
             const swatch = h(document, "i", {
               className: "console-usage-swatch",
               "aria-hidden": "true",
             });
             swatch.style.background = item.color;
+            const interactive = Boolean(options.onSeries) && visibleLegendSeries.length > 1;
             const entry = h(
               document,
-              options.onSeries ? "button" : "span",
+              interactive ? "button" : "span",
               {
-                className: "console-usage-legend__item",
-                type: options.onSeries ? "button" : undefined,
+                className: item.active
+                  ? "console-usage-legend__item is-active"
+                  : "console-usage-legend__item",
+                type: interactive ? "button" : undefined,
+                "aria-pressed": interactive ? (item.active ? "true" : "false") : undefined,
               },
               swatch,
-              item.label,
+              h(document, "span", { className: "console-usage-legend__name" }, item.label),
+              item.valueText
+                ? h(document, "span", { className: "console-usage-legend__value" }, item.valueText)
+                : null,
             );
-            if (options.onSeries) {
+            if (interactive) {
               entry.addEventListener("click", () => options.onSeries?.(item.key));
               focusKey(entry, `${options.key}:legend:${item.key}`);
             }
@@ -292,16 +317,31 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
     if (renderedIndex >= 0) columns[renderedIndex]?.classList.remove("is-active");
     else if (pointer.index >= 0) columns[pointer.index]?.classList.remove("is-active");
     columns[index]?.classList.add("is-active");
+    wrapper.classList.add("has-active");
     renderedIndex = index;
     pointer.index = index;
     pointer.x = x;
+    const isToday = Boolean(options.todayKey) && bucket.key === options.todayKey;
     const parts = series
       .map((item) => ({ item, totals: bucket.series.get(item.key) }))
       .filter(({ totals }) => totals && measured(totals, measure) > 0)
       .reverse();
     tooltip.show(
       [
-        h(document, "div", { className: "console-usage-tooltip__date" }, bucket.long),
+        h(
+          document,
+          "div",
+          { className: "console-usage-tooltip__date" },
+          bucket.long,
+          isToday && options.labels.todayPartial
+            ? h(
+                document,
+                "span",
+                { className: "console-usage-tooltip__badge" },
+                options.labels.todayPartial,
+              )
+            : null,
+        ),
         tooltipLine(document, options.labels.cost, formatMeasure("cost", bucket.totals.costUsd), {
           strong: measure === "cost",
         }),
@@ -338,6 +378,7 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
     cancelPendingMove();
     if (renderedIndex >= 0) columns[renderedIndex]?.classList.remove("is-active");
     else if (pointer.index >= 0) columns[pointer.index]?.classList.remove("is-active");
+    wrapper.classList.remove("has-active");
     renderedIndex = -1;
     pointer.index = -1;
     tooltip.hide();
@@ -405,7 +446,7 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
   } else {
     pointer.index = -1;
   }
-  return h(document, "div", { className: "console-usage-trend" }, legend, wrapper);
+  return h(document, "div", { className: "console-usage-trend" }, wrapper, legend);
 }
 
 export interface HourCell {
@@ -415,8 +456,10 @@ export interface HourCell {
 }
 
 /**
- * When in the day or week usage happens. One day: 24 columns. Longer: a weekday × hour grid in
- * one sequential hue, light to dark, each cell with its own hover card.
+ * TUFFUI DeliveryHeatmap-inspired time-of-day visualization:
+ * - Single day: 24 recessed slot columns with rounded proportional fill bars and keyboard navigation.
+ * - Multi-day: top 24-column dot-matrix hourly summary + 7×24 fill-height slot grid + vertical
+ *   hover guide rail + right weekday share bar rail; monochrome magnitude only, with mouse & keyboard.
  */
 export function hourlyChart(
   document: Document,
@@ -426,20 +469,26 @@ export function hourlyChart(
     singleDay: boolean;
     locale: string;
     weekStartsOnMonday: boolean;
-    labels: Record<"cost" | "tokens", string>;
+    labels: Record<"cost" | "tokens", string> & { hint?: string; weekdayShare?: string };
     signal?: AbortSignal;
   },
 ): HTMLElement {
   const { measure } = options;
-  const byHour = new Map<number, Totals>();
+  const bySlot = new Map<number, Totals>();
+  const byHourTotal: Totals[] = Array.from({ length: 24 }, () => emptyTotals());
+  const byDayTotal: Totals[] = Array.from({ length: 7 }, () => emptyTotals());
   for (const cell of options.cells) {
     const key = options.singleDay ? cell.hour : cell.weekday * 24 + cell.hour;
-    const totals = byHour.get(key) ?? emptyTotals();
-    for (const field of Object.keys(totals) as Array<keyof Totals>)
-      totals[field] += cell.totals[field];
-    byHour.set(key, totals);
+    let totals = bySlot.get(key);
+    if (!totals) {
+      totals = emptyTotals();
+      bySlot.set(key, totals);
+    }
+    addTotals(totals, cell.totals);
+    if (cell.hour >= 0 && cell.hour < 24) addTotals(byHourTotal[cell.hour]!, cell.totals);
+    if (cell.weekday >= 0 && cell.weekday < 7) addTotals(byDayTotal[cell.weekday]!, cell.totals);
   }
-  const max = Math.max(0, ...[...byHour.values()].map((totals) => measured(totals, measure)));
+  const slotMax = Math.max(0, ...[...bySlot.values()].map((totals) => measured(totals, measure)));
   const wrapper = h(document, "div", { className: "console-usage-hourly" });
   const tooltip = tooltipCard(document, wrapper, options.signal);
   const describe = (title: string, totals: Totals): Node[] => [
@@ -457,12 +506,50 @@ export function hourlyChart(
     ),
   ];
   const hourLabel = (hour: number): string => `${String(hour).padStart(2, "0")}:00`;
-  const cellMeta = new WeakMap<Element, { title: string; totals: Totals }>();
+  const cellMeta = new WeakMap<Element, { title: string; totals: Totals; hour: number | null }>();
   let activeCell: Element | null = null;
+  let activeHour: number | null = null;
+  const colElements: HTMLElement[][] = Array.from({ length: 24 }, () => []);
+
+  const setActiveHour = (hour: number | null): void => {
+    if (activeHour === hour) return;
+    if (activeHour !== null) {
+      for (const el of colElements[activeHour] ?? []) el.classList.remove("is-col-active");
+    }
+    activeHour = hour;
+    if (hour !== null) {
+      for (const el of colElements[hour] ?? []) el.classList.add("is-col-active");
+    }
+  };
+
   const clearHover = (): void => {
+    activeCell?.classList.remove("is-cell-active");
     activeCell = null;
+    setActiveHour(null);
     tooltip.hide();
   };
+
+  const showCell = (cell: HTMLElement): void => {
+    const meta = cellMeta.get(cell);
+    if (!meta) {
+      clearHover();
+      return;
+    }
+    if (cell !== activeCell) {
+      activeCell?.classList.remove("is-cell-active");
+      activeCell = cell;
+      cell.classList.add("is-cell-active");
+    }
+    setActiveHour(meta.hour);
+    const wrapRect = wrapper.getBoundingClientRect();
+    const box = cell.getBoundingClientRect();
+    tooltip.show(
+      describe(meta.title, meta.totals),
+      box.left - wrapRect.left + box.width / 2,
+      box.bottom - wrapRect.top + 4,
+    );
+  };
+
   wrapper.addEventListener("pointerleave", clearHover);
   const bindGridHover = (grid: HTMLElement): void => {
     grid.addEventListener("pointerover", (event) => {
@@ -473,19 +560,7 @@ export function hourlyChart(
         return;
       }
       if (cell === activeCell) return;
-      const meta = cellMeta.get(cell);
-      if (!meta) {
-        clearHover();
-        return;
-      }
-      activeCell = cell;
-      const wrapRect = wrapper.getBoundingClientRect();
-      const box = cell.getBoundingClientRect();
-      tooltip.show(
-        describe(meta.title, meta.totals),
-        box.left - wrapRect.left + box.width / 2,
-        box.bottom - wrapRect.top + 4,
-      );
+      showCell(cell);
     });
     grid.addEventListener("pointerout", (event) => {
       const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
@@ -493,25 +568,70 @@ export function hourlyChart(
       if (!nextCell && activeCell !== null) clearHover();
     });
   };
-  const registerCell = (element: HTMLElement, title: string, totals: Totals): void => {
+  const registerCell = (
+    element: HTMLElement,
+    title: string,
+    totals: Totals,
+    hour: number | null,
+  ): void => {
     element.dataset.hourCell = "1";
-    cellMeta.set(element, { title, totals });
+    cellMeta.set(element, { title, totals, hour });
   };
 
   if (options.singleDay) {
-    const ceiling = niceCeiling(max);
-    const grid = h(document, "div", { className: "console-usage-hours" });
+    const ceiling = niceCeiling(slotMax);
+    const grid = focusKey(
+      h(document, "div", {
+        className: "console-usage-hours",
+        tabindex: "0",
+        role: "group",
+        "aria-label": options.labels.hint ?? options.labels.tokens,
+      }),
+      "hourly:single",
+    );
     bindGridHover(grid);
+    const columns: HTMLElement[] = [];
     for (let hour = 0; hour < 24; hour++) {
-      const totals = byHour.get(hour) ?? emptyTotals();
+      const totals = bySlot.get(hour) ?? emptyTotals();
       const value = measured(totals, measure);
-      const column = h(document, "div", { className: "console-usage-hours__column" });
+      const column = h(document, "div", {
+        className: "console-usage-hours__column",
+        "data-hour-col": String(hour),
+      });
       const fill = h(document, "div", { className: "console-usage-hours__bar" });
-      fill.style.height = `${value > 0 ? Math.max(3, (value / ceiling) * 100) : 0}%`;
-      column.append(fill);
-      registerCell(column, `${hourLabel(hour)} – ${hourLabel((hour + 1) % 24)}`, totals);
+      fill.style.height = `${value > 0 ? Math.max(4, (value / ceiling) * 100) : 0}%`;
+      const slotTrack = h(document, "div", { className: "console-usage-hours__slot" }, fill);
+      column.append(slotTrack);
+      colElements[hour]!.push(column);
+      registerCell(column, `${hourLabel(hour)} – ${hourLabel((hour + 1) % 24)}`, totals, hour);
+      columns.push(column);
       grid.append(column);
     }
+    let kbHour = -1;
+    grid.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        kbHour =
+          kbHour < 0
+            ? event.key === "ArrowRight"
+              ? 0
+              : 23
+            : Math.min(23, Math.max(0, kbHour + (event.key === "ArrowRight" ? 1 : -1)));
+        showCell(columns[kbHour]!);
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        kbHour = event.key === "Home" ? 0 : 23;
+        showCell(columns[kbHour]!);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        kbHour = -1;
+        clearHover();
+      }
+    });
+    grid.addEventListener("blur", () => {
+      kbHour = -1;
+      clearHover();
+    });
     const axis = h(
       document,
       "div",
@@ -527,35 +647,182 @@ export function hourlyChart(
   const nameOf = (weekday: number): string =>
     weekdayName.format(new Date(2026, 9, 4 + weekday, 12));
   const order = options.weekStartsOnMonday ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6];
-  const grid = h(document, "div", { className: "console-usage-heatmap", role: "img" });
-  grid.setAttribute("aria-label", options.labels.tokens);
+  const hourMax = Math.max(0, ...byHourTotal.map((totals) => measured(totals, measure)));
+  const dayValues = order.map((weekday) => measured(byDayTotal[weekday]!, measure));
+  const dayMax = Math.max(0, ...dayValues);
+  const grandTotal = dayValues.reduce((sum, value) => sum + value, 0);
+
+  const grid = focusKey(
+    h(document, "div", {
+      className: "console-usage-heatmap",
+      role: "grid",
+      tabindex: "0",
+      "aria-label": options.labels.hint ?? options.labels.tokens,
+    }),
+    "hourly:heatmap",
+  );
   bindGridHover(grid);
-  grid.append(h(document, "span", {}));
+
+  // Row 1: 24-column dot-matrix hourly summary (glanceable peak hours)
+  grid.append(
+    h(document, "span", { className: "console-usage-heatmap__corner", "aria-hidden": "true" }),
+  );
   for (let hour = 0; hour < 24; hour++) {
-    grid.append(
-      h(
-        document,
-        "span",
-        { className: "console-usage-heatmap__hour" },
-        hour % 3 === 0 ? String(hour) : "",
-      ),
+    const totals = byHourTotal[hour]!;
+    const value = measured(totals, measure);
+    const lit =
+      value > 0 && hourMax > 0
+        ? Math.min(DOT_MATRIX_ROWS, Math.max(1, Math.round((value / hourMax) * DOT_MATRIX_ROWS)))
+        : 0;
+    const dotCol = h(
+      document,
+      "span",
+      {
+        className: "console-usage-heatmap__dotcol",
+        "data-hour-summary": String(hour),
+        "data-hour-col": String(hour),
+      },
+      ...Array.from({ length: DOT_MATRIX_ROWS }, (_, rowIdx) => {
+        const levelFromBottom = DOT_MATRIX_ROWS - 1 - rowIdx;
+        const isLit = levelFromBottom < lit;
+        return h(document, "i", {
+          className: isLit
+            ? `console-usage-heatmap__dot is-lit is-tier-${Math.min(5, levelFromBottom + 1)}`
+            : "console-usage-heatmap__dot",
+          "aria-hidden": "true",
+        });
+      }),
     );
+    colElements[hour]!.push(dotCol);
+    registerCell(dotCol, `${hourLabel(hour)} – ${hourLabel((hour + 1) % 24)}`, totals, hour);
+    grid.append(dotCol);
   }
+  grid.append(
+    h(
+      document,
+      "span",
+      { className: "console-usage-heatmap__rail-head" },
+      options.labels.weekdayShare ?? "",
+    ),
+  );
+
+  // Row 2: Hour axis ticks
+  grid.append(
+    h(document, "span", { className: "console-usage-heatmap__corner", "aria-hidden": "true" }),
+  );
+  for (let hour = 0; hour < 24; hour++) {
+    const tick = h(
+      document,
+      "span",
+      { className: "console-usage-heatmap__hour", "data-hour-col": String(hour) },
+      hour % 3 === 0 ? String(hour) : "",
+    );
+    colElements[hour]!.push(tick);
+    grid.append(tick);
+  }
+  grid.append(
+    h(document, "span", { className: "console-usage-heatmap__corner", "aria-hidden": "true" }),
+  );
+
+  // Rows 3–9: 7×24 slot fill-height cells + right weekday share rail
+  const cellMatrix: HTMLElement[][] = [];
   for (const weekday of order) {
     const dayLabel = nameOf(weekday);
     grid.append(h(document, "span", { className: "console-usage-heatmap__day" }, dayLabel));
+    const rowCells: HTMLElement[] = [];
     for (let hour = 0; hour < 24; hour++) {
-      const totals = byHour.get(weekday * 24 + hour) ?? emptyTotals();
+      const totals = bySlot.get(weekday * 24 + hour) ?? emptyTotals();
       const value = measured(totals, measure);
-      // Five steps of one hue; empty stays on the surface.
-      const level = value > 0 && max > 0 ? Math.min(5, Math.ceil((value / max) * 5)) : 0;
-      const cell = h(document, "span", {
-        className: `console-usage-heatmap__cell is-level-${level}`,
-      });
-      registerCell(cell, `${dayLabel} ${hourLabel(hour)}`, totals);
+      const level = value > 0 && slotMax > 0 ? Math.min(5, Math.ceil((value / slotMax) * 5)) : 0;
+      const fillPct =
+        value > 0 && slotMax > 0 ? Math.max(18, Math.round((value / slotMax) * 100)) : 0;
+      const fillBar = h(document, "span", { className: "console-usage-heatmap__fill" });
+      fillBar.style.height = `${fillPct}%`;
+      const cell = h(
+        document,
+        "span",
+        {
+          className: `console-usage-heatmap__cell is-level-${level}`,
+          "data-hour-col": String(hour),
+        },
+        fillBar,
+      );
+      colElements[hour]!.push(cell);
+      registerCell(cell, `${dayLabel} ${hourLabel(hour)}`, totals, hour);
+      rowCells.push(cell);
       grid.append(cell);
     }
+    cellMatrix.push(rowCells);
+
+    // Right weekday share bar rail
+    const dayTotals = byDayTotal[weekday]!;
+    const dayVal = measured(dayTotals, measure);
+    const railFill = h(document, "span", { className: "console-usage-heatmap__rail-fill" });
+    railFill.style.width = `${dayVal > 0 && dayMax > 0 ? Math.max(6, Math.round((dayVal / dayMax) * 100)) : 0}%`;
+    const rail = h(
+      document,
+      "span",
+      { className: "console-usage-heatmap__rail", "data-weekday-rail": String(weekday) },
+      h(document, "span", { className: "console-usage-heatmap__rail-track" }, railFill),
+      h(
+        document,
+        "span",
+        { className: "console-usage-heatmap__rail-pct" },
+        grandTotal > 0 ? percent(dayVal / grandTotal) : "0%",
+      ),
+    );
+    registerCell(rail, dayLabel, dayTotals, null);
+    grid.append(rail);
   }
-  wrapper.append(grid);
+
+  // Keyboard navigation over the 7×24 slot matrix
+  let kbRow = -1;
+  let kbCol = -1;
+  grid.addEventListener("keydown", (event) => {
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "ArrowDown" &&
+      event.key !== "Home" &&
+      event.key !== "End" &&
+      event.key !== "Escape"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (event.key === "Escape") {
+      kbRow = -1;
+      kbCol = -1;
+      clearHover();
+      return;
+    }
+    if (kbRow < 0 || kbCol < 0) {
+      kbRow = 0;
+      kbCol = event.key === "ArrowLeft" || event.key === "End" ? 23 : 0;
+    } else if (event.key === "ArrowLeft") {
+      kbCol = Math.max(0, kbCol - 1);
+    } else if (event.key === "ArrowRight") {
+      kbCol = Math.min(23, kbCol + 1);
+    } else if (event.key === "ArrowUp") {
+      kbRow = Math.max(0, kbRow - 1);
+    } else if (event.key === "ArrowDown") {
+      kbRow = Math.min(cellMatrix.length - 1, kbRow + 1);
+    } else if (event.key === "Home") {
+      kbCol = 0;
+    } else if (event.key === "End") {
+      kbCol = 23;
+    }
+    const target = cellMatrix[kbRow]?.[kbCol];
+    if (target) showCell(target);
+  });
+  grid.addEventListener("blur", () => {
+    kbRow = -1;
+    kbCol = -1;
+    clearHover();
+  });
+
+  const scroll = h(document, "div", { className: "console-usage-heatmap-scroll" }, grid);
+  wrapper.append(scroll);
   return wrapper;
 }

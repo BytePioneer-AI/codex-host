@@ -19,6 +19,7 @@ async function fixture(discover = true) {
 const fs = require('node:fs');
 fs.writeFileSync('pid', String(process.pid));
 fs.writeFileSync('size', JSON.stringify([process.stdout.columns, process.stdout.rows]));
+fs.writeFileSync('no-open-browser', String(process.env.NO_OPEN_BROWSER ?? ''));
 process.stdin.setRawMode(true);
 process.stdin.resume();
 process.stdout.write('Add a follow-up');
@@ -45,6 +46,7 @@ it.skipIf(!cursorForkAvailable())(
     );
     expect(await readFile(path.join(options.cwd, "input"), "utf8")).toBe("/fork\r");
     expect(JSON.parse(await readFile(path.join(options.cwd, "size"), "utf8"))).toEqual([140, 40]);
+    expect(await readFile(path.join(options.cwd, "no-open-browser"), "utf8")).toBe("1");
     const pid = Number(await readFile(path.join(options.cwd, "pid"), "utf8"));
     await expect
       .poll(() => {

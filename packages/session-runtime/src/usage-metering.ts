@@ -5,6 +5,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   hostDerivedUsageFields,
+  nativeUsageForPublication,
   parseHostUsage,
   parseHostUsageRequest,
   type HostUsage,
@@ -78,7 +79,8 @@ export class UsageMeter {
         this.turnStarted(event.turnId, nowMs);
         return false;
       case "item.updated":
-        return event.update.type === "text.append" && event.update.text.length > 0
+        return (event.update.type === "text.append" || event.update.type === "text.replace") &&
+          event.update.text.length > 0
           ? this.outputObserved(event.turnId, nowMs)
           : false;
       case "item.started":
@@ -430,6 +432,7 @@ export class UsageMeter {
       ),
     ) as HostUsage;
     const sessionCacheUsage = usage.sessionCacheUsage;
+    delete usage.tokenUsageUnknown;
     delete usage.sessionCacheUsage;
     if (!this.#metered && sessionCacheUsage) {
       try {
@@ -475,7 +478,7 @@ export class UsageMeter {
     try {
       return parseHostUsage(usage);
     } catch {
-      return native;
+      return nativeUsageForPublication(native);
     }
   }
 

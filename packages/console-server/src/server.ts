@@ -1,11 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { promisify } from "node:util";
 
 import {
   HOST_EXTENSION_ZIP_MAX_BYTES,
   isConsoleHostMethod,
-  macosLocalSigningStatusSchema,
   type ConsoleAnnouncement,
 } from "@codexhost/shared-contracts";
 import { formatUpdateError } from "@codexhost/update-manager";
@@ -35,7 +33,6 @@ import { ConsoleUpdateError, type ConsoleUpdates } from "./updates.js";
 import { runServiceCommand, serviceCommand } from "./services.js";
 import { webConnectionRequest, WEB_CONNECTION_METHODS } from "./web-client.js";
 
-const execFileAsync = promisify(execFile);
 export const CONSOLE_SERVICE = "codexhost-console";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_EXTENSION_INSTALL_BODY_BYTES =
@@ -453,6 +450,8 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
     }
     if (
       route === "POST /api/update/check" ||
+      route === "POST /api/update/releases" ||
+      route === "GET /api/update/releases" ||
       route === "GET /api/update/status" ||
       route === "POST /api/update/start"
     ) {
@@ -461,83 +460,49 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         const method =
           route === "POST /api/update/check"
             ? "codexhost/update/check"
-            : route === "POST /api/update/start"
-              ? "codexhost/update/start"
-              : "codexhost/update/status";
-        const reply = await options.host.request(method, {}).catch((error: unknown) => ({
-          error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+            : route === "POST /api/update/releases" || route === "GET /api/update/releases"
+              ? "codexhost/update/releases"
+              : route === "POST /api/update/start"
+                ? "codexhost/update/start"
+                : "codexhost/update/status";
+        const hostParams =
+          method === "codexhost/update/check"
+            ? body.force === true
+              ? { force: true }
+              : {}
+            : method === "codexhost/update/releases"
+              ? {
+                  ...(body.force === true ? { force: true } : {}),
+                  ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
+                }
+              : {};
+        const reply = await options.host.request(method, hostParams).catch((error: unknown) => ({
+          error: {
+            code: -32603,
+            message: error instanceof Error ? error.message : String(error),
+          },
         }));
         if ("error" in reply) sendJson(response, 500, { error: reply.error.message });
         else sendJson(response, 200, reply.result);
         return;
       }
     }
-    if (
-      route === "GET /api/update/macos-signing/status" ||
-      route === "POST /api/update/macos-signing/setup" ||
-      route === "POST /api/update/macos-signing/remove"
-    ) {
-      const action = route.endsWith("/setup")
-        ? "setup"
-        : route.endsWith("/remove")
-          ? "remove"
-          : "status";
-      if (await options.host.available()) {
-        const reply = await options.host
-          .request(`codexhost/update/macos-signing/${action}`, {})
-          .catch((error: unknown) => ({
-            error: {
-              code: -32603,
-              message: error instanceof Error ? error.message : String(error),
-            },
-          }));
-        if ("error" in reply) sendJson(response, 500, { error: reply.error.message });
-        else sendJson(response, 200, reply.result);
-        return;
-      }
-      if (process.platform !== "darwin" || !options.installation.launcherExecutable) {
-        if (action === "status") {
-          sendJson(response, 200, {
-            supported: false,
-            enabled: false,
-            certificatePresent: false,
-            appSignedWithLocalCert: false,
-            appPath: null,
-            certificateName: "CodexHost Local Signer",
-            certificateSha1: null,
-          });
-        } else {
-          sendJson(response, 400, { error: "macOS local signing is unavailable" });
-        }
-        return;
-      }
-      try {
-        const { stdout } = await execFileAsync(
-          options.installation.launcherExecutable,
-          ["macos-signing", action, "--json"],
-          {
-            env: serviceEnvironment(),
-            timeout: action === "setup" ? 120_000 : 30_000,
-            maxBuffer: 256 * 1024,
-          },
-        );
-        sendJson(response, 200, macosLocalSigningStatusSchema.parse(JSON.parse(stdout.trim())));
-      } catch (error) {
-        const stderr =
-          typeof error === "object" &&
-          error !== null &&
-          "stderr" in error &&
-          typeof (error as { stderr?: unknown }).stderr === "string"
-            ? (error as { stderr: string }).stderr.trim()
-            : "";
-        sendJson(response, 500, {
-          error: stderr || (error instanceof Error ? error.message : String(error)),
-        });
-      }
+    if (route === "POST /api/update/check") {
+      sendJson(
+        response,
+        200,
+        await options.updates.check(await updateTarget(), { force: body.force === true }),
+      );
       return;
     }
-    if (route === "POST /api/update/check") {
-      sendJson(response, 200, await options.updates.check(await updateTarget()));
+    if (route === "POST /api/update/releases" || route === "GET /api/update/releases") {
+      const releases = options.updates.releases
+        ? await options.updates.releases({
+            ...(body.force === true ? { force: true } : {}),
+            ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
+          })
+        : { releases: [], fetchedAt: null, degraded: true };
+      sendJson(response, 200, releases);
       return;
     }
     if (route === "GET /api/update/status") {

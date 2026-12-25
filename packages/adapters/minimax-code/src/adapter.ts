@@ -37,6 +37,7 @@ import {
   supportsCliVersion,
 } from "./native.js";
 import { MiniMaxSession } from "./session.js";
+import { MiniMaxCodeSessionImport } from "./session-import.js";
 import { readSubagentHistory } from "./subagent-history.js";
 
 const INSTALLATION = "https://github.com/MiniMax-AI/MiniMax-Code#installation";
@@ -73,6 +74,7 @@ export interface MiniMaxCodeAdapterOptions {
 export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly harnessId = HARNESS_ID;
   readonly liveCommandCatalog = true;
+  readonly sessionImport: MiniMaxCodeSessionImport;
   readonly auth: HarnessAuthCapability;
   readonly #auth: MiniMaxAuthController;
   readonly #sessions = new Set<MiniMaxSession>();
@@ -86,6 +88,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
     readonly launchCommand?: string,
     options: MiniMaxCodeAdapterOptions = {},
   ) {
+    this.sessionImport = new MiniMaxCodeSessionImport(environment);
     this.#promptIdleTimeoutMs = options.promptIdleTimeoutMs;
     this.#auth = createMiniMaxAuth({
       ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
@@ -294,6 +297,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       Promise.resolve(this.#auth.dispose?.()),
       ...[...this.#sessions].map((session) => session.close()),
       ...[...this.#inspections].map((transport) => transport.close()),
+      this.sessionImport.close(),
     ]);
   }
 }

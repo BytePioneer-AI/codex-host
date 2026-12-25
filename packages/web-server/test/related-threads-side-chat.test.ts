@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  decodeHarnessPluginRoute,
   RELATED_THREADS_CHANGED_EVENT,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
@@ -102,6 +103,14 @@ function createInteractiveMockHost(options?: {
   externalForkUnsupported?: boolean;
   rejectInjectItems?: boolean;
   rejectModelSelect?: boolean;
+  legacyDelete?: boolean;
+  threadPermissionModes?: Record<string, string>;
+  harnessPermissionModes?: Record<
+    string,
+    Array<{ id: string; label: string; dangerous?: boolean }>
+  >;
+  hangPermissionInspection?: boolean;
+  rejectPermissionModeStart?: boolean;
 }) {
   const threads = new Map<string, MockThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -219,6 +228,21 @@ function createInteractiveMockHost(options?: {
         return { thread: derived } as T;
       }
 
+      if (method === "codexhost/thread/inspect") {
+        if (options?.hangPermissionInspection) return new Promise<never>(() => {}) as T;
+        const mode = options?.threadPermissionModes?.[String(params.threadId)];
+        return {
+          owner: "external",
+          ...(mode ? { effectivePermissionModeId: mode } : {}),
+        } as T;
+      }
+
+      if (method === "codexhost/harness/inspect") {
+        const modes = options?.harnessPermissionModes?.[String(params.harnessId)];
+        if (!modes) return { status: "unavailable" } as T;
+        return { status: "ready", permissionModes: { modes } } as T;
+      }
+
       if (method === "thread/start") {
         const modelStr = String(params.model ?? "");
         const isPlugin = modelStr.startsWith("codexhost/plugin-v1@");
@@ -229,7 +253,13 @@ function createInteractiveMockHost(options?: {
           const parsed = JSON.parse(Buffer.from(hex, "hex").toString("utf8")) as {
             harnessId?: string;
             model?: { id?: string };
+            permissionModeId?: string;
           };
+          if (options?.rejectPermissionModeStart && parsed.permissionModeId) {
+            throw new RpcError("host/rejected", "Permission mode unavailable", {
+              hostCode: -32602,
+            });
+          }
           harnessId = parsed.harnessId ?? "claude";
           const created = add(childId, {
             owner: "external",
@@ -256,6 +286,11 @@ function createInteractiveMockHost(options?: {
         return {} as T;
       }
 
+      if (method === "codexhost/thread/sideChat/delete") {
+        if (options?.legacyDelete)
+          throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+        return { deleted: threads.delete(String(params.threadId)) } as T;
+      }
       if (method === "thread/delete") {
         threads.delete(String(params.threadId));
         return {} as T;
@@ -341,8 +376,13 @@ function createInteractiveMockHost(options?: {
 it("composeSideChatPrompt formats structured quotes cleanly before the question", () => {
   const composed = composeSideChatPrompt("Why does this branch loop?", [
     { text: "line 1\nline 2", source: "main.ts:10" },
+    { text: "retry()", annotation: "Check backoff cap" },
+    { text: "noop()", annotation: "   " },
   ]);
-  assert.equal(composed, "> **main.ts:10**\n> line 1\n> line 2\n\nWhy does this branch loop?");
+  assert.equal(
+    composed,
+    "> **main.ts:10**\n> line 1\n> line 2\n\n> retry()\n\nComment: Check backoff cap\n\n> noop()\n\nWhy does this branch loop?",
+  );
 });
 
 it("creates an attached Codex Side Chat with custom model, streams replies on send, and interrupts active turn", async () => {
@@ -586,10 +626,25 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
         parentId: "parent-ext",
         harnessId: "pi",
         model: "pi-fast",
+        reasoningEffort: " high ",
       },
     );
     assert.equal(fallbackSame.contextMode, "summary");
     assert.ok(fallbackSame.fallbackNotice);
+    const start = mock.requests.find((entry) => entry.method === "thread/start");
+    assert.equal(decodeHarnessPluginRoute(start?.params.model)?.thinkingOptionId, " high ");
+    await callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+      hostId: "local",
+      parentId: "parent-ext",
+      childId: fallbackSame.childId,
+      text: "Hello",
+      reasoningEffort: " low ",
+    });
+    assert.equal(
+      mock.requests.find((entry) => entry.method === "codexhost/thread/thinking/select")?.params
+        .thinkingOptionId,
+      " low ",
+    );
 
     const injected = mock.requests.filter((entry) => entry.method === "thread/inject_items");
     assert.ok(injected.length >= 1);
@@ -620,6 +675,218 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
         }),
       (error: unknown) =>
         error instanceof RpcError && error.code === "related-thread/cross-harness-unsupported",
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("inherits dangerous permission intent on cross-Harness Side Chats with safe fallbacks", async () => {
+  const harnessModes = {
+    claude: [
+      { id: "default", label: "Default" },
+      { id: "dangerously-skip-permissions", label: "Bypass", dangerous: true },
+    ],
+    "workbuddy-cn": [
+      { id: "default", label: "Default" },
+      { id: "bypassPermissions", label: "Bypass", dangerous: true },
+      { id: "fullAccess", label: "Full Access", dangerous: true },
+    ],
+    pi: [{ id: "default", label: "Default" }],
+  };
+
+  async function startModeFor(
+    mock: ReturnType<typeof createInteractiveMockHost>,
+    params: Record<string, unknown>,
+  ) {
+    const before = mock.requests.length;
+    const rpc = new RpcRegistry();
+    const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+    service.register(rpc, new CapturingStreams());
+    try {
+      const created = await callRpc<RelatedSideChatCreateResponse>(
+        rpc,
+        RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+        { hostId: "local", ...params },
+      );
+      assert.equal(created.contextMode, "summary");
+      const starts = mock.requests.slice(before).filter((entry) => entry.method === "thread/start");
+      const last = starts.at(-1);
+      return {
+        permissionModeId: decodeHarnessPluginRoute(last?.params.model)?.permissionModeId,
+        startCount: starts.length,
+      };
+    } finally {
+      service.close();
+    }
+  }
+
+  const mock = createInteractiveMockHost({
+    externalForkUnsupported: true,
+    threadPermissionModes: {
+      "p-bypass-all": "dangerously-skip-permissions",
+      "p-default": "default",
+      "p-bypass-permissions": "bypassPermissions",
+    },
+    harnessPermissionModes: harnessModes,
+  });
+  for (const id of ["p-bypass-all", "p-default", "p-bypass-permissions"]) {
+    mock.add(id, {
+      owner: "external",
+      harnessId: id === "p-bypass-permissions" ? "workbuddy-cn" : "claude",
+      turns: [
+        {
+          id: `t-${id}`,
+          status: "completed",
+          items: [{ id: `u-${id}`, type: "userMessage", content: [{ type: "text", text: "go" }] }],
+        },
+      ],
+    });
+  }
+
+  // Cross-Harness bypass intent maps to target's unrestricted mode rather than bypassPermissions.
+  assert.deepEqual(
+    await startModeFor(mock, { parentId: "p-bypass-all", harnessId: "workbuddy-cn" }),
+    {
+      permissionModeId: "fullAccess",
+      startCount: 1,
+    },
+  );
+  // Non-dangerous source modes keep target native default.
+  assert.deepEqual(await startModeFor(mock, { parentId: "p-default", harnessId: "workbuddy-cn" }), {
+    permissionModeId: undefined,
+    startCount: 1,
+  });
+  // Target without a dangerous mode keeps native default.
+  assert.deepEqual(await startModeFor(mock, { parentId: "p-bypass-all", harnessId: "pi" }), {
+    permissionModeId: undefined,
+    startCount: 1,
+  });
+  // Same-Harness non-fork fallback keeps the exact source mode.
+  assert.deepEqual(
+    await startModeFor(mock, { parentId: "p-bypass-permissions", harnessId: "workbuddy-cn" }),
+    { permissionModeId: "bypassPermissions", startCount: 1 },
+  );
+
+  // A rejected inherited mode must fail without retrying thread/start (no orphan native session).
+  const rejectMock = createInteractiveMockHost({
+    threadPermissionModes: { "p-bypass-all": "dangerously-skip-permissions" },
+    harnessPermissionModes: harnessModes,
+    rejectPermissionModeStart: true,
+  });
+  rejectMock.add("p-bypass-all", {
+    owner: "external",
+    harnessId: "claude",
+    turns: [
+      {
+        id: "t-reject",
+        status: "completed",
+        items: [{ id: "u-reject", type: "userMessage", content: [{ type: "text", text: "go" }] }],
+      },
+    ],
+  });
+  const rejectRpc = new RpcRegistry();
+  const rejectService = new RelatedThreadsService({ host: rejectMock.host, debounceMs: 5 });
+  rejectService.register(rejectRpc, new CapturingStreams());
+  try {
+    await assert.rejects(() =>
+      callRpc(rejectRpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
+        hostId: "local",
+        parentId: "p-bypass-all",
+        harnessId: "workbuddy-cn",
+      }),
+    );
+    assert.equal(rejectMock.requests.filter((entry) => entry.method === "thread/start").length, 1);
+  } finally {
+    rejectService.close();
+  }
+
+  // Hanging inspection must not block Side Chat creation: fall back to native default after timeout.
+  const slowMock = createInteractiveMockHost({
+    hangPermissionInspection: true,
+    rejectPermissionModeStart: true,
+  });
+  slowMock.add("p-bypass-all", {
+    owner: "external",
+    harnessId: "claude",
+    turns: [
+      {
+        id: "t-slow",
+        status: "completed",
+        items: [{ id: "u-slow", type: "userMessage", content: [{ type: "text", text: "go" }] }],
+      },
+    ],
+  });
+  assert.deepEqual(
+    await startModeFor(slowMock, { parentId: "p-bypass-all", harnessId: "workbuddy-cn" }),
+    { permissionModeId: undefined, startCount: 1 },
+  );
+});
+
+it("never retries an external Side Chat deletion through an older Host's generic delete", async () => {
+  const mock = createInteractiveMockHost({ legacyDelete: true });
+  mock.add("parent");
+  mock.add("external", { owner: "external", attachedToThreadId: "parent" });
+  const rpc = new RpcRegistry();
+  const service = new RelatedThreadsService({ host: mock.host });
+  service.register(rpc, new CapturingStreams());
+  try {
+    await assert.rejects(
+      callRpc(rpc, "codexhost/relatedThreads/sideChat/delete", {
+        hostId: "local",
+        parentId: "parent",
+        childId: "external",
+      }),
+      { code: "side-chat/guard-unavailable" },
+    );
+    assert.equal(
+      mock.requests.some((r) => r.method === "thread/delete"),
+      false,
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("deletes only an idle persistent Side Chat owned by this parent", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent");
+  mock.add("other");
+  mock.add("ordinary");
+  mock.add("sub", { parentThreadId: "parent", threadSource: "subAgentThreadSpawn" });
+  mock.add("temp", { attachedToThreadId: "parent", ephemeral: true });
+  mock.add("wrong", { attachedToThreadId: "other" });
+  mock.add("busy", { attachedToThreadId: "parent", status: { type: "active" } });
+  mock.add("uncertain", { attachedToThreadId: "parent", status: { type: "unknown" } });
+  const rpc = new RpcRegistry();
+  const service = new RelatedThreadsService({ host: mock.host });
+  service.register(rpc, new CapturingStreams());
+  const remove = (childId: string) =>
+    callRpc(rpc, "codexhost/relatedThreads/sideChat/delete", {
+      hostId: "local",
+      parentId: "parent",
+      childId,
+    });
+  try {
+    for (const id of ["parent", "ordinary", "sub", "temp", "wrong", "busy", "uncertain"]) {
+      await assert.rejects(
+        () => remove(id),
+        (error: unknown) => error instanceof RpcError && error.code.startsWith("related-thread/"),
+      );
+    }
+    for (const owner of ["external", "codex"] as const) {
+      mock.add(owner, { owner, attachedToThreadId: "parent" });
+      await remove(owner);
+    }
+    assert.deepEqual(
+      mock.requests.filter((r) => r.method.endsWith("/delete")),
+      [
+        {
+          method: "codexhost/thread/sideChat/delete",
+          params: { threadId: "external", parentId: "parent", archived: false, mode: "delete" },
+        },
+        { method: "thread/delete", params: { threadId: "codex" } },
+      ],
     );
   } finally {
     service.close();
@@ -762,7 +1029,7 @@ it("does not report contextMode 'summary' when thread/inject_items fails", async
 
 it("buildParentSideChatContext selects only completed newest turns within char budget in chronological order", async () => {
   const mock = createInteractiveMockHost();
-  const longText = "A".repeat(880);
+  const longText = "A".repeat(2350);
   const parent = mock.add("parent-ctx", {
     owner: "codex",
     turns: [
@@ -824,12 +1091,96 @@ it("buildParentSideChatContext selects only completed newest turns within char b
   });
 
   const result = await buildParentSideChatContext(mock.host, parent, { owner: "codex" });
+  assert.match(result.text, /Main thread: thread:\/\/parent-ctx/u);
+  assert.match(result.text, /Main thread status: 1 turn in progress \(omitted from snapshot\)\./u);
+  assert.match(result.text, /earlier completed turns omitted/u);
   assert.doesNotMatch(result.text, /IN_PROGRESS_SKIP/u);
   assert.match(result.text, /newest /u);
   assert.doesNotMatch(result.text, /oldest /u);
   const mid1Pos = result.text.indexOf("mid-1 ");
   const newestPos = result.text.indexOf("newest ");
   assert.ok(mid1Pos > 0 && newestPos > mid1Pos);
+});
+
+it("buildParentSideChatContext prefers final assistant messages, preserves answer tails, and marks truncation", async () => {
+  const mock = createInteractiveMockHost();
+  const longUser = `USER_START ${"U".repeat(2600)} USER_END`;
+  const longFinal = `FINAL_START ${"F".repeat(2600)} FINAL_END`;
+  const parent = mock.add("parent-truncate", {
+    owner: "codex",
+    turns: [
+      {
+        id: "turn-1",
+        status: "completed",
+        items: [
+          { id: "u-1", type: "userMessage", content: [{ type: "text", text: longUser }] },
+          {
+            id: "a-commentary",
+            type: "agentMessage",
+            phase: "commentary",
+            text: "COMMENTARY_SHOULD_BE_SKIPPED",
+          },
+          { id: "a-final", type: "agentMessage", phase: "final_answer", text: longFinal },
+        ],
+      },
+    ],
+  });
+
+  const result = await buildParentSideChatContext(mock.host, parent, { owner: "codex" });
+  assert.match(result.text, /Main thread: thread:\/\/parent-truncate/u);
+  assert.match(result.text, /USER_START/u);
+  assert.doesNotMatch(result.text, /USER_END/u);
+  assert.match(result.text, /\[\.\.\.truncated\]/u);
+  assert.doesNotMatch(result.text, /COMMENTARY_SHOULD_BE_SKIPPED/u);
+  assert.doesNotMatch(result.text, /FINAL_START/u);
+  assert.match(result.text, /FINAL_END/u);
+  assert.match(result.text, /\[\.\.\.earlier output truncated\]/u);
+  assert.doesNotMatch(result.text, /earlier completed turns omitted/u);
+  assert.doesNotMatch(result.text, /Main thread status:/u);
+});
+
+it("buildParentSideChatContext distinguishes unread pages and keeps omission notices without excerpts", async () => {
+  const emptyLegacyHost = {
+    async request<T>() {
+      return {
+        thread: {
+          turns: [
+            { id: "t-1", status: "completed", items: [] },
+            { id: "t-2", status: "completed", items: [] },
+          ],
+        },
+      } as T;
+    },
+  };
+  const emptyLegacy = await buildParentSideChatContext(
+    emptyLegacyHost as ChHostClient,
+    { id: "parent-empty-legacy", historyMode: "legacy", cwd: tmpdir() } as ChThread,
+    { owner: "codex" },
+  );
+  assert.equal(emptyLegacy.turnCount, 0);
+  assert.match(emptyLegacy.text, /Main thread history: 2 completed turns omitted/u);
+
+  const pagedHost = {
+    async request<T>() {
+      return {
+        data: [
+          {
+            id: "t-1",
+            status: "completed",
+            items: [{ id: "u-1", type: "userMessage", content: [{ type: "text", text: "hi" }] }],
+          },
+        ],
+        nextCursor: "cursor-2",
+      } as T;
+    },
+  };
+  const paged = await buildParentSideChatContext(
+    pagedHost as ChHostClient,
+    { id: "parent-paged", cwd: tmpdir() } as ChThread,
+    { owner: "codex" },
+  );
+  assert.match(paged.text, /earlier turns not read/u);
+  assert.doesNotMatch(paged.text, /earlier completed turns omitted/u);
 });
 
 it("rejects interrupting an archived Side Chat and cleans up failed post-fork model selection without fallback", async () => {

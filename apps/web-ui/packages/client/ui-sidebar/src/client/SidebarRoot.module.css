@@ -7,13 +7,13 @@
    mid-slide. */
 
 .root {
-  /* Crisp sidebar text hierarchy: pure dark ink on light, luminous near-white on dark,
-     with restrained neutral grays for timestamps, headings, and secondary chrome. */
-  --ch-sidebar-text-primary: #0d0d0d;
-  --ch-sidebar-text-selected: #0d0d0d;
-  --ch-sidebar-text-secondary: #5d5d5d;
-  --ch-sidebar-text-muted: #767676;
-  --ch-sidebar-tool-muted: #767676;
+  /* Codex-aligned sidebar ink hierarchy: crisp 88% charcoal ink on light,
+     calm near-white on dark, with muted grays for headings and secondary chrome. */
+  --ch-sidebar-text-primary: var(--dsw-specific-sidebar-text-primary);
+  --ch-sidebar-text-selected: var(--dsw-specific-sidebar-text-selected);
+  --ch-sidebar-text-secondary: var(--dsw-specific-sidebar-text-secondary);
+  --ch-sidebar-text-muted: var(--dsw-specific-sidebar-text-muted);
+  --ch-sidebar-tool-muted: var(--dsw-specific-sidebar-text-muted);
   --ch-sidebar-scrollbar-thumb: rgba(13, 13, 13, 0.14);
   --ch-sidebar-scrollbar-thumb-hover: rgba(13, 13, 13, 0.26);
   --dsw-alias-label-primary: var(--ch-sidebar-text-primary);
@@ -21,6 +21,7 @@
   --dsw-alias-label-tertiary: var(--ch-sidebar-text-muted);
   --dsw-alias-label-caption: var(--ch-sidebar-text-muted);
   --dsh-sidebar-inline-padding: 10px;
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -29,10 +30,10 @@
   background: var(--dsw-specific-sidebar-fill);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   font-synthesis-weight: none;
   /* Scrollbar stays hidden at rest; scrolling regions opt in on hover or active scroll. */
   --dsh-scrollbar-thumb: transparent;
@@ -49,11 +50,6 @@
 }
 
 :global(body[data-ds-dark-theme]) .root {
-  --ch-sidebar-text-primary: #f4f4f4;
-  --ch-sidebar-text-selected: #ffffff;
-  --ch-sidebar-text-secondary: #a3a3a3;
-  --ch-sidebar-text-muted: #7e7e7e;
-  --ch-sidebar-tool-muted: #858585;
   --ch-sidebar-scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --ch-sidebar-scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
 }
@@ -69,6 +65,18 @@
 :global([data-phone-drawer]) .root {
   background: transparent;
   max-width: 100%;
+}
+
+.root.compact {
+  --dsh-sidebar-inline-padding: 6px;
+}
+
+/* Narrow expanded sidebars (< 180px) hide inline Back/Forward so the brand,
+   traffic lights, and toggle stay uncrowded; shortcuts and mouse side buttons
+   still work. Windows keeps its fixed caption-row controls. */
+:global(html:not([data-windows-titlebar])) .root.compact .logoRowHistory,
+.root.compact .topStripHistory {
+  display: none;
 }
 
 /* Rail geometry (figma rail spec): 36x36 control boxes centered in the 56px
@@ -91,6 +99,16 @@
   left: 12px;
   z-index: 30;
   -webkit-app-region: no-drag;
+}
+
+/* Caption row, left to right in 28px controls 8px apart:
+   toggle 12–40, Back 48–76, Forward 84–112, and (collapsed only) New Session
+   120–148. Back/Forward keep their place in both sidebar states. */
+:global([data-windows-titlebar]) .logoRowHistory {
+  position: fixed;
+  top: calc((var(--dsh-windows-titlebar-height) - 28px) / 2);
+  left: 48px;
+  z-index: 30;
 }
 
 :global([data-windows-titlebar]) .root.collapsed .logoRow {
@@ -125,13 +143,14 @@
 }
 
 :global(html[data-windows-titlebar]:has([data-sidebar-collapsed="true"])) {
-  --dsh-windows-menu-start: 84px;
+  /* New Session's end (148px) plus 8px. */
+  --dsh-windows-menu-start: 156px;
 }
 
 :global([data-windows-titlebar]) .collapsed .newSession {
   position: fixed;
   top: calc((var(--dsh-windows-titlebar-height) - 28px) / 2);
-  left: 48px;
+  left: 120px;
   margin: 0;
   padding: 0;
   border: none;
@@ -151,6 +170,17 @@
   border-radius: 50%;
   corner-shape: round;
   color: var(--dsw-alias-label-secondary);
+}
+
+/* Touch: Back/Forward widen to 16px apart with 44px hit areas, so Forward's
+   reaches 128px; New Session and the menu shift past it. */
+@media (pointer: coarse) {
+  :global([data-windows-titlebar]) .collapsed .newSession {
+    left: 128px;
+  }
+  :global(html[data-windows-titlebar]:has([data-sidebar-collapsed="true"])) {
+    --dsh-windows-menu-start: 164px;
+  }
 }
 
 /* Scrollbars in the column are a pointer affordance: the shell adds this
@@ -218,26 +248,44 @@
    staying locked to the collapsed seat's vertical center across zoom levels.
    The strip marks itself `data-window-drag` in markup (SidebarRoot), so its
    own run is the column's draggable geometry and no frame band has to match
-   the strip's height; the toggle inside subtracts via the base.css rule. */
+   the strip's height; the toggle inside subtracts via the base.css rule.
+   Layout follows Codex: [lights  toggle  ……  Back Forward]. The toggle's
+   inline start equals the collapsed seat's (ui-layout AppFrame .leadingSeat:
+   lights end + 20px), so collapsing or expanding never moves it. */
 .topStrip {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  height: 42px;
+  justify-content: flex-start;
+  min-height: 42px;
+  flex-wrap: wrap;
   box-sizing: border-box;
   margin: -6px calc(-1 * var(--dsh-sidebar-inline-padding)) 0;
-  padding: 6px 12px 0;
+  padding: 6px 12px 0 calc(var(--dsh-mac-lights-end, 76px) + 20px);
+}
+
+/* In Tauri, ::before owns the traffic-light clearance so the toggle can wrap
+   below the controls when the column gets narrow or zoomed out. */
+:global([data-tauri-shell]:not([data-fullscreen])) .topStrip {
+  padding-left: 12px;
+}
+
+/* At low zoom the native window controls can span the narrow column.
+   Wrap the toggle below their reserved area when it no longer fits. */
+:global([data-tauri-shell]:not([data-fullscreen])) .topStrip::before {
+  content: "";
+  flex: 0 0 calc(var(--dsh-mac-lights-end) + 8px);
+  height: calc(var(--dsh-mac-lights-bottom) - 6px);
 }
 
 /* Window fullscreen hides the traffic lights (html[data-fullscreen], desktop
-   preload): the toggle takes their spot at the strip's left edge. */
+   preload): the toggle takes their spot at 12px, as the fullscreen seat does. */
 :global([data-fullscreen]) .topStrip {
-  justify-content: flex-start;
+  padding-left: 12px;
 }
 
-.topStrip + .logoRow {
-  margin-top: max(0px, var(--dsh-mac-lights-bottom, 32px) - 32px);
+.topStripHistory {
+  margin-left: auto;
 }
 
 /* Logo row (figma pad (4,8,4,8)): expanded keeps the panel toggle at the
@@ -262,6 +310,15 @@
   margin-bottom: 10px;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+/* Touch: the expanded row grows to 44px so its clip keeps Back/Forward's
+   44px hit areas (HistoryNavigation.module.css) whole. */
+@media (pointer: coarse) {
+  :global(html:not([data-windows-titlebar])) .root:not(.collapsed) .logoRow:has(.logoRowHistory) {
+    height: 44px;
+    padding-block: 0;
+  }
 }
 
 .collapsed .logoRow {
@@ -479,14 +536,14 @@
   margin: 0;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   cursor: pointer;
   overflow: hidden;
   transition:
@@ -542,6 +599,7 @@
 
 .newSessionLabel {
   max-width: 200px;
+  text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -554,9 +612,11 @@
   flex: 1;
   min-width: 0;
 }
-.newSession:is(:hover, :focus-visible) .newSessionLabelMask:has(+ .newSessionShortcut) {
-  overflow: hidden;
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+@container (width >= 120px) {
+  .newSession:is(:hover, :focus-visible) .newSessionLabelMask:has(+ .newSessionShortcut) {
+    overflow: hidden;
+    mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  }
 }
 .newSessionContent {
   display: flex;
@@ -567,13 +627,13 @@
 }
 .newSessionContent > svg {
   flex: none;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  color: inherit;
   transition: color 140ms ease;
 }
 
 .newSession:hover .newSessionContent > svg,
 .collapsed .newSessionContent > svg {
-  color: var(--dsw-alias-label-primary);
+  color: var(--ch-sidebar-text-selected);
 }
 
 .collapsed .newSessionContent {
@@ -583,8 +643,16 @@
 @media (hover: none), (pointer: coarse) {
   .root:not(.collapsed) .newSession,
   .root:not(.collapsed) .panelRow {
-    min-height: 44px;
+    min-height: 36px;
   }
+}
+
+:global([data-phone-drawer]) .logoRow {
+  margin-bottom: 6px;
+}
+
+:global([data-phone-drawer]) .panelCollapse[data-open="true"] {
+  margin-bottom: 8px;
 }
 
 .newSessionShortcut {
@@ -597,6 +665,12 @@
   transition:
     opacity 130ms ease,
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@container (width < 120px) {
+  .newSessionShortcut {
+    display: none;
+  }
 }
 
 .newSession:is(:hover, :focus-visible) .newSessionShortcut {
@@ -660,7 +734,7 @@
   z-index: 0;
   width: var(--nav-glide-w, 0px);
   height: var(--nav-glide-h, 0px);
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-specific-sidebar-nav-item-hover);
   pointer-events: none;
   opacity: 0;
@@ -692,7 +766,7 @@
   }
 }
 
-/* Panel entries share the compact 30px row geometry and 8px radius of Codex Desktop. */
+/* Panel entries share the compact 30px row geometry and 10px radius of Codex Desktop. */
 .panelRow {
   position: relative;
   z-index: 1;
@@ -704,11 +778,11 @@
   padding: 4px 8px;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-weight: 400;
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
   text-align: left;
   cursor: pointer;
@@ -744,13 +818,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  color: inherit;
   transition: color 140ms ease;
 }
 
 .panelRow:is(:hover, .panelActive) .panelGlyph,
 .collapsed .panelGlyph {
-  color: inherit;
+  color: var(--ch-sidebar-text-selected);
 }
 
 .panelTitle {
@@ -774,6 +848,52 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* Subtle 2px indeterminate progress bar during slow host switches (>150ms). */
+.hostSwitchProgress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 20;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  opacity: 0;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+:global(html[data-host-switching="true"]) .hostSwitchProgress {
+  opacity: 1;
+}
+
+.hostSwitchProgressBar {
+  display: block;
+  width: 45%;
+  height: 100%;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  transform: translateX(-100%);
+  transform-origin: left center;
+  will-change: transform;
+}
+
+:global(html[data-host-switching="true"]) .hostSwitchProgressBar {
+  animation: host-switch-indeterminate 1.35s var(--dsw-ease-out) infinite;
+}
+
+@keyframes host-switch-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(70%) scaleX(0.75);
+  }
+  100% {
+    transform: translateX(240%) scaleX(0.35);
+  }
+}
+
 /* Region seat: always mounted so the foot never moves. Its trailing margin
    cancels the wide shell inset so the nested scrollbar can sit at the sidebar
    edge; the browser restores that inset inside its own rows. */
@@ -786,6 +906,11 @@
   margin-right: calc(-1 * var(--dsh-sidebar-inline-padding));
   padding-left: 4px;
   overflow: hidden;
+  transition: opacity var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+:global(html[data-host-switching="true"]) .root:not(.fading) .regionArea {
+  opacity: 0.55;
 }
 
 .collapsed .regionArea {
@@ -811,6 +936,8 @@
 
 .footerActions {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .collapsed .footArea {
@@ -820,6 +947,8 @@
 .collapsed .settingsArea,
 .collapsed .footerActions {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   width: auto;
 }
@@ -840,8 +969,17 @@
   .panelCollapse,
   .navGlidePill,
   .panelRow,
-  .panelGlyph {
+  .panelGlyph,
+  .hostSwitchProgress,
+  .regionArea {
     transition: none;
+    animation: none;
+  }
+
+  :global(html[data-host-switching="true"]) .hostSwitchProgressBar {
+    width: 100%;
+    opacity: 0.45;
+    transform: none;
     animation: none;
   }
 

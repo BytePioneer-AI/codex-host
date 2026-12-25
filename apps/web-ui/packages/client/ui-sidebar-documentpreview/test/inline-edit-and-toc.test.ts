@@ -28,7 +28,8 @@ import {
 } from "../src/client/edit-state.ts";
 import { applyTabIndentation } from "../src/client/InlineTextEditor.tsx";
 import { createTextStore, editDocumentKey } from "../src/client/store.ts";
-import { en, zh } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
 
 describe("Markdown TOC extraction and tree building", () => {
   it("extracts ATX and Setext headings while skipping frontmatter, code fences, and blockquotes", () => {
@@ -80,6 +81,24 @@ describe("Markdown TOC extraction and tree building", () => {
     expect(tree[0]?.children[0]?.children.map((child) => child.id)).toEqual([
       "安装步骤",
       "安装步骤-2",
+    ]);
+  });
+
+  it("keeps underscores in titles and does not read a list item above a rule as a heading", () => {
+    const markdown = [
+      "# 1. Set foo_bar_baz and `__init__`",
+      "",
+      "- last item",
+      "---",
+      "",
+      "1. last step",
+      "---",
+      "",
+      "## _Next_ **steps**",
+    ].join("\n");
+    expect(extractMarkdownHeadings(markdown).map((h) => [h.text, h.line, h.index])).toEqual([
+      ["1. Set foo_bar_baz and __init__", 1, 0],
+      ["Next steps", 9, 1],
     ]);
   });
 

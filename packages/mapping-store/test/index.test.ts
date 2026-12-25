@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import {
   HARNESS_MODEL_REF_MAX_LENGTH,
   decodeHarnessPluginRoute,
   encodeHarnessPluginRoute,
+  groupRoomSchema,
   harnessPluginRouteSchema,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -318,6 +320,43 @@ describe("mapping-store package", () => {
     });
     await second.close();
   });
+
+  it.each([true, false])(
+    "keeps retries but not parent links after concurrent detach (finish first: %s)",
+    async (finishFirst) => {
+      const directory = await temporaryStoreDirectory();
+      const store = new MappingStore({ directory });
+      await store.initialize();
+      const child = hostThreadIdSchema.parse("child");
+      const id = hostThreadIdSchema.parse("delegation");
+      await store.createDelegation({
+        delegationId: id,
+        childHostThreadId: child,
+        parentHostThreadId: threadId,
+        sourceHarnessId: harnessId,
+        targetHarnessId: harnessId,
+        status: "running",
+        requestId: "retry",
+        taskDigest: "b".repeat(64),
+      });
+      const finish = () => store.setDelegationStatus(id, "completed");
+      const first = finishFirst ? finish() : store.detachDelegation(id);
+      const second = finishFirst ? store.detachDelegation(id) : finish();
+      expect(await Promise.all([first, second, store.detachDelegation(id)])).toContain(true);
+      expect(await store.detachDelegation(id)).toBe(false);
+      await store.close();
+      const reopened = new MappingStore({ directory });
+      await reopened.initialize();
+      expect(await reopened.listDelegations()).toEqual([]);
+      expect(await reopened.getDelegationByChild(child)).toBeNull();
+      expect(await reopened.findDelegationByRequest("retry")).toMatchObject({
+        childHostThreadId: child,
+        status: "completed",
+        detached: true,
+      });
+      await reopened.close();
+    },
+  );
 
   it("finds recent implicit Delegation duplicates by parent, target and task digest", async () => {
     const directory = await temporaryStoreDirectory();
@@ -1204,6 +1243,140 @@ describe("mapping-store package", () => {
     const second = new MappingStore({ directory });
     await second.initialize();
     await expect(second.getThread(threadId)).resolves.toBeNull();
+    await second.close();
+  });
+
+  it("retains a roleless creating Thread referenced by an active group member on restart", async () => {
+    const directory = await temporaryStoreDirectory();
+    const first = new MappingStore({ directory });
+    await first.initialize();
+    const activeMemberThreadId = hostThreadIdSchema.parse("group-active-creating");
+    const mutedMemberThreadId = hostThreadIdSchema.parse("group-muted-creating");
+    const createCreating = (id: HostThreadId, requestId: string) =>
+      first.createProvisional({
+        hostThreadId: id,
+        createRequestId: requestId,
+        harnessId,
+        cwd: "/synthetic",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "legacy",
+      });
+    await createCreating(activeMemberThreadId, "group-active-create");
+    await createCreating(mutedMemberThreadId, "group-muted-create");
+    await first.saveGroupRoom(
+      groupRoomSchema.parse({
+        roomId: randomUUID(),
+        title: "Active Group",
+        defaultCwd: "/synthetic",
+        lastSeq: 0,
+        rosterVersion: 1,
+        humanEpoch: 0,
+        relayPaused: false,
+        pinned: false,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        members: [
+          {
+            memberId: randomUUID(),
+            threadId: activeMemberThreadId,
+            handle: "alpha",
+            displayName: "Alpha",
+            harnessId,
+            status: "active",
+            joinedAtSeq: 0,
+            lastDeliveredSeq: 0,
+            lastRosterVersion: 1,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+          {
+            memberId: randomUUID(),
+            threadId: mutedMemberThreadId,
+            handle: "beta",
+            displayName: "Beta",
+            harnessId,
+            status: "muted",
+            joinedAtSeq: 0,
+            lastDeliveredSeq: 0,
+            lastRosterVersion: 1,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    await first.close();
+
+    const second = new MappingStore({ directory });
+    await second.initialize();
+    await expect(second.getThread(activeMemberThreadId)).resolves.toMatchObject({
+      hostThreadId: activeMemberThreadId,
+      state: "creating",
+    });
+    await expect(second.getThread(mutedMemberThreadId)).resolves.toMatchObject({
+      hostThreadId: mutedMemberThreadId,
+      state: "creating",
+    });
+    await second.close();
+  });
+
+  it("still cleans creating Threads for removed group members and unreferenced orphans on restart", async () => {
+    const directory = await temporaryStoreDirectory();
+    const first = new MappingStore({ directory });
+    await first.initialize();
+    const removedMemberThreadId = hostThreadIdSchema.parse("group-removed-creating");
+    const orphanThreadId = hostThreadIdSchema.parse("orphan-creating");
+    await first.createProvisional({
+      hostThreadId: removedMemberThreadId,
+      createRequestId: "group-removed-create",
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+    });
+    await first.createProvisional({
+      hostThreadId: orphanThreadId,
+      createRequestId: "orphan-create",
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+    });
+    await first.saveGroupRoom(
+      groupRoomSchema.parse({
+        roomId: randomUUID(),
+        title: "Removed Member Group",
+        defaultCwd: "/synthetic",
+        lastSeq: 0,
+        rosterVersion: 1,
+        humanEpoch: 0,
+        relayPaused: false,
+        pinned: false,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        members: [
+          {
+            memberId: randomUUID(),
+            threadId: removedMemberThreadId,
+            handle: "removed-member",
+            displayName: "Removed",
+            harnessId,
+            status: "removed",
+            joinedAtSeq: 0,
+            lastDeliveredSeq: 0,
+            lastRosterVersion: 1,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    await first.close();
+
+    const second = new MappingStore({ directory });
+    await second.initialize();
+    await expect(second.getThread(removedMemberThreadId)).resolves.toBeNull();
+    await expect(second.getThread(orphanThreadId)).resolves.toBeNull();
     await second.close();
   });
 

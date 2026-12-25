@@ -42,6 +42,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/relayProbeV2Nodes",
   "codexhost/relayUpdateSelfHosted",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/getEditable",
   "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",

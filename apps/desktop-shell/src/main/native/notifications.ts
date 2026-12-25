@@ -507,6 +507,10 @@ export function createNotificationController(
   const { platform } = deps;
   const now = deps.now ?? Date.now;
   const state = new NotificationState(loadNotificationRecord(ctx.dataDir));
+  const authorizedCustomPaths = new Set<string>();
+  if (state.customSoundPath !== null) {
+    authorizedCustomPaths.add(state.customSoundPath);
+  }
   let pendingClick: NotificationClickPayload | null = null;
   let lastPersisted: string = JSON.stringify(state.record());
   let persistChain: Promise<void> = Promise.resolve();
@@ -524,6 +528,11 @@ export function createNotificationController(
       }
     });
   };
+
+  const hasUnsavedState = () => JSON.stringify(state.record()) !== lastPersisted;
+
+  const isAuthorizedCustomPath = (filePath: string): boolean =>
+    deps.pickSoundFile === undefined || authorizedCustomPaths.has(filePath);
 
   const syncBadge = () => {
     if (platform.badgeSupported) deps.applyBadge(state.effectiveBadgeCount);
@@ -585,6 +594,8 @@ export function createNotificationController(
       if (state.setEnabled(value)) {
         if (!value) syncBadge();
         settingsChanged();
+      } else if (hasUnsavedState()) {
+        schedulePersist();
       }
       return value;
     },
@@ -594,6 +605,8 @@ export function createNotificationController(
       if (state.setMode(parsed)) {
         if (parsed === "banner") syncBadge();
         settingsChanged();
+      } else if (hasUnsavedState()) {
+        schedulePersist();
       }
       return parsed;
     },
@@ -608,6 +621,9 @@ export function createNotificationController(
         if (sanitized === null) {
           throw new Error("Invalid custom notification sound path");
         }
+        if (!isAuthorizedCustomPath(sanitized)) {
+          throw new Error("Custom notification sound must be selected through the file picker");
+        }
         if (deps.validateCustomSoundFile) {
           const valid = deps.validateCustomSoundFile(sanitized);
           if (valid === null) {
@@ -620,6 +636,8 @@ export function createNotificationController(
       }
       if (state.setSoundConfig(normalizedPatch)) {
         settingsChanged();
+      } else if (hasUnsavedState()) {
+        schedulePersist();
       }
       return state.soundConfig();
     },
@@ -627,6 +645,18 @@ export function createNotificationController(
     async previewSound(override) {
       if (!deps.soundPlayer?.supported) return false;
       const base = state.soundConfig();
+      let customSoundPath = base.customSoundPath;
+      if (override?.customSoundPath !== undefined) {
+        if (override.customSoundPath === null) {
+          customSoundPath = null;
+        } else {
+          const sanitized = sanitizeCustomSoundPath(override.customSoundPath);
+          if (sanitized === null || !isAuthorizedCustomPath(sanitized)) {
+            return false;
+          }
+          customSoundPath = sanitized;
+        }
+      }
       const target: NotificationSoundConfig = {
         sound:
           override?.sound !== undefined ? parseNotificationSoundPreset(override.sound) : base.sound,
@@ -634,12 +664,7 @@ export function createNotificationController(
           override?.soundVolume !== undefined
             ? normalizeNotificationSoundVolume(override.soundVolume)
             : base.soundVolume,
-        customSoundPath:
-          override?.customSoundPath !== undefined
-            ? override.customSoundPath === null
-              ? null
-              : sanitizeCustomSoundPath(override.customSoundPath)
-            : base.customSoundPath,
+        customSoundPath,
       };
       return deps.soundPlayer.play(target, { interrupt: true });
     },
@@ -650,7 +675,13 @@ export function createNotificationController(
       if (picked === null) return null;
       const sanitized = sanitizeCustomSoundPath(picked);
       if (sanitized === null) return null;
-      return deps.validateCustomSoundFile ? deps.validateCustomSoundFile(sanitized) : sanitized;
+      const validated = deps.validateCustomSoundFile
+        ? deps.validateCustomSoundFile(sanitized)
+        : sanitized;
+      if (validated !== null) {
+        authorizedCustomPaths.add(validated);
+      }
+      return validated;
     },
 
     async setBadgeCount(count) {
@@ -669,12 +700,19 @@ export function createNotificationController(
       const allowed = state.tryAcquireSendSlot(now(), sanitized.tag);
       if (!allowed && !previewBadge) return false;
       if (allowed) {
-        const useMediaSound =
-          deps.soundPlayer?.supported === true && isMediaNotificationSound(state.sound);
-        const silent = state.sound === "none" || useMediaSound;
+        const soundSnapshot = state.soundConfig();
+        const mediaMode =
+          deps.soundPlayer?.supported === true && isMediaNotificationSound(soundSnapshot.sound);
+        const explicitSilent =
+          soundSnapshot.sound === "none" || (mediaMode && soundSnapshot.soundVolume <= 0);
+        const playableMedia =
+          mediaMode &&
+          soundSnapshot.soundVolume > 0 &&
+          deps.soundPlayer?.resolvePlayableFile(soundSnapshot) !== null;
+        const silent = explicitSilent || playableMedia;
         await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
-        if (useMediaSound && state.soundVolume > 0) {
-          void deps.soundPlayer?.play(state.soundConfig()).catch(() => {});
+        if (playableMedia) {
+          void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
         }
       }
       if (previewBadge && platform.badgeSupported) {

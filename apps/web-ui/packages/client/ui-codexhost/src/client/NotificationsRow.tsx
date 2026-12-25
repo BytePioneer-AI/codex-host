@@ -198,9 +198,8 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
         if (!played) setSoundError(t("notifications.sound.previewFailed"));
       })
       .catch((reason: unknown) => {
-        setSoundError(
-          reason instanceof Error ? reason.message : t("notifications.sound.previewFailed"),
-        );
+        console.warn("[notifications] preview sound failed", reason);
+        setSoundError(t("notifications.sound.previewFailed"));
       })
       .finally(() => setPreviewing(false));
   };
@@ -223,7 +222,8 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
         }
       })
       .catch((reason: unknown) => {
-        setSoundError(reason instanceof Error ? reason.message : String(reason));
+        console.warn("[notifications] choose custom sound failed", reason);
+        setSoundError(t("notifications.sound.saveFailed"));
       })
       .finally(() => setSoundBusy(false));
   };
@@ -250,7 +250,8 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
         }
       })
       .catch((reason: unknown) => {
-        setSoundError(reason instanceof Error ? reason.message : String(reason));
+        console.warn("[notifications] update sound preset failed", reason);
+        setSoundError(t("notifications.sound.saveFailed"));
       })
       .finally(() => setSoundBusy(false));
   };
@@ -277,8 +278,9 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
         }
       })
       .catch((reason: unknown) => {
+        console.warn("[notifications] update sound volume failed", reason);
         setVolumeDraft(null);
-        setSoundError(reason instanceof Error ? reason.message : String(reason));
+        setSoundError(t("notifications.sound.saveFailed"));
       })
       .finally(() => setSoundBusy(false));
   };
@@ -517,6 +519,9 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
                   setVolumeDraft(Number(event.currentTarget.value));
                 }}
                 onPointerUp={(event) => {
+                  commitVolume(Number(event.currentTarget.value));
+                }}
+                onPointerCancel={(event) => {
                   commitVolume(Number(event.currentTarget.value));
                 }}
                 onKeyUp={(event) => {

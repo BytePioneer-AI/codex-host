@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ChildProcess } from "node:child_process";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +22,9 @@ import {
 } from "../../src/main/native/macos-bridge.js";
 import {
   buildSoundPlaybackCommands,
+  createNotificationSoundPlayer,
   ensureBuiltinSoundFile,
+  scalePcm16WavBuffer,
   synthesizeBuiltinSoundWav,
   validateCustomSoundFile,
   type NotificationSoundPlayer,
@@ -194,7 +198,11 @@ describe("notification controller", () => {
 
   const create = (
     permission: NotificationPermissionState = "granted",
-    options: { soundSupported?: boolean; pickedFile?: string | null } = {},
+    options: {
+      soundSupported?: boolean;
+      pickedFile?: string | null;
+      playableFile?: (config: NotificationSoundConfig) => string | null;
+    } = {},
   ) => {
     const fake = fakePlatform(permission);
     const badges: number[] = [];
@@ -204,6 +212,10 @@ describe("notification controller", () => {
     const played: Array<{ config: NotificationSoundConfig; interrupt?: boolean }> = [];
     const soundPlayer: NotificationSoundPlayer = {
       supported: options.soundSupported ?? true,
+      resolvePlayableFile: vi.fn((config) => {
+        if (options.playableFile) return options.playableFile(config);
+        return config.sound === "system" || config.sound === "none" ? null : "/tmp/builtin.wav";
+      }),
       play: vi.fn(async (config, opts) => {
         played.push({ config, ...(opts?.interrupt ? { interrupt: true } : {}) });
         return config.sound !== "system" && config.sound !== "none" && config.soundVolume > 0;
@@ -310,8 +322,58 @@ describe("notification controller", () => {
     expect(fake.shown.at(-1)?.silent).toBe(true);
     expect(played).toHaveLength(beforeZero);
 
-    // File picker returns sanitized absolute path.
+    // File picker authorizes the chosen path; arbitrary unpicked paths are rejected.
+    await expect(
+      controller.setSound({ sound: "custom", customSoundPath: "/tmp/unpicked.wav" }),
+    ).rejects.toThrow(/file picker/i);
+    expect(
+      await controller.previewSound({ sound: "custom", customSoundPath: "/tmp/unpicked.wav" }),
+    ).toBe(false);
     expect(await controller.pickSoundFile()).toBe("/tmp/custom-chime.wav");
+    expect(
+      await controller.setSound({ sound: "custom", customSoundPath: "/tmp/custom-chime.wav" }),
+    ).toEqual({
+      sound: "custom",
+      soundVolume: 0,
+      customSoundPath: "/tmp/custom-chime.wav",
+    });
+  });
+
+  it("snapshots sound config across banner delivery and falls back when media file is missing", async () => {
+    let playable = true;
+    const { controller, fake, played } = create("granted", {
+      playableFile: (config) =>
+        playable && config.sound !== "system" && config.sound !== "none" ? "/tmp/s.wav" : null,
+    });
+    await controller.setEnabled(true);
+    await controller.setSound({ sound: "chime", soundVolume: 65 });
+
+    // Mutating sound preset while platform.show() is awaiting still plays the pre-delivery snapshot.
+    let releaseShow!: () => void;
+    vi.mocked(fake.platform.show).mockImplementationOnce(
+      async (notification) =>
+        new Promise<void>((resolve) => {
+          fake.shown.push(notification);
+          releaseShow = resolve;
+        }),
+    );
+    const pendingSend = controller.send({ title: "Race", body: "check" });
+    await vi.waitFor(() => expect(fake.shown).toHaveLength(1));
+    await controller.setSound({ sound: "system" });
+    releaseShow();
+    expect(await pendingSend).toBe(true);
+    expect(fake.shown[0]?.silent).toBe(true);
+    expect(played.at(-1)).toEqual({
+      config: { sound: "chime", soundVolume: 65, customSoundPath: null },
+    });
+
+    // When a media file cannot be resolved at non-zero volume, fall back to OS sound (not silent).
+    playable = false;
+    await controller.setSound({ sound: "bell", soundVolume: 60 });
+    const playedBefore = played.length;
+    expect(await controller.send({ title: "Fallback", body: "missing" })).toBe(true);
+    expect(fake.shown.at(-1)?.silent).toBeUndefined();
+    expect(played).toHaveLength(playedBefore);
   });
 
   it("falls back to unsupported when the permission query fails", async () => {
@@ -534,6 +596,112 @@ describe("macOS bridge loader", () => {
         "ffplay",
         "aplay",
       ]);
+
+      const pingWav = synthesizeBuiltinSoundWav("ping");
+      const halfWav = scalePcm16WavBuffer(pingWav, 0.5);
+      expect(halfWav).not.toBeNull();
+      const maxAbs = (buf: Buffer) => {
+        let peak = 0;
+        for (let i = 44; i < buf.length; i += 2) {
+          peak = Math.max(peak, Math.abs(buf.readInt16LE(i)));
+        }
+        return peak;
+      };
+      expect(maxAbs(halfWav!)).toBeLessThanOrEqual(Math.ceil(maxAbs(pingWav) * 0.5) + 1);
+      expect(maxAbs(halfWav!)).toBeGreaterThan(Math.floor(maxAbs(pingWav) * 0.45));
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks playback exit codes before claiming success and stops interrupted previews", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "codexhost-player-"));
+    try {
+      const invoked: string[] = [];
+      const player = createNotificationSoundPlayer({
+        platform: "linux",
+        dataDir: tmpDir,
+        spawnProcess: (file) => {
+          invoked.push(file);
+          const child = new EventEmitter() as ChildProcess;
+          (child as { killed: boolean }).killed = false;
+          (child as { exitCode: number | null }).exitCode = null;
+          child.kill = () => {
+            (child as { killed: boolean }).killed = true;
+            queueMicrotask(() => child.emit("exit", null, "SIGTERM"));
+            return true;
+          };
+          queueMicrotask(() => {
+            // paplay spawns then exits non-zero -> must fall back to pw-play
+            const exitCode = file === "pw-play" ? 0 : 1;
+            (child as { exitCode: number | null }).exitCode = exitCode;
+            child.emit("exit", exitCode, null);
+          });
+          return child;
+        },
+      });
+      expect(await player.play({ sound: "ping", soundVolume: 70, customSoundPath: null })).toBe(
+        true,
+      );
+      expect(invoked).toEqual(["paplay", "pw-play"]);
+
+      // All candidates exiting non-zero must return false
+      const failingPlayer = createNotificationSoundPlayer({
+        platform: "darwin",
+        dataDir: tmpDir,
+        spawnProcess: () => {
+          const child = new EventEmitter() as ChildProcess;
+          (child as { killed: boolean }).killed = false;
+          (child as { exitCode: number | null }).exitCode = null;
+          child.kill = () => true;
+          queueMicrotask(() => {
+            (child as { exitCode: number | null }).exitCode = 1;
+            child.emit("exit", 1, null);
+          });
+          return child;
+        },
+      });
+      expect(
+        await failingPlayer.play({ sound: "ping", soundVolume: 70, customSoundPath: null }),
+      ).toBe(false);
+
+      // Interrupting a preview stops its candidate chain without starting fallback players
+      const previewCalls: string[] = [];
+      let firstChild: ChildProcess | null = null;
+      const previewPlayer = createNotificationSoundPlayer({
+        platform: "linux",
+        dataDir: tmpDir,
+        spawnProcess: (file) => {
+          previewCalls.push(file);
+          const child = new EventEmitter() as ChildProcess;
+          (child as { killed: boolean }).killed = false;
+          (child as { exitCode: number | null }).exitCode = null;
+          child.kill = () => {
+            (child as { killed: boolean }).killed = true;
+            queueMicrotask(() => child.emit("exit", null, "SIGTERM"));
+            return true;
+          };
+          if (firstChild === null) {
+            firstChild = child;
+          } else {
+            queueMicrotask(() => {
+              (child as { exitCode: number | null }).exitCode = 0;
+              child.emit("exit", 0, null);
+            });
+          }
+          return child;
+        },
+      });
+      const firstPreview = previewPlayer.play(
+        { sound: "chime", soundVolume: 70, customSoundPath: null },
+        { interrupt: true },
+      );
+      const secondPreview = previewPlayer.play(
+        { sound: "bell", soundVolume: 70, customSoundPath: null },
+        { interrupt: true },
+      );
+      expect(await Promise.all([firstPreview, secondPreview])).toEqual([true, true]);
+      expect(previewCalls).toEqual(["paplay", "paplay"]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

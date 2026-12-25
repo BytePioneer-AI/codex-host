@@ -623,6 +623,7 @@
   "notifications.sound.preset.system": "系统默认",
   "notifications.sound.preview": "试播",
   "notifications.sound.previewFailed": "无法播放所选音频文件。",
+  "notifications.sound.saveFailed": "无法更新通知提示音。",
   "notifications.sound.systemDescription": "使用系统默认通知提示音。",
   "notifications.sound.title": "提示音",
   "notifications.sound.volume": "提示音量",

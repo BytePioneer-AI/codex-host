@@ -623,6 +623,7 @@
   "notifications.sound.preset.system": "System default",
   "notifications.sound.preview": "Preview",
   "notifications.sound.previewFailed": "Could not play the selected audio file.",
+  "notifications.sound.saveFailed": "Could not update notification sound.",
   "notifications.sound.systemDescription": "Uses the system notification sound.",
   "notifications.sound.title": "Sound",
   "notifications.sound.volume": "Volume",

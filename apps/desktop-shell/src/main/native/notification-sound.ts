@@ -9,7 +9,15 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import {
@@ -296,6 +304,55 @@ export function synthesizeBuiltinSoundWav(preset: BuiltinNotificationSound): Buf
   return encodePcm16MonoWav(samples);
 }
 
+/**
+ * Scales a standard PCM16 RIFF/WAVE buffer in-place copy by `linearGain` (0..1)
+ * so backends without a CLI volume flag (such as Linux `aplay`) still honor volume.
+ * Returns `null` when the buffer is not a standard PCM16 WAVE file.
+ */
+export function scalePcm16WavBuffer(raw: Buffer, linearGain: number): Buffer | null {
+  if (
+    raw.length < 44 ||
+    raw.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    raw.subarray(8, 12).toString("ascii") !== "WAVE"
+  ) {
+    return null;
+  }
+  const gain = Math.max(0, Math.min(1, linearGain));
+  let offset = 12;
+  let audioFormat = 0;
+  let bitsPerSample = 0;
+  let dataStart = -1;
+  let dataSize = 0;
+
+  while (offset + 8 <= raw.length) {
+    const chunkId = raw.subarray(offset, offset + 4).toString("ascii");
+    const chunkSize = raw.readUInt32LE(offset + 4);
+    const bodyStart = offset + 8;
+    const bodyEnd = Math.min(raw.length, bodyStart + chunkSize);
+    if (chunkId === "fmt " && bodyEnd - bodyStart >= 16) {
+      audioFormat = raw.readUInt16LE(bodyStart);
+      bitsPerSample = raw.readUInt16LE(bodyStart + 14);
+    } else if (chunkId === "data") {
+      dataStart = bodyStart;
+      dataSize = bodyEnd - bodyStart;
+      break;
+    }
+    offset = bodyStart + chunkSize + (chunkSize % 2);
+  }
+
+  if (audioFormat !== 1 || bitsPerSample !== 16 || dataStart < 0 || dataSize < 2) {
+    return null;
+  }
+  const scaled = Buffer.from(raw);
+  const sampleBytes = dataSize - (dataSize % 2);
+  for (let pos = dataStart; pos < dataStart + sampleBytes; pos += 2) {
+    const sample = scaled.readInt16LE(pos);
+    const next = Math.max(-32_768, Math.min(32_767, Math.round(sample * gain)));
+    scaled.writeInt16LE(next, pos);
+  }
+  return scaled;
+}
+
 /** Ensures the built-in preset WAV exists in `<dataDir>/cache/notification-sounds/` and returns its path. */
 export function ensureBuiltinSoundFile(dataDir: string, preset: BuiltinNotificationSound): string {
   const dir = path.join(dataDir, SOUND_CACHE_DIR);
@@ -328,6 +385,8 @@ export interface SoundPlaybackCommand {
   readonly file: string;
   readonly args: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
+  /** True when the backend lacks a CLI gain flag and needs pre-scaled PCM16 WAV input. */
+  readonly requiresScaledWav?: boolean;
 }
 
 export function buildSoundPlaybackCommands(
@@ -382,7 +441,7 @@ export function buildSoundPlaybackCommands(
           filePath,
         ],
       },
-      { file: "aplay", args: ["-q", filePath] },
+      { file: "aplay", args: ["-q", filePath], requiresScaledWav: true },
     ];
   }
   return [];
@@ -390,6 +449,8 @@ export function buildSoundPlaybackCommands(
 
 export interface NotificationSoundPlayer {
   readonly supported: boolean;
+  /** Returns the playable audio file path for `config`, or `null` when unavailable. */
+  resolvePlayableFile(config: NotificationSoundConfig): string | null;
   play(
     config: NotificationSoundConfig,
     options?: { readonly interrupt?: boolean },
@@ -415,16 +476,39 @@ function defaultSpawnProcess(
   });
 }
 
+type CandidateOutcome = "played" | "failed" | "interrupted";
+
+interface ActivePlaybackEntry {
+  child: ChildProcess;
+  timer: ReturnType<typeof setTimeout>;
+  interrupted: boolean;
+  cleanup?: (() => void) | undefined;
+}
+
 export function createNotificationSoundPlayer(
   deps: NotificationSoundPlayerDeps,
 ): NotificationSoundPlayer {
   const supported =
     deps.platform === "darwin" || deps.platform === "win32" || deps.platform === "linux";
   const spawnProcess = deps.spawnProcess ?? defaultSpawnProcess;
-  const activeChildren = new Set<{ child: ChildProcess; timer: ReturnType<typeof setTimeout> }>();
-  let latestPreview: { child: ChildProcess; timer: ReturnType<typeof setTimeout> } | null = null;
+  const activeChildren = new Set<ActivePlaybackEntry>();
+  let latestPreview: ActivePlaybackEntry | null = null;
+  let previewGeneration = 0;
 
-  const stopEntry = (entry: { child: ChildProcess; timer: ReturnType<typeof setTimeout> }) => {
+  const finishEntry = (entry: ActivePlaybackEntry) => {
+    clearTimeout(entry.timer);
+    activeChildren.delete(entry);
+    if (latestPreview === entry) latestPreview = null;
+    try {
+      entry.cleanup?.();
+    } catch {
+      // Ignore temporary file cleanup errors.
+    }
+    entry.cleanup = undefined;
+  };
+
+  const stopEntry = (entry: ActivePlaybackEntry, markInterrupted: boolean) => {
+    if (markInterrupted) entry.interrupted = true;
     clearTimeout(entry.timer);
     activeChildren.delete(entry);
     if (latestPreview === entry) latestPreview = null;
@@ -435,54 +519,115 @@ export function createNotificationSoundPlayer(
     } catch {
       // Ignore already-exited playback process.
     }
+    try {
+      entry.cleanup?.();
+    } catch {
+      // Ignore temporary file cleanup errors.
+    }
+    entry.cleanup = undefined;
   };
 
-  const runCandidate = (command: SoundPlaybackCommand, interrupt: boolean): Promise<boolean> =>
+  const resolvePlayableFile = (config: NotificationSoundConfig): string | null => {
+    if (!supported || !isMediaNotificationSound(config.sound)) return null;
+    if (isBuiltinNotificationSound(config.sound)) {
+      try {
+        return ensureBuiltinSoundFile(deps.dataDir, config.sound);
+      } catch {
+        return null;
+      }
+    }
+    if (config.sound === "custom") {
+      return validateCustomSoundFile(config.customSoundPath, deps.platform);
+    }
+    return null;
+  };
+
+  const prepareScaledWavIfNeeded = (
+    command: SoundPlaybackCommand,
+    sourceFile: string,
+    volumePercent: number,
+  ): { command: SoundPlaybackCommand; cleanup?: () => void } | null => {
+    if (!command.requiresScaledWav || volumePercent >= 100) {
+      return { command };
+    }
+    try {
+      const scaled = scalePcm16WavBuffer(readFileSync(sourceFile), volumePercent / 100);
+      if (scaled === null) return null;
+      const dir = path.join(deps.dataDir, SOUND_CACHE_DIR);
+      mkdirSync(dir, { recursive: true });
+      const tempFile = path.join(dir, `.scaled-${process.pid}-${randomUUID()}.wav`);
+      writeFileSync(tempFile, scaled, { mode: 0o600 });
+      const args = command.args.map((arg) => (arg === sourceFile ? tempFile : arg));
+      return {
+        command: { ...command, args },
+        cleanup: () => {
+          try {
+            unlinkSync(tempFile);
+          } catch {}
+        },
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const runCandidate = (
+    command: SoundPlaybackCommand,
+    interrupt: boolean,
+    cleanup?: () => void,
+  ): Promise<CandidateOutcome> =>
     new Promise((resolve) => {
       let settled = false;
-      const finish = (ok: boolean) => {
+      const finish = (outcome: CandidateOutcome) => {
         if (settled) return;
         settled = true;
-        resolve(ok);
+        resolve(outcome);
       };
 
       let child: ChildProcess;
       try {
         child = spawnProcess(command.file, command.args, command.env);
       } catch {
-        finish(false);
+        try {
+          cleanup?.();
+        } catch {}
+        finish("failed");
         return;
       }
 
-      const entry = {
+      const entry: ActivePlaybackEntry = {
         child,
+        interrupted: false,
+        cleanup,
         timer: setTimeout(() => {
-          stopEntry(entry);
+          stopEntry(entry, false);
         }, MAX_PLAYBACK_MS),
       };
       entry.timer.unref?.();
       activeChildren.add(entry);
       if (interrupt) latestPreview = entry;
 
-      child.once("spawn", () => {
-        finish(true);
-      });
       child.once("error", () => {
-        clearTimeout(entry.timer);
-        activeChildren.delete(entry);
-        if (latestPreview === entry) latestPreview = null;
-        finish(false);
+        const wasInterrupted = entry.interrupted;
+        finishEntry(entry);
+        finish(wasInterrupted ? "interrupted" : "failed");
       });
-      child.once("exit", () => {
-        clearTimeout(entry.timer);
-        activeChildren.delete(entry);
-        if (latestPreview === entry) latestPreview = null;
-        finish(true);
+      child.once("exit", (code, signal) => {
+        const wasInterrupted = entry.interrupted;
+        finishEntry(entry);
+        if (wasInterrupted) {
+          finish("interrupted");
+        } else if (code === 0 && signal === null) {
+          finish("played");
+        } else {
+          finish("failed");
+        }
       });
     });
 
   return {
     supported,
+    resolvePlayableFile,
 
     async play(config, options = {}) {
       if (!supported) return false;
@@ -490,26 +635,24 @@ export function createNotificationSoundPlayer(
       const volume = normalizeNotificationSoundVolume(config.soundVolume);
       if (volume <= 0) return false;
 
-      let filePath: string | null = null;
-      if (isBuiltinNotificationSound(config.sound)) {
-        try {
-          filePath = ensureBuiltinSoundFile(deps.dataDir, config.sound);
-        } catch {
-          return false;
-        }
-      } else if (config.sound === "custom") {
-        filePath = validateCustomSoundFile(config.customSoundPath, deps.platform);
-      }
+      const filePath = resolvePlayableFile(config);
       if (filePath === null) return false;
 
       const interrupt = options.interrupt === true;
+      const myPreviewGen = interrupt ? ++previewGeneration : 0;
       if (interrupt && latestPreview !== null) {
-        stopEntry(latestPreview);
+        stopEntry(latestPreview, true);
       }
 
       const candidates = buildSoundPlaybackCommands(deps.platform, filePath, volume);
-      for (const candidate of candidates) {
-        if (await runCandidate(candidate, interrupt)) {
+      for (const rawCandidate of candidates) {
+        if (interrupt && myPreviewGen !== previewGeneration) {
+          return true;
+        }
+        const prepared = prepareScaledWavIfNeeded(rawCandidate, filePath, volume);
+        if (prepared === null) continue;
+        const outcome = await runCandidate(prepared.command, interrupt, prepared.cleanup);
+        if (outcome === "played" || outcome === "interrupted") {
           return true;
         }
       }
@@ -517,8 +660,9 @@ export function createNotificationSoundPlayer(
     },
 
     dispose() {
+      previewGeneration += 1;
       for (const entry of [...activeChildren]) {
-        stopEntry(entry);
+        stopEntry(entry, true);
       }
     },
   };

@@ -40,6 +40,8 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_throw_error(napi_env env, const char *co
 NAPI_EXTERN napi_status NAPI_CDECL napi_throw_type_error(
     napi_env env, const char *code, const char *msg);
 NAPI_EXTERN napi_status NAPI_CDECL napi_typeof(napi_env env, napi_value value, napi_valuetype *result);
+NAPI_EXTERN napi_status NAPI_CDECL napi_get_value_bool(
+    napi_env env, napi_value value, bool *result);
 NAPI_EXTERN napi_status NAPI_CDECL napi_get_value_string_utf8(
     napi_env env, napi_value value, char *buf, size_t bufsize, size_t *result);
 NAPI_EXTERN napi_status NAPI_CDECL napi_set_named_property(

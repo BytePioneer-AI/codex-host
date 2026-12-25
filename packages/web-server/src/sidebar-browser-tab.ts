@@ -40,7 +40,7 @@ import { SidebarDirectFrames, type SidebarDirectFrame } from "./sidebar-browser-
 import type { SidebarDirectSession } from "./sidebar-browser-direct.ts";
 import {
   BrowserDiagnosticsLog,
-  sanitizeTabArtifactSegment,
+  resolveTabArtifactsDirectory,
 } from "./sidebar-browser-diagnostics.ts";
 import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
 import {
@@ -182,7 +182,7 @@ export class SidebarBrowserTab {
     });
     this.artifactsDir =
       tabOptions.artifactsDirectory ??
-      join(tmpdir(), "codexhost-browser-artifacts", sanitizeTabArtifactSegment(key));
+      resolveTabArtifactsDirectory(join(tmpdir(), "codexhost-browser-artifacts"), key);
     this.pictureQuality = new SidebarBrowserQualitySelection(quality.format);
     this.editables = new SidebarBrowserEditables(
       () => {

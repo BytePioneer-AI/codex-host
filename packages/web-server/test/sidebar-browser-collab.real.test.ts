@@ -8,7 +8,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { WebSocket } from "ws";
 import {
@@ -28,6 +28,10 @@ import {
 import { RequestTrust } from "../src/request-trust.ts";
 import { SidebarBrowser } from "../src/sidebar-browser.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
+import {
+  resolveTabArtifactsDirectory,
+  sanitizeTabArtifactSegment,
+} from "../src/sidebar-browser-diagnostics.ts";
 import {
   registerSidebarBrowserCollabRpc,
   startSidebarBrowserBridge,
@@ -747,6 +751,26 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
       assert.equal(failRes.error.code, "FORWARD_FAILED");
       assert.equal(hubLocalHits, 0);
 
+      // Case 2b: Credentialed or special loopback variants must be rejected without touching Hub.
+      const bypassAttempts: Array<{ url: string; expectedCode: string }> = [
+        { url: `http://u:p@localhost:${hubPort}/app`, expectedCode: "INVALID_ARGUMENT" },
+        { url: `http://sub.localhost:${hubPort}/app`, expectedCode: "FORWARD_FAILED" },
+        { url: `http://127.0.0.2:${hubPort}/app`, expectedCode: "FORWARD_FAILED" },
+        { url: `http://0.0.0.0:${hubPort}/app`, expectedCode: "FORWARD_FAILED" },
+        { url: `http://[::1]:${hubPort}/app`, expectedCode: "FORWARD_FAILED" },
+      ];
+      for (const attempt of bypassAttempts) {
+        const res = await remoteController.execute({
+          callerThreadId: "thread-r5",
+          originHostId: "remote-peer:online-1",
+          command: "open",
+          params: { url: attempt.url, newTab: true },
+        });
+        assert.equal(res.ok, false, `Expected rejection for ${attempt.url}`);
+        assert.equal(res.error.code, attempt.expectedCode, `Unexpected code for ${attempt.url}`);
+      }
+      assert.equal(hubLocalHits, 0);
+
       // Case 3: Forward succeeds -> routes to forwarded port, restores displayUrl, Hub stays at 0 hits.
       forwardShouldFail = false;
       const okRes = await remoteController.execute({
@@ -1054,5 +1078,156 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
       await assert.rejects(() => stat(bridge.descriptorPath));
       await rm(bridgeDir, { recursive: true, force: true });
     }
+  });
+
+  it("security & isolation: run-code vm blocks host globals/escapes, enforces takeover 0-clicks, rejects client:, and tabKey '..' stays in artifactsRoot", async () => {
+    // 1. Artifact directory containment for traversal tabKeys.
+    const artifactsRoot = join(rootDir, "artifacts-boundary");
+    const resolvedRoot = resolve(artifactsRoot);
+    const requiredPrefix = `${resolvedRoot}${sep}`;
+    for (const trickyKey of ["..", ".", "../escape", "a..b", "collab:ok"]) {
+      const seg = sanitizeTabArtifactSegment(trickyKey);
+      assert.notEqual(seg, ".");
+      assert.notEqual(seg, "..");
+      assert.ok(!seg.includes(".."), `Segment must not contain '..': ${seg}`);
+      const resolvedDir = resolveTabArtifactsDirectory(artifactsRoot, trickyKey);
+      assert.ok(
+        resolvedDir.startsWith(requiredPrefix),
+        `Expected ${resolvedDir} to stay inside ${requiredPrefix}`,
+      );
+    }
+    const dotDotTab = browser.createOrGetTab("..", { collabTab: false, createdByAgent: true });
+    assert.ok(dotDotTab);
+    assert.ok(
+      resolve(dotDotTab.artifactsDirectory).startsWith(
+        `${resolve(join(rootDir, "artifacts"))}${sep}`,
+      ),
+    );
+    await browser.closeTab("..");
+
+    // 2. Open takeover fixture for VM sandbox + takeover zero-extra-click tests.
+    const opened = await controller.execute({
+      callerThreadId: "thread-sandbox",
+      agentLabel: "SandboxAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/takeover`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+    const tab = browser.getTab(tabKey)!;
+
+    // Unmanaged `client:` callerThreadId must be rejected for run-code.
+    const clientRejected = await controller.execute({
+      callerThreadId: "client:external-1",
+      command: "run-code",
+      params: { tabKey, code: "return await page.title();" },
+    });
+    assert.equal(clientRejected.ok, false);
+    assert.equal(clientRejected.error.code, "ACTION_FAILED");
+
+    // Host globals & prototype/constructor escape vectors must all fail inside node:vm.
+    const blockedPayloads = [
+      "return typeof process !== 'undefined' ? process.pid : (function(){ throw new Error('no-process'); })();",
+      "return require('node:fs');",
+      "return Buffer.from('x').toString();",
+      "return globalThis.process.env;",
+      "return ({}).constructor.constructor('return process')();",
+      "return page.constructor.constructor('return process')();",
+      "return page.click.constructor('return process')();",
+      "return page.locator('#submit-btn').page().context();",
+      "return page.mainFrame().page().context();",
+    ];
+    for (const payload of blockedPayloads) {
+      const res = await controller.execute({
+        callerThreadId: "thread-sandbox",
+        command: "run-code",
+        params: { tabKey, code: payload },
+      });
+      assert.equal(res.ok, false, `Expected sandbox to block payload: ${payload}`);
+      assert.equal(res.error.code, "ACTION_FAILED");
+    }
+
+    // run-code takeover: script catches first error and attempts a second click -> strictly 0 clicks!
+    const pendingCode = controller.execute({
+      callerThreadId: "thread-sandbox",
+      agentLabel: "SandboxAgent",
+      command: "run-code",
+      params: {
+        tabKey,
+        timeoutMs: 8_000,
+        code: `
+          try {
+            await page.locator('#submit-btn').click({ timeout: 6000 });
+          } catch {
+            // Even if script swallows abort error and tries another side effect, proxy must block it.
+            await page.locator('#step2-btn').click();
+          }
+        `,
+      },
+    });
+    await waitForCondition(() => tab.controlMode === "agent_driving");
+    tab.takeover("manual_button");
+
+    const codeTakeoverRes = await pendingCode;
+    assert.equal(codeTakeoverRes.ok, false);
+    assert.equal(codeTakeoverRes.error.code, "USER_TOOK_OVER");
+
+    await tab.currentPage!.evaluate(() => {
+      (document.getElementById("submit-btn") as HTMLButtonElement).disabled = false;
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    const counts = await tab.currentPage!.evaluate(() => ({
+      submit: (window as unknown as { __submitCount: number }).__submitCount,
+      step2: (window as unknown as { __step2Count: number }).__step2Count,
+    }));
+    assert.equal(counts.submit, 0);
+    assert.equal(counts.step2, 0);
+
+    // Handback + verify `run` unlocated `type` aborts mid-string without sending Enter on takeover.
+    tab.handback();
+    await tab.currentPage!.evaluate(() => {
+      const input = document.createElement("input");
+      input.id = "type-target";
+      document.body.appendChild(input);
+      input.focus();
+      (window as unknown as { __enterPressed: number }).__enterPressed = 0;
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter")
+          (window as unknown as { __enterPressed: number }).__enterPressed += 1;
+      });
+    });
+
+    const pendingType = controller.execute({
+      callerThreadId: "thread-sandbox",
+      agentLabel: "SandboxAgent",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [{ action: "type", text: "abcdefghijklmnop", delayMs: 80, submit: true }],
+      },
+    });
+    await waitForCondition(() => tab.controlMode === "agent_driving");
+    await new Promise((r) => setTimeout(r, 120));
+    tab.takeover("keyboard_input");
+
+    const typeRes = await pendingType;
+    assert.equal(typeRes.ok, false);
+    assert.equal(typeRes.error.code, "USER_TOOK_OVER");
+    await new Promise((r) => setTimeout(r, 300));
+    const typeOutcome = await tab.currentPage!.evaluate(() => ({
+      value: (document.getElementById("type-target") as HTMLInputElement).value,
+      enterPressed: (window as unknown as { __enterPressed: number }).__enterPressed,
+    }));
+    assert.ok(
+      typeOutcome.value.length < "abcdefghijklmnop".length,
+      `Expected typing to stop early on takeover, got "${typeOutcome.value}"`,
+    );
+    assert.equal(typeOutcome.enterPressed, 0);
+
+    await controller.execute({
+      callerThreadId: "thread-sandbox",
+      command: "close",
+      params: { tabKey },
+    });
   });
 });

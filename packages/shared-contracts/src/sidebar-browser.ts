@@ -9,6 +9,12 @@
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
 /** HTTP endpoint resolving whether a sidebar browser URL can be proxied/forwarded locally. */
 export const SIDEBAR_BROWSER_FORWARD_PATH = "/api/sidebar-browser/forward";
+/** Remote event pushing updated Agent-collaborative sidebar browser tab summaries to Web clients. */
+export const SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT = "codexhost/sidebar-browser/collab-changed";
+/** Remote RPC method listing active Agent-collaborative sidebar browser tabs on connect/reconnect. */
+export const SIDEBAR_BROWSER_COLLAB_LIST_METHOD = "codexhost/sidebar-browser/collab-list";
+/** Remote RPC method triggering takeover or handback on a collaborative sidebar browser tab. */
+export const SIDEBAR_BROWSER_CONTROL_METHOD = "codexhost/sidebar-browser/control";
 /** Query parameter naming the tab a connection attaches to. */
 export const SIDEBAR_BROWSER_TAB_PARAM = "tab";
 export const SIDEBAR_BROWSER_MAX_URL_LENGTH = 16 * 1024;

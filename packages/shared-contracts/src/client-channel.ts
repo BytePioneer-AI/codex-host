@@ -97,6 +97,7 @@ import {
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
 import {
+  SIDEBAR_BROWSER_CONTROL_METHOD,
   SIDEBAR_BROWSER_MAX_URL_LENGTH,
   type SidebarBrowserCollabTabSummary,
 } from "./sidebar-browser.js";
@@ -130,7 +131,7 @@ export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
 export const SIDEBAR_BROWSER_COLLAB_CHANGED_CAPABILITY = "sidebar-browser-collab-changed";
-export const SIDEBAR_BROWSER_CONTROL_METHOD = "codexhost/sidebar-browser/control";
+export { SIDEBAR_BROWSER_CONTROL_METHOD };
 
 export const sidebarBrowserControlModeSchema = z.enum(["idle", "agent_driving", "user_control"]);
 export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback"]);

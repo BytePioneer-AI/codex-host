@@ -65,6 +65,9 @@ final class SessionWebViewController: UIViewController {
     private var connectTask: Task<Void, Never>?
     private var fallbackPillTask: Task<Void, Never>?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var pendingRelayEvents: [String] = []
+    private weak var pendingRelayEventsWebView: WKWebView?
+    private var relayEventFlushScheduled = false
 
     private var isOnline = true
     private var bridgeMounted = false
@@ -657,8 +660,7 @@ final class SessionWebViewController: UIViewController {
                 self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
                     Task { @MainActor [weak self, weak webView] in
                         guard let self, let webView, self.webView === webView else { return }
-                        let script = NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: payloadJSON)
-                        webView.evaluateJavaScript(script, completionHandler: nil)
+                        self.enqueueRelayEvent(payloadJSON, for: webView)
                     }
                 }
             }
@@ -874,6 +876,34 @@ final class SessionWebViewController: UIViewController {
         useLightSystemBars = theme.lightSystemBars
         setNeedsStatusBarAppearanceUpdate()
         onThemeChange?(theme)
+    }
+
+    /// Coalesces relay events that land in the same main-queue turn into one `evaluateJavaScript`;
+    /// streaming replies arrive as many small frames, and each call is a WebContent round trip.
+    private func enqueueRelayEvent(_ payloadJSON: String, for webView: WKWebView) {
+        if pendingRelayEventsWebView !== webView {
+            pendingRelayEvents.removeAll()
+            pendingRelayEventsWebView = webView
+        }
+        pendingRelayEvents.append(payloadJSON)
+        guard !relayEventFlushScheduled else { return }
+        relayEventFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.flushRelayEvents()
+        }
+    }
+
+    private func flushRelayEvents() {
+        relayEventFlushScheduled = false
+        let events = pendingRelayEvents
+        let target = pendingRelayEventsWebView
+        pendingRelayEvents.removeAll()
+        pendingRelayEventsWebView = nil
+        guard !events.isEmpty, let target, webView === target else { return }
+        let script = events.count == 1
+            ? NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: events[0])
+            : NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: events)
+        target.evaluateJavaScript(script, completionHandler: nil)
     }
 
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {

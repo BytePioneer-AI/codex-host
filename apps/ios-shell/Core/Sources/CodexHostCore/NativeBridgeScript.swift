@@ -831,6 +831,13 @@ public enum NativeBridgeScript {
               }
             };
 
+            window.__codexhostDispatchRelayEvents = function (events) {
+              if (!Array.isArray(events)) return;
+              for (var i = 0; i < events.length; i++) {
+                try { window.__codexhostDispatchRelayEvent(events[i]); } catch (_e) {}
+              }
+            };
+
             var relayBridge = Object.freeze({
               version: 1,
               supportsPinnedIp: true,
@@ -982,6 +989,12 @@ public enum NativeBridgeScript {
 
     public static func makeRelayEventDispatchScript(payloadJSON: String) -> String {
         "window.__codexhostDispatchRelayEvent && window.__codexhostDispatchRelayEvent(\(payloadJSON));"
+    }
+
+    /// One script for every relay event that arrived in the same main-queue turn, so a burst of
+    /// WebSocket frames costs one WebContent round trip and one parse instead of one per frame.
+    public static func makeRelayEventBatchDispatchScript(payloadJSONs: [String]) -> String {
+        "window.__codexhostDispatchRelayEvents && window.__codexhostDispatchRelayEvents([\(payloadJSONs.joined(separator: ","))]);"
     }
 
     public static func makeVoiceRecorderEventDispatchScript(payloadJSON: String) -> String {

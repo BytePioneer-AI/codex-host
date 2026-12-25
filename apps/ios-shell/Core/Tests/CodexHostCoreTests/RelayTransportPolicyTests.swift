@@ -168,6 +168,13 @@ struct RelayTransportPolicyTests {
         #expect(scriptWithRelay.contains("sendWebSocketBinary"))
         #expect(scriptWithRelay.contains("closeWebSocket"))
         #expect(scriptWithRelay.contains("notifySessionReady"))
+        #expect(scriptWithRelay.contains("window.__codexhostDispatchRelayEvents = function"))
+
+        let batch = NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: [
+            #"{"type":"wsMessage","id":"a","kind":"text","data":"1"}"#,
+            #"{"type":"wsClose","id":"a","code":1000}"#,
+        ])
+        #expect(batch.hasSuffix(#"([{"type":"wsMessage","id":"a","kind":"text","data":"1"},{"type":"wsClose","id":"a","code":1000}]);"#))
     }
 
     @Test func persistsAndRestoresOfficialCatalogAcrossColdStartWithSevenDayTTL() throws {

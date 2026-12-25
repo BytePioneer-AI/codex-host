@@ -231,7 +231,7 @@ export async function startLocalDevServer({
   port = 8787,
   dataDir = null,
   allowDevAuth = true,
-  syncQuotaBytes = 20 * 1024 * 1024,
+  syncQuotaBytes = 100 * 1024 * 1024,
 } = {}) {
   const signingKeyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",

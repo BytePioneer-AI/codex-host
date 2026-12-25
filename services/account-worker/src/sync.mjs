@@ -2,7 +2,7 @@ import { sha256Hex } from "./crypto.mjs";
 import { getUserSyncStats } from "./db.mjs";
 import { jsonResponse, readBoundedBytes } from "./http.mjs";
 
-export const DEFAULT_SYNC_QUOTA_BYTES = 20 * 1024 * 1024;
+export const DEFAULT_SYNC_QUOTA_BYTES = 100 * 1024 * 1024;
 export const MAX_SYNC_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_SYNC_AVATAR_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_SYNC_MAX_OBJECTS = 100;

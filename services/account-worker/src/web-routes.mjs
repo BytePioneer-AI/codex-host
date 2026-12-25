@@ -3,7 +3,6 @@ import {
   approveOrDenyDeviceCode,
   deleteUserCascade,
   getDeviceCodeByUserCode,
-  getUserSyncUsage,
   normalizeUserCode,
 } from "./db.mjs";
 import {
@@ -22,7 +21,6 @@ import {
   renderErrorPage,
   renderLoginPage,
 } from "./pages.mjs";
-import { resolveSyncQuotaBytes } from "./sync.mjs";
 
 export async function handleHostedPageRoute({
   request,
@@ -132,10 +130,8 @@ export async function handleHostedPageRoute({
     if (!session) {
       return redirectResponse(`/login?next=/account&lang=${lang}`);
     }
-    const usedBytes = await getUserSyncUsage(db, session.user.id);
-    const quotaBytes = resolveSyncQuotaBytes(env);
     const confirmDelete = url.searchParams.get("confirm_delete") === "1";
-    return renderAccountPage({ url, lang, session, usedBytes, quotaBytes, confirmDelete });
+    return renderAccountPage({ url, lang, session, confirmDelete });
   }
 
   if (pathname === "/account/logout") {

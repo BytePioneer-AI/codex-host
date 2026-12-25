@@ -104,6 +104,10 @@
 "notifications.section.live_activities" = "灵动岛";
 "notifications.section.privacy" = "隐私";
 "notifications.section.system_and_test" = "系统与测试";
+"notifications.status.apns_error" = "APNs 注册失败：%@";
+"notifications.status.awaiting_token" = "正在等待苹果推送令牌…";
+"notifications.status.diagnostics" = "诊断信息：%@";
+"notifications.status.sync_error" = "同步到电脑失败：%@";
 "notifications.test.awaiting_token" = "请求已受理，等待设备令牌同步。";
 "notifications.test.error.disabled" = "请先开启任务通知。";
 "notifications.test.error.generic" = "测试通知发送失败。";

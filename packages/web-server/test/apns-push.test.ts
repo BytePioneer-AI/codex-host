@@ -18,7 +18,7 @@ import { FakeChChannel } from "./support/ch-channel.ts";
 
 const ALERT_TOKEN_A = "aa".repeat(32);
 const ALERT_TOKEN_B = "bb".repeat(32);
-const START_TOKEN_A = "cc".repeat(32);
+const START_TOKEN_A = "cc".repeat(160);
 const ACTIVITY_TOKEN_A = "dd".repeat(32);
 
 interface CapturedGatewayCall {

@@ -206,6 +206,12 @@ final class SessionWebViewController: UIViewController {
             webView.evaluateJavaScript(script, completionHandler: nil)
             return true
         }
+
+        pushManager.onSyncRegistrationNow = { [weak self] in
+            guard let self else { return }
+            let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
+            self.dispatchNotificationRegistration(payloadJSON, force: true)
+        }
     }
 
     private func dispatchNotificationRegistration(_ payloadJSON: String, force: Bool = false) {
@@ -213,9 +219,13 @@ final class SessionWebViewController: UIViewController {
         if !force && lastDispatchedRegistrationJSON == payloadJSON {
             return
         }
-        lastDispatchedRegistrationJSON = payloadJSON
         let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
+            guard let self, let webView, self.webView === webView, error == nil, (result as? Bool) == true else {
+                return
+            }
+            self.lastDispatchedRegistrationJSON = payloadJSON
+        }
     }
 
     private func deliverPendingNotificationClickIfReady() {
@@ -1442,6 +1452,10 @@ extension SessionWebViewController: WKScriptMessageHandler {
             let sent = (body["sent"] as? NSNumber)?.intValue ?? 0
             let reason = body["reason"] as? String
             pushManager.handleTestResult(ok: ok, sent: sent, reason: reason)
+        case "reportRegistrationSync":
+            let ok = body["ok"] as? Bool ?? false
+            let reason = body["reason"] as? String
+            pushManager.handleRegistrationSyncResult(ok: ok, reason: reason)
         case "updateForegroundState":
             let effectiveHostId = activeRelayV2?.hostId ?? hostID.uuidString
             pushManager.handleForegroundStateUpdate(
@@ -1613,6 +1627,10 @@ extension SessionWebViewController: WKNavigationDelegate {
         if pageFinishedAtMs == nil {
             pageFinishedAtMs = Self.monotonicNowMs()
         }
+        dispatchNotificationRegistration(
+            pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
+            force: true
+        )
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

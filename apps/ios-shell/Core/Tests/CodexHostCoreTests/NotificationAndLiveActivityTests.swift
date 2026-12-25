@@ -452,6 +452,7 @@ struct NotificationAndLiveActivityTests {
         #expect(script.contains("onRegistrationChange"))
         #expect(script.contains("onTestRequest"))
         #expect(script.contains("reportTestResult"))
+        #expect(script.contains("reportRegistrationSync"))
         #expect(script.contains("onNotificationClick"))
         #expect(script.contains("updateForegroundState"))
         #expect(script.contains("__codexhostDispatchNotificationEvent"))
@@ -464,6 +465,7 @@ struct NotificationAndLiveActivityTests {
         )
         #expect(dispatchReg.contains("__codexhostDispatchNotificationEvent"))
         #expect(dispatchReg.contains(#"type:"registration""#))
+        #expect(dispatchReg.contains("return true;"))
 
         let dispatchTest = NativeBridgeScript.makeNotificationTestRequestDispatchScript(deviceId: "dev-1")
         #expect(dispatchTest.contains(#"type:"testRequest""#))

@@ -215,6 +215,7 @@ export function startMobileNotificationsBridge(
   let registrationSeq = 0;
   let lastSyncedSeq = 0;
   let syncInFlight = false;
+  let activeSyncPromise: Promise<void> | undefined;
   let pendingSyncForce = false;
   let pendingSyncQueued = false;
   let wasConnected = connection.getSnapshot() === "connected";
@@ -248,6 +249,7 @@ export function startMobileNotificationsBridge(
         });
     const finish = (): void => {
       syncInFlight = false;
+      activeSyncPromise = undefined;
       if (disposed) return;
       if (pendingSyncQueued) {
         const nextForce = pendingSyncForce;
@@ -258,15 +260,24 @@ export function startMobileNotificationsBridge(
         syncRegistration(true);
       }
     };
-    void run.then(
+    activeSyncPromise = run.then(
       () => {
-        if (!disposed && seq > lastSyncedSeq) {
-          lastSyncedSeq = seq;
+        if (!disposed) {
+          if (seq > lastSyncedSeq) {
+            lastSyncedSeq = seq;
+          }
+          bridge.reportRegistrationSync?.({ ok: true });
         }
         finish();
       },
-      () => {
+      (error: unknown) => {
         // Leave `lastSyncedSeq` behind `registrationSeq` so the next reconnect retries.
+        if (!disposed) {
+          bridge.reportRegistrationSync?.({
+            ok: false,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
         finish();
       },
     );
@@ -299,24 +310,32 @@ export function startMobileNotificationsBridge(
 
   const unsubscribeTest = bridge.onTestRequest((req) => {
     if (disposed) return;
-    void api.test(req.deviceId).then(
-      (result) => {
-        if (disposed) return;
-        bridge.reportTestResult({
-          ok: result.sent > 0,
-          sent: result.sent,
-          ...(result.reason === undefined ? {} : { reason: result.reason }),
-        });
-      },
-      (error: unknown) => {
-        if (disposed) return;
-        bridge.reportTestResult({
-          ok: false,
-          sent: 0,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      },
-    );
+    const runTest = (): void => {
+      if (disposed) return;
+      void api.test(req.deviceId).then(
+        (result) => {
+          if (disposed) return;
+          bridge.reportTestResult({
+            ok: result.sent > 0,
+            sent: result.sent,
+            ...(result.reason === undefined ? {} : { reason: result.reason }),
+          });
+        },
+        (error: unknown) => {
+          if (disposed) return;
+          bridge.reportTestResult({
+            ok: false,
+            sent: 0,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+    };
+    if (activeSyncPromise !== undefined) {
+      void activeSyncPromise.finally(runTest);
+    } else {
+      runTest();
+    }
   });
 
   const unsubscribeClick = bridge.onNotificationClick((payload) => {

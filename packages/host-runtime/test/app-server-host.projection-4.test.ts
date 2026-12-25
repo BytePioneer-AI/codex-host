@@ -1779,7 +1779,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it("replays the latest plan on reopen only for a Harness whose plan persists", async () => {
+  it("replays a completed Turn's plan on reopen only for a Harness whose plan persists", async () => {
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
     const fixture = createFixture({
@@ -1861,7 +1861,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it("replays the active Claude Turn's live plan when the Thread is reopened mid-Turn", async () => {
+  it.each([true, false])("replays live plans (persistent=%s)", async (persistent) => {
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
     const fixture = createFixture({
       externalAdapters: new Map<ExternalHarnessId, FakeHarnessAdapter>([
@@ -1872,7 +1872,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     const firstTurnId = await startPiTurn(fixture, threadId, 2);
     const session = claudeAdapter.sessions[0];
     if (!session) throw new Error("Fake Claude Session was not opened");
-    session.capabilities.persistentPlan = true;
+    session.capabilities.persistentPlan = persistent;
     await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", firstTurnId));
     session.completeItem(
       session.startToolExecution("Todo", { todos: [{ content: "Plan", status: "pending" }] }),
@@ -1883,6 +1883,9 @@ describe("AppServerHost HarnessAdapter projection", () => {
 
     const activeTurnId = await startPiTurn(fixture, threadId, 3);
     await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", activeTurnId));
+    expect((await fixture.host.clientSnapshot(threadId)).turnPlan).toEqual(
+      persistent ? { turnId: firstTurnId, plan: [{ step: "Plan", status: "pending" }] } : undefined,
+    );
     session.completeItem(session.startToolExecution("Todo", { todos: [] }), {
       status: "succeeded",
     });
@@ -1891,6 +1894,10 @@ describe("AppServerHost HarnessAdapter projection", () => {
         method(message, "turn/plan/updated") &&
         (message.params as JsonObject).turnId === activeTurnId,
     );
+    expect((await fixture.host.clientSnapshot(threadId)).turnPlan).toEqual({
+      turnId: activeTurnId,
+      plan: [],
+    });
 
     writeRequest(fixture.desktopInput, { id: 4, method: "thread/resume", params: { threadId } });
     const response = await fixture.collector.waitFor((message) => requestId(message, 4));

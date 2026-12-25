@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { loadClaudeSdk } from "./claude-sdk.js";
 import type {
@@ -21,7 +21,7 @@ import {
 import { projectClaudeAccountUsage } from "./account-usage.js";
 import { isValidApprovalToolName, parseApprovalRequest } from "./approval-request.js";
 
-import { resolveClaudeCodeExecutable, withNodeRuntimeOnPath } from "./command.js";
+import { resolveClaudeCodeExecutable, spawnClaudeCli, withNodeRuntimeOnPath } from "./command.js";
 import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
   mergeClaudeModelPickerOptions,
@@ -1574,11 +1574,10 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
 
   #spawn(options: SpawnOptions): ChildProcessWithoutNullStreams {
     if (this.#closing) throw new Error("Claude SDK transport is closing");
-    const child = spawn(options.command, options.args, {
+    const child = spawnClaudeCli(options.command, options.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,
-      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
     });
@@ -1742,11 +1741,10 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   }
 
   #spawn(options: SpawnOptions): ChildProcessWithoutNullStreams {
-    const child = spawn(options.command, options.args, {
+    const child = spawnClaudeCli(options.command, options.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,
-      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     child.stderr.on("data", (chunk: Buffer | string) => {

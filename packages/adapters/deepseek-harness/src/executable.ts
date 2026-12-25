@@ -353,7 +353,7 @@ export function resolveDeepSeekCommand(
           "/opt/homebrew/bin",
           "/usr/local/bin",
         ],
-        windows: [VERSION_MANAGER_ROOTS],
+        windows: [VERSION_MANAGER_ROOTS, "${APPDATA}/npm"],
       },
     },
     { environment },

@@ -54,9 +54,13 @@ const MAX_BODY_CHARS = 500;
 const MAX_TAG_CHARS = 512;
 const MAX_SESSION_ID_CHARS = 512;
 const MAX_ROOM_ID_CHARS = 512;
+const MAX_EVENT_ID_CHARS = 128;
+const EVENT_ID_PATTERN = /^[\x21-\x7e]{1,128}$/u;
 export const RATE_LIMIT_WINDOW_MS = 5_000;
 export const RATE_LIMIT_MAX_SENDS = 10;
 export const SAME_TAG_WINDOW_MS = 1_000;
+export const EVENT_ID_DEDUP_WINDOW_MS = 60_000;
+export const EVENT_ID_DEDUP_MAX_ENTRIES = 256;
 const MAX_RETAINED_NOTIFICATIONS = 32;
 
 export interface NotificationRecord {
@@ -70,6 +74,7 @@ export interface NotificationRecord {
 export interface SanitizedNotification {
   title: string;
   body: string;
+  eventId?: string;
   tag: string | null;
   sessionId: string | null;
   roomId: string | null;
@@ -159,6 +164,13 @@ function optionalText(value: unknown, maxChars: number): string | null {
   return truncated.length > 0 ? truncated : null;
 }
 
+function optionalEventId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_EVENT_ID_CHARS) return undefined;
+  return EVENT_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
 export function sanitizeNotificationPayload(
   payload: NotificationSendPayload,
 ): SanitizedNotification | null {
@@ -166,9 +178,11 @@ export function sanitizeNotificationPayload(
     typeof payload?.title === "string" ? truncateChars(payload.title, MAX_TITLE_CHARS) : "";
   const body = typeof payload?.body === "string" ? truncateChars(payload.body, MAX_BODY_CHARS) : "";
   if (title.length === 0 && body.length === 0) return null;
+  const eventId = optionalEventId(payload.eventId);
   return {
     title,
     body,
+    ...(eventId !== undefined ? { eventId } : {}),
     tag: optionalText(payload.tag, MAX_TAG_CHARS),
     sessionId: optionalText(payload.sessionId, MAX_SESSION_ID_CHARS),
     roomId: optionalText(payload.roomId, MAX_ROOM_ID_CHARS),
@@ -200,6 +214,7 @@ export class NotificationState {
   private badgeCount = 0;
   private readonly recentSends: number[] = [];
   private readonly lastSendByTag = new Map<string, number>();
+  private readonly recentEventIds = new Map<string, number>();
 
   constructor(
     record: Pick<NotificationRecord, "enabled" | "mode"> & Partial<NotificationSoundConfig>,
@@ -315,10 +330,15 @@ export class NotificationState {
   }
 
   /**
-   * Allows at most 10 banners per rolling 5 s window and drops repeats of the
-   * same tag within 1 s. Never allows a banner while banners are disabled.
+   * Allows at most 10 banners per rolling 5 s window, drops repeats of the same
+   * tag within 1 s, and suppresses duplicate `eventId` deliveries within 60 s.
+   * Never allows a banner while banners are disabled.
    */
-  tryAcquireSendSlot(nowMs: number, tag: string | null = null): boolean {
+  tryAcquireSendSlot(
+    nowMs: number,
+    tag: string | null = null,
+    eventId: string | null = null,
+  ): boolean {
     if (!this.bannerEnabled) return false;
     while (this.recentSends.length > 0 && nowMs - this.recentSends[0]! >= RATE_LIMIT_WINDOW_MS) {
       this.recentSends.shift();
@@ -326,10 +346,22 @@ export class NotificationState {
     for (const [key, at] of this.lastSendByTag) {
       if (nowMs - at >= SAME_TAG_WINDOW_MS) this.lastSendByTag.delete(key);
     }
+    for (const [key, at] of this.recentEventIds) {
+      if (nowMs - at >= EVENT_ID_DEDUP_WINDOW_MS) this.recentEventIds.delete(key);
+    }
+    if (eventId !== null && this.recentEventIds.has(eventId)) return false;
     if (this.recentSends.length >= RATE_LIMIT_MAX_SENDS) return false;
     if (tag !== null && this.lastSendByTag.has(tag)) return false;
     this.recentSends.push(nowMs);
     if (tag !== null) this.lastSendByTag.set(tag, nowMs);
+    if (eventId !== null) {
+      this.recentEventIds.set(eventId, nowMs);
+      while (this.recentEventIds.size > EVENT_ID_DEDUP_MAX_ENTRIES) {
+        const oldest = this.recentEventIds.keys().next().value;
+        if (oldest === undefined) break;
+        this.recentEventIds.delete(oldest);
+      }
+    }
     return true;
   }
 }
@@ -697,7 +729,7 @@ export function createNotificationController(
       const previewBadge = state.badgeEnabled && payload.kind === "test";
       if (!state.bannerEnabled && !previewBadge) return false;
       if ((await queryPermission()) !== "granted") return false;
-      const allowed = state.tryAcquireSendSlot(now(), sanitized.tag);
+      const allowed = state.tryAcquireSendSlot(now(), sanitized.tag, sanitized.eventId ?? null);
       if (!allowed && !previewBadge) return false;
       if (allowed) {
         const soundSnapshot = state.soundConfig();
@@ -732,6 +764,10 @@ export function createNotificationController(
       const click = pendingClick;
       pendingClick = null;
       return click;
+    },
+
+    hasPendingClick() {
+      return pendingClick !== null;
     },
 
     dispose() {

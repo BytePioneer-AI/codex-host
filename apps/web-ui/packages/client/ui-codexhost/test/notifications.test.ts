@@ -15,8 +15,10 @@ import {
   vapidKeysMatch,
 } from "../src/client/notifications.ts";
 import {
+  buildShellNotificationPayload,
   getShellNotificationBridge,
   isNativeShell,
+  watchShellNotificationHandoff,
   type ShellNotificationBridge,
   type ShellNotificationPermission,
   type ShellNotificationState,
@@ -89,6 +91,86 @@ describe("shell-notifications carrier detection", () => {
     expect(
       getShellNotificationBridge(fakeBrowserWindow({ __codexhostNotifications: bridge })),
     ).toBe(bridge);
+  });
+
+  it("forwards optional eventId in notification payloads and signals handoff when connected", async () => {
+    expect(
+      buildShellNotificationPayload({
+        kind: "turn",
+        title: "Done",
+        body: "Reply ready",
+        eventId: "0123456789abcdef0123456789abcdef",
+        tag: "s1",
+        sessionId: "s1",
+      }),
+    ).toEqual({
+      kind: "turn",
+      title: "Done",
+      body: "Reply ready",
+      eventId: "0123456789abcdef0123456789abcdef",
+      tag: "s1",
+      sessionId: "s1",
+    });
+
+    expect(
+      buildShellNotificationPayload({
+        kind: "turn",
+        title: "Done",
+        body: "Reply ready",
+      }),
+    ).toEqual({
+      kind: "turn",
+      title: "Done",
+      body: "Reply ready",
+    });
+
+    // Legacy shells without notifyReady degrade into a no-op.
+    const listeners = new Set<() => void>();
+    let state: string | undefined = "connecting";
+    const connection = {
+      getSnapshot: () => state,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const emitState = (next: string | undefined) => {
+      state = next;
+      for (const listener of [...listeners]) listener();
+    };
+
+    const legacyStop = watchShellNotificationHandoff({}, connection);
+    expect(listeners.size).toBe(0);
+    legacyStop();
+
+    // Modern shells notify on each transition into "connected" (including initial "connected") and swallow rejections.
+    const notifyReady = vi.fn(async () => {
+      throw new Error("old shell");
+    });
+    const stop = watchShellNotificationHandoff({ notifyReady }, connection);
+    expect(notifyReady).not.toHaveBeenCalled();
+
+    emitState("connected");
+    emitState("connected");
+    expect(notifyReady).toHaveBeenCalledTimes(1);
+
+    emitState("reconnecting");
+    emitState("connected");
+    expect(notifyReady).toHaveBeenCalledTimes(2);
+
+    stop();
+    emitState("disconnected");
+    emitState("connected");
+    expect(notifyReady).toHaveBeenCalledTimes(2);
+
+    // Immediate handoff when already connected at mount.
+    const notifyReadyImmediate = vi.fn(async () => undefined);
+    const stopImmediate = watchShellNotificationHandoff(
+      { notifyReady: notifyReadyImmediate },
+      connection,
+    );
+    expect(notifyReadyImmediate).toHaveBeenCalledTimes(1);
+    stopImmediate();
   });
 });
 

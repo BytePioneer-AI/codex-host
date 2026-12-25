@@ -38,6 +38,7 @@ export interface ShellNotificationState {
 export interface ShellNotificationPayload {
   readonly title: string;
   readonly body: string;
+  readonly eventId?: string;
   readonly tag?: string;
   readonly sessionId?: string;
   readonly roomId?: string;
@@ -64,6 +65,8 @@ export interface ShellNotificationBridge {
   pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
   setBadgeCount?(count: number): Promise<boolean>;
+  /** Signals the desktop shell that live Web notification delivery is connected and ready for handoff. */
+  notifyReady?(): Promise<void>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;
   openSystemSettings?: () => Promise<void>;
 }
@@ -264,4 +267,48 @@ export function listenServiceWorkerSessionOpen(
   };
   navigator.serviceWorker.addEventListener("message", onMessage);
   return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+}
+
+export function buildShellNotificationPayload(message: {
+  readonly kind: string;
+  readonly title: string;
+  readonly body: string;
+  readonly eventId?: string;
+  readonly tag?: string;
+  readonly sessionId?: string;
+  readonly roomId?: string;
+}): ShellNotificationPayload {
+  return {
+    kind: message.kind,
+    title: message.title,
+    body: message.body,
+    ...(message.eventId === undefined ? {} : { eventId: message.eventId }),
+    ...(message.tag === undefined ? {} : { tag: message.tag }),
+    ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+    ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
+  };
+}
+
+/**
+ * Notifies the desktop shell whenever the Host connection enters `"connected"`, allowing
+ * any main-process hibernation notification stream to hand off without losing events.
+ */
+export function watchShellNotificationHandoff(
+  bridge: Pick<ShellNotificationBridge, "notifyReady">,
+  connection: {
+    getSnapshot(): string | undefined;
+    subscribe(listener: () => void): () => void;
+  },
+): () => void {
+  if (typeof bridge.notifyReady !== "function") return () => {};
+  let wasConnected = false;
+  const sync = (): void => {
+    const connected = connection.getSnapshot() === "connected";
+    if (connected && !wasConnected) {
+      void bridge.notifyReady?.().catch(() => undefined);
+    }
+    wasConnected = connected;
+  };
+  sync();
+  return connection.subscribe(sync);
 }

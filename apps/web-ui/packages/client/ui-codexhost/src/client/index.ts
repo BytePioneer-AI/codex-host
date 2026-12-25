@@ -242,12 +242,14 @@ import {
   type ShellBadgeSource,
 } from "./shell-badge.ts";
 import {
+  buildShellNotificationPayload,
   createAndroidNotificationBridge,
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,
   listenServiceWorkerSessionOpen,
+  watchShellNotificationHandoff,
   type AndroidNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
@@ -2518,18 +2520,19 @@ export function apply(ctx: ClientContext): void {
             recordShellBadgeNotification(message.sessionId);
             if (state.permission !== "granted") return;
             await shellNotifications
-              .send({
-                kind: message.kind,
-                title: message.title,
-                body: message.body,
-                ...(message.tag === undefined ? {} : { tag: message.tag }),
-                ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-                ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              })
+              .send(buildShellNotificationPayload(message))
               .catch(() => undefined);
           })();
         }),
       "ui-codexhost: shell notifications delivery",
+    );
+    ctx.effect(
+      () =>
+        watchShellNotificationHandoff(
+          shellNotifications,
+          (ctx.get("connection") as ConnectionHandle).state,
+        ),
+      "ui-codexhost: shell notification stream handoff",
     );
     ctx.effect(
       () => shellNotifications.onClick(openNotification),

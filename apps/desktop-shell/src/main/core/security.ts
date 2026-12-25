@@ -101,6 +101,7 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   notification_pick_sound_file: HOME_WEB_MAIN_ONLY,
   notification_set_badge_count: HOME_WEB_MAIN_ONLY,
   notification_send: HOME_WEB_MAIN_ONLY,
+  notification_stream_handoff: HOME_WEB_MAIN_ONLY,
   notification_open_settings: HOME_WEB_MAIN_ONLY,
   download_start: HOME_WEB_MAIN_ONLY,
   download_cancel: HOME_WEB_MAIN_ONLY,

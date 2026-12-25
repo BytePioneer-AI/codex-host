@@ -245,6 +245,7 @@ describe("three-tier origin IPC permission matrix", () => {
     "notification_pick_sound_file",
     "notification_set_badge_count",
     "notification_send",
+    "notification_stream_handoff",
     "notification_open_settings",
     "download_start",
     "download_cancel",

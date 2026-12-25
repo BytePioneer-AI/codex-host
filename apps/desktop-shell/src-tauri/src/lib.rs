@@ -789,6 +789,19 @@ pub(crate) fn desktop_shell_user_agent() -> String {
     } else {
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"
     };
+    // ProseMirror detects Chromium from the UA to handle IME composition in WebView2.
+    #[cfg(target_os = "windows")]
+    let base = {
+        let mut ua = base.to_owned();
+        match tauri::webview_version() {
+            Ok(version) => {
+                let major = version.split('.').next().unwrap_or_default();
+                ua.push_str(&format!(" Chrome/{major}.0.0.0 Safari/537.36"));
+            }
+            Err(error) => eprintln!("CodexHost: could not read WebView2 version: {error}"),
+        }
+        ua
+    };
     format!("{base} CodexHostShell/{}", env!("CARGO_PKG_VERSION"))
 }
 
@@ -3336,7 +3349,12 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert!(ua.contains("Macintosh"));
         #[cfg(target_os = "windows")]
-        assert!(ua.contains("Windows NT"));
+        {
+            assert!(ua.contains("Windows NT"));
+            let version = tauri::webview_version().expect("WebView2 runtime");
+            let major = version.split('.').next().unwrap().parse::<u32>().unwrap();
+            assert!(ua.contains(&format!(" Chrome/{major}.0.0.0 Safari/537.36 ")));
+        }
         #[cfg(target_os = "linux")]
         assert!(ua.contains("Linux"));
     }

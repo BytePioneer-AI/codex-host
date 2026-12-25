@@ -12,7 +12,11 @@ export interface SessionMenuGroupLayout {
   id: "core" | "openWith" | "moveTo" | "copyReference" | "lifecycle";
   /** Locale key of the submenu parent label; omitted for plain inline groups. */
   titleKey?: "menu.group.openWith" | "menu.group.moveTo" | "menu.group.copyReference";
-  /** Whether the group draws a hairline above itself while visible. */
+  /**
+   * Whether the group belongs to a hairline-separated segment. Plain inline
+   * groups draw their own line; secondary submenu groups mark the segment
+   * boundary, which the owner renders on the first visible secondary group.
+   */
   separatorBefore?: boolean;
   /** Built-in entry ids in display order. */
   items: readonly string[];
@@ -33,6 +37,7 @@ export const SESSION_MENU_GROUPS: readonly SessionMenuGroupLayout[] = [
   {
     id: "moveTo",
     titleKey: "menu.group.moveTo",
+    separatorBefore: true,
     items: [
       "codexhost.detach-thread-parent",
       "move-to-project",
@@ -45,6 +50,7 @@ export const SESSION_MENU_GROUPS: readonly SessionMenuGroupLayout[] = [
   {
     id: "copyReference",
     titleKey: "menu.group.copyReference",
+    separatorBefore: true,
     items: [
       "copy-session-link",
       "codexhost.copy-conversation-markdown",

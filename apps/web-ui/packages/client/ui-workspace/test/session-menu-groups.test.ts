@@ -145,4 +145,66 @@ describe("SessionMenuContent", () => {
     ]);
     expect(host.querySelectorAll('button[aria-haspopup="menu"]').length).toBe(2);
   });
+
+  const renderWithVisible = async (visibleIds: readonly string[]) => {
+    const visible = new Set(visibleIds);
+    const renderSlot = ((
+      _key: string,
+      _owner: unknown,
+      opts?: { only?: string; exclude?: readonly string[] },
+    ) =>
+      opts?.only !== undefined && visible.has(opts.only)
+        ? row(opts.only)
+        : null) as unknown as SessionMenuContentProps["renderSlot"];
+    const t = ((key: string) =>
+      ({
+        "menu.group.openWith": "Open with",
+        "menu.group.moveTo": "Move to",
+        "menu.group.copyReference": "Copy & reference",
+      })[key] ?? key) as unknown as SessionMenuContentProps["t"];
+    await act(async () => {
+      root.render(
+        createElement(SessionMenuContent, {
+          sessionId: "s1" as never,
+          displayTitle: "Session",
+          threadTreeChild: false,
+          renderSlot,
+          menuOpenState: [true, () => {}] as const,
+          t,
+        }),
+      );
+    });
+    const groupRoot = (label: string) => {
+      const button = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+      ).find((candidate) => candidate.textContent === label);
+      return button?.closest("[data-menu-submenu-id]") ?? null;
+    };
+    return { groupRoot };
+  };
+
+  it("moves the core/secondary hairline onto the first visible secondary group without duplicates", async () => {
+    // ui-codexhost absent: "Open with" has no rows, "Move to" carries the hairline after core.
+    const first = await renderWithVisible(["pin", "move-to-project", "move-to-section"]);
+    const moveRoot = first.groupRoot("Move to");
+    expect(moveRoot?.querySelector(':scope > [role="separator"]')).not.toBeNull();
+    expect(host.querySelectorAll('[role="separator"]').length).toBe(1);
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    const second = await renderWithVisible([
+      "pin",
+      "codexhost.open-in-split-pane",
+      "codexhost.open-in-new-window",
+      "move-to-project",
+      "move-to-section",
+    ]);
+    const openWithRoot = second.groupRoot("Open with");
+    const moveToRoot = second.groupRoot("Move to");
+    expect(openWithRoot?.querySelector(':scope > [role="separator"]')).not.toBeNull();
+    expect(moveToRoot?.querySelector(':scope > [role="separator"]')).toBeNull();
+    expect(host.querySelectorAll('[role="separator"]').length).toBe(1);
+  });
 });

@@ -15,6 +15,8 @@ export interface MenuContextValue {
   dense: boolean;
   /** Set by the keyboard handler before opening a submenu; the card consumes it to focus its first row. */
   focusRequestRef: MutableRefObject<string | null>;
+  /** Submenu id whose parent row is receiving focus from a close-and-return; its onFocus skips reopening once. */
+  suppressSubmenuFocusRef: MutableRefObject<string | null>;
   /** Register a mounted component submenu so the primary card skips its scroll clip until it unregisters. */
   registerComponentSubmenu: () => () => void;
   /** Post-selection focus return owned by the menu. */

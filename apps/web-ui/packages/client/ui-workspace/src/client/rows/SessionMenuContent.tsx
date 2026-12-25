@@ -4,7 +4,7 @@
  * Every entry still renders through its own `sidebar.workspaces.session.menu.item`
  * registration, so visibility rules, shortcuts, and plugin actions are unchanged.
  */
-import { Fragment } from "react";
+import { Fragment, useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import {
   IconCompareSplitOutlineRegular,
@@ -75,8 +75,23 @@ export function SessionMenuContent({
       {renderSlot(SESSION_MENU_SLOT, owner, { hookContext: menuOpenState, only: id })}
     </Fragment>
   );
+  const [visibleGroups, setVisibleGroups] = useState<Readonly<Record<string, boolean>>>({});
+  const handleGroupVisibility = useCallback((id: string, visible: boolean) => {
+    setVisibleGroups((previous) => {
+      if ((previous[id] === true) === visible) return previous;
+      return { ...previous, [id]: visible };
+    });
+  }, []);
+  // The core/secondary hairline belongs to the first secondary group that has visible rows.
+  const leadingSecondaryId =
+    SESSION_MENU_GROUPS.find(
+      (group) => group.titleKey !== undefined && visibleGroups[group.id] === true,
+    )?.id ?? null;
   const renderGroup = (group: (typeof SESSION_MENU_GROUPS)[number]) => {
-    const separatorBefore = group.separatorBefore === true;
+    const separatorBefore =
+      group.titleKey === undefined
+        ? group.separatorBefore === true
+        : group.id === leadingSecondaryId;
     const children =
       group.id === "copyReference"
         ? [
@@ -101,6 +116,9 @@ export function SessionMenuContent({
         label={t(group.titleKey)}
         icon={GROUP_ICONS[group.id]}
         separatorBefore={separatorBefore}
+        onVisibilityChange={(visible) => {
+          handleGroupVisibility(group.id, visible);
+        }}
       >
         {children}
       </MenuSubmenu>

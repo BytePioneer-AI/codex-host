@@ -464,6 +464,28 @@ export function Menu({
   openSubmenuIdRef.current = openSubmenuId;
   /** Keyboard-opened submenu the card should focus the first row of once mounted. */
   const focusRequestRef = useRef<string | null>(null);
+  /** Submenu id whose parent row is receiving focus from a close-and-return; consumed once. */
+  const suppressSubmenuFocusRef = useRef<string | null>(null);
+  /**
+   * Close-and-return focus for submenu parents (data and component paths):
+   * focus the parent row while suppressing the onFocus reopen it would cause,
+   * clearing the marker again when focus did not fire (e.g. already focused).
+   */
+  const focusSubmenuParent = (list: HTMLElement, submenuId: string): void => {
+    let target: HTMLButtonElement | null = null;
+    for (const button of list.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')) {
+      if (
+        button.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") === submenuId
+      ) {
+        target = button;
+        break;
+      }
+    }
+    if (target === null) return;
+    suppressSubmenuFocusRef.current = submenuId;
+    target.focus();
+    if (suppressSubmenuFocusRef.current === submenuId) suppressSubmenuFocusRef.current = null;
+  };
   const [componentSubmenuCount, setComponentSubmenuCount] = useState(0);
   const registerComponentSubmenu = useCallback(() => {
     setComponentSubmenuCount((count) => count + 1);
@@ -655,6 +677,7 @@ export function Menu({
   useEffect(() => {
     if (!open) {
       if (openSubmenuIdRef.current !== null) setOpenSubmenuId(null);
+      suppressSubmenuFocusRef.current = null;
       walkIndex.current = null;
       return;
     }
@@ -703,19 +726,7 @@ export function Menu({
           const submenuId = openSubmenuIdRef.current;
           setOpenSubmenuId(null);
           const list = listRef.current;
-          if (list !== null) {
-            for (const button of list.querySelectorAll<HTMLButtonElement>(
-              'button[aria-haspopup="menu"]',
-            )) {
-              if (
-                button.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") ===
-                submenuId
-              ) {
-                button.focus();
-                break;
-              }
-            }
-          }
+          if (list !== null) focusSubmenuParent(list, submenuId);
           return;
         }
         // Closing hands the keyboard back when the menu had it — and, as this
@@ -782,19 +793,7 @@ export function Menu({
               submenuCard.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") ??
               openSubmenuIdRef.current;
             setOpenSubmenuId(null);
-            if (submenuId !== null) {
-              for (const button of list.querySelectorAll<HTMLButtonElement>(
-                'button[aria-haspopup="menu"]',
-              )) {
-                if (
-                  button.closest("[data-menu-submenu-id]")?.getAttribute("data-menu-submenu-id") ===
-                  submenuId
-                ) {
-                  button.focus();
-                  break;
-                }
-              }
-            }
+            if (submenuId !== null) focusSubmenuParent(list, submenuId);
             return;
           }
           if (
@@ -974,6 +973,10 @@ export function Menu({
           onFocus={
             hasSub && !phoneView
               ? () => {
+                  if (suppressSubmenuFocusRef.current === entry.id) {
+                    suppressSubmenuFocusRef.current = null;
+                    return;
+                  }
                   setOpenSubmenuId(entry.id);
                 }
               : undefined
@@ -1061,6 +1064,7 @@ export function Menu({
     compact,
     dense,
     focusRequestRef,
+    suppressSubmenuFocusRef,
     registerComponentSubmenu,
     onAfterSelect: refocusAfterSelection,
   };

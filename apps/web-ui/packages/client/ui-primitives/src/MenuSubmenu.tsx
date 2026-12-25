@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import clsx from "clsx";
 import { IconChevronRightOutlineRegular } from "./icons/index.tsx";
 import { MenuSurface } from "./MenuSurface.tsx";
@@ -104,6 +104,8 @@ export interface MenuSubmenuProps {
    * row or card (for plain grouped sections that still hide when empty).
    */
   inline?: boolean;
+  /** Notifies when the group switches between hidden (0 visible rows) and visible. */
+  onVisibilityChange?: ((visible: boolean) => void) | undefined;
   /** Child menu rows (`MenuItemButton` or any `role="menuitem"` row); may return null. */
   children: ReactNode;
 }
@@ -130,6 +132,7 @@ export function MenuSubmenu({
   separatorBefore = false,
   id: explicitId,
   inline = false,
+  onVisibilityChange,
   children,
 }: MenuSubmenuProps) {
   const context = useMenuContext();
@@ -139,6 +142,8 @@ export function MenuSubmenu({
   const id = explicitId ?? `menu-submenu-${generatedId}`;
   const phoneView = context?.phoneView ?? false;
   const [mode, setMode] = useState<SubmenuMode>("hidden");
+  const onVisibilityChangeRef = useRef(onVisibilityChange);
+  onVisibilityChangeRef.current = onVisibilityChange;
   const rowsRef = useRef<HTMLDivElement>(null);
   const itemWrapRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -164,6 +169,11 @@ export function MenuSubmenu({
     observer.observe(rows, { childList: true, subtree: true, attributes: true });
     return () => observer.disconnect();
   }, [mode, showCard]);
+
+  const visible = mode !== "hidden";
+  useLayoutEffect(() => {
+    onVisibilityChangeRef.current?.(visible);
+  }, [visible]);
 
   // Primary card scroll clip would crop the side card, so its presence lifts it.
   const registerComponentSubmenu = context?.registerComponentSubmenu;
@@ -248,12 +258,18 @@ export function MenuSubmenu({
 
   const compact = context?.compact ?? false;
   const dense = context?.dense ?? false;
-  const cardStyle =
-    phoneView || placement === null
-      ? phoneView
-        ? undefined
-        : { visibility: "hidden" as const, left: 0, top: -SUBMENU_EDGE_OFFSET }
-      : { left: placement.left, top: placement.top };
+  const cardStyle: CSSProperties | undefined = phoneView
+    ? showCard
+      ? undefined
+      : { display: "none" }
+    : {
+        // Clear the old data-submenu upward rule's bottom so inline top is the only constraint.
+        bottom: "auto",
+        ...(showCard ? {} : { display: "none" }),
+        ...(placement === null
+          ? { visibility: "hidden" as const, left: 0, top: -SUBMENU_EDGE_OFFSET }
+          : { left: placement.left, top: placement.top }),
+      };
 
   return (
     <div
@@ -286,6 +302,11 @@ export function MenuSubmenu({
           phoneView
             ? undefined
             : () => {
+                const current = contextRef.current;
+                if (current?.suppressSubmenuFocusRef.current === id) {
+                  current.suppressSubmenuFocusRef.current = null;
+                  return;
+                }
                 // Pointer focus (a click) toggles on click instead of opening first.
                 if (!pointerModality()) openSubmenu();
               }
@@ -304,45 +325,39 @@ export function MenuSubmenu({
           aria-hidden="true"
         />
       </button>
-      {!showCard && (
-        <MenuSubmenuItemContext.Provider value={true}>
-          <div ref={rowsRef} style={{ display: "none" }} data-menu-submenu-collapsed="">
-            {children}
-          </div>
-        </MenuSubmenuItemContext.Provider>
-      )}
-      {showCard && (
-        <MenuSurface
-          ref={cardRef}
-          compact={compact}
-          animateSide={phoneView ? undefined : placement?.side === "left" ? "left" : "right"}
-          animateAlign={phoneView ? undefined : "start"}
-          leaving={phoneView ? false : leaving}
-          className={clsx(css.submenu, dense && css.denseList, compact && css.compactList)}
-          data-menu-submenu-card=""
-          data-menu-submenu-component=""
-          data-side={placement?.side}
-          role="menu"
-          style={cardStyle}
-          onPointerOver={(event) => event.stopPropagation()}
-          onPointerMove={(event) => event.stopPropagation()}
-          onMouseEnter={cancelClose}
+      {/* The card stays mounted while closed so stateful slot rows keep their instance. */}
+      <MenuSurface
+        ref={cardRef}
+        compact={compact}
+        animateSide={phoneView ? undefined : placement?.side === "left" ? "left" : "right"}
+        animateAlign={phoneView ? undefined : "start"}
+        leaving={phoneView ? false : leaving}
+        className={clsx(css.submenu, dense && css.denseList, compact && css.compactList)}
+        data-menu-submenu-card=""
+        data-menu-submenu-component=""
+        data-menu-submenu-collapsed={showCard ? undefined : ""}
+        data-side={placement?.side}
+        role="menu"
+        aria-hidden={showCard ? undefined : true}
+        style={cardStyle}
+        onPointerOver={(event) => event.stopPropagation()}
+        onPointerMove={(event) => event.stopPropagation()}
+        onMouseEnter={cancelClose}
+      >
+        <SlidingListHighlight
+          className={css.submenuRows}
+          role="presentation"
+          itemSelector={SUBMENU_ITEM_SLIDE_SELECTOR}
+          indicatorClassName={css.slideIndicator}
+          disabled={phoneView || leaving}
         >
-          <SlidingListHighlight
-            className={css.submenuRows}
-            role="presentation"
-            itemSelector={SUBMENU_ITEM_SLIDE_SELECTOR}
-            indicatorClassName={css.slideIndicator}
-            disabled={phoneView || leaving}
-          >
-            <MenuSubmenuItemContext.Provider value={true}>
-              <div ref={rowsRef} style={{ display: "contents" }}>
-                {children}
-              </div>
-            </MenuSubmenuItemContext.Provider>
-          </SlidingListHighlight>
-        </MenuSurface>
-      )}
+          <MenuSubmenuItemContext.Provider value={true}>
+            <div ref={rowsRef} style={{ display: "contents" }}>
+              {children}
+            </div>
+          </MenuSubmenuItemContext.Provider>
+        </SlidingListHighlight>
+      </MenuSurface>
     </div>
   );
 }

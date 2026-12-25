@@ -21,9 +21,17 @@ describe("slash-commands", () => {
       for (const catalog of [
         KIMI_DEFAULT_COMMAND_CATALOG,
         buildKimiCommandCatalog([...KIMI_DEFAULT_COMMANDS]),
+        buildKimiCommandCatalog([
+          {
+            name: "compact",
+            description: "Compact the conversation context",
+            input: { hint: "<optional custom summarization instructions>" },
+          },
+        ]),
       ]) {
         const compact = catalog.commands.find((command) => command.id === "compact");
         if (!compact) throw new Error("Missing default compact command");
+        expect(localizeHarnessPresentation(compact, "es").label).toBe("Compactar contexto");
         expect(localizeHarnessPresentation(compact, "zh-CN")).toEqual({
           label: "压缩上下文",
           description: "压缩当前对话上下文",

@@ -45,7 +45,8 @@ export function buildKimiCommandCatalog(
       // the same name but different wording/input retains its own semantics.
       ...(cleanId === KIMI_COMPACT_COMMAND.name &&
       rawDesc === KIMI_COMPACT_COMMAND.description &&
-      command.input?.hint === KIMI_COMPACT_COMMAND.input?.hint
+      (command.input?.hint === KIMI_COMPACT_COMMAND.input?.hint ||
+        command.input?.hint === "<optional custom summarization instructions>")
         ? {
             localizations: COMPACT_COMMAND_LABELS.localizations,
           }

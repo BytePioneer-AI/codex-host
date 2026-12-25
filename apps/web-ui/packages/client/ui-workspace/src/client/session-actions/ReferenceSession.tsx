@@ -4,6 +4,7 @@ import {
   IconLinkOutlineRegular,
   MenuItemButton,
   usePhoneSidebar,
+  usePhoneSidebarOpen,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ReferenceSessionInjected, SessionMenuItemProps } from "../contract/slots.ts";
 
@@ -12,7 +13,8 @@ const noSubscription = () => () => {};
 
 export function ReferenceSessionMenuItem(props: SessionMenuItemProps<ReferenceSessionInjected>) {
   const sidebar = usePhoneSidebar();
-  if (sidebar !== null && !sidebar.open) return null;
+  const sidebarOpen = usePhoneSidebarOpen();
+  if (sidebar !== null && !sidebarOpen) return null;
   return (
     <DraftReferenceSessionMenuItem key={props.sessionId} {...props} closeDrawer={sidebar?.close} />
   );

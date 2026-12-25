@@ -18,11 +18,13 @@ import css from "./PhoneSidebarView.module.css";
 const PhoneSidebarContext = createContext<{
   target: HTMLElement | null;
   backLabel: string;
-  open: boolean;
+  readonly open: boolean;
   close: () => void;
   enterView: () => () => void;
   returnFocus: MutableRefObject<HTMLElement | null>;
 } | null>(null);
+
+const PhoneSidebarOpenContext = createContext(false);
 
 export function PhoneSidebarProvider({
   target,
@@ -40,15 +42,43 @@ export function PhoneSidebarProvider({
   children: ReactNode;
 }) {
   const returnFocus = useRef<HTMLElement | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  // Keep the handle object stable across drawer open/close transitions so
+  // static consumers (SidebarRoot, WorkspaceBrowser, Tooltip) do not re-render
+  // on the animation launch frame. Callers that need reactive open state use
+  // `usePhoneSidebarOpen()`.
   const value = useMemo(
-    () => (target === null ? null : { target, backLabel, open, close, enterView, returnFocus }),
-    [target, backLabel, open, close, enterView],
+    () =>
+      target === null
+        ? null
+        : {
+            target,
+            backLabel,
+            get open() {
+              return openRef.current;
+            },
+            close,
+            enterView,
+            returnFocus,
+          },
+    [target, backLabel, close, enterView],
   );
-  return <PhoneSidebarContext.Provider value={value}>{children}</PhoneSidebarContext.Provider>;
+  return (
+    <PhoneSidebarContext.Provider value={value}>
+      <PhoneSidebarOpenContext.Provider value={target !== null && open}>
+        {children}
+      </PhoneSidebarOpenContext.Provider>
+    </PhoneSidebarContext.Provider>
+  );
 }
 
 export function usePhoneSidebar() {
   return useContext(PhoneSidebarContext);
+}
+
+export function usePhoneSidebarOpen() {
+  return useContext(PhoneSidebarOpenContext);
 }
 
 /** Reuses the owner's close/pending contract and the standard focus lifetime. */
@@ -69,6 +99,7 @@ export function PhoneSidebarView({
   onKeyDownCapture?: React.KeyboardEventHandler<HTMLDivElement> | undefined;
 }) {
   const sidebar = usePhoneSidebar();
+  const drawerOpen = usePhoneSidebarOpen();
   const view = useRef<HTMLDivElement>(null);
   const target = sidebar?.target;
   const enterView = sidebar?.enterView;
@@ -107,15 +138,15 @@ export function PhoneSidebarView({
       });
     };
   }, [target, returnFocus]);
-  useModalLayer(view, sidebar?.open === true, onBack);
+  useModalLayer(view, drawerOpen, onBack);
   const back = useRef(onBack);
   back.current = onBack;
-  const wasDrawerOpen = useRef(sidebar?.open === true);
+  const wasDrawerOpen = useRef(drawerOpen);
   useEffect(() => {
-    const closed = wasDrawerOpen.current && sidebar?.open === false;
-    wasDrawerOpen.current = sidebar?.open === true;
+    const closed = wasDrawerOpen.current && !drawerOpen;
+    wasDrawerOpen.current = drawerOpen;
     if (closed) back.current();
-  }, [sidebar?.open]);
+  }, [drawerOpen]);
   if (sidebar?.target == null) return null;
   const content = (
     <>

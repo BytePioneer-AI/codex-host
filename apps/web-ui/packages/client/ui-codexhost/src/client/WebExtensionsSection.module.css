@@ -205,8 +205,13 @@
 
 .searchInput:focus {
   box-shadow:
-    0 0 0 1px var(--dsw-alias-state-business-primary),
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+    inset 0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(
+        in srgb,
+        var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 16%,
+        transparent
+      );
 }
 
 .searchClear {

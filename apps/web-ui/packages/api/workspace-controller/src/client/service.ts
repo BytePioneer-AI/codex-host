@@ -5,6 +5,8 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RemoteFailure, RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
+  WorkspaceArchiveSessionRequest,
+  WorkspaceArchiveValue,
   WorkspaceCreateThreadSectionValue,
   WorkspaceDeleteThreadSectionValue,
   WorkspaceReorderPinnedSessionRequest,
@@ -87,14 +89,16 @@ export interface IWorkspaces {
   /**
    * Archive a Session from Workspace grouping surfaces.
    * @param sessionId - Session to archive.
-   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing;
+   *   `scope: "tree"` archives the delegation tree in one write.
+   * @returns the Host archive set; `failedSessionIds` names the descendants a tree archive left unarchived.
    * @throws {WorkspaceArchiveError} when the Host refuses; without `stopActivity` a Session with
    *   running work fails as `workspace/session-active`, its details naming what runs.
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
-  ): Promise<void>;
+    options?: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope">,
+  ): Promise<WorkspaceArchiveValue>;
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
@@ -196,10 +200,11 @@ export class WorkspaceController extends Service implements IWorkspaces {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
-  ): Promise<void> {
+    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope"> = {},
+  ): Promise<WorkspaceArchiveValue> {
     const result = await this.model.archiveSession(sessionId, options);
     if (!result.ok) throw new WorkspaceArchiveError(result.error);
+    return result.value;
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {

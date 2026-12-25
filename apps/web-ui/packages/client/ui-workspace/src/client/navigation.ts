@@ -185,12 +185,14 @@ export interface UiWorkspace {
   /**
    * Archive a Session and clear it when it is the current selection.
    * @param sessionId - Session to archive.
-   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of
+   *   refusing; `scope: "tree"` archives the delegation tree in one write.
+   * @returns the Host archive set; `failedSessionIds` names the descendants a tree archive left unarchived.
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
-  ): Promise<void>;
+    options?: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" },
+  ): Promise<Awaited<ReturnType<IWorkspaces["archiveSession"]>>>;
   /**
    * Unarchive a Session, restoring it to its recorded Workspace position.
    * @param sessionId - Session to unarchive.
@@ -1243,10 +1245,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
-  ): Promise<void> {
-    await this.workspaces.archiveSession(sessionId, options);
+    options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
+  ): Promise<Awaited<ReturnType<IWorkspaces["archiveSession"]>>> {
+    const value = await this.workspaces.archiveSession(sessionId, options);
     if (this.mainReference?.sessionId === sessionId) this.startSession();
+    return value;
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {

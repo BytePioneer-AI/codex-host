@@ -720,6 +720,11 @@ describe("shared external Threads", () => {
         stockCodexPath: "/unused",
         arguments: [],
         externalOnly: true,
+        environment: {
+          HOME: sharedDir,
+          CODEX_HOME: path.join(sharedDir, "codex"),
+          CODEXHOST_DATA_DIR: sharedDir,
+        },
         mappingStore: sharedStore,
         closeMappingStoreOnExit: false,
         desktopInput: inprocOwner.input,

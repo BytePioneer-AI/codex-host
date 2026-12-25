@@ -599,7 +599,7 @@ class BrokerConnection {
 
 class BrokeredHarnessSession implements HarnessSession {
   readonly readBackgroundWork?: () => Promise<boolean>;
-  readonly stopBackgroundWork?: () => Promise<HarnessResult<void>>;
+  stopBackgroundWork?: () => Promise<HarnessResult<void>>;
   readonly readAccountCredits?: () => Promise<AccountCreditsSnapshot | null>;
   readonly harnessId: HarnessId;
   readonly outputs: AsyncIterable<HarnessOutput>;
@@ -629,35 +629,7 @@ class BrokeredHarnessSession implements HarnessSession {
       this.readBackgroundWork = async () =>
         (await this.#request("session.readBackgroundWork", {})) !== false;
     }
-    if (metadata.stopBackgroundWork) {
-      this.stopBackgroundWork = async () => {
-        if (this.#closed) {
-          return {
-            ok: false,
-            error: unavailable("Aqua Harness broker Session is closed", false),
-          };
-        }
-        if (!this.#metadata.stopBackgroundWork) {
-          return {
-            ok: false,
-            error: {
-              code: "unsupported",
-              message: "Harness Session does not support stopping background work",
-              retryable: false,
-              stage: "harnessBroker",
-            },
-          };
-        }
-        try {
-          return parseHarnessResult<void>(await this.#request("session.stopBackgroundWork", {}));
-        } catch (error) {
-          return {
-            ok: false,
-            error: unavailable(error instanceof Error ? error.message : String(error)),
-          };
-        }
-      };
-    }
+    this.#syncStopBackgroundWork();
     if (metadata.readAccountCredits) {
       this.readAccountCredits = async () =>
         accountCreditsSnapshotSchema
@@ -910,6 +882,7 @@ class BrokeredHarnessSession implements HarnessSession {
     previous.unregister(this.sessionId);
     this.#connection = connection;
     this.#metadata = metadata;
+    this.#syncStopBackgroundWork();
     this.#state = structuredClone(metadata.initialState);
     connection.register(this);
     this.#faulted = false;
@@ -918,6 +891,40 @@ class BrokeredHarnessSession implements HarnessSession {
       event: { type: "session.state.changed", state: structuredClone(this.#state) },
     });
     return { ok: true, value: undefined };
+  }
+
+  #syncStopBackgroundWork(): void {
+    if (!this.#metadata.stopBackgroundWork) {
+      delete this.stopBackgroundWork;
+      return;
+    }
+    this.stopBackgroundWork ??= async () => {
+      if (this.#closed) {
+        return {
+          ok: false,
+          error: unavailable("Aqua Harness broker Session is closed", false),
+        };
+      }
+      if (!this.#metadata.stopBackgroundWork) {
+        return {
+          ok: false,
+          error: {
+            code: "unsupported",
+            message: "Harness Session does not support stopping background work",
+            retryable: false,
+            stage: "harnessBroker",
+          },
+        };
+      }
+      try {
+        return parseHarnessResult<void>(await this.#request("session.stopBackgroundWork", {}));
+      } catch (error) {
+        return {
+          ok: false,
+          error: unavailable(error instanceof Error ? error.message : String(error)),
+        };
+      }
+    };
   }
 
   #request(

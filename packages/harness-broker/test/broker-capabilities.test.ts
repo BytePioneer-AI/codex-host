@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, it, vi } from "vitest";
-import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { BrokeredHarnessAdapter, startHarnessBrokerServer } from "../src/index.js";
 import * as framing from "../src/framing.js";
@@ -60,8 +60,6 @@ it.each([false, true])(
       process.platform === "win32"
         ? `\\\\.\\pipe\\cx-stop-bg-${randomUUID()}`
         : path.join(root, "b.sock");
-    const native = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
-    const originalOpen = native.open.bind(native);
     const stopBackgroundWork = vi
       .fn()
       .mockResolvedValueOnce({ ok: true, value: undefined })
@@ -69,23 +67,46 @@ it.each([false, true])(
         ok: false,
         error: { code: "nativeFailure", message: "kill failed", retryable: true },
       });
-    let openedCount = 0;
-    vi.spyOn(native, "open").mockImplementation(async (input) => {
-      const opened = await originalOpen(input);
-      if (!opened.ok) return opened;
-      openedCount += 1;
-      if (openedCount === 1) {
-        Object.assign(opened.value, { stopBackgroundWork });
-      }
-      return opened;
-    });
+    let firstSessionId: string | undefined;
+    const createNative = () => {
+      const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+      const originalOpen = adapter.open.bind(adapter);
+      vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+        if (input.kind === "resume") {
+          const resumed = new FakeHarnessSession(
+            adapter.harnessId,
+            adapter.catalog,
+            undefined,
+            input.nativeRef,
+            { turns: [] },
+            true,
+            root,
+          );
+          if (input.nativeRef.nativeSessionId === firstSessionId) {
+            Object.assign(resumed, { stopBackgroundWork });
+          }
+          adapter.sessions.push(resumed);
+          return { ok: true, value: resumed };
+        }
+        const opened = await originalOpen(input);
+        if (!opened.ok) return opened;
+        const sessionId = opened.value.initialState.nativeRef?.nativeSessionId;
+        if (firstSessionId === undefined && input.kind === "create") firstSessionId = sessionId;
+        if (sessionId && sessionId === firstSessionId) {
+          Object.assign(opened.value, { stopBackgroundWork });
+        }
+        return opened;
+      });
+      return adapter;
+    };
+    let advertiseStop = brokerAdvertises;
     const write = framing.writeBrokerFrame;
     const frames = vi
       .spyOn(framing, "writeBrokerFrame")
       .mockImplementation((socket, value) =>
         write(
           socket,
-          brokerAdvertises
+          advertiseStop
             ? value
             : JSON.parse(
                 JSON.stringify(value, (key, field) =>
@@ -94,7 +115,11 @@ it.each([false, true])(
               ),
         ),
       );
-    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    let server = await startHarnessBrokerServer({
+      descriptorPath,
+      socketPath,
+      adapter: createNative(),
+    });
     const broker = new BrokeredHarnessAdapter({ harnessId: "claude-code", descriptorPath });
     try {
       const first = await broker.open({ kind: "create", cwd: root });
@@ -127,6 +152,32 @@ it.each([false, true])(
           expect.anything(),
           expect.objectContaining({ method: "session.stopBackgroundWork" }),
         );
+        // Rolling upgrade: recovering onto a newer broker installs stopBackgroundWork.
+        await server.close();
+        advertiseStop = true;
+        server = await startHarnessBrokerServer({
+          descriptorPath,
+          socketPath,
+          adapter: createNative(),
+        });
+        await expect(first.value.readSnapshot()).resolves.toMatchObject({ ok: true });
+        expect(first.value.stopBackgroundWork).toBeTypeOf("function");
+        await expect(first.value.stopBackgroundWork?.()).resolves.toEqual({
+          ok: true,
+          value: undefined,
+        });
+        expect(stopBackgroundWork).toHaveBeenCalledTimes(1);
+        // Downgrade recovery removes the optional method again.
+        await server.close();
+        advertiseStop = false;
+        server = await startHarnessBrokerServer({
+          descriptorPath,
+          socketPath,
+          adapter: createNative(),
+        });
+        await expect(first.value.readSnapshot()).resolves.toMatchObject({ ok: true });
+        expect(first.value.stopBackgroundWork).toBeUndefined();
+        expect("stopBackgroundWork" in first.value).toBe(false);
         await first.value.close();
       }
       await second.value.close();

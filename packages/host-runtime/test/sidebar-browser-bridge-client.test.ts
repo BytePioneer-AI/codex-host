@@ -18,6 +18,7 @@ import {
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import type { DelegationControlApi } from "../src/delegation-types.js";
+import { externalClientRouter } from "../src/external-client-routes.js";
 import {
   SIDEBAR_BROWSER_CONTROL_ROUTE,
   SidebarBrowserBridgeClientError,
@@ -440,5 +441,76 @@ describe("sidebar-browser-bridge-client", () => {
       expect((error as SidebarBrowserBridgeClientError).code).toBe("USER_TOOK_OVER");
       expect((error as SidebarBrowserBridgeClientError).details).toEqual({ completedSteps: 1 });
     }
+  });
+
+  it("blocks run-code for external client:* callers and prevents untrusted body.originHostId overrides", async () => {
+    const dataDir = await makeTempDir("ch-sb-sec-");
+    const bridgeToken = randomBytes(32).toString("hex");
+    const received: SidebarBrowserBridgeRequest[] = [];
+    const bridge = await startMockBridgeServer(async (req) => {
+      received.push(req);
+      return { body: { ok: true, value: { tabs: [] } } };
+    });
+    await writeBridgeDescriptor(dataDir, { endpoint: bridge.endpoint, token: bridgeToken });
+
+    // 1) externalClientRouter rejects run-code even for dispatch-scoped external clients
+    const router = externalClientRouter({
+      api: {} as DelegationControlApi,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+    const fakeCall = {
+      client: "local-cli",
+      scope: "dispatch" as const,
+      response: {
+        writableEnded: false,
+        once: () => undefined,
+        off: () => undefined,
+      },
+    } as never;
+    await expect(
+      router(fakeCall, SIDEBAR_BROWSER_CONTROL_ROUTE, {
+        command: "run-code",
+        params: { code: "return await page.title();" },
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    // 2) routeSidebarBrowserControlRequest also rejects run-code for external-client auth directly
+    await expect(
+      routeSidebarBrowserControlRequest({
+        body: { command: "run-code", params: { code: "return 1;" } },
+        callerAuth: { kind: "external-client", client: "automation-bot" },
+        dataDirectory: dataDir,
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(received).toHaveLength(0);
+
+    // 3) Untrusted body.originHostId cannot override trusted runtime metadata or local origin
+    await routeSidebarBrowserControlRequest({
+      api: {
+        resolveThreadMetadata: async () => ({
+          harnessDisplayName: "Claude Code",
+          originHostId: "remote-peer:trusted-peer",
+        }),
+      },
+      body: {
+        command: "tabs",
+        originHostId: "remote-peer:spoofed-peer",
+        params: {},
+      },
+      callerAuth: { kind: "agent", boundThreadId: "ext-trusted-1" },
+      dataDirectory: dataDir,
+    });
+    expect(received[0]?.originHostId).toBe("remote-peer:trusted-peer");
+
+    await routeSidebarBrowserControlRequest({
+      body: {
+        command: "tabs",
+        originHostId: "remote-peer:spoofed-peer",
+        params: {},
+      },
+      callerAuth: { kind: "external-client", client: "local-cli" },
+      dataDirectory: dataDir,
+    });
+    expect(received[1]?.originHostId).toBe("local");
   });
 });

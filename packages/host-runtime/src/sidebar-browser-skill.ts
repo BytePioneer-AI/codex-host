@@ -53,7 +53,7 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 
 ## Mandatory Error & Takeover Rules
 
-- **\`[ERRORS DETECTED]\` (\`observations.hasErrors === true\`)**: Stop and investigate immediately using \`browser console\` / \`browser network\`. Never report a bare success or blindly retry a failing form submit.
+- **\`[ERRORS DETECTED]\` (\`observation.hasErrors === true\`)**: Stop and investigate immediately using \`browser console\` / \`browser network\`. Never report a bare success or blindly retry a failing form submit.
 - **\`USER_TOOK_OVER\` or \`USER_IN_CONTROL\`**: The user has taken direct control of the shared browser. Stop sending browser actions immediately and report to or wait for the user.
 - **\`STALE_AFTER_HANDOFF\`**: After the user hands control back, previous refs are invalidated. Run \`browser snapshot\` before issuing new actions.
 - **\`TAB_CLOSED\`**: The bound tab was closed. Never assume another tab is bound; inspect with \`browser tabs\` or open a new tab explicitly.

@@ -208,6 +208,11 @@ const handlers = {
   ),
 };
 
+const CLIENT_CHANNEL_PROMPT_TRIGGER_METHODS: ReadonlySet<string> = new Set([
+  GROUPS_CREATE_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+]);
+
 export function isGroupMethod(method: string): method is keyof typeof handlers {
   return Object.hasOwn(handlers, method);
 }
@@ -219,9 +224,10 @@ export async function handleGroupRoomRequest(
 ) {
   const { method } = request;
   if (!isGroupMethod(method)) return rpcError(request, -32601, "Unknown Group Room method");
+  const marksClientRoom = origin === "client" && CLIENT_CHANNEL_PROMPT_TRIGGER_METHODS.has(method);
   try {
     if (
-      origin === "client" &&
+      marksClientRoom &&
       request.params &&
       typeof request.params === "object" &&
       !Array.isArray(request.params) &&
@@ -231,7 +237,7 @@ export async function handleGroupRoomRequest(
     }
     const result = await handlers[method](groups, request.params ?? {});
     if (
-      origin === "client" &&
+      marksClientRoom &&
       result &&
       typeof result === "object" &&
       !Array.isArray(result) &&

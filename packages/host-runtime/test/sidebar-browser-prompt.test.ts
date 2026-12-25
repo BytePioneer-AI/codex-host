@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  GROUPS_CREATE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
   hostThreadIdSchema,
   type GroupMember,
   type GroupMessage,
@@ -9,8 +13,10 @@ import {
 import { prepareClientNativeThreadStart } from "../src/client-channel-host.js";
 import { withoutInjectedText } from "../src/external-thread-side-chat.js";
 import { packGroupContextWithImages } from "../src/group-context-packer.js";
+import { handleGroupRoomRequest, type GroupRoomRpc } from "../src/group-room-requests.js";
 import {
   formatSidebarBrowserPrompt,
+  isGroupClientChannelRoom,
   markGroupClientChannelRoom,
   mergeDeveloperInstructionsWithSidebarBrowserPrompt,
   prepareExternalTurnInjection,
@@ -280,13 +286,101 @@ describe("sidebar-browser-prompt", () => {
     const packedWithoutPrompt = packGroupContextWithImages(room, member, [msg]);
     expect(packedWithoutPrompt.context).not.toContain("codexhost-browser");
 
-    // Subsequent wake (lastRosterVersion > 0) does not re-inject rulesBlock
+    // Subsequent wake (lastRosterVersion > 0) does not re-inject even when forceRules is true after compaction
     const packedSecondWake = packGroupContextWithImages(
       room,
       { ...member, lastRosterVersion: 1 },
       [msg],
-      { sidebarBrowserPrompt: clientPrompt },
+      { sidebarBrowserPrompt: clientPrompt, forceRules: true },
     );
+    expect(packedSecondWake.context).toContain("Public group chat:");
     expect(packedSecondWake.context).not.toContain("codexhost-browser");
+  });
+
+  it("marks Group Rooms only on ClientChannel write/trigger requests (never read-only) and fails closed on delegation lookup errors", async () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    const createdRoomId = "22222222-2222-4222-8222-222222222222";
+    const fakeGroups = {
+      get: async () => ({ room: { roomId }, messages: [], hasMore: false }),
+      read: async () => ({ messages: [], hasMore: false }),
+      post: async () => ({ message: { seq: 1 }, awakenedMemberIds: [] }),
+      create: async () => ({ room: { roomId: createdRoomId } }),
+    } as unknown as GroupRoomRpc;
+
+    // Read-only ClientChannel requests must NEVER mark the room
+    await handleGroupRoomRequest(
+      { id: "c1", method: GROUPS_GET_METHOD, params: { roomId } },
+      fakeGroups,
+      "client",
+    );
+    await handleGroupRoomRequest(
+      { id: "c2", method: GROUPS_READ_MESSAGES_METHOD, params: { roomId } },
+      fakeGroups,
+      "client",
+    );
+    expect(isGroupClientChannelRoom(fakeGroups, roomId)).toBe(false);
+
+    // Desktop create/post must NEVER mark the room
+    await handleGroupRoomRequest(
+      { id: "d1", method: GROUPS_POST_MESSAGE_METHOD, params: { roomId, content: "hi" } },
+      fakeGroups,
+      "desktop",
+    );
+    expect(isGroupClientChannelRoom(fakeGroups, roomId)).toBe(false);
+
+    // ClientChannel post and create DO mark the room
+    await handleGroupRoomRequest(
+      { id: "c3", method: GROUPS_POST_MESSAGE_METHOD, params: { roomId, content: "hi" } },
+      fakeGroups,
+      "client",
+    );
+    expect(isGroupClientChannelRoom(fakeGroups, roomId)).toBe(true);
+
+    const createReply = await handleGroupRoomRequest(
+      {
+        id: "c4",
+        method: GROUPS_CREATE_METHOD,
+        params: {
+          title: "QA",
+          members: [],
+        },
+      },
+      fakeGroups,
+      "client",
+    );
+    expect("result" in createReply).toBe(true);
+    expect(isGroupClientChannelRoom(fakeGroups, createdRoomId)).toBe(true);
+
+    // Fail-closed: delegation parent lookup error skips injection for both external turns and group wakes
+    const threadId = hostThreadIdSchema.parse("ext-fail-closed-1");
+    const externalFailClosed = await prepareExternalTurnInjection({
+      stored: { turnMappings: [], injectedTurnPrefixes: [] } as never,
+      text: "Inspect page",
+      hideInput: false,
+      origin: "client",
+      threadId,
+      threadTurnsLength: 0,
+      hasDelegationParent: async () => {
+        throw new Error("store unavailable");
+      },
+      environment: { CODEXHOST_DATA_DIR: "/tmp/ch-fail-closed" },
+    });
+    expect(externalFailClosed.text).toBe("Inspect page");
+    expect(externalFailClosed.prefix).toBeUndefined();
+
+    const groupFailClosed = await resolveGroupMemberSidebarBrowserPrompt(
+      fakeGroups,
+      roomId,
+      { threadId },
+      {
+        store: {
+          getDelegationByChild: async () => {
+            throw new Error("store unavailable");
+          },
+        },
+        dataDir: "/tmp/ch-fail-closed",
+      },
+    );
+    expect(groupFailClosed).toBeUndefined();
   });
 });

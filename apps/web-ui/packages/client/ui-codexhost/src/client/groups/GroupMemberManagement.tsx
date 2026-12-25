@@ -45,10 +45,13 @@ import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore } from "./store.ts";
+import type { MemberOrder } from "./group-members.ts";
+import { SortableMemberList } from "./SortableMemberList.tsx";
 import css from "./GroupMemberManagement.module.css";
 
 export interface GroupMemberManagementProps {
   readonly room: GroupRoom;
+  readonly memberOrder: MemberOrder;
   readonly members: readonly GroupMember[];
   readonly effectiveLeaderMemberId?: string | undefined;
   readonly sessionList: SessionListState;
@@ -233,6 +236,7 @@ function normalizePathCompare(p: string | undefined): string {
 
 export function GroupMemberManagement({
   room,
+  memberOrder,
   members,
   effectiveLeaderMemberId,
   sessionList,
@@ -566,21 +570,29 @@ export function GroupMemberManagement({
       {members.length === 0 ? (
         <div className={css.emptyState}>{t("settings.members.empty")}</div>
       ) : (
-        <div className={css.list} role="list">
-          {configState === "error" && globalError !== null && (
-            <div className={css.globalError} role="alert">
-              <span>{globalError}</span>
-              <button
-                type="button"
-                className={css.retryLink}
-                onClick={() => void loadMemberConfigs()}
-              >
-                {t("retry")}
-              </button>
-            </div>
-          )}
-
-          {members.map((member) => {
+        <SortableMemberList
+          room={room}
+          order={memberOrder}
+          t={t}
+          vertical
+          className={css.list}
+          leading={
+            configState === "error" &&
+            globalError !== null && (
+              <div className={css.globalError} role="alert">
+                <span>{globalError}</span>
+                <button
+                  type="button"
+                  className={css.retryLink}
+                  onClick={() => void loadMemberConfigs()}
+                >
+                  {t("retry")}
+                </button>
+              </div>
+            )
+          }
+        >
+          {(member, drag) => {
             const draft = nameDrafts[member.memberId] ?? member.displayName;
             const trimmed = draft.trim();
             const dirty = trimmed.length > 0 && trimmed !== member.displayName;
@@ -673,13 +685,20 @@ export function GroupMemberManagement({
 
             return (
               <div
-                key={member.memberId}
+                ref={drag.ref}
+                style={drag.style}
                 role="listitem"
                 className={clsx(css.card, runtime.status === "muted" && css.cardMuted)}
                 data-group-member-card={member.memberId}
               >
                 <div className={css.cardTop}>
-                  <div className={css.avatarWrap}>
+                  <button
+                    type="button"
+                    {...drag.handle}
+                    className={css.avatarWrap}
+                    aria-label={t("member.reorder", { name: member.displayName })}
+                    title={t("member.reorderHint")}
+                  >
                     <MemberAvatar member={member} size={30} />
                     {runtime.status !== "idle" && (
                       <span
@@ -692,7 +711,7 @@ export function GroupMemberManagement({
                         aria-hidden="true"
                       />
                     )}
-                  </div>
+                  </button>
 
                   <div className={css.identityCol}>
                     <div className={css.nameRow}>
@@ -1199,8 +1218,8 @@ export function GroupMemberManagement({
                 )}
               </div>
             );
-          })}
-        </div>
+          }}
+        </SortableMemberList>
       )}
     </div>
   );

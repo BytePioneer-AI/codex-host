@@ -909,7 +909,7 @@
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: grab;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
@@ -4075,7 +4075,7 @@
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: grab;
   touch-action: manipulation;
   -webkit-app-region: no-drag;
   -webkit-tap-highlight-color: transparent;

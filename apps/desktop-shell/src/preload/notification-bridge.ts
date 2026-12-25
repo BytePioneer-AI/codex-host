@@ -150,8 +150,21 @@ export function installNotificationBridge(
           },
         }),
       ),
-    notifyReady: async () => {
-      await invoke("notification_stream_handoff");
+    notifyReady: async (handoff?: { viewingSessionId?: unknown; viewingRoomId?: unknown }) => {
+      const viewingSessionId =
+        typeof handoff?.viewingSessionId === "string" && handoff.viewingSessionId.trim().length > 0
+          ? handoff.viewingSessionId.trim()
+          : null;
+      const viewingRoomId =
+        typeof handoff?.viewingRoomId === "string" && handoff.viewingRoomId.trim().length > 0
+          ? handoff.viewingRoomId.trim()
+          : null;
+      await invoke(
+        "notification_stream_handoff",
+        viewingSessionId !== null || viewingRoomId !== null
+          ? { viewingSessionId, viewingRoomId }
+          : undefined,
+      );
     },
     onClick: (listener: (payload: Record<string, string>) => void) => {
       if (typeof listener !== "function") return () => {};

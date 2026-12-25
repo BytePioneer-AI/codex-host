@@ -142,6 +142,34 @@ describe("Host usage notifications before Desktop's method filter", () => {
     }
   });
 
+  it("drops a stale reply and its queued refresh when the Composer changes Thread", async () => {
+    const f = fixture();
+    const pending = Promise.withResolvers<{ threadId: string; usage: Record<string, number> }>();
+    f.manager.sendRequest.mockReturnValueOnce(pending.promise);
+    let current = "thread";
+    const received: string[] = [];
+    const unsubscribe = f.client.subscribeThreadUsage?.(
+      (update) => received.push(update.threadId),
+      (id) => id === current,
+    );
+    try {
+      f.post();
+      f.post();
+      current = "next";
+      pending.resolve({ threadId: "thread", usage: { totalTokens: 7 } });
+      f.post({ ...f.notification, params: { threadId: current } });
+      await vi.waitFor(() => expect(received).toContain("next"));
+      expect(received).toEqual(["next"]);
+      expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
+        { threadId: "thread" },
+        { threadId: "next" },
+      ]);
+    } finally {
+      unsubscribe?.();
+      f.clients.dispose();
+    }
+  });
+
   it("filters unrelated window messages before discovering the Host route", () => {
     const f = fixture();
     f.client.subscribeThreadUsage?.(vi.fn());

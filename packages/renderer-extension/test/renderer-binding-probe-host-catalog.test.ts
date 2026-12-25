@@ -1264,12 +1264,17 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
   it("does not refresh sidebar ownership during unchanged Host reconciliation, but refreshes on a Host switch", async () => {
     installFakeBrowser();
     let hostId = "local";
+    const subscriptions = new Set<string>();
     const host = {
       listHarnessPlugins: async () => ({ plugins: [] }),
       inspectThread: vi.fn(async () => ({ owner: "codex", locked: true })),
       inspectThreadCommands: async () => ({ commands: [] }),
       inspectThreadUsage: async () => ({ threadId: "thread-a", usage: null }),
-      subscribeThreadUsage: () => () => undefined,
+      subscribeThreadUsage: () => {
+        const subscribedHost = hostId;
+        subscriptions.add(subscribedHost);
+        return () => subscriptions.delete(subscribedHost);
+      },
     };
     const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
     const probe = installRendererBindingProbe({ enabledAgents: ["codex"], defaultAgent: "codex" });
@@ -1301,9 +1306,11 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     for (let index = 0; index < 10; index += 1) reconcile();
     expect(testState.sidebarRefresh).not.toHaveBeenCalled();
 
+    expect([...subscriptions]).toEqual(["local"]);
     hostId = "remote";
     reconcile();
     expect(testState.sidebarRefresh).toHaveBeenCalled();
+    expect([...subscriptions]).toEqual(["remote"]);
     await vi.waitFor(() =>
       expect(getAgent({ hostId: "remote", threadId: "thread-a", draftId: null })).toBe("codex"),
     );
@@ -1371,9 +1378,14 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       const quota: AccountCreditsSnapshot = { usedPercent: 10, periodType: "five_hour" };
       let accountCredits: AccountCreditsSnapshot | undefined;
       let notifyUsage: ((notification: unknown) => void) | undefined;
-      const sendRequest = vi.fn(async (method: string) => {
+      const sendRequest = vi.fn(async (method: string, params: unknown) => {
         if (method !== THREAD_USAGE_INSPECT_METHOD) throw new Error(`Unexpected method ${method}`);
-        return { threadId: "thread-a", usage, accountCreditsSupported: true, accountCredits };
+        return {
+          threadId: (params as { threadId: string }).threadId,
+          usage,
+          accountCreditsSupported: true,
+          accountCredits,
+        };
       });
       const client = createRendererModelClient([
         {
@@ -1427,6 +1439,21 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         await vi.advanceTimersByTimeAsync(16_000);
         expect(testState.renderedCredits).toEqual(quota);
         expect(usageReads()).toBe(8); // Notification-triggered read, not renewed polling.
+
+        const push = async (threadId: string) => {
+          notifyUsage?.({ method: THREAD_USAGE_UPDATED_METHOD, params: { threadId } });
+          await vi.advanceTimersByTimeAsync(0);
+        };
+        const displayed = testState.renderedCredits;
+        await push("thread-a");
+        expect(usageReads()).toBe(9);
+        expect(testState.renderedCredits).toBe(displayed);
+        await push("unmounted");
+        expect(usageReads()).toBe(9);
+
+        accountCredits = { ...quota, creditBalance: { balance: 12 } };
+        await push("thread-a");
+        expect(testState.renderedCredits).toEqual(accountCredits);
       } finally {
         probe.dispose();
       }

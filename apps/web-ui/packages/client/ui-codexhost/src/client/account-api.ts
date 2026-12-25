@@ -17,6 +17,7 @@ export const SYNC_SET_CONFIG_METHOD = "codexhost/sync/setConfig";
 export const SYNC_RUN_NOW_METHOD = "codexhost/sync/runNow";
 
 export const ACCOUNT_DEVICES_LIST_METHOD = "codexhost/account/devices/list";
+export const ACCOUNT_DEVICE_REVOKE_METHOD = "codexhost/account/devices/revoke";
 export const ACCOUNT_DEVICE_PAIR_STATUS_METHOD = "codexhost/account/devices/pair-status";
 export const ACCOUNT_DEVICE_PAIR_START_METHOD = "codexhost/account/devices/pair-start";
 export const ACCOUNT_DEVICE_PAIR_CANCEL_METHOD = "codexhost/account/devices/pair-cancel";
@@ -94,6 +95,8 @@ export interface SyncSetConfigParams {
   readonly domains?: Partial<SyncDomainsConfig> | undefined;
 }
 
+export type AccountDeviceReachability = "global" | "lan" | "none";
+
 export interface AccountDeviceView {
   readonly deviceId: string;
   readonly name: string;
@@ -101,6 +104,8 @@ export interface AccountDeviceView {
   readonly appVersion?: string | undefined;
   readonly online: boolean;
   readonly shareable: boolean;
+  readonly reachability?: AccountDeviceReachability | undefined;
+  readonly shareFingerprint?: string | null | undefined;
   readonly lastSeenAt: number;
   readonly paired: boolean;
   readonly pairedPeerId?: string | undefined;
@@ -454,6 +459,8 @@ const VALID_INCOMING_PAIR_PHASES = new Set<IncomingDevicePairStatusPhase>([
   "failed",
 ]);
 
+const VALID_DEVICE_REACHABILITY = new Set<AccountDeviceReachability>(["global", "lan", "none"]);
+
 export function normalizeAccountDevice(raw: unknown): AccountDeviceView | null {
   const rec = asRecord(raw);
   if (rec === null) return null;
@@ -462,6 +469,14 @@ export function normalizeAccountDevice(raw: unknown): AccountDeviceView | null {
   const name = readString(rec.name) ?? deviceId;
   const platform = readString(rec.platform) ?? "unknown";
   const appVersion = readString(rec.appVersion);
+  const rawReachability = readString(rec.reachability)?.toLowerCase();
+  const reachability =
+    rawReachability !== undefined &&
+    VALID_DEVICE_REACHABILITY.has(rawReachability as AccountDeviceReachability)
+      ? (rawReachability as AccountDeviceReachability)
+      : undefined;
+  const shareFingerprint =
+    rec.shareFingerprint === undefined ? undefined : readString(rec.shareFingerprint);
   const pairedPeerId = readString(rec.pairedPeerId);
   return {
     deviceId,
@@ -470,6 +485,8 @@ export function normalizeAccountDevice(raw: unknown): AccountDeviceView | null {
     ...(appVersion !== null ? { appVersion } : {}),
     online: rec.online === true,
     shareable: rec.shareable !== false,
+    ...(reachability !== undefined ? { reachability } : {}),
+    ...(shareFingerprint !== undefined ? { shareFingerprint } : {}),
     lastSeenAt: readTimestampMs(rec.lastSeenAt) ?? 0,
     paired: rec.paired === true,
     ...(pairedPeerId !== null ? { pairedPeerId } : {}),
@@ -897,6 +914,25 @@ export const accountApi = {
       return normalizeAccountDevicesList(raw);
     } catch (error) {
       if (isAccountRpcUnsupportedError(error)) return createUnsupportedAccountDevicesList();
+      throw error;
+    }
+  },
+  deviceRevoke: async (
+    deviceId: string,
+    options?: AccountRpcCallOptions,
+  ): Promise<{ ok: true }> => {
+    try {
+      await activeTransport<unknown>(ACCOUNT_DEVICE_REVOKE_METHOD, { deviceId }, options);
+      return { ok: true };
+    } catch (error) {
+      if (isAccountRpcUnsupportedError(error)) {
+        throw new AccountApiError(
+          "This Host version does not support revoking devices remotely.",
+          "account/unsupported",
+          error instanceof AccountApiError ? error.httpStatus : undefined,
+          error instanceof AccountApiError ? error.jsonRpcCode : undefined,
+        );
+      }
       throw error;
     }
   },

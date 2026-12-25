@@ -76,6 +76,16 @@
   overflow-wrap: anywhere;
 }
 
+.rowControls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .pairingStatus {
   display: inline-flex;
   align-items: center;
@@ -114,6 +124,41 @@
   white-space: nowrap;
 }
 
+.moreButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.moreButton:hover:not(:disabled),
+.moreButton[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.moreButton:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.moreButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+}
+
 .mutedStatus {
   color: var(--dsw-alias-label-tertiary);
   font: var(--dsw-font-xxs-12);
@@ -128,10 +173,54 @@
   overflow-wrap: anywhere;
 }
 
+.revokeModal {
+  width: min(420px, 100%);
+}
+
+.revokeModalBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.revokeModalText {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  overflow-wrap: anywhere;
+}
+
+.revokeError {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxs-12);
+  overflow-wrap: anywhere;
+}
+
+.dangerConfirm {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.dangerConfirm:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 88%,
+    var(--dsw-alias-label-primary)
+  );
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
 @media (pointer: coarse) {
   .actionButton,
   .cancelButton {
     min-height: 44px;
     padding: 0 14px;
+  }
+
+  .moreButton {
+    width: 44px;
+    height: 44px;
   }
 }

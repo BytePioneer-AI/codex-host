@@ -19,7 +19,7 @@
 }
 
 .stack {
-  gap: 24px;
+  gap: 28px;
 }
 
 .skeletonBody {
@@ -52,7 +52,7 @@
 
 .heroBody {
   gap: 16px;
-  padding: 20px;
+  padding: 18px 20px;
 }
 
 .heroHeader {
@@ -315,7 +315,7 @@
 /* ==================== Cloud Sync Controls ==================== */
 
 .domainList {
-  gap: 10px;
+  gap: 12px;
   width: 100%;
 }
 
@@ -335,7 +335,7 @@
 }
 
 .domainDisabled {
-  opacity: 0.6;
+  opacity: 0.55;
 }
 
 .storageControl {

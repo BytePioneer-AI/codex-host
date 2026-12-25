@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_DELETE_METHOD,
   ACCOUNT_DEVICES_LIST_METHOD,
+  ACCOUNT_DEVICE_REVOKE_METHOD,
   ACCOUNT_DEVICE_PAIR_APPROVE_METHOD,
   ACCOUNT_DEVICE_PAIR_CANCEL_METHOD,
   ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
@@ -324,6 +325,8 @@ describe("account-api", () => {
             appVersion: "0.9.0",
             online: true,
             shareable: true,
+            reachability: "global",
+            shareFingerprint: "fp_self_123",
             lastSeenAt: 1_766_600_000,
             paired: false,
             isSelf: true,
@@ -334,9 +337,22 @@ describe("account-api", () => {
             platform: "linux",
             online: true,
             shareable: false,
+            reachability: "lan",
+            shareFingerprint: null,
             lastSeenAt: 1_766_600_120_000,
             paired: true,
             pairedPeerId: "peer_home",
+            isSelf: false,
+          },
+          {
+            deviceId: "dev_offline",
+            name: "Travel Laptop",
+            platform: "win32",
+            online: false,
+            shareable: true,
+            reachability: "invalid-value",
+            lastSeenAt: 1_766_500_000_000,
+            paired: false,
             isSelf: false,
           },
           { name: "Missing ID" },
@@ -354,6 +370,8 @@ describe("account-api", () => {
             appVersion: "0.9.0",
             online: true,
             shareable: true,
+            reachability: "global",
+            shareFingerprint: "fp_self_123",
             lastSeenAt: 1_766_600_000_000,
             paired: false,
             isSelf: true,
@@ -364,9 +382,21 @@ describe("account-api", () => {
             platform: "linux",
             online: true,
             shareable: false,
+            reachability: "lan",
+            shareFingerprint: null,
             lastSeenAt: 1_766_600_120_000,
             paired: true,
             pairedPeerId: "peer_home",
+            isSelf: false,
+          },
+          {
+            deviceId: "dev_offline",
+            name: "Travel Laptop",
+            platform: "win32",
+            online: false,
+            shareable: true,
+            lastSeenAt: 1_766_500_000_000,
+            paired: false,
             isSelf: false,
           },
         ],
@@ -503,6 +533,35 @@ describe("account-api", () => {
         { method: ACCOUNT_DEVICE_PAIR_REJECT_METHOD, args: { requestId: "req_in" } },
       ]);
       expect(ACCOUNT_DEVICE_PAIR_CHANGED_EVENT).toBe("codexhost/account/device-pair-changed");
+    });
+
+    it("dispatches deviceRevoke RPC and raises a clear unsupported error on older servers", async () => {
+      const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+      setAccountRpcTransport(
+        async <T>(method: string, args: Record<string, unknown>): Promise<T> => {
+          calls.push({ method, args });
+          return { ok: true } as T;
+        },
+      );
+
+      await expect(accountApi.deviceRevoke("dev_remote")).resolves.toEqual({ ok: true });
+      expect(calls).toEqual([
+        { method: ACCOUNT_DEVICE_REVOKE_METHOD, args: { deviceId: "dev_remote" } },
+      ]);
+
+      setAccountRpcTransport(async () => {
+        throw new AccountApiError("codexhost: no handler", "gateway/not-found", 404);
+      });
+      await expect(accountApi.deviceRevoke("dev_remote")).rejects.toMatchObject({
+        name: "AccountApiError",
+        code: "account/unsupported",
+        httpStatus: 404,
+      });
+
+      setAccountRpcTransport(async () => {
+        throw new AccountApiError("Internal error", "gateway/internal", 500);
+      });
+      await expect(accountApi.deviceRevoke("dev_remote")).rejects.toThrow("Internal error");
     });
 
     it("bridges device-pair-changed updates through browser CustomEvent listeners", () => {

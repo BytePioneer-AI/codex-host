@@ -120,14 +120,13 @@ import {
   SIDEBAR_BROWSER_FORWARD_PATH,
   SIDEBAR_BROWSER_PATH,
 } from "@codexhost/shared-contracts/sidebar-browser";
-import { PeerPortForwardClient, serveSidebarBrowserForward } from "./peer-port-forward-client.ts";
+import { PeerPortForwardClient } from "./peer-port-forward-client.ts";
 import {
   createCodexHostInternalPortsCollector,
   PEER_PORT_FORWARD_PATH,
   PeerPortForwardServer,
 } from "./peer-port-forward-server.ts";
-import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
-import { createSidebarBrowserStack } from "./sidebar-browser-bridge.ts";
+import { createSidebarBrowserMainStack } from "./sidebar-browser-bridge.ts";
 import { registerMisc } from "./misc.ts";
 import { createWebNotificationStack } from "./apns-push.ts";
 import { relayIdentity } from "./remote-relay/identity.ts";
@@ -149,7 +148,7 @@ import { Settings } from "./settings.ts";
 import { formatWebStartup } from "./startup-display.ts";
 import { DataDir } from "./store.ts";
 import { StateVectorTracker, stateVectorKeysForRealtimeEvent } from "./state-vector.ts";
-import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "./transport.ts";
+import { EventHub, RpcRegistry, StreamRegistry } from "./transport.ts";
 import type { SessionListTiming } from "./session-list-timing.ts";
 import { WebAssets, type WebAssetOptions } from "./web-assets.ts";
 import { DEV_WEB_UI_ENV, resolveDevWebUi, SHELL_EVENTS_PATH, WebShellReload } from "./web-hmr.ts";
@@ -338,7 +337,6 @@ const dataRoot = resolve(
     ),
 );
 const data = new DataDir(dataRoot);
-const directIceServers = sidebarDirectStunUrls(process.env.CODEXHOST_WEB_STUN_URLS);
 if (values["save-service-options"]) {
   try {
     process.exit(saveServiceOptions(data, values) ? SETTINGS_CHANGED_EXIT_CODE : 0);
@@ -847,14 +845,14 @@ const chControlDirectory = values["ch-control-directory"]
   : values["ch-data"]
     ? join(resolve(values["ch-data"]), "client-hosts")
     : undefined;
-let sidebarBrowserBridgePort: number | undefined;
+let sidebarBridgePort: number | undefined;
 const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
   dataDirectory: displayDirectory,
   ...(chControlDirectory === undefined ? {} : { controlDirectory: chControlDirectory }),
   extraPorts: () => [
     listeningPort,
     ...(bridgePort === undefined ? [] : [bridgePort]),
-    ...(sidebarBrowserBridgePort === undefined ? [] : [sidebarBrowserBridgePort]),
+    ...(sidebarBridgePort === undefined ? [] : [sidebarBridgePort]),
     ...peerManager.managedLoopbackPorts(),
   ],
 });
@@ -1294,12 +1292,7 @@ const server = createWebServer((request, response) => {
         return;
       }
       if (pathname === SIDEBAR_BROWSER_FORWARD_PATH) {
-        await serveSidebarBrowserForward(request, response, {
-          resolveDraftHostId: (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
-          getPeerClient: (hostId) => peerManager.client(hostId),
-          forwardClient: peerPortForwardClient,
-          isRelaySocket: trust.isRelay(request),
-        });
+        await sidebarBrowserStack.serveForward?.(request, response, trust.isRelay(request));
         return;
       }
       if (pathname === DESKTOP_SCREENSHOT_DISPLAYS_PATH) {
@@ -1648,19 +1641,17 @@ if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();
-const sidebarBrowserStack = await createSidebarBrowserStack({
-  profileDirectory: join(dataRoot, "sidebar-browser"),
-  dataDirectory: displayDirectory,
+const sidebarBrowserStack = await createSidebarBrowserMainStack(
+  dataRoot,
+  displayDirectory,
   rpc,
   events,
-  createRpcError: (code, msg, details) => new RpcError(code, msg, details),
-  forwardClient: peerPortForwardClient,
-  getPeerClient: (hostId) => peerManager.client(hostId),
-  ...(auth === undefined
-    ? {}
-    : { direct: new SidebarBrowserDirect(data, connections, directIceServers) }),
-});
-sidebarBrowserBridgePort = sidebarBrowserStack.bridgePort;
+  peerManager,
+  peerPortForwardClient,
+  (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
+  auth ? { data, connections } : undefined,
+);
+sidebarBridgePort = sidebarBrowserStack.bridgePort;
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
   if (!trust.admitsPeer(request)) {

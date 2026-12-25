@@ -22,11 +22,15 @@ import {
   SIDEBAR_BROWSER_CONTROL_METHOD,
 } from "@codexhost/shared-contracts/sidebar-browser";
 
-import type { PeerPortForwardClient, PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
+import {
+  serveSidebarBrowserForward,
+  type PeerPortForwardClient,
+  type PeerPortForwardEndpoint,
+} from "./peer-port-forward-client.ts";
 import { SidebarBrowserCollabController } from "./sidebar-browser-collab.ts";
-import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
+import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
 import { SidebarBrowser } from "./sidebar-browser.ts";
-import type { EventHub, RpcRegistry } from "./transport.ts";
+import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -280,6 +284,7 @@ export interface SidebarBrowserStackOptions {
   readonly createRpcError?: SidebarBrowserRpcErrorFactory;
   readonly forwardClient: PeerPortForwardClient;
   readonly getPeerClient: (hostId: string) => PeerPortForwardEndpoint | undefined;
+  readonly resolveDraftHostId?: (id: string) => string | undefined;
 }
 
 export interface SidebarBrowserStack {
@@ -287,7 +292,45 @@ export interface SidebarBrowserStack {
   readonly controller: SidebarBrowserCollabController;
   readonly bridge: SidebarBrowserBridge | undefined;
   readonly bridgePort: number | undefined;
+  serveForward?(
+    request: IncomingMessage,
+    response: ServerResponse,
+    isRelaySocket: boolean,
+  ): Promise<void>;
   close(): Promise<void>;
+}
+
+export function createSidebarBrowserMainStack(
+  dataRoot: string,
+  dataDirectory: string,
+  rpc: Pick<RpcRegistry, "register">,
+  events: Pick<EventHub, "emit">,
+  peerManager: { client(hostId: string): PeerPortForwardEndpoint | undefined },
+  forwardClient: PeerPortForwardClient,
+  resolveDraftHostId: (id: string) => string | undefined,
+  directConfig?: {
+    readonly data: ConstructorParameters<typeof SidebarBrowserDirect>[0];
+    readonly connections: ConstructorParameters<typeof SidebarBrowserDirect>[1];
+  },
+): Promise<SidebarBrowserStack> {
+  const direct = directConfig
+    ? new SidebarBrowserDirect(
+        directConfig.data,
+        directConfig.connections,
+        sidebarDirectStunUrls(process.env.CODEXHOST_WEB_STUN_URLS),
+      )
+    : undefined;
+  return createSidebarBrowserStack({
+    profileDirectory: join(dataRoot, "sidebar-browser"),
+    dataDirectory,
+    rpc,
+    events,
+    createRpcError: (code, msg, details) => new RpcError(code, msg, details),
+    forwardClient,
+    getPeerClient: (hostId) => peerManager.client(hostId),
+    resolveDraftHostId,
+    ...(direct === undefined ? {} : { direct }),
+  });
 }
 
 /** Compose `SidebarBrowser`, its collab command controller, RPC/Event wiring, and loopback bridge. */
@@ -325,6 +368,13 @@ export async function createSidebarBrowserStack(
     controller,
     bridge,
     bridgePort: bridge?.port,
+    serveForward: (request, response, isRelaySocket) =>
+      serveSidebarBrowserForward(request, response, {
+        resolveDraftHostId: options.resolveDraftHostId ?? (() => undefined),
+        getPeerClient: options.getPeerClient,
+        forwardClient: options.forwardClient,
+        isRelaySocket,
+      }),
     async close(): Promise<void> {
       stopEvents();
       await bridge?.close();

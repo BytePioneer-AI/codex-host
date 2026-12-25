@@ -1,8 +1,18 @@
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
-import type { HostThreadId } from "@codexhost/shared-contracts";
+import type {
+  GroupMessage,
+  GroupRoom,
+  GroupRoomMember,
+  HostThreadId,
+} from "@codexhost/shared-contracts";
 
 import type { HostRequestOrigin } from "./desktop-rpc.js";
 import { withInjectedText, type InjectedTurnText } from "./external-thread-side-chat.js";
+import {
+  packGroupContextWithImages,
+  type PackGroupContextOptions,
+  type PackedGroupContextWithImages,
+} from "./group-context-packer.js";
 import { sidebarBrowserSkillPath } from "./sidebar-browser-skill.js";
 
 export interface SidebarBrowserPromptGateContext {
@@ -195,5 +205,48 @@ export async function resolveGroupMemberSidebarBrowserPrompt(
   return formatSidebarBrowserPrompt({
     dataDirectory: options.dataDir,
     environment: options.environment,
+  });
+}
+
+/** Resolve optional sidebar browser first-wake prompt and pack Group Room context in one call. */
+export async function packGroupContextWithSidebarBrowserPrompt(
+  owner: object,
+  room: GroupRoom,
+  member: GroupRoomMember,
+  messages: readonly GroupMessage[],
+  input: {
+    readonly memoryContent: string | undefined;
+    readonly compacted: boolean;
+    readonly activities: PackGroupContextOptions["activities"];
+    readonly supersededBySelfSeq?: number | undefined;
+    readonly hostOptions: {
+      readonly store: object;
+      readonly dataDir?: string | undefined;
+      readonly environment?: NodeJS.ProcessEnv | undefined;
+    };
+  },
+): Promise<PackedGroupContextWithImages> {
+  const includeMemory =
+    input.memoryContent !== undefined &&
+    (input.compacted ||
+      member.lastRosterVersion === 0 ||
+      member.lastMemoryVersion !== room.memoryVersion);
+  const sidebarBrowserPrompt = await resolveGroupMemberSidebarBrowserPrompt(
+    owner,
+    room.roomId,
+    member,
+    input.hostOptions,
+  );
+  return packGroupContextWithImages(room, member, messages, {
+    ...(input.memoryContent !== undefined
+      ? { memory: { version: room.memoryVersion, content: input.memoryContent } }
+      : {}),
+    includeMemory,
+    forceRules: input.compacted,
+    activities: input.activities,
+    ...(input.supersededBySelfSeq !== undefined
+      ? { supersededBySelfSeq: input.supersededBySelfSeq }
+      : {}),
+    ...(sidebarBrowserPrompt ? { sidebarBrowserPrompt } : {}),
   });
 }

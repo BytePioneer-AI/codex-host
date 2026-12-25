@@ -169,7 +169,7 @@ import {
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
 import { roleSnapshot } from "./role-threads.js";
-import { resolveGroupMemberSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
+import { packGroupContextWithSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -4393,27 +4393,19 @@ export class GroupRoomHost {
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedToken > 0;
         const memoryUnavailable = memoryContent === undefined;
-        const includeMemory =
-          !memoryUnavailable &&
-          (compacted ||
-            activeMember.lastRosterVersion === 0 ||
-            activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
-        const sidebarBrowserPrompt = await resolveGroupMemberSidebarBrowserPrompt(
+        const packed = await packGroupContextWithSidebarBrowserPrompt(
           this,
-          activeRoom.roomId,
+          activeRoom,
           activeMember,
-          this.options,
+          messages,
+          {
+            memoryContent,
+            compacted,
+            activities: this.#roomActivities(activeRoom),
+            supersededBySelfSeq,
+            hostOptions: this.options,
+          },
         );
-        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
-          ...(memoryContent !== undefined
-            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
-            : {}),
-          includeMemory,
-          forceRules: compacted,
-          activities: this.#roomActivities(activeRoom),
-          ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
-          ...(sidebarBrowserPrompt ? { sidebarBrowserPrompt } : {}),
-        });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);

@@ -33,7 +33,7 @@ Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`):
 
 1. **Prefer \`--mode spec\` for structured UI**: calculators, parameter tuners, config forms, toggles, date pickers, searchable/sortable tables, and bar/line charts should use \`render --mode spec\` (zero iframe, native light/dark theme & mobile layout, instant local evaluation). Use \`--mode html\` only for freeform Canvas, custom interactive SVG diagrams, or complex micro-apps that spec blocks cannot express.
 2. **Single-step stdin heredoc; never pollute the workspace**: pipe JSON/HTML directly with \`"$CODEXHOST_CLI_PATH" ui ... --file - <<'EOF'\`. Never write temporary \`.json\`/\`.html\` files into the user's repository, and never run extra \`node -e\` pre-checks (the CLI validates immediately).
-3. **Keep payloads compact**: target 1–4 KiB for \`--mode spec\` node trees, and 4–12 KiB (~120–250 lines) single-screen code for \`--mode html\`. Build only what the user asked for.
+3. **Size naturally to the task**: build only what the user asked for without over-engineering; for \`--mode html\`, keep simple visualizations concise while complex micro-apps may freely use up to the 512 KiB safety ceiling (no artificial line or byte cap).
 4. **Respect scope boundaries**: \`codexhost-ui\` is strictly a presentation and decision container—do not force multi-option comparisons for routine small edits, and never use \`spec\` to replace a Harness's native question tool for plain text single/multi-select or yes/no confirmations. Use \`spec\` only when sliders, switches, dates, live calculations, tables, or charts add real value.
 5. **Finish concisely**: after emitting a card, write only 1–2 short sentences guiding the user to interact.
 

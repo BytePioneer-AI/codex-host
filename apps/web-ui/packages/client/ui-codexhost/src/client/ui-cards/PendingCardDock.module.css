@@ -1,48 +1,49 @@
 .root {
   display: flex;
+  justify-content: center;
   width: 100%;
   min-width: 0;
-  padding: 0 2px 6px;
+  padding: 0 12px 8px;
+  pointer-events: none;
 }
 
 .groupDock {
   width: 100%;
   max-width: var(--group-content-max-width, var(--dsh-chat-content-width, 760px));
   margin: 0 auto;
-  padding: 0 16px 6px;
+  padding: 0 16px 8px;
 }
 
 .bar {
-  --dsw-elevation-stroke-color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-warn-primary) 24%,
-    var(--dsw-alias-border-l3)
-  );
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  width: auto;
+  max-width: min(440px, 100%);
   min-width: 0;
-  height: 34px;
-  padding: 0 14px;
+  height: 32px;
+  padding: 0 12px 0 10px;
   border: 0;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-1);
-  box-shadow: var(--dsw-elevation-soft);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-button-floating-fill);
+  box-shadow: var(--dsw-elevation-panel);
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xxs-12);
   text-align: left;
   cursor: pointer;
+  pointer-events: auto;
   transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.bar:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .bar:hover {
+    background: var(--dsw-alias-button-floating-hover);
+  }
 }
 
 .bar:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
 .dot {

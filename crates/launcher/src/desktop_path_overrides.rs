@@ -9,6 +9,20 @@ const PATH_OVERRIDES: [&str; 5] = [
     "CODEX_ELECTRON_USER_DATA_PATH",
 ];
 
+const OPT_IN_SETTINGS: [&str; 2] = [
+    "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
+    "CODEXHOST_BACKGROUND_UPDATE",
+];
+
+pub(crate) fn forwarded_opt_in_settings(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    variables
+        .into_iter()
+        .filter(|(name, _)| OPT_IN_SETTINGS.iter().any(|expected| name == *expected))
+        .collect()
+}
+
 /// LaunchServices/AppX do not inherit the launcher's environment. Forward only
 /// explicit directory overrides, never arbitrary variables or authentication
 /// material: macOS passes these entries through `open --env` arguments.

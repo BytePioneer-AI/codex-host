@@ -198,6 +198,7 @@ it.each(["0", "1"])(
     vi.stubEnv("NODE_OPTIONS", "--fixture-poison");
     vi.stubEnv("NODE_PATH", "/fixture-poison");
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
+    vi.stubEnv("CODEXHOST_BACKGROUND_UPDATE", "0");
     vi.stubEnv("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402");
     vi.stubEnv("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli");
     const npmPaths = {
@@ -239,6 +240,7 @@ it.each(["0", "1"])(
     ).toEqual({
       ...npmPaths,
       CODEXHOST_WEB_SERVICE: webService,
+      CODEXHOST_BACKGROUND_UPDATE: "0",
       CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
       CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli",
     });

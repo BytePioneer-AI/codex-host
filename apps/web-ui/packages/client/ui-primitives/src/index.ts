@@ -60,6 +60,13 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export { ImageCompareStage } from "./ImageCompareStage.tsx";
+export type {
+  ImageCompareItem,
+  ImageCompareMode,
+  ImageCompareStageLabels,
+  ImageCompareStageProps,
+} from "./ImageCompareStage.tsx";
 export {
   ImageLightboxGalleryProvider,
   OPEN_IMAGE_LIGHTBOX_EVENT,

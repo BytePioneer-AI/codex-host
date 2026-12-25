@@ -5,7 +5,8 @@
  *
  * Keeps short transcripts (`<= READ_ONLY_VIRTUALIZE_THRESHOLD` rows) or
  * unbounded scroll hosts in natural direct flow without height collapse,
- * while virtualizing larger transcripts inside bounded scroll containers.
+ * while virtualizing larger transcripts inside bounded scroll containers and
+ * pinning active cross-viewport text selection rows via `rangeExtractor`.
  */
 import {
   useCallback,
@@ -17,9 +18,11 @@ import {
   type RefObject,
 } from "react";
 import {
+  defaultRangeExtractor,
   elementScroll,
   measureElement as defaultMeasureElement,
   useVirtualizer,
+  type Range,
   type Virtualizer,
 } from "@tanstack/react-virtual";
 import {
@@ -32,10 +35,54 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TurnNavigationItem } from "../contract/snapshot.ts";
 import { captureReadingAnchor, readingAnchorDelta, type ReadingAnchor } from "./reading-anchor.ts";
+import {
+  buildReadOnlyRowIndex,
+  clampReadOnlyScrollTop,
+  extractReadOnlyVirtualRange,
+  findReadOnlyAnchorRowIndex,
+  isBoundedScrollElement,
+  readReadOnlyRowLayout,
+  refineReadOnlyRowScrollPosition,
+  refineReadOnlyTurnOffsetScrollPosition,
+  resolveReadOnlySelectionRowRange,
+  resolveReadOnlyTurnOffsetTarget,
+  resolveReadOnlyVisibleRowAtOffset,
+  resolveReadOnlyVisibleTurn,
+  sameReadOnlySelectionRange,
+  shouldVirtualizeReadOnlyRows,
+  type ReadOnlyRowIndex,
+  type ReadOnlySelectionRange,
+  type ReadOnlyTurnScrollOptions,
+  type ReadOnlyVisibleRowSnapshot,
+} from "./read-only-row-index.ts";
 import { estimateChatRowSize, type ChatRowLayout, type ChatVirtualRow } from "./virtual-rows.ts";
 
-/** Keep small read-only transcripts in natural direct flow with zero virtualization overhead. */
-export const READ_ONLY_VIRTUALIZE_THRESHOLD = 16;
+export {
+  buildReadOnlyRowIndex,
+  extractReadOnlyVirtualRange,
+  findReadOnlyAnchorRowIndex,
+  findReadOnlyTurnRowIndex,
+  isBoundedScrollElement,
+  READ_ONLY_MAX_SELECTION_PINNED_ROWS,
+  READ_ONLY_VIRTUALIZE_THRESHOLD,
+  readOnlyRowAnchorKey,
+  resolveReadOnlyFindTarget,
+  resolveReadOnlySelectionRowRange,
+  resolveReadOnlyVisibleRowAtOffset,
+  resolveReadOnlyVisibleTurn,
+  searchReadOnlyRows,
+  shouldHandleReadOnlyFindKeyEvent,
+  shouldVirtualizeReadOnlyRows,
+  type ReadOnlyFindHitGroup,
+  type ReadOnlyFindMatchTarget,
+  type ReadOnlyFindResult,
+  type ReadOnlyRowIndex,
+  type ReadOnlySelectionRange,
+  type ReadOnlyTurnRange,
+  type ReadOnlyTurnScrollOptions,
+  type ReadOnlyVisibleRowSnapshot,
+} from "./read-only-row-index.ts";
+
 /** Tight overscan window (4-6) balancing scroll smoothness and DOM footprint. */
 export const READ_ONLY_VIRTUAL_OVERSCAN = 5;
 /** Matches `.scroll` vertical padding (`padding: 16px ... 36px`) in `ChatView.module.css`. */
@@ -44,43 +91,6 @@ export const READ_ONLY_PADDING_END_PX = 36;
 const DEFAULT_TURN_TOP_INSET_PX = 24;
 const MAX_POST_MOUNT_ALIGN_FRAMES = 4;
 const WIDTH_RESIZE_SETTLE_MS = 140;
-
-export interface ReadOnlyTurnRange {
-  readonly turn: number;
-  readonly firstIndex: number;
-  readonly lastIndex: number;
-}
-
-export interface ReadOnlyRowIndex {
-  readonly rows: readonly ChatVirtualRow[];
-  readonly keyToIndex: ReadonlyMap<string, number>;
-  readonly anchorKeyToIndex: ReadonlyMap<string, number>;
-  readonly turnRanges: ReadonlyMap<number, ReadOnlyTurnRange>;
-}
-
-export interface ReadOnlyVisibleRowSnapshot {
-  readonly index: number;
-  readonly row: ChatVirtualRow;
-  readonly anchorKey: string;
-  readonly turn: number | null;
-  /** Distance from viewport top to this row's top edge (`rowTop - viewportTop`). */
-  readonly offsetFromViewportTop: number;
-  /** Distance from viewport top to the first row of `turn`, when `turn !== null`. */
-  readonly turnOffsetFromViewportTop?: number | undefined;
-}
-
-export interface ReadOnlyTurnScrollOptions {
-  /** Desired gap between viewport top and the turn's first row (default 24px). */
-  readonly insetPx?: number | undefined;
-  /**
-   * Optional reading offset inside the turn (positive px scrolled past the turn's start).
-   * Clamped to the turn's top if the turn folded shorter than the requested offset.
-   */
-  readonly offsetInTurnPx?: number | undefined;
-  /** Optional navigation anchor key fallback if `turn` is not directly mapped. */
-  readonly anchorKey?: string | undefined;
-  readonly onAligned?: (() => void) | undefined;
-}
 
 export interface ReadOnlyScrollController {
   readonly virtualized: boolean;
@@ -109,223 +119,6 @@ export interface ReadOnlyScrollController {
   cancelPendingAlign(): void;
 }
 
-/**
- * Canonical anchor key matching `data-chat-anchor-key` rendered by `ChatNodeSeat`
- * and `ChatGroupSeat` so model indices and DOM queries speak the same identity.
- */
-export function readOnlyRowAnchorKey(row: ChatVirtualRow): string {
-  switch (row.kind) {
-    case "node":
-      return row.groupPart === undefined || row.groupPart === "response"
-        ? row.nodeKey
-        : JSON.stringify([row.nodeKey, row.groupPart]);
-    case "group":
-      return `group:${row.groupKey}`;
-    default:
-      return row.key;
-  }
-}
-
-/** Build O(1) lookup tables mapping row keys, anchor keys, and Turns to virtual row indices. */
-export function buildReadOnlyRowIndex(rows: readonly ChatVirtualRow[]): ReadOnlyRowIndex {
-  const keyToIndex = new Map<string, number>();
-  const anchorKeyToIndex = new Map<string, number>();
-  const turnRanges = new Map<number, { turn: number; firstIndex: number; lastIndex: number }>();
-
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!;
-    keyToIndex.set(row.key, i);
-    const anchorKey = readOnlyRowAnchorKey(row);
-    if (!anchorKeyToIndex.has(anchorKey)) {
-      anchorKeyToIndex.set(anchorKey, i);
-    }
-    if (!anchorKeyToIndex.has(row.key)) {
-      anchorKeyToIndex.set(row.key, i);
-    }
-    if (row.turn !== null) {
-      const existing = turnRanges.get(row.turn);
-      if (existing === undefined) {
-        turnRanges.set(row.turn, { turn: row.turn, firstIndex: i, lastIndex: i });
-      } else {
-        existing.lastIndex = i;
-      }
-    }
-  }
-
-  return { rows, keyToIndex, anchorKeyToIndex, turnRanges };
-}
-
-/** Resolve the first virtual row index for `turn`, or nearest later turn when `atOrAfter` is set. */
-export function findReadOnlyTurnRowIndex(
-  rowIndex: ReadOnlyRowIndex,
-  turn: number,
-  atOrAfter = false,
-): number {
-  const exact = rowIndex.turnRanges.get(turn);
-  if (exact !== undefined) return exact.firstIndex;
-  if (!atOrAfter) return -1;
-  for (let i = 0; i < rowIndex.rows.length; i += 1) {
-    const rowTurn = rowIndex.rows[i]!.turn;
-    if (rowTurn !== null && rowTurn >= turn) return i;
-  }
-  return -1;
-}
-
-/** Resolve a virtual row index from either a DOM `data-chat-anchor-key` or virtual `row.key`. */
-export function findReadOnlyAnchorRowIndex(rowIndex: ReadOnlyRowIndex, anchorKey: string): number {
-  const byAnchor = rowIndex.anchorKeyToIndex.get(anchorKey);
-  if (byAnchor !== undefined) return byAnchor;
-  return rowIndex.keyToIndex.get(anchorKey) ?? -1;
-}
-
-/**
- * Determine whether a scroll element is a real bounded scrollport rather than
- * an unconstrained auto-height container. Non-scrolling overflow (`visible`,
- * `clip`, `hidden`) degrades to direct flow so content is never clipped or
- * collapsed to zero height.
- */
-export function isBoundedScrollElement(element: HTMLElement | null): boolean {
-  if (element === null) return true;
-  if (typeof getComputedStyle !== "function") return true;
-  const overflowY = getComputedStyle(element).overflowY;
-  if (overflowY === "visible" || overflowY === "clip" || overflowY === "hidden") {
-    return false;
-  }
-  return true;
-}
-
-export function shouldVirtualizeReadOnlyRows(
-  rowCount: number,
-  boundedScrollHost: boolean,
-): boolean {
-  return boundedScrollHost && rowCount > READ_ONLY_VIRTUALIZE_THRESHOLD;
-}
-
-function readRowLayout(width?: number): ChatRowLayout {
-  if (typeof window === "undefined") return { width: 420, fontSize: 14, coarsePointer: false };
-  const size = document.body?.style.getPropertyValue("--dsh-content-font-size") ?? "";
-  return {
-    width: width ?? Math.min(640, Math.max(240, window.innerWidth - 64)),
-    fontSize: Number.parseFloat(size) || 14,
-    coarsePointer: window.matchMedia?.("(pointer: coarse)").matches ?? false,
-  };
-}
-
-function clampScrollTop(list: HTMLElement, target: number): number {
-  const floor = Math.max(0, list.scrollHeight - list.clientHeight);
-  return Math.max(0, Math.min(floor, target));
-}
-
-function findDirectRowElements(column: HTMLElement): HTMLElement[] {
-  const rows: HTMLElement[] = [];
-  for (const child of Array.from(column.children)) {
-    const el = child as HTMLElement;
-    if (el.hidden) continue;
-    if (el.hasAttribute("data-virtual-spacer")) continue;
-    if (el.hasAttribute("data-index")) {
-      const inner = el.firstElementChild as HTMLElement | null;
-      if (inner !== null && !inner.hidden) {
-        rows.push(inner);
-      } else {
-        rows.push(el);
-      }
-      continue;
-    }
-    rows.push(el);
-  }
-  return rows;
-}
-
-function findMountedRowElement(
-  column: HTMLElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>,
-  virtualized: boolean,
-  index: number,
-  row: ChatVirtualRow | undefined,
-): HTMLElement | null {
-  if (column === null || row === undefined) return null;
-  if (virtualized) {
-    const key = virtualizer.options.getItemKey(index);
-    const cached = virtualizer.elementsCache.get(key);
-    if (cached !== undefined && cached.isConnected) return cached;
-    const byIndex = column.querySelector<HTMLElement>(`:scope > [data-index="${index}"]`);
-    if (byIndex !== null) return byIndex;
-  }
-  const anchorKey = readOnlyRowAnchorKey(row);
-  for (const el of findDirectRowElements(column)) {
-    if (el.dataset.chatAnchorKey === anchorKey) return el;
-  }
-  if (row.turn !== null) {
-    for (const el of findDirectRowElements(column)) {
-      if (Number(el.dataset.chatTurn) === row.turn) return el;
-    }
-  }
-  return null;
-}
-
-/**
- * Pure turn resolver using virtualizer geometry when available, falling back to
- * mounted DOM rows for short non-virtualized transcripts.
- */
-export function resolveReadOnlyVisibleTurn(params: {
-  readonly scroller: HTMLElement | null;
-  readonly column: HTMLElement | null;
-  readonly turns: readonly TurnNavigationItem[];
-  readonly rowIndex: ReadOnlyRowIndex;
-  readonly virtualized: boolean;
-  readonly virtualizer?: Pick<
-    Virtualizer<HTMLDivElement, HTMLDivElement>,
-    "scrollOffset" | "getVirtualItemForOffset"
-  > | null;
-}): number | null {
-  const { scroller, column, turns, rowIndex, virtualized, virtualizer } = params;
-  if (scroller === null || turns.length === 0) return null;
-  const floor = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  if (floor - scroller.scrollTop <= 4) {
-    return turns.at(-1)?.turn ?? null;
-  }
-  const readingInset = Math.min(96, scroller.clientHeight * 0.2);
-
-  if (virtualized && virtualizer && rowIndex.rows.length > 0) {
-    const readingY = (virtualizer.scrollOffset ?? scroller.scrollTop) + readingInset;
-    const hit = virtualizer.getVirtualItemForOffset(readingY);
-    const startIndex = hit?.index ?? 0;
-    for (let i = startIndex; i >= 0; i -= 1) {
-      const turn = rowIndex.rows[i]?.turn;
-      if (turn !== null && turn !== undefined) return turn;
-    }
-    for (let i = startIndex + 1; i < rowIndex.rows.length; i += 1) {
-      const turn = rowIndex.rows[i]?.turn;
-      if (turn !== null && turn !== undefined) return turn;
-    }
-    return turns.at(-1)?.turn ?? null;
-  }
-
-  if (column === null) return turns.at(-1)?.turn ?? null;
-  const scrollerTop = scroller.getBoundingClientRect().top;
-  const readingLine = scrollerTop + readingInset;
-  let lastAbove: number | null = null;
-  for (const row of findDirectRowElements(column)) {
-    const rawTurn = row.dataset.chatTurn;
-    if (rawTurn === undefined || rawTurn === "") continue;
-    const turn = Number(rawTurn);
-    if (!Number.isSafeInteger(turn)) continue;
-    const rect = row.getBoundingClientRect();
-    if (rect.height <= 0) continue;
-    if (rect.top <= readingLine && rect.bottom >= readingLine) {
-      return turn;
-    }
-    if (rect.top <= readingLine) {
-      lastAbove = turn;
-    } else if (lastAbove !== null) {
-      return lastAbove;
-    } else {
-      return turn;
-    }
-  }
-  return lastAbove ?? turns.at(-1)?.turn ?? null;
-}
-
 export interface UseReadOnlyVirtualizerInput {
   readonly readOnlyId: string;
   readonly rows: readonly ChatVirtualRow[];
@@ -352,6 +145,7 @@ export function useReadOnlyVirtualizer({
   const [boundedScrollHost, setBoundedScrollHost] = useState(true);
   const [topChromeHeight, setTopChromeHeight] = useState(0);
   const [settledWidth, setSettledWidth] = useState<number | null>(null);
+  const [pinnedSelection, setPinnedSelection] = useState<ReadOnlySelectionRange | null>(null);
 
   const virtualized = shouldVirtualizeReadOnlyRows(rows.length, boundedScrollHost);
   const rowIndex = useMemo(() => buildReadOnlyRowIndex(rows), [rows]);
@@ -361,11 +155,13 @@ export function useReadOnlyVirtualizer({
   const virtualizedRef = useRef(virtualized);
   const readOnlyIdRef = useRef(readOnlyId);
   const onWidthResizeRef = useRef(onWidthResize);
+  const pinnedSelectionRef = useRef<ReadOnlySelectionRange | null>(pinnedSelection);
   rowsRef.current = rows;
   rowIndexRef.current = rowIndex;
   virtualizedRef.current = virtualized;
   readOnlyIdRef.current = readOnlyId;
   onWidthResizeRef.current = onWidthResize;
+  pinnedSelectionRef.current = pinnedSelection;
 
   const deferredMeasureKeysRef = useRef<Set<string | number | bigint>>(new Set());
   const lastColumnWidthRef = useRef<number | null>(null);
@@ -391,7 +187,7 @@ export function useReadOnlyVirtualizer({
   const estimateSize = useCallback((index: number) => {
     const row = rowsRef.current[index];
     if (row === undefined) return 96;
-    rowLayoutRef.current ??= readRowLayout(lastColumnWidthRef.current ?? undefined);
+    rowLayoutRef.current ??= readReadOnlyRowLayout(lastColumnWidthRef.current ?? undefined);
     return (
       sessionRowSizeCache.getSize(readOnlyIdRef.current, row.key, lastColumnWidthRef.current) ??
       estimateChatRowSize(row, rowLayoutRef.current)
@@ -410,6 +206,12 @@ export function useReadOnlyVirtualizer({
     [],
   );
 
+  const rangeExtractor = useCallback(
+    (range: Range): number[] =>
+      extractReadOnlyVirtualRange(defaultRangeExtractor(range), pinnedSelection, range.count),
+    [pinnedSelection],
+  );
+
   const paddingStart = topChromeHeight > 0 ? 6 : READ_ONLY_PADDING_START_PX;
 
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -419,6 +221,7 @@ export function useReadOnlyVirtualizer({
     getItemKey,
     estimateSize,
     measureElement: measureRowElement,
+    rangeExtractor,
     lanes: 1,
     gap: 0,
     overscan: READ_ONLY_VIRTUAL_OVERSCAN,
@@ -461,6 +264,40 @@ export function useReadOnlyVirtualizer({
   };
 
   virtualizerRef.current = virtualizer;
+
+  // Pin virtual rows covered by an active text selection intersecting this read-only column
+  // so dragging or copying across viewport boundaries never unmounts the selection anchor.
+  useEffect(() => {
+    if (!virtualized || typeof document === "undefined") {
+      if (pinnedSelectionRef.current !== null) {
+        pinnedSelectionRef.current = null;
+        setPinnedSelection(null);
+      }
+      return;
+    }
+
+    const syncSelectionPin = (): void => {
+      const next = resolveReadOnlySelectionRowRange(
+        document.getSelection?.() ?? null,
+        columnRef.current,
+        rowsRef.current.length,
+        pinnedSelectionRef.current?.anchorIndex ?? null,
+      );
+      if (sameReadOnlySelectionRange(pinnedSelectionRef.current, next)) return;
+      pinnedSelectionRef.current = next;
+      setPinnedSelection(next);
+    };
+
+    syncSelectionPin();
+    document.addEventListener("selectionchange", syncSelectionPin);
+    return () => {
+      document.removeEventListener("selectionchange", syncSelectionPin);
+      if (pinnedSelectionRef.current !== null) {
+        pinnedSelectionRef.current = null;
+        setPinnedSelection(null);
+      }
+    };
+  }, [columnRef, readOnlyId, virtualized]);
 
   const cancelPendingAlign = useCallback((): void => {
     alignTokenRef.current += 1;
@@ -589,7 +426,7 @@ export function useReadOnlyVirtualizer({
       const prevWidth = lastColumnWidthRef.current;
       if (prevWidth === nextColWidth) return;
       lastColumnWidthRef.current = nextColWidth;
-      rowLayoutRef.current = readRowLayout(nextColWidth);
+      rowLayoutRef.current = readReadOnlyRowLayout(nextColWidth);
       if (prevWidth === null) return;
 
       const anchor = widthResizeAnchorRef.current;
@@ -602,7 +439,7 @@ export function useReadOnlyVirtualizer({
       } else if (anchor && el.scrollTop > 0) {
         const delta = readingAnchorDelta(anchor, el.getBoundingClientRect().top);
         if (delta !== null && Math.abs(delta) > 0.5) {
-          el.scrollTop = clampScrollTop(el, el.scrollTop + delta);
+          el.scrollTop = clampReadOnlyScrollTop(el, el.scrollTop + delta);
         }
       }
 
@@ -682,93 +519,15 @@ export function useReadOnlyVirtualizer({
   );
 
   const getVisibleRowAtOffset = useCallback(
-    (viewportInsetPx = 0): ReadOnlyVisibleRowSnapshot | null => {
-      const list = listRef.current;
-      const column = columnRef.current;
-      const currentIndex = rowIndexRef.current;
-      const v = virtualizerRef.current;
-      if (list === null || currentIndex.rows.length === 0) return null;
-
-      if (virtualizedRef.current && v !== null) {
-        const scrollTop = v.scrollOffset ?? list.scrollTop;
-        const probeOffset = scrollTop + viewportInsetPx;
-        const item = v.getVirtualItemForOffset(probeOffset) ?? v.getVirtualItems()[0];
-        if (item === undefined) return null;
-        const row = currentIndex.rows[item.index];
-        if (row === undefined) return null;
-        const listTop = list.getBoundingClientRect().top;
-        const mounted = findMountedRowElement(column, v, true, item.index, row);
-        const offsetFromViewportTop =
-          mounted !== null && mounted.getBoundingClientRect().height > 0
-            ? mounted.getBoundingClientRect().top - listTop
-            : item.start - scrollTop;
-
-        let turnOffsetFromViewportTop: number | undefined;
-        if (row.turn !== null) {
-          const range = currentIndex.turnRanges.get(row.turn);
-          if (range !== undefined) {
-            const firstRow = currentIndex.rows[range.firstIndex];
-            const firstMounted = findMountedRowElement(column, v, true, range.firstIndex, firstRow);
-            if (firstMounted !== null && firstMounted.getBoundingClientRect().height > 0) {
-              turnOffsetFromViewportTop = firstMounted.getBoundingClientRect().top - listTop;
-            } else {
-              const firstMeasure = v.measurementsCache[range.firstIndex];
-              if (firstMeasure !== undefined) {
-                turnOffsetFromViewportTop = firstMeasure.start - scrollTop;
-              }
-            }
-          }
-        }
-        return {
-          index: item.index,
-          row,
-          anchorKey: readOnlyRowAnchorKey(row),
-          turn: row.turn,
-          offsetFromViewportTop,
-          ...(turnOffsetFromViewportTop !== undefined ? { turnOffsetFromViewportTop } : {}),
-        };
-      }
-
-      if (column === null) return null;
-      const listTop = list.getBoundingClientRect().top;
-      const probeTop = listTop + viewportInsetPx;
-      const domRows = findDirectRowElements(column);
-      for (const domRow of domRows) {
-        const anchorKey = domRow.dataset.chatAnchorKey;
-        const rawTurn = domRow.dataset.chatTurn;
-        const parsedTurn =
-          rawTurn !== undefined && rawTurn !== "" && Number.isFinite(Number(rawTurn))
-            ? Number(rawTurn)
-            : null;
-        if (!anchorKey && parsedTurn === null) continue;
-        const bounds = domRow.getBoundingClientRect();
-        if (bounds.bottom <= probeTop || bounds.height <= 0) continue;
-        const index =
-          anchorKey !== undefined
-            ? findReadOnlyAnchorRowIndex(currentIndex, anchorKey)
-            : parsedTurn !== null
-              ? findReadOnlyTurnRowIndex(currentIndex, parsedTurn)
-              : -1;
-        const row = index >= 0 ? currentIndex.rows[index] : undefined;
-        if (row === undefined) continue;
-        let turnOffsetFromViewportTop: number | undefined;
-        if (parsedTurn !== null) {
-          const firstOfTurn =
-            domRows.find((candidate) => Number(candidate.dataset.chatTurn) === parsedTurn) ??
-            domRow;
-          turnOffsetFromViewportTop = firstOfTurn.getBoundingClientRect().top - listTop;
-        }
-        return {
-          index,
-          row,
-          anchorKey: anchorKey ?? readOnlyRowAnchorKey(row),
-          turn: row.turn ?? parsedTurn,
-          offsetFromViewportTop: bounds.top - listTop,
-          ...(turnOffsetFromViewportTop !== undefined ? { turnOffsetFromViewportTop } : {}),
-        };
-      }
-      return null;
-    },
+    (viewportInsetPx = 0): ReadOnlyVisibleRowSnapshot | null =>
+      resolveReadOnlyVisibleRowAtOffset({
+        list: listRef.current,
+        column: columnRef.current,
+        rowIndex: rowIndexRef.current,
+        virtualized: virtualizedRef.current,
+        virtualizer: virtualizerRef.current,
+        viewportInsetPx,
+      }),
     [listRef, columnRef],
   );
 
@@ -802,35 +561,17 @@ export function useReadOnlyVirtualizer({
       const align = options?.align ?? "start";
       const targetRow = currentRows[index]!;
 
-      const refineMounted = (): boolean => {
-        const el = listRef.current;
-        const col = columnRef.current;
-        const inst = virtualizerRef.current;
-        if (el === null || inst === null) return true;
-        const mounted = findMountedRowElement(col, inst, virtualizedRef.current, index, targetRow);
-        if (mounted === null) {
-          if (virtualizedRef.current && inst.scrollElement !== null) {
-            inst.scrollToIndex(index, { align, behavior: "auto" });
-          }
-          return false;
-        }
-        const rect = mounted.getBoundingClientRect();
-        if (rect.height <= 0) return false;
-        const listRect = el.getBoundingClientRect();
-        const desiredTop =
-          align === "center"
-            ? listRect.top + (el.clientHeight - rect.height) / 2
-            : align === "end"
-              ? listRect.bottom - rect.height - insetPx
-              : listRect.top + insetPx;
-        const delta = rect.top - desiredTop;
-        const nextTop = clampScrollTop(el, el.scrollTop + delta);
-        if (Math.abs(nextTop - el.scrollTop) > 0.5) {
-          el.scrollTop = nextTop;
-          return false;
-        }
-        return true;
-      };
+      const refineMounted = (): boolean =>
+        refineReadOnlyRowScrollPosition({
+          list: listRef.current,
+          column: columnRef.current,
+          virtualizer: virtualizerRef.current,
+          virtualized: virtualizedRef.current,
+          index,
+          row: targetRow,
+          align,
+          insetPx,
+        });
 
       if (virtualizedRef.current && v !== null && v.scrollElement !== null) {
         if (align === "start" && v.options.scrollPaddingStart !== insetPx) {
@@ -866,8 +607,6 @@ export function useReadOnlyVirtualizer({
           : -1);
       if (fallbackIndex < 0) return false;
 
-      // Reading-position restore within a turn: honor `offsetInTurnPx` unless the
-      // turn folded shorter than that offset, in which case fall back to turn start.
       if (options?.offsetInTurnPx !== undefined) {
         const requestedOffset = Math.max(0, options.offsetInTurnPx);
         const firstIndex = range?.firstIndex ?? fallbackIndex;
@@ -877,101 +616,29 @@ export function useReadOnlyVirtualizer({
 
         if (virtualizedRef.current && v !== null && v.scrollElement !== null) {
           v.getTotalSize();
-          const firstM = v.measurementsCache[firstIndex];
-          const lastM = v.measurementsCache[lastIndex];
-          if (firstM !== undefined && lastM !== undefined) {
-            const turnHeight = lastM.end - firstM.start;
-            if (requestedOffset >= turnHeight) {
-              resolvedTargetIndex = firstIndex;
-              resolvedPadStart = 0;
-            } else {
-              const targetAbs = firstM.start + requestedOffset;
-              for (let i = firstIndex; i <= lastIndex; i += 1) {
-                const m = v.measurementsCache[i];
-                if (m !== undefined && m.end > targetAbs) {
-                  resolvedTargetIndex = i;
-                  resolvedPadStart = -(targetAbs - m.start);
-                  break;
-                }
-              }
-            }
-          }
+          const resolved = resolveReadOnlyTurnOffsetTarget(
+            v.measurementsCache,
+            firstIndex,
+            lastIndex,
+            requestedOffset,
+          );
+          resolvedTargetIndex = resolved.targetIndex;
+          resolvedPadStart = resolved.scrollPaddingStart;
         }
 
-        const refineTurnOffset = (): boolean => {
-          const el = listRef.current;
-          const col = columnRef.current;
-          const inst = virtualizerRef.current;
-          if (el === null || inst === null) return true;
-          const listTop = el.getBoundingClientRect().top;
-          const firstRow = rowsRef.current[firstIndex];
-          const lastRow = rowsRef.current[lastIndex];
-          const firstEl = findMountedRowElement(
-            col,
-            inst,
-            virtualizedRef.current,
+        const refineTurnOffset = (): boolean =>
+          refineReadOnlyTurnOffsetScrollPosition({
+            list: listRef.current,
+            column: columnRef.current,
+            virtualizer: virtualizerRef.current,
+            virtualized: virtualizedRef.current,
+            rows: rowsRef.current,
             firstIndex,
-            firstRow,
-          );
-          if (firstEl !== null) {
-            const firstRect = firstEl.getBoundingClientRect();
-            if (firstRect.height <= 0) return false;
-            let turnBottom: number | undefined;
-            const lastEl =
-              lastIndex === firstIndex
-                ? firstEl
-                : findMountedRowElement(col, inst, virtualizedRef.current, lastIndex, lastRow);
-            if (lastEl !== null && lastEl.getBoundingClientRect().height > 0) {
-              turnBottom = lastEl.getBoundingClientRect().bottom;
-            } else if (virtualizedRef.current) {
-              const firstM = inst.measurementsCache[firstIndex];
-              const lastM = inst.measurementsCache[lastIndex];
-              if (firstM !== undefined && lastM !== undefined) {
-                turnBottom = firstRect.top + (lastM.end - firstM.start);
-              }
-            }
-            const readingPoint = firstRect.top + requestedOffset;
-            const targetY =
-              turnBottom !== undefined && readingPoint >= turnBottom ? firstRect.top : readingPoint;
-            const nextTop = clampScrollTop(el, el.scrollTop + (targetY - listTop));
-            if (Math.abs(nextTop - el.scrollTop) > 0.5) {
-              el.scrollTop = nextTop;
-              return false;
-            }
-            return true;
-          }
-          // Multi-row turn scrolled deep enough that its first row is above the
-          // mounted window: align directly to the mounted target row within the turn.
-          if (resolvedTargetIndex !== firstIndex) {
-            const targetRow = rowsRef.current[resolvedTargetIndex];
-            const targetEl = findMountedRowElement(
-              col,
-              inst,
-              virtualizedRef.current,
-              resolvedTargetIndex,
-              targetRow,
-            );
-            if (targetEl === null) {
-              if (virtualizedRef.current && inst.scrollElement !== null) {
-                inst.scrollToIndex(resolvedTargetIndex, { align: "start", behavior: "auto" });
-              }
-              return false;
-            }
-            const targetRect = targetEl.getBoundingClientRect();
-            if (targetRect.height <= 0) return false;
-            const desiredTop = listTop + resolvedPadStart;
-            const nextTop = clampScrollTop(el, el.scrollTop + (targetRect.top - desiredTop));
-            if (Math.abs(nextTop - el.scrollTop) > 0.5) {
-              el.scrollTop = nextTop;
-              return false;
-            }
-            return true;
-          }
-          if (virtualizedRef.current && inst.scrollElement !== null) {
-            inst.scrollToIndex(firstIndex, { align: "start", behavior: "auto" });
-          }
-          return false;
-        };
+            lastIndex,
+            resolvedTargetIndex,
+            resolvedPadStart,
+            requestedOffset,
+          });
 
         if (virtualizedRef.current && v !== null && v.scrollElement !== null) {
           if (v.options.scrollPaddingStart !== resolvedPadStart) {

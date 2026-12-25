@@ -1,19 +1,38 @@
+import { act, createElement, useRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GroupKey, UiConversation } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { TurnNavigationItem } from "../src/client/contract/snapshot.ts";
+import type {
+  ConversationGroupedView,
+  GroupKey,
+  NodeKey,
+  UiConversation,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { ChatNode } from "../src/client/contract/chat-nodes.ts";
+import type { ChatNodeStore, TurnNavigationItem } from "../src/client/contract/snapshot.ts";
 import {
   buildReadOnlyRowIndex,
+  extractReadOnlyVirtualRange,
   findReadOnlyAnchorRowIndex,
   findReadOnlyTurnRowIndex,
   isBoundedScrollElement,
+  READ_ONLY_MAX_SELECTION_PINNED_ROWS,
   READ_ONLY_VIRTUALIZE_THRESHOLD,
   readOnlyRowAnchorKey,
+  resolveReadOnlyFindTarget,
+  resolveReadOnlySelectionRowRange,
   resolveReadOnlyVisibleTurn,
+  searchReadOnlyRows,
+  shouldHandleReadOnlyFindKeyEvent,
   shouldVirtualizeReadOnlyRows,
+  useReadOnlyVirtualizer,
   type ReadOnlyRowIndex,
+  type ReadOnlyScrollController,
   type ReadOnlyVisibleRowSnapshot,
 } from "../src/client/chat/use-read-only-virtualizer.ts";
+import { useReadOnlyFind } from "../src/client/chat/ReadOnlyChatView.tsx";
+import type { ChatFindState } from "../src/client/chat/find/ChatFindBar.tsx";
+import { ChatVirtualUiState } from "../src/client/chat/virtual-state-context.tsx";
 import {
   captureReadOnlyReadingPosition,
   readSavedReadOnlyPosition,
@@ -389,5 +408,532 @@ describe("use-read-only-scroll virtualized reading position persistence", () => 
     expect(readSavedReadOnlyPosition(scope, "key-0")).toBeUndefined();
     expect(readSavedReadOnlyPosition(scope, "key-1")).toEqual({ turnId: "tid-1", offset: -1 });
     expect(readSavedReadOnlyPosition(scope, "key-64")).toEqual({ turnId: "tid-64", offset: -64 });
+  });
+});
+
+function installDomGlobals(dom: JSDOM): void {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("window", dom.window);
+  vi.stubGlobal("document", dom.window.document);
+  vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+  vi.stubGlobal("Element", dom.window.Element);
+  vi.stubGlobal("Node", dom.window.Node);
+  vi.stubGlobal("Event", dom.window.Event);
+  vi.stubGlobal("KeyboardEvent", dom.window.KeyboardEvent);
+  vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mac" });
+  vi.stubGlobal("getComputedStyle", dom.window.getComputedStyle.bind(dom.window));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const raf = (cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  };
+  Object.defineProperty(dom.window, "requestAnimationFrame", { configurable: true, value: raf });
+  Object.defineProperty(dom.window, "cancelAnimationFrame", {
+    configurable: true,
+    value: () => {},
+  });
+  dom.window.Element.prototype.scrollIntoView = () => {};
+  vi.stubGlobal("requestAnimationFrame", raf);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+}
+
+describe("ReadOnlyChatView cross-viewport selection row pinning", () => {
+  it("pins selection anchor and range across viewport scrolls and releases immediately on collapse", () => {
+    const dom = new JSDOM(
+      `<div id="column">
+        <div data-index="2"><span id="start">Row 2 text</span></div>
+        <div data-index="50"><span id="end">Row 50 text</span></div>
+      </div>`,
+    );
+    const doc = dom.window.document;
+    const column = doc.getElementById("column") as HTMLElement;
+    const startText = doc.getElementById("start")!.firstChild!;
+    const endText = doc.getElementById("end")!.firstChild!;
+
+    // 1. Anchored at row 2, viewport scrolled to rows 45..55 -> row 2 remains in rangeExtractor.
+    const singleRowRange = doc.createRange();
+    singleRowRange.setStart(startText, 0);
+    singleRowRange.setEnd(startText, 5);
+    const anchoredSelection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: startText,
+      focusNode: startText,
+      getRangeAt: () => singleRowRange,
+    };
+    const pinnedSingle = resolveReadOnlySelectionRowRange(anchoredSelection, column, 100);
+    expect(pinnedSingle).toEqual({ start: 2, end: 2, anchorIndex: 2 });
+    const baseViewport = [45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55];
+    expect(extractReadOnlyVirtualRange(baseViewport, pinnedSingle, 100)).toEqual([
+      2, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+    ]);
+
+    // 2. Cross-viewport drag from row 2 to row 50 -> continuous 2..50 stays pinned.
+    const spanningRange = doc.createRange();
+    spanningRange.setStart(startText, 0);
+    spanningRange.setEnd(endText, 5);
+    const spanningSelection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: startText,
+      focusNode: endText,
+      getRangeAt: () => spanningRange,
+    };
+    const pinnedSpan = resolveReadOnlySelectionRowRange(spanningSelection, column, 100);
+    expect(pinnedSpan).toEqual({ start: 2, end: 50, anchorIndex: 2 });
+    const mergedSpan = extractReadOnlyVirtualRange(baseViewport, pinnedSpan, 100);
+    expect(mergedSpan[0]).toBe(2);
+    expect(mergedSpan).toContain(25);
+    expect(mergedSpan).toContain(50);
+    expect(mergedSpan.at(-1)).toBe(55);
+
+    // 3. Respects maxPinnedRows cap on huge spans while preserving anchorIndex.
+    const capped = extractReadOnlyVirtualRange(
+      [295, 296, 297, 298, 299],
+      { start: 2, end: 299, anchorIndex: 2 },
+      300,
+    );
+    expect(capped).toContain(2);
+    expect(capped).toContain(299);
+    expect(capped.length).toBeLessThanOrEqual(READ_ONLY_MAX_SELECTION_PINNED_ROWS + 6);
+
+    // 4. Collapsed selection releases pinned rows immediately.
+    const collapsed = resolveReadOnlySelectionRowRange(
+      { ...spanningSelection, isCollapsed: true },
+      column,
+      100,
+    );
+    expect(collapsed).toBeNull();
+    expect(extractReadOnlyVirtualRange(baseViewport, collapsed, 100)).toEqual(baseViewport);
+
+    dom.window.close();
+  });
+
+  it("reacts to document selectionchange inside useReadOnlyVirtualizer and releases row 2 on collapse", async () => {
+    const dom = new JSDOM(`<!doctype html><html><body><div id="host"></div></body></html>`);
+    installDomGlobals(dom);
+    const doc = dom.window.document;
+    const host = doc.getElementById("host") as HTMLDivElement;
+
+    const rows: ChatVirtualRow[] = Array.from({ length: 80 }, (_, index) =>
+      makeNodeRow(`node-${index}`, Math.floor(index / 2) + 1),
+    );
+    const rowHeight = 100;
+    const clientHeight = 400;
+    let scrollTop = 0;
+    let controllerRefValue: ReadOnlyScrollController | null = null;
+    let listEl: HTMLDivElement | null = null;
+    let columnEl: HTMLDivElement | null = null;
+
+    function Harness() {
+      const listRef = useRef<HTMLDivElement>(null);
+      const columnRef = useRef<HTMLDivElement>(null);
+      const topChromeRef = useRef<HTMLDivElement>(null);
+      const controller = useReadOnlyVirtualizer({
+        readOnlyId: "ro:selection-test",
+        rows,
+        listRef,
+        columnRef,
+        topChromeRef,
+        hasTopChrome: false,
+      });
+      controllerRefValue = controller;
+      const items = controller.virtualizer.getVirtualItems();
+      return createElement(
+        "div",
+        {
+          ref: (node: HTMLDivElement | null) => {
+            listRef.current = node;
+            listEl = node;
+            if (node !== null) {
+              node.style.overflowY = "auto";
+              Object.defineProperty(node, "clientHeight", {
+                configurable: true,
+                get: () => clientHeight,
+              });
+              Object.defineProperty(node, "scrollHeight", {
+                configurable: true,
+                get: () => rows.length * rowHeight,
+              });
+              Object.defineProperty(node, "scrollTop", {
+                configurable: true,
+                get: () => scrollTop,
+                set: (value: number) => {
+                  scrollTop = Math.max(0, value);
+                },
+              });
+              node.getBoundingClientRect = () =>
+                ({
+                  top: 0,
+                  bottom: clientHeight,
+                  left: 0,
+                  right: 500,
+                  width: 500,
+                  height: clientHeight,
+                }) as DOMRect;
+            }
+          },
+        },
+        createElement(
+          "div",
+          {
+            ref: (node: HTMLDivElement | null) => {
+              columnRef.current = node;
+              columnEl = node;
+            },
+          },
+          createElement("div", { ref: topChromeRef }),
+          ...items.map((item) =>
+            createElement(
+              "div",
+              { key: item.key, "data-index": item.index },
+              createElement("span", null, `Row ${item.index}`),
+            ),
+          ),
+        ),
+      );
+    }
+
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+
+    expect(controllerRefValue?.virtualized).toBe(true);
+    const row2Span = columnEl!.querySelector<HTMLElement>('[data-index="2"] span')!;
+    expect(row2Span).not.toBeNull();
+
+    // Anchor a non-collapsed selection inside row 2.
+    const range = doc.createRange();
+    range.setStart(row2Span.firstChild!, 0);
+    range.setEnd(row2Span.firstChild!, 4);
+    let currentSelection: {
+      isCollapsed: boolean;
+      rangeCount: number;
+      anchorNode: Node | null;
+      focusNode: Node | null;
+      getRangeAt: () => Range;
+    } = {
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: row2Span.firstChild,
+      focusNode: row2Span.firstChild,
+      getRangeAt: () => range,
+    };
+    Object.defineProperty(doc, "getSelection", {
+      configurable: true,
+      value: () => currentSelection,
+    });
+
+    await act(async () => {
+      doc.dispatchEvent(new dom.window.Event("selectionchange"));
+    });
+
+    // Scroll far down to row 50 (scrollTop = 5000).
+    await act(async () => {
+      scrollTop = 5000;
+      listEl!.dispatchEvent(new dom.window.Event("scroll"));
+    });
+
+    const mountedAfterScroll = controllerRefValue!.virtualizer
+      .getVirtualItems()
+      .map((item) => item.index);
+    expect(mountedAfterScroll).toContain(2);
+    expect(mountedAfterScroll.some((index) => index >= 45)).toBe(true);
+
+    // Collapse selection -> row 2 is released immediately.
+    currentSelection = { ...currentSelection, isCollapsed: true };
+    await act(async () => {
+      doc.dispatchEvent(new dom.window.Event("selectionchange"));
+    });
+
+    const mountedAfterCollapse = controllerRefValue!.virtualizer
+      .getVirtualItems()
+      .map((item) => item.index);
+    expect(mountedAfterCollapse).not.toContain(2);
+
+    await act(async () => {
+      root.unmount();
+    });
+    dom.window.close();
+  });
+});
+
+describe("ReadOnlyChatView virtualized in-view find (unmounted history)", () => {
+  function makeMockModel(turnCount: number) {
+    const rows: ChatVirtualRow[] = [];
+    const nodes = new Map<string, ChatNode>();
+    const groups = new Map<
+      GroupKey,
+      { readonly members: readonly { readonly kind: "node"; readonly key: NodeKey }[] }
+    >();
+
+    for (let turn = 1; turn <= turnCount; turn += 1) {
+      const userKey = `u-${turn}`;
+      const assistantKey = `a-${turn}`;
+      rows.push(makeNodeRow(userKey, turn));
+      nodes.set(userKey, {
+        key: userKey,
+        kind: "user",
+        id: userKey,
+        anchorSeq: turn * 10,
+        location: { kind: "turn", turn: { turn, status: "closed", data: undefined as never } },
+        data: {
+          seq: turn * 10,
+          content: [{ type: "text", text: `User prompt for turn ${turn}` }],
+        },
+      } as unknown as ChatNode);
+
+      if (turn === 80) {
+        const groupKey = "g-80" as GroupKey;
+        const stepKey = "step-80-secret" as NodeKey;
+        rows.push(makeGroupRow(groupKey, turn));
+        groups.set(groupKey, { members: [{ kind: "node", key: stepKey }] });
+        nodes.set(stepKey, {
+          key: stepKey,
+          kind: "assistant-step",
+          id: stepKey,
+          anchorSeq: turn * 10 + 1,
+          location: { kind: "turn", turn: { turn, status: "closed", data: undefined as never } },
+          data: {
+            blocks: [{ kind: "text", text: "Collapsed process needle inside turn 80" }],
+          },
+        } as unknown as ChatNode);
+      }
+
+      rows.push(makeNodeRow(assistantKey, turn, "response"));
+      nodes.set(assistantKey, {
+        key: assistantKey,
+        kind: "assistant-step",
+        id: assistantKey,
+        anchorSeq: turn * 10 + 2,
+        location: { kind: "turn", turn: { turn, status: "closed", data: undefined as never } },
+        data: {
+          blocks: [
+            {
+              kind: "text",
+              text:
+                turn === 80
+                  ? "Unmounted answer needle-turn-80 with details"
+                  : `Standard assistant reply ${turn}`,
+            },
+          ],
+        },
+      } as unknown as ChatNode);
+    }
+
+    const nodeStore = {
+      get: (key: string) => nodes.get(key) as never,
+    } as unknown as ChatNodeStore;
+
+    const groupedView = {
+      groupSource: (groupKey: GroupKey) => {
+        const entry = groups.get(groupKey);
+        return entry === undefined
+          ? undefined
+          : { getSnapshot: () => entry, subscribe: () => () => {} };
+      },
+    } as unknown as ConversationGroupedView<"chat">;
+
+    return { rows, nodeStore, groupedView };
+  }
+
+  it("matches unmounted turn 80 messages and collapsed group members without hijacking main ChatView shortcuts", () => {
+    const { rows, nodeStore, groupedView } = makeMockModel(100);
+
+    const directResult = searchReadOnlyRows({
+      rows,
+      groupedView,
+      nodeStore,
+      query: "needle-turn-80",
+    });
+    expect(directResult.totalMatches).toBe(1);
+    const directTarget = resolveReadOnlyFindTarget(directResult.hits, 0);
+    expect(directTarget).not.toBeNull();
+    expect(directTarget!.nodeKey).toBe("a-80");
+    expect(directTarget!.rowIndex).toBe(
+      rows.findIndex((row) => row.kind === "node" && row.nodeKey === "a-80"),
+    );
+
+    const groupedResult = searchReadOnlyRows({
+      rows,
+      groupedView,
+      nodeStore,
+      query: "Collapsed process needle",
+    });
+    expect(groupedResult.totalMatches).toBe(1);
+    const groupedTarget = resolveReadOnlyFindTarget(groupedResult.hits, 0);
+    expect(groupedTarget).not.toBeNull();
+    expect(groupedTarget!.nodeKey).toBe("step-80-secret");
+    expect(groupedTarget!.groupKeyToExpand).toBe("g-80");
+
+    // Verify shortcut scoping never hijacks main ChatView when focus is outside frameEl.
+    const dom = new JSDOM(`
+      <div id="main-chat"><textarea id="composer"></textarea></div>
+      <div id="readonly-frame"><button id="ro-btn">Inside</button></div>
+    `);
+    const doc = dom.window.document;
+    const composer = doc.getElementById("composer") as HTMLElement;
+    const frame = doc.getElementById("readonly-frame") as HTMLElement;
+    const roBtn = doc.getElementById("ro-btn") as HTMLElement;
+
+    composer.focus();
+    expect(
+      shouldHandleReadOnlyFindKeyEvent({
+        event: { target: composer },
+        doc,
+        frameEl: frame,
+        lastPointerInside: false,
+      }),
+    ).toBe(false);
+
+    roBtn.focus();
+    expect(
+      shouldHandleReadOnlyFindKeyEvent({
+        event: { target: roBtn },
+        doc,
+        frameEl: frame,
+        lastPointerInside: true,
+      }),
+    ).toBe(true);
+
+    dom.window.close();
+  });
+
+  it("opens on scoped Cmd+F, scrolls to unmounted Turn 80 via scrollToRowIndex, and mounts the target row", async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body><div id="main-chat"><input id="main-input" /></div><div id="host"></div></body></html>`,
+    );
+    installDomGlobals(dom);
+    const doc = dom.window.document;
+    const host = doc.getElementById("host") as HTMLDivElement;
+    const mainInput = doc.getElementById("main-input") as HTMLInputElement;
+
+    const { rows, nodeStore, groupedView } = makeMockModel(100);
+    const expectedTurn80RowIndex = rows.findIndex(
+      (row) => row.kind === "node" && row.nodeKey === "a-80",
+    );
+    const expectedGroup80RowIndex = rows.findIndex(
+      (row) => row.kind === "group" && row.groupKey === "g-80",
+    );
+    const virtualUiState = new ChatVirtualUiState();
+    const mountedIndexes = new Set<number>([0, 1, 2, 3, 4]);
+    const scrollToRowIndex = vi.fn((index: number) => {
+      mountedIndexes.clear();
+      mountedIndexes.add(index);
+      return true;
+    });
+
+    let findState: ChatFindState | null = null;
+    let revealedKey: string | undefined;
+
+    function FindHarness() {
+      const frameRef = useRef<HTMLDivElement>(null);
+      const columnRef = useRef<HTMLDivElement>(null);
+      const scrollControllerRef = useRef({ scrollToRowIndex });
+      const find = useReadOnlyFind({
+        readOnlyId: "ro:find-test",
+        enabled: true,
+        rows,
+        groupedView,
+        nodeStore,
+        frameRef,
+        columnRef,
+        scrollControllerRef,
+        virtualUiState,
+        virtualWindowKey: Array.from(mountedIndexes).join(","),
+        onRevealNodeKey: (key) => {
+          revealedKey = key;
+        },
+      });
+      findState = find;
+      return createElement(
+        "div",
+        { ref: frameRef, id: "ro-frame" },
+        createElement("button", { id: "ro-focus", type: "button" }, "Focus"),
+        createElement(
+          "div",
+          { ref: columnRef },
+          ...Array.from(mountedIndexes).map((idx) => {
+            const row = rows[idx];
+            return createElement(
+              "div",
+              { key: idx, "data-index": idx },
+              row?.kind === "node"
+                ? createElement("div", {
+                    "data-chat-node-key": row.nodeKey,
+                    "data-chat-flow-kind": row.nodeKind,
+                  })
+                : null,
+            );
+          }),
+        ),
+      );
+    }
+
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(createElement(FindHarness));
+    });
+
+    // Cmd+F while main ChatView input has focus must NOT open ReadOnly find bar.
+    mainInput.focus();
+    await act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", {
+          key: "f",
+          code: "KeyF",
+          metaKey: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(findState!.open).toBe(false);
+
+    // Cmd+F while ReadOnly frame has focus opens ReadOnly find bar.
+    const roFocusBtn = doc.getElementById("ro-focus") as HTMLButtonElement;
+    roFocusBtn.focus();
+    await act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", {
+          key: "f",
+          code: "KeyF",
+          metaKey: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(findState!.open).toBe(true);
+
+    // Query targeting unmounted Turn 80 triggers scrollToRowIndex(expectedTurn80RowIndex).
+    await act(async () => {
+      findState!.setQuery("needle-turn-80");
+    });
+    expect(findState!.totalMatches).toBe(1);
+    expect(findState!.activeIndex).toBe(0);
+    expect(scrollToRowIndex).toHaveBeenCalledWith(expectedTurn80RowIndex, { align: "center" });
+    expect(mountedIndexes.has(expectedTurn80RowIndex)).toBe(true);
+
+    // Query targeting collapsed process group inside Turn 80 opens the group, sets revealNodeKey, and scrolls.
+    scrollToRowIndex.mockClear();
+    await act(async () => {
+      findState!.setQuery("Collapsed process needle");
+    });
+    expect(findState!.totalMatches).toBe(1);
+    expect(virtualUiState.isGroupOpen("g-80")).toBe(true);
+    expect(revealedKey).toBe("step-80-secret");
+    expect(scrollToRowIndex).toHaveBeenCalledWith(expectedGroup80RowIndex, { align: "center" });
+
+    await act(async () => {
+      root.unmount();
+    });
+    dom.window.close();
   });
 });

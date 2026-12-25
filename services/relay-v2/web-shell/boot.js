@@ -9612,12 +9612,7 @@ const STATUS_SPECS = {
   offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", "recOffline"],
   draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", "recTransient"],
   tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", "recTooMany"],
-  dailyQuota: [
-    "statusDailyQuotaTitle",
-    "badgeDailyQuota",
-    "DAILY_QUOTA_EXCEEDED",
-    "recDailyQuota",
-  ],
+  dailyQuota: ["statusDailyQuotaTitle", "badgeDailyQuota", "DAILY_QUOTA_EXCEEDED", "recDailyQuota"],
   reconnecting: [
     "statusReconnectingTitle",
     "badgeAutoRetry",

@@ -6466,18 +6466,17 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
               sel === "[data-action]"
                 ? {
                     getAttribute: (name) =>
-                      name === "data-action"
-                        ? "set-lang"
-                        : name === "data-lang"
-                          ? tc.lang
-                          : null,
+                      name === "data-action" ? "set-lang" : name === "data-lang" ? tc.lang : null,
                   }
                 : null,
           },
         });
         assert.ok(renderedHtml.includes(tc.title), `missing ${tc.lang} quota title`);
         assert.ok(renderedHtml.includes(tc.desc), `missing ${tc.lang} quota desc`);
-        assert.ok(!/\b\d+\s*(?:GB|MB|GiB|MiB)\b/i.test(renderedHtml), "must not show numeric quota");
+        assert.ok(
+          !/\b\d+\s*(?:GB|MB|GiB|MiB)\b/i.test(renderedHtml),
+          "must not show numeric quota",
+        );
         quotaApp.session?.close();
         quotaApp.session = null;
       }

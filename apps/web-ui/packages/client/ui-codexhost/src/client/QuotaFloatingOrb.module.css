@@ -961,6 +961,41 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* On a phone the rail steps aside while the composer is in use: its own pop-ups (slash and
+   mention lists) open inside the composer's stacking context, below the rail, and when the iOS
+   keyboard shrinks the viewport the rail's clamp pushes it up into the header controls.
+   `:where` keeps the reduced-motion override below in charge of the transition. */
+:global(
+    :where(
+      [data-phone]:has(
+        [data-composer-card]:focus-within,
+        [data-composer-card] button[aria-expanded="true"],
+        [data-composer-card] :is([role="listbox"], [role="menu"], [data-trigger-menu])
+      )
+    )
+  )
+  .viewportAnchor {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--dsw-duration-normal) var(--dsw-ease-in),
+    visibility 0s linear var(--dsw-duration-normal);
+}
+
+:global(
+    :where(
+      [data-phone]:has(
+        [data-composer-card]:focus-within,
+        [data-composer-card] button[aria-expanded="true"],
+        [data-composer-card] :is([role="listbox"], [role="menu"], [data-trigger-menu])
+      )
+    )
+  )
+  .viewportAnchor
+  :is(.dock, .dockSurface, .dock *) {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .edgeSnapGuide,
   .viewportAnchor,

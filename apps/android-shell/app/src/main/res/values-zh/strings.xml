@@ -109,4 +109,24 @@
     <string name="notify_channel_settings">去设置</string>
     <string name="notify_hidden">已隐藏</string>
     <string name="notify_close">关闭</string>
+
+    <string name="onboarding_view_guide">重看引导</string>
+    <string name="onboarding_skip">跳过</string>
+    <string name="onboarding_welcome">欢迎使用 CodexHost</string>
+    <string name="onboarding_subtitle">电脑上的 Codex、Claude Code 等智能体，离开电脑也能随时接管。</string>
+    <string name="onboarding_signup">免注册</string>
+    <string name="onboarding_encrypted">端到端加密中继</string>
+    <string name="onboarding_local">代码留在本机</string>
+    <string name="onboarding_start">开始连接电脑</string>
+    <string name="onboarding_connect">连接你的电脑</string>
+    <string name="onboarding_qr_title">电脑端打开二维码</string>
+    <string name="onboarding_qr_body">在电脑版 CodexHost 打开「远程访问」显示二维码，局域网与加密中继自动识别。</string>
+    <string name="onboarding_alerts_title">后台任务通知</string>
+    <string name="onboarding_alerts_body">任务完成或待审批时第一时间提醒，无需账号。</string>
+    <string name="onboarding_enable">开启</string>
+    <string name="onboarding_enabled">已开启 ✓</string>
+    <string name="onboarding_camera_title">相机与局域网</string>
+    <string name="onboarding_camera_body">扫码配对需要相机权限；局域网直连和加密中继都会自动识别。</string>
+    <string name="onboarding_scan">扫码连接电脑</string>
+    <string name="onboarding_manual">手动输入连接链接</string>
 </resources>

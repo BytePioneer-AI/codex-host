@@ -289,6 +289,8 @@ export interface TrayAndMenuController extends NativeTrayAndMenuController {
 }
 
 const WINDOWS_BADGE_RESYNC_DELAYS_MS = [150, 500];
+const MACOS_TRAY_ICON_HEIGHT_PT = 18;
+const MACOS_TRAY_ICON_SCALE_FACTOR = 2;
 
 export function createTrayAndMenuController(
   ctx: Pick<ShellCoreHostContext, "dispatchMenuCommand">,
@@ -414,11 +416,38 @@ export function createTrayAndMenuController(
     if (trayBase) return trayBase;
     const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
     const file = path.join(iconsDir, isMac ? "tray-macos.png" : "tray.png");
-    const image = electron.nativeImage.createFromPath(file);
+    let image = electron.nativeImage.createFromPath(file);
     if (image.isEmpty()) {
       console.error(`CodexHost: tray icon not found or empty at ${file}`);
+    } else if (isMac) {
+      const size = image.getSize();
+      if (size.width > 0 && size.height > MACOS_TRAY_ICON_HEIGHT_PT) {
+        const targetHeightPt = MACOS_TRAY_ICON_HEIGHT_PT;
+        const targetWidthPt = Math.max(1, Math.round((size.width / size.height) * targetHeightPt));
+        const pixelWidth = targetWidthPt * MACOS_TRAY_ICON_SCALE_FACTOR;
+        const pixelHeight = targetHeightPt * MACOS_TRAY_ICON_SCALE_FACTOR;
+        const resized = image.resize({
+          width: pixelWidth,
+          height: pixelHeight,
+          quality: "best",
+        });
+        const bitmap = resized.toBitmap({ scaleFactor: 1 });
+        if (bitmap.length === pixelWidth * pixelHeight * 4) {
+          image = electron.nativeImage.createFromBitmap(bitmap, {
+            width: pixelWidth,
+            height: pixelHeight,
+            scaleFactor: MACOS_TRAY_ICON_SCALE_FACTOR,
+          });
+        } else {
+          image = image.resize({
+            width: targetWidthPt,
+            height: targetHeightPt,
+            quality: "best",
+          });
+        }
+      }
+      image.setTemplateImage(true);
     }
-    if (isMac) image.setTemplateImage(true);
     let rgba: Uint8Array | null = null;
     let width = 0;
     let height = 0;

@@ -336,6 +336,13 @@ export class ChThreadHistory extends ChThreadView {
       this.ownerSnapshot = snapshot;
       if (snapshot) {
         this.log.setProjection(WEB_HANDOFF_PROJECTION, snapshot.handoff ?? null);
+        this.log.setProjection(
+          "todos",
+          snapshot.turnPlan?.plan.map(({ step, status }) => ({
+            content: step,
+            status: status === "inProgress" ? "in_progress" : status,
+          })) ?? null,
+        );
         const readOnly = thread.canAcceptDirectInput === false;
         const allowsAttachments =
           !readOnly && !(thread.parentThreadId ?? this.thread.parentThreadId);

@@ -176,6 +176,39 @@ describe("native session history", () => {
     }
   });
 
+  it("keeps update_steps in native call order and separates replies across cancelled updates", async () => {
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    try {
+      const insert = db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)");
+      const args = { steps: [{ title: "Build", status: "done" }] };
+      userStep(db, 0, "Build");
+      const tools = [call("plan", "update_steps", args), call("read", "view_file", {})];
+      insert.run(1, 15, 3, bytes(20, Buffer.concat(tools)));
+      insert.run(2, 132, 3, result("read", "Read"));
+      insert.run(3, 132, 3, result("plan", "Updated"));
+      const pending = [textField(1, "Checking"), call("clear", "update_steps", { steps: [] })];
+      insert.run(4, 15, 3, bytes(20, Buffer.concat(pending)));
+      insert.run(5, 132, 5, result("clear", "Cancelled"));
+      answerStep(db, 6, "Finished");
+      const snapshot = await adapter.readSnapshot({ nativeRef, cwd: home });
+      assert(snapshot.ok);
+      expect(snapshot.value.turns[0]?.items).toMatchObject([
+        {
+          item: {
+            toolName: "TodoWrite",
+            arguments: { todos: [{ content: "Build", status: "completed" }] },
+          },
+        },
+        { item: { toolName: "view_file" } },
+        { item: { text: "Checking" } },
+        { item: { toolName: "update_steps" }, outcome: { status: "cancelled" } },
+        { item: { text: "Finished", phase: "final_answer" } },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("projects terminal compaction checkpoints across foreground, /compact, and settled wake turns", async () => {
     const opened = await adapter.open({ kind: "resume", nativeRef, cwd: home });
     assert(opened.ok);

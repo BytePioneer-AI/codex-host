@@ -49,12 +49,14 @@ import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
 import { resubmitNotifications } from "./notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshInstallResult,
   parseSshListConfigHostsResult,
   parseSshTestResult,
   REMOTE_PEER_SSH_METHODS,
+  type RemotePeerEditableResult,
   type RemotePeerListResultWithSsh,
   type RemotePeerSshConnectParams,
   type RemotePeerSshInstallResult,
@@ -96,6 +98,7 @@ export interface ConnectDevicesAccessTokenApi {
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  getEditable(peerId: string): Promise<RemotePeerEditableResult>;
   setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
@@ -231,6 +234,8 @@ export function createDesktopConnectDevicesHostAdapter(
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
         ),
+      getEditable: async (peerId) =>
+        parseRemotePeerEditableResult(await call(REMOTE_PEERS_METHODS.getEditable, { peerId })),
       setLocalName: async (name) =>
         remotePeerSetLocalNameResultSchema.parse(
           await call(REMOTE_PEERS_METHODS.setLocalName, { name }),

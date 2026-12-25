@@ -259,8 +259,11 @@ describe("web-connect-devices local forwarding", () => {
       expect(WEB_CONNECT_DEVICES_METHOD).toBe("codexhost/web/connect-devices/request");
       expect(WEB_CONNECT_DEVICES_ALLOWED_METHODS).toContain("codexhost/accessTokenGet");
       expect(WEB_CONNECT_DEVICES_ALLOWED_METHODS).toContain("codexhost/remote-peers/list");
+      expect(WEB_CONNECT_DEVICES_ALLOWED_METHODS).toContain("codexhost/remote-peers/getEditable");
       expect(timeoutMsForMethod("codexhost/accessTokenGet")).toBe(15_000);
+      expect(timeoutMsForMethod("codexhost/remote-peers/getEditable")).toBe(15_000);
       expect(timeoutMsForMethod("codexhost/remote-peers/syncMesh")).toBe(120_000);
+      expect(timeoutMsForMethod("codexhost/remote-peers/update")).toBeGreaterThan(150_000);
       expect(timeoutMsForMethod("codexhost/remote-peers/ssh/test")).toBeGreaterThan(150_000);
       expect(timeoutMsForMethod("codexhost/remote-peers/ssh/add")).toBeGreaterThan(150_000);
       expect(timeoutMsForMethod("codexhost/remote-peers/ssh/install")).toBeGreaterThan(300_000);

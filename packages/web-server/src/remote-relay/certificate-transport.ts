@@ -4,6 +4,7 @@ import { Agent, type RequestOptions as HttpsRequestOptions } from "node:https";
 import { addAbortSignal, type Duplex } from "node:stream";
 import { connect, type ConnectionOptions } from "node:tls";
 import { paths } from "@codexhost/remote-relay/protocol";
+import { parseHttpProxyUrl } from "./proxy.ts";
 
 export interface CertificateRelay {
   host: string;
@@ -57,8 +58,7 @@ export class CertificateTransport extends Agent {
   private async controlConnection(): Promise<Duplex> {
     const control = new URL(`https://${this.relay.host}`);
     const signal = AbortSignal.any([this.signal, AbortSignal.timeout(30_000)]);
-    const proxyValue = process.env.HTTPS_PROXY || process.env.https_proxy;
-    const proxy = proxyValue?.startsWith("http://") ? new URL(proxyValue) : undefined;
+    const proxy = parseHttpProxyUrl(process.env);
     const authority = `${control.hostname}:${control.port || 443}`;
     const socket = proxy
       ? await tunnel({

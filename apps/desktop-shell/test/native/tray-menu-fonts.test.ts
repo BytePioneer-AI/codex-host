@@ -49,22 +49,36 @@ function fakeActions(): ShellMenuActions {
   };
 }
 
-function fakeImage() {
-  return {
+function fakeImage(width = 2, height = 2) {
+  const image = {
     setTemplateImage: vi.fn(),
     isEmpty: () => false,
-    getSize: () => ({ width: 2, height: 2 }),
-    toBitmap: () => Buffer.alloc(2 * 2 * 4, 255),
+    getSize: () => ({ width, height }),
+    toBitmap: () => Buffer.alloc(width * height * 4, 255),
+    resize: vi.fn((options: { width?: number; height?: number }) =>
+      fakeImage(options.width ?? width, options.height ?? height),
+    ),
   };
+  return image;
 }
 
-function setup(platform: NodeJS.Platform) {
+function setup(
+  platform: NodeJS.Platform,
+  iconSize: { width: number; height: number } = { width: 2, height: 2 },
+) {
   const appMenus: Array<MenuItemConstructorOptions[] | null> = [];
   const popups: unknown[] = [];
-  const trays: Array<EventEmitter & Record<string, ReturnType<typeof vi.fn>>> = [];
+  const trays: Array<
+    EventEmitter & Record<string, ReturnType<typeof vi.fn>> & { initialImage?: unknown }
+  > = [];
   const overlay = vi.fn();
   const dock = { setBadge: vi.fn() };
   const commands: string[] = [];
+  const createdBitmaps: Array<{
+    buffer: Buffer;
+    size: unknown;
+    setTemplateImage: ReturnType<typeof vi.fn>;
+  }> = [];
   const electron = {
     Tray: class extends EventEmitter {
       setToolTip = vi.fn();
@@ -73,8 +87,10 @@ function setup(platform: NodeJS.Platform) {
       popUpContextMenu = vi.fn();
       destroy = vi.fn();
       isDestroyed = () => false;
-      constructor() {
+      initialImage: unknown;
+      constructor(image: unknown) {
         super();
+        this.initialImage = image;
         trays.push(this as never);
       }
     },
@@ -87,8 +103,12 @@ function setup(platform: NodeJS.Platform) {
         appMenus.push(menu ? menu.template : null),
     },
     nativeImage: {
-      createFromPath: () => fakeImage(),
-      createFromBitmap: (buffer: Buffer, size: unknown) => ({ buffer, size }),
+      createFromPath: () => fakeImage(iconSize.width, iconSize.height),
+      createFromBitmap: (buffer: Buffer, size: unknown) => {
+        const entry = { buffer, size, setTemplateImage: vi.fn() };
+        createdBitmaps.push(entry);
+        return entry;
+      },
     },
     app: { dock },
   };
@@ -115,7 +135,18 @@ function setup(platform: NodeJS.Platform) {
       },
     },
   );
-  return { controller, appMenus, popups, trays, overlay, dock, commands, actions, window };
+  return {
+    controller,
+    appMenus,
+    popups,
+    trays,
+    overlay,
+    dock,
+    commands,
+    actions,
+    window,
+    createdBitmaps,
+  };
 }
 
 describe("menu templates", () => {
@@ -184,6 +215,15 @@ describe("tray and menu controller", () => {
     const settings = flatten(appMenus[2]!).find((item) => item.id === "settings")!;
     settings.click!({} as never, undefined, {} as never);
     return vi.waitFor(() => expect(commands).toEqual(["settings.open"]));
+  });
+
+  it("scales oversized macOS tray icons to 18pt at 2x Retina and marks them as template images", () => {
+    const { controller, trays, createdBitmaps } = setup("darwin", { width: 44, height: 44 });
+    controller.ensureTray();
+    expect(createdBitmaps).toHaveLength(1);
+    expect(createdBitmaps[0]!.size).toEqual({ width: 36, height: 36, scaleFactor: 2 });
+    expect(createdBitmaps[0]!.setTemplateImage).toHaveBeenCalledWith(true);
+    expect(trays[0]!.initialImage).toBe(createdBitmaps[0]);
   });
 
   it("shows main on tray click, pops the menu on right click and caps the Dock badge", async () => {

@@ -1,0 +1,77 @@
+.field {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+  font: var(--dsw-font-xs-13);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  letter-spacing: var(--dsw-tracking-ui);
+}
+
+.required {
+  flex: none;
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.meta {
+  flex: none;
+  margin-inline-start: auto;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.control {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.description {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.error {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.field[data-disabled="true"] .head,
+.field[data-disabled="true"] .description {
+  opacity: 0.55;
+}
+
+@media (max-width: 640px) {
+  .field {
+    gap: 5px;
+  }
+
+  .head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+}

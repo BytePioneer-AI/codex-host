@@ -1,0 +1,168 @@
+/* Compact takeover strip docked above the conversation composer. */
+
+@keyframes dockDotPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.root {
+  box-sizing: border-box;
+  flex: none;
+  overflow: hidden;
+  margin: 0 auto;
+  width: calc(
+    100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) -
+      var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
+      var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset)
+  );
+  max-width: calc(
+    var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) -
+      var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
+      var(--dsh-composer-dock-inset)
+  );
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-menu);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.root[data-mode="agent_driving"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l1));
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 8px 4px 12px;
+}
+
+.drivingDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  box-shadow: 0 0 8px color-mix(in srgb, var(--dsw-alias-brand-primary) 65%, transparent);
+  animation: dockDotPulse 2s ease-in-out infinite;
+}
+
+.userDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.headline {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.actionButton {
+  flex: none;
+}
+
+.dismissButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.dismissButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dismissButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+@media (max-width: 480px) {
+  .row {
+    gap: 6px;
+    padding: 4px 6px 4px 10px;
+  }
+
+  .detail {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .actionButton {
+    min-height: 44px;
+  }
+
+  .dismissButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drivingDot {
+    animation: none;
+  }
+
+  .dismissButton {
+    transition: none;
+  }
+}

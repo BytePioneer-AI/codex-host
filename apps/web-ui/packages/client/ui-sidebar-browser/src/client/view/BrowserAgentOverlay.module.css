@@ -1,0 +1,707 @@
+/* Expressive focal moment: optical edge aura, collaborative virtual cursor, ripples, and smart-dodge HUD. */
+
+@keyframes auraRimSpin {
+  from {
+    transform: rotate(0turn);
+  }
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes auraWashBreath {
+  0%,
+  100% {
+    opacity: 0.54;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+@keyframes takeoverFlashFade {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes drivingDotPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes clickRingExpand {
+  0% {
+    opacity: 0.88;
+    transform: translate(-50%, -50%) scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.4);
+  }
+}
+
+@keyframes clickDotFade {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  45% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.7);
+  }
+}
+
+@keyframes clickBoxFlash {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes fillBoxReveal {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes degradedBeamSlide {
+  from {
+    transform: translateX(-60%);
+  }
+  to {
+    transform: translateX(160%);
+  }
+}
+
+.overlayRoot {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  isolation: isolate;
+  pointer-events: none;
+  user-select: none;
+}
+
+.stage {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* ==================== Dual-Compositor GPU Optical Edge Aura ==================== */
+
+/* Layer B: soft 4-edge inward wash animating opacity only (zero box-shadow repaint). */
+.auraWash {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent) 0%,
+      transparent 13px
+    ),
+    linear-gradient(
+      0deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent) 0%,
+      transparent 13px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent) 0%,
+      transparent 13px
+    ),
+    linear-gradient(
+      270deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent) 0%,
+      transparent 13px
+    );
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-in);
+}
+
+:global(body[data-ds-dark-theme]) .auraWash {
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, transparent) 0%,
+      transparent 16px
+    ),
+    linear-gradient(
+      0deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent) 0%,
+      transparent 16px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent) 0%,
+      transparent 16px
+    ),
+    linear-gradient(
+      270deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent) 0%,
+      transparent 16px
+    );
+}
+
+.auraWash[data-active="true"] {
+  opacity: 0.78;
+  transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
+  animation: auraWashBreath 3.6s ease-in-out infinite;
+}
+
+/* Layer A: 2px masked hairline rim with GPU-rotated conic beam (~40% dark gap for traveling light). */
+.auraRim {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  padding: 2px;
+  overflow: hidden;
+  container-type: size;
+  pointer-events: none;
+  opacity: 0;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-in);
+}
+
+.auraRim::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(155%, 155cqmax);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  will-change: transform;
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 126deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent) 152deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 78%, #38bdf8) 198deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 82%, transparent) 246deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 68%, #818cf8) 294deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent) 334deg,
+    transparent 360deg
+  );
+  animation: auraRimSpin 6.5s linear infinite;
+  animation-play-state: paused;
+}
+
+:global(body[data-ds-dark-theme]) .auraRim::before {
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 120deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent) 148deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 90%, #38bdf8) 198deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 94%, transparent) 248deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 82%, #a5b4fc) 296deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, transparent) 336deg,
+    transparent 360deg
+  );
+}
+
+.auraRim[data-active="true"] {
+  opacity: 1;
+  transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
+.auraRim[data-active="true"]::before {
+  animation-play-state: running;
+}
+
+.takeoverFlash {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  border: 1px solid var(--dsw-alias-border-l3);
+  animation: takeoverFlashFade 180ms var(--dsw-ease-out) forwards;
+}
+
+/* ==================== Action Target Ripple ==================== */
+
+.targetLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.targetBox {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-xs);
+  pointer-events: none;
+}
+
+.targetBox[data-variant="click"] {
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 72%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+  animation: clickBoxFlash 420ms var(--dsw-ease-out) forwards;
+}
+
+.targetBox[data-variant="fill"] {
+  border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 76%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, transparent);
+  animation: fillBoxReveal 1200ms var(--dsw-ease-out) forwards;
+}
+
+.targetBox[data-variant="hover"] {
+  border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 68%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, transparent);
+}
+
+.clickPulse {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.clickDot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  animation: clickDotFade 420ms var(--dsw-ease-out) forwards;
+}
+
+.clickRing {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 86%, transparent);
+  border-radius: var(--dsw-radius-pill);
+  animation: clickRingExpand 420ms var(--dsw-ease-out) forwards;
+}
+
+/* ==================== Collaborative Virtual Cursor ==================== */
+
+/* Full-size track lets percentage translate3d map 1:1 to normalized viewport coordinates on GPU. */
+.cursorTrack {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  will-change: transform, opacity;
+  opacity: 0;
+  transition:
+    transform var(--dsw-duration-slow) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-in);
+}
+
+.cursorTrack[data-visible="true"] {
+  opacity: 1;
+}
+
+.cursorHead {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.cursorPointer {
+  display: block;
+  flex: none;
+  color: var(--dsw-alias-brand-primary);
+  transform: translate(-2px, -2px);
+  filter: drop-shadow(0 1px 2px var(--dsw-alias-border-l3));
+}
+
+.cursorPointerPath {
+  fill: currentColor;
+  stroke: var(--dsw-alias-bg-base);
+}
+
+.cursorPill {
+  position: absolute;
+  top: 15px;
+  left: 11px;
+  display: inline-flex;
+  align-items: center;
+  max-width: 128px;
+  height: 20px;
+  padding: 0 7px;
+  overflow: hidden;
+  color: var(--dsw-alias-button-primary-label, var(--dsw-alias-brand-primary-invert));
+  font: var(--dsw-font-xxxs-strong-11);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--dsw-alias-brand-primary);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-bg-base);
+  border-radius: var(--dsw-radius-pill);
+  box-shadow: var(--dsw-elevation-soft);
+}
+
+.cursorHead[data-flip-x="true"] .cursorPill {
+  left: auto;
+  right: 8px;
+}
+
+.cursorHead[data-flip-y="true"] .cursorPill {
+  top: -22px;
+}
+
+/* ==================== Narrow-Sidebar Proportional Scale Badge ==================== */
+
+.scaleBadge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  background: var(--dsw-menu-surface-fill);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-pill);
+  box-shadow: var(--dsw-elevation-soft);
+  pointer-events: none;
+}
+
+/* ==================== Frosted Smart-Dodge Floating HUD ==================== */
+
+.hudDock {
+  position: absolute;
+  right: 10px;
+  left: 10px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.hudDock[data-position="top"] {
+  top: 12px;
+  bottom: auto;
+}
+
+.hudPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  box-sizing: border-box;
+  padding: 4px 6px 4px 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-menu-surface-fill);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-pill);
+  box-shadow: var(--dsw-elevation-prominent);
+  pointer-events: auto;
+}
+
+.hudPill[data-mode="driving"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l2));
+}
+
+.drivingDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  box-shadow: 0 0 8px color-mix(in srgb, var(--dsw-alias-brand-primary) 65%, transparent);
+  animation: drivingDotPulse 2s ease-in-out infinite;
+}
+
+.userDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.hudText {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.agentName {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actionCopy {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.userLabel {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hudActionButton {
+  flex: none;
+  border-radius: var(--dsw-radius-pill);
+}
+
+.hudDismissButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.hudDismissButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.hudDismissButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.cornerDock {
+  position: absolute;
+  right: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 5;
+  pointer-events: none;
+}
+
+.cornerHandbackButton {
+  pointer-events: auto;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-menu-surface-fill);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+/* ==================== Non-Stream Native Carrier Degraded Top Bar ==================== */
+
+.degradedWrap {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-1);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+}
+
+.degradedBeam {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+.degradedBeam::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  /* ui-style-allow: expressive sidebar browser agent aura */
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 82%, #38bdf8),
+    var(--dsw-alias-brand-primary),
+    transparent
+  );
+  animation: degradedBeamSlide 2.2s linear infinite;
+}
+
+.degradedRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+}
+
+.degradedText {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.degradedAction {
+  flex: none;
+}
+
+/* ==================== 390px Narrow Mobile & Touch Adaptations ==================== */
+
+@media (max-width: 480px) {
+  .auraRim {
+    padding: 1.5px;
+  }
+
+  .auraWash {
+    /* ui-style-allow: expressive sidebar browser agent aura */
+    background:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent) 0%,
+        transparent 10px
+      ),
+      linear-gradient(
+        0deg,
+        color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent) 0%,
+        transparent 10px
+      ),
+      linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent) 0%,
+        transparent 10px
+      ),
+      linear-gradient(
+        270deg,
+        color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent) 0%,
+        transparent 10px
+      );
+  }
+
+  .hudPill {
+    gap: 6px;
+    padding: 4px 6px 4px 10px;
+  }
+
+  .agentName {
+    max-width: 88px;
+  }
+}
+
+@media (pointer: coarse) {
+  .hudActionButton,
+  .cornerHandbackButton {
+    min-height: 44px;
+    min-width: 68px;
+  }
+
+  .hudDismissButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auraWash[data-active="true"] {
+    animation: none;
+    opacity: 0.56;
+  }
+
+  .auraRim::before {
+    animation: none;
+    /* ui-style-allow: expressive sidebar browser agent aura */
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 72%, transparent),
+      color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, #818cf8)
+    );
+  }
+
+  .drivingDot,
+  .degradedBeam::after,
+  .takeoverFlash,
+  .clickRing,
+  .clickDot,
+  .targetBox {
+    animation: none;
+  }
+
+  .cursorTrack,
+  .hudDock,
+  .auraRim,
+  .auraWash {
+    transition: none;
+  }
+}

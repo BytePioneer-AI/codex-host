@@ -545,3 +545,77 @@
 .titleIcon {
   flex: 0 0 auto;
 }
+
+.titleCollabChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px 1px 4px;
+  border-radius: var(--dsw-radius-xs);
+  border: var(--dsw-hairline-width) solid transparent;
+}
+
+.titleCollabChip[data-control-mode="agent_driving"] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent);
+}
+
+.titleCollabChip[data-control-mode="user_control"] {
+  background: color-mix(in srgb, var(--dsw-alias-border-l2) 24%, transparent);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.titleIconWrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.titleStatusDot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  border: 1.5px solid var(--dsw-alias-bg-base);
+}
+
+.titleStatusDot[data-control-mode="agent_driving"] {
+  background: var(--dsw-alias-brand-primary);
+  animation: titleStatusDotPulse 2s ease-in-out infinite;
+}
+
+.titleStatusDot[data-control-mode="user_control"] {
+  background: var(--dsw-alias-label-secondary);
+}
+
+.titleLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes titleStatusDotPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .titleStatusDot[data-control-mode="agent_driving"] {
+    animation: none;
+  }
+}

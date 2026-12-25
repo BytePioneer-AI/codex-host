@@ -27,7 +27,6 @@
   min-width: 0;
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-module-platform);
-  box-shadow: var(--dsw-elevation-stroke);
 }
 
 .matchCount {
@@ -41,9 +40,7 @@
 .surface {
   width: 100%;
   min-width: 0;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  box-shadow: var(--dsw-elevation-stroke);
+  background: transparent;
   overflow: hidden;
 }
 
@@ -59,7 +56,7 @@
 }
 
 .headRow {
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 48%, transparent);
+  background: transparent;
 }
 
 .th {
@@ -154,7 +151,7 @@
 }
 
 .tbody {
-  background: var(--dsw-alias-bg-layer-1);
+  background: transparent;
 }
 
 .row {
@@ -184,7 +181,7 @@
 }
 
 .rowSelected {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-layer-1));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, transparent);
   box-shadow: inset 2px 0 0 var(--dsw-alias-brand-primary);
 }
 
@@ -261,7 +258,7 @@
 }
 
 .emptyRow {
-  background: var(--dsw-alias-bg-layer-1);
+  background: transparent;
 }
 
 .emptyCell {

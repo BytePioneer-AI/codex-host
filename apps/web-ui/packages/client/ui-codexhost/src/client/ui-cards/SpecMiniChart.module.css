@@ -7,8 +7,7 @@
   min-width: 0;
   padding: 12px 14px;
   border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  box-shadow: var(--dsw-elevation-stroke);
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 50%, transparent);
 }
 
 .root *,

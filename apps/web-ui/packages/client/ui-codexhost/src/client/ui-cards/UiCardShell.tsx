@@ -1,5 +1,5 @@
 /**
- * Gallery-inspired single-surface shell for all V1a UI Cards.
+ * Borderless single-surface shell for all UI Cards.
  * Supports all 8 lifecycle states: loading, pending, submitting, submitted (collapsed),
  * readonly (expanded review), dismissed, expired, and inline error.
  */
@@ -12,6 +12,7 @@ import {
   IconWarningOutlineRegular,
   Skeleton,
   StateDot,
+  Tag,
   TextShimmer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { UiCardStatus } from "@codexhost/shared-contracts";
@@ -22,7 +23,7 @@ const COLLAPSE_UNMOUNT_DELAY_MS = 220;
 export interface UiCardShellLabels {
   readonly loading: string;
   readonly submitting: string;
-  readonly pendingBadge: string;
+  readonly waitingForConfirm: string;
   readonly submittedReadonly: string;
   readonly dismissed: string;
   readonly expired: string;
@@ -40,6 +41,7 @@ export interface UiCardShellProps {
   readonly passive?: boolean | undefined;
   readonly submitting?: boolean | undefined;
   readonly collapsed: boolean;
+  readonly highlighted?: boolean | undefined;
   readonly onToggleCollapsed?: (() => void) | undefined;
   readonly summaryText?: string | undefined;
   readonly recipientLabel?: string | undefined;
@@ -60,6 +62,7 @@ export function UiCardShell({
   passive = false,
   submitting = false,
   collapsed,
+  highlighted = false,
   onToggleCollapsed,
   summaryText,
   recipientLabel,
@@ -96,129 +99,110 @@ export function UiCardShell({
 
   if (isLoading) {
     return (
-      <section
-        className={clsx(css.card, css.loadingCard, className)}
-        data-ui-card={cardId}
-        data-ui-card-shell=""
-        data-ui-card-status="loading"
-        aria-busy="true"
-        aria-label={title || labels.loading}
-      >
-        <header className={css.header}>
-          <div className={css.loadingLead}>
-            <StateDot state="ongoing" size={14} />
-            <TextShimmer active className={css.loadingLabel}>
-              {title ? `${title} · ${labels.loading}` : labels.loading}
-            </TextShimmer>
+      <div className={clsx(css.shellWrap, className)}>
+        <section
+          className={clsx(css.card, css.loadingCard)}
+          data-ui-card={cardId}
+          data-ui-card-shell=""
+          data-ui-card-status="loading"
+          aria-busy="true"
+          aria-label={title || labels.loading}
+        >
+          <header className={css.headerRow}>
+            <div className={css.loadingLead}>
+              <StateDot state="ongoing" size={14} />
+              <TextShimmer active className={css.loadingLabel}>
+                {title ? `${title} · ${labels.loading}` : labels.loading}
+              </TextShimmer>
+            </div>
+          </header>
+          <div className={css.skeletonBody}>
+            <Skeleton height={220} radius="var(--dsw-radius-lg)" />
+            <div className={css.skeletonRows}>
+              <Skeleton height={40} radius="var(--dsw-radius-md)" />
+              <Skeleton height={40} radius="var(--dsw-radius-md)" />
+            </div>
           </div>
-        </header>
-        <div className={css.skeletonBody}>
-          <Skeleton height={220} radius="var(--dsw-radius-lg)" />
-          <div className={css.skeletonRows}>
-            <Skeleton height={40} radius="var(--dsw-radius-md)" />
-            <Skeleton height={40} radius="var(--dsw-radius-md)" />
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
     );
   }
 
   if (isCollapsible && collapsed && !bodyMounted) {
     return (
-      <div
-        className={clsx(css.collapsedBar, className)}
-        data-ui-card={cardId}
-        data-ui-card-status={status}
-        data-ui-card-collapsed="true"
-      >
-        <button
-          type="button"
-          className={css.collapsedToggle}
-          aria-expanded="false"
-          onClick={onToggleCollapsed}
+      <div className={clsx(css.shellWrap, className)}>
+        <div
+          className={css.collapsedBar}
+          data-ui-card={cardId}
+          data-ui-card-status={status}
+          data-ui-card-collapsed="true"
+          data-ui-card-highlight={highlighted ? "true" : undefined}
         >
-          <span className={css.collapsedDot}>
-            {isSubmitted ? (
-              <StateDot state="done" appearance="step" size={14} />
-            ) : (
-              <StateDot state="idle" size={9} />
+          <button
+            type="button"
+            className={css.collapsedToggle}
+            aria-expanded="false"
+            onClick={onToggleCollapsed}
+          >
+            <span className={css.collapsedDot}>
+              {isSubmitted ? (
+                <StateDot state="done" appearance="step" size={14} />
+              ) : (
+                <StateDot state="idle" size={9} />
+              )}
+            </span>
+            <span className={css.collapsedTitle}>{title}</span>
+            {summaryText && (
+              <>
+                <span className={css.collapsedSep} aria-hidden="true">
+                  ·
+                </span>
+                <span className={css.collapsedSummary}>{summaryText}</span>
+              </>
             )}
-          </span>
-          <span className={css.collapsedTitle}>{title}</span>
-          {summaryText && (
-            <>
-              <span className={css.collapsedSep} aria-hidden="true">
-                ·
-              </span>
-              <span className={css.collapsedSummary}>{summaryText}</span>
-            </>
-          )}
-          <span className={css.collapsedAction}>
-            <span>{isSubmitted ? labels.expandReview : labels.expandView}</span>
-            <IconChevronDownOutlineRegular size={13} />
-          </span>
-        </button>
+            <span className={css.collapsedAction}>
+              <span>{isSubmitted ? labels.expandReview : labels.expandView}</span>
+              <IconChevronDownOutlineRegular size={13} />
+            </span>
+          </button>
+        </div>
       </div>
     );
   }
 
   const hasControls = headerCenter !== undefined || headerActions !== undefined || isCollapsible;
-  const showPendingBadge = isPending && !passive;
-  const showEyebrowRow =
-    submitting ||
-    showPendingBadge ||
-    isSubmitted ||
-    isDismissed ||
-    isExpired ||
-    Boolean(recipientLabel && (isPending || submitting));
+  const statusTag = isSubmitted ? (
+    <Tag tone="success">{labels.submittedReadonly}</Tag>
+  ) : isDismissed ? (
+    <Tag tone="neutral">{labels.dismissed}</Tag>
+  ) : isExpired ? (
+    <Tag tone="neutral">{labels.expired}</Tag>
+  ) : null;
+  const showHeader =
+    title.trim().length > 0 || Boolean(description) || statusTag !== null || hasControls;
+  const showExternalStatus = !passive && !collapsed && (isPending || submitting);
 
   return (
-    <section
-      className={clsx(
-        css.card,
-        showPendingBadge && !submitting && css.pendingCard,
-        isExpired && css.expiredCard,
-        className,
-      )}
-      data-ui-card={cardId}
-      data-ui-card-shell=""
-      data-ui-card-status={submitting ? "submitting" : status}
-      data-ui-card-collapsed={collapsed ? "true" : "false"}
-      aria-label={title}
-    >
-      <header className={css.header}>
-        {(showEyebrowRow || hasControls) && (
-          <div className={css.headerTop}>
-            <div className={css.eyebrowRow}>
-              {submitting ? (
-                <span className={css.statusPill} data-status="submitting">
-                  <StateDot state="ongoing" size={11} />
-                  <span>{labels.submitting}</span>
-                </span>
-              ) : showPendingBadge ? (
-                <span className={css.statusPill} data-status="pending">
-                  <span className={css.pendingBeacon} aria-hidden="true" />
-                  <span>{labels.pendingBadge}</span>
-                </span>
-              ) : isSubmitted ? (
-                <span className={css.statusPill} data-status="submitted">
-                  <StateDot state="done" appearance="step" size={12} />
-                  <span>{labels.submittedReadonly}</span>
-                </span>
-              ) : isDismissed ? (
-                <span className={css.statusPill} data-status="neutral">
-                  <StateDot state="idle" size={7} />
-                  <span>{labels.dismissed}</span>
-                </span>
-              ) : isExpired ? (
-                <span className={css.statusPill} data-status="neutral">
-                  <StateDot state="idle" size={7} />
-                  <span>{labels.expired}</span>
-                </span>
-              ) : null}
-              {recipientLabel && (isPending || submitting) && (
-                <span className={css.recipient}>{recipientLabel}</span>
+    <div className={clsx(css.shellWrap, className)}>
+      <section
+        className={clsx(css.card, isExpired && css.expiredCard)}
+        data-ui-card={cardId}
+        data-ui-card-shell=""
+        data-ui-card-status={submitting ? "submitting" : status}
+        data-ui-card-collapsed={collapsed ? "true" : "false"}
+        data-ui-card-highlight={highlighted ? "true" : undefined}
+        aria-label={title}
+      >
+        {showHeader && (
+          <header className={css.headerRow}>
+            <div className={css.titleGroup}>
+              {(title.trim().length > 0 || statusTag !== null) && (
+                <div className={css.titleLine}>
+                  {title.trim().length > 0 && <h3 className={css.title}>{title}</h3>}
+                  {statusTag}
+                </div>
               )}
+              {description && <p className={css.description}>{description}</p>}
             </div>
 
             {hasControls && (
@@ -243,34 +227,56 @@ export function UiCardShell({
                 </div>
               </div>
             )}
+          </header>
+        )}
+
+        {error && (
+          <div className={css.errorBanner} role="alert">
+            <div className={css.errorContent}>
+              <IconWarningOutlineRegular size={14} className={css.errorIcon} />
+              <span className={css.errorText}>{error}</span>
+            </div>
+            {onRetry !== undefined && (
+              <Button variant="ghost" size="sm" className={css.retryButton} onClick={onRetry}>
+                {labels.retry}
+              </Button>
+            )}
           </div>
         )}
 
-        <div className={css.titleGroup}>
-          <h3 className={css.title}>{title}</h3>
-          {description && <p className={css.description}>{description}</p>}
-        </div>
-      </header>
-
-      {error && (
-        <div className={css.errorBanner} role="alert">
-          <div className={css.errorContent}>
-            <IconWarningOutlineRegular size={14} className={css.errorIcon} />
-            <span className={css.errorText}>{error}</span>
+        <div className={css.collapseGrid} data-collapsed={collapsed ? "true" : "false"}>
+          <div className={css.collapseInner} data-submitting={submitting ? "true" : undefined}>
+            {bodyMounted ? children : null}
           </div>
-          {onRetry !== undefined && (
-            <Button variant="ghost" size="sm" className={css.retryButton} onClick={onRetry}>
-              {labels.retry}
-            </Button>
+        </div>
+      </section>
+
+      {showExternalStatus && (
+        <div
+          className={css.externalStatusRow}
+          data-ui-card-external-status={submitting ? "submitting" : "pending"}
+        >
+          {submitting ? (
+            <>
+              <StateDot state="ongoing" size={10} />
+              <span>{labels.submitting}</span>
+            </>
+          ) : (
+            <>
+              <span className={css.externalPendingDot} aria-hidden="true" />
+              <span>{labels.waitingForConfirm}</span>
+              {recipientLabel && (
+                <>
+                  <span className={css.externalStatusSep} aria-hidden="true">
+                    ·
+                  </span>
+                  <span className={css.externalStatusRecipient}>{recipientLabel}</span>
+                </>
+              )}
+            </>
           )}
         </div>
       )}
-
-      <div className={css.collapseGrid} data-collapsed={collapsed ? "true" : "false"}>
-        <div className={css.collapseInner} data-submitting={submitting ? "true" : undefined}>
-          {bodyMounted ? children : null}
-        </div>
-      </div>
-    </section>
+    </div>
   );
 }

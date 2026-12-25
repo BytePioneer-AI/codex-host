@@ -124,6 +124,8 @@ export interface SpecCardBodyProps {
   readonly submission?: UiCardSpecSubmission | undefined;
   readonly submitting?: boolean | undefined;
   readonly resetKey: number;
+  readonly draftState?: UiCardSpecState | undefined;
+  readonly onDraftChange?: ((next: UiCardSpecState) => void) | undefined;
   readonly onSubmit: (submission: UiCardSpecSubmission) => void;
   readonly onDismiss: () => void;
   readonly labels: SpecCardLabels;
@@ -206,6 +208,8 @@ export function SpecCardBody({
   submission,
   submitting = false,
   resetKey,
+  draftState: controlledDraftState,
+  onDraftChange,
   onSubmit,
   onDismiss,
   labels,
@@ -214,10 +218,16 @@ export function SpecCardBody({
   const isReadonly = status !== "pending";
   const isBlocking = payload.interactionMode === "blocking";
 
-  const [draftState, setDraftState] = useState<UiCardSpecState>(() =>
+  const initialSpecState = useMemo(() => buildInitialSpecState(payload), [payload]);
+  const [localDraftState, setLocalDraftState] = useState<UiCardSpecState>(() =>
     buildInitialSpecState(payload),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const draftState =
+    controlledDraftState ?? (onDraftChange !== undefined ? initialSpecState : localDraftState);
+  const draftStateRef = useRef<UiCardSpecState>(draftState);
+  draftStateRef.current = draftState;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const compositionGuardRef = useRef<{
@@ -229,7 +239,7 @@ export function SpecCardBody({
   useEffect(() => {
     if (prevResetKeyRef.current !== resetKey) {
       prevResetKeyRef.current = resetKey;
-      setDraftState(buildInitialSpecState(payload));
+      setLocalDraftState(buildInitialSpecState(payload));
       setErrors({});
     }
   }, [payload, resetKey]);
@@ -254,10 +264,16 @@ export function SpecCardBody({
   const setFieldValue = useCallback(
     (stateKey: string, nextValue: UiCardSpecStateValue) => {
       if (isReadonly || submitting) return;
-      setDraftState((current) => ({
-        ...current,
+      const nextState: UiCardSpecState = {
+        ...draftStateRef.current,
         [stateKey]: nextValue,
-      }));
+      };
+      draftStateRef.current = nextState;
+      if (onDraftChange !== undefined) {
+        onDraftChange(nextState);
+      } else {
+        setLocalDraftState(nextState);
+      }
       setErrors((current) => {
         if (!Object.prototype.hasOwnProperty.call(current, stateKey)) return current;
         const copy = { ...current };
@@ -265,7 +281,7 @@ export function SpecCardBody({
         return copy;
       });
     },
-    [isReadonly, submitting],
+    [isReadonly, onDraftChange, submitting],
   );
 
   const handleSelectTableRow = useCallback(

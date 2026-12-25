@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import type { UiCardRecord, UiCardSubmission } from "@codexhost/shared-contracts";
+import type { UiCardRecord, UiCardSpecState, UiCardSubmission } from "@codexhost/shared-contracts";
 import {
   buildUiCardAssetUrl,
   dismissUiCard,
@@ -31,6 +31,24 @@ export interface OffscreenPendingCard {
   readonly title: string;
   readonly scrollIntoView: (() => void) | undefined;
 }
+
+export interface UiCardDecideDraft {
+  readonly kind: "decide";
+  readonly selectedOptionId?: string | undefined;
+  readonly note: string;
+}
+
+export interface UiCardSpecDraft {
+  readonly kind: "spec";
+  readonly state: UiCardSpecState;
+}
+
+export interface UiCardHtmlDraft {
+  readonly kind: "html";
+  readonly state: unknown;
+}
+
+export type UiCardDraft = UiCardDecideDraft | UiCardSpecDraft | UiCardHtmlDraft;
 
 export interface UiCardsTransport {
   readonly list: typeof listUiCards;
@@ -126,6 +144,8 @@ export class UiCardsStore {
   private readonly scopeLocators = new Map<string, (cardId: string) => boolean>();
   private readonly offscreenListeners = new Map<string, Set<() => void>>();
   private readonly offscreenSnapshots = new Map<string, readonly OffscreenPendingCard[]>();
+  private readonly drafts = new Map<string, UiCardDraft>();
+  private readonly draftListeners = new Map<string, Set<() => void>>();
   private disposed = false;
 
   constructor(transport: UiCardsTransport = DEFAULT_TRANSPORT) {
@@ -149,6 +169,8 @@ export class UiCardsStore {
     this.scopeLocators.clear();
     this.offscreenListeners.clear();
     this.offscreenSnapshots.clear();
+    this.drafts.clear();
+    this.draftListeners.clear();
   }
 
   getCardSnapshot(cardId: string): UiCardEntrySnapshot {
@@ -297,6 +319,47 @@ export class UiCardsStore {
     if (!bucket || bucket.snapshot.error === undefined) return;
     bucket.snapshot = { ...bucket.snapshot, error: undefined };
     this.emitCard(bucket);
+  }
+
+  /* ---------- Shared uncommitted drafts across inline & wide stage ---------- */
+
+  getCardDraft(cardId: string): UiCardDraft | undefined {
+    if (!cardId) return undefined;
+    return this.drafts.get(cardId);
+  }
+
+  setCardDraft(cardId: string, draft: UiCardDraft): void {
+    if (this.disposed || !cardId) return;
+    this.drafts.set(cardId, draft);
+    this.emitDraft(cardId);
+  }
+
+  clearCardDraft(cardId: string): void {
+    if (!cardId || !this.drafts.has(cardId)) return;
+    this.drafts.delete(cardId);
+    this.emitDraft(cardId);
+  }
+
+  subscribeCardDraft(cardId: string, listener: () => void): () => void {
+    if (this.disposed || !cardId) return () => {};
+    let set = this.draftListeners.get(cardId);
+    if (!set) {
+      set = new Set();
+      this.draftListeners.set(cardId, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+      if (set && set.size === 0) {
+        this.draftListeners.delete(cardId);
+      }
+    };
+  }
+
+  private emitDraft(cardId: string): void {
+    const listeners = this.draftListeners.get(cardId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) listener();
   }
 
   handleChangedEvent(payload: UiCardsChangedEventPayload = {}): void {
@@ -547,6 +610,9 @@ export class UiCardsStore {
       error: undefined,
     };
     bucket.stale = false;
+    if (nextCard.status !== "pending") {
+      this.clearCardDraft(nextCard.cardId);
+    }
     this.emitCard(bucket);
 
     const scopeKey = scopeKeyOfCard(nextCard);
@@ -890,5 +956,19 @@ export function useOffscreenPendingCards(
     ),
     useCallback(() => store.getOffscreenPendingCards(scopeKey), [scopeKey, store]),
     useCallback(() => store.getOffscreenPendingCards(scopeKey), [scopeKey, store]),
+  );
+}
+
+export function useUiCardDraft(
+  cardId: string,
+  store: UiCardsStore = uiCardsStore,
+): UiCardDraft | undefined {
+  return useSyncExternalStore(
+    useCallback(
+      (listener) => (cardId ? store.subscribeCardDraft(cardId, listener) : () => {}),
+      [cardId, store],
+    ),
+    useCallback(() => store.getCardDraft(cardId), [cardId, store]),
+    useCallback(() => store.getCardDraft(cardId), [cardId, store]),
   );
 }

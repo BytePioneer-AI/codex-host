@@ -25,6 +25,11 @@
   flex: 1 1 auto;
 }
 
+.modeTabs {
+  font: var(--dsw-font-xxs-12);
+  --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
+}
+
 .pairMenuTrigger {
   display: inline-flex;
   align-items: center;

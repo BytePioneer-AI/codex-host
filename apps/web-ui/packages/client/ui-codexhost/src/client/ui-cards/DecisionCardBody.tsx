@@ -48,6 +48,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame.tsx";
 import { buildUiCardAssetUrl } from "./ui-cards-api.ts";
+import type { UiCardDecideDraft } from "./ui-cards-store.ts";
 import css from "./DecisionCardBody.module.css";
 
 const OPTION_BADGES = ["A", "B", "C", "D"] as const;
@@ -84,6 +85,8 @@ export interface DecisionCardBodyProps {
   readonly hostId?: string | undefined;
   readonly mode: UiCardCompareMode;
   readonly onModeChange?: ((next: UiCardCompareMode) => void) | undefined;
+  readonly draft?: UiCardDecideDraft | undefined;
+  readonly onDraftChange?: ((next: UiCardDecideDraft) => void) | undefined;
   readonly onSubmit: (submission: UiCardDecideSubmission) => void;
   readonly onDismiss: () => void;
   readonly labels: DecisionCardLabels;
@@ -117,8 +120,9 @@ export function DecisionModeTabs({
 
   return (
     <SlidingTabs
-      variant="tray"
+      variant="ghost"
       size="sm"
+      className={css.modeTabs}
       options={options}
       value={mode}
       onChange={onChange}
@@ -214,6 +218,8 @@ export function DecisionCardBody({
   hostId,
   mode,
   onModeChange,
+  draft,
+  onDraftChange,
   onSubmit,
   onDismiss,
   labels,
@@ -227,12 +233,50 @@ export function DecisionCardBody({
     return recommended?.id;
   }, [payload.options, submission?.selectedOptionId]);
 
-  const [selectedId, setSelectedId] = useState<string | undefined>(initialSelectedId);
+  const [localSelectedId, setLocalSelectedId] = useState<string | undefined>(initialSelectedId);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [note, setNote] = useState<string>(() => submission?.note ?? "");
+  const [localNote, setLocalNote] = useState<string>(() => submission?.note ?? "");
   const [zoomedItemId, setZoomedItemId] = useState<string | null>(null);
   const [swipePair, setSwipePair] = useState<readonly [string, string] | undefined>(undefined);
   const [pairMenuOpen, setPairMenuOpen] = useState(false);
+
+  const selectedId = isReadonly
+    ? (submission?.selectedOptionId ?? initialSelectedId)
+    : draft !== undefined
+      ? draft.selectedOptionId
+      : onDraftChange !== undefined
+        ? initialSelectedId
+        : localSelectedId;
+  const note = isReadonly
+    ? (submission?.note ?? "")
+    : draft !== undefined
+      ? draft.note
+      : onDraftChange !== undefined
+        ? ""
+        : localNote;
+
+  const selectedIdRef = useRef<string | undefined>(selectedId);
+  selectedIdRef.current = selectedId;
+  const noteValueRef = useRef<string>(note);
+  noteValueRef.current = note;
+
+  const commitDraft = useCallback(
+    (nextSelectedId: string | undefined, nextNote: string): void => {
+      selectedIdRef.current = nextSelectedId;
+      noteValueRef.current = nextNote;
+      if (onDraftChange !== undefined) {
+        onDraftChange({
+          kind: "decide",
+          selectedOptionId: nextSelectedId,
+          note: nextNote,
+        });
+      } else {
+        setLocalSelectedId(nextSelectedId);
+        setLocalNote(nextNote);
+      }
+    },
+    [onDraftChange],
+  );
 
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const compositionGuardRef = useRef<{
@@ -241,13 +285,14 @@ export function DecisionCardBody({
   } | null>(null);
 
   useEffect(() => {
+    if (onDraftChange !== undefined) return;
     if (submission?.selectedOptionId !== undefined) {
-      setSelectedId(submission.selectedOptionId);
+      setLocalSelectedId(submission.selectedOptionId);
     }
     if (submission?.note !== undefined) {
-      setNote(submission.note);
+      setLocalNote(submission.note);
     }
-  }, [submission?.note, submission?.selectedOptionId]);
+  }, [onDraftChange, submission?.note, submission?.selectedOptionId]);
 
   useEffect(() => {
     if (mode !== "swipe") {
@@ -419,9 +464,9 @@ export function DecisionCardBody({
   const handleSelectOption = useCallback(
     (optionId: string): void => {
       if (isReadonly || submitting) return;
-      setSelectedId(optionId);
+      commitDraft(optionId, noteValueRef.current);
     },
-    [isReadonly, submitting],
+    [commitDraft, isReadonly, submitting],
   );
 
   const handleCommit = useCallback((): void => {
@@ -464,11 +509,11 @@ export function DecisionCardBody({
         const targetOption = payload.options[index];
         if (targetOption !== undefined) {
           event.preventDefault();
-          setSelectedId(targetOption.id);
+          commitDraft(targetOption.id, noteValueRef.current);
         }
       }
     },
-    [handleCommit, isReadonly, payload.options, selectedId, submitting],
+    [commitDraft, handleCommit, isReadonly, payload.options, selectedId, submitting],
   );
 
   // Zoom routing (Mandatory Review Fix #3): image -> ImageLightbox, html -> Modal / BottomSheet.
@@ -664,7 +709,7 @@ export function DecisionCardBody({
               disabled={submitting}
               placeholder={payload.notePlaceholder || labels.notePlaceholder}
               aria-label={labels.noteLabel}
-              onChange={(event) => setNote(event.target.value)}
+              onChange={(event) => commitDraft(selectedIdRef.current, event.target.value)}
             />
           )}
 

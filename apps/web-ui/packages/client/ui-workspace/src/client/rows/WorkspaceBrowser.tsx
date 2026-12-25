@@ -164,6 +164,7 @@ import {
   collectSidebarHiddenSets,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
   recentSidebarWindow,
@@ -1321,7 +1322,6 @@ function SessionTree({
         : null;
     const visible = recentWindow === null ? sessionWindow(group) : null;
     const hiddenCount = recentWindow?.hiddenCount ?? visible?.hiddenCount ?? 0;
-    const ordinaryCount = recentWindow?.ordinaryCount ?? visible?.ordinaryCount ?? 0;
     keys.push(`workspace:${group.key}`);
     const foldedActivity = group.expanded ? undefined : group.activity;
     const hasSessions = visible !== null && visible.rows.length > 0;
@@ -1765,7 +1765,7 @@ function SessionTree({
                   workspaceReady &&
                   list.phase === "ready" &&
                   list.workspaceHistory?.[workspaceId] === undefined &&
-                  ordinaryCount < GROUP_INITIAL_ROWS
+                  needsWorkspaceHistoryFill(group.sessions)
                 }
                 expand={() => {
                   const nextLimit =

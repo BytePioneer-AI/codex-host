@@ -431,7 +431,13 @@ export class KimiSession implements HarnessSession {
 
   async #finishTransportFault(error: KimiTransportError): Promise<void> {
     await this.#autonomousTurns.close();
-    await this.#transport.close().catch(() => undefined);
+    let transportClosed = false;
+    try {
+      await this.#transport.close();
+      transportClosed = true;
+    } catch {
+      // Keep the session registered on the adapter when transport exit is unconfirmed.
+    }
     await this.#activeTurnPromise?.catch(() => undefined);
     this.#channel.emit({
       kind: "event",
@@ -446,7 +452,7 @@ export class KimiSession implements HarnessSession {
       },
     });
     this.#channel.end();
-    this.#notifyClosed();
+    if (transportClosed) this.#notifyClosed();
   }
 
   #applyConfigOptions(configOptions: unknown[]): void {

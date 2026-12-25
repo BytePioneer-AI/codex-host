@@ -188,4 +188,119 @@ describe("WorkBuddy product Model metadata", () => {
       });
     },
   );
+
+  it("reads each Model's context window budgets from the account snapshot", () => {
+    expect(
+      parseWorkBuddyProductModels({
+        agents: [{ name: "cli", models: ["kimi-k3.2-flash", "hy4flash", "plain"] }],
+        models: [
+          {
+            id: "kimi-k3.2-flash",
+            name: "Kimi-K3.2-Flash",
+            credits: "x0.10",
+            contextWindow: { supportedLengths: [300000, 1000000], defaultLength: 300000 },
+          },
+          {
+            id: "hy4flash",
+            name: "Hy4 Flash",
+            credits: "x0.03",
+            contextWindow: { supportedLengths: [300000, 600000, 960000], defaultLength: 300000 },
+          },
+          { id: "plain", name: "Plain", credits: "x0.00" },
+        ],
+      }),
+    ).toEqual([
+      {
+        id: "kimi-k3.2-flash",
+        name: "Kimi-K3.2-Flash",
+        credits: "x0.10",
+        contextWindowLengths: [300000, 1000000],
+      },
+      {
+        id: "hy4flash",
+        name: "Hy4 Flash",
+        credits: "x0.03",
+        contextWindowLengths: [300000, 600000, 960000],
+      },
+      { id: "plain", name: "Plain", credits: "x0.00" },
+    ]);
+  });
+
+  const snapshotModels = [
+    {
+      id: "kimi-k3.2-flash",
+      name: "Kimi-K3.2-Flash",
+      contextWindowLengths: [300000, 1000000],
+    },
+    {
+      id: "hy4flash",
+      name: "Hy4 Flash",
+      contextWindowLengths: [300000, 600000, 960000],
+    },
+  ];
+  const variant = { optionId: "context_window", value: "1000000", suffix: " [1M]" } as const;
+  const windowOptions = [
+    {
+      id: "context_window",
+      currentValue: "300000",
+      options: [
+        { value: "300000", name: "300K" },
+        { value: "1000000", name: "1M" },
+      ],
+    },
+  ];
+
+  it("adds [1M] variants from snapshot context budgets when the session Model omits context_window", () => {
+    const catalog = harnessModelCatalogSchema.parse({
+      models: [
+        { ref: modelRef("kimi-k3.2-flash"), label: "Kimi-K3.2-Flash" },
+        { ref: modelRef("hy4flash"), label: "Hy4 Flash" },
+      ],
+      defaultModel: modelRef("kimi-k3.2-flash"),
+      thinkingOptions: [],
+    });
+    const merged = mergeWorkBuddyProductModels(
+      catalog,
+      snapshotModels,
+      ["kimi-k3.2-flash", "hy4flash"],
+      variant,
+      [],
+      snapshotModels,
+    );
+    expect(merged.models.map((model) => model.ref.id)).toEqual([
+      "kimi-k3.2-flash",
+      "hy4flash",
+      "kimi-k3.2-flash [1M]",
+    ]);
+  });
+
+  it("uses snapshot context budgets to retire [1M] variants for incapable Models", () => {
+    const catalog = harnessModelCatalogSchema.parse({
+      models: [
+        { ref: modelRef("kimi-k3.2-flash"), label: "Kimi-K3.2-Flash" },
+        { ref: modelRef("kimi-k3.2-flash [1M]"), label: "Kimi-K3.2-Flash [1M]" },
+        { ref: modelRef("hy4flash"), label: "Hy4 Flash" },
+        { ref: modelRef("hy4flash [1M]"), label: "Hy4 Flash [1M]" },
+        { ref: modelRef("custom-local:team/private"), label: "Team Private" },
+        { ref: modelRef("custom-local:team/private [1M]"), label: "Team Private [1M]" },
+      ],
+      defaultModel: modelRef("kimi-k3.2-flash"),
+      thinkingOptions: [],
+    });
+    const merged = mergeWorkBuddyProductModels(
+      catalog,
+      snapshotModels,
+      ["kimi-k3.2-flash", "hy4flash"],
+      variant,
+      windowOptions,
+      snapshotModels,
+    );
+    expect(merged.models.map((model) => model.ref.id)).toEqual([
+      "kimi-k3.2-flash",
+      "kimi-k3.2-flash [1M]",
+      "hy4flash",
+      "custom-local:team/private",
+      "custom-local:team/private [1M]",
+    ]);
+  });
 });

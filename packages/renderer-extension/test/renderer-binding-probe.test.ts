@@ -1472,6 +1472,7 @@ describe("Renderer Composer DOM behavior", () => {
     expect(isComposerSubmissionKey(event())).toBe(true);
     expect(isComposerSubmissionKey(event({ shiftKey: true }))).toBe(false);
     expect(isComposerSubmissionKey(event({ isComposing: true }))).toBe(false);
+    expect(isComposerSubmissionKey(event({ keyCode: 229 }))).toBe(false);
     expect(isComposerSubmissionKey(event({ key: "Process" }))).toBe(false);
   });
 

@@ -1684,7 +1684,7 @@ export function installRendererDelegationMention(
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.isComposing) return;
+    if (composing || event.isComposing || event.keyCode === 229 || event.key === "Process") return;
     if (
       refreshPending &&
       (event.key === "ArrowDown" ||

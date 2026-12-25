@@ -40,6 +40,14 @@ interface ListProps {
   readonly children: (member: GroupMember, drag: MemberDrag) => ReactNode;
 }
 
+export function memberSortTransition(transition: string | undefined, reducedMotion: boolean) {
+  if (!transition) return undefined;
+  if (reducedMotion) return "none";
+  // dnd-kit uses a zero-duration frame to position items before animating them.
+  if (transition.includes(" 0ms ")) return transition;
+  return "transform var(--dsw-duration-normal) var(--dsw-ease-snappy)";
+}
+
 function SortableMember({
   member,
   children,
@@ -71,7 +79,10 @@ function SortableMember({
     ref: setNodeRef,
     style: {
       transform: CSS.Translate.toString(transform),
-      transition,
+      transition: memberSortTransition(
+        transition,
+        !!transition && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
+      ),
       zIndex: isDragging ? 1 : undefined,
     },
     handle: { ...attributes, ...listeners, ref: setActivatorNodeRef },

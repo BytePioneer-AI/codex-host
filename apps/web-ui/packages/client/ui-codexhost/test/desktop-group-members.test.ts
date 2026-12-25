@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIdSchema, hostThreadIdSchema, type GroupRoom } from "@codexhost/shared-contracts";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { visibleRoomMembers } from "../src/client/groups/derive.ts";
+import { memberSortTransition } from "../src/client/groups/SortableMemberList.tsx";
 import {
   buildDelegatedBranchTree,
   createMemberOrder,
@@ -103,6 +104,48 @@ function makeSessionList(parents: Record<string, string | null>): SessionListSta
 }
 
 describe("group member display order", () => {
+  it("syncs moves across open windows without overwriting another room or echoing a removal", () => {
+    const key = "codexhost.groups.memberOrder.v1.shared";
+    const first = createMemberOrder("shared");
+    const second = createMemberOrder("shared");
+    const other = createMemberOrder("other");
+    const stopSecond = second.subscribe(() => {});
+    const stopOther = other.subscribe(() => {});
+    const notify = () =>
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key,
+          storageArea: localStorage,
+          newValue: localStorage.getItem(key),
+        }),
+      );
+    try {
+      first.move(["a", "b", "c", "d"], "b", "a");
+      notify();
+      expect(second.getSnapshot()).toEqual(["b", "a", "c", "d"]);
+      expect(other.getSnapshot()).toEqual([]);
+      second.move(second.getSnapshot(), "d", "c");
+      expect(createMemberOrder("shared").getSnapshot()).toEqual(["b", "a", "d", "c"]);
+      localStorage.removeItem(key);
+      notify();
+      expect(second.getSnapshot()).toEqual([]);
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      stopSecond();
+      stopOther();
+      localStorage.removeItem(key);
+    }
+  });
+
+  it("uses motion tokens for sorting while preserving the instant layout frame and reduced motion", () => {
+    expect(memberSortTransition("transform 200ms ease", false)).toBe(
+      "transform var(--dsw-duration-normal) var(--dsw-ease-snappy)",
+    );
+    expect(memberSortTransition("transform 200ms ease", true)).toBe("none");
+    expect(memberSortTransition("transform 0ms linear", false)).toBe("transform 0ms linear");
+    expect(memberSortTransition(undefined, false)).toBeUndefined();
+  });
+
   it("restores completed moves per room and ignores missing or unchanged targets", () => {
     const order = createMemberOrder("room-a");
     const ids = ["a", "b", "c"];

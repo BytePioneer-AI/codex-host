@@ -18,18 +18,44 @@ import {
 } from "./derive.ts";
 
 export function createMemberOrder(roomId: string | null) {
-  const order = createSnapshotStore<readonly string[]>([], {
-    persist:
-      roomId === null
-        ? undefined
-        : {
-            name: scopeRelayV2StorageKey(
-              `codexhost.groups.memberOrder.v1.${encodeURIComponent(roomId)}`,
-            ),
-          },
-  });
+  const key =
+    roomId === null
+      ? null
+      : scopeRelayV2StorageKey(`codexhost.groups.memberOrder.v1.${encodeURIComponent(roomId)}`);
+  const order = createSnapshotStore<readonly string[]>([]);
+  let lastStored: string | null = null;
+
+  function refresh() {
+    if (key === null || typeof window === "undefined") return;
+    try {
+      // A queued storage event can predate a newer local move. Read the current value.
+      const raw = window.localStorage.getItem(key);
+      if (raw === lastStored) return;
+      const ids: unknown = raw === null ? [] : JSON.parse(raw);
+      if (Array.isArray(ids) && ids.every((id) => typeof id === "string")) {
+        lastStored = raw;
+        order.set(ids);
+      }
+    } catch {
+      // Keep the in-memory order when storage is inaccessible or malformed.
+    }
+  }
+
+  refresh();
   return {
-    subscribe: order.subscribe,
+    subscribe(listener: () => void) {
+      const unsubscribe = order.subscribe(listener);
+      if (key === null || typeof window === "undefined") return unsubscribe;
+      const onStorage = (event: StorageEvent) => {
+        if (event.key === key || event.key === null) refresh();
+      };
+      window.addEventListener("storage", onStorage);
+      refresh();
+      return () => {
+        window.removeEventListener("storage", onStorage);
+        unsubscribe();
+      };
+    },
     getSnapshot: order.getSnapshot,
     move(ids: readonly string[], active: string, over: string) {
       const from = ids.indexOf(active);
@@ -38,6 +64,15 @@ export function createMemberOrder(roomId: string | null) {
       const next = [...ids];
       next.splice(from, 1);
       next.splice(to, 0, active);
+      if (key !== null && typeof window !== "undefined") {
+        try {
+          const raw = JSON.stringify(next);
+          window.localStorage.setItem(key, raw);
+          lastStored = raw;
+        } catch {
+          // Sorting still works when browser storage is unavailable.
+        }
+      }
       order.set(next);
     },
   };

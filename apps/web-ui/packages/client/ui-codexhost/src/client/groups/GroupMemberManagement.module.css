@@ -783,6 +783,12 @@
     margin-top: 7px;
   }
 
+  .avatarWrap::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
+  }
+
   .actionsGroup {
     margin-top: 0;
   }

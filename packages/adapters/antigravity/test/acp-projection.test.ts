@@ -352,7 +352,9 @@ describe("tool lifecycle and file changes", () => {
     const call = { type: "tool.call", toolCallId: "steps", name: "update_steps" } as const;
     const result = { type: "tool.update", toolCallId: "steps", status: "completed" } as const;
     tools.handleToolEvent({ ...call, status: "in_progress" });
-    expect(events).toHaveLength(0);
+    expect(events).toMatchObject([
+      { type: "item.started", item: { toolName: "TodoWrite", arguments: {} } },
+    ]);
     tools.handleToolEvent({ ...result, rawInput: { steps } });
     tools.handleToolEvent(result);
     const todos = [
@@ -380,23 +382,29 @@ describe("tool lifecycle and file changes", () => {
     expect(events.at(-1)).toHaveProperty("snapshot.item.arguments", { todos: [] });
   });
 
-  it("defers update_steps but preserves unsuccessful and malformed calls as tools", () => {
+  it("starts the pending plan before later tools and restores unsuccessful or malformed calls", () => {
     const { tools, events } = tracker();
     const args = { steps: [{ title: "Test", status: "done" }] };
     const call = { type: "tool.call", name: "update_steps", args } as const;
     tools.handleToolEvent({ ...call, toolCallId: "err", status: "in_progress" });
-    expect(events).toHaveLength(0);
+    tools.handleToolEvent({ type: "tool.call", toolCallId: "read", name: "view_file" });
     tools.handleToolEvent({ type: "tool.update", toolCallId: "err", status: "failed" });
     expect(events).toMatchObject([
-      { type: "item.started", item: { toolName: "update_steps" } },
-      { type: "item.completed", snapshot: { outcome: { status: "failed" } } },
+      { type: "item.started", item: { toolName: "TodoWrite", arguments: {} } },
+      { type: "item.started", item: { toolName: "view_file" } },
+      {
+        type: "item.completed",
+        snapshot: { item: { toolName: "update_steps" }, outcome: { status: "failed" } },
+      },
     ]);
+    tools.handleToolEvent({ type: "tool.update", toolCallId: "read", status: "completed" });
     const bad = { steps: [...args.steps, {}] };
     tools.handleToolEvent({ ...call, toolCallId: "bad", args: bad, status: "completed" });
     tools.handleToolEvent({ ...call, toolCallId: "partial", status: "in_progress" });
     tools.finishPending({ status: "cancelled" });
     expect(tools.completedSnapshots()).toMatchObject([
       { item: { toolName: "update_steps", arguments: args }, outcome: { status: "failed" } },
+      { item: { toolName: "view_file" }, outcome: { status: "succeeded" } },
       { item: { toolName: "update_steps", arguments: bad } },
       { item: { toolName: "update_steps", arguments: args }, outcome: { status: "cancelled" } },
     ]);

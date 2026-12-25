@@ -1927,14 +1927,14 @@ export class AntigravitySession implements HarnessSession {
             ? { reasoningEffort: this.#state.effectiveThinkingOptionId }
             : {}),
         },
-        onItemStart: () => {
-          if (this.#isCurrent(turn)) {
-            this.#syncReplyBoundaries(turn);
-            this.#completeText(turn, { status: "succeeded" }, true);
-          }
-        },
         emit: (event) => {
-          if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) this.#emit(event);
+          if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) {
+            if (event.type === "item.started" && this.#isCurrent(turn)) {
+              this.#syncReplyBoundaries(turn);
+              this.#completeText(turn, { status: "succeeded" }, true);
+            }
+            this.#emit(event);
+          }
         },
         onSubagentSpawned: (id, item) => this.#subagents.track(id, item),
         readNativeToolOutput: (toolCallId) =>

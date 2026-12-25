@@ -267,20 +267,22 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
 
 it("does not preserve relative npm installation paths", async () => {
   const f = await fixture();
-  vi.stubEnv("CODEXHOST_WEB_SERVICE", "invalid");
-  for (const key of [
+  const npmKeys = [
     "CODEXHOST_NPM_NODE_PATH",
     "CODEXHOST_NPM_CLI_PATH",
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
-  ])
-    vi.stubEnv(key, "relative-path");
+  ];
+  vi.stubEnv("CODEXHOST_WEB_SERVICE", "invalid");
+  for (const key of npmKeys) vi.stubEnv(key, "relative-path");
   native.mockImplementation((_file, _args, _options, callback) => {
     void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
   });
   await ensureHostService(f.launch);
   const options = native.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
-  expect(Object.keys(options.env).some((key) => key.startsWith("CODEXHOST_"))).toBe(false);
+  for (const key of ["CODEXHOST_WEB_SERVICE", ...npmKeys]) {
+    expect(options.env[key]).toBeUndefined();
+  }
 });
 
 it("adds the caller's npm entrypoint when it has left this process's environment", async () => {

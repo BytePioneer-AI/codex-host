@@ -119,7 +119,7 @@ const STYLE_SUBTREE_SELECTOR = [
   "[data-conversation-header]",
   "[data-conversation-header-corner]",
   "[data-shell-overlay]",
-  '[role="dialog"]',
+  '[role="dialog"]:not([data-phone-drawer])',
   '[role="alertdialog"]',
   '[role="menu"]',
   "[data-menu-popup]",
@@ -368,7 +368,10 @@ function readTrailingState(doc: Document, win: Window): NativeHeaderChromeTraili
 function containsRelevantNode(nodes: NodeList, win: Window): boolean {
   for (const node of nodes) {
     if (!(node instanceof win.Element)) continue;
-    if (node.matches(RELEVANT_NODE_SELECTOR) || node.querySelector(RELEVANT_NODE_SELECTOR) !== null) {
+    if (
+      node.matches(RELEVANT_NODE_SELECTOR) ||
+      node.querySelector(RELEVANT_NODE_SELECTOR) !== null
+    ) {
       return true;
     }
   }

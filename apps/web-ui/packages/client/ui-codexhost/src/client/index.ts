@@ -186,6 +186,12 @@ import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
 import { LazyAccountSettingsSection } from "./LazyAccountSettingsSection.tsx";
 import {
+  ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
+  dispatchDevicePairChangedEvent,
+  normalizeDevicePairStatus,
+} from "./account-api.ts";
+import { IncomingDevicePairOverlay } from "./IncomingDevicePairOverlay.tsx";
+import {
   createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
 } from "./remote-workspace-dialog-controller.ts";
@@ -2039,6 +2045,24 @@ export function apply(ctx: ClientContext): void {
         dispatchRemotePeersServerChanged();
       }),
     "ui-codexhost: remote peers server changed",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(ACCOUNT_DEVICE_PAIR_CHANGED_EVENT, (payload) => {
+        dispatchDevicePairChangedEvent(normalizeDevicePairStatus(payload));
+      }),
+    "ui-codexhost: account device pair changed",
+  );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.incoming-device-pair",
+        locale: NS,
+        inject: () => ({}),
+      },
+      IncomingDevicePairOverlay,
+    ),
   );
   ctx.effect(
     () =>

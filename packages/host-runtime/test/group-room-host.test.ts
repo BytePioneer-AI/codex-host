@@ -11516,3 +11516,380 @@ it("group room persists, updates, and clears room avatar via groups/create and g
   );
   expect(reloaded.room?.avatar).toBeUndefined();
 });
+
+it("persists opt-in lightweightMode on room create and update", async () => {
+  const { call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi" }], {
+    title: "Lightweight Room",
+    lightweightMode: true,
+  });
+  expect(created.lightweightMode).toBe(true);
+
+  const disabled = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, lightweightMode: false }),
+  ).room;
+  expect(disabled.lightweightMode).toBeUndefined();
+
+  const enabled = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, lightweightMode: true }),
+  ).room;
+  expect(enabled.lightweightMode).toBe(true);
+});
+
+it("wakes members of a lightweight room with only the messages routed to them", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, eng, qa],
+    rosterVersion,
+  } = await create(
+    ["Lead", "Eng", "QA"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  const mention = (member: typeof lead) =>
+    formatGroupMemberMentionLink(member!.displayName, member!.memberId);
+  const inputOf = async (session: number, turn: number) => {
+    const snapshot = await fixture.adapter.sessions[session]!.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    return snapshot.value.turns[turn]?.input[0]?.text;
+  };
+
+  await post(roomId, "user goal");
+  const leadTurn1 = await started(lead!.threadId);
+  await answer(leadTurn1, 0, `${mention(eng)} build it`);
+  const engTurn = await started(eng!.threadId);
+  await answer(engTurn, 1, `built, over to ${mention(lead)}`);
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, `${mention(qa)} verify it`);
+  const qaTurn1 = await started(qa!.threadId);
+  await answer(qaTurn1, 2, "verified");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("verified"));
+
+  expect((await read(roomId)).map((msg) => msg.recipientMemberIds)).toEqual([
+    [lead!.memberId],
+    [eng!.memberId],
+    [lead!.memberId],
+    [qa!.memberId],
+    [],
+  ]);
+  const qaInput = await inputOf(2, 0);
+  expect(qaInput).toContain("verify it");
+  expect(qaInput).not.toMatch(/user goal|build it|built, over/u);
+  expect(await inputOf(0, 1)).toContain("built, over");
+
+  // Turning the mode off refreshes the roster block and restores full-room delivery.
+  const { room } = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, lightweightMode: false }),
+  );
+  expect(room.rosterVersion).toBe(rosterVersion + 1);
+  await post(roomId, `${mention(eng)} open question`);
+  const engTurn2 = await started(eng!.threadId, engTurn);
+  await answer(engTurn2, 1, "open answer");
+  expect((await read(roomId)).at(-1)).not.toHaveProperty("recipientMemberIds");
+  await post(roomId, `${mention(qa)} follow up`);
+  await answer(await started(qa!.threadId, qaTurn1), 2, "done");
+  expect(await inputOf(2, 1)).toMatch(/open question[\s\S]*open answer[\s\S]*follow up/u);
+});
+
+it("retains a muted fixed default member in lightweight recipientMemberIds without waking while muted", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    ["Lead", "Worker"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  // Set non-leader Worker as the fixed default member and mute them.
+  await call(GROUPS_UPDATE_METHOD, { roomId, unmentionedMemberId: worker!.memberId });
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "muted",
+  });
+
+  // Unmentioned message during mute must record Worker as recipient without waking them.
+  await post(roomId, "context while muted");
+  const messagesAfterMutePost = await read(roomId);
+  expect(messagesAfterMutePost.at(-1)?.recipientMemberIds).toEqual([worker!.memberId]);
+  const mutedSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  expect(mutedSnap.ok && mutedSnap.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(worker!.memberId);
+
+  // Unmute Worker and post another unmentioned message; Worker wakes with both messages in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "active",
+  });
+  await post(roomId, "wake after unmute");
+  const turn = await started(worker!.threadId);
+  await answer(turn, 1, "received both");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const input = snapshot.value.turns[0]?.input[0]?.text;
+  expect(input).toContain("context while muted");
+  expect(input).toContain("wake after unmute");
+});
+
+it("retains an explicitly @mentioned muted member in lightweight recipientMemberIds without waking while muted", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    ["Lead", "Worker"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  const workerMention = formatGroupMemberMentionLink("Worker", worker!.memberId);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "muted",
+  });
+
+  // Explicit @mention while muted must record Worker as recipient without waking them.
+  await post(roomId, `${workerMention} muted mention task`);
+  const afterMention = (await read(roomId)).at(-1);
+  expect(afterMention?.recipientMemberIds).toEqual([worker!.memberId]);
+  expect(afterMention?.mentionedMemberIds).toEqual([]);
+
+  const mutedSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  expect(mutedSnap.ok && mutedSnap.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(worker!.memberId);
+
+  // Unmute Worker and @mention again: Worker wakes with the earlier muted-window message in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "active",
+  });
+  await post(roomId, `${workerMention} follow up after unmute`);
+  const nextTurn = await started(worker!.threadId);
+  await answer(nextTurn, 1, "caught up");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const input = snapshot.value.turns[0]?.input[0]?.text;
+  expect(input).toContain("muted mention task");
+  expect(input).toContain("follow up after unmute");
+});
+
+it("retains a muted peer explicitly @mentioned by a non-leader member in lightweight recipientMemberIds without peer auto-wake", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, workerA, workerB],
+  } = await create(
+    ["Lead", "WorkerA", "WorkerB"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: workerB!.memberId,
+    status: "muted",
+  });
+
+  // Wake WorkerA and have non-leader WorkerA explicitly @mention muted peer WorkerB.
+  await post(roomId, `${formatGroupMemberMentionLink("WorkerA", workerA!.memberId)} handoff note`);
+  const turnA = await started(workerA!.threadId);
+  await answer(
+    turnA,
+    1,
+    `${formatGroupMemberMentionLink("WorkerB", workerB!.memberId)} peer context while muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.senderMemberId).toBe(workerA!.memberId),
+  );
+  const peerMsg = (await read(roomId)).at(-1);
+  expect(peerMsg?.senderMemberId).toBe(workerA!.memberId);
+  expect(peerMsg?.recipientMemberIds).toEqual([workerB!.memberId]);
+  expect(peerMsg?.mentionedMemberIds).toEqual([]);
+  const mutedSnapB = await fixture.adapter.sessions[2]!.readSnapshot();
+  expect(mutedSnapB.ok && mutedSnapB.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(workerB!.memberId);
+
+  // Unmute WorkerB and wake via user @mention: WorkerB sees WorkerA's earlier peer mention in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: workerB!.memberId,
+    status: "active",
+  });
+  await post(roomId, `${formatGroupMemberMentionLink("WorkerB", workerB!.memberId)} please resume`);
+  const turnB = await started(workerB!.threadId);
+  await answer(turnB, 2, "received peer note");
+  const snapB = await fixture.adapter.sessions[2]!.readSnapshot();
+  if (!snapB.ok) throw new Error(snapB.error.message);
+  const inputB = snapB.value.turns[0]?.input[0]?.text;
+  expect(inputB).toContain("peer context while muted");
+  expect(inputB).toContain("please resume");
+});
+
+it("preserves skipped public messages when lightweight mode turns off mid-wake and repacks before claimWake on leader handoff", async () => {
+  const { fixture } = await setup();
+  let seqCounter = 0;
+  let turnCounter = 0;
+  const activeTurns = new Map<string, string>();
+  const deliveredContexts: Array<{ threadId: string; context: string }> = [];
+  let releaseWorkerStart: (() => void) | undefined;
+  let workerStartEntered: (() => void) | undefined;
+  let interceptWorkerStart = false;
+  let releaseOldLeaderPreflight: (() => void) | undefined;
+  let oldLeaderPreflightEntered: (() => void) | undefined;
+  let interceptOldLeaderBeforeClaim = false;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => ({
+      threadId: hostThreadIdSchema.parse(`lw-race-thread-${++seqCounter}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (interceptOldLeaderBeforeClaim && threadId === "lw-race-thread-1") {
+        interceptOldLeaderBeforeClaim = false;
+        oldLeaderPreflightEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseOldLeaderPreflight = resolve;
+        });
+      }
+      if (!claimWake()) throw new GroupWakeSuperseded();
+      if (interceptWorkerStart && threadId === "lw-race-thread-2") {
+        interceptWorkerStart = false;
+        workerStartEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseWorkerStart = resolve;
+        });
+      }
+      deliveredContexts.push({ threadId, context });
+      const turnId = `turn-${++turnCounter}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  // 1. Disabling lightweightMode while a non-leader's pruned wake is in flight must not advance
+  //    lastDeliveredSeq past skipped public messages, nor duplicate already-delivered ones.
+  const { room } = await host.create({
+    title: "Lightweight Toggle Race",
+    defaultCwd: fixture.mappingStoreDirectory,
+    leaderMemberIndex: 0,
+    lightweightMode: true,
+    members: [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
+    ],
+  });
+  const [lead, worker] = room.members;
+  // Post seq 1 (public to Lead only, filtered out for Worker) while Lead finishes its turn.
+  await host.post({
+    roomId: room.roomId,
+    content: "lead-only public message seq1",
+  });
+  await vi.waitFor(() => expect(activeTurns.has(lead!.threadId)).toBe(true));
+  activeTurns.delete(lead!.threadId);
+  host.turnCompleted(lead!.threadId, "turn-1", "[[NO_REPLY]]");
+
+  // Wake Worker with seq 2 while holding Worker's startTurn AFTER claimWake() and BEFORE return.
+  const workerEntered = new Promise<void>((resolve) => {
+    workerStartEntered = resolve;
+  });
+  interceptWorkerStart = true;
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} routed task seq2`,
+  });
+  await workerEntered;
+
+  // Turn off lightweight mode before Worker's pruned wake writes back its delivery cursor.
+  await host.update({ roomId: room.roomId, lightweightMode: false });
+  releaseWorkerStart?.();
+  await vi.waitFor(() =>
+    expect(deliveredContexts.some((d) => d.threadId === worker!.threadId)).toBe(true),
+  );
+  const workerFirstContext = deliveredContexts.find(
+    (d) => d.threadId === worker!.threadId,
+  )!.context;
+  expect(workerFirstContext).toContain("routed task seq2");
+  expect(workerFirstContext).not.toContain("lead-only public message seq1");
+
+  const turn2 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn2, "[[NO_REPLY]]");
+
+  // Next normal-mode wake for Worker must deliver previously skipped seq 1 without duplicating seq 2.
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} normal mode seq3`,
+  });
+  await vi.waitFor(() =>
+    expect(deliveredContexts.filter((d) => d.threadId === worker!.threadId)).toHaveLength(2),
+  );
+  const workerSecondContext = deliveredContexts.filter((d) => d.threadId === worker!.threadId)[1]!
+    .context;
+  expect(workerSecondContext).toContain("lead-only public message seq1");
+  expect(workerSecondContext).toContain("normal mode seq3");
+  expect(workerSecondContext).not.toContain("routed task seq2");
+  const turn3 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn3, "[[NO_REPLY]]");
+
+  // 2. Re-enable lightweight mode and transfer leadership before old Lead crosses claimWake():
+  //    the stale full-history wake must be rejected and repacked under the new non-leader rules.
+  await host.update({ roomId: room.roomId, lightweightMode: true });
+  // Post seq 4 routed only to Worker (not Lead), then wake Lead on seq 5 while holding before claimWake.
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} worker-only seq4`,
+  });
+  await vi.waitFor(() => expect(activeTurns.has(worker!.threadId)).toBe(true));
+  const turn4 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn4, "[[NO_REPLY]]");
+
+  const preflightEntered = new Promise<void>((resolve) => {
+    oldLeaderPreflightEntered = resolve;
+  });
+  interceptOldLeaderBeforeClaim = true;
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} targeted to former lead seq5`,
+  });
+  await preflightEntered;
+
+  // Hand leadership to Worker BEFORE old Lead calls claimWake().
+  await host.update({ roomId: room.roomId, leaderMemberId: worker!.memberId });
+  releaseOldLeaderPreflight?.();
+
+  await vi.waitFor(() =>
+    expect(deliveredContexts.filter((d) => d.threadId === lead!.threadId)).toHaveLength(2),
+  );
+  const formerLeadContext = deliveredContexts.filter((d) => d.threadId === lead!.threadId)[1]!
+    .context;
+  expect(formerLeadContext).toContain("targeted to former lead seq5");
+  expect(formerLeadContext).not.toContain("worker-only seq4");
+
+  host.close();
+});

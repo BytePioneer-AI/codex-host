@@ -3,7 +3,15 @@ import {
   isGroupMessageVisibleToMember,
   type GroupMember,
   type GroupMessage,
+  type GroupRoom,
 } from "@codexhost/shared-contracts";
+import { isRoutedToGroupMember, receivesOnlyRoutedMessages } from "./group-context-packer.js";
+
+/** Messages skipped by lightweight-mode routing during a wake so an overlapping switch to full delivery keeps them unread. */
+export interface PartialWakeDelivery {
+  readonly firstFilteredOutSeq: number;
+  readonly deliveredSeqs: readonly number[];
+}
 
 /** Each pending trigger keeps its own routing authority. Newest first for manual steering. */
 export interface Wake {
@@ -94,6 +102,7 @@ export function nextWake(wakes: ReadonlyMap<string, Wake>) {
 }
 
 export function wakeMessages(
+  room: GroupRoom,
   unread: GroupMessage[],
   member: GroupMember,
   threadId: string,
@@ -102,11 +111,30 @@ export function wakeMessages(
 ) {
   if (wake.priority) return { messages: unread.filter((m) => m.seq === wake.triggerSeq) };
   const delivered = new Set(member.steeredSeqs);
+  const triggerSeqs = new Set<number>();
   // A refusal whose reservation rollback could not be saved is still explicitly pending.
   for (const trigger of wakeTriggers(pending)) {
-    if (trigger.triggerSeq !== undefined) delivered.delete(trigger.triggerSeq);
+    if (trigger.triggerSeq === undefined) continue;
+    delivered.delete(trigger.triggerSeq);
+    triggerSeqs.add(trigger.triggerSeq);
   }
-  const messages = delivered.size ? unread.filter((m) => !delivered.has(m.seq)) : unread;
+  const messages: GroupMessage[] = [];
+  let firstFilteredOutSeq: number | undefined;
+  for (const m of unread) {
+    if (delivered.has(m.seq)) continue;
+    if (triggerSeqs.has(m.seq) || isRoutedToGroupMember(room, member, m)) {
+      messages.push(m);
+    } else if (
+      firstFilteredOutSeq === undefined &&
+      isGroupMessageVisibleToMember(m, member.memberId)
+    ) {
+      firstFilteredOutSeq = m.seq;
+    }
+  }
+  const partialDelivery: PartialWakeDelivery | undefined =
+    firstFilteredOutSeq !== undefined
+      ? { firstFilteredOutSeq, deliveredSeqs: messages.map((m) => m.seq) }
+      : undefined;
   let latestSelfSeq = 0;
   let latestUnreadOtherSeq = 0;
   for (const msg of messages) {
@@ -129,13 +157,37 @@ export function wakeMessages(
     latestUnreadOtherSeq < latestSelfSeq
       ? latestSelfSeq
       : undefined;
-  return { messages, supersededBySelfSeq };
+  return { messages, supersededBySelfSeq, partialDelivery };
 }
 
-export function recordWakeDelivery(member: GroupMember, wake: Wake, lastSeq: number) {
+export function recordWakeDelivery(
+  member: GroupMember,
+  wake: Wake,
+  lastSeq: number,
+  options?: {
+    readonly room: GroupRoom;
+    readonly partialDelivery?: PartialWakeDelivery | undefined;
+  },
+) {
   if (wake.priority && wake.triggerSeq !== undefined) {
     if (!member.steeredSeqs?.includes(wake.triggerSeq))
       (member.steeredSeqs ??= []).push(wake.triggerSeq);
+    return;
+  }
+  const partial = options?.partialDelivery;
+  if (
+    partial !== undefined &&
+    options !== undefined &&
+    !receivesOnlyRoutedMessages(options.room, member)
+  ) {
+    const safeLastSeq = Math.max(member.lastDeliveredSeq, partial.firstFilteredOutSeq - 1);
+    member.lastDeliveredSeq = safeLastSeq;
+    const retained = new Set<number>(member.steeredSeqs?.filter((seq) => seq > safeLastSeq));
+    for (const seq of partial.deliveredSeqs) {
+      if (seq > safeLastSeq) retained.add(seq);
+    }
+    if (retained.size > 0) member.steeredSeqs = [...retained].sort((a, b) => a - b);
+    else delete member.steeredSeqs;
     return;
   }
   member.lastDeliveredSeq = lastSeq;

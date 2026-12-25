@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(JavaScriptCore)
+import JavaScriptCore
+#endif
 import Testing
 @testable import CodexHostCore
 
@@ -176,6 +179,63 @@ struct RelayTransportPolicyTests {
         ])
         #expect(batch.hasSuffix(#"([{"type":"wsMessage","id":"a","kind":"text","data":"1"},{"type":"wsClose","id":"a","code":1000}]);"#))
     }
+
+    #if canImport(JavaScriptCore)
+    @Test func relayEventsAreScopedToTheOpeningDocument() throws {
+        let script = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: "Relay Mac",
+            allowedOrigins: [officialEntry],
+            observeAuthStatus401: false,
+            enableNativeRelayTransport: true
+        )
+        func openDocument(withCrypto: Bool) throws -> JSContext {
+            let context = try #require(JSContext())
+            context.exceptionHandler = { _, error in Issue.record("Bridge error: \(String(describing: error))") }
+            context.evaluateScript("""
+            var window = this, top = this, sent = [], received = [];
+            if (\(withCrypto)) window.crypto = {getRandomValues: words => words.fill(42)};
+            var document = {readyState: "loading", addEventListener() {}};
+            var webkit = {messageHandlers: {\(NativeBridgeScript.messageHandlerName): {postMessage(p) { sent.push(p); }}}};
+            \(script)
+            var bridge = __codexhostNativeRelayTransport;
+            bridge.fetchJson({url: "https://ws.chost.dev"}).then(r => received.push(r.bodyText));
+            var id = bridge.openWebSocket({url: "wss://ws.chost.dev"});
+            bridge.subscribeWebSocket(id, {
+              onMessage: e => received.push(e.data), onClose: () => received.push("closed")
+            });
+            bridge.sendWebSocketText(id, "hello");
+            bridge.sendWebSocketBinary(id, "YQ==");
+            bridge.closeWebSocket(id);
+            """)
+            return context
+        }
+
+        let a = try openDocument(withCrypto: false)
+        let b = try openDocument(withCrypto: true)
+        let old = try #require(a.evaluateScript("sent[0].docId")?.toString())
+        #expect(old != "undefined" && !old.isEmpty)
+        #expect(b.evaluateScript("sent[0].docId")?.toString() == "42-42-42-42")
+        b.setObject(old, forKeyedSubscript: "old" as NSString)
+        #expect(b.evaluateScript("""
+        sent.length === 5 && sent.every(p => p.docId !== old && p.docId === sent[0].docId)
+        """)?.toBool() == true)
+        b.evaluateScript("""
+        var current = sent[0].docId;
+        __codexhostDispatchRelayEvent({type:"fetchResolve", id:"rf_1", docId:old, bodyText:"stale"});
+        __codexhostDispatchRelayEvents([
+          {type:"fetchResolve", id:"rf_1", bodyText:"untagged"},
+          {type:"wsMessage", id, docId:old, data:"stale"},
+          {type:"wsClose", id, docId:old},
+          {type:"wsMessage", id, docId:current, data:"live"}
+        ]);
+        """)
+        #expect(b.evaluateScript("received.join()")?.toString() == "live")
+        b.evaluateScript("""
+        __codexhostDispatchRelayEvent({type:"fetchResolve", id:"rf_1", docId:current, bodyText:"fresh"});
+        """)
+        #expect(b.evaluateScript("received.join()")?.toString() == "live,fresh")
+    }
+    #endif
 
     @Test func persistsAndRestoresOfficialCatalogAcrossColdStartWithSevenDayTTL() throws {
         let suiteName = "codexhost.test.catalog.\(UUID().uuidString)"

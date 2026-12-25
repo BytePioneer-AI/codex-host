@@ -745,6 +745,13 @@ public enum NativeBridgeScript {
     private static func makeRelayTransportSnippet() -> String {
         """
           if (!window.__codexhostNativeRelayTransport) {
+            // A navigation can reuse request IDs while WebKit still holds the previous document's events.
+            var docId = (function () {
+              if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+                return window.crypto.getRandomValues(new Uint32Array(4)).join("-");
+              }
+              return Date.now() + "-" + Math.random() + "-" + Math.random();
+            })();
             var fetchSeq = 0;
             var wsSeq = 0;
             var pendingFetches = new Map();
@@ -781,8 +788,13 @@ public enum NativeBridgeScript {
               } catch (_e) {}
             }
 
+            function postRelayCommand(payload) {
+              payload.docId = docId;
+              postToNative(payload);
+            }
+
             window.__codexhostDispatchRelayEvent = function (ev) {
-              if (!ev || typeof ev !== "object") return;
+              if (!ev || typeof ev !== "object" || ev.docId !== docId) return;
               var id = typeof ev.id === "string" ? ev.id : "";
               if (!id) return;
 
@@ -870,7 +882,7 @@ public enum NativeBridgeScript {
                     }
                     payload.headers = cleanHeaders;
                   }
-                  postToNative(payload);
+                  postRelayCommand(payload);
                 });
               },
               openWebSocket: function (req, handlers) {
@@ -890,8 +902,8 @@ public enum NativeBridgeScript {
                   (!Array.isArray(req.protocols) || req.protocols.some(function (p) { return typeof p !== "string"; }));
                 if (!req || typeof req !== "object" || typeof req.url !== "string" || invalidPin || invalidProtocols) {
                   Promise.resolve().then(function () {
-                    window.__codexhostDispatchRelayEvent({ type: "wsError", id: id, message: "policy_violation" });
-                    window.__codexhostDispatchRelayEvent({ type: "wsClose", id: id, code: 1008, reason: "policy_violation", wasClean: false });
+                    window.__codexhostDispatchRelayEvent({ type: "wsError", docId: docId, id: id, message: "policy_violation" });
+                    window.__codexhostDispatchRelayEvent({ type: "wsClose", docId: docId, id: id, code: 1008, reason: "policy_violation", wasClean: false });
                   });
                   return id;
                 }
@@ -902,7 +914,7 @@ public enum NativeBridgeScript {
                 };
                 if (typeof req.pin === "string" && req.pin.length > 0) payload.pin = req.pin;
                 if (Array.isArray(req.protocols)) payload.protocols = req.protocols.slice();
-                postToNative(payload);
+                postRelayCommand(payload);
                 return id;
               },
               subscribeWebSocket: function (id, handlers) {
@@ -940,7 +952,7 @@ public enum NativeBridgeScript {
               },
               sendWebSocketText: function (id, data) {
                 if (typeof id !== "string" || typeof data !== "string" || !wsSlots.has(id)) return;
-                postToNative({
+                postRelayCommand({
                   action: "relayWsSendText",
                   id: id,
                   data: data
@@ -948,7 +960,7 @@ public enum NativeBridgeScript {
               },
               sendWebSocketBinary: function (id, base64Data) {
                 if (typeof id !== "string" || typeof base64Data !== "string" || !wsSlots.has(id)) return;
-                postToNative({
+                postRelayCommand({
                   action: "relayWsSendBinary",
                   id: id,
                   base64Data: base64Data
@@ -962,7 +974,7 @@ public enum NativeBridgeScript {
                 };
                 if (typeof code === "number" && isFinite(code)) payload.code = Math.trunc(code);
                 if (typeof reason === "string") payload.reason = reason;
-                postToNative(payload);
+                postRelayCommand(payload);
               }
             });
             try {

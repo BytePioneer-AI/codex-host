@@ -1381,24 +1381,24 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 applyHeaderChromeState(state)
             }
         case "relayFetchJson":
-            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
             let timeoutMs = (body["timeoutMs"] as? NSNumber)?.intValue
             let headers = body["headers"] as? [String: String]
             relayTransport?.handleFetchJson(id: id, url: url, pin: pin, timeoutMs: timeoutMs, headers: headers)
         case "relayWsOpen":
-            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
             let protocols = body["protocols"] as? [String]
             relayTransport?.handleWebSocketOpen(id: id, url: url, pin: pin, protocols: protocols)
         case "relayWsSendText":
-            guard let id = body["id"] as? String, let data = body["data"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let data = body["data"] as? String else { return }
             relayTransport?.handleWebSocketSendText(id: id, data: data)
         case "relayWsSendBinary":
-            guard let id = body["id"] as? String, let base64Data = body["base64Data"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let base64Data = body["base64Data"] as? String else { return }
             relayTransport?.handleWebSocketSendBinary(id: id, base64Data: base64Data)
         case "relayWsClose":
-            guard let id = body["id"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body) else { return }
             let code = (body["code"] as? NSNumber)?.intValue
             let reason = body["reason"] as? String
             relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)

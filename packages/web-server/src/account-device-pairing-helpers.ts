@@ -11,10 +11,13 @@ import {
   type OutgoingDevicePairView,
   type RemotePeerRelayV2Config,
 } from "@codexhost/shared-contracts";
+import { existsSync, rmSync } from "node:fs";
 import { z } from "zod";
+import { atomicWriteFileSync, readJsonSafe } from "./sync-domain-helpers.ts";
 import type { AccountClient } from "./account-client.ts";
-import { encryptPeerShareEnvelope } from "./device-pair-crypto.ts";
+import { encryptPeerShareEnvelope, type decryptPeerShareEnvelope } from "./device-pair-crypto.ts";
 import { isLocalNetworkAddress } from "./network-urls.ts";
+import type { RelayV2AccountProfile } from "./relay-account-pairing.ts";
 import type { DataDir } from "./store.ts";
 import type { EventHub } from "./transport.ts";
 
@@ -118,9 +121,264 @@ export interface AccountDevicePairingAccountClient extends Pick<
   AccountClient,
   "serviceUrl" | "status" | "currentAccessToken" | "fetchAuthorized"
 > {
+  currentRelayToken?: (() => string | undefined) | undefined;
   onSignedIn?: ((listener: () => void) => () => void) | undefined;
   onSignedOut?: ((listener: () => void) => () => void) | undefined;
   onBeforeLogout?: ((hook: () => Promise<void>) => () => void) | undefined;
+}
+
+export function parseRetryAfterMs(response: Pick<Response, "headers">, nowMs: number): number {
+  const raw = response.headers.get("retry-after")?.trim();
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(30 * 60_000, Math.round(seconds * 1000));
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs) && dateMs > nowMs) {
+    return Math.min(30 * 60_000, dateMs - nowMs);
+  }
+  return 0;
+}
+
+const persistedDevicePairingStateSchema = z.object({
+  version: z.literal(1),
+  suppressedAutoPairDeviceIds: z.array(z.string().min(1)).default([]),
+  syncedFingerprints: z.record(z.string().min(1), z.string().min(1)).default({}),
+});
+
+export function loadPersistedDevicePairingState(data: DataDir | undefined): {
+  suppressedAutoPairDeviceIds: string[];
+  syncedFingerprints: Record<string, string>;
+} | null {
+  if (!data) return null;
+  const target = data.path(DEVICE_PAIRING_STATE_FILENAME);
+  if (!existsSync(target)) return null;
+  const parsed = persistedDevicePairingStateSchema.safeParse(readJsonSafe(target));
+  return parsed.success ? parsed.data : null;
+}
+
+export function savePersistedDevicePairingState(
+  data: DataDir | undefined,
+  suppressed: ReadonlySet<string>,
+  fingerprints: ReadonlyMap<string, string>,
+): void {
+  if (!data) return;
+  const payload = {
+    version: 1 as const,
+    suppressedAutoPairDeviceIds: [...suppressed].sort(),
+    syncedFingerprints: Object.fromEntries(
+      [...fingerprints.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    ),
+  };
+  atomicWriteFileSync(
+    data.path(DEVICE_PAIRING_STATE_FILENAME),
+    `${JSON.stringify(payload, null, 2)}\n`,
+    0o600,
+  );
+}
+
+export function clearPersistedDevicePairingState(data: DataDir | undefined): void {
+  if (!data) return;
+  rmSync(data.path(DEVICE_PAIRING_STATE_FILENAME), { force: true });
+}
+
+export function reconcilePairedPeersState(params: {
+  pairedPeers: readonly PairedPeerEntry[];
+  knownPairedDeviceIds: Set<string>;
+  suppressedAutoPairDeviceIds: Set<string>;
+  syncedFingerprints: Map<string, string>;
+  autoPairBackoff: Map<string, AutoPairBackoffEntry>;
+}): { current: Map<string, PairedPeerEntry>; stateChanged: boolean } {
+  const current = new Map<string, PairedPeerEntry>();
+  for (const peer of params.pairedPeers) {
+    if (peer.nodeId) current.set(peer.nodeId, peer);
+  }
+  let stateChanged = false;
+  for (const prevId of [...params.knownPairedDeviceIds]) {
+    if (!current.has(prevId)) {
+      params.knownPairedDeviceIds.delete(prevId);
+      if (params.syncedFingerprints.delete(prevId)) stateChanged = true;
+      if (!params.suppressedAutoPairDeviceIds.has(prevId)) {
+        params.suppressedAutoPairDeviceIds.add(prevId);
+        stateChanged = true;
+      }
+    }
+  }
+  for (const id of current.keys()) {
+    const wasKnown = params.knownPairedDeviceIds.has(id);
+    params.knownPairedDeviceIds.add(id);
+    if (params.suppressedAutoPairDeviceIds.delete(id)) stateChanged = true;
+    if (!wasKnown) params.autoPairBackoff.delete(id);
+  }
+  return { current, stateChanged };
+}
+
+export function buildNextAutoPairBackoff(params: {
+  prev: AutoPairBackoffEntry | undefined;
+  cachedFingerprint: string | null | undefined;
+  nowMs: number;
+}): AutoPairBackoffEntry {
+  const failures = (params.prev?.failures ?? 0) + 1;
+  const delayMs = AUTO_PAIR_BACKOFF_MS[Math.min(failures - 1, AUTO_PAIR_BACKOFF_MS.length - 1)]!;
+  const cachedFp = normalizeDeviceFingerprint(params.cachedFingerprint);
+  return {
+    failures,
+    nextRetryAt: params.nowMs + delayMs,
+    ...(cachedFp ? { fingerprint: cachedFp } : {}),
+  };
+}
+
+export async function introduceRemoteShareWithLanGuard(params: {
+  share: ShareEndpoint;
+  expectedNodeId: string;
+  introducePeer: AccountDevicePairingOptions["introducePeer"];
+  localReachability: DeviceReachability | undefined;
+  remoteCachedReachability: DeviceReachability | undefined;
+}): Promise<string | null> {
+  try {
+    await params.introducePeer(
+      {
+        origin: params.share.origin,
+        token: params.share.token,
+        name: params.share.name,
+        ...(params.share.relayV2 !== undefined ? { relayV2: params.share.relayV2 } : {}),
+        expectedNodeId: params.expectedNodeId,
+      },
+      { allowSameAccountUpdate: true },
+    );
+  } catch (error) {
+    if (!isNonConnectivityIntroduceError(error)) {
+      const remoteReachability =
+        classifyShareReachability(params.share) === "lan" ? "lan" : params.remoteCachedReachability;
+      if (params.localReachability === "lan" || remoteReachability === "lan") {
+        throw new Error(LAN_UNREACHABLE_ERROR_MESSAGE);
+      }
+    }
+    throw error;
+  }
+  return computeShareFingerprint(params.share);
+}
+
+export async function resolveAndRegisterDirectoryDevice(params: {
+  localDeviceId: string;
+  localName: string;
+  platform: string;
+  appVersion: string | undefined;
+  relayHostId: string | undefined;
+  shareable: boolean;
+  reachability: DeviceReachability;
+  shareFingerprint: string | null;
+  forceWrite: boolean;
+  lastRegisteredProfileKey: string | undefined;
+  sendPut: (body: Record<string, unknown>) => Promise<Response>;
+  nowMs: number;
+}): Promise<
+  | { kind: "skipped" }
+  | { kind: "rate_limited"; backoffUntilMs: number }
+  | { kind: "failed" }
+  | { kind: "ok"; profileKey: string; incomingRequests: readonly WorkerPairRequest[] }
+> {
+  const profileKey = JSON.stringify([
+    params.localName,
+    params.platform,
+    params.appVersion ?? "",
+    params.relayHostId ?? "",
+    params.shareable,
+    params.reachability,
+    params.shareFingerprint ?? "",
+  ]);
+  if (!params.forceWrite && profileKey === params.lastRegisteredProfileKey) {
+    return { kind: "skipped" };
+  }
+  const response = await params.sendPut({
+    deviceId: params.localDeviceId,
+    name: params.localName,
+    platform: params.platform,
+    ...(params.appVersion ? { appVersion: params.appVersion } : {}),
+    ...(params.relayHostId ? { relayHostId: params.relayHostId } : {}),
+    shareable: params.shareable,
+    reachability: params.reachability,
+    shareFingerprint: params.shareFingerprint,
+  });
+  if (response.status === 429) {
+    return {
+      kind: "rate_limited",
+      backoffUntilMs: params.nowMs + (parseRetryAfterMs(response, params.nowMs) || 60_000),
+    };
+  }
+  if (!response.ok) return { kind: "failed" };
+  const parsed = workerHeartbeatResponseSchema.safeParse(await response.json());
+  return {
+    kind: "ok",
+    profileKey,
+    incomingRequests: parsed.success
+      ? (parsed.data.incomingRequests ?? []).map((req) => normalizePairRequest(req, params.nowMs))
+      : [],
+  };
+}
+
+export async function finalizeCompletedIncomingPair(params: {
+  requestId: string;
+  entry: IncomingPairSession;
+  req: WorkerPairRequest;
+  localDeviceId: string;
+  keyAtoB: webcrypto.CryptoKey | undefined;
+  decryptShare: typeof decryptPeerShareEnvelope;
+  introduceRemoteShare: (share: ShareEndpoint, expectedNodeId: string) => Promise<void>;
+  deletePairRequest: (requestId: string) => Promise<void>;
+}): Promise<void> {
+  const { requestId, entry, req, localDeviceId, keyAtoB } = params;
+  try {
+    if (req.initiatorShareUnavailable) {
+      entry.status = "completed";
+      entry.bidirectional = false;
+      entry.error = null;
+    } else {
+      if (!req.initiatorCiphertext || !keyAtoB)
+        throw new Error("Missing initiator encrypted share");
+      const initiatorShare = await params.decryptShare(keyAtoB, req.initiatorCiphertext, {
+        requestId,
+        fromDeviceId: entry.fromDeviceId,
+        toDeviceId: localDeviceId,
+        direction: "a2b",
+      });
+      await params.introduceRemoteShare(initiatorShare, entry.fromDeviceId);
+      entry.status = "completed";
+      entry.bidirectional = true;
+      entry.error = null;
+    }
+  } catch (error) {
+    entry.status = "failed";
+    entry.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    await params.deletePairRequest(requestId);
+  }
+}
+
+export function clearRevokedDevicePairSessions(params: {
+  deviceId: string;
+  outgoing: OutgoingPairSession | undefined;
+  incoming: Map<string, IncomingPairSession>;
+  ignoredIncomingIds: Set<string>;
+  clearOutgoing: () => void;
+  destroyIncoming: (entry: IncomingPairSession) => void;
+}): boolean {
+  let changed = false;
+  if (params.outgoing?.targetDeviceId === params.deviceId) {
+    params.outgoing.cancelled = true;
+    params.outgoing.pollTimer = clearTimer(params.outgoing.pollTimer);
+    params.clearOutgoing();
+    changed = true;
+  }
+  for (const [reqId, entry] of [...params.incoming.entries()]) {
+    if (entry.fromDeviceId !== params.deviceId) continue;
+    params.destroyIncoming(entry);
+    params.incoming.delete(reqId);
+    params.ignoredIncomingIds.add(reqId);
+    changed = true;
+  }
+  return changed;
 }
 
 export interface AccountDevicePairingOptions {
@@ -131,6 +389,11 @@ export interface AccountDevicePairingOptions {
   readonly platform?: string | undefined;
   readonly appVersion?: string | undefined;
   readonly getRelayHostId?: (() => string | undefined) | undefined;
+  readonly getPrimaryRelayUrl?: (() => string | undefined) | undefined;
+  readonly relayPresenceBaseUrl?: string | undefined;
+  readonly onRelayProfileUpdated?: ((profile: RelayV2AccountProfile) => void) | undefined;
+  /** Enable legacy 2.5s incoming polling whenever a browser UI is open (default `false` — zero idle polling). */
+  readonly enableLegacyIncomingPollOnClientActive?: boolean | undefined;
   readonly resolveSelfShare: () => Promise<LocalShareInfo>;
   readonly introducePeer: (
     input: {

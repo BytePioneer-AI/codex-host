@@ -1,6 +1,4 @@
 import type { Server } from "node:http";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import type { RequestTrust } from "../request-trust.ts";
 import { RelayTls } from "./tls.ts";
 import type {
@@ -12,9 +10,10 @@ import type {
 } from "@codexhost/shared-contracts";
 import { readServiceOptions, writeServiceOptions } from "../background-service.ts";
 import type { DataDir } from "../store.ts";
+import type { RelayV2AccountProfile } from "../relay-account-pairing.ts";
 import { relayIdentity } from "./identity.ts";
 import { connectRelay } from "./client.ts";
-import { Certificates } from "./certificates.ts";
+import { Certificates, migrateLegacyRelayCertFiles } from "./certificates.ts";
 import { formatStagedRelayV2PairingUrl } from "./migration.ts";
 import {
   OFFICIAL_RELAY_HOST,
@@ -141,15 +140,7 @@ export class RemoteRelay {
     const saved = readServiceOptions(data);
     const host = relayHost(saved);
     const owner = host && saved.relayRegistrations[host]?.hostname ? host : undefined;
-    const directory = owner && data.path("remote-relay", "endpoints", encodeURIComponent(owner));
-    for (const file of ["certificate.pem", "certificate-state.json"]) {
-      const legacy = data.path("remote-relay", file);
-      if (!existsSync(legacy)) continue;
-      if (directory) {
-        mkdirSync(directory, { recursive: true });
-        renameSync(legacy, join(directory, file));
-      } else rmSync(legacy, { force: true });
-    }
+    migrateLegacyRelayCertFiles(data, owner);
     this.tls = new RelayTls(server, trust);
     this.certificates = new Certificates(data, this.tls, () => this.updateCertificateState());
     const sharedChannelDeps = {
@@ -158,7 +149,7 @@ export class RemoteRelay {
       getPeerId: () => this.v2Options?.peerId,
       resolveLocalPort: this.resolveLocalPort,
       resolvePskCandidates: this.resolvePskCandidates,
-      getRelayToken: this.resolveOfficialRelayToken,
+      ...this.officialAccountConnectOpts(),
       isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
       getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
     };
@@ -277,28 +268,38 @@ export class RemoteRelay {
       ? this.v2Options?.getRelayToken?.()
       : undefined;
 
-  refreshRelayAuth(relayToken: string): void {
-    const saved = readServiceOptions(this.data);
-    if (relayKind(saved) === "official" && relayProtocol(saved) === "v2") {
-      this.v2Handle?.refreshAuth?.(relayToken);
-      this.v2PinnedChannel.refreshAuth(relayToken);
-      this.v2AuxiliaryPool.refreshAuth(relayToken);
+  private officialAccountConnectOpts = () => ({
+    getRelayToken: this.resolveOfficialRelayToken,
+    ...(this.v2Options?.accountPresence ? { accountPresence: this.v2Options.accountPresence } : {}),
+  });
+  private isOfficialV2Saved = () => {
+    const s = readServiceOptions(this.data);
+    return relayKind(s) === "official" && relayProtocol(s) === "v2";
+  };
+  refreshRelayAuth(t: string): void {
+    if (this.isOfficialV2Saved()) {
+      this.v2Handle?.refreshAuth?.(t);
+      this.v2PinnedChannel.refreshAuth(t);
+      this.v2AuxiliaryPool.refreshAuth(t);
     }
     if (this.pendingV2Migration?.kind === "official")
-      this.pendingV2Migration.handle?.refreshAuth?.(relayToken);
+      this.pendingV2Migration.handle?.refreshAuth?.(t);
   }
-
+  updateAccountProfile(p: RelayV2AccountProfile): void {
+    if (!this.isOfficialV2Saved()) return;
+    this.v2Handle?.updateProfile?.(p);
+    this.v2PinnedChannel.updateProfile(p);
+    this.v2AuxiliaryPool.updateProfile(p);
+  }
   private clearV2OptimizeTimer(): void {
     clearTimeout(this.v2OptimizeTimer);
     this.v2OptimizeTimer = undefined;
     this.v2OptimizeCandidateStreak = undefined;
   }
-
   private clearV2FailoverTimers(): void {
     clearTimeout(this.v2DeferredFailoverTimer);
-    this.v2DeferredFailoverTimer = undefined;
     clearTimeout(this.v2AllDrainingRetryTimer);
-    this.v2AllDrainingRetryTimer = undefined;
+    this.v2DeferredFailoverTimer = this.v2AllDrainingRetryTimer = undefined;
     this.clearV2OptimizeTimer();
   }
 
@@ -1074,7 +1075,7 @@ export class RemoteRelay {
         ...(transport !== undefined ? { transport } : {}),
         localPort: this.resolveLocalPort,
         getPskCandidates: this.resolvePskCandidates,
-        getRelayToken: this.resolveOfficialRelayToken,
+        ...this.officialAccountConnectOpts(),
         onDrained: () => {
           if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
         },
@@ -1298,7 +1299,7 @@ export class RemoteRelay {
       ...(transport !== undefined ? { transport } : {}),
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
-      ...(isOfficial ? { getRelayToken: this.resolveOfficialRelayToken } : {}),
+      ...(isOfficial ? this.officialAccountConnectOpts() : {}),
       onDrained: () => {
         this.drainingV2Handles.delete(handle);
       },
@@ -1575,7 +1576,7 @@ export class RemoteRelay {
       ...(selectedOfficialTransport !== undefined ? { transport: selectedOfficialTransport } : {}),
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
-      ...(kind === "official" ? { getRelayToken: this.resolveOfficialRelayToken } : {}),
+      ...(kind === "official" ? this.officialAccountConnectOpts() : {}),
       onDrained: () => {
         if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
       },

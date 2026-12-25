@@ -542,6 +542,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 30,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 30,
       terminalIncomingGraceMs: 5_000,
       autoPair: false,
@@ -714,6 +715,7 @@ describe("AccountDevicePairingService", () => {
       listPairedPeers: () => [],
       events: eventsB,
       incomingPollIntervalMs: 30,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 30,
       terminalIncomingGraceMs: 5_000,
       autoPair: false,
@@ -835,6 +837,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 30,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 30,
       autoPair: false,
     });
@@ -1205,6 +1208,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1312,6 +1316,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
       terminalIncomingGraceMs: 5_000,
     });
@@ -1554,6 +1559,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1715,6 +1721,7 @@ describe("AccountDevicePairingService", () => {
       autoPair: true,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1795,6 +1802,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1926,6 +1934,223 @@ describe("AccountDevicePairingService", () => {
       await close();
       rmSync(dirA, { recursive: true, force: true });
       rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults to zero idle polling/heartbeat and completes 1-RTT bidirectional E2EE pairing over Relay v2 with zero account-worker polling", async (t) => {
+    let incomingWorkerCalls = 0;
+    let heartbeatWorkerCalls = 0;
+    let devicesWorkerCalls = 0;
+
+    // Minimal mock account-worker: counts requests and serves initial one-time registration only.
+    const accountServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/devices/pair-requests/incoming") {
+        incomingWorkerCalls += 1;
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "blocked by edge WAF" }));
+        return;
+      }
+      if (url.pathname === "/v1/devices/heartbeat" && req.method === "PUT") {
+        heartbeatWorkerCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, incomingRequests: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/devices" && req.method === "GET") {
+        devicesWorkerCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ devices: [] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => accountServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      accountServer.closeAllConnections();
+      accountServer.close();
+    });
+    const accountUrl = `http://127.0.0.1:${String((accountServer.address() as { port: number }).port)}`;
+
+    const introducedOnA: Array<{ origin: string; token: string; name: string }> = [];
+    const introducedOnB: Array<{ origin: string; token: string; name: string }> = [];
+    const eventsA = {
+      clientCount: 1,
+      emit: () => undefined,
+      onClientCountChange: () => () => undefined,
+    };
+    const eventsB = {
+      clientCount: 1,
+      emit: () => undefined,
+      onClientCountChange: () => () => undefined,
+    };
+
+    let serviceB!: AccountDevicePairingService;
+
+    // Mock Relay v2 anchor serving GET /v2/account/hosts, POST /v2/account/pair/{hostId}, and /finalize
+    // bridged directly into serviceB.relayPresenceHooks().
+    const relayServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.headers.authorization !== "Bearer relay-jwt-token") {
+        res.writeHead(401).end();
+        return;
+      }
+      if (url.pathname === "/v2/account/hosts" && req.method === "GET") {
+        const profB = serviceB.currentRelayAccountProfile();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            hosts: [
+              {
+                hostId: "hostbbbbbbbbbbbbbbbbbbbbbb",
+                deviceId: profB.deviceId,
+                name: profB.name,
+                platform: profB.platform,
+                appVersion: "0.62.0",
+                shareFingerprint: "fp-b-live",
+                shareable: true,
+                supportsAccountPair: true,
+                online: true,
+                connectedAt: Date.now(),
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<
+        string,
+        unknown
+      >;
+      if (url.pathname === "/v2/account/pair/hostbbbbbbbbbbbbbbbbbbbbbb" && req.method === "POST") {
+        const hooks = serviceB.relayPresenceHooks();
+        const resp = await hooks.onPairRequest!({
+          requestId: String(body.requestId),
+          fromDeviceId: String(body.fromDeviceId),
+          fromName: String(body.fromName),
+          fromPlatform: String(body.fromPlatform),
+          fromPublicKey: String(body.fromPublicKey),
+        });
+        res.writeHead(resp.ok ? 200 : 409, { "content-type": "application/json" });
+        res.end(JSON.stringify(resp));
+        return;
+      }
+      if (
+        url.pathname === "/v2/account/pair/hostbbbbbbbbbbbbbbbbbbbbbb/finalize" &&
+        req.method === "POST"
+      ) {
+        const hooks = serviceB.relayPresenceHooks();
+        const ack = await hooks.onPairFinalize!({
+          requestId: String(body.requestId),
+          fromDeviceId: String(body.fromDeviceId),
+          aToBCiphertext: String(body.aToBCiphertext),
+        });
+        res.writeHead(ack.ok ? 200 : 409, { "content-type": "application/json" });
+        res.end(JSON.stringify(ack));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => relayServer.listen(0, "127.0.0.1", r));
+    const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
+
+    const makeFakeAccount = () => ({
+      serviceUrl: accountUrl,
+      status: () => ({
+        supported: true,
+        configured: true,
+        serviceUrl: accountUrl,
+        state: "signed-in" as const,
+        user: {
+          id: "usr_zero_poll",
+          displayName: "Zero Poll",
+          avatarUrl: null,
+          email: "zp@example.com",
+          tier: "free",
+          providers: ["github"],
+        },
+        pendingDeviceCode: null,
+        lastError: null,
+      }),
+      currentAccessToken: () => "acc-tok",
+      currentRelayToken: () => "relay-jwt-token",
+      fetchAuthorized: (path: string, init?: RequestInit) => fetch(`${accountUrl}${path}`, init),
+    });
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: makeFakeAccount(),
+      localDeviceId: "dev-a-zp",
+      getLocalName: () => "MacBook-Pro",
+      platform: "darwin",
+      relayPresenceBaseUrl: relayUrl,
+      resolveSelfShare: async () => ({
+        origin: "https://a.example.test",
+        token: "secret-token-a",
+        name: "MacBook-Pro",
+      }),
+      introducePeer: async (input) => {
+        introducedOnA.push({ origin: input.origin, token: input.token, name: input.name });
+      },
+      listPairedPeers: () => [],
+      events: eventsA,
+    });
+
+    serviceB = new AccountDevicePairingService({
+      accountClient: makeFakeAccount(),
+      localDeviceId: "dev-b-zp",
+      getLocalName: () => "公",
+      platform: "darwin",
+      relayPresenceBaseUrl: relayUrl,
+      resolveSelfShare: async () => ({
+        origin: "https://b.example.test",
+        token: "secret-token-b",
+        name: "公",
+      }),
+      introducePeer: async (input) => {
+        introducedOnB.push({ origin: input.origin, token: input.token, name: input.name });
+      },
+      listPairedPeers: () => [],
+      events: eventsB,
+    });
+
+    try {
+      // Production defaults: auto-start with clientCount === 1 must NEVER poll /incoming.
+      serviceB.start();
+      serviceA.start();
+      await waitFor(
+        () => introducedOnA.length === 1 && introducedOnB.length === 1,
+        3_000,
+        "1-RTT Relay v2 auto-pair",
+      );
+
+      assert.deepEqual(introducedOnA[0], {
+        origin: "https://b.example.test",
+        token: "secret-token-b",
+        name: "公",
+      });
+      assert.deepEqual(introducedOnB[0], {
+        origin: "https://a.example.test",
+        token: "secret-token-a",
+        name: "MacBook-Pro",
+      });
+      assert.equal(incomingWorkerCalls, 0, "default mode must never poll legacy /incoming");
+      assert.equal(devicesWorkerCalls, 0, "auto-pair via Relay v2 must not call CF /v1/devices");
+
+      // Repeated unchanged local state notifications must be deduplicated (no redundant PUT /heartbeat).
+      const beforeHb = heartbeatWorkerCalls;
+      await serviceA.sendHeartbeat();
+      assert.equal(heartbeatWorkerCalls, beforeHb);
+
+      // Zero ephemeral crypto material left in memory.
+      assert.equal(serviceA.hasActiveCryptoMaterial(), false);
+      assert.equal(serviceB.hasActiveCryptoMaterial(), false);
+    } finally {
+      serviceA.stop();
+      serviceB.stop();
+      relayServer.closeAllConnections();
+      relayServer.close();
     }
   });
 });

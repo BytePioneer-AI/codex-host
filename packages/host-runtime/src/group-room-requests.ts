@@ -65,7 +65,7 @@ import {
 import { rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { DelegationControlError } from "./delegation-types.js";
 import type { GroupRoomHost } from "./group-room-host.js";
-import { markGroupClientChannelRoom } from "./sidebar-browser-prompt.js";
+import { recordGroupRoomTriggerOrigin } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomRpc = Pick<
   GroupRoomHost,
@@ -224,26 +224,35 @@ export async function handleGroupRoomRequest(
 ) {
   const { method } = request;
   if (!isGroupMethod(method)) return rpcError(request, -32601, "Unknown Group Room method");
-  const marksClientRoom = origin === "client" && CLIENT_CHANNEL_PROMPT_TRIGGER_METHODS.has(method);
+  const isTriggerMethod = CLIENT_CHANNEL_PROMPT_TRIGGER_METHODS.has(method);
+  const effectiveOrigin: HostRequestOrigin = origin ?? "desktop";
   try {
     if (
-      marksClientRoom &&
+      isTriggerMethod &&
       request.params &&
       typeof request.params === "object" &&
       !Array.isArray(request.params) &&
       typeof (request.params as { roomId?: unknown }).roomId === "string"
     ) {
-      markGroupClientChannelRoom(groups, (request.params as { roomId: string }).roomId);
+      recordGroupRoomTriggerOrigin(
+        groups,
+        (request.params as { roomId: string }).roomId,
+        effectiveOrigin,
+      );
     }
     const result = await handlers[method](groups, request.params ?? {});
     if (
-      marksClientRoom &&
+      isTriggerMethod &&
       result &&
       typeof result === "object" &&
       !Array.isArray(result) &&
       typeof (result as { room?: { roomId?: unknown } }).room?.roomId === "string"
     ) {
-      markGroupClientChannelRoom(groups, (result as { room: { roomId: string } }).room.roomId);
+      recordGroupRoomTriggerOrigin(
+        groups,
+        (result as { room: { roomId: string } }).room.roomId,
+        effectiveOrigin,
+      );
     }
     return rpcEnvelope(request, {
       result: jsonValueSchema.parse(result),

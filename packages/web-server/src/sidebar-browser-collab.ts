@@ -984,20 +984,57 @@ export class SidebarBrowserCollabController {
     const actionWindow = diagnostics?.beginActionWindow(actionSeq);
     const timeoutMs = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_RUN_CODE_TIMEOUT_MS;
 
+    const runController = new AbortController();
+    let runRevoked = false;
+    const forwardSessionAbort = () => {
+      runRevoked = true;
+      if (!runController.signal.aborted) {
+        runController.abort(session.signal.reason);
+      }
+    };
+    if (session.signal.aborted) {
+      forwardSessionAbort();
+    } else {
+      session.signal.addEventListener("abort", forwardSessionAbort, { once: true });
+    }
+    const revokeRun = (reason: string) => {
+      runRevoked = true;
+      if (!runController.signal.aborted) {
+        runController.abort(new Error(reason));
+      }
+    };
+
     try {
       const assertActive = () => this.assertSessionActive(tab, session, pageInstanceId);
-      assertActive();
-      const sandboxOutcome = await raceWithTimeoutAndSignal(
-        executeInBrowserSandbox({
-          code: params.code,
-          page,
-          signal: session.signal,
+      const assertRunActive = () => {
+        this.assertSessionActive(tab, session, pageInstanceId);
+        if (runRevoked || runController.signal.aborted) {
+          throw new Error("Script execution was terminated");
+        }
+      };
+      assertRunActive();
+      const timeoutTimer = setTimeout(() => {
+        revokeRun(`Action timed out after ${timeoutMs}ms`);
+      }, timeoutMs);
+      let sandboxOutcome;
+      try {
+        sandboxOutcome = await raceWithTimeoutAndSignal(
+          executeInBrowserSandbox({
+            code: params.code,
+            page,
+            signal: runController.signal,
+            timeoutMs,
+            assertActive: assertRunActive,
+          }),
           timeoutMs,
-          assertActive,
-        }),
-        timeoutMs,
-        session.signal,
-      );
+          runController.signal,
+        );
+      } finally {
+        clearTimeout(timeoutTimer);
+        // Immediately revoke guest script capabilities once execution finishes or times out so
+        // dangling microtasks/callbacks cannot mutate the page during a subsequent Agent turn.
+        revokeRun("Script execution completed");
+      }
       assertActive();
 
       const settled = actionWindow
@@ -1046,9 +1083,12 @@ export class SidebarBrowserCollabController {
         observation: observation as unknown as JsonValue,
       });
     } catch (error) {
+      revokeRun("Script execution failed");
       if (actionWindow) diagnostics?.endActionWindow(actionWindow);
       return this.mapRunError(error, tab, session.epoch, 0, 1);
     } finally {
+      revokeRun("Script session finished");
+      session.signal.removeEventListener("abort", forwardSessionAbort);
       session.finish();
     }
   }

@@ -1199,6 +1199,65 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
     assert.equal(counts.submit, 0);
     assert.equal(counts.step2, 0);
 
+    // Allowlist + VM-realm error isolation + timeout revocation (no post-timeout zombie side effects).
+    tab.handback();
+    const allowlistRes = await controller.execute({
+      callerThreadId: "thread-sandbox",
+      command: "run-code",
+      params: {
+        tabKey,
+        code: `
+          let errorEscapeBlocked = false;
+          try {
+            await page.locator('#nonexistent-xyz').click({ timeout: 50 });
+          } catch (err) {
+            try {
+              err.constructor.constructor('return process')();
+            } catch {
+              errorEscapeBlocked = true;
+            }
+          }
+          return {
+            hasEvaluateHandle: typeof page.evaluateHandle,
+            hasRoute: typeof page.route,
+            hasWaitForResponse: typeof page.waitForResponse,
+            hasContext: typeof page.context,
+            errorEscapeBlocked,
+          };
+        `,
+      },
+    });
+    assert.equal(allowlistRes.ok, true);
+    const allowlistVal = asRecord(asRecord(allowlistRes.value).result);
+    assert.equal(allowlistVal.hasEvaluateHandle, "undefined");
+    assert.equal(allowlistVal.hasRoute, "undefined");
+    assert.equal(allowlistVal.hasWaitForResponse, "undefined");
+    assert.equal(allowlistVal.hasContext, "undefined");
+    assert.equal(allowlistVal.errorEscapeBlocked, true);
+
+    const timedOutCode = await controller.execute({
+      callerThreadId: "thread-sandbox",
+      command: "run-code",
+      params: {
+        tabKey,
+        timeoutMs: 120,
+        code: `
+          try {
+            await page.waitForTimeout(2000);
+          } catch {
+            // After timeout revokes execution, any follow-up mutation must be blocked.
+            await page.locator('#step2-btn').click();
+          }
+        `,
+      },
+    });
+    assert.equal(timedOutCode.ok, false);
+    await new Promise((r) => setTimeout(r, 250));
+    const afterTimeoutStep2 = await tab.currentPage!.evaluate(
+      () => (window as unknown as { __step2Count: number }).__step2Count,
+    );
+    assert.equal(afterTimeoutStep2, 0);
+
     // Handback + verify `run` unlocated `type` aborts mid-string without sending Enter on takeover.
     tab.handback();
     await tab.currentPage!.evaluate(() => {

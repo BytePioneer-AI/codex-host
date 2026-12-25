@@ -154,21 +154,34 @@ export async function prepareExternalTurnInjection(input: {
   return withInjectedText(input.stored, input.text, input.hideInput, extraPrefixes);
 }
 
-const groupClientChannelRooms = new WeakMap<object, Set<string>>();
+const groupRoomLatestTriggerOrigin = new WeakMap<object, Map<string, HostRequestOrigin>>();
+
+/**
+ * Record the latest write/trigger origin (`client` vs `desktop` etc.) for a Group Room so a
+ * subsequent official Desktop post overrides any earlier ClientChannel activity and prevents
+ * cross-origin prompt injection.
+ */
+export function recordGroupRoomTriggerOrigin(
+  owner: object,
+  roomId: string,
+  origin: HostRequestOrigin,
+): void {
+  if (!roomId) return;
+  let origins = groupRoomLatestTriggerOrigin.get(owner);
+  if (!origins) {
+    origins = new Map<string, HostRequestOrigin>();
+    groupRoomLatestTriggerOrigin.set(owner, origins);
+  }
+  origins.set(roomId, origin);
+}
 
 /** Record that a Group Room was created or messaged from a ClientChannel client (never official Desktop). */
 export function markGroupClientChannelRoom(owner: object, roomId: string): void {
-  if (!roomId) return;
-  let rooms = groupClientChannelRooms.get(owner);
-  if (!rooms) {
-    rooms = new Set<string>();
-    groupClientChannelRooms.set(owner, rooms);
-  }
-  rooms.add(roomId);
+  recordGroupRoomTriggerOrigin(owner, roomId, "client");
 }
 
 export function isGroupClientChannelRoom(owner: object, roomId: string): boolean {
-  return groupClientChannelRooms.get(owner)?.has(roomId) === true;
+  return groupRoomLatestTriggerOrigin.get(owner)?.get(roomId) === "client";
 }
 
 /** Resolve the optional local Group Chat first-wake sidebar browser prompt, excluding Desktop & delegated children. */

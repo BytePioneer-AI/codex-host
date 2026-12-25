@@ -351,6 +351,18 @@ describe("sidebar-browser-prompt", () => {
     expect("result" in createReply).toBe(true);
     expect(isGroupClientChannelRoom(fakeGroups, createdRoomId)).toBe(true);
 
+    // Mixed-origin room: a subsequent official Desktop post overrides the earlier ClientChannel mark
+    await handleGroupRoomRequest(
+      {
+        id: "d2",
+        method: GROUPS_POST_MESSAGE_METHOD,
+        params: { roomId: createdRoomId, content: "from desktop" },
+      },
+      fakeGroups,
+      "desktop",
+    );
+    expect(isGroupClientChannelRoom(fakeGroups, createdRoomId)).toBe(false);
+
     // Fail-closed: delegation parent lookup error skips injection for both external turns and group wakes
     const threadId = hostThreadIdSchema.parse("ext-fail-closed-1");
     const externalFailClosed = await prepareExternalTurnInjection({

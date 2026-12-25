@@ -1,171 +1,15 @@
 /**
- * Isolated `node:vm` execution sandbox for `run-code`, recursive guarded Playwright handle proxies
- * enforcing takeover zero-extra-click invariants, and strict remote-peer loopback URL classification.
+ * Strict allowlisted `node:vm` execution sandbox for `run-code` (zero host objects/prototypes
+ * exposed to guest code, JSON-cloned data returns, VM-realm errors, immediate abort revocation),
+ * plus strict remote-peer loopback URL classification.
  */
 
 import * as vm from "node:vm";
-import type { Page } from "playwright-core";
+import type { FrameLocator, Locator, Page } from "playwright-core";
 import type { RemoteLoopbackHost } from "./peer-port-forward-client.ts";
 import { UserTakeoverError } from "./sidebar-browser-tab.ts";
 
-const BLOCKED_PROPS = new Set<string | symbol>([
-  "context",
-  "browser",
-  "constructor",
-  "__proto__",
-  "prototype",
-  "caller",
-  "arguments",
-]);
-
-/** Locator methods accepting `{ signal?: AbortSignal }` and the index of their options argument. */
-const LOCATOR_SIGNAL_OPTIONS_INDEX: Readonly<Record<string, number>> = {
-  ariaSnapshot: 0,
-  ariaSnapshotJSON: 0,
-  blur: 0,
-  boundingBox: 0,
-  check: 0,
-  clear: 0,
-  click: 0,
-  dblclick: 0,
-  focus: 0,
-  hover: 0,
-  innerHTML: 0,
-  innerText: 0,
-  inputValue: 0,
-  isChecked: 0,
-  isDisabled: 0,
-  isEditable: 0,
-  isEnabled: 0,
-  isHidden: 0,
-  isVisible: 0,
-  screenshot: 0,
-  scrollIntoViewIfNeeded: 0,
-  selectText: 0,
-  tap: 0,
-  textContent: 0,
-  uncheck: 0,
-  waitFor: 0,
-  dragTo: 1,
-  fill: 1,
-  getAttribute: 1,
-  press: 1,
-  pressSequentially: 1,
-  selectOption: 1,
-  setChecked: 1,
-  setInputFiles: 1,
-  type: 1,
-};
-
-/** Page/Frame methods accepting `{ signal?: AbortSignal }` and the index of their options argument. */
-const PAGE_SIGNAL_OPTIONS_INDEX: Readonly<Record<string, number>> = {
-  ariaSnapshot: 0,
-  ariaSnapshotJSON: 0,
-  goBack: 0,
-  goForward: 0,
-  reload: 0,
-  screenshot: 0,
-  check: 1,
-  click: 1,
-  dblclick: 1,
-  focus: 1,
-  goto: 1,
-  hover: 1,
-  innerHTML: 1,
-  innerText: 1,
-  inputValue: 1,
-  isChecked: 1,
-  isDisabled: 1,
-  isEditable: 1,
-  isEnabled: 1,
-  isHidden: 1,
-  isVisible: 1,
-  setContent: 1,
-  tap: 1,
-  textContent: 1,
-  uncheck: 1,
-  waitForLoadState: 1,
-  waitForResponse: 1,
-  waitForURL: 1,
-  dragAndDrop: 2,
-  fill: 2,
-  getAttribute: 2,
-  press: 2,
-  selectOption: 2,
-  setChecked: 2,
-  setInputFiles: 2,
-  type: 2,
-};
-
-type HandleKind = "page" | "frame" | "locator" | "keyboard" | "mouse" | "other";
-
-function childHandleKind(prop: string): HandleKind {
-  if (prop === "page") return "page";
-  if (prop === "keyboard") return "keyboard";
-  if (prop === "mouse" || prop === "touchscreen") return "mouse";
-  if (
-    prop === "mainFrame" ||
-    prop === "frame" ||
-    prop === "frames" ||
-    prop === "childFrames" ||
-    prop === "parentFrame"
-  ) {
-    return "frame";
-  }
-  if (
-    prop === "locator" ||
-    prop.startsWith("getBy") ||
-    prop === "first" ||
-    prop === "last" ||
-    prop === "nth" ||
-    prop === "filter" ||
-    prop === "and" ||
-    prop === "or" ||
-    prop === "owner" ||
-    prop === "all"
-  ) {
-    return "locator";
-  }
-  return "other";
-}
-
-/** Playwright methods returning sub-handles (Locator, Frame, Keyboard, Mouse, Page, etc.) to wrap. */
-const HANDLE_RETURNING_PROPS = new Set<string>([
-  "keyboard",
-  "mouse",
-  "touchscreen",
-  "clock",
-  "locator",
-  "getByAltText",
-  "getByLabel",
-  "getByPlaceholder",
-  "getByRef",
-  "getByRole",
-  "getByTestId",
-  "getByText",
-  "getByTitle",
-  "frameLocator",
-  "contentFrame",
-  "owner",
-  "first",
-  "last",
-  "nth",
-  "filter",
-  "and",
-  "or",
-  "page",
-  "mainFrame",
-  "frame",
-  "frames",
-  "childFrames",
-  "parentFrame",
-  "frameElement",
-  "elementHandle",
-  "elementHandles",
-  "all",
-]);
-
-export interface RunCodeSandboxOptions {
+export interface SandboxExecutionOptions {
   readonly code: string;
   readonly page: Page;
   readonly signal: AbortSignal;
@@ -173,76 +17,141 @@ export interface RunCodeSandboxOptions {
   readonly assertActive: () => void;
 }
 
-export interface RunCodeSandboxResult {
+export interface SandboxExecutionResult {
   readonly value: unknown;
   readonly logs: readonly string[];
 }
 
-function isObjectOrFunction(value: unknown): value is object {
-  return (typeof value === "object" && value !== null) || typeof value === "function";
+interface RealmHelpers {
+  readonly cloneIntoVm: (value: unknown) => unknown;
+  readonly createVmError: (message: string) => unknown;
+  readonly createVmPromise: <T>(work: () => Promise<T>) => unknown;
+  readonly wrapHostFn: (fn: (...args: unknown[]) => unknown) => unknown;
 }
 
-function isPlainJsonData(value: unknown): boolean {
-  if (value === null || typeof value !== "object") return true;
-  if (Array.isArray(value)) return value.every(isPlainJsonData);
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function wrapSafeFunction<T extends (...args: unknown[]) => unknown>(fn: T): T {
-  return new Proxy(fn, {
-    get(_target, prop) {
-      if (BLOCKED_PROPS.has(prop)) {
-        throw new Error(`Access to "${String(prop)}" is blocked in run-code sandbox.`);
-      }
-      if (prop === "name" || prop === "length") return Reflect.get(fn, prop);
-      return undefined;
-    },
-    getPrototypeOf() {
-      return null;
-    },
-    setPrototypeOf() {
-      return false;
-    },
-    defineProperty() {
-      return false;
-    },
-    set() {
-      return false;
-    },
-  });
-}
-
-function attachAbortSignalToArgs(
-  handleKind: HandleKind,
-  methodName: string,
-  args: unknown[],
-  signal: AbortSignal,
-): unknown[] {
-  const table =
-    handleKind === "page" || handleKind === "frame"
-      ? PAGE_SIGNAL_OPTIONS_INDEX
-      : handleKind === "locator"
-        ? LOCATOR_SIGNAL_OPTIONS_INDEX
-        : undefined;
-  const optIndex = table?.[methodName];
-  if (optIndex === undefined) return args;
-  const nextArgs = [...args];
-  while (nextArgs.length < optIndex) nextArgs.push(undefined);
-  const existing = nextArgs[optIndex];
-  if (existing === undefined) {
-    nextArgs[optIndex] = { signal };
-  } else if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
-    nextArgs[optIndex] = { ...(existing as Record<string, unknown>), signal };
+function toSafeCloneable(value: unknown, depth = 0): unknown {
+  if (depth > 12) return undefined;
+  if (value === null || value === undefined) return value;
+  const kind = typeof value;
+  if (kind === "string" || kind === "boolean") return value;
+  if (kind === "number") return Number.isFinite(value) ? value : null;
+  if (kind === "bigint") return String(value);
+  if (kind === "function" || kind === "symbol") return undefined;
+  if (Array.isArray(value)) {
+    return value.slice(0, 500).map((item) => toSafeCloneable(item, depth + 1));
   }
-  return nextArgs;
+  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
+    return Buffer.from(value).toString("base64");
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (count >= 200) break;
+      const cloned = toSafeCloneable(v, depth + 1);
+      if (cloned !== undefined) {
+        out[k] = cloned;
+        count += 1;
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function createRealmHelpers(
+  context: vm.Context,
+  onTakeoverError: (error: UserTakeoverError) => void,
+): RealmHelpers {
+  const vmJsonParse = vm.runInContext("JSON.parse", context) as (text: string) => unknown;
+  const vmErrorCtor = vm.runInContext("Error", context) as new (message: string) => Error;
+  const vmPromiseFactory = vm.runInContext(
+    `(function(exec) { return new Promise(exec); })`,
+    context,
+  ) as (exec: (resolve: (v: unknown) => void, reject: (e: unknown) => void) => void) => unknown;
+  const vmFnWrapper = vm.runInContext(
+    `(function(hostFn) {
+      return function(...args) {
+        return hostFn(...args);
+      };
+    })`,
+    context,
+  ) as (hostFn: (...args: unknown[]) => unknown) => unknown;
+
+  const cloneIntoVm = (value: unknown): unknown => {
+    if (value === undefined || value === null) return value;
+    const kind = typeof value;
+    if (kind === "string" || kind === "boolean") return value;
+    if (kind === "number") return Number.isFinite(value) ? value : null;
+    try {
+      const json = JSON.stringify(toSafeCloneable(value));
+      return json === undefined ? undefined : vmJsonParse(json);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const createVmError = (message: string): unknown => new vmErrorCtor(String(message));
+
+  const toVmError = (error: unknown): unknown => {
+    if (error instanceof UserTakeoverError) {
+      onTakeoverError(error);
+      return createVmError(error.message);
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    return createVmError(msg);
+  };
+
+  const wrapHostFn = (fn: (...args: unknown[]) => unknown): unknown => {
+    const guarded = (...args: unknown[]): unknown => {
+      try {
+        return fn(...args);
+      } catch (error) {
+        throw toVmError(error);
+      }
+    };
+    return vmFnWrapper(guarded);
+  };
+
+  const createVmPromise = <T>(work: () => Promise<T>): unknown => {
+    return vmPromiseFactory((resolve, reject) => {
+      void Promise.resolve()
+        .then(work)
+        .then(
+          (result) => resolve(result),
+          (error) => reject(toVmError(error)),
+        );
+    });
+  };
+
+  return { cloneIntoVm, createVmError, createVmPromise, wrapHostFn };
+}
+
+function injectSignalOption(args: unknown[], optionsIndex: number, signal: AbortSignal): unknown[] {
+  const next = args.slice();
+  while (next.length < optionsIndex) next.push(undefined);
+  const existing = next[optionsIndex];
+  if (existing !== undefined && typeof existing === "object" && existing !== null) {
+    next[optionsIndex] = { ...(existing as Record<string, unknown>), signal };
+  } else {
+    next[optionsIndex] = { signal };
+  }
+  return next;
 }
 
 function sleepAbortable(ms: number, signal: AbortSignal, assertActive: () => void): Promise<void> {
   assertActive();
-  const bounded = Math.max(0, Number.isFinite(ms) ? ms : 0);
+  const bounded = Math.max(0, Math.min(30_000, Math.floor(ms)));
   if (bounded === 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason instanceof Error ? signal.reason : new UserTakeoverError());
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort);
       try {
@@ -252,11 +161,370 @@ function sleepAbortable(ms: number, signal: AbortSignal, assertActive: () => voi
         reject(error);
       }
     }, bounded);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason instanceof Error ? signal.reason : new UserTakeoverError());
-    };
     signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function buildObject(entries: Record<string, unknown>): Record<string, unknown> {
+  const obj = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(entries)) {
+    obj[key] = value;
+  }
+  return Object.freeze(obj);
+}
+
+function createWhitelistedLocator(
+  locator: Locator,
+  signal: AbortSignal,
+  assertActive: () => void,
+  realm: RealmHelpers,
+): Record<string, unknown> {
+  const asyncAction = (
+    method: string,
+    signalOptIdx: number | undefined,
+    cloneResult = true,
+  ): unknown =>
+    realm.wrapHostFn((...args: unknown[]) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        const fn = (locator as unknown as Record<string, unknown>)[method];
+        if (typeof fn !== "function") {
+          throw new Error(`Unsupported locator method: ${method}`);
+        }
+        const callArgs =
+          signalOptIdx === undefined ? args : injectSignalOption(args, signalOptIdx, signal);
+        const result = await (fn as (...a: unknown[]) => Promise<unknown>).apply(locator, callArgs);
+        assertActive();
+        return cloneResult ? realm.cloneIntoVm(result) : undefined;
+      }),
+    );
+
+  const chainLocator = (method: string): unknown =>
+    realm.wrapHostFn((...args: unknown[]) => {
+      assertActive();
+      const fn = (locator as unknown as Record<string, unknown>)[method];
+      if (typeof fn !== "function") {
+        throw new Error(`Unsupported locator method: ${method}`);
+      }
+      const next = (fn as (...a: unknown[]) => Locator).apply(locator, args);
+      return createWhitelistedLocator(next, signal, assertActive, realm);
+    });
+
+  return buildObject({
+    // Chained locators (allowlisted only — never exposes `.page()`, `.context()`, or raw handles)
+    locator: chainLocator("locator"),
+    getByRole: chainLocator("getByRole"),
+    getByText: chainLocator("getByText"),
+    getByLabel: chainLocator("getByLabel"),
+    getByPlaceholder: chainLocator("getByPlaceholder"),
+    getByAltText: chainLocator("getByAltText"),
+    getByTitle: chainLocator("getByTitle"),
+    getByTestId: chainLocator("getByTestId"),
+    first: chainLocator("first"),
+    last: chainLocator("last"),
+    nth: chainLocator("nth"),
+    filter: chainLocator("filter"),
+    frameLocator: realm.wrapHostFn((selector: unknown) => {
+      assertActive();
+      return createWhitelistedFrameLocator(
+        locator.frameLocator(String(selector)),
+        signal,
+        assertActive,
+        realm,
+      );
+    }),
+    // Actions with AbortSignal propagation
+    click: asyncAction("click", 0, false),
+    dblclick: asyncAction("dblclick", 0, false),
+    fill: asyncAction("fill", 1, false),
+    type: asyncAction("type", 1, false),
+    pressSequentially: asyncAction("pressSequentially", 1, false),
+    press: asyncAction("press", 1, false),
+    hover: asyncAction("hover", 0, false),
+    focus: asyncAction("focus", 0, false),
+    blur: asyncAction("blur", 0, false),
+    clear: asyncAction("clear", 0, false),
+    check: asyncAction("check", 0, false),
+    uncheck: asyncAction("uncheck", 0, false),
+    setChecked: asyncAction("setChecked", 1, false),
+    selectOption: asyncAction("selectOption", 1, true),
+    selectText: asyncAction("selectText", 0, false),
+    tap: asyncAction("tap", 0, false),
+    scrollIntoViewIfNeeded: asyncAction("scrollIntoViewIfNeeded", 0, false),
+    waitFor: asyncAction("waitFor", 0, false),
+    // Data inspection (strictly JSON-cloned into VM)
+    count: asyncAction("count", undefined, true),
+    innerText: asyncAction("innerText", 0, true),
+    innerHTML: asyncAction("innerHTML", 0, true),
+    textContent: asyncAction("textContent", 0, true),
+    allInnerTexts: asyncAction("allInnerTexts", undefined, true),
+    allTextContents: asyncAction("allTextContents", undefined, true),
+    inputValue: asyncAction("inputValue", 0, true),
+    getAttribute: asyncAction("getAttribute", 1, true),
+    isVisible: asyncAction("isVisible", 0, true),
+    isHidden: asyncAction("isHidden", 0, true),
+    isEnabled: asyncAction("isEnabled", 0, true),
+    isDisabled: asyncAction("isDisabled", 0, true),
+    isEditable: asyncAction("isEditable", 0, true),
+    isChecked: asyncAction("isChecked", 0, true),
+    boundingBox: asyncAction("boundingBox", 0, true),
+    ariaSnapshot: asyncAction("ariaSnapshot", 0, true),
+    evaluate: asyncAction("evaluate", undefined, true),
+    evaluateAll: asyncAction("evaluateAll", undefined, true),
+  });
+}
+
+function createWhitelistedFrameLocator(
+  frameLocator: FrameLocator,
+  signal: AbortSignal,
+  assertActive: () => void,
+  realm: RealmHelpers,
+): Record<string, unknown> {
+  const chainLocator = (method: string): unknown =>
+    realm.wrapHostFn((...args: unknown[]) => {
+      assertActive();
+      const fn = (frameLocator as unknown as Record<string, unknown>)[method];
+      if (typeof fn !== "function") {
+        throw new Error(`Unsupported frameLocator method: ${method}`);
+      }
+      const next = (fn as (...a: unknown[]) => Locator).apply(frameLocator, args);
+      return createWhitelistedLocator(next, signal, assertActive, realm);
+    });
+
+  return buildObject({
+    locator: chainLocator("locator"),
+    getByRole: chainLocator("getByRole"),
+    getByText: chainLocator("getByText"),
+    getByLabel: chainLocator("getByLabel"),
+    getByPlaceholder: chainLocator("getByPlaceholder"),
+    getByAltText: chainLocator("getByAltText"),
+    getByTitle: chainLocator("getByTitle"),
+    getByTestId: chainLocator("getByTestId"),
+    frameLocator: realm.wrapHostFn((selector: unknown) => {
+      assertActive();
+      return createWhitelistedFrameLocator(
+        frameLocator.frameLocator(String(selector)),
+        signal,
+        assertActive,
+        realm,
+      );
+    }),
+  });
+}
+
+function createWhitelistedKeyboard(
+  page: Page,
+  signal: AbortSignal,
+  assertActive: () => void,
+  realm: RealmHelpers,
+): Record<string, unknown> {
+  const kb = page.keyboard;
+  return buildObject({
+    press: realm.wrapHostFn((key: unknown, opts?: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        await kb.press(
+          String(key),
+          opts && typeof opts === "object" ? (opts as { delay?: number }) : undefined,
+        );
+        assertActive();
+      }),
+    ),
+    down: realm.wrapHostFn((key: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        await kb.down(String(key));
+        assertActive();
+      }),
+    ),
+    up: realm.wrapHostFn((key: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        await kb.up(String(key));
+        assertActive();
+      }),
+    ),
+    insertText: realm.wrapHostFn((text: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        await kb.insertText(String(text));
+        assertActive();
+      }),
+    ),
+    type: realm.wrapHostFn((text: unknown, opts?: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        const chars = Array.from(String(text ?? ""));
+        const delayMs =
+          opts &&
+          typeof opts === "object" &&
+          typeof (opts as { delay?: unknown }).delay === "number"
+            ? Math.max(0, Math.min(2000, (opts as { delay: number }).delay))
+            : 0;
+        for (const ch of chars) {
+          assertActive();
+          await kb.type(ch);
+          if (delayMs > 0) {
+            await sleepAbortable(delayMs, signal, assertActive);
+          }
+        }
+        assertActive();
+      }),
+    ),
+  });
+}
+
+function createWhitelistedMouse(
+  page: Page,
+  assertActive: () => void,
+  realm: RealmHelpers,
+): Record<string, unknown> {
+  const mouse = page.mouse;
+  const callMouse = (method: "move" | "click" | "dblclick" | "down" | "up" | "wheel"): unknown =>
+    realm.wrapHostFn((...args: unknown[]) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        await (mouse[method] as (...a: unknown[]) => Promise<void>)(...args);
+        assertActive();
+      }),
+    );
+
+  return buildObject({
+    move: callMouse("move"),
+    click: callMouse("click"),
+    dblclick: callMouse("dblclick"),
+    down: callMouse("down"),
+    up: callMouse("up"),
+    wheel: callMouse("wheel"),
+  });
+}
+
+function createWhitelistedPage(
+  page: Page,
+  signal: AbortSignal,
+  assertActive: () => void,
+  realm: RealmHelpers,
+): Record<string, unknown> {
+  const asyncAction = (
+    method: string,
+    signalOptIdx: number | undefined,
+    cloneResult = true,
+  ): unknown =>
+    realm.wrapHostFn((...args: unknown[]) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        const fn = (page as unknown as Record<string, unknown>)[method];
+        if (typeof fn !== "function") {
+          throw new Error(`Unsupported page method: ${method}`);
+        }
+        const callArgs =
+          signalOptIdx === undefined ? args : injectSignalOption(args, signalOptIdx, signal);
+        const result = await (fn as (...a: unknown[]) => Promise<unknown>).apply(page, callArgs);
+        assertActive();
+        return cloneResult ? realm.cloneIntoVm(result) : undefined;
+      }),
+    );
+
+  const locatorFactory = (method: string): unknown =>
+    realm.wrapHostFn((...args: unknown[]) => {
+      assertActive();
+      const fn = (page as unknown as Record<string, unknown>)[method];
+      if (typeof fn !== "function") {
+        throw new Error(`Unsupported page locator factory: ${method}`);
+      }
+      const next = (fn as (...a: unknown[]) => Locator).apply(page, args);
+      return createWhitelistedLocator(next, signal, assertActive, realm);
+    });
+
+  return buildObject({
+    // Navigation & basic page info
+    url: realm.wrapHostFn(() => {
+      assertActive();
+      return realm.cloneIntoVm(page.url());
+    }),
+    title: asyncAction("title", undefined, true),
+    content: asyncAction("content", undefined, true),
+    viewportSize: realm.wrapHostFn(() => {
+      assertActive();
+      return realm.cloneIntoVm(page.viewportSize());
+    }),
+    goto: asyncAction("goto", 1, false),
+    reload: asyncAction("reload", 0, false),
+    goBack: asyncAction("goBack", 0, false),
+    goForward: asyncAction("goForward", 0, false),
+    // Allowlisted locator / frame factories
+    locator: locatorFactory("locator"),
+    getByRole: locatorFactory("getByRole"),
+    getByText: locatorFactory("getByText"),
+    getByLabel: locatorFactory("getByLabel"),
+    getByPlaceholder: locatorFactory("getByPlaceholder"),
+    getByAltText: locatorFactory("getByAltText"),
+    getByTitle: locatorFactory("getByTitle"),
+    getByTestId: locatorFactory("getByTestId"),
+    getByRef: locatorFactory("getByRef"),
+    frameLocator: realm.wrapHostFn((selector: unknown) => {
+      assertActive();
+      return createWhitelistedFrameLocator(
+        page.frameLocator(String(selector)),
+        signal,
+        assertActive,
+        realm,
+      );
+    }),
+    // Input devices
+    keyboard: createWhitelistedKeyboard(page, signal, assertActive, realm),
+    mouse: createWhitelistedMouse(page, assertActive, realm),
+    // Direct selector actions (all propagate AbortSignal)
+    click: asyncAction("click", 1, false),
+    dblclick: asyncAction("dblclick", 1, false),
+    fill: asyncAction("fill", 2, false),
+    type: asyncAction("type", 2, false),
+    press: asyncAction("press", 2, false),
+    hover: asyncAction("hover", 1, false),
+    focus: asyncAction("focus", 1, false),
+    check: asyncAction("check", 1, false),
+    uncheck: asyncAction("uncheck", 1, false),
+    selectOption: asyncAction("selectOption", 2, true),
+    tap: asyncAction("tap", 1, false),
+    // Inspection & waits (strictly JSON-cloned; no raw Response/JSHandle/Context exposure)
+    innerText: asyncAction("innerText", 1, true),
+    innerHTML: asyncAction("innerHTML", 1, true),
+    textContent: asyncAction("textContent", 1, true),
+    inputValue: asyncAction("inputValue", 1, true),
+    getAttribute: asyncAction("getAttribute", 2, true),
+    isVisible: asyncAction("isVisible", 1, true),
+    isHidden: asyncAction("isHidden", 1, true),
+    isEnabled: asyncAction("isEnabled", 1, true),
+    isDisabled: asyncAction("isDisabled", 1, true),
+    isEditable: asyncAction("isEditable", 1, true),
+    isChecked: asyncAction("isChecked", 1, true),
+    ariaSnapshot: asyncAction("ariaSnapshot", 0, true),
+    ariaSnapshotJSON: asyncAction("ariaSnapshotJSON", 0, true),
+    evaluate: asyncAction("evaluate", undefined, true),
+    waitForLoadState: asyncAction("waitForLoadState", 1, false),
+    waitForURL: asyncAction("waitForURL", 1, false),
+    waitForSelector: realm.wrapHostFn((selector: unknown, opts?: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        await page
+          .locator(String(selector))
+          .first()
+          .waitFor({
+            ...(opts && typeof opts === "object" ? (opts as Record<string, unknown>) : {}),
+            signal,
+          });
+        assertActive();
+      }),
+    ),
+    waitForTimeout: realm.wrapHostFn((ms: unknown) =>
+      realm.createVmPromise(() =>
+        sleepAbortable(
+          typeof ms === "number" && Number.isFinite(ms) ? ms : 0,
+          signal,
+          assertActive,
+        ),
+      ),
+    ),
   });
 }
 
@@ -265,11 +533,10 @@ function racePromiseWithAbort<T>(
   signal: AbortSignal,
   assertActive: () => void,
 ): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new UserTakeoverError());
+  }
   return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason instanceof Error ? signal.reason : new UserTakeoverError());
-      return;
-    }
     const onAbort = () => {
       reject(signal.reason instanceof Error ? signal.reason : new UserTakeoverError());
     };
@@ -292,187 +559,36 @@ function racePromiseWithAbort<T>(
   });
 }
 
-function createGuardedHandle<T extends object>(
-  target: T,
-  handleKind: HandleKind,
-  signal: AbortSignal,
-  assertActive: () => void,
-  cache = new WeakMap<object, object>(),
-): T {
-  const cached = cache.get(target);
-  if (cached !== undefined) return cached as T;
-
-  const wrapReturnValue = (prop: string, value: unknown): unknown => {
-    if (value === null || value === undefined) return value;
-    const nextKind = childHandleKind(prop);
-    if (
-      value instanceof Promise ||
-      (isObjectOrFunction(value) && typeof (value as PromiseLike<unknown>).then === "function")
-    ) {
-      return racePromiseWithAbort(
-        Promise.resolve(value).then((resolved) => {
-          if (HANDLE_RETURNING_PROPS.has(prop)) {
-            if (Array.isArray(resolved)) {
-              return resolved.map((item) =>
-                isObjectOrFunction(item) && !isPlainJsonData(item)
-                  ? createGuardedHandle(item, nextKind, signal, assertActive, cache)
-                  : item,
-              );
-            }
-            if (isObjectOrFunction(resolved) && !isPlainJsonData(resolved)) {
-              return createGuardedHandle(resolved, nextKind, signal, assertActive, cache);
-            }
-          }
-          return resolved;
-        }),
-        signal,
-        assertActive,
-      );
-    }
-    if (HANDLE_RETURNING_PROPS.has(prop)) {
-      if (Array.isArray(value)) {
-        return value.map((item) =>
-          isObjectOrFunction(item) && !isPlainJsonData(item)
-            ? createGuardedHandle(item, nextKind, signal, assertActive, cache)
-            : item,
-        );
-      }
-      if (isObjectOrFunction(value) && !isPlainJsonData(value)) {
-        return createGuardedHandle(value, nextKind, signal, assertActive, cache);
-      }
-    }
-    return value;
-  };
-
-  const proxy = new Proxy(target, {
-    get(obj, prop) {
-      if (BLOCKED_PROPS.has(prop)) {
-        throw new Error(`Access to "${String(prop)}" is blocked in run-code sandbox.`);
-      }
-      if (prop === "opener") {
-        return wrapSafeFunction(async () => {
-          assertActive();
-          return null;
-        });
-      }
-      if (prop === "waitForTimeout") {
-        return wrapSafeFunction((ms: unknown) =>
-          sleepAbortable(Number(ms ?? 0), signal, assertActive),
-        );
-      }
-      if (handleKind === "keyboard" && prop === "type") {
-        return wrapSafeFunction(async (text: unknown, opts?: unknown) => {
-          const delay =
-            typeof opts === "object" && opts !== null && "delay" in opts
-              ? Number((opts as { delay?: unknown }).delay ?? 0)
-              : 0;
-          const keyboard = obj as unknown as Page["keyboard"];
-          for (const char of Array.from(String(text ?? ""))) {
-            assertActive();
-            await keyboard.type(char);
-            if (delay > 0) await sleepAbortable(delay, signal, assertActive);
-          }
-        });
-      }
-      const raw = Reflect.get(obj, prop, obj);
-      if (typeof raw === "function") {
-        const propName = typeof prop === "string" ? prop : "";
-        return wrapSafeFunction((...args: unknown[]) => {
-          assertActive();
-          const prepared = attachAbortSignalToArgs(handleKind, propName, args, signal);
-          const result = Reflect.apply(raw as (...fnArgs: unknown[]) => unknown, obj, prepared);
-          return wrapReturnValue(propName, result);
-        });
-      }
-      if (typeof prop === "string" && HANDLE_RETURNING_PROPS.has(prop) && isObjectOrFunction(raw)) {
-        assertActive();
-        return createGuardedHandle(raw, childHandleKind(prop), signal, assertActive, cache);
-      }
-      return raw;
-    },
-    getPrototypeOf() {
-      return null;
-    },
-    setPrototypeOf() {
-      return false;
-    },
-    set() {
-      return false;
-    },
-    defineProperty() {
-      return false;
-    },
-  });
-
-  cache.set(target, proxy);
-  return proxy;
-}
-
-function createSafeUrlConstructor(): unknown {
-  return new Proxy(function SafeURL() {}, {
-    construct(_target, args) {
-      const instance = new URL(
-        String(args[0] ?? ""),
-        args[1] === undefined ? undefined : String(args[1]),
-      );
-      return Object.assign(Object.create(null) as Record<string, unknown>, {
-        href: instance.href,
-        origin: instance.origin,
-        protocol: instance.protocol,
-        hostname: instance.hostname,
-        host: instance.host,
-        port: instance.port,
-        pathname: instance.pathname,
-        search: instance.search,
-        hash: instance.hash,
-        toString: wrapSafeFunction(() => instance.toString()),
-      });
-    },
-    get(_target, prop) {
-      if (BLOCKED_PROPS.has(prop)) {
-        throw new Error(`Access to "${String(prop)}" is blocked in run-code sandbox.`);
-      }
-      return undefined;
-    },
-    getPrototypeOf() {
-      return null;
-    },
-  });
-}
-
-function createSafeSignalView(signal: AbortSignal): object {
-  const view = Object.create(null) as Record<string, unknown>;
-  Object.defineProperties(view, {
-    aborted: {
-      enumerable: true,
-      get: () => signal.aborted,
-    },
-    reason: {
-      enumerable: true,
-      get: () => (signal.aborted ? String(signal.reason ?? "Aborted") : undefined),
-    },
-  });
-  return Object.freeze(view);
-}
-
 /**
- * Execute `run-code` inside an isolated `node:vm` context with no host globals (`process`,
- * `require`, `Buffer`, `eval`, `Function`), recursive guarded Playwright handles, synchronous
- * V8 timeout, and immediate takeover/abort rejection.
+ * Execute user-provided `run-code` script inside a strict allowlisted `node:vm` context.
+ * No host prototypes, Playwright handles, `process`, `require`, `Buffer`, `eval`, or `Function`
+ * can cross into the guest realm; all page actions propagate `signal` and re-verify `assertActive`.
  */
 export async function executeInBrowserSandbox(
-  options: RunCodeSandboxOptions,
-): Promise<RunCodeSandboxResult> {
+  options: SandboxExecutionOptions,
+): Promise<SandboxExecutionResult> {
   options.assertActive();
 
   const logs: string[] = [];
+  let observedTakeoverError: UserTakeoverError | undefined;
+
+  const sandbox = Object.create(null) as Record<string, unknown>;
+  const context = vm.createContext(sandbox, {
+    name: "codexhost-sidebar-browser-sandbox",
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  const realm = createRealmHelpers(context, (err) => {
+    observedTakeoverError = err;
+  });
+
   const pushLog = (level: string, args: unknown[]) => {
     if (logs.length >= 100) return;
     const text = args
       .map((item) => {
         if (typeof item === "string") return item;
         try {
-          return JSON.stringify(item);
+          return JSON.stringify(toSafeCloneable(item));
         } catch {
           return String(item);
         }
@@ -481,33 +597,51 @@ export async function executeInBrowserSandbox(
     logs.push(`[${level}] ${text.slice(0, 512)}`);
   };
 
-  const safeConsole = Object.freeze(
-    Object.assign(Object.create(null) as Record<string, unknown>, {
-      log: wrapSafeFunction((...args: unknown[]) => pushLog("log", args)),
-      info: wrapSafeFunction((...args: unknown[]) => pushLog("info", args)),
-      warn: wrapSafeFunction((...args: unknown[]) => pushLog("warn", args)),
-      error: wrapSafeFunction((...args: unknown[]) => pushLog("error", args)),
-      debug: wrapSafeFunction((...args: unknown[]) => pushLog("debug", args)),
-    }),
-  );
+  const safeConsole = buildObject({
+    log: realm.wrapHostFn((...args: unknown[]) => pushLog("log", args)),
+    info: realm.wrapHostFn((...args: unknown[]) => pushLog("info", args)),
+    warn: realm.wrapHostFn((...args: unknown[]) => pushLog("warn", args)),
+    error: realm.wrapHostFn((...args: unknown[]) => pushLog("error", args)),
+    debug: realm.wrapHostFn((...args: unknown[]) => pushLog("debug", args)),
+  });
 
-  const guardedPage = createGuardedHandle(
-    options.page,
-    "page",
-    options.signal,
-    options.assertActive,
-  );
-  const safeSignal = createSafeSignalView(options.signal);
+  const safeSignal = buildObject({
+    isAborted: realm.wrapHostFn(() => options.signal.aborted),
+  });
+  Object.defineProperty(sandbox, "signal", {
+    value: Object.freeze(
+      Object.create(null, {
+        aborted: {
+          enumerable: true,
+          get: realm.wrapHostFn(() => options.signal.aborted) as () => boolean,
+        },
+        isAborted: {
+          enumerable: true,
+          value: safeSignal.isAborted,
+        },
+      }),
+    ),
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
 
-  const sandbox = Object.create(null) as Record<string, unknown>;
-  sandbox.page = guardedPage;
-  sandbox.signal = safeSignal;
+  sandbox.page = createWhitelistedPage(options.page, options.signal, options.assertActive, realm);
   sandbox.console = safeConsole;
-  sandbox.URL = createSafeUrlConstructor();
-
-  const context = vm.createContext(sandbox, {
-    name: "codexhost-sidebar-browser-sandbox",
-    codeGeneration: { strings: false, wasm: false },
+  sandbox.URL = realm.wrapHostFn((input: unknown, base?: unknown) => {
+    const parsed =
+      base === undefined ? new URL(String(input)) : new URL(String(input), String(base));
+    return realm.cloneIntoVm({
+      href: parsed.href,
+      origin: parsed.origin,
+      protocol: parsed.protocol,
+      host: parsed.host,
+      hostname: parsed.hostname,
+      port: parsed.port,
+      pathname: parsed.pathname,
+      search: parsed.search,
+      hash: parsed.hash,
+    });
   });
 
   const trimmed = options.code.trim();
@@ -527,8 +661,19 @@ export async function executeInBrowserSandbox(
     }),
   );
 
-  const value = await racePromiseWithAbort(executionPromise, options.signal, options.assertActive);
-  return { value, logs };
+  try {
+    const rawValue = await racePromiseWithAbort(
+      executionPromise,
+      options.signal,
+      options.assertActive,
+    );
+    return { value: toSafeCloneable(rawValue), logs };
+  } catch (error) {
+    if (observedTakeoverError !== undefined) {
+      throw observedTakeoverError;
+    }
+    throw error;
+  }
 }
 
 export type RemotePeerLoopbackClassification =

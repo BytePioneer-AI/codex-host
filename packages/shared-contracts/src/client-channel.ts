@@ -96,6 +96,10 @@ import {
 } from "./codex-engine.js";
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
+import {
+  SIDEBAR_BROWSER_MAX_URL_LENGTH,
+  type SidebarBrowserCollabTabSummary,
+} from "./sidebar-browser.js";
 
 export const HARNESS_NORMALIZE_SELECTION_METHOD = "codexhost/harness/selection/normalize";
 export const harnessStoredSelectionSchema = z.object({
@@ -125,6 +129,38 @@ export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
 export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
+export const SIDEBAR_BROWSER_COLLAB_CHANGED_CAPABILITY = "sidebar-browser-collab-changed";
+export const SIDEBAR_BROWSER_CONTROL_METHOD = "codexhost/sidebar-browser/control";
+
+export const sidebarBrowserControlModeSchema = z.enum(["idle", "agent_driving", "user_control"]);
+export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback"]);
+export const sidebarBrowserCollabTabSummarySchema = z.object({
+  tabKey: z.string().min(1).max(256),
+  pageInstanceId: z.string().min(1).max(256),
+  collabTab: z.boolean(),
+  createdByAgent: z.boolean(),
+  boundThreadId: z.string().min(1).max(1024).optional(),
+  boundAgentLabel: z.string().min(1).max(256).optional(),
+  controlMode: sidebarBrowserControlModeSchema,
+  actionText: z.string().max(1024).optional(),
+  displayUrl: z.string().max(SIDEBAR_BROWSER_MAX_URL_LENGTH).optional(),
+  title: z.string().max(2048),
+  updatedAt: z.number().int().nonnegative(),
+}) satisfies z.ZodType<SidebarBrowserCollabTabSummary>;
+
+export const sidebarBrowserControlParamsSchema = z.strictObject({
+  tabKey: z.string().min(1).max(256),
+  action: sidebarBrowserControlActionSchema,
+});
+export type SidebarBrowserControlParams = z.infer<typeof sidebarBrowserControlParamsSchema>;
+
+export const sidebarBrowserControlResultSchema = z.strictObject({
+  ok: z.boolean(),
+  tabKey: z.string().min(1).max(256),
+  controlMode: sidebarBrowserControlModeSchema.optional(),
+  revision: z.number().int().nonnegative().optional(),
+});
+export type SidebarBrowserControlResult = z.infer<typeof sidebarBrowserControlResultSchema>;
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -352,6 +388,7 @@ export const CLIENT_CHANNEL_METHODS = [
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
+  SIDEBAR_BROWSER_CONTROL_METHOD,
   ...STORAGE_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
@@ -570,6 +607,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("composer-suggestion"),
     cursor: clientChannelCursorSchema,
     ...composerSuggestionSchema.shape,
+  }),
+  z.object({
+    type: z.literal("sidebar-browser-collab-changed"),
+    cursor: clientChannelCursorSchema,
+    tabs: z.array(sidebarBrowserCollabTabSummarySchema),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

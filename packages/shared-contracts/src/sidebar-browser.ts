@@ -118,6 +118,86 @@ export interface SidebarBrowserDirectFragment {
 
 export type SidebarBrowserMouseButton = "none" | "left" | "middle" | "right";
 
+export type SidebarBrowserControlMode = "idle" | "agent_driving" | "user_control";
+export type SidebarBrowserTakeoverReason =
+  "manual_button" | "pointer_input" | "keyboard_input" | "navigation";
+export type SidebarBrowserControlAction = "takeover" | "handback";
+
+export type SidebarBrowserActionKind =
+  | "navigate"
+  | "click"
+  | "fill"
+  | "type"
+  | "press"
+  | "hover"
+  | "select"
+  | "check"
+  | "scroll"
+  | "wait"
+  | "snapshot"
+  | "code";
+
+/** Target element box in the streamed page's CSS pixel viewport coordinate space. */
+export interface SidebarBrowserTargetRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+}
+
+export type SidebarBrowserControlState =
+  | {
+      readonly type: "control-state";
+      readonly mode: "idle";
+      readonly revision: number;
+      readonly collabTab: boolean;
+      readonly boundThreadId?: string;
+      readonly boundAgentLabel?: string;
+      readonly displayUrl?: string;
+      readonly canHandback?: boolean;
+    }
+  | {
+      readonly type: "control-state";
+      readonly mode: "agent_driving";
+      readonly revision: number;
+      readonly collabTab: boolean;
+      readonly threadId: string;
+      readonly agentLabel: string;
+      readonly actionText: string;
+      readonly actionKind: SidebarBrowserActionKind;
+      readonly targetRect?: SidebarBrowserTargetRect;
+      readonly actionSeq: number;
+      readonly startedAt: number;
+    }
+  | {
+      readonly type: "control-state";
+      readonly mode: "user_control";
+      readonly revision: number;
+      readonly collabTab: boolean;
+      readonly reason: SidebarBrowserTakeoverReason;
+      readonly previousThreadId?: string;
+      readonly previousAgentLabel?: string;
+      readonly tookOverAt: number;
+      readonly canHandback?: boolean;
+    };
+
+/** Compact summary of a collaborative sidebar browser tab for sidebar chrome and chat takeovers. */
+export interface SidebarBrowserCollabTabSummary {
+  readonly tabKey: string;
+  readonly pageInstanceId: string;
+  readonly collabTab: boolean;
+  readonly createdByAgent: boolean;
+  readonly boundThreadId?: string | undefined;
+  readonly boundAgentLabel?: string | undefined;
+  readonly controlMode: SidebarBrowserControlMode;
+  readonly actionText?: string | undefined;
+  readonly displayUrl?: string | undefined;
+  readonly title: string;
+  readonly updatedAt: number;
+}
+
 export type SidebarBrowserClientMessage =
   /** CSS size of the viewer's drawing area. */
   | { readonly type: "viewport"; readonly width: number; readonly height: number }
@@ -156,7 +236,9 @@ export type SidebarBrowserClientMessage =
   /** The latest presented frame; also acknowledges every earlier frame on this connection. */
   | SidebarBrowserAck
   /** Bind to a ready direct peer, or omit peer to return to the WebSocket. */
-  | { readonly type: "transport"; readonly binding: number; readonly peer?: string };
+  | { readonly type: "transport"; readonly binding: number; readonly peer?: string }
+  /** Explicitly take control from an active agent or hand control back. */
+  | { readonly type: "control"; readonly action: SidebarBrowserControlAction };
 
 export interface SidebarBrowserState {
   readonly type: "state";
@@ -188,7 +270,8 @@ export type SidebarBrowserServerMessage =
     }
   /** The page opened a window; the viewer opens it as another tab. */
   | { readonly type: "open"; readonly url: string }
-  | SidebarBrowserTransport;
+  | SidebarBrowserTransport
+  | SidebarBrowserControlState;
 
 export type SidebarBrowserTransport =
   | { readonly type: "transport"; readonly binding: number; readonly via: "socket" }
@@ -507,6 +590,148 @@ export function decodeSidebarBrowserDirectFragment(
   return validFragment(fragment) ? fragment : undefined;
 }
 
+const SIDEBAR_BROWSER_ACTION_KINDS: readonly SidebarBrowserActionKind[] = [
+  "navigate",
+  "click",
+  "fill",
+  "type",
+  "press",
+  "hover",
+  "select",
+  "check",
+  "scroll",
+  "wait",
+  "snapshot",
+  "code",
+];
+
+const SIDEBAR_BROWSER_TAKEOVER_REASONS: readonly SidebarBrowserTakeoverReason[] = [
+  "manual_button",
+  "pointer_input",
+  "keyboard_input",
+  "navigation",
+];
+
+function parseSidebarBrowserTargetRect(value: unknown): SidebarBrowserTargetRect | undefined {
+  const rect = record(value);
+  if (!rect) return undefined;
+  const { x, y, width, height, viewportWidth, viewportHeight } = rect;
+  if (
+    !finite(x, -MAX_VIEWPORT * 4, MAX_VIEWPORT * 4) ||
+    !finite(y, -MAX_VIEWPORT * 4, MAX_VIEWPORT * 4) ||
+    !finite(width, 0, MAX_VIEWPORT * 4) ||
+    !finite(height, 0, MAX_VIEWPORT * 4) ||
+    !finite(viewportWidth, 1, MAX_VIEWPORT * 4) ||
+    !finite(viewportHeight, 1, MAX_VIEWPORT * 4)
+  ) {
+    return undefined;
+  }
+  return { x, y, width, height, viewportWidth, viewportHeight };
+}
+
+export function parseSidebarBrowserControlState(
+  value: unknown,
+): SidebarBrowserControlState | undefined {
+  const message = record(value);
+  if (message?.type !== "control-state") return undefined;
+  const { mode, revision, collabTab } = message;
+  if (!integer(revision, 0) || typeof collabTab !== "boolean") return undefined;
+  const optionalBoundedString = (candidate: unknown, max: number): string | undefined | null => {
+    if (candidate === undefined) return undefined;
+    return text(candidate, max) ? candidate : null;
+  };
+  const optionalBoolean = (candidate: unknown): boolean | undefined | null => {
+    if (candidate === undefined) return undefined;
+    return typeof candidate === "boolean" ? candidate : null;
+  };
+  if (mode === "idle") {
+    const boundThreadId = optionalBoundedString(message.boundThreadId, 1024);
+    const boundAgentLabel = optionalBoundedString(message.boundAgentLabel, 256);
+    const displayUrl = optionalBoundedString(message.displayUrl, SIDEBAR_BROWSER_MAX_URL_LENGTH);
+    const canHandback = optionalBoolean(message.canHandback);
+    if (
+      boundThreadId === null ||
+      boundAgentLabel === null ||
+      displayUrl === null ||
+      canHandback === null
+    ) {
+      return undefined;
+    }
+    return {
+      type: "control-state",
+      mode: "idle",
+      revision,
+      collabTab,
+      ...(boundThreadId === undefined ? {} : { boundThreadId }),
+      ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
+      ...(displayUrl === undefined ? {} : { displayUrl }),
+      ...(canHandback === undefined ? {} : { canHandback }),
+    };
+  }
+  if (mode === "agent_driving") {
+    const { threadId, agentLabel, actionText, actionKind, actionSeq, startedAt } = message;
+    if (
+      !text(threadId, 1024) ||
+      threadId === "" ||
+      !text(agentLabel, 256) ||
+      agentLabel === "" ||
+      !text(actionText, 1024) ||
+      typeof actionKind !== "string" ||
+      !(SIDEBAR_BROWSER_ACTION_KINDS as readonly string[]).includes(actionKind) ||
+      !integer(actionSeq, 0) ||
+      !integer(startedAt, 0)
+    ) {
+      return undefined;
+    }
+    let targetRect: SidebarBrowserTargetRect | undefined;
+    if (message.targetRect !== undefined) {
+      targetRect = parseSidebarBrowserTargetRect(message.targetRect);
+      if (!targetRect) return undefined;
+    }
+    return {
+      type: "control-state",
+      mode: "agent_driving",
+      revision,
+      collabTab,
+      threadId,
+      agentLabel,
+      actionText,
+      actionKind: actionKind as SidebarBrowserActionKind,
+      ...(targetRect === undefined ? {} : { targetRect }),
+      actionSeq,
+      startedAt,
+    };
+  }
+  if (mode === "user_control") {
+    const { reason, tookOverAt } = message;
+    const previousThreadId = optionalBoundedString(message.previousThreadId, 1024);
+    const previousAgentLabel = optionalBoundedString(message.previousAgentLabel, 256);
+    const canHandback = optionalBoolean(message.canHandback);
+    if (
+      typeof reason !== "string" ||
+      !(SIDEBAR_BROWSER_TAKEOVER_REASONS as readonly string[]).includes(reason) ||
+      !integer(tookOverAt, 0) ||
+      previousThreadId === null ||
+      previousAgentLabel === null ||
+      canHandback === null
+    ) {
+      return undefined;
+    }
+    return {
+      type: "control-state",
+      mode: "user_control",
+      revision,
+      collabTab,
+      reason: reason as SidebarBrowserTakeoverReason,
+      ...(previousThreadId === undefined ? {} : { previousThreadId }),
+      ...(previousAgentLabel === undefined ? {} : { previousAgentLabel }),
+      tookOverAt,
+      ...(canHandback === undefined ? {} : { canHandback }),
+    };
+  }
+  return undefined;
+}
+
 /**
  * Validate one viewer message before it reaches the browser.
  * @returns the message, or undefined when malformed or out of range.
@@ -540,6 +765,10 @@ export function parseSidebarBrowserClientMessage(
       if (message.peer === undefined) return { type: "transport", binding: message.binding };
       return directId(message.peer)
         ? { type: "transport", binding: message.binding, peer: message.peer }
+        : undefined;
+    case "control":
+      return message.action === "takeover" || message.action === "handback"
+        ? { type: "control", action: message.action }
         : undefined;
     case "mouse": {
       const action = message.action;

@@ -54,6 +54,7 @@ describe("shared-contracts browser bundle", () => {
           'export { BUILTIN_ROLE_AVATAR_IDS, ROLES_LIST_METHOD, materializedCatalogAvatar } from "@codexhost/shared-contracts/roles";',
           'export { REMOTE_PEER_COLORS, resolveRemotePeerColor, peerIdFromRemoteHostId, formatRemotePeerVersion, RELAY_MIGRATE_TO_V2_METHOD, RELAY_MIGRATION_PROGRESS_EVENT, RELAY_V2_READY_EVENT } from "@codexhost/shared-contracts/remote-peers";',
           'export { parseGroupContextMessage, splitGroupMentionSegments, GROUPS_LIST_METHOD } from "@codexhost/shared-contracts/group-chat";',
+          'export { parseSidebarBrowserClientMessage, parseSidebarBrowserControlState, encodeSidebarBrowserFrameHeader, decodeSidebarBrowserFrameHeader } from "@codexhost/shared-contracts/sidebar-browser";',
         ].join("\n"),
         loader: "ts",
         resolveDir: resolve(import.meta.dirname, "../../.."),

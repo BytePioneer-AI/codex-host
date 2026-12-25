@@ -1,0 +1,203 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/onboardingScroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/onboarding_bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:id="@+id/onboardingContent"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingBottom="12dp">
+
+        <FrameLayout
+            android:id="@+id/onboardingArtwork"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <ImageView
+                android:id="@+id/onboardingImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="72dp"
+                android:layout_gravity="bottom"
+                android:background="@drawable/bg_onboarding_fade" />
+
+            <FrameLayout
+                android:id="@+id/topBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="8dp">
+
+                <LinearLayout
+                    android:id="@+id/onboardingProgress"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:layout_marginHorizontal="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:layout_width="21dp"
+                        android:layout_height="6dp"
+                        android:background="@drawable/bg_onboarding_glass"
+                        android:backgroundTint="@color/onboarding_accent" />
+
+                    <View
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_marginStart="5dp"
+                        android:background="@drawable/bg_onboarding_glass"
+                        android:backgroundTint="@color/onboarding_progress_inactive" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/skipButton"
+                    style="@style/OnboardingSecondary"
+                    android:layout_gravity="end"
+                    android:insetTop="6dp"
+                    android:insetBottom="6dp"
+                    android:text="@string/onboarding_skip"
+                    android:textColor="@color/text_primary"
+                    app:backgroundTint="@color/onboarding_glass_fill"
+                    app:strokeColor="@color/onboarding_glass_stroke"
+                    app:strokeWidth="1dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/backButton"
+                    style="@style/Widget.Codexhost.Button.IconTonal"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/back"
+                    android:insetLeft="4dp"
+                    android:insetRight="4dp"
+                    android:insetTop="4dp"
+                    android:insetBottom="4dp"
+                    android:padding="0dp"
+                    android:visibility="gone"
+                    app:backgroundTint="@color/onboarding_glass_fill"
+                    app:icon="@drawable/ic_arrow_back"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
+                    app:strokeColor="@color/onboarding_glass_stroke"
+                    app:strokeWidth="1dp" />
+            </FrameLayout>
+        </FrameLayout>
+
+        <LinearLayout
+            android:id="@+id/agentBadges"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="-24dp"
+            android:background="@drawable/bg_onboarding_glass"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="11dp">
+
+            <com.google.android.material.imageview.ShapeableImageView
+                style="@style/OnboardingBadge"
+                android:src="@drawable/agent_badge_codex" />
+            <com.google.android.material.imageview.ShapeableImageView
+                style="@style/OnboardingBadge"
+                android:src="@drawable/agent_badge_claude" />
+            <com.google.android.material.imageview.ShapeableImageView
+                style="@style/OnboardingBadge"
+                android:src="@drawable/agent_badge_antigravity" />
+            <com.google.android.material.imageview.ShapeableImageView
+                style="@style/OnboardingBadge"
+                android:src="@drawable/agent_badge_cursor" />
+            <com.google.android.material.imageview.ShapeableImageView
+                style="@style/OnboardingBadge"
+                android:src="@drawable/agent_badge_opencode" />
+            <com.google.android.material.imageview.ShapeableImageView
+                style="@style/OnboardingBadge"
+                android:src="@drawable/agent_badge_pi" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/welcomeContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="24dp">
+
+            <TextView
+                style="@style/OnboardingTitle"
+                android:text="@string/onboarding_welcome" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:lineSpacingExtra="4dp"
+                android:maxWidth="340dp"
+                android:text="@string/onboarding_subtitle"
+                android:textColor="@color/text_secondary"
+                android:textSize="15sp" />
+
+            <androidx.constraintlayout.widget.ConstraintLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp">
+
+                <TextView
+                    android:id="@+id/signupLabel"
+                    style="@style/OnboardingTrust"
+                    android:drawableStart="@drawable/ic_onboarding_check"
+                    android:text="@string/onboarding_signup" />
+
+                <TextView
+                    android:id="@+id/encryptedLabel"
+                    style="@style/OnboardingTrust"
+                    android:drawableStart="@drawable/ic_lock"
+                    android:text="@string/onboarding_encrypted" />
+
+                <TextView
+                    android:id="@+id/localLabel"
+                    style="@style/OnboardingTrust"
+                    android:drawableStart="@drawable/ic_laptop"
+                    android:text="@string/onboarding_local" />
+
+                <androidx.constraintlayout.helper.widget.Flow
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    app:constraint_referenced_ids="signupLabel,encryptedLabel,localLabel"
+                    app:flow_horizontalGap="12dp"
+                    app:flow_horizontalStyle="packed"
+                    app:flow_verticalGap="8dp"
+                    app:flow_wrapMode="chain"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintTop_toTopOf="parent" />
+            </androidx.constraintlayout.widget.ConstraintLayout>
+        </LinearLayout>
+
+        <include layout="@layout/onboarding_connect" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/onboardingPrimary"
+            style="@style/OnboardingPrimary"
+            android:layout_marginHorizontal="20dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/manualButton"
+            style="@style/OnboardingSecondary"
+            android:text="@string/onboarding_manual"
+            android:visibility="gone" />
+    </LinearLayout>
+</ScrollView>

@@ -1,0 +1,495 @@
+/** Shared client store and RPC transport for Agent-collaborative sidebar browser tabs. */
+import {
+  SIDEBAR_BROWSER_COLLAB_LIST_METHOD,
+  SIDEBAR_BROWSER_CONTROL_METHOD,
+  type SidebarBrowserCollabTabSummary,
+  type SidebarBrowserControlAction,
+  type SidebarBrowserControlMode,
+  type SidebarBrowserControlState,
+} from "@codexhost/shared-contracts/sidebar-browser";
+
+const COLLAB_TAB_PREFIX = "collab:";
+
+export function isCollabTabKey(tabKey: string | undefined): boolean {
+  return typeof tabKey === "string" && tabKey.startsWith(COLLAB_TAB_PREFIX);
+}
+
+export function buildCollabTabKey(sessionId: string, tabId: string): string {
+  const safeSession = sessionId.replace(/[^a-zA-Z0-9_.:-]/gu, "_");
+  const safeTab = tabId.replace(/[^a-zA-Z0-9_.:-]/gu, "_");
+  return `${COLLAB_TAB_PREFIX}${safeSession}:${safeTab}`.slice(0, 256);
+}
+
+function createRpcId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `sb-${String(Date.now())}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function rpcUrl(method: string): string {
+  const relative = `api/${method}`;
+  if (typeof document !== "undefined" && typeof document.baseURI === "string") {
+    try {
+      return new URL(relative, document.baseURI).toString();
+    } catch {
+      return relative;
+    }
+  }
+  return relative;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function isControlMode(value: unknown): value is SidebarBrowserControlMode {
+  return value === "idle" || value === "agent_driving" || value === "user_control";
+}
+
+/** Validate a single collaborative tab summary without pulling in zod. */
+export function parseSidebarBrowserCollabTabSummary(
+  raw: unknown,
+): SidebarBrowserCollabTabSummary | undefined {
+  const record = asRecord(raw);
+  if (record === undefined) return undefined;
+  const {
+    tabKey,
+    pageInstanceId,
+    collabTab,
+    createdByAgent,
+    boundThreadId,
+    boundAgentLabel,
+    controlMode,
+    actionText,
+    displayUrl,
+    title,
+    updatedAt,
+  } = record;
+  if (
+    typeof tabKey !== "string" ||
+    tabKey.length === 0 ||
+    typeof pageInstanceId !== "string" ||
+    typeof collabTab !== "boolean" ||
+    typeof createdByAgent !== "boolean" ||
+    !isControlMode(controlMode) ||
+    typeof title !== "string" ||
+    typeof updatedAt !== "number" ||
+    !Number.isFinite(updatedAt)
+  ) {
+    return undefined;
+  }
+  if (boundThreadId !== undefined && typeof boundThreadId !== "string") return undefined;
+  if (boundAgentLabel !== undefined && typeof boundAgentLabel !== "string") return undefined;
+  if (actionText !== undefined && typeof actionText !== "string") return undefined;
+  if (displayUrl !== undefined && typeof displayUrl !== "string") return undefined;
+  return {
+    tabKey,
+    pageInstanceId,
+    collabTab,
+    createdByAgent,
+    ...(boundThreadId === undefined ? {} : { boundThreadId }),
+    ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
+    controlMode,
+    ...(actionText === undefined ? {} : { actionText }),
+    ...(displayUrl === undefined ? {} : { displayUrl }),
+    title,
+    updatedAt,
+  };
+}
+
+/** Validate a `{ tabs: SidebarBrowserCollabTabSummary[] }` event or RPC payload. */
+export function parseSidebarBrowserCollabTabsPayload(
+  raw: unknown,
+): readonly SidebarBrowserCollabTabSummary[] | undefined {
+  const record = asRecord(raw);
+  if (record === undefined || !Array.isArray(record.tabs)) return undefined;
+  const parsed: SidebarBrowserCollabTabSummary[] = [];
+  for (const entry of record.tabs) {
+    const summary = parseSidebarBrowserCollabTabSummary(entry);
+    if (summary !== undefined) parsed.push(summary);
+  }
+  return parsed;
+}
+
+async function callSidebarBrowserRpc<T>(
+  method: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<T | undefined> {
+  const response = await fetchImpl(rpcUrl(method), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: createRpcId(),
+      method,
+      payload: { args },
+    }),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!response.ok) return undefined;
+  const envelope = (await response.json()) as {
+    result?: { ok: true; value: T } | { ok: false; error?: { message?: string } };
+  };
+  if (envelope.result?.ok !== true) return undefined;
+  return envelope.result.value;
+}
+
+/** Query active collaborative sidebar browser tabs from the Host on startup or reconnect. */
+export async function fetchSidebarBrowserCollabList(
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<readonly SidebarBrowserCollabTabSummary[] | undefined> {
+  try {
+    const value = await callSidebarBrowserRpc<unknown>(
+      SIDEBAR_BROWSER_COLLAB_LIST_METHOD,
+      {},
+      signal,
+      fetchImpl,
+    );
+    return parseSidebarBrowserCollabTabsPayload(value);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Invoke takeover or handback on a collaborative sidebar browser tab via Host RPC. */
+export async function sendSidebarBrowserControl(
+  tabKey: string,
+  action: SidebarBrowserControlAction,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const value = await callSidebarBrowserRpc<unknown>(
+      SIDEBAR_BROWSER_CONTROL_METHOD,
+      { tabKey, action },
+      signal,
+      fetchImpl,
+    );
+    return value !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export interface SidebarBrowserCollabSnapshot {
+  readonly tabs: readonly SidebarBrowserCollabTabSummary[];
+  readonly byKey: ReadonlyMap<string, SidebarBrowserCollabTabSummary>;
+  readonly version: number;
+}
+
+export interface SidebarBrowserLocalFrameControl {
+  readonly takeover: () => void;
+  readonly handback: () => void;
+}
+
+interface TabBinding {
+  readonly tabId: string;
+  readonly sessionId: string;
+  readonly tabKey: string;
+}
+
+export interface SidebarBrowserCollabStoreOptions {
+  readonly fetchList?: typeof fetchSidebarBrowserCollabList;
+  readonly sendControl?: typeof sendSidebarBrowserControl;
+}
+
+/** Lightweight reactive store bridging WebSocket control-state, Host collab events, and chat dock. */
+export class SidebarBrowserCollabStore {
+  private readonly listeners = new Set<() => void>();
+  private readonly autoOpenListeners = new Set<(tab: SidebarBrowserCollabTabSummary) => void>();
+  private readonly serverTabs = new Map<string, SidebarBrowserCollabTabSummary>();
+  private readonly localOverrides = new Map<string, SidebarBrowserCollabTabSummary>();
+  private readonly bindingsByTabId = new Map<string, TabBinding>();
+  private readonly bindingsByKey = new Map<string, TabBinding>();
+  private readonly frameControls = new Map<string, SidebarBrowserLocalFrameControl>();
+  private readonly dismissedDockTokens = new Map<string, number>();
+  private readonly autoOpenedSignatures = new Set<string>();
+  private readonly fetchList: typeof fetchSidebarBrowserCollabList;
+  private readonly sendControl: typeof sendSidebarBrowserControl;
+  private version = 0;
+  private snapshot: SidebarBrowserCollabSnapshot = {
+    tabs: [],
+    byKey: new Map(),
+    version: 0,
+  };
+  private refreshAbort: AbortController | undefined;
+
+  constructor(options: SidebarBrowserCollabStoreOptions = {}) {
+    this.fetchList = options.fetchList ?? fetchSidebarBrowserCollabList;
+    this.sendControl = options.sendControl ?? sendSidebarBrowserControl;
+  }
+
+  getSnapshot = (): SidebarBrowserCollabSnapshot => this.snapshot;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  onAutoOpen(listener: (tab: SidebarBrowserCollabTabSummary) => void): () => void {
+    this.autoOpenListeners.add(listener);
+    return () => {
+      this.autoOpenListeners.delete(listener);
+    };
+  }
+
+  /** Register a mounted sidebar tab's binding to its server-side `tabKey`. */
+  bindTab(tabId: string, sessionId: string, tabKey: string): () => void {
+    const binding: TabBinding = { tabId, sessionId, tabKey };
+    this.bindingsByTabId.set(tabId, binding);
+    this.bindingsByKey.set(tabKey, binding);
+    this.emit();
+    return () => {
+      if (this.bindingsByTabId.get(tabId) === binding) {
+        this.bindingsByTabId.delete(tabId);
+      }
+      if (this.bindingsByKey.get(tabKey) === binding) {
+        this.bindingsByKey.delete(tabKey);
+      }
+      this.emit();
+    };
+  }
+
+  /** Register a live `RemoteFrame`'s optimistic control handlers for instant dock takeovers. */
+  registerFrameControl(tabKey: string, control: SidebarBrowserLocalFrameControl): () => void {
+    this.frameControls.set(tabKey, control);
+    return () => {
+      if (this.frameControls.get(tabKey) === control) {
+        this.frameControls.delete(tabKey);
+      }
+    };
+  }
+
+  findBindingForKey(tabKey: string): TabBinding | undefined {
+    return this.bindingsByKey.get(tabKey);
+  }
+
+  findBindingForTabId(tabId: string): TabBinding | undefined {
+    return this.bindingsByTabId.get(tabId);
+  }
+
+  /** Replace the server-authoritative summary list from `collab-changed` or `collab-list`. */
+  applyServerTabs(tabs: readonly SidebarBrowserCollabTabSummary[]): void {
+    const nextServer = new Map<string, SidebarBrowserCollabTabSummary>();
+    const newlyDriving: SidebarBrowserCollabTabSummary[] = [];
+
+    for (const tab of tabs) {
+      nextServer.set(tab.tabKey, tab);
+      const local = this.localOverrides.get(tab.tabKey);
+      if (local !== undefined && tab.updatedAt >= local.updatedAt) {
+        this.localOverrides.delete(tab.tabKey);
+      }
+      if (tab.controlMode === "agent_driving") {
+        this.dismissedDockTokens.delete(tab.tabKey);
+        const signature = `${tab.tabKey}::${tab.pageInstanceId}`;
+        if (!this.autoOpenedSignatures.has(signature)) {
+          this.autoOpenedSignatures.add(signature);
+          newlyDriving.push(tab);
+        }
+      }
+    }
+
+    // Clear stale local overrides whose server tab vanished when idle.
+    for (const key of [...this.localOverrides.keys()]) {
+      if (!nextServer.has(key) && !this.bindingsByKey.has(key)) {
+        this.localOverrides.delete(key);
+      }
+    }
+
+    this.serverTabs.clear();
+    for (const [key, value] of nextServer) this.serverTabs.set(key, value);
+    this.emit();
+
+    for (const tab of newlyDriving) {
+      for (const listener of this.autoOpenListeners) listener(tab);
+    }
+  }
+
+  /** Mirror live WebSocket `control-state` from a mounted `RemoteFrame` immediately. */
+  reportLocalControlState(
+    tabKey: string,
+    sessionId: string | undefined,
+    state: SidebarBrowserControlState,
+    meta?: { readonly url?: string; readonly title?: string },
+  ): void {
+    const existing = this.localOverrides.get(tabKey) ?? this.serverTabs.get(tabKey);
+    const now = Date.now();
+    const boundThreadId =
+      state.mode === "agent_driving"
+        ? state.threadId
+        : state.mode === "user_control"
+          ? (state.previousThreadId ?? existing?.boundThreadId ?? sessionId)
+          : (state.boundThreadId ?? existing?.boundThreadId ?? sessionId);
+    const boundAgentLabel =
+      state.mode === "agent_driving"
+        ? state.agentLabel
+        : state.mode === "user_control"
+          ? (state.previousAgentLabel ?? existing?.boundAgentLabel)
+          : (state.boundAgentLabel ?? existing?.boundAgentLabel);
+
+    const summary: SidebarBrowserCollabTabSummary = {
+      tabKey,
+      pageInstanceId: existing?.pageInstanceId ?? tabKey,
+      collabTab: state.collabTab || existing?.collabTab === true || isCollabTabKey(tabKey),
+      createdByAgent: existing?.createdByAgent ?? false,
+      ...(boundThreadId === undefined ? {} : { boundThreadId }),
+      ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
+      controlMode: state.mode,
+      ...(state.mode === "agent_driving" ? { actionText: state.actionText } : {}),
+      ...(meta?.url !== undefined
+        ? { displayUrl: meta.url }
+        : state.mode === "idle" && state.displayUrl !== undefined
+          ? { displayUrl: state.displayUrl }
+          : existing?.displayUrl !== undefined
+            ? { displayUrl: existing.displayUrl }
+            : {}),
+      title: meta?.title || existing?.title || "",
+      updatedAt: now,
+    };
+
+    if (state.mode === "agent_driving") {
+      this.dismissedDockTokens.delete(tabKey);
+    }
+    this.localOverrides.set(tabKey, summary);
+    this.emit();
+  }
+
+  /** Take over a tab from outside the browser pane (e.g. chat composer dock): optimistic + RPC. */
+  async takeover(tabKey: string): Promise<void> {
+    const frameControl = this.frameControls.get(tabKey);
+    if (frameControl !== undefined) {
+      frameControl.takeover();
+    } else {
+      const existing = this.snapshot.byKey.get(tabKey);
+      if (existing !== undefined) {
+        this.localOverrides.set(tabKey, {
+          ...existing,
+          controlMode: "user_control",
+          actionText: undefined,
+          updatedAt: Date.now(),
+        });
+        this.emit();
+      }
+    }
+    await this.sendControl(tabKey, "takeover");
+  }
+
+  /** Hand control back to the Agent from outside the browser pane: optimistic + RPC. */
+  async handback(tabKey: string): Promise<void> {
+    this.dismissedDockTokens.delete(tabKey);
+    const frameControl = this.frameControls.get(tabKey);
+    if (frameControl !== undefined) {
+      frameControl.handback();
+    } else {
+      const existing = this.snapshot.byKey.get(tabKey);
+      if (existing !== undefined) {
+        this.localOverrides.set(tabKey, {
+          ...existing,
+          controlMode: "idle",
+          actionText: undefined,
+          updatedAt: Date.now(),
+        });
+        this.emit();
+      }
+    }
+    await this.sendControl(tabKey, "handback");
+  }
+
+  /** Dismiss the `user_control` chat dock strip for a tab until its next state change. */
+  dismissDockTab(tabKey: string): void {
+    const current = this.snapshot.byKey.get(tabKey);
+    this.dismissedDockTokens.set(tabKey, current?.updatedAt ?? Date.now());
+    this.emit();
+  }
+
+  isDockDismissed(tab: SidebarBrowserCollabTabSummary): boolean {
+    if (tab.controlMode === "agent_driving") return false;
+    const token = this.dismissedDockTokens.get(tab.tabKey);
+    return token !== undefined && token >= tab.updatedAt;
+  }
+
+  /** Look up live collaborative state for a sidebar tab chip or body. */
+  getSummaryForTab(
+    tabId: string,
+    fallbackTabKey?: string,
+  ): SidebarBrowserCollabTabSummary | undefined {
+    const binding = this.bindingsByTabId.get(tabId);
+    const key = binding?.tabKey ?? fallbackTabKey;
+    if (key !== undefined) {
+      const direct = this.snapshot.byKey.get(key);
+      if (direct !== undefined) return direct;
+    }
+    // Fallback match by suffix `:<tabId>` when tab was restored before binding fired.
+    const suffix = `:${tabId}`;
+    for (const tab of this.snapshot.tabs) {
+      if (tab.tabKey === tabId || tab.tabKey.endsWith(suffix)) return tab;
+    }
+    return undefined;
+  }
+
+  /** Active (`agent_driving` or non-dismissed `user_control`) tabs associated with one session. */
+  getActiveTabsForSession(sessionId: string): readonly SidebarBrowserCollabTabSummary[] {
+    if (!sessionId) return [];
+    const results: SidebarBrowserCollabTabSummary[] = [];
+    for (const tab of this.snapshot.tabs) {
+      if (tab.controlMode === "idle") continue;
+      if (tab.controlMode === "user_control" && this.isDockDismissed(tab)) continue;
+      const binding = this.bindingsByKey.get(tab.tabKey);
+      const belongs =
+        tab.boundThreadId === sessionId ||
+        binding?.sessionId === sessionId ||
+        tab.tabKey.startsWith(`${sessionId}:`) ||
+        tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`);
+      if (belongs) results.push(tab);
+    }
+    // Prioritize `agent_driving` tabs first, then most recently updated.
+    results.sort((a, b) => {
+      if (a.controlMode !== b.controlMode) {
+        return a.controlMode === "agent_driving" ? -1 : 1;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+    return results;
+  }
+
+  /** Fetch current collaborative tabs from the Host (called on mount and reconnect). */
+  async refreshFromServer(): Promise<void> {
+    this.refreshAbort?.abort();
+    const abort = new AbortController();
+    this.refreshAbort = abort;
+    const tabs = await this.fetchList(abort.signal);
+    if (abort.signal.aborted || tabs === undefined) return;
+    this.applyServerTabs(tabs);
+  }
+
+  dispose(): void {
+    this.refreshAbort?.abort();
+    this.refreshAbort = undefined;
+    this.listeners.clear();
+    this.autoOpenListeners.clear();
+    this.frameControls.clear();
+  }
+
+  private emit(): void {
+    const merged = new Map<string, SidebarBrowserCollabTabSummary>(this.serverTabs);
+    for (const [key, local] of this.localOverrides) {
+      const server = merged.get(key);
+      if (server === undefined || local.updatedAt >= server.updatedAt) {
+        merged.set(key, local);
+      }
+    }
+    const tabs = [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    this.version += 1;
+    this.snapshot = { tabs, byKey: merged, version: this.version };
+    for (const listener of this.listeners) listener();
+  }
+}

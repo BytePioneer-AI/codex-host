@@ -6,6 +6,7 @@ import {
 } from "@deepseek-ai/dsh-client-store";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SidebarBrowserTakeoverReason } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserFrameState } from "./BrowserFrame.ts";
 import type { BrowserPage, BrowserPageFactory } from "./BrowserPage.ts";
 import { currentBrowserTarget, type BrowserTabState } from "./BrowserPersistence.ts";
@@ -49,6 +50,8 @@ export interface BrowserControllerOptions {
   readonly createPage: BrowserPageFactory;
   readonly openTab: (url: string) => void;
   readonly preferences: BrowserPreferences;
+  readonly remoteTabKey?: string;
+  readonly collabTab?: boolean;
 }
 
 /** Owns input validation and page lifetime without inspecting the carrier type. */
@@ -72,10 +75,21 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     this.page = options.createPage({
       tabId: options.tabId,
       initial: options.initial,
+      ...(options.remoteTabKey === undefined ? {} : { remoteTabKey: options.remoteTabKey }),
+      ...(options.collabTab === undefined ? {} : { collabTab: options.collabTab }),
       persist: (state) => {
         if (this.disposed) return;
-        this.checkpoint = state;
-        this.actions.replace(options.tabId, state);
+        const enriched: BrowserTabState = {
+          ...state,
+          ...(options.collabTab === true || state.collabTab === true ? { collabTab: true } : {}),
+          ...(options.remoteTabKey !== undefined
+            ? { remoteTabKey: options.remoteTabKey }
+            : state.remoteTabKey !== undefined
+              ? { remoteTabKey: state.remoteTabKey }
+              : {}),
+        };
+        this.checkpoint = enriched;
+        this.actions.replace(options.tabId, enriched);
       },
       openRequested: (value) => {
         if (this.disposed) return;
@@ -216,6 +230,18 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       });
   }
 
+  /** Take control immediately from an active Agent on this tab. */
+  takeover(reason?: SidebarBrowserTakeoverReason): void {
+    if (this.disposed) return;
+    this.page.frame.takeover?.(reason);
+  }
+
+  /** Hand control back to the Agent after a user takeover. */
+  handback(): void {
+    if (this.disposed) return;
+    this.page.frame.handback?.();
+  }
+
   /**
    * Apply the optional embedding-sandbox control; unsupported providers remain unchanged.
    * @param enabled - whether to enforce the provider's embedding sandbox.
@@ -287,6 +313,8 @@ export interface BrowserMountRequest {
   readonly initial: BrowserTabState | undefined;
   readonly initialUrl: string | undefined;
   readonly openTab: (url: string) => void;
+  readonly remoteTabKey?: string;
+  readonly collabTab?: boolean;
 }
 
 /** Plain Slot callbacks and a framework-bound state source, not a desktop protocol. */
@@ -316,6 +344,10 @@ export interface BrowserInjected {
   setSandbox(tabId: TabId, enabled: boolean): void;
   /** @param tabId - owning tab leaving native port-forward mode for stream rendering. */
   switchToStream(tabId: TabId): void;
+  /** @param tabId - owning tab taking control from an active Agent. */
+  takeover(tabId: TabId, reason?: SidebarBrowserTakeoverReason): void;
+  /** @param tabId - owning tab handing control back to an Agent. */
+  handback(tabId: TabId): void;
 }
 
 /**
@@ -407,6 +439,12 @@ export function createBrowserControllers(
     },
     switchToStream: (id) => {
       controller(id)?.switchToStream();
+    },
+    takeover: (id, reason) => {
+      controller(id)?.takeover(reason);
+    },
+    handback: (id) => {
+      controller(id)?.handback();
     },
   };
 }

@@ -10,6 +10,10 @@ export interface BrowserPageOptions {
   readonly initial: BrowserTabState | undefined;
   readonly persist: (state: BrowserTabState) => void;
   readonly openRequested: (url: string) => void;
+  /** Explicit server-side tab key for collaborative tabs. */
+  readonly remoteTabKey?: string;
+  /** True when this tab must always stream via RemoteFrame. */
+  readonly collabTab?: boolean;
 }
 
 /** The owning controller disposes frame; UI mounts only presentation. */

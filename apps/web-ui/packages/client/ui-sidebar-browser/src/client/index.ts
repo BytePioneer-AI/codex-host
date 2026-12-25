@@ -2,12 +2,21 @@
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-api-workspace-controller/client";
+import {
+  SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT,
+  type SidebarBrowserCollabTabSummary,
+} from "@codexhost/shared-contracts/sidebar-browser";
 import {
   BROWSER_SETTINGS_NAMESPACE,
   DEFAULT_BROWSER_ADDRESS_OPENING,
@@ -18,8 +27,14 @@ import {
 } from "../browser-settings.ts";
 import { BrowserBody, type BrowserBodyProps } from "./view/BrowserBody.tsx";
 import { BrowserTitle } from "./view/BrowserTitle.tsx";
+import { SidebarBrowserControlDock } from "./view/SidebarBrowserControlDock.tsx";
 import { createBrowserControllers } from "./browser/BrowserController.ts";
 import type { BrowserInjected, BrowserPreferences } from "./browser/BrowserController.ts";
+import {
+  isCollabTabKey,
+  parseSidebarBrowserCollabTabsPayload,
+  SidebarBrowserCollabStore,
+} from "./collab/collab-store.ts";
 import { BrowserChoiceRow, type BrowserChoiceRowInjected } from "./settings/BrowserChoiceRow.tsx";
 import { DirectSession } from "./remote/DirectSession.ts";
 import { createRemotePage } from "./remote/pages.ts";
@@ -28,7 +43,7 @@ import { getTauriSidebarBrowserBridge } from "./tauri/bridge.ts";
 import { createTauriPage } from "./tauri/pages.ts";
 import type { DesktopBrowserBridge } from "../types.ts";
 import { browserWorkspace } from "./electron/workspace.ts";
-import type { BrowserPageFactory } from "./browser/BrowserPage.ts";
+import type { BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPage.ts";
 import { BROWSER_ID, browserDefinition } from "./definition.tsx";
 import { loaders as localeLoaders } from "./locales.ts";
 import { createBrowserStore } from "./browser/store.ts";
@@ -40,12 +55,28 @@ export type {
   BrowserMountRequest,
 } from "./browser/BrowserController.ts";
 export type {
+  BrowserCarrierKind,
   BrowserFrame,
   BrowserFrameState,
   BrowserLoadError,
   BrowserPortForwardInfo,
   BrowserSandboxControl,
+  BrowserStreamMetrics,
 } from "./browser/BrowserFrame.ts";
+export {
+  buildCollabTabKey,
+  fetchSidebarBrowserCollabList,
+  isCollabTabKey,
+  parseSidebarBrowserCollabTabsPayload,
+  parseSidebarBrowserCollabTabSummary,
+  sendSidebarBrowserControl,
+  SidebarBrowserCollabStore,
+} from "./collab/collab-store.ts";
+export type {
+  SidebarBrowserCollabSnapshot,
+  SidebarBrowserCollabStoreOptions,
+  SidebarBrowserLocalFrameControl,
+} from "./collab/collab-store.ts";
 export type { BrowserPage, BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPage.ts";
 export type { BrowserPresentation } from "./view/BrowserPresentation.ts";
 export type {
@@ -60,9 +91,32 @@ export type { BrowserAddressFailure, BrowserAddressResult, BrowserTarget } from 
 
 declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
   interface SidebarRightTabParamsMap {
-    /** Optional initial Browser URL. */
-    browser: { readonly url?: string };
+    /** Optional initial Browser URL and collaborative stream tab routing params. */
+    browser: {
+      readonly url?: string;
+      readonly tabKey?: string;
+      readonly collabTab?: boolean;
+    };
   }
+}
+
+function isCollabPageOptions(options: BrowserPageOptions): boolean {
+  return (
+    options.collabTab === true ||
+    options.initial?.collabTab === true ||
+    isCollabTabKey(options.remoteTabKey) ||
+    isCollabTabKey(options.initial?.remoteTabKey) ||
+    isCollabTabKey(options.tabId)
+  );
+}
+
+function resolveRemoteTabKey(
+  sessionId: BrowserBodyProps["sessionId"],
+  options: BrowserPageOptions,
+): string {
+  return (
+    options.remoteTabKey ?? options.initial?.remoteTabKey ?? `${String(sessionId)}:${options.tabId}`
+  );
 }
 
 /** Required Browser services. */
@@ -106,6 +160,8 @@ export function apply(ctx: Context): void {
     );
   });
   const store = createBrowserStore();
+  const collabStore = new SidebarBrowserCollabStore();
+  ctx.effect(() => () => collabStore.dispose(), "ui-sidebar-browser.collab-store");
   const openTabs = ctx.sidebarRight.openTabs;
   const settings = ctx.configForms.get<BrowserSettings>(BROWSER_SETTINGS_NAMESPACE);
   const searchEngine = createSnapshotStore<BrowserSearchEngine>(
@@ -196,11 +252,90 @@ export function apply(ctx: Context): void {
       }),
     "ui-sidebar-browser.type",
   );
+  const direct = new DirectSession();
+  ctx.effect(() => () => direct.dispose(), "ui-sidebar-browser.direct");
+
+  const revealCollabTab = (
+    targetSessionId: string,
+    summary: SidebarBrowserCollabTabSummary,
+  ): void => {
+    const existing = collabStore.findBindingForKey(summary.tabKey);
+    if (existing !== undefined && existing.sessionId === targetSessionId) {
+      if (ctx.sidebarRight.mounted.getSnapshot() === targetSessionId) {
+        if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+        ctx.sidebarRight.focus(existing.tabId as TabId);
+      }
+      return;
+    }
+    ctx.sidebarRight.openTabIn(targetSessionId as SessionId, "browser", {
+      params: {
+        tabKey: summary.tabKey,
+        collabTab: true,
+        ...(summary.displayUrl === undefined ? {} : { url: summary.displayUrl }),
+      },
+      revealIfOpened: false,
+    });
+  };
+
+  ctx.effect(
+    () =>
+      collabStore.onAutoOpen((summary) => {
+        const mountedSession = ctx.sidebarRight.mounted.getSnapshot();
+        if (mountedSession === undefined) return;
+        const targetSession = summary.boundThreadId ?? String(mountedSession);
+        if (targetSession !== String(mountedSession)) return;
+        revealCollabTab(targetSession, summary);
+      }),
+    "ui-sidebar-browser.collab-auto-open",
+  );
+
+  ctx.inject(["remote"], (scope) => {
+    void collabStore.refreshFromServer();
+    scope.effect(
+      () =>
+        scope.remote.$on(SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT, (raw: unknown) => {
+          const tabs = parseSidebarBrowserCollabTabsPayload(raw);
+          if (tabs !== undefined) collabStore.applyServerTabs(tabs);
+        }),
+      "ui-sidebar-browser.collab-events",
+    );
+    scope.effect(
+      () =>
+        scope.on("connection/reset", () => {
+          void collabStore.refreshFromServer();
+        }),
+      "ui-sidebar-browser.collab-reconnect",
+    );
+  });
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject("conversation.input.dock", () =>
+        ctx.slots.register(
+          {
+            name: "conversation.input.dock",
+            id: "sidebar-browser-collab",
+            order: 4,
+            locale: namespace,
+            inject: () => ({
+              collabStore,
+              onRevealTab: revealCollabTab,
+            }),
+          },
+          SidebarBrowserControlDock,
+        ),
+      ),
+    "ui-sidebar-browser.collab-dock",
+  );
+
   const installFrames = (
     scope: Context,
     factory: (sessionId: BrowserBodyProps["sessionId"]) => BrowserPageFactory,
   ): void => {
-    const controllers = new Map<BrowserBodyProps["sessionId"], BrowserInjected>();
+    const controllers = new Map<
+      BrowserBodyProps["sessionId"],
+      BrowserInjected & { readonly collabStore: SidebarBrowserCollabStore }
+    >();
     scope.effect(
       () => async () => {
         const pending = [...controllers.values()].map((controller) => controller.dispose());
@@ -224,15 +359,18 @@ export function apply(ctx: Context): void {
                   existing.rebind(actions);
                   return existing;
                 }
-                const controller = createBrowserControllers(
-                  actions,
-                  factory(sessionId),
-                  (tabId) =>
-                    openTabs
-                      .getSnapshot()
-                      .some((tab) => tab.sessionId === sessionId && tab.tabId === tabId),
-                  preferences,
-                );
+                const controller = {
+                  ...createBrowserControllers(
+                    actions,
+                    factory(sessionId),
+                    (tabId) =>
+                      openTabs
+                        .getSnapshot()
+                        .some((tab) => tab.sessionId === sessionId && tab.tabId === tabId),
+                    preferences,
+                  ),
+                  collabStore,
+                };
                 controllers.set(sessionId, controller);
                 return controller;
               },
@@ -243,41 +381,52 @@ export function apply(ctx: Context): void {
       "ui-sidebar-browser.body",
     );
   };
+  const onTouchTakeover = (): void => {
+    triggerMobileHapticImpact("light");
+  };
+  const createCollabRemotePage = (
+    sessionId: BrowserBodyProps["sessionId"],
+    options: BrowserPageOptions,
+  ) =>
+    createRemotePage(
+      options,
+      resolveRemoteTabKey(sessionId, options),
+      t("remote.input"),
+      direct,
+      String(sessionId),
+      { forceStream: true, collabTab: true, collabStore, onTouchTakeover },
+    );
   if (desktop !== undefined) {
     ctx.inject(["workspaces"], (scope) => {
-      installFrames(
-        scope,
-        (sessionId) => (options) =>
-          createElectronPage(options, desktop, (signal) =>
-            browserWorkspace(scope.workspaces.list, sessionId, signal),
-          ),
-      );
+      installFrames(scope, (sessionId) => (options) => {
+        if (isCollabPageOptions(options)) return createCollabRemotePage(sessionId, options);
+        return createElectronPage(options, desktop, (signal) =>
+          browserWorkspace(scope.workspaces.list, sessionId, signal),
+        );
+      });
     });
   } else if (tauriBridge !== undefined) {
-    installFrames(
-      ctx,
-      (sessionId) => (options) =>
-        createTauriPage(
-          options,
-          `${String(sessionId)}:${options.tabId}`,
-          String(sessionId),
-          tauriBridge,
-        ),
-    );
+    installFrames(ctx, (sessionId) => (options) => {
+      if (isCollabPageOptions(options)) return createCollabRemotePage(sessionId, options);
+      return createTauriPage(
+        options,
+        `${String(sessionId)}:${options.tabId}`,
+        String(sessionId),
+        tauriBridge,
+      );
+    });
   } else {
-    const direct = new DirectSession();
-    ctx.effect(() => () => direct.dispose(), "ui-sidebar-browser.direct");
-    installFrames(
-      ctx,
-      (sessionId) => (options) =>
-        createRemotePage(
-          options,
-          `${String(sessionId)}:${options.tabId}`,
-          t("remote.input"),
-          direct,
-          String(sessionId),
-        ),
-    );
+    installFrames(ctx, (sessionId) => (options) => {
+      const collab = isCollabPageOptions(options);
+      return createRemotePage(
+        options,
+        resolveRemoteTabKey(sessionId, options),
+        t("remote.input"),
+        direct,
+        String(sessionId),
+        { forceStream: collab, collabTab: collab, collabStore, onTouchTakeover },
+      );
+    });
   }
   ctx.effect(
     () =>
@@ -287,6 +436,7 @@ export function apply(ctx: Context): void {
             name: "sidebar.right.pane.tab.title",
             key: BROWSER_ID,
             store,
+            inject: () => ({ collabStore }),
           },
           BrowserTitle,
         ),

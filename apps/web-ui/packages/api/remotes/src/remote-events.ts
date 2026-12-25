@@ -60,6 +60,22 @@ declare module "@deepseek-ai/cordis" {
       roomId?: string;
       url?: string;
     }): void;
+    /** Active Agent-collaborative sidebar browser tab summaries changed on the Host. */
+    "codexhost/sidebar-browser/collab-changed"(payload: {
+      tabs: readonly {
+        readonly tabKey: string;
+        readonly pageInstanceId: string;
+        readonly collabTab: boolean;
+        readonly createdByAgent: boolean;
+        readonly boundThreadId?: string;
+        readonly boundAgentLabel?: string;
+        readonly controlMode: "idle" | "agent_driving" | "user_control";
+        readonly actionText?: string;
+        readonly displayUrl?: string;
+        readonly title: string;
+        readonly updatedAt: number;
+      }[];
+    }): void;
   }
 }
 
@@ -77,6 +93,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
   { event: "codexhost/harness/accounts/changed", mode: "emit" },
   { event: "codexhost/preferences-error", mode: "emit" },
   { event: "codexhost/notification", mode: "emit" },
+  { event: "codexhost/sidebar-browser/collab-changed", mode: "emit" },
   { event: "agent-preset/selected", mode: "emit" },
   { event: "approval/request", mode: "waterfall" },
   { event: "api-session/activity", mode: "emit" },

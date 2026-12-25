@@ -44,7 +44,7 @@ function normalizeHostId(hostId: string | undefined): string | undefined {
 
 /** Build the controlled HTTP proxy URL for a UI Card image asset. */
 export function buildUiCardAssetUrl(assetId: string, hostId?: string): string {
-  const base = `/api/ui-cards/assets/${encodeURIComponent(assetId)}`;
+  const base = `api/ui-cards/assets/${encodeURIComponent(assetId)}`;
   const normalizedHostId = normalizeHostId(hostId);
   return normalizedHostId === undefined
     ? base

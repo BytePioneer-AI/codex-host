@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { createWebSchedules } from "./schedules.ts";
+import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
@@ -958,6 +959,8 @@ remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility()
 groups.register(rpc);
 const schedules = createWebSchedules(chHost, events, peerManager);
 schedules.register(rpc);
+const uiCards = createWebUiCards(chHost, events, peerManager);
+uiCards.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 notifications.register(rpc);
@@ -1735,6 +1738,7 @@ function shutdown(exitCode = 0): Promise<void> {
       roles.close();
       groups.close();
       schedules.close();
+      uiCards.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

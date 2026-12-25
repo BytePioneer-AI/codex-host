@@ -49,6 +49,7 @@ function createFakeBridge() {
   const bridge: NativeHeaderChromeBridge = {
     version: 1,
     platform: "ios",
+    hideSafe: true,
     update: (state) => {
       states.push(state);
     },

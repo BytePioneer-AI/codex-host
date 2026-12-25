@@ -52,6 +52,8 @@ export interface BrowserControllerOptions {
   readonly preferences: BrowserPreferences;
   readonly remoteTabKey?: string;
   readonly collabTab?: boolean;
+  readonly attachOnly?: boolean;
+  readonly initialDisplayUrl?: string;
 }
 
 /** Owns input validation and page lifetime without inspecting the carrier type. */
@@ -77,6 +79,10 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       initial: options.initial,
       ...(options.remoteTabKey === undefined ? {} : { remoteTabKey: options.remoteTabKey }),
       ...(options.collabTab === undefined ? {} : { collabTab: options.collabTab }),
+      ...(options.attachOnly === undefined ? {} : { attachOnly: options.attachOnly }),
+      ...(options.initialDisplayUrl === undefined
+        ? {}
+        : { initialDisplayUrl: options.initialDisplayUrl }),
       persist: (state) => {
         if (this.disposed) return;
         const enriched: BrowserTabState = {
@@ -101,9 +107,13 @@ export class BrowserController implements HostObservable<BrowserControllerState>
         options.openTab(result.target.url);
       },
     });
+    const initialFrame = this.page.frame.getSnapshot();
     this.store = createSnapshotStore({
-      frame: this.page.frame.getSnapshot(),
-      restoreTarget: currentBrowserTarget(this.checkpoint),
+      frame: initialFrame,
+      restoreTarget:
+        options.attachOnly === true || initialFrame.target !== undefined
+          ? undefined
+          : currentBrowserTarget(this.checkpoint),
       addressDraft: undefined,
       addressFailure: undefined,
       addressRevision: 0,
@@ -116,7 +126,9 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       this.store.set({
         frame,
         restoreTarget:
-          frame.target === undefined ? currentBrowserTarget(this.checkpoint) : undefined,
+          options.attachOnly === true || frame.target !== undefined
+            ? undefined
+            : currentBrowserTarget(this.checkpoint),
         addressDraft: changed ? undefined : current.addressDraft,
         addressFailure: changed ? undefined : current.addressFailure,
         addressRevision: current.addressRevision + Number(changed),
@@ -141,13 +153,14 @@ export class BrowserController implements HostObservable<BrowserControllerState>
   }
 
   /**
-   * Consume initial navigation once; a saved checkpoint alone never starts a page.
+   * Consume initial navigation once; a saved checkpoint or attach-only collab tab never sends an initial navigate.
    * @param initialUrl - explicit typed-open address, or absence.
+   * @param attachOnly - when true, only attach to the existing server stream without navigating.
    */
-  start(initialUrl: string | undefined): void {
+  start(initialUrl: string | undefined, attachOnly = false): void {
     if (this.started || this.disposed) return;
     this.started = true;
-    if (initialUrl !== undefined) this.loadUrl(initialUrl);
+    if (!attachOnly && initialUrl !== undefined) this.loadUrl(initialUrl);
   }
 
   /** Load the saved address only after an explicit restore action. */
@@ -315,6 +328,8 @@ export interface BrowserMountRequest {
   readonly openTab: (url: string) => void;
   readonly remoteTabKey?: string;
   readonly collabTab?: boolean;
+  readonly attachOnly?: boolean;
+  readonly initialDisplayUrl?: string;
 }
 
 /** Plain Slot callbacks and a framework-bound state source, not a desktop protocol. */
@@ -401,7 +416,7 @@ export function createBrowserControllers(
         signal.addEventListener("abort", forget, { once: true });
       }
       const hide = held.controller.mount(request.viewportId);
-      held.controller.start(request.initialUrl);
+      held.controller.start(request.initialUrl, request.attachOnly === true);
       return hide;
     },
     dispose: async () => {

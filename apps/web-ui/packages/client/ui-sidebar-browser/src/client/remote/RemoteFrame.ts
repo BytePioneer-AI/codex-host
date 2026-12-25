@@ -47,6 +47,8 @@ export interface RemoteFrameStreamOptions {
   readonly forceStream?: boolean;
   /** Marks the tab as an Agent-collaborative stream tab. */
   readonly collabTab?: boolean;
+  /** Attach to an existing server-side page without issuing an initial navigate message. */
+  readonly attachOnly?: boolean;
   /** Owning chat session id for syncing live control state into the client collab store. */
   readonly sessionId?: string;
   /** Optional shared collab store for multi-tab indicators and composer takeover dock. */
@@ -107,17 +109,32 @@ export class RemoteFrame implements BrowserFrame {
     streamOptions?: RemoteFrameStreamOptions,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
+    const attachOnly = streamOptions?.attachOnly === true || options.attachOnly === true;
     this.collabTab =
       streamOptions?.collabTab === true ||
       options.collabTab === true ||
       options.initial?.collabTab === true ||
       isCollabTabKey(key);
-    this.forceStream = streamOptions?.forceStream === true || this.collabTab;
+    this.forceStream = streamOptions?.forceStream === true || this.collabTab || attachOnly;
     this.sessionId = streamOptions?.sessionId ?? forward?.sessionId;
     this.collabStore = streamOptions?.collabStore;
     this.onTouchTakeover = streamOptions?.onTouchTakeover;
+    const initialSummary = this.collabStore?.getSnapshot().byKey.get(key);
+    const seedUrl = attachOnly
+      ? (options.initialDisplayUrl ?? initialSummary?.displayUrl ?? this.checkpoint?.url)
+      : undefined;
+    const parsedSeed = seedUrl === undefined ? undefined : parseBrowserAddress(seedUrl);
+    const initialTarget = parsedSeed?.ok
+      ? {
+          ...parsedSeed.target,
+          title: initialSummary?.title || this.checkpoint?.title || parsedSeed.target.title,
+        }
+      : undefined;
     this.store = createSnapshotStore({
       ...emptyBrowserFrame(),
+      ...(initialTarget === undefined
+        ? {}
+        : { target: initialTarget, address: "observed" as const }),
       collabTab: this.collabTab,
       carrierKind: "stream",
     });

@@ -14,6 +14,10 @@ export interface BrowserPageOptions {
   readonly remoteTabKey?: string;
   /** True when this tab must always stream via RemoteFrame. */
   readonly collabTab?: boolean;
+  /** True when attaching to an already-open server collaborative page without sending initial navigate. */
+  readonly attachOnly?: boolean;
+  /** Optional display URL synced from server summary while waiting for the first WebSocket state frame. */
+  readonly initialDisplayUrl?: string;
 }
 
 /** The owning controller disposes frame; UI mounts only presentation. */

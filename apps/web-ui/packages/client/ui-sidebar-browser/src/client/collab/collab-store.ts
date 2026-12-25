@@ -9,6 +9,101 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 const COLLAB_TAB_PREFIX = "collab:";
+const REMOTE_SESSION_PREFIX = "web-remote:";
+const REMOTE_DRAFT_PREFIX = "web-remote:draft-";
+const REMOTE_CONTROL_PREFIX = "remote-control:";
+
+export interface DecodedSessionIdentity {
+  readonly raw: string;
+  readonly hostId?: string;
+  readonly threadId?: string;
+}
+
+/**
+ * Decode a local or compound remote Peer session ID into its underlying host/thread identity.
+ * Supports:
+ * - bare local thread IDs (`<threadId>`)
+ * - canonical base64url remote IDs (`web-remote:<base64url(JSON.stringify([hostId, threadId]))>`)
+ * - colon-delimited remote IDs (`web-remote:<hostId>:<threadId>`, `remote-control:<hostId>:<threadId>`)
+ */
+export function decodeSessionIdentity(sessionId: string): DecodedSessionIdentity {
+  if (!sessionId) return { raw: sessionId };
+  if (sessionId.startsWith(REMOTE_DRAFT_PREFIX)) return { raw: sessionId };
+  if (sessionId.startsWith(REMOTE_SESSION_PREFIX)) {
+    const encoded = sessionId.slice(REMOTE_SESSION_PREFIX.length);
+    if (!encoded) return { raw: sessionId };
+    if (!encoded.includes(":")) {
+      try {
+        const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
+        const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+        const binary = atob(padded);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        if (
+          Array.isArray(parsed) &&
+          typeof parsed[0] === "string" &&
+          parsed[0].length > 0 &&
+          typeof parsed[1] === "string" &&
+          parsed[1].length > 0
+        ) {
+          return { raw: sessionId, hostId: parsed[0], threadId: parsed[1] };
+        }
+      } catch {
+        // Fall through to opaque raw identity for non-tuple remote IDs.
+      }
+      return { raw: sessionId };
+    }
+    const splitAt = encoded.lastIndexOf(":");
+    if (splitAt > 0 && splitAt < encoded.length - 1) {
+      return {
+        raw: sessionId,
+        hostId: encoded.slice(0, splitAt),
+        threadId: encoded.slice(splitAt + 1),
+      };
+    }
+    return { raw: sessionId };
+  }
+  if (sessionId.startsWith(REMOTE_CONTROL_PREFIX)) {
+    const rest = sessionId.slice(REMOTE_CONTROL_PREFIX.length);
+    const splitAt = rest.lastIndexOf(":");
+    if (splitAt > 0 && splitAt < rest.length - 1) {
+      return {
+        raw: sessionId,
+        hostId: `${REMOTE_CONTROL_PREFIX}${rest.slice(0, splitAt)}`,
+        threadId: rest.slice(splitAt + 1),
+      };
+    }
+    return { raw: sessionId };
+  }
+  return { raw: sessionId, threadId: sessionId };
+}
+
+/**
+ * Exact session matching across bare thread IDs and compound remote Peer session IDs,
+ * rejecting cross-host collisions when both sides carry distinct host identities.
+ */
+export function matchesSessionId(
+  candidateId: string | undefined,
+  sessionId: string | undefined,
+): boolean {
+  if (!candidateId || !sessionId) return false;
+  if (candidateId === sessionId) return true;
+  const candidate = decodeSessionIdentity(candidateId);
+  const session = decodeSessionIdentity(sessionId);
+  if (
+    candidate.hostId !== undefined &&
+    session.hostId !== undefined &&
+    candidate.hostId !== session.hostId
+  ) {
+    return false;
+  }
+  return (
+    candidate.threadId !== undefined &&
+    session.threadId !== undefined &&
+    candidate.threadId === session.threadId
+  );
+}
 
 export function isCollabTabKey(tabKey: string | undefined): boolean {
   return typeof tabKey === "string" && tabKey.startsWith(COLLAB_TAB_PREFIX);
@@ -439,16 +534,24 @@ export class SidebarBrowserCollabStore {
   /** Active (`agent_driving` or non-dismissed `user_control`) tabs associated with one session. */
   getActiveTabsForSession(sessionId: string): readonly SidebarBrowserCollabTabSummary[] {
     if (!sessionId) return [];
+    const decodedSession = decodeSessionIdentity(sessionId);
+    const threadPrefix =
+      decodedSession.threadId !== undefined && decodedSession.threadId !== sessionId
+        ? decodedSession.threadId
+        : undefined;
     const results: SidebarBrowserCollabTabSummary[] = [];
     for (const tab of this.snapshot.tabs) {
       if (tab.controlMode === "idle") continue;
       if (tab.controlMode === "user_control" && this.isDockDismissed(tab)) continue;
       const binding = this.bindingsByKey.get(tab.tabKey);
       const belongs =
-        tab.boundThreadId === sessionId ||
-        binding?.sessionId === sessionId ||
+        matchesSessionId(tab.boundThreadId, sessionId) ||
+        matchesSessionId(binding?.sessionId, sessionId) ||
         tab.tabKey.startsWith(`${sessionId}:`) ||
-        tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`);
+        tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`) ||
+        (threadPrefix !== undefined &&
+          (tab.tabKey.startsWith(`${threadPrefix}:`) ||
+            tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${threadPrefix}:`)));
       if (belongs) results.push(tab);
     }
     // Prioritize `agent_driving` tabs first, then most recently updated.

@@ -104,11 +104,24 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const saved = useStore((state) => state.byTab[tab.id]);
   const initial = useRef(saved);
   const navParams = tab.navigation.params as
-    { readonly url?: string; readonly tabKey?: string; readonly collabTab?: boolean } | undefined;
-  const initialUrl = useRef(navParams?.url);
+    | {
+        readonly url?: string;
+        readonly tabKey?: string;
+        readonly collabTab?: boolean;
+        readonly attachOnly?: boolean;
+      }
+    | undefined;
+  const attachOnlyParam = useRef(
+    navParams?.attachOnly === true || (saved?.collabTab === true && navParams?.url === undefined),
+  );
+  const initialUrl = useRef(attachOnlyParam.current ? undefined : navParams?.url);
+  const initialDisplayUrl = useRef(
+    attachOnlyParam.current ? (navParams?.url ?? currentBrowserTarget(saved)?.url) : undefined,
+  );
   const remoteTabKey = useRef(navParams?.tabKey ?? saved?.remoteTabKey);
   const isCollabParam = useRef(
     navParams?.collabTab === true ||
+      attachOnlyParam.current ||
       saved?.collabTab === true ||
       isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
   );
@@ -122,9 +135,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
-    state === undefined ? currentBrowserTarget(initial.current) : state.restoreTarget;
+    state === undefined
+      ? attachOnlyParam.current
+        ? undefined
+        : currentBrowserTarget(initial.current)
+      : state.restoreTarget;
   const target = frame.target ?? restoreTarget;
-  const draft = state?.addressDraft ?? target?.url ?? initialUrl.current ?? "";
+  const draft =
+    state?.addressDraft ?? target?.url ?? initialDisplayUrl.current ?? initialUrl.current ?? "";
 
   useEffect(() => {
     if (collabStore === undefined) return;
@@ -142,6 +160,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
       ...(isCollabParam.current ? { collabTab: true } : {}),
+      ...(attachOnlyParam.current ? { attachOnly: true } : {}),
+      ...(initialDisplayUrl.current === undefined
+        ? {}
+        : { initialDisplayUrl: initialDisplayUrl.current }),
       openTab: (url) => {
         tab.actions.openTab("browser", { params: { url }, revealIfOpened: false });
       },
@@ -425,6 +447,12 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </section>
         )}
         {restoreTarget === undefined &&
+          !(
+            attachOnlyParam.current &&
+            (target !== undefined ||
+              frame.agentControl?.mode === "agent_driving" ||
+              frame.agentControl?.mode === "user_control")
+          ) &&
           (target === undefined || frame.loading) &&
           error === undefined && (
             <div className={css.placeholder}>

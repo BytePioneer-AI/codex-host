@@ -5,6 +5,9 @@ export {
   parseUiCardReceiptMessage,
   type ParsedUiCardReceiptMessage,
 } from "./ui-card-receipt.js";
+export * from "./ui-card-spec-expr.js";
+export * from "./ui-card-spec.js";
+import { uiCardSpecPayloadSchema, uiCardSpecSubmissionSchema } from "./ui-card-spec.js";
 
 export const UI_CARDS_CAPABILITY = "uiCardsV1";
 export const UI_CARD_NODE_SOURCE_KIND = "codexhost-ui-card";
@@ -120,7 +123,7 @@ export type UiCardScope = z.infer<typeof uiCardScopeSchema>;
 export const uiCardStatusSchema = z.enum(["pending", "submitted", "dismissed", "expired"]);
 export type UiCardStatus = z.infer<typeof uiCardStatusSchema>;
 
-export const uiCardKindSchema = z.enum(["decide", "html"]);
+export const uiCardKindSchema = z.enum(["decide", "html", "spec"]);
 export type UiCardKind = z.infer<typeof uiCardKindSchema>;
 
 export const uiCardInteractionModeSchema = z.enum(["blocking", "passive"]);
@@ -220,6 +223,7 @@ export type UiCardHtmlPayload = z.infer<typeof uiCardHtmlPayloadSchema>;
 export const uiCardPayloadSchema = z.discriminatedUnion("kind", [
   uiCardDecidePayloadSchema,
   uiCardHtmlPayloadSchema,
+  uiCardSpecPayloadSchema,
 ]);
 export type UiCardPayload = z.infer<typeof uiCardPayloadSchema>;
 
@@ -241,6 +245,7 @@ export type UiCardHtmlSubmission = z.infer<typeof uiCardHtmlSubmissionSchema>;
 export const uiCardSubmissionSchema = z.discriminatedUnion("kind", [
   uiCardDecideSubmissionSchema,
   uiCardHtmlSubmissionSchema,
+  uiCardSpecSubmissionSchema,
 ]);
 export type UiCardSubmission = z.infer<typeof uiCardSubmissionSchema>;
 
@@ -388,6 +393,48 @@ function summarizeUnknownValue(value: unknown): string | null {
   }
 }
 
+function summarizeSpecState(
+  state: Record<string, string | number | boolean | null | string[]>,
+  action?: string,
+): string | null {
+  const parts: string[] = [];
+  const entries = Object.entries(state);
+  let nonEmptyCount = 0;
+  for (const [key, value] of entries) {
+    if (value === null) continue;
+    let formatted: string;
+    if (typeof value === "string") {
+      formatted = compactSingleLine(value, 40);
+      if (formatted.length === 0) continue;
+    } else if (Array.isArray(value)) {
+      const joined = value
+        .map((item) => compactSingleLine(item, 24))
+        .filter((item) => item.length > 0)
+        .join(", ");
+      if (joined.length === 0) continue;
+      formatted = compactSingleLine(joined, 40);
+    } else {
+      formatted = String(value);
+    }
+    nonEmptyCount += 1;
+    if (parts.length < 4) {
+      parts.push(`${compactSingleLine(key, 32)}=${formatted}`);
+    }
+  }
+  if (parts.length > 0) {
+    const remaining = nonEmptyCount - parts.length;
+    if (remaining > 0) {
+      parts.push(`+${remaining}`);
+    }
+    return compactSingleLine(parts.join(" · "));
+  }
+  if (action) {
+    const actionLine = compactSingleLine(action, 80);
+    if (actionLine.length > 0) return actionLine;
+  }
+  return null;
+}
+
 /** Produce a compact, single-line human-readable summary for a UI Card's current state. */
 export function summarizeUiCardSubmission(card: UiCardRecord): string {
   const { submission } = card;
@@ -400,6 +447,11 @@ export function summarizeUiCardSubmission(card: UiCardRecord): string {
       const label = compactSingleLine(matched?.label ?? submission.selectedOptionId, 80);
       const note = submission.note ? compactSingleLine(submission.note, 90) : "";
       return note ? compactSingleLine(`${label} — ${note}`) : label;
+    }
+    if (submission.kind === "spec") {
+      const explicit = submission.summary ? compactSingleLine(submission.summary) : "";
+      if (explicit) return explicit;
+      return summarizeSpecState(submission.state, submission.action) ?? "Submitted";
     }
     const htmlSummary = submission.summary ? compactSingleLine(submission.summary) : "";
     if (htmlSummary) return htmlSummary;

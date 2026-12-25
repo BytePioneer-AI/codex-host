@@ -17,8 +17,17 @@ import {
   UI_CARD_MAX_ASSET_BYTES,
   UI_CARD_MAX_HTML_BYTES,
   UI_CARD_MAX_NOTE_LENGTH,
+  UI_CARD_MAX_SPEC_BYTES,
   UI_CARD_NODE_SOURCE_KIND,
   UI_CARD_RECEIPT_HEADER,
+  UI_CARD_SPEC_MAX_CHART_POINTS,
+  UI_CARD_SPEC_MAX_DEPTH,
+  UI_CARD_SPEC_MAX_EXPR_CHARS,
+  UI_CARD_SPEC_MAX_NODES,
+  UI_CARD_SPEC_MAX_OPTIONS,
+  UI_CARD_SPEC_MAX_STATE_KEYS,
+  UI_CARD_SPEC_MAX_TABLE_COLUMNS,
+  UI_CARD_SPEC_MAX_TABLE_ROWS,
   UI_CARD_WAIT_DEFAULT_SECONDS,
   UI_CARD_WAIT_MAX_SECONDS,
   clientChannelEventSchema,
@@ -31,8 +40,10 @@ import {
   uiCardHtmlPayloadSchema,
   uiCardIdSchema,
   uiCardRecordSchema,
+  uiCardSpecPayloadSchema,
   uiCardsSubmitParamsSchema,
   type UiCardRecord,
+  type UiCardSpecNode,
 } from "../src/index.js";
 
 const NOW = "2026-12-25T09:00:00.000Z";
@@ -396,5 +407,321 @@ describe("ui-cards shared contracts", () => {
     });
 
     expect(parseUiCardReceiptMessage("hello world")).toBeNull();
+  });
+
+  it("validates spec payloads covering all 19 node types and enforces hard resource limits", () => {
+    expect(UI_CARD_MAX_SPEC_BYTES).toBe(128 * 1024);
+    expect(UI_CARD_SPEC_MAX_NODES).toBe(100);
+    expect(UI_CARD_SPEC_MAX_DEPTH).toBe(6);
+    expect(UI_CARD_SPEC_MAX_STATE_KEYS).toBe(64);
+    expect(UI_CARD_SPEC_MAX_OPTIONS).toBe(50);
+    expect(UI_CARD_SPEC_MAX_TABLE_COLUMNS).toBe(12);
+    expect(UI_CARD_SPEC_MAX_TABLE_ROWS).toBe(200);
+    expect(UI_CARD_SPEC_MAX_CHART_POINTS).toBe(60);
+    expect(UI_CARD_SPEC_MAX_EXPR_CHARS).toBe(256);
+
+    const fullPayload = uiCardSpecPayloadSchema.safeParse({
+      kind: "spec",
+      title: "Cron Simulator",
+      description: "Tune cadence and preview load",
+      interactionMode: "blocking",
+      submitLabel: "Apply Schedule",
+      dismissLabel: "Cancel",
+      allowDismiss: true,
+      initialState: {
+        interval: 30,
+        weekdaysOnly: true,
+        env: "prod",
+        tags: ["lint", "test"],
+        startDate: "2026-12-25",
+        owner: "ops",
+        notes: "",
+        retries: 3,
+      },
+      nodes: [
+        {
+          type: "stack",
+          direction: "vertical",
+          gap: "md",
+          align: "stretch",
+          justify: "start",
+          children: [
+            {
+              type: "grid",
+              cols: 2,
+              gap: "sm",
+              children: [
+                {
+                  type: "metric",
+                  label: "Daily Runs",
+                  value: "{{round(1440 / interval)}}",
+                  delta: "+12%",
+                  tone: "accent",
+                  caption: "Estimated",
+                },
+                {
+                  type: "progress",
+                  label: "Quota",
+                  valueExpr: "clamp(1440 / interval, 0, 100)",
+                  max: 100,
+                  tone: "success",
+                },
+              ],
+            },
+            { type: "text", content: "Owner: {{owner}}", variant: "muted" },
+            {
+              type: "callout",
+              title: "Peak hours",
+              content: "Weekdays only active",
+              tone: "info",
+              visibleWhen: { key: "weekdaysOnly", truthy: true },
+            },
+            { type: "badge", label: "Active", tone: "success" },
+            { type: "divider", label: "Parameters" },
+            {
+              type: "section",
+              title: "Controls",
+              defaultOpen: true,
+              children: [
+                {
+                  type: "slider",
+                  stateKey: "interval",
+                  label: "Interval",
+                  min: 5,
+                  max: 120,
+                  step: 5,
+                  unit: "m",
+                  presets: [{ label: "15m", value: 15 }],
+                },
+                { type: "switch", stateKey: "weekdaysOnly", label: "Weekdays only" },
+                { type: "number", stateKey: "retries", label: "Retries", min: 0, max: 10, step: 1 },
+                { type: "input", stateKey: "owner", label: "Owner", required: true, maxLength: 64 },
+                { type: "textarea", stateKey: "notes", label: "Notes", rows: 3 },
+                {
+                  type: "select",
+                  stateKey: "env",
+                  label: "Environment",
+                  display: "segmented",
+                  options: [
+                    { value: "staging", label: "Staging" },
+                    { value: "prod", label: "Production" },
+                  ],
+                },
+                {
+                  type: "choice",
+                  stateKey: "tags",
+                  label: "Checks",
+                  multiple: true,
+                  options: [
+                    { value: "lint", label: "Lint" },
+                    { value: "test", label: "Test" },
+                  ],
+                },
+                { type: "date", stateKey: "startDate", label: "Start date", min: "2026-01-01" },
+              ],
+            },
+            {
+              type: "table",
+              columns: [
+                { key: "region", label: "Region", sortable: true },
+                { key: "runs", label: "Runs", align: "right", format: "number" },
+              ],
+              rows: [{ region: "us-east", runs: 48 }],
+              searchable: true,
+              selectableStateKey: "selectedRegion",
+              emptyText: "No regions",
+            },
+            {
+              type: "chart",
+              chartType: "bar",
+              title: "Hourly Distribution",
+              data: [
+                { label: "AM", value: 24, tone: "accent" },
+                { label: "PM", valueExpr: "round(1440 / interval / 2)", tone: "neutral" },
+              ],
+              valueSuffix: " runs",
+              height: 180,
+              visibleWhen: "interval > 0",
+            },
+          ],
+        },
+      ],
+    });
+    expect(fullPayload.success).toBe(true);
+
+    // Reject > 100 nodes
+    const tooManyNodes = uiCardSpecPayloadSchema.safeParse({
+      kind: "spec",
+      title: "Too many nodes",
+      interactionMode: "passive",
+      nodes: Array.from({ length: UI_CARD_SPEC_MAX_NODES + 1 }, (_, index) => ({
+        type: "text",
+        content: `Row ${index}`,
+      })),
+    });
+    expect(tooManyNodes.success).toBe(false);
+
+    // Depth 6 allowed, depth 7 rejected
+    const nestStacks = (levels: number): UiCardSpecNode => {
+      let current: UiCardSpecNode = { type: "text", content: "leaf" };
+      for (let depth = 1; depth < levels; depth += 1) {
+        current = { type: "stack", direction: "vertical", children: [current] };
+      }
+      return current;
+    };
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Depth 6 OK",
+        interactionMode: "passive",
+        nodes: [nestStacks(UI_CARD_SPEC_MAX_DEPTH)],
+      }).success,
+    ).toBe(true);
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Depth 7 Rejected",
+        interactionMode: "passive",
+        nodes: [nestStacks(UI_CARD_SPEC_MAX_DEPTH + 1)],
+      }).success,
+    ).toBe(false);
+
+    // Reject > 128 KiB serialized payload
+    const oversizedSpec = uiCardSpecPayloadSchema.safeParse({
+      kind: "spec",
+      title: "Oversized spec",
+      interactionMode: "passive",
+      nodes: [{ type: "text", content: "x".repeat(UI_CARD_MAX_SPEC_BYTES) }],
+    });
+    expect(oversizedSpec.success).toBe(false);
+
+    // Reject > 12 table columns, > 200 table rows, > 60 chart points
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Too many columns",
+        interactionMode: "passive",
+        nodes: [
+          {
+            type: "table",
+            columns: Array.from({ length: UI_CARD_SPEC_MAX_TABLE_COLUMNS + 1 }, (_, i) => ({
+              key: `c${i}`,
+              label: `Col ${i}`,
+            })),
+            rows: [],
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Too many rows",
+        interactionMode: "passive",
+        nodes: [
+          {
+            type: "table",
+            columns: [{ key: "a", label: "A" }],
+            rows: Array.from({ length: UI_CARD_SPEC_MAX_TABLE_ROWS + 1 }, (_, i) => ({ a: i })),
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Too many chart points",
+        interactionMode: "passive",
+        nodes: [
+          {
+            type: "chart",
+            chartType: "line",
+            data: Array.from({ length: UI_CARD_SPEC_MAX_CHART_POINTS + 1 }, (_, i) => ({
+              label: `P${i}`,
+              value: i,
+            })),
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Reject forbidden prototype keys in stateKey and initialState
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Bad stateKey",
+        interactionMode: "blocking",
+        nodes: [{ type: "input", stateKey: "__proto__", label: "Bad" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Bad initialState",
+        interactionMode: "blocking",
+        initialState: JSON.parse('{"constructor":"bad"}'),
+        nodes: [{ type: "text", content: "hi" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title: "Bad proto initialState",
+        interactionMode: "blocking",
+        initialState: JSON.parse('{"__proto__":"bad"}'),
+        nodes: [{ type: "text", content: "hi" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates spec submissions and produces clean single-line summaries without raw JSON braces", () => {
+    const submitParams = uiCardsSubmitParamsSchema.parse({
+      cardId: "card-spec-1",
+      submission: {
+        kind: "spec",
+        state: {
+          interval: 30,
+          weekdaysOnly: true,
+          env: "prod",
+          tags: ["lint", "test"],
+          extra: "overflow",
+        },
+        action: "apply",
+      },
+    });
+    expect(submitParams.submission.kind).toBe("spec");
+
+    const specWithoutSummary = uiCardRecordSchema.parse({
+      cardId: "card-spec-1",
+      scope: { kind: "thread", threadId: THREAD_ID },
+      kind: "spec",
+      interactionMode: "blocking",
+      status: "submitted",
+      payload: {
+        kind: "spec",
+        title: "Cron Simulator",
+        interactionMode: "blocking",
+        nodes: [{ type: "text", content: "ok" }],
+      },
+      submission: submitParams.submission,
+      createdAt: NOW,
+      updatedAt: NOW,
+      submittedAt: NOW,
+    });
+    const derivedSummary = summarizeUiCardSubmission(specWithoutSummary);
+    expect(derivedSummary).toBe(
+      "interval=30 · weekdaysOnly=true · env=prod · tags=lint, test · +1",
+    );
+    expect(derivedSummary).not.toContain("{");
+
+    const specWithSummary = uiCardRecordSchema.parse({
+      ...specWithoutSummary,
+      submission: {
+        kind: "spec",
+        state: { interval: 30 },
+        summary: "Every 30m\nWeekdays only",
+      },
+    });
+    expect(summarizeUiCardSubmission(specWithSummary)).toBe("Every 30m Weekdays only");
   });
 });

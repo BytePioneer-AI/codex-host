@@ -297,6 +297,23 @@ export class UiCardsStore {
           `HTML UI card ${existing.cardId} requires an html submission`,
         );
       }
+    } else if (existing.kind === "spec") {
+      if (
+        existing.interactionMode !== "blocking" ||
+        existing.payload.kind !== "spec" ||
+        existing.payload.interactionMode !== "blocking"
+      ) {
+        throw new MappingStoreError(
+          "UI_CARD_INVALID_SUBMISSION",
+          `Passive spec UI card ${existing.cardId} does not accept submissions`,
+        );
+      }
+      if (submissionData.kind !== "spec") {
+        throw new MappingStoreError(
+          "UI_CARD_INVALID_SUBMISSION",
+          `Spec UI card ${existing.cardId} requires a spec submission`,
+        );
+      }
     }
 
     const timestamp = nowIso ?? this.#now().toISOString();

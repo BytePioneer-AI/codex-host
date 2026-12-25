@@ -155,17 +155,35 @@ export class HarnessSessionImporter {
         return { ok: false, error: fixedError(-32082, "Harness Session list is invalid") };
       }
       const summaries = await this.#repository.listSummaries();
+      const mapped = new Map<string, StoredThreadSummaryV1>();
+      for (const record of summaries) {
+        if (record.subagent || record.state !== "ready") continue;
+        for (const ref of [record.nativeSessionRef, record.importSourceRef]) {
+          if (ref?.harnessId === this.#harnessId) {
+            const key = `${ref.nativeSessionId}\u0000${"sourceKey" in ref ? ref.sourceKey : ""}`;
+            mapped.set(key, record);
+          }
+        }
+      }
+      const supersededBySource = new Map<string, ReadonlySet<string>>();
+      const superseded = (sourceKey: string | undefined): ReadonlySet<string> => {
+        const key = sourceKey ?? "";
+        let result = supersededBySource.get(key);
+        if (!result) {
+          result = this.#repository.supersededNativeSessionIds(
+            this.#harnessId,
+            ...(sourceKey === undefined ? [] : [sourceKey]),
+          );
+          supersededBySource.set(key, result);
+        }
+        return result;
+      };
       const query = input.query?.trim().toLowerCase() ?? "";
       const candidates = parsed.data
         .filter(
           (candidate) =>
-            !this.#mappedRecord(summaries, candidate.nativeSessionId, candidate.sourceKey) &&
-            !this.#repository
-              .supersededNativeSessionIds(
-                this.#harnessId,
-                ...(candidate.sourceKey === undefined ? [] : [candidate.sourceKey]),
-              )
-              .has(candidate.nativeSessionId) &&
+            !mapped.has(`${candidate.nativeSessionId}\u0000${candidate.sourceKey ?? ""}`) &&
+            !superseded(candidate.sourceKey).has(candidate.nativeSessionId) &&
             (!query ||
               [candidate.title, candidate.nativeSessionId, candidate.cwd].some((value) =>
                 value?.toLowerCase().includes(query),

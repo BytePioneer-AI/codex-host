@@ -236,7 +236,9 @@ describe("Generic native Session import", () => {
     });
     vi.spyOn(f.repository, "supersededNativeSessionIds").mockImplementation(
       (_harnessId, sourceKey) =>
-        sourceKey === "antigravity-cli" ? new Set(["same-native-id"]) : new Set(),
+        sourceKey === undefined || sourceKey === "antigravity-cli"
+          ? new Set(["same-native-id"])
+          : new Set(),
     );
     const importer = new HarnessSessionImporter({
       harnessId: adapter.harnessId,

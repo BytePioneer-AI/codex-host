@@ -657,6 +657,13 @@ export class UsageStatistics {
         }
       }
       if (failed) this.#failures.set(harness, failed);
+      if (!complete || capability.listSourcesComplete?.() === false) {
+        this.#failures.set(
+          harness,
+          this.#failures.get(harness) ??
+            "Harness source listing was incomplete; retained cached usage data",
+        );
+      }
       const hasStagedChanges = cache.stagedUpserts.size > 0 || cache.stagedDeletes.size > 0;
       const flushWithoutBackoff =
         !cache.lastPersistFailed && (!cache.persistedOnDisk || hasStagedChanges);

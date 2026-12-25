@@ -109,6 +109,7 @@ const STYLE_TARGET_SELECTOR = [
   "[data-phone-stage]",
   "[data-phone-drawer]",
   "[data-sidebar-right-panel]",
+  "[data-group-chat-page]",
   '[data-mode="overlay"]',
 ].join(", ");
 
@@ -119,12 +120,16 @@ const STYLE_SUBTREE_SELECTOR = [
   "[data-conversation-header-corner]",
   "[data-shell-overlay]",
   '[role="dialog"]',
+  '[role="alertdialog"]',
   '[role="menu"]',
   "[data-menu-popup]",
   "[data-menu-backing]",
 ].join(", ");
 
-/** Generic attributes that also churn on chat rows and controls, so they are scoped like style. */
+/**
+ * Generic attributes that also churn on chat rows and controls, so they are scoped like style.
+ * `role` stays unscoped: after a dialog drops its role the element no longer matches anything.
+ */
 const SCOPED_ATTRIBUTES = new Set([
   "style",
   "class",
@@ -132,7 +137,6 @@ const SCOPED_ATTRIBUTES = new Set([
   "disabled",
   "hidden",
   "aria-hidden",
-  "role",
   "aria-modal",
 ]);
 

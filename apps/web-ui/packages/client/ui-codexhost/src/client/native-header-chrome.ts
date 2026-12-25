@@ -99,23 +99,45 @@ const OBSERVED_ATTRIBUTES = [
   "class",
 ];
 
-const RELEVANT_STYLE_CLASS_SELECTOR = [
+/**
+ * Elements whose own style or class can move, cover, or hide a header control. Checked on the
+ * mutated element only: `[data-phone]` wraps the whole app and the drawer and right panel wrap
+ * busy lists, so matching their descendants would recompute on every chat or sidebar update.
+ */
+const STYLE_TARGET_SELECTOR = [
   "[data-phone]",
   "[data-phone-stage]",
   "[data-phone-drawer]",
+  "[data-sidebar-right-panel]",
+  '[data-mode="overlay"]',
+].join(", ");
+
+/** Subtrees where a style or class change anywhere inside can affect the header controls. */
+const STYLE_SUBTREE_SELECTOR = [
   "[data-shell-leading]",
   "[data-conversation-header]",
   "[data-conversation-header-corner]",
-  "[data-phone-new-session]",
-  "[data-sidebar-right-expand]",
-  "[data-sidebar-right-panel]",
   "[data-shell-overlay]",
   '[role="dialog"]',
   '[role="menu"]',
   "[data-menu-popup]",
   "[data-menu-backing]",
-  '[data-mode="overlay"]',
 ].join(", ");
+
+/** Generic attributes that also churn on chat rows and controls, so they are scoped like style. */
+const SCOPED_ATTRIBUTES = new Set([
+  "style",
+  "class",
+  "aria-label",
+  "disabled",
+  "hidden",
+  "aria-hidden",
+  "role",
+  "aria-modal",
+]);
+
+/** Inserted or removed nodes that matter: the chrome itself and the layers that can cover it. */
+const RELEVANT_NODE_SELECTOR = [STYLE_TARGET_SELECTOR, STYLE_SUBTREE_SELECTOR].join(", ");
 
 const BLOCKING_LAYER_SELECTOR =
   '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], [role="menu"], [data-menu-popup], [data-menu-backing], [data-mode="overlay"][data-open="true"]';
@@ -339,15 +361,40 @@ function readTrailingState(doc: Document, win: Window): NativeHeaderChromeTraili
   };
 }
 
+function containsRelevantNode(nodes: NodeList, win: Window): boolean {
+  for (const node of nodes) {
+    if (!(node instanceof win.Element)) continue;
+    if (node.matches(RELEVANT_NODE_SELECTOR) || node.querySelector(RELEVANT_NODE_SELECTOR) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isRelevantMutation(record: MutationRecord, win: Window): boolean {
-  if (record.type === "childList") return true;
-  if (record.type !== "attributes") return false;
-  if (record.attributeName !== "style" && record.attributeName !== "class") return true;
   const target = record.target;
+  if (record.type === "childList") {
+    // Streaming messages and virtualized rows insert nodes every frame; only re-measure when
+    // the chrome itself or a covering layer comes or goes.
+    if (target instanceof win.Element && target.closest(STYLE_SUBTREE_SELECTOR) !== null) {
+      return true;
+    }
+    return (
+      containsRelevantNode(record.addedNodes, win) || containsRelevantNode(record.removedNodes, win)
+    );
+  }
+  if (record.type !== "attributes") return false;
   if (!(target instanceof win.Element)) return false;
+  const name = record.attributeName ?? "";
+  if (!SCOPED_ATTRIBUTES.has(name)) return true;
+  if (target.matches(RELEVANT_NODE_SELECTOR) || target.closest(STYLE_SUBTREE_SELECTOR) !== null) {
+    return true;
+  }
+  // Hiding a wrapper can hide the chrome or a covering layer inside it; these toggles are rare,
+  // unlike style/class/label churn on chat rows, so a subtree lookup is affordable here.
   return (
-    target.matches(RELEVANT_STYLE_CLASS_SELECTOR) ||
-    target.closest(RELEVANT_STYLE_CLASS_SELECTOR) !== null
+    (name === "hidden" || name === "aria-hidden") &&
+    target.querySelector(RELEVANT_NODE_SELECTOR) !== null
   );
 }
 

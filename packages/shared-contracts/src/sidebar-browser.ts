@@ -6,6 +6,13 @@
  * Kept free of runtime dependencies and exported as `@codexhost/shared-contracts/sidebar-browser`
  * so the browser bundle does not inline the full contract package.
  */
+import {
+  parseSidebarBrowserPickerClientMessage,
+  type SidebarBrowserPickerClientMessage,
+  type SidebarBrowserPickerServerMessage,
+} from "./sidebar-browser-element-picker.js";
+export * from "./sidebar-browser-element-picker.js";
+
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
 /** HTTP endpoint resolving whether a sidebar browser URL can be proxied/forwarded locally. */
 export const SIDEBAR_BROWSER_FORWARD_PATH = "/api/sidebar-browser/forward";
@@ -269,7 +276,8 @@ export type SidebarBrowserClientMessage =
   /** Commit an option index into the currently open native `<select>` popup. */
   | { readonly type: "select-option"; readonly id: number; readonly index: number }
   /** Dismiss the currently open native `<select>` popup without changing its value. */
-  | { readonly type: "select-dismiss"; readonly id: number };
+  | { readonly type: "select-dismiss"; readonly id: number }
+  | SidebarBrowserPickerClientMessage;
 
 export interface SidebarBrowserState {
   readonly type: "state";
@@ -372,7 +380,8 @@ export type SidebarBrowserServerMessage =
   | { readonly type: "open"; readonly url: string }
   | SidebarBrowserTransport
   | SidebarBrowserControlState
-  | SidebarBrowserDownloadEvent;
+  | SidebarBrowserDownloadEvent
+  | SidebarBrowserPickerServerMessage;
 
 export type SidebarBrowserTransport =
   | { readonly type: "transport"; readonly binding: number; readonly via: "socket" }
@@ -1062,6 +1071,6 @@ export function parseSidebarBrowserClientMessage(
         ? { type: "text", text: message.text }
         : undefined;
     default:
-      return undefined;
+      return parseSidebarBrowserPickerClientMessage(message);
   }
 }

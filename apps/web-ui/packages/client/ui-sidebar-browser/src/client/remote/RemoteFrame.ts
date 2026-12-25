@@ -5,6 +5,7 @@ import {
   decodeSidebarBrowserFrameHeader,
   parseSidebarBrowserControlState,
   parseSidebarBrowserDownloadEvent,
+  parseSidebarBrowserPickerServerMessage,
   parseSidebarBrowserSelectPopup,
   parseSidebarBrowserTransport,
   type SidebarBrowserClientMessage,
@@ -42,6 +43,7 @@ import {
   requestSidebarBrowserForward,
 } from "./port-forward.ts";
 import type { RemotePresentation } from "./RemotePresentation.ts";
+import { ElementPickerController } from "../picker/ElementPickerController.ts";
 import { sidebarBrowserSocketUrl } from "./socket-url.ts";
 
 const MAX_RETRY_MS = 8000;
@@ -98,6 +100,7 @@ interface PendingDraw {
 
 /** Owns the connection; the server owns the page, its history and its lifetime between connects. */
 export class RemoteFrame implements BrowserFrame {
+  readonly elementPicker: ElementPickerController;
   private readonly store: SnapshotStore<BrowserFrameState>;
   private socket: WebSocket | undefined;
   private retryMs = 500;
@@ -180,6 +183,26 @@ export class RemoteFrame implements BrowserFrame {
       collabTab: this.collabTab,
       carrierKind: "stream",
     });
+    this.elementPicker = new ElementPickerController({
+      send: (message) => {
+        this.send(message);
+      },
+      getGeometry: () => this.presentation.getStreamGeometry?.(),
+      canActivate: () => {
+        const snap = this.store.getSnapshot();
+        return (
+          !this.disposed &&
+          this.activeForward === undefined &&
+          this.socket?.readyState === WebSocket.OPEN &&
+          snap.target !== undefined &&
+          !snap.loading &&
+          snap.address === "observed"
+        );
+      },
+    });
+    this.presentation.setHiddenListener?.(() => {
+      this.elementPicker.deactivate(true);
+    });
     this.unregisterCollabControl = this.collabStore?.registerFrameControl(this.key, {
       takeover: () => {
         this.takeover("manual_button");
@@ -219,6 +242,7 @@ export class RemoteFrame implements BrowserFrame {
 
   loadUrl(target: BrowserTarget): void {
     const token = ++this.navigationToken;
+    this.elementPicker.invalidate("navigation");
     this.cancelPendingForward();
     if (this.canAttemptForward() && isLoopbackNavigationUrl(target.url)) {
       this.resolveAndOpenLoopback(token, target, 0);
@@ -230,16 +254,19 @@ export class RemoteFrame implements BrowserFrame {
   goBack(): void {
     if (this.activeForward !== undefined) return;
     this.clearSelectPopup();
+    this.elementPicker.invalidate("navigation");
     this.command({ type: "back" });
   }
 
   goForward(): void {
     if (this.activeForward !== undefined) return;
     this.clearSelectPopup();
+    this.elementPicker.invalidate("navigation");
     this.command({ type: "forward" });
   }
 
   reload(): void {
+    this.elementPicker.invalidate("navigation");
     if (this.activeForward !== undefined) {
       const token = ++this.navigationToken;
       this.cancelPendingForward();
@@ -347,6 +374,7 @@ export class RemoteFrame implements BrowserFrame {
   dispose(): Promise<void> {
     this.disposed = true;
     this.navigationToken += 1;
+    this.elementPicker.dispose();
     this.cancelPendingForward();
     this.activeForward = undefined;
     this.unregisterCollabControl?.();
@@ -444,6 +472,7 @@ export class RemoteFrame implements BrowserFrame {
     result: Extract<SidebarBrowserForwardResponse, { readonly mode: "forwarded" }>,
     reloadNonce: number,
   ): void {
+    this.elementPicker.deactivate(true);
     this.disconnectStream();
     const scope = result.scope ?? "remote";
     const parsedDisplay = parseBrowserAddress(result.displayUrl);
@@ -532,6 +561,7 @@ export class RemoteFrame implements BrowserFrame {
     this.retryTimer = undefined;
     this.queued = undefined;
     this.pendingDraw = undefined;
+    this.elementPicker.deactivate(false);
     this.detachDirect();
     const socket = this.socket;
     this.socket = undefined;
@@ -575,6 +605,7 @@ export class RemoteFrame implements BrowserFrame {
     socket.addEventListener("close", (event) => {
       if (this.socket !== socket || this.disposed) return;
       this.socket = undefined;
+      this.elementPicker.deactivate(false);
       this.detachDirect();
       this.presentation.setEditables(undefined);
       this.clearSelectPopup();
@@ -754,6 +785,11 @@ export class RemoteFrame implements BrowserFrame {
     if (message.type === "download") {
       const download = parseSidebarBrowserDownloadEvent(message);
       if (download !== undefined) this.applyDownloadEvent(download);
+      return;
+    }
+    if (message.type === "picker-result" || message.type === "picker-reset") {
+      const parsed = parseSidebarBrowserPickerServerMessage(message);
+      if (parsed !== undefined) this.elementPicker.handleServerMessage(parsed);
       return;
     }
     this.apply(message);

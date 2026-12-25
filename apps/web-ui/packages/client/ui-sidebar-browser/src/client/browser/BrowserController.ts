@@ -9,6 +9,7 @@ import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SidebarBrowserTakeoverReason } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserFrameState } from "./BrowserFrame.ts";
 import type { BrowserPage, BrowserPageFactory } from "./BrowserPage.ts";
+import type { BrowserElementPicker, ElementPickerState } from "../picker/types.ts";
 import { currentBrowserTarget, type BrowserTabState } from "./BrowserPersistence.ts";
 import type { BrowserStore } from "./store.ts";
 import {
@@ -27,6 +28,12 @@ export interface BrowserPreferences {
   readonly addressOpening: () => BrowserAddressOpening;
   /** Open a URL in the viewer's default browser. */
   readonly openExternal: (url: string) => void;
+}
+
+/** Optional bridge for appending element-picker notes into the active conversation composer. */
+export interface BrowserComposerBridge {
+  readonly appendToComposer: (text: string) => boolean;
+  readonly focusComposer: () => void;
 }
 
 /** Live tab state; navigation comes from its provider and draft validation stays local. */
@@ -163,6 +170,11 @@ export class BrowserController implements HostObservable<BrowserControllerState>
   getSnapshot = (): BrowserControllerState => this.store.getSnapshot();
   /** @param listener - state invalidation. @returns unsubscribe callback. */
   subscribe = (listener: () => void): (() => void) => this.store.subscribe(listener);
+
+  /** Optional server-CDP element picker owned by the underlying frame. */
+  get elementPicker(): BrowserElementPicker | undefined {
+    return this.page.frame.elementPicker;
+  }
 
   /**
    * Attach the page without transferring ownership of its tab occurrence.
@@ -377,6 +389,7 @@ export interface BrowserMountRequest {
 export interface BrowserInjected {
   readonly keyedHooks: {
     readonly browserState: (key: string) => HostObservable<BrowserControllerState> | undefined;
+    readonly elementPickerState: (key: string) => HostObservable<ElementPickerState> | undefined;
   };
   /** @param request - committed tab and container. @returns ends physical attachment without closing the tab. */
   mount(request: BrowserMountRequest): () => void;
@@ -410,6 +423,12 @@ export interface BrowserInjected {
   selectOption(tabId: TabId, popupId: number, optionIndex: number): void;
   /** @param tabId - owning tab dismissing its active `<select>` popup. */
   dismissSelectPopup(tabId: TabId, popupId?: number): void;
+  /** @param tabId - owning tab. @returns element picker control when supported by its carrier. */
+  getElementPicker(tabId: TabId): BrowserElementPicker | undefined;
+  /** Append a picked-element annotation to the active session's composer draft without sending. */
+  appendElementPick(text: string): boolean;
+  /** Move keyboard focus to the active session's composer after finishing element picking. */
+  focusComposer(): void;
 }
 
 /**
@@ -425,6 +444,7 @@ export function createBrowserControllers(
   createPage: BrowserPageFactory,
   isTabOpen: (tabId: TabId) => boolean,
   preferences: BrowserPreferences,
+  composer?: BrowserComposerBridge,
 ): BrowserInjected {
   let currentActions = actions;
   const controllers = new Map<
@@ -437,7 +457,10 @@ export function createBrowserControllers(
   >();
   const controller = (id: TabId): BrowserController | undefined => controllers.get(id)?.controller;
   return {
-    keyedHooks: { browserState: (key) => controller(key as TabId) },
+    keyedHooks: {
+      browserState: (key) => controller(key as TabId),
+      elementPickerState: (key) => controller(key as TabId)?.elementPicker,
+    },
     mount(request) {
       const { tabId, signal } = request;
       if (signal.aborted) return () => {};
@@ -516,6 +539,11 @@ export function createBrowserControllers(
     },
     dismissSelectPopup: (id, popupId) => {
       controller(id)?.dismissSelectPopup(popupId);
+    },
+    getElementPicker: (id) => controller(id)?.elementPicker,
+    appendElementPick: (text) => composer?.appendToComposer(text) ?? false,
+    focusComposer: () => {
+      composer?.focusComposer();
     },
   };
 }

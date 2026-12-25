@@ -50,6 +50,7 @@ import {
   applySidebarBrowserInput,
   SidebarBrowserSelectPopupManager,
 } from "./sidebar-browser-select.ts";
+import { SidebarBrowserElementPicker } from "./element-picker-cdp.ts";
 import { SidebarDirectFrames, type SidebarDirectFrame } from "./sidebar-browser-direct-frames.ts";
 import type { SidebarDirectSession } from "./sidebar-browser-direct.ts";
 import {
@@ -183,6 +184,7 @@ export class SidebarBrowserTab {
   private latest: { cast: SidebarBrowserCast; picture: SidebarDirectFrame } | undefined;
   private readonly editables: SidebarBrowserEditables;
   private readonly selectPopups: SidebarBrowserSelectPopupManager;
+  private readonly elementPicker: SidebarBrowserElementPicker<Viewer>;
   private input: Promise<unknown> = Promise.resolve();
   private readonly inputBatcher = new SidebarBrowserInputBatcher<Viewer, Page>();
   private lastMousePosition: { x: number; y: number } | undefined;
@@ -284,6 +286,13 @@ export class SidebarBrowserTab {
         if (viewer.visible || popup === null) this.send(viewer, { type: "select-popup", popup });
       }
     });
+    this.elementPicker = new SidebarBrowserElementPicker(
+      () =>
+        !this.closed && this.cdp !== undefined
+          ? { cdp: this.cdp, viewport: this.viewport }
+          : undefined,
+      (viewer, message) => this.send(viewer, message),
+    );
   }
 
   get hasPage(): boolean {
@@ -628,6 +637,7 @@ export class SidebarBrowserTab {
       if (primaryClosed) {
         this.primaryViewer = this.pickPrimaryViewer();
       }
+      this.elementPicker.detach(viewer);
       viewer.direct?.dispose();
       this.selectPopups.clearViewer(viewer);
       this.releaseInput(viewer);
@@ -666,6 +676,7 @@ export class SidebarBrowserTab {
     clearInterval(this.titlePoll);
     this.editables.pause();
     this.selectPopups.clear();
+    this.elementPicker.invalidate("closed");
     this.resetPictureQuality();
     this.control.abortAll(new Error("The browser tab was closed."));
     for (const viewer of this.viewers) viewer.socket.close(1001, "closed");
@@ -754,6 +765,10 @@ export class SidebarBrowserTab {
         return;
       case "select-dismiss":
         this.selectPopups.dismiss(message.id);
+        return;
+      case "picker-inspect":
+      case "picker-cancel":
+        this.elementPicker.handle(viewer, message);
         return;
       default: {
         if (this.isDrivingForTakeover()) {
@@ -886,6 +901,7 @@ export class SidebarBrowserTab {
       return;
     }
     this.editables.invalidate();
+    this.elementPicker.invalidate("navigation");
     await this.dialogManagerValue?.clear("navigation");
     await page
       .goto(url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })
@@ -908,6 +924,7 @@ export class SidebarBrowserTab {
     await this.idleLifecycle.resume();
     this.publish({ ...this.state, error: undefined });
     this.editables.invalidate();
+    this.elementPicker.invalidate("navigation");
     await this.dialogManagerValue?.clear("navigation");
     const options = { waitUntil: "commit" as const, timeout: NAVIGATION_TIMEOUT_MS };
     await (
@@ -1013,6 +1030,7 @@ export class SidebarBrowserTab {
           if (this.dialogManagerValue?.hasPendingDialog) {
             void this.dialogManagerValue.clear("navigation_committed");
           }
+          this.elementPicker.invalidate("navigation");
           this.resetPictureQuality();
           void this.updateCasting();
           void this.observe();
@@ -1026,6 +1044,7 @@ export class SidebarBrowserTab {
       });
       bindPage("close", () => {
         if (this.page !== page) return;
+        this.elementPicker.invalidate("closed");
         reset("page_closed");
         this.resetPictureQuality();
         this.control.abortAll(new Error("The page was closed."));
@@ -1134,6 +1153,7 @@ export class SidebarBrowserTab {
     this.needsFrameStabilization = true;
     this.resetPictureQuality();
     this.invalidateDocumentState();
+    this.elementPicker.invalidate("resize");
     await this.emulate();
     this.adapt();
     await this.updateCasting(true);

@@ -44,6 +44,16 @@
   cursor: default;
 }
 
+.toolActive {
+  color: var(--dsw-alias-button-tinted-label);
+  background: var(--dsw-alias-button-tinted-fill);
+}
+
+.toolActive:hover:not(:disabled) {
+  color: var(--dsw-alias-button-tinted-label);
+  background: var(--dsw-alias-button-tinted-hover);
+}
+
 .sandboxOff {
   color: var(--dsw-alias-state-error-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);

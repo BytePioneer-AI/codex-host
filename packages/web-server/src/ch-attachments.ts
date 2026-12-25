@@ -136,6 +136,51 @@ export class ChAttachments {
     return this.bytes(source);
   }
 
+  /** Create a per-thread prewarmer that tracks already-seen image references across refreshes. */
+  createPrewarmer(
+    threadId: string,
+    useRollout: boolean,
+  ): (turns: readonly ChTurn[], rolloutPath?: string) => Promise<void> {
+    const prewarmedCompletedTurns = new Set<string>();
+    const prewarmedKeys = new Set<string>();
+    return (turns, rolloutPath) => {
+      const deltaTurns: ChTurn[] = [];
+      for (const turn of turns) {
+        const isFinished = turn.status !== "inProgress" && turn.status !== "running";
+        if (isFinished && prewarmedCompletedTurns.has(turn.id)) continue;
+        const newItems: ChTurn["items"] = [];
+        for (const item of turn.items) {
+          if (item.type === "userMessage" && Array.isArray(item.content)) {
+            let hasUnseen = false;
+            for (const part of nativeUserInput(item.content)) {
+              if (part.type !== "nativeImage") continue;
+              const path = imagePath(part.source);
+              if (!path) continue;
+              const key = `user:${path}`;
+              if (!prewarmedKeys.has(key)) {
+                prewarmedKeys.add(key);
+                hasUnseen = true;
+              }
+            }
+            if (hasUnseen) newItems.push(item);
+          } else if (item.type === "imageView" && typeof item.path === "string") {
+            const path = localImagePath(item.path);
+            if (!path) continue;
+            const key = `view:${turn.id}:${item.id}:${path}`;
+            if (!prewarmedKeys.has(key)) {
+              prewarmedKeys.add(key);
+              newItems.push(item);
+            }
+          }
+        }
+        if (isFinished) prewarmedCompletedTurns.add(turn.id);
+        if (newItems.length > 0) deltaTurns.push({ ...turn, items: newItems });
+      }
+      if (deltaTurns.length === 0) return Promise.resolve();
+      return this.prewarm(threadId, deltaTurns, useRollout ? rolloutPath : undefined);
+    };
+  }
+
   /**
    * Asynchronously inspect local image references across incoming Turns before synchronous
    * projection so `ChThreadView.update` never blocks the Node.js event loop with `readSync`.

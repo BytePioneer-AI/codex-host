@@ -351,7 +351,7 @@ it("enforces strict local loopback authentication and rejects remote, proxy, rel
 
   const wrongMethod = await srv.open({ method: "POST" });
   assert.equal(wrongMethod.res.statusCode, 405);
-  assert.equal(wrongMethod.res.headers.allow, "GET");
+  assert.equal(wrongMethod.res.headers.allow, "GET, DELETE");
   await wrongMethod.bodyText();
 
   assert.equal(srv.stream.clientCount, 0, "rejected requests must never increment clientCount");
@@ -826,16 +826,418 @@ it("integrates with createWebNotificationStack so shell SSE drives local + peer 
   assert.equal(evChild.message.sessionId, childRow.id);
   assert.equal(webPushDeliveries.length, 0, "muted-child Web Push must still skip childSession");
 
-  // 4. Disconnecting shell SSE returns clientCount to 0 and stops snapshots when no other listeners exist.
+  // 4. Disconnecting shell SSE retains demand until explicit release, then stops snapshots when no other listeners exist.
   await rpc.dispatch("codexhost/pushUnsubscribe", {
     args: { endpoint: "https://push.test/muted-child" },
   });
   conn.req.destroy();
   await delay(30);
   assert.equal(shellStream.clientCount, 0);
-  const snapshotsAfterDisconnect = localHost.snapshots;
+  assert.equal(shellStream.hasDemand, true);
+  shellStream.releaseDemand();
+  assert.equal(shellStream.hasDemand, false);
+  const snapshotsAfterRelease = localHost.snapshots;
   localRow.turns.push({ id: "t-idle", status: "completed", items: [] });
   localHost.changed(localRow.id, "turn/completed");
   await delay(0);
-  assert.equal(localHost.snapshots, snapshotsAfterDisconnect);
+  assert.equal(localHost.snapshots, snapshotsAfterRelease);
+});
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 1_500,
+  stepMs = 10,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error("timed out waiting for condition");
+    }
+    await delay(stepMs);
+  }
+}
+
+async function createIntegratedNotificationServer(
+  t: TestContext,
+  options: { streamOptions?: ShellNotificationStreamOptions } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-shell-retention-"));
+  const data = new DataDir(root);
+  const events = new EventHub();
+  const localHost = new FakeChChannel();
+  const accessTokens = new AccessTokenStore(data, { token: "local-retention-secret-token-123" });
+  const connections = new CredentialConnections();
+  const trust = new RequestTrust(undefined);
+  const auth = new AccessAuth(accessTokens, trust, connections);
+  const shellStream = new ShellNotificationStream({
+    heartbeatIntervalMs: 60_000,
+    ...options.streamOptions,
+  });
+  const stack = createWebNotificationStack({
+    data,
+    events,
+    realtime: localHost.realtime,
+    accessTokens,
+    localCredential: LOCAL_CREDENTIAL,
+    hostId: () => "local-host-1",
+    hostName: () => "Local Mac",
+    shellStream,
+  });
+  const server: Server = createServer((request, response) => {
+    const pathname = (request.url ?? "/").split("?")[0] ?? "/";
+    void (async () => {
+      const admission = await auth.gate(request, response, pathname);
+      if (admission.handled) return;
+      if (pathname === SHELL_NOTIFICATION_STREAM_PATH) {
+        stack.shellStream.serve(request, response, trust, true, admission.auth);
+        return;
+      }
+      response.writeHead(404).end();
+    })();
+  });
+  shellStream.attachServer(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  t.after(async () => {
+    stack.close();
+    accessTokens.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const open = (
+    opts: {
+      path?: string;
+      method?: string;
+      headers?: Record<string, string>;
+      token?: string | null;
+    } = {},
+  ) =>
+    new Promise<{
+      req: ReturnType<typeof httpRequest>;
+      res: IncomingMessage;
+      bodyText: () => Promise<string>;
+    }>((resolve, reject) => {
+      const token = opts.token === undefined ? accessTokens.localToken : (opts.token ?? undefined);
+      const headers: Record<string, string> = {
+        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+        ...opts.headers,
+      };
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          agent: false,
+          method: opts.method ?? "GET",
+          path: opts.path ?? SHELL_NOTIFICATION_STREAM_PATH,
+          headers,
+        },
+        (res) => {
+          const bodyText = () =>
+            new Promise<string>((resolveBody) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (chunk: Buffer) => chunks.push(chunk));
+              res.once("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+            });
+          resolve({ req, res, bodyText });
+        },
+      );
+      req.once("error", reject);
+      req.end();
+    });
+
+  return { events, localHost, accessTokens, stack, shellStream, open };
+}
+
+it("retains notification production while sole SSE client briefly disconnects and replays missed approval and completion events on reconnect", async (t) => {
+  const { events, localHost, stack, shellStream, open } = await createIntegratedNotificationServer(
+    t,
+    { streamOptions: { streamEpoch: "1122334455667788", disconnectRetentionMs: 5_000 } },
+  );
+  const row = localHost.add("thread-reconnect", "/repo/app", "Reconnect Task");
+  row.turns = [{ id: "t-init", status: "inProgress", items: [] }];
+
+  assert.equal(events.clientCount, 0);
+  assert.equal(stack.push.subscriptionCount, 0);
+  assert.equal(stack.apns.hasActiveAlertDevices, false);
+  assert.equal(shellStream.hasDemand, false);
+
+  // Establish sole loopback SSE connection and capture its initial cursor.
+  const first = await open();
+  assert.equal(first.res.statusCode, 200);
+  const reader1 = new SseReader(first.res);
+  const ready1 = await reader1.next();
+  assert.equal(ready1.event, "ready");
+  const initialCursor = (JSON.parse(ready1.data!) as { cursor: string }).cursor;
+  assert.equal(initialCursor, "1122334455667788:0");
+  assert.equal(shellStream.clientCount, 1);
+  assert.equal(shellStream.hasDemand, true);
+
+  // Disconnect the sole SSE listener; retention lease keeps demand active.
+  first.req.destroy();
+  await waitForCondition(() => shellStream.clientCount === 0);
+  assert.equal(shellStream.clientCount, 0);
+  assert.equal(shellStream.hasDemand, true);
+
+  // Inject real Host approval request and turn completion while disconnected.
+  localHost.pending = [
+    {
+      threadId: row.id,
+      requestId: 41,
+      kind: "approval",
+      interaction: { type: "approval", title: "Run build?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  localHost.changed(row.id, "item/commandExecution/requestApproval");
+  await waitForCondition(() => shellStream.currentCursor === "1122334455667788:1");
+
+  localHost.pending = [];
+  row.turns = [{ id: "t-done-1", status: "completed", items: [] }];
+  localHost.changed(row.id, "turn/completed");
+  await waitForCondition(() => shellStream.currentCursor === "1122334455667788:2");
+
+  // Reconnect with Last-Event-ID and verify exact ordered replay of both missed notifications.
+  const resumed = await open({ headers: { "last-event-id": initialCursor } });
+  assert.equal(resumed.res.statusCode, 200);
+  const reader2 = new SseReader(resumed.res);
+  const ready2 = await reader2.next();
+  assert.equal(ready2.event, "ready");
+  assert.deepEqual(JSON.parse(ready2.data!), { cursor: initialCursor });
+
+  const frame1 = await reader2.next();
+  const frame2 = await reader2.next();
+  assert.equal(frame1.event, "notification");
+  assert.equal(frame2.event, "notification");
+
+  const ev1 = JSON.parse(frame1.data!) as ShellNotificationEvent;
+  const ev2 = JSON.parse(frame2.data!) as ShellNotificationEvent;
+  assert.equal(ev1.cursor, "1122334455667788:1");
+  assert.match(ev1.eventId, /^[0-9a-f]{32}$/u);
+  assert.equal(ev1.message.kind, "approval");
+  assert.equal(ev1.message.title, "Reconnect Task");
+  assert.equal(ev1.message.body, "待授权");
+  assert.equal(ev1.message.sessionId, row.id);
+
+  assert.equal(ev2.cursor, "1122334455667788:2");
+  assert.match(ev2.eventId, /^[0-9a-f]{32}$/u);
+  assert.notEqual(ev2.eventId, ev1.eventId);
+  assert.equal(ev2.message.kind, "turn");
+  assert.equal(ev2.message.title, "Reconnect Task");
+  assert.equal(ev2.message.body, "已回复");
+  assert.equal(ev2.message.sessionId, row.id);
+
+  // Live event after replay arrives immediately next (proving no duplicate replay frames).
+  row.turns = [{ id: "t-done-2", status: "completed", items: [] }];
+  localHost.changed(row.id, "turn/completed");
+  const liveFrame = await reader2.next();
+  const evLive = JSON.parse(liveFrame.data!) as ShellNotificationEvent;
+  assert.equal(evLive.cursor, "1122334455667788:3");
+  assert.notEqual(evLive.eventId, ev2.eventId);
+  resumed.req.destroy();
+});
+
+it("delivers notification to replay buffer when sole SSE client disconnects mid-snapshot and during queued reconcile", async (t) => {
+  const { localHost, shellStream, open } = await createIntegratedNotificationServer(t, {
+    streamOptions: { streamEpoch: "aabbccddeeff0011", disconnectRetentionMs: 5_000 },
+  });
+  const rowA = localHost.add("thread-mid-snap", "/repo/a", "Mid Snapshot Task");
+  rowA.turns = [{ id: "t-mid-1", status: "completed", items: [] }];
+  const rowB = localHost.add("thread-post-disconnect", "/repo/b", "Queued Reconcile Task");
+  rowB.turns = [{ id: "t-post-1", status: "inProgress", items: [] }];
+
+  const first = await open();
+  assert.equal(first.res.statusCode, 200);
+  const reader1 = new SseReader(first.res);
+  const ready1 = await reader1.next();
+  const initialCursor = (JSON.parse(ready1.data!) as { cursor: string }).cursor;
+
+  // Pause snapshot resolution until after the sole SSE client disconnects.
+  let markSnapshotStarted!: () => void;
+  const snapshotStarted = new Promise<void>((resolve) => {
+    markSnapshotStarted = resolve;
+  });
+  let releaseSnapshot!: () => void;
+  const snapshotGate = new Promise<void>((resolve) => {
+    releaseSnapshot = resolve;
+  });
+  localHost.delaySnapshot = async () => {
+    markSnapshotStarted();
+    await snapshotGate;
+  };
+
+  localHost.changed(rowA.id, "turn/completed");
+  await snapshotStarted;
+
+  // Disconnect sole SSE client while snapshot is in flight.
+  first.req.destroy();
+  await waitForCondition(() => shellStream.clientCount === 0);
+  assert.equal(shellStream.clientCount, 0);
+  assert.equal(shellStream.hasDemand, true);
+
+  // Release in-flight snapshot and also emit a second event whose reconcile starts after disconnect.
+  localHost.delaySnapshot = undefined;
+  releaseSnapshot();
+  localHost.pending = [
+    {
+      threadId: rowB.id,
+      requestId: 88,
+      kind: "approval",
+      interaction: { type: "approval", title: "Allow?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  localHost.changed(rowB.id, "item/commandExecution/requestApproval");
+  await waitForCondition(() => shellStream.currentCursor === "aabbccddeeff0011:2");
+
+  // Reconnect with initial cursor and verify both events are replayed exactly once.
+  const resumed = await open({ headers: { "last-event-id": initialCursor } });
+  assert.equal(resumed.res.statusCode, 200);
+  const reader2 = new SseReader(resumed.res);
+  const ready2 = await reader2.next();
+  assert.equal(ready2.event, "ready");
+
+  const replayedA = JSON.parse((await reader2.next()).data!) as ShellNotificationEvent;
+  const replayedB = JSON.parse((await reader2.next()).data!) as ShellNotificationEvent;
+  const bySession = new Map([
+    [replayedA.message.sessionId, replayedA],
+    [replayedB.message.sessionId, replayedB],
+  ]);
+  const evA = bySession.get(rowA.id);
+  const evB = bySession.get(rowB.id);
+  assert.ok(evA !== undefined, "expected mid-snapshot turn notification to be replayed");
+  assert.equal(evA.message.kind, "turn");
+  assert.equal(evA.message.title, "Mid Snapshot Task");
+  assert.match(evA.eventId, /^[0-9a-f]{32}$/u);
+
+  assert.ok(evB !== undefined, "expected post-disconnect approval notification to be replayed");
+  assert.equal(evB.message.kind, "approval");
+  assert.equal(evB.message.title, "Queued Reconcile Task");
+  assert.match(evB.eventId, /^[0-9a-f]{32}$/u);
+  resumed.req.destroy();
+});
+
+it("clears retention on authenticated local DELETE, timeout expiry, and credential revocation while rejecting untrusted DELETE", async (t) => {
+  // 1. Authenticated local DELETE vs rejected DELETE requests.
+  const srv = await createIntegratedNotificationServer(t, {
+    streamOptions: { disconnectRetentionMs: 5_000 },
+  });
+  const row = srv.localHost.add("thread-release", "/repo/release", "Release Task");
+  const remoteToken = srv.accessTokens.current().secret;
+
+  const c1 = await srv.open();
+  const r1 = new SseReader(c1.res);
+  await r1.next(); // ready
+  c1.req.destroy();
+  await waitForCondition(() => srv.shellStream.clientCount === 0);
+  assert.equal(srv.shellStream.hasDemand, true);
+
+  // Untrusted DELETE requests must fail and must NOT clear retention.
+  const unauthDel = await srv.open({ method: "DELETE", token: null });
+  assert.equal(unauthDel.res.statusCode, 401);
+  await unauthDel.bodyText();
+  assert.equal(srv.shellStream.hasDemand, true);
+
+  const remoteDel = await srv.open({ method: "DELETE", token: remoteToken });
+  assert.equal(remoteDel.res.statusCode, 403);
+  await remoteDel.bodyText();
+  assert.equal(srv.shellStream.hasDemand, true);
+
+  const crossOriginDel = await srv.open({
+    method: "DELETE",
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(crossOriginDel.res.statusCode, 403);
+  await crossOriginDel.bodyText();
+  assert.equal(srv.shellStream.hasDemand, true);
+
+  const proxiedDel = await srv.open({
+    method: "DELETE",
+    headers: { "x-forwarded-for": "203.0.113.9" },
+  });
+  assert.equal(proxiedDel.res.statusCode, 401);
+  await proxiedDel.bodyText();
+  assert.equal(srv.shellStream.hasDemand, true);
+
+  const queryTokenDel = await srv.open({
+    method: "DELETE",
+    path: `${SHELL_NOTIFICATION_STREAM_PATH}?token=secret`,
+  });
+  assert.equal(queryTokenDel.res.statusCode, 400);
+  await queryTokenDel.bodyText();
+  assert.equal(srv.shellStream.hasDemand, true);
+
+  // --no-auth server also rejects DELETE with 403.
+  const noAuthSrv = await createStreamServer(t, { authEnabled: false });
+  const noAuthDel = await noAuthSrv.open({ method: "DELETE", token: null });
+  assert.equal(noAuthDel.res.statusCode, 403);
+  await noAuthDel.bodyText();
+
+  // Strict local loopback DELETE returns 204 and clears demand immediately.
+  const localDel = await srv.open({ method: "DELETE" });
+  assert.equal(localDel.res.statusCode, 204);
+  assert.equal(localDel.res.headers["cache-control"], "no-store");
+  await localDel.bodyText();
+  assert.equal(srv.shellStream.hasDemand, false);
+
+  const snapshotsAfterDelete = srv.localHost.snapshots;
+  row.turns = [{ id: "t-after-del", status: "completed", items: [] }];
+  srv.localHost.changed(row.id, "turn/completed");
+  await delay(20);
+  assert.equal(srv.localHost.snapshots, snapshotsAfterDelete);
+
+  // DELETE arriving before an active SSE socket closes suppresses re-arming retention on disconnect.
+  const cRace = await srv.open();
+  const rRace = new SseReader(cRace.res);
+  await rRace.next(); // ready
+  const raceDel = await srv.open({ method: "DELETE" });
+  assert.equal(raceDel.res.statusCode, 204);
+  await raceDel.bodyText();
+  cRace.req.destroy();
+  await waitForCondition(() => srv.shellStream.clientCount === 0);
+  assert.equal(srv.shellStream.hasDemand, false);
+
+  // 2. Credential revocation immediately drops active connection without arming retention,
+  // and immediately clears an active retention lease while ignoring unrelated credentials.
+  const cRevokeActive = await srv.open();
+  const rRevokeActive = new SseReader(cRevokeActive.res);
+  await rRevokeActive.next(); // ready
+  assert.equal(srv.shellStream.clientCount, 1);
+  assert.equal(srv.shellStream.hasDemand, true);
+  srv.shellStream.revokeCredential(LOCAL_CREDENTIAL);
+  assert.equal(srv.shellStream.clientCount, 0);
+  assert.equal(srv.shellStream.hasDemand, false);
+  await rRevokeActive.waitClosed();
+  cRevokeActive.req.destroy();
+
+  const cRevokeRetained = await srv.open();
+  const rRevokeRetained = new SseReader(cRevokeRetained.res);
+  await rRevokeRetained.next(); // ready
+  cRevokeRetained.req.destroy();
+  await waitForCondition(() => srv.shellStream.clientCount === 0);
+  assert.equal(srv.shellStream.hasDemand, true);
+  srv.shellStream.revokeCredential("unrelated-remote-credential");
+  assert.equal(srv.shellStream.hasDemand, true);
+  srv.shellStream.revokeCredential(LOCAL_CREDENTIAL);
+  assert.equal(srv.shellStream.hasDemand, false);
+
+  // 3. Retention lease expires automatically after disconnectRetentionMs and stops snapshots.
+  const expirySrv = await createIntegratedNotificationServer(t, {
+    streamOptions: { disconnectRetentionMs: 60 },
+  });
+  const expiryRow = expirySrv.localHost.add("thread-expiry", "/repo/expiry", "Expiry Task");
+  const cExp = await expirySrv.open();
+  const rExp = new SseReader(cExp.res);
+  await rExp.next(); // ready
+  cExp.req.destroy();
+  await waitForCondition(() => expirySrv.shellStream.clientCount === 0);
+  assert.equal(expirySrv.shellStream.hasDemand, true);
+
+  await waitForCondition(() => !expirySrv.shellStream.hasDemand, 500, 10);
+  assert.equal(expirySrv.shellStream.hasDemand, false);
+  const snapshotsAfterExpiry = expirySrv.localHost.snapshots;
+  expiryRow.turns = [{ id: "t-after-exp", status: "completed", items: [] }];
+  expirySrv.localHost.changed(expiryRow.id, "turn/completed");
+  await delay(20);
+  assert.equal(expirySrv.localHost.snapshots, snapshotsAfterExpiry);
 });

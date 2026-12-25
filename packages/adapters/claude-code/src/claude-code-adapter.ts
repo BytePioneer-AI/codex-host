@@ -111,7 +111,13 @@ import {
   mapClaudeSubagentSnapshot,
 } from "./claude-history.js";
 import { claudeTranscriptItemId } from "./item-identity.js";
-import { readClaudeTranscript } from "./claude-transcript.js";
+import { readClaudeNativeTitle, readClaudeTranscript } from "./claude-transcript.js";
+import {
+  isoFromUnix,
+  planLimitFromAccountCredits,
+  projectClaudePlanLimitToCredits,
+} from "./claude-plan-limit.js";
+import { ClaudeNativeTitlePublisher } from "./native-title.js";
 import { readClaudeQueuedCommand } from "./claude-queued-command.js";
 import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
@@ -156,13 +162,14 @@ import type {
   ClaudeModelInspector,
   ClaudePlanApprovalRequest,
   ClaudePlanLimitEvent,
-  ClaudePlanLimitWindow,
   ClaudeQuestionRequest,
   ClaudeTransportFailureKind,
   ClaudeTransportTurnResult,
   ClaudeTurnEvent,
   ClaudeTurnTransport,
 } from "./transport.js";
+
+export { planLimitFromAccountCredits, projectClaudePlanLimitToCredits };
 
 export interface ClaudeCodeAdapterOptions {
   command?: string;
@@ -597,94 +604,6 @@ function claudeCacheHitRatePercent(usage: {
   return Math.min(100, Math.max(0, (usage.cacheReadInputTokens / denominator) * 100));
 }
 
-/**
- * Projects the Adapter's cached plan-limit observation into the generic
- * `AccountCreditsSnapshot` shape the Renderer's credits pill/popover expect.
- * The 5-hour window leads (it's the more actionable of the two — it resets
- * soonest); the 7-day window, when known, rides along as a secondary entry
- * rather than a fabricated "product". Falls back to the 7-day window alone
- * if a 5-hour observation hasn't arrived yet.
- */
-function isoFromUnix(unixSeconds: number): string {
-  return new Date(unixSeconds * 1000).toISOString();
-}
-
-function unixFromIso(iso: string): number | undefined {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return undefined;
-  const unix = Math.trunc(ms / 1000);
-  return Number.isSafeInteger(unix) ? unix : undefined;
-}
-
-function planLimitWindowFromCredits(
-  utilizationPercent: number,
-  resetsAt: string | undefined,
-): ClaudePlanLimitWindow {
-  const resetsAtUnix = resetsAt === undefined ? undefined : unixFromIso(resetsAt);
-  return {
-    utilizationPercent,
-    ...(resetsAtUnix !== undefined ? { resetsAtUnix } : {}),
-  };
-}
-
-/** Inverse of `projectClaudePlanLimitToCredits`, for seeding the cache from an account inspection. */
-export function planLimitFromAccountCredits(
-  credits: AccountCreditsSnapshot | null | undefined,
-): ClaudePlanLimitEvent | null {
-  if (!credits || credits.usedPercent === undefined) return null;
-  const event: ClaudePlanLimitEvent = {};
-  if (credits.periodType === "five_hour") {
-    event.fiveHour = planLimitWindowFromCredits(credits.usedPercent, credits.resetsAt);
-    const sevenDay = credits.productUsage?.find(
-      (product) => product.periodType === "seven_day" && !product.scope,
-    );
-    if (sevenDay) {
-      event.sevenDay = planLimitWindowFromCredits(sevenDay.usagePercent, sevenDay.resetsAt);
-    }
-  } else if (credits.periodType === "seven_day" && !credits.scope) {
-    event.sevenDay = planLimitWindowFromCredits(credits.usedPercent, credits.resetsAt);
-  } else {
-    return null;
-  }
-  if (!accountCreditsSnapshotSchema.safeParse(projectClaudePlanLimitToCredits(event)).success) {
-    return null;
-  }
-  return event.fiveHour || event.sevenDay ? event : null;
-}
-
-export function projectClaudePlanLimitToCredits(
-  planLimit: ClaudePlanLimitEvent | null,
-): AccountCreditsSnapshot | null {
-  if (!planLimit) return null;
-  const { fiveHour, sevenDay } = planLimit;
-  if (!fiveHour && !sevenDay) return null;
-
-  const primary = fiveHour ?? sevenDay;
-  if (!primary) return null;
-  const periodType: AccountCreditsSnapshot["periodType"] = fiveHour ? "five_hour" : "seven_day";
-  const other = fiveHour && sevenDay ? sevenDay : undefined;
-
-  return {
-    usedPercent: primary.utilizationPercent,
-    periodType,
-    ...(primary.resetsAtUnix !== undefined ? { resetsAt: isoFromUnix(primary.resetsAtUnix) } : {}),
-    ...(other
-      ? {
-          productUsage: [
-            {
-              product: "7-day window",
-              periodType: "seven_day",
-              usagePercent: other.utilizationPercent,
-              ...(other.resetsAtUnix !== undefined
-                ? { resetsAt: isoFromUnix(other.resetsAtUnix) }
-                : {}),
-            },
-          ],
-        }
-      : {}),
-  };
-}
-
 class ClaudeHarnessSession implements HarnessSession {
   readonly harnessId: HarnessId = claudeCodeHarnessId;
   readonly capabilities: HarnessSessionCapabilities = ((session) => ({
@@ -696,6 +615,8 @@ class ClaudeHarnessSession implements HarnessSession {
     },
     history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     subagents: { observe: true, readTranscript: true },
+    // Claude Code titles its own Sessions; the Session republishes the persisted title.
+    nativeAutoTitle: true,
     // Native tasks (TaskCreate/TaskUpdate) persist across Turns of the conversation.
     persistentPlan: true,
     // Read live: native delivery joins this Turn while a root tool call runs, or while a held
@@ -738,6 +659,7 @@ class ClaudeHarnessSession implements HarnessSession {
   #requestedThinkingOptionId: HarnessThinkingOptionId;
   /** This Session's folder's inspected catalog, which says what Thinking each Model accepts. */
   readonly #modelCatalog: () => HarnessModelCatalog | undefined;
+  readonly #nativeTitle: ClaudeNativeTitlePublisher;
   readonly #readSessionMessages: ClaudeAdapterDependencies["readSessionMessages"];
   readonly #sessionId: string;
   readonly #toolOutputLimit: number;
@@ -836,6 +758,13 @@ class ClaudeHarnessSession implements HarnessSession {
       : dependencies.createTransport;
     this.#bypassPermissionsAvailable = options.bypassPermissionsAvailable;
     this.#randomUUID = dependencies.randomUUID;
+    this.#nativeTitle = new ClaudeNativeTitlePublisher({
+      readTitle: dependencies.readNativeTitle,
+      cwd,
+      sessionId: options.sessionId,
+      isOpen: () => this.#phase === "open",
+      emit: (event) => this.#event(event),
+    });
     this.#readSessionMessages = dependencies.readSessionMessages;
     this.#cancelTimeoutMs = options.cancelTimeoutMs;
     this.#closeTimeoutMs = closeTimeoutMs;
@@ -888,6 +817,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#state = this.initialState;
     this.#statePublished = durable;
     this.outputs = this.#channel.outputs;
+    if (durable) this.#nativeTitle.refresh();
     for (const request of options.usageHistory.requests) {
       this.#event({ type: "usage.request", request });
     }
@@ -3385,6 +3315,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#occupancy.clear();
     this.#transport?.setIdleLive(false);
     active.resolveCompletion();
+    if (outcome.status === "succeeded") this.#nativeTitle.refresh();
   }
 
   #handleTurnTransportFailure(active: ActiveTurn): void {
@@ -3736,6 +3667,8 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         if (!info) return undefined;
         return info.cwd ? { cwd: info.cwd } : {};
       },
+      readNativeTitle: async ({ cwd, sessionId }) =>
+        readClaudeNativeTitle({ cwd, environment: options.environment ?? process.env, sessionId }),
       readSessionMessages: async ({ cwd, sessionId }) => {
         const transcript = await readClaudeTranscript({
           cwd,

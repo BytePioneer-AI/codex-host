@@ -430,6 +430,11 @@ export interface ClaudeAdapterDependencies {
     signal?: AbortSignal,
   ): Promise<ClaudeCustomProviderAccountsProbeResult>;
   inspectInstallation(): void;
+  /**
+   * Title Claude Code persisted for its Session (`custom-title` / `ai-title` / legacy
+   * `summary`); null when the Session has none or the transcript cannot be read.
+   */
+  readNativeTitle?(input: { cwd: string; sessionId: string }): Promise<string | null>;
   /** Null means the native transcript is absent, not a successfully read empty history. */
   readSessionMessages(input: { cwd: string; sessionId: string }): Promise<unknown[] | null>;
   readSubagentMessages(input: {

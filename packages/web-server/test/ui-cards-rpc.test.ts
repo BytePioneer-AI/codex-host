@@ -87,6 +87,17 @@ describe("WebUiCards DSH RPC and EventHub bridge", () => {
       true,
     );
     assert.equal(
+      (
+        await rpc.dispatch(UI_CARDS_SUBMIT_METHOD, {
+          args: {
+            cardId: "card-spec-1",
+            submission: { kind: "spec", state: { qps: 200 }, summary: "200 req/s" },
+          },
+        })
+      ).ok,
+      true,
+    );
+    assert.equal(
       (await rpc.dispatch(UI_CARDS_DISMISS_METHOD, { args: { cardId: "card-2" } })).ok,
       true,
     );
@@ -100,6 +111,13 @@ describe("WebUiCards DSH RPC and EventHub bridge", () => {
       {
         method: UI_CARDS_SUBMIT_METHOD,
         params: { cardId: "card-1", submission: { kind: "decide", selectedOptionId: "opt-a" } },
+      },
+      {
+        method: UI_CARDS_SUBMIT_METHOD,
+        params: {
+          cardId: "card-spec-1",
+          submission: { kind: "spec", state: { qps: 200 }, summary: "200 req/s" },
+        },
       },
       { method: UI_CARDS_DISMISS_METHOD, params: { cardId: "card-2" } },
       { method: UI_CARDS_WITHDRAW_METHOD, params: { cardId: "card-3" } },

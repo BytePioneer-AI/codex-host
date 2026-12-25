@@ -25,6 +25,7 @@ import {
   uiCardIdSchema,
   uiCardInteractionModeSchema,
   uiCardRecordSchema,
+  uiCardSpecPayloadSchema,
   uiCardSubmissionSchema,
   type GroupMemberId,
   type GroupRoomId,
@@ -39,6 +40,8 @@ import {
   type UiCardInteractionMode,
   type UiCardRecord,
   type UiCardScope,
+  type UiCardSpecNode,
+  type UiCardSpecState,
   type UiCardSubmission,
   type UiCardsListParams,
   type UiCardsListResult,
@@ -174,6 +177,21 @@ export interface CreateHtmlCardInput {
   readonly initialHeight?: number | undefined;
 }
 
+export interface CreateSpecCardInput {
+  readonly threadId: string;
+  readonly roomId?: string | undefined;
+  readonly turnId?: string | undefined;
+  readonly anchorAfterItemId?: string | undefined;
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly interactionMode: UiCardInteractionMode;
+  readonly initialState?: UiCardSpecState | undefined;
+  readonly nodes: readonly UiCardSpecNode[];
+  readonly submitLabel?: string | undefined;
+  readonly dismissLabel?: string | undefined;
+  readonly allowDismiss?: boolean | undefined;
+}
+
 export interface WaitForUiCardResult {
   readonly status: "submitted" | "dismissed" | "expired" | "pending_async";
   readonly card: UiCardRecord;
@@ -220,17 +238,50 @@ function invalid(message: string, details?: Record<string, unknown>): Delegation
   return new DelegationControlError("INVALID_ARGUMENT", message, details);
 }
 
+interface ZodIssueLike {
+  readonly code?: string | undefined;
+  readonly message: string;
+  readonly path?: readonly PropertyKey[] | undefined;
+  readonly errors?: readonly (readonly ZodIssueLike[])[] | undefined;
+}
+
+/** Extract the most specific human-readable message from a Zod validation error (unwrapping union branches). */
+export function formatUiCardValidationError(
+  issues: readonly ZodIssueLike[],
+  fallback: string,
+): string {
+  for (const issue of issues) {
+    if (issue.code === "invalid_union" && Array.isArray(issue.errors)) {
+      const branches = issue.errors as readonly (readonly ZodIssueLike[])[];
+      for (const branch of branches) {
+        const mismatchedType = branch.some(
+          (sub) => sub.path?.length === 1 && sub.path[0] === "type",
+        );
+        if (!mismatchedType && branch.length > 0) {
+          return formatUiCardValidationError(branch, issue.message || fallback);
+        }
+      }
+    }
+    if (issue.message) return issue.message;
+  }
+  return fallback;
+}
+
 function cardScopeEvent(card: UiCardRecord): UiCardsChangedPayload {
   return card.scope.kind === "group"
     ? { cardId: card.cardId, roomId: card.scope.roomId }
     : { cardId: card.cardId, threadId: card.scope.threadId };
 }
 
+function singleLineText(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
 function formatThreadReceiptMessage(card: UiCardRecord): string {
   const lines: string[] = [
     `[codexhost ui-card receipt]`,
     `cardId: ${card.cardId}`,
-    `title: ${card.payload.title}`,
+    `title: ${singleLineText(card.payload.title)}`,
     `status: ${card.status}`,
   ];
   if (card.status === "submitted" && card.submission) {
@@ -242,15 +293,29 @@ function formatThreadReceiptMessage(card: UiCardRecord): string {
           : undefined;
       lines.push(`selectedOptionId: ${submission.selectedOptionId}`);
       if (matched) {
-        lines.push(`selectedLabel: ${matched.label}`);
-        if (matched.then) lines.push(`then: ${matched.then}`);
+        lines.push(`selectedLabel: ${singleLineText(matched.label)}`);
+        if (matched.then) lines.push(`then: ${singleLineText(matched.then)}`);
       }
       if (submission.note && submission.note.trim().length > 0) {
-        lines.push(`note: ${submission.note.trim()}`);
+        lines.push(`note: ${singleLineText(submission.note)}`);
       }
+    } else if (submission.kind === "spec") {
+      if (submission.action && submission.action.trim().length > 0) {
+        lines.push(`action: ${singleLineText(submission.action)}`);
+      }
+      if (submission.summary && submission.summary.trim().length > 0) {
+        lines.push(`summary: ${singleLineText(submission.summary)}`);
+      }
+      let serializedState: string;
+      try {
+        serializedState = JSON.stringify(submission.state);
+      } catch {
+        serializedState = String(submission.state);
+      }
+      lines.push(`state: ${serializedState}`);
     } else {
       if (submission.summary && submission.summary.trim().length > 0) {
-        lines.push(`summary: ${submission.summary.trim()}`);
+        lines.push(`summary: ${singleLineText(submission.summary)}`);
       }
       if (submission.value !== undefined) {
         let serialized: string;
@@ -264,7 +329,7 @@ function formatThreadReceiptMessage(card: UiCardRecord): string {
     }
   } else if (card.status === "dismissed") {
     lines.push(
-      `dismissedReason: ${card.dismissedReason?.trim() ? card.dismissedReason.trim() : "User dismissed/skipped the card"}`,
+      `dismissedReason: ${card.dismissedReason?.trim() ? singleLineText(card.dismissedReason) : "User dismissed/skipped the card"}`,
     );
   }
   lines.push(`summaryLine: ${summarizeUiCardSubmission(card)}`);
@@ -289,8 +354,8 @@ function clampWaitSeconds(timeoutSeconds?: number): number {
 }
 
 /**
- * Unified Host service for V1a UI Cards: creation, managed local image ingestion,
- * state transitions, `--wait` coordination, single-delivery async receipts, and
+ * Unified Host service for UI Cards: creation (`decide`, `spec`, `html`), managed local image
+ * ingestion, state transitions, `--wait` coordination, single-delivery async receipts, and
  * Thread/Room expiration hooks.
  */
 export class UiCardsService {
@@ -553,6 +618,47 @@ export class UiCardsService {
       cardId,
       scope,
       kind: "html",
+      interactionMode: parsedPayload.data.interactionMode,
+      status: "pending",
+      payload: parsedPayload.data,
+      version: 1,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    return this.#persistAndAttachCard(record);
+  }
+
+  async createSpecCard(input: CreateSpecCardInput): Promise<UiCardRecord> {
+    if (!uiCardInteractionModeSchema.safeParse(input.interactionMode).success) {
+      throw invalid("interactionMode must be 'passive' or 'blocking'");
+    }
+    if (!Array.isArray(input.nodes)) {
+      throw invalid("Spec card nodes must be an array");
+    }
+    const parsedPayload = uiCardSpecPayloadSchema.safeParse({
+      kind: "spec",
+      title: input.title,
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      interactionMode: input.interactionMode,
+      ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
+      nodes: input.nodes,
+      ...(input.submitLabel !== undefined ? { submitLabel: input.submitLabel } : {}),
+      ...(input.dismissLabel !== undefined ? { dismissLabel: input.dismissLabel } : {}),
+      ...(input.allowDismiss !== undefined ? { allowDismiss: input.allowDismiss } : {}),
+    });
+    if (!parsedPayload.success) {
+      throw invalid(
+        formatUiCardValidationError(parsedPayload.error.issues, "Invalid spec card payload"),
+      );
+    }
+
+    const scope = await this.#resolveScope(input);
+    const cardId = uiCardIdSchema.parse(`card-${randomUUID()}`);
+    const timestamp = this.#now().toISOString();
+    const record = uiCardRecordSchema.parse({
+      cardId,
+      scope,
+      kind: "spec",
       interactionMode: parsedPayload.data.interactionMode,
       status: "pending",
       payload: parsedPayload.data,

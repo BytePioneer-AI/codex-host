@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const UI_CARDS_SKILL_VERSION = 1;
+export const UI_CARDS_SKILL_VERSION = 2;
 export const UI_CARDS_SKILL_NAME = "codexhost-ui";
 const UI_CARDS_SKILL_RELATIVE_PATH = path.join("skills", UI_CARDS_SKILL_NAME, "SKILL.md");
 
@@ -13,7 +13,8 @@ name: codexhost-ui
 version: ${UI_CARDS_SKILL_VERSION}
 description: >
   Private CodexHost-only Skill for rendering in-chat visual comparison decision
-  cards and offline sandboxed HTML interactive cards via \`codexhost ui\`.
+  cards, native declarative interactive cards (--mode spec), and offline
+  sandboxed HTML interactive cards (--mode html) via \`codexhost ui\`.
 ---
 
 # CodexHost UI Cards
@@ -21,21 +22,28 @@ description: >
 Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH\`,
 \`CODEXHOST_RUNTIME_TOKEN\`, and \`CODEXHOST_THREAD_ID\` / \`CODEX_THREAD_ID\` are set).
 
-Run commands through \`"$CODEXHOST_CLI_PATH"\` (or \`codexhost\` if on PATH):
+Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`):
 
-- \`"$CODEXHOST_CLI_PATH" ui --help\`
-- \`"$CODEXHOST_CLI_PATH" ui decide --file <path|-> [--wait [seconds]] [--format json|text]\`
-- \`"$CODEXHOST_CLI_PATH" ui render --mode html [--title <text>] [--description <text>] [--interaction passive|blocking] [--height <px>] --file <path|-> [--wait [seconds]] [--format json|text]\`
+- \`"$CODEXHOST_CLI_PATH" ui decide --file - [--wait [seconds]] [--room <roomId>] [--format json|text]\`
+- \`"$CODEXHOST_CLI_PATH" ui render --mode spec --file - [--title <text>] [--description <text>] [--interaction passive|blocking] [--wait [seconds]] [--room <roomId>] [--format json|text]\`
+- \`"$CODEXHOST_CLI_PATH" ui render --mode html --file - [--title <text>] [--description <text>] [--interaction passive|blocking] [--height <px>] [--wait [seconds]] [--room <roomId>] [--format json|text]\`
 - \`"$CODEXHOST_CLI_PATH" ui withdraw <cardId> [--reason <text>]\`
+
+## Rules & Mode Selection
+
+1. **Prefer \`--mode spec\` for structured UI**: calculators, parameter tuners, config forms, toggles, date pickers, searchable/sortable tables, and bar/line charts should use \`render --mode spec\` (zero iframe, native light/dark theme & mobile layout, instant local evaluation). Use \`--mode html\` only for freeform Canvas, custom interactive SVG diagrams, or complex micro-apps that spec blocks cannot express.
+2. **Single-step stdin heredoc; never pollute the workspace**: pipe JSON/HTML directly with \`"$CODEXHOST_CLI_PATH" ui ... --file - <<'EOF'\`. Never write temporary \`.json\`/\`.html\` files into the user's repository, and never run extra \`node -e\` pre-checks (the CLI validates immediately).
+3. **Keep payloads compact**: target 1–4 KiB for \`--mode spec\` node trees, and 4–12 KiB (~120–250 lines) single-screen code for \`--mode html\`. Build only what the user asked for.
+4. **Respect scope boundaries**: \`codexhost-ui\` is strictly a presentation and decision container—do not force multi-option comparisons for routine small edits, and never use \`spec\` to replace a Harness's native question tool for plain text single/multi-select or yes/no confirmations. Use \`spec\` only when sliders, switches, dates, live calculations, tables, or charts add real value.
+5. **Finish concisely**: after emitting a card, write only 1–2 short sentences guiding the user to interact.
 
 ## 1. Visual Comparison Decision Card (\`ui decide\`)
 
-Use \`decide\` to compare 2–4 concrete options with local image files or offline HTML previews.
+Compare 2–4 concrete options with local image files or offline HTML previews.
 Host ingests local image paths into managed assets automatically—never expose raw host paths to HTML.
 
-Example JSON (\`--file -\` accepts stdin):
-
-\`\`\`json
+\`\`\`bash
+"$CODEXHOST_CLI_PATH" ui decide --file - <<'EOF'
 {
   "title": "Choose header layout",
   "description": "Compare spacing and hierarchy before applying.",
@@ -61,18 +69,80 @@ Example JSON (\`--file -\` accepts stdin):
     }
   ]
 }
+EOF
 \`\`\`
 
-Each option's \`preview\` is either \`{ "image": "<local-path>", "alt": "..." }\` (PNG/JPEG/WebP/GIF, <= 10 MiB)
+Each option's \`preview\` is \`{ "image": "<local-path>", "alt": "..." }\` (PNG/JPEG/WebP/GIF, <= 10 MiB)
 or \`{ "html": "<offline-html-snippet>" }\` (<= 512 KiB UTF-8).
 
-## 2. Offline Sandboxed HTML Card (\`ui render --mode html\`)
+## 2. Declarative Native Interactive Card (\`ui render --mode spec\`)
+
+Render native React controls, live KPI metrics, tables, and pure-SVG charts with zero-eval local expressions.
+CLI flags \`--title\`, \`--description\`, and \`--interaction\` (\`passive\` default, or \`blocking\`) fill or override matching JSON fields.
+
+\`\`\`bash
+"$CODEXHOST_CLI_PATH" ui render --mode spec --interaction blocking --file - <<'EOF'
+{
+  "title": "Cache Tier Estimator",
+  "description": "Tune concurrency and warm-cache policy to compare monthly cost.",
+  "submitLabel": "Apply Configuration",
+  "initialState": { "qps": 120, "warmCache": true },
+  "nodes": [
+    {
+      "type": "grid",
+      "cols": 2,
+      "children": [
+        { "type": "metric", "label": "Monthly Cost", "value": "\${{ formatNumber(round(qps * (warmCache ? 0.42 : 0.68), 0)) }}", "tone": "accent" },
+        { "type": "metric", "label": "P95 Latency", "value": "{{ warmCache ? 18 : 64 }} ms", "tone": "success" }
+      ]
+    },
+    { "type": "slider", "stateKey": "qps", "label": "Peak QPS", "min": 20, "max": 500, "step": 20, "unit": "req/s", "presets": [{ "label": "100", "value": 100 }, { "label": "300", "value": 300 }] },
+    { "type": "switch", "stateKey": "warmCache", "label": "Enable warm cache (-38% cost)" },
+    {
+      "type": "chart",
+      "chartType": "bar",
+      "title": "Cost Breakdown ($/mo)",
+      "valuePrefix": "$",
+      "data": [
+        { "label": "Compute", "valueExpr": "round(qps * 0.30, 0)", "tone": "accent" },
+        { "label": "Cache", "valueExpr": "warmCache ? round(qps * 0.12, 0) : 0", "tone": "success" },
+        { "label": "Origin DB", "valueExpr": "warmCache ? 0 : round(qps * 0.38, 0)", "tone": "warn" }
+      ]
+    },
+    {
+      "type": "table",
+      "searchable": true,
+      "columns": [
+        { "key": "tier", "label": "Tier" },
+        { "key": "est", "label": "Est. $/mo", "align": "right" }
+      ],
+      "rows": [
+        { "tier": "Warm Cache", "est": "\${{ formatNumber(round(qps * 0.42, 0)) }}" },
+        { "tier": "Direct Origin", "est": "\${{ formatNumber(round(qps * 0.68, 0)) }}" }
+      ]
+    }
+  ]
+}
+EOF
+\`\`\`
+
+**Supported nodes** (all accept optional \`id\` and \`visibleWhen\`: \`{ key, eq?, neq?, truthy?, in? }\` or expression string):
+- **Layout & display**: \`stack\` (\`direction\`, \`gap\`, \`align\`, \`justify\`, \`children\`), \`grid\` (\`cols: 1..4\`, \`gap\`, \`children\`), \`section\` (\`title\`, \`description\`, \`defaultOpen\`, \`children\`), \`text\` (\`content\`, \`variant: "body"|"muted"|"heading"|"code"\`), \`metric\` (\`label\`, \`value\`, \`delta\`, \`tone\`, \`caption\`), \`callout\` (\`title\`, \`content\`, \`tone: "info"|"success"|"warn"|"error"\`), \`badge\` (\`label\`, \`tone\`), \`divider\` (\`label?\`), \`progress\` (\`label?\`, \`value\`/\`valueExpr\`, \`max?\`, \`tone?\`, \`caption?\`).
+- **Form controls** (bind \`stateKey\`, support \`label\`, \`description?\`, \`required?\`, \`disabled?\`): \`input\`, \`textarea\`, \`number\` (\`min?\`, \`max?\`, \`step?\`, \`unit?\`), \`slider\` (\`min\`, \`max\`, \`step?\`, \`unit?\`, \`presets?\`), \`switch\`, \`select\` (\`options\`, \`display: "select"|"segmented"\`), \`choice\` (\`multiple?\`, \`options\`), \`date\` (\`min?\`, \`max?\`, \`placeholder?\`).
+- **Data visualization**: \`table\` (\`columns\`, \`rows\`, \`searchable?\`, \`selectableStateKey?\`, \`emptyText?\`), \`chart\` (\`chartType: "bar"|"line"|"horizontal_bar"\`, \`title?\`, \`data: [{ label, value|valueExpr, tone? }]\`, \`valuePrefix?\`, \`valueSuffix?\`, \`height?\`).
+
+**Safe expressions** (\`{{expr}}\` in \`text\`/\`metric\`/\`table\`, \`valueExpr\` in \`progress\`/\`chart\`, or \`visibleWhen\`):
+- Literals, own state keys (prototype keys rejected), \`+ - * / %\`, \`== != < <= > >=\`, \`&& || !\`, \`?:\`, parentheses.
+- Whitelisted pure functions: \`round(x, d?)\`, \`floor(x)\`, \`ceil(x)\`, \`abs(x)\`, \`min(...)\`, \`max(...)\`, \`clamp(x, lo, hi)\`, \`formatNumber(x, d?)\`, \`len(x)\`.
+- Limits: 128 KiB payload, 100 nodes, depth 6, 64 state keys, 50 options, 12 table columns, 200 rows, 60 chart points, 256 chars/expression.
+
+## 3. Offline Sandboxed HTML Card (\`ui render --mode html\`)
 
 Render self-contained interactive HTML (\`sandbox="allow-scripts"\`, no \`allow-same-origin\`,
 offline CSP: no external scripts/stylesheets/network requests; use inline CSS/JS and \`data:\` URLs).
 Theme tokens (\`--dsw-*\`) are injected automatically into the document.
 
-- \`--interaction passive\` (default): interactive display/calculator/visualizer; does not block for submission.
+- \`--interaction passive\` (default): interactive display/visualizer; does not block for submission.
 - \`--interaction blocking\`: waits for the user to submit structured data or dismiss.
 
 Inside the HTML document, use \`window.codexhostUi\`:
@@ -82,7 +152,7 @@ Inside the HTML document, use \`window.codexhostUi\`:
 - \`window.codexhostUi.getInitialState()\` — read previously submitted \`state\` when reopened in readonly review.
 - \`window.codexhostUi.isReadonly()\` — \`true\` when reviewing a completed card; disable editing controls when readonly.
 
-## 3. Waiting & Asynchronous Delivery (\`--wait\`)
+## 4. Waiting & Asynchronous Delivery (\`--wait\`)
 
 - By default (without \`--wait\`), card creation returns immediately with \`cardId\` and \`status: "pending"\`; end your turn and CodexHost will deliver the user's decision back to this session asynchronously.
 - With \`--wait [seconds]\` (default 60s, max 180s), the CLI waits for the user's response.

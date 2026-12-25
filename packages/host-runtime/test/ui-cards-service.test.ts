@@ -16,7 +16,9 @@ import {
   groupMemberIdSchema,
   groupRoomIdSchema,
   hostThreadIdSchema,
+  parseUiCardReceiptMessage,
   type ClientChannelEvent,
+  type UiCardSpecNode,
 } from "@codexhost/shared-contracts";
 
 import { ClientChannelEvents } from "../src/client-channel-events.js";
@@ -459,6 +461,215 @@ describe("UiCardsService", () => {
     } finally {
       await server.close();
     }
+
+    service.close();
+    await store.close();
+  });
+
+  it("supports createSpecCard for 1:1 and group scopes, blocking receipts, natural group replies, passive rejection, and limit/security validation", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+
+    const roomId = groupRoomIdSchema.parse(randomUUID());
+    const memberId = groupMemberIdSchema.parse(randomUUID());
+    const groupThreadId = hostThreadIdSchema.parse("thread-spec-group");
+
+    const mailboxCalls: Array<{ threadId: string; message: string; dedupeKey: string }> = [];
+    const postedCardMsgs: Array<Record<string, unknown>> = [];
+    const postedDecisions: Array<Record<string, unknown>> = [];
+
+    const service = new UiCardsService({
+      store,
+      deliverThreadMailbox: async (input) => {
+        mailboxCalls.push(input);
+      },
+      resolveGroupContextForThread: async (tid) =>
+        tid === groupThreadId
+          ? {
+              roomId,
+              senderMemberId: memberId,
+              senderThreadId: groupThreadId,
+              senderName: "Planner",
+              senderHandle: "planner",
+            }
+          : null,
+      postGroupCardMessage: async (input) => {
+        postedCardMsgs.push(input as unknown as Record<string, unknown>);
+        return { seq: 42 };
+      },
+      postGroupDecisionMessage: async (input) => {
+        postedDecisions.push(input as unknown as Record<string, unknown>);
+      },
+    });
+
+    // 1. 1:1 blocking spec card -> submits structured state + summary + action to Mailbox
+    const directCard = await service.createSpecCard({
+      threadId: "thread-spec-1",
+      title: "Cache Tier Estimator",
+      description: "Adjust QPS and warm cache toggle",
+      interactionMode: "blocking",
+      initialState: { qps: 120, warmCache: true },
+      submitLabel: "Apply",
+      nodes: [
+        { type: "slider", stateKey: "qps", label: "Peak QPS", min: 20, max: 500, step: 20 },
+        { type: "switch", stateKey: "warmCache", label: "Warm cache" },
+        {
+          type: "metric",
+          label: "Monthly Cost",
+          value: "${{ formatNumber(round(qps * (warmCache ? 0.42 : 0.68), 0)) }}",
+        },
+      ],
+    });
+    expect(directCard.kind).toBe("spec");
+    expect(directCard.interactionMode).toBe("blocking");
+    expect(directCard.status).toBe("pending");
+
+    const submittedDirect = await service.submitCard(directCard.cardId, {
+      kind: "spec",
+      state: { qps: 240, warmCache: false },
+      summary: "240 req/s · Direct Origin ($163/mo)",
+      action: "apply",
+    });
+    expect(submittedDirect.status).toBe("submitted");
+    expect(mailboxCalls).toHaveLength(1);
+    expect(mailboxCalls[0]).toMatchObject({
+      threadId: "thread-spec-1",
+      dedupeKey: `ui-card:${directCard.cardId}`,
+    });
+    const receiptText = mailboxCalls[0]!.message;
+    expect(receiptText).toContain("action: apply");
+    expect(receiptText).toContain("summary: 240 req/s · Direct Origin ($163/mo)");
+    expect(receiptText).toContain('state: {"qps":240,"warmCache":false}');
+    const parsedReceipt = parseUiCardReceiptMessage(receiptText);
+    expect(parsedReceipt).toEqual({
+      cardId: directCard.cardId,
+      title: "Cache Tier Estimator",
+      status: "submitted",
+      summary: "240 req/s · Direct Origin ($163/mo)",
+    });
+
+    // 2. Group blocking spec card -> natural group reply waking senderMemberId without hardcoded tag
+    const groupCard = await service.createSpecCard({
+      threadId: groupThreadId,
+      title: "Release Window",
+      interactionMode: "blocking",
+      initialState: { canary: true, window: "2026-12-26" },
+      nodes: [
+        { type: "switch", stateKey: "canary", label: "Canary rollout" },
+        { type: "date", stateKey: "window", label: "Target date" },
+      ],
+    });
+    expect(groupCard.scope).toMatchObject({
+      kind: "group",
+      roomId,
+      seq: 42,
+      senderMemberId: memberId,
+    });
+    expect(postedCardMsgs).toHaveLength(1);
+    expect(postedCardMsgs[0]!.content).toBe("Release Window");
+
+    await service.submitCard(groupCard.cardId, {
+      kind: "spec",
+      state: { canary: true, window: "2026-12-26" },
+    });
+    expect(postedDecisions).toHaveLength(1);
+    expect(postedDecisions[0]).toMatchObject({
+      roomId,
+      replyToSeq: 42,
+      targetMemberId: memberId,
+    });
+    const decisionContent = String(postedDecisions[0]!.content);
+    expect(decisionContent).not.toContain("[UI Card Decision]");
+    expect(decisionContent).toBe("Release Window · canary=true · window=2026-12-26");
+
+    // 3. Passive spec card rejects submissions cleanly
+    const passiveCard = await service.createSpecCard({
+      threadId: "thread-spec-1",
+      title: "Readonly KPI",
+      interactionMode: "passive",
+      initialState: { count: 3 },
+      nodes: [{ type: "metric", label: "Count", value: "{{ count }}" }],
+    });
+    await expect(
+      service.submitCard(passiveCard.cardId, { kind: "spec", state: { count: 4 } }),
+    ).rejects.toThrow(/Passive spec UI card .* does not accept submissions/u);
+
+    // 4. Reject over-limit & unsafe payloads (>100 nodes, depth >6, >128KiB, >60 chart points,
+    //    >12 table columns, prototype keys, disallowed expression functions)
+    const tooManyNodes: UiCardSpecNode[] = Array.from({ length: 101 }, (_, i) => ({
+      type: "text",
+      content: `Node ${i}`,
+    }));
+    await expect(
+      service.createSpecCard({
+        threadId: "thread-spec-1",
+        title: "Too many nodes",
+        interactionMode: "passive",
+        nodes: tooManyNodes,
+      }),
+    ).rejects.toThrow(/100 nodes/u);
+
+    let deepNode: UiCardSpecNode = { type: "text", content: "leaf" };
+    for (let d = 0; d < 6; d += 1) {
+      deepNode = { type: "stack", direction: "vertical", children: [deepNode] };
+    }
+    await expect(
+      service.createSpecCard({
+        threadId: "thread-spec-1",
+        title: "Too deep",
+        interactionMode: "passive",
+        nodes: [deepNode],
+      }),
+    ).rejects.toThrow(/nesting depth of 6/u);
+
+    await expect(
+      service.createSpecCard({
+        threadId: "thread-spec-1",
+        title: "Oversized",
+        interactionMode: "passive",
+        nodes: [{ type: "text", content: "x".repeat(130 * 1024) }],
+      }),
+    ).rejects.toThrow(/131072 UTF-8 bytes/u);
+
+    await expect(
+      service.createSpecCard({
+        threadId: "thread-spec-1",
+        title: "Too many chart points",
+        interactionMode: "passive",
+        nodes: [
+          {
+            type: "chart",
+            chartType: "bar",
+            data: Array.from({ length: 61 }, (_, i) => ({ label: `P${i}`, value: i })),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/60/u);
+
+    await expect(
+      service.createSpecCard({
+        threadId: "thread-spec-1",
+        title: "Prototype key",
+        interactionMode: "passive",
+        initialState: JSON.parse('{"__proto__": 1}') as Record<string, number>,
+        nodes: [{ type: "text", content: "hi" }],
+      }),
+    ).rejects.toThrow(/forbidden/u);
+
+    await expect(
+      service.createSpecCard({
+        threadId: "thread-spec-1",
+        title: "Disallowed expr",
+        interactionMode: "passive",
+        nodes: [
+          {
+            type: "progress",
+            valueExpr: "eval('1+1')",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/disallowed function/u);
 
     service.close();
     await store.close();

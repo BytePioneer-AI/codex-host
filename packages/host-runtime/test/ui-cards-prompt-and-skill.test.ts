@@ -46,11 +46,13 @@ describe("ui-cards private Skill", () => {
 
     const first = await ensureUiCardsSkill({ environment: env });
     expect(first.status).toBe("installed");
+    expect(first.version).toBe(2);
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-ui", "SKILL.md"));
     expect(uiCardsSkillPath({ environment: env })).toBe(first.path);
 
     const content = await readFile(first.path, "utf8");
     expect(content).toBe(CODEXHOST_UI_SKILL);
+    expect(content).toContain("--mode spec");
     expect(content).toContain("window.codexhostUi.submit");
     expect(content).toContain("window.codexhostUi.dismiss");
     expect(content).toContain("window.codexhostUi.getInitialState");

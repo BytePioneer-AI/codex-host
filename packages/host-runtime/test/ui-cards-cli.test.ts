@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -15,6 +15,12 @@ import {
   type DelegationControlApi,
 } from "../src/delegation-types.js";
 import { UiCardsService } from "../src/ui-cards-service.js";
+import {
+  CODEXHOST_UI_SKILL,
+  UI_CARDS_SKILL_VERSION,
+  ensureUiCardsSkill,
+  uiCardsSkillPath,
+} from "../src/ui-cards-skill.js";
 
 const TINY_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -84,6 +90,20 @@ describe("codexhost ui CLI and control routes", () => {
     });
     expect(helpCode).toBe(0);
     expect(helpOut.text()).toContain("codexhost ui <decide|render|withdraw>");
+    expect(helpOut.text()).toContain("--mode spec");
+    expect(helpOut.text()).toContain("--mode html");
+
+    const renderHelpOut = captureStream();
+    const renderHelpErr = captureStream();
+    const renderHelpCode = await runDelegationCli({
+      arguments: ["ui", "render", "--help"],
+      environment: {},
+      output: renderHelpOut.stream,
+      diagnosticOutput: renderHelpErr.stream,
+    });
+    expect(renderHelpCode).toBe(0);
+    expect(renderHelpOut.text()).toContain("--mode spec");
+    expect(renderHelpOut.text()).toContain("--mode html");
 
     // Missing CODEXHOST_THREAD_ID
     const errOut1 = captureStream();
@@ -265,5 +285,239 @@ describe("codexhost ui CLI and control routes", () => {
       service.close();
       await controlServer.close();
     }
+  });
+
+  it("supports render --mode spec via --file and stdin, CLI flag overrides, --wait sync/timeout, and rejects invalid flags", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+    const service = new UiCardsService({ store });
+    const token = "runtime-spec-token";
+    const controlServer = await startDelegationControlServer({
+      token,
+      api: stubDelegationApi(service),
+    });
+
+    const env: NodeJS.ProcessEnv = {
+      [DELEGATION_RUNTIME_ENDPOINT_ENV]: controlServer.endpoint,
+      [DELEGATION_RUNTIME_TOKEN_ENV]: token,
+      [DELEGATION_THREAD_ID_ENV]: "thread-spec-cli",
+    };
+
+    try {
+      // 1. --file <path> omitting kind/title/interactionMode -> filled by CLI flags (default passive)
+      const specFile = path.join(dir, "calc.json");
+      await writeFile(
+        specFile,
+        JSON.stringify({
+          initialState: { seats: 10 },
+          nodes: [
+            { type: "slider", stateKey: "seats", label: "Seats", min: 1, max: 100 },
+            { type: "metric", label: "Monthly", value: "${{ seats * 15 }}" },
+          ],
+        }),
+        "utf8",
+      );
+      const out1 = captureStream();
+      const err1 = captureStream();
+      const code1 = await runDelegationCli({
+        arguments: [
+          "ui",
+          "render",
+          "--mode",
+          "spec",
+          "--file",
+          specFile,
+          "--title",
+          "Seat Calculator",
+          "--description",
+          "Estimate license cost",
+        ],
+        environment: env,
+        output: out1.stream,
+        diagnosticOutput: err1.stream,
+      });
+      expect(code1).toBe(0);
+      const parsed1 = JSON.parse(out1.text()) as {
+        status: string;
+        cardId: string;
+        card: {
+          kind: string;
+          interactionMode: string;
+          payload: { kind: string; title: string; description?: string; interactionMode: string };
+        };
+      };
+      expect(parsed1.status).toBe("pending");
+      expect(parsed1.card.kind).toBe("spec");
+      expect(parsed1.card.interactionMode).toBe("passive");
+      expect(parsed1.card.payload).toMatchObject({
+        kind: "spec",
+        title: "Seat Calculator",
+        description: "Estimate license cost",
+        interactionMode: "passive",
+      });
+
+      // 2. stdin --file - with explicit CLI flags overriding JSON fields + --wait 1 timeout -> exit 0 pending_async
+      const out2 = captureStream();
+      const err2 = captureStream();
+      const code2 = await runDelegationCli({
+        arguments: [
+          "ui",
+          "render",
+          "--mode",
+          "spec",
+          "--file",
+          "-",
+          "--title",
+          "Overridden Title",
+          "--description",
+          "Overridden Description",
+          "--interaction",
+          "blocking",
+          "--wait",
+          "1",
+        ],
+        environment: env,
+        stdin: makeStdin(
+          JSON.stringify({
+            kind: "spec",
+            title: "Original Title",
+            description: "Original Description",
+            interactionMode: "passive",
+            initialState: { enabled: true },
+            nodes: [{ type: "switch", stateKey: "enabled", label: "Enabled" }],
+          }),
+        ),
+        output: out2.stream,
+        diagnosticOutput: err2.stream,
+      });
+      expect(code2).toBe(0);
+      const parsed2 = JSON.parse(out2.text()) as {
+        status: string;
+        card: {
+          kind: string;
+          interactionMode: string;
+          status: string;
+          payload: { title: string; description?: string; interactionMode: string };
+        };
+      };
+      expect(parsed2.status).toBe("pending_async");
+      expect(parsed2.card.kind).toBe("spec");
+      expect(parsed2.card.status).toBe("pending");
+      expect(parsed2.card.interactionMode).toBe("blocking");
+      expect(parsed2.card.payload).toMatchObject({
+        title: "Overridden Title",
+        description: "Overridden Description",
+        interactionMode: "blocking",
+      });
+
+      // 3. --height is rejected for --mode spec
+      const out3 = captureStream();
+      const err3 = captureStream();
+      const code3 = await runDelegationCli({
+        arguments: [
+          "ui",
+          "render",
+          "--mode",
+          "spec",
+          "--height",
+          "240",
+          "--file",
+          specFile,
+          "--title",
+          "Invalid height",
+        ],
+        environment: env,
+        output: out3.stream,
+        diagnosticOutput: err3.stream,
+      });
+      expect(code3).toBe(1);
+      expect(err3.text()).toContain("--height is only supported with --mode html");
+
+      // 4. --wait returns submitted spec state synchronously
+      const out4 = captureStream();
+      const err4 = captureStream();
+      const waitCliPromise = runDelegationCli({
+        arguments: [
+          "ui",
+          "render",
+          "--mode",
+          "spec",
+          "--file",
+          "-",
+          "--title",
+          "Sync Spec Wait",
+          "--interaction",
+          "blocking",
+          "--wait",
+          "10",
+        ],
+        environment: env,
+        stdin: makeStdin(
+          JSON.stringify({
+            initialState: { qps: 50 },
+            nodes: [{ type: "slider", stateKey: "qps", label: "QPS", min: 10, max: 200 }],
+          }),
+        ),
+        output: out4.stream,
+        diagnosticOutput: err4.stream,
+      });
+
+      // Poll until the newly created card appears, then submit it.
+      let syncCardId: string | undefined;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const listed = await service.listCards({ threadId: "thread-spec-cli", status: "pending" });
+        const found = listed.cards.find((entry) => entry.payload.title === "Sync Spec Wait");
+        if (found) {
+          syncCardId = found.cardId;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(syncCardId).toBeDefined();
+      await service.submitCard(syncCardId!, {
+        kind: "spec",
+        state: { qps: 180 },
+        summary: "QPS 180",
+      });
+      const code4 = await waitCliPromise;
+      expect(code4).toBe(0);
+      expect(JSON.parse(out4.text())).toMatchObject({
+        status: "submitted",
+        cardId: syncCardId,
+        card: {
+          status: "submitted",
+          submission: { kind: "spec", state: { qps: 180 }, summary: "QPS 180" },
+        },
+      });
+    } finally {
+      service.close();
+      await controlServer.close();
+    }
+  });
+
+  it("upgrades an existing v1 private codexhost-ui skill file on disk to v2", async () => {
+    const dir = await makeTempDir();
+    const dataDir = path.join(dir, ".codexhost");
+    const dest = uiCardsSkillPath({ dataDirectory: dataDir });
+    await mkdir(path.dirname(dest), { recursive: true });
+    await writeFile(dest, "---\nname: codexhost-ui\nversion: 1\n---\nold v1 skill\n", "utf8");
+
+    const updated = await ensureUiCardsSkill({ dataDirectory: dataDir });
+    expect(updated.status).toBe("updated");
+    expect(updated.version).toBe(2);
+    expect(UI_CARDS_SKILL_VERSION).toBe(2);
+
+    const written = await readFile(dest, "utf8");
+    expect(written).toBe(CODEXHOST_UI_SKILL);
+    expect(written).toContain("version: 2");
+    expect(written).toContain(
+      "## 2. Declarative Native Interactive Card (`ui render --mode spec`)",
+    );
+    expect(written).toContain("formatNumber");
+
+    const unchanged = await ensureUiCardsSkill({ dataDirectory: dataDir });
+    expect(unchanged.status).toBe("current");
+    expect(unchanged.version).toBe(2);
   });
 });

@@ -526,4 +526,61 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(rpcMock).not.toHaveBeenCalled();
   });
+
+  it("returns carrierFailure without RPC fallback or capability poisoning when reading an unmarked 404/405/501 body aborts", async () => {
+    setBrowserLocation({
+      protocol: "https:",
+      origin: "https://codexhost.local",
+      href: "https://codexhost.local/",
+    });
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 404,
+          type: "basic",
+          url: "https://codexhost.local/api/session-attachment",
+          redirected: false,
+          headers: new Headers({ "content-type": "text/plain" }),
+          text: vi.fn(async () => {
+            throw new TypeError("body stream interrupted");
+          }),
+        } as unknown as Response;
+      }
+      return new Response(PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+          [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+            attachmentId: ATTACHMENT_ID,
+            mediaType: "image/png",
+            bytes: PNG_BYTES.byteLength,
+            width: 320,
+            height: 240,
+          }),
+        },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { remotes, attachment: rpcMock } = createRemotes();
+    const session = new Session(SESSION_ID, remotes);
+
+    const aborted = await session.readAttachment(ATTACHMENT_ID);
+    expect(aborted.ok).toBe(false);
+    if (!aborted.ok) {
+      expect(aborted.error.code).toBe("gateway/internal");
+      expect(aborted.error.details).toMatchObject({ carrierFailure: true, status: 404 });
+      expect(aborted.error.message).toContain("body stream interrupted");
+    }
+    expect(rpcMock).not.toHaveBeenCalled();
+
+    // Next read on the same remote still uses binary HTTP.
+    const recovered = await session.readAttachment(ATTACHMENT_ID);
+    expect(recovered.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
 });

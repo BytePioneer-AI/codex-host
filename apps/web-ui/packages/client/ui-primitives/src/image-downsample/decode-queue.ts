@@ -794,7 +794,10 @@ export class BoundedImageDecodeQueue {
           if (waiter.settled) return;
           waiter.settled = true;
           const idx = this.budgetWaiters.indexOf(waiter);
-          if (idx !== -1) this.budgetWaiters.splice(idx, 1);
+          if (idx !== -1) {
+            this.budgetWaiters.splice(idx, 1);
+            this.drainBudgetWaiters();
+          }
           reject(createAbortError(signal));
         };
         (waiter as { onAbort?: () => void }).onAbort = onAbort;

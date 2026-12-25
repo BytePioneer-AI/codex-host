@@ -873,7 +873,7 @@ export class GitWorkbenchStore {
     record.diffAbort = controller;
     const seq = ++record.diffSeq;
     const sameTarget = isSameDiffTarget(record.state.selectedTarget, normalizedTarget);
-    const keepDiff = options.silent === true && sameTarget;
+    const keepDiff = options.silent === true && sameTarget && record.state.diff !== undefined;
 
     this.patch(sessionId, {
       selectedTarget: normalizedTarget,
@@ -1781,7 +1781,7 @@ export class GitWorkbenchStore {
     if (!target) return;
     if (target.scope === "commit") {
       if (refreshDiff && this.getSnapshot(sessionId).diff === undefined) {
-        await this.selectTarget(sessionId, target, { silent: true });
+        await this.selectTarget(sessionId, target);
       }
       return;
     }

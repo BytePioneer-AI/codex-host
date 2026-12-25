@@ -386,6 +386,7 @@ export function ImageLightboxGalleryProvider({
           if (typeof result === "string") {
             if (!alive) return;
             setResolvedUrl(result);
+            setRetryUrl(null);
             setLoadStatus("idle");
             return;
           }
@@ -395,6 +396,7 @@ export function ImageLightboxGalleryProvider({
           }
           urlLease = result;
           setResolvedUrl(result.url);
+          setRetryUrl(null);
           setLoadStatus("idle");
         })
         .catch(() => {
@@ -419,9 +421,8 @@ export function ImageLightboxGalleryProvider({
           }
           originalLease = resolved;
           setOriginalUrl(resolved.url);
-          if (coldOriginalOnly) {
-            setLoadStatus("idle");
-          }
+          setRetryUrl(null);
+          setLoadStatus("idle");
         })
         .catch(() => {
           if (!alive) return;

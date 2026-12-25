@@ -70,7 +70,10 @@ interface CacheRecord {
   naturalHeight: number | undefined;
   isOriginal: boolean;
   exposedWithoutLease: boolean;
-  readonly retiredExposedUrls: Set<string>;
+  readonly retiredExposedUrls: Map<
+    string,
+    { readonly bytes: number; readonly decodedBytes: number }
+  >;
   readonly activeLeases: Set<ActivePreviewLease>;
   downsampleController: AbortController | null;
   readonly keys: Set<string>;
@@ -507,12 +510,27 @@ export class HistoricalImageCache {
           prepared.decodedHeight,
         );
         const prevUrl = record.url;
+        const prevBytes = record.bytes;
+        const prevDecodedBytes = record.decodedBytes;
+        const keepPrevExposed =
+          record.exposedWithoutLease && !record.retiredExposedUrls.has(prevUrl);
 
-        this.totalBytes = Math.max(0, this.totalBytes - record.bytes + nextBytes);
-        this.totalDecodedBytes = Math.max(
-          0,
-          this.totalDecodedBytes - record.decodedBytes + nextDecodedBytes,
-        );
+        if (keepPrevExposed) {
+          // A non-lease caller observed prevUrl via peek()/resolve(); keep it alive and
+          // budgeted until record eviction/dispose.
+          record.retiredExposedUrls.set(prevUrl, {
+            bytes: prevBytes,
+            decodedBytes: prevDecodedBytes,
+          });
+          this.totalBytes += nextBytes;
+          this.totalDecodedBytes += nextDecodedBytes;
+        } else {
+          this.totalBytes = Math.max(0, this.totalBytes - prevBytes + nextBytes);
+          this.totalDecodedBytes = Math.max(
+            0,
+            this.totalDecodedBytes - prevDecodedBytes + nextDecodedBytes,
+          );
+        }
         record.url = nextUrl;
         record.bytes = nextBytes;
         record.decodedBytes = nextDecodedBytes;
@@ -525,10 +543,7 @@ export class HistoricalImageCache {
           activeLease.handleUrlSwap(nextUrl);
         }
 
-        if (record.exposedWithoutLease) {
-          // A non-lease caller observed prevUrl via peek()/resolve(); keep it alive until record eviction/dispose.
-          record.retiredExposedUrls.add(prevUrl);
-        } else {
+        if (!record.exposedWithoutLease) {
           this.releaseUrl(prevUrl);
         }
         this.enforceBudget(record);
@@ -710,7 +725,7 @@ export class HistoricalImageCache {
       naturalHeight,
       isOriginal,
       exposedWithoutLease: false,
-      retiredExposedUrls: new Set(),
+      retiredExposedUrls: new Map(),
       activeLeases: new Set(),
       downsampleController: null,
       keys: new Set([key]),
@@ -799,8 +814,10 @@ export class HistoricalImageCache {
     record.nameBytesKeys.clear();
     this.clearPendingNameIndexes(record);
     this.releaseUrl(record.url);
-    for (const retiredUrl of [...record.retiredExposedUrls]) {
+    for (const [retiredUrl, retiredSize] of [...record.retiredExposedUrls.entries()]) {
       record.retiredExposedUrls.delete(retiredUrl);
+      this.totalBytes = Math.max(0, this.totalBytes - retiredSize.bytes);
+      this.totalDecodedBytes = Math.max(0, this.totalDecodedBytes - retiredSize.decodedBytes);
       this.releaseUrl(retiredUrl);
     }
   }

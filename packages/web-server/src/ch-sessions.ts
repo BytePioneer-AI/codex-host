@@ -61,7 +61,6 @@ import {
   threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
   type HarnessInspection,
-  type HarnessModelRef,
   type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
@@ -162,7 +161,6 @@ import {
   buildLocalThreadCountNodes,
   catalogOwnership,
   globalProjectionValues,
-  type CatalogScope,
   type Draft,
   type OwnerConfigurationSnapshot,
   type WorkspaceCatalog,

@@ -212,14 +212,17 @@ interface StructuredWireError {
   readonly details: Record<string, unknown>;
 }
 
-async function readStructuredOrTextError(
-  response: Response,
-): Promise<{ readonly structured?: StructuredWireError; readonly text: string }> {
+async function readStructuredOrTextError(response: Response): Promise<{
+  readonly structured?: StructuredWireError;
+  readonly text: string;
+  readonly readFailed?: true;
+  readonly readError?: unknown;
+}> {
   let text = "";
   try {
     text = (await response.text()).trim();
-  } catch {
-    return { text: "" };
+  } catch (error) {
+    return { text: "", readFailed: true, readError: error };
   }
   if (!text) return { text: "" };
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
@@ -465,7 +468,26 @@ export async function readSessionAttachment(
     return { ok: true, value: { attachment, data } };
   }
 
-  const { structured, text } = await readStructuredOrTextError(response);
+  const { structured, text, readFailed, readError } = await readStructuredOrTextError(response);
+  if (
+    readFailed &&
+    !isEndpoint &&
+    (response.status === 404 || response.status === 405 || response.status === 501)
+  ) {
+    const message =
+      readError instanceof Error && readError.message.trim().length > 0
+        ? readError.message
+        : "Failed to read attachment error response.";
+    return {
+      ok: false,
+      error: makeRemoteError(
+        "gateway/internal",
+        message,
+        { carrierFailure: true, status: response.status },
+        readError,
+      ),
+    };
+  }
   const isLegacyMissingEndpoint =
     !isEndpoint &&
     structured === undefined &&

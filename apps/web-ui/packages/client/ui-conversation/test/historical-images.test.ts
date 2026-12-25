@@ -1453,4 +1453,71 @@ describe("HistoricalImageCache", () => {
     expect(queue.stats().reservedRawBytes).toBe(0);
     expect(queue.stats().activeDownloads).toBe(0);
   });
+
+  it("keeps exposed-without-lease originals counted against maxBytes until eviction releases them", async () => {
+    const harness = createHarness({
+      maxEntries: 10,
+      maxBytes: 1_200,
+      maxDecodedBytes: 10_000_000,
+    });
+    const decodeGate = Promise.withResolvers<void>();
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        await decodeGate.promise;
+        const w = opts?.resizeWidth ?? 2400;
+        const h = Math.round((1600 * w) / 2400);
+        return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+      },
+    );
+    class SmallThumbCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === "2d" ? { drawImage: vi.fn() } : null;
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(100)], { type: "image/webp" });
+      }
+    }
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", SmallThumbCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    harness.mountSession("sess-retired-budget");
+    const firstId = `web-image:${"1".repeat(64)}.png`;
+    const firstRef = makeRef(firstId, { bytes: 1_000 });
+    harness.cache.cacheUploaded("sess-retired-budget" as SessionId, {
+      attachmentId: firstId,
+      blob: new Blob([new Uint8Array(1_000)], { type: "image/png" }),
+      name: "first.png",
+      bytes: 1_000,
+      width: 2400,
+      height: 1600,
+    });
+    // Non-lease peek marks the original URL (blob:test-1) as exposedWithoutLease.
+    expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBe("blob:test-1");
+
+    // Background downsampling swaps record.url to thumbnail blob:test-2 (100B),
+    // while retaining blob:test-1 (1000B) in retiredExposedUrls -> totalBytes is 1100B.
+    decodeGate.resolve();
+    await vi.waitFor(() => {
+      expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBe("blob:test-2");
+    });
+    expect(harness.revokedUrls).toEqual([]);
+
+    // Adding a 500B image pushes totalBytes to 1600B > 1200B, evicting the first record
+    // and releasing both its thumbnail and retired exposed original URL.
+    const secondRef = makeRef("second-img", { bytes: 500, width: 100, height: 100 });
+    harness.cache.seed("sess-retired-budget" as SessionId, secondRef, "blob:seed-second", 500);
+    expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBeUndefined();
+    expect(harness.revokedUrls).toEqual(["blob:test-2", "blob:test-1"]);
+  });
 });

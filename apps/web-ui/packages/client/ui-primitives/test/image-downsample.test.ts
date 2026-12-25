@@ -363,6 +363,40 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(queue.stats().activeDownloads).toBe(0);
   });
 
+  it("wakes smaller queued budget waiters immediately when the head waiter aborts", async () => {
+    const queue = new BoundedImageDecodeQueue({
+      maxConcurrency: 2,
+      maxConcurrentDownloads: 2,
+      maxQueuedRawBytes: 1_000,
+    });
+
+    const holder = await queue.acquireRawByteBudget(600);
+    const abortHead = new AbortController();
+    const head = queue.acquireRawByteBudget(500, abortHead.signal);
+
+    let smallerAcquired = false;
+    const smaller = queue.acquireRawByteBudget(300).then((lease) => {
+      smallerAcquired = true;
+      return lease;
+    });
+
+    await Promise.resolve();
+    expect(smallerAcquired).toBe(false);
+
+    // Aborting the oversized head waiter unblocks the smaller waiter behind it without waiting on holder.
+    abortHead.abort();
+    await expect(head).rejects.toMatchObject({ name: "AbortError" });
+    const smallerLease = await smaller;
+    expect(smallerAcquired).toBe(true);
+    expect(queue.stats().reservedRawBytes).toBe(900);
+    expect(queue.stats().activeDownloads).toBe(2);
+
+    smallerLease.release();
+    holder.release();
+    expect(queue.stats().reservedRawBytes).toBe(0);
+    expect(queue.stats().activeDownloads).toBe(0);
+  });
+
   it("skips animated GIF/APNG/WebP and SVG, preserves alpha PNG fallback, and always closes ImageBitmap on abort", async () => {
     expect(isAnimatedImageHeader(buildMinimalPngHeader(true), "image/png")).toBe(true);
     expect(isAnimatedImageHeader(buildMinimalPngHeader(false), "image/png")).toBe(false);

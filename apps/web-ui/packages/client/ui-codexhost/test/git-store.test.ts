@@ -1108,4 +1108,62 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("coalesce-s1").diff).toBeDefined();
     store.dispose();
   });
+
+  it("sets diffLoading when silently reloading an evicted diff for the same working or commit target", async () => {
+    let resolveDiff!: (value: WebGitDiffResult) => void;
+    let callCount = 0;
+    const api = createFakeApi({
+      diff: vi.fn((params) => {
+        callCount += 1;
+        if (callCount === 1 || callCount === 3) {
+          return Promise.resolve(makeDiff(params.path, params.scope));
+        }
+        return new Promise<WebGitDiffResult>((resolve) => {
+          resolveDiff = resolve;
+        });
+      }),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("reload-loading");
+
+    // Working-tree target evicted -> silent selectTarget enters diffLoading.
+    await store.selectTarget("reload-loading", {
+      scope: "head",
+      path: "src/app.ts",
+      repoRoot: "/repo",
+    });
+    expect(store.evictInactiveDiffs()).toBe(1);
+    expect(store.getSnapshot("reload-loading").diff).toBeUndefined();
+
+    const reloadWorking = store.selectTarget(
+      "reload-loading",
+      { scope: "head", path: "src/app.ts", repoRoot: "/repo" },
+      { silent: true },
+    );
+    expect(store.getSnapshot("reload-loading").diffLoading).toBe(true);
+    resolveDiff(makeDiff("src/app.ts", "head"));
+    await reloadWorking;
+    expect(store.getSnapshot("reload-loading").diffLoading).toBe(false);
+    expect(store.getSnapshot("reload-loading").diff).toBeDefined();
+
+    // Commit target evicted -> refreshStatus with refreshDiff enters diffLoading.
+    const commitTarget = {
+      scope: "commit" as const,
+      path: "src/app.ts",
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      repoRoot: "/repo",
+    };
+    await store.selectTarget("reload-loading", commitTarget);
+    expect(store.evictInactiveDiffs()).toBe(1);
+    const reloadCommit = store.refreshStatus("reload-loading", { silent: true, refreshDiff: true });
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("reload-loading").diffLoading).toBe(true);
+    });
+    resolveDiff(makeDiff("src/app.ts", "commit"));
+    await reloadCommit;
+    expect(store.getSnapshot("reload-loading").diffLoading).toBe(false);
+    expect(store.getSnapshot("reload-loading").diff).toBeDefined();
+    store.dispose();
+  });
 });

@@ -2,9 +2,8 @@
  * codexhost Web server entry point.
  *
  *   node --import tsx src/main.ts [--port 4400] [--host 127.0.0.1] [--data <dir>]
- *        [--adapters <dir>[,<dir>...]] [--harness <id>[,<id>...]]
+ *        [--adapters <dir>[,<dir>...]] [--harness <id>[,<id>...]] [--dev-web-ui <apps/web-ui>]
  *        [--token <value>] [--trusted-proxy <ip>[,<ip>...]] [--public-url <url>] [--relay <control-host>] [--no-auth]
- *        [--dev-web-ui <apps/web-ui>]
  *
  * `--dev-web-ui` (or `CODEXHOST_DEV_WEB_UI`) serves the Web UI from that source checkout instead of
  * the packed copy and pushes rebuilt bundles to open pages (used by `npm start web` / `npm start app`).

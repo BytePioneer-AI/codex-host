@@ -1122,7 +1122,7 @@ it("refuses to serve a cached shell whose entry asset is missing from ASSET_CACH
   );
 });
 
-it("protects active shell assets during MAX_ASSET_ENTRIES pruning and scopes 404 invalidation to required shell assets", async () => {
+it("protects active shell assets during MAX_ASSET_ENTRIES pruning and evicts SHELL_CACHE on 404 for required or lazy JS/CSS assets", async () => {
   let failNetwork = false;
   const missingUrls = new Set<string>();
 
@@ -1177,19 +1177,46 @@ it("protects active shell assets during MAX_ASSET_ENTRIES pruning and scopes 404
   });
   assert.equal(offlineAsset.response.status, 503);
 
-  // 404 on a retired lazy chunk NOT referenced by the current cached shell must preserve SHELL_CACHE.
+  // 404 on a non-JS/CSS asset NOT referenced by the current cached shell must preserve SHELL_CACHE.
   failNetwork = false;
-  missingUrls.add("https://host.example/web/assets/retired-lazy-chunk.js");
+  missingUrls.add("https://host.example/web/assets/missing-logo.png");
   assert.equal(f.buckets.has("codexhost-shell-v1"), true);
-  const retiredNotFound = await f.runFetch({
+  const missingImage = await f.runFetch({
     mode: "cors",
     method: "GET",
-    url: "https://host.example/web/assets/retired-lazy-chunk.js",
+    url: "https://host.example/web/assets/missing-logo.png",
   });
-  assert.equal(retiredNotFound.response.status, 404);
+  assert.equal(missingImage.response.status, 404);
   assert.equal(f.buckets.has("codexhost-shell-v1"), true);
 
+  // 404 on a retired lazy JS or CSS chunk under /assets/ must evict SHELL_CACHE so next open recovers.
+  for (const retiredUrl of [
+    "https://host.example/web/assets/retired-lazy-chunk.js",
+    "https://host.example/web/assets/retired-lazy-style.css",
+  ]) {
+    f.seedEntry(
+      "codexhost-shell-v1",
+      "https://host.example/web/",
+      shellHtmlForVersion("v1"),
+      "text/html; charset=utf-8",
+    );
+    missingUrls.add(retiredUrl);
+    const retiredNotFound = await f.runFetch({
+      mode: "cors",
+      method: "GET",
+      url: retiredUrl,
+    });
+    assert.equal(retiredNotFound.response.status, 404);
+    assert.equal(f.buckets.has("codexhost-shell-v1"), false, `Expected eviction for ${retiredUrl}`);
+  }
+
   // 404 on an asset required by the currently cached shell clears SHELL_CACHE so next open recovers.
+  f.seedEntry(
+    "codexhost-shell-v1",
+    "https://host.example/web/",
+    shellHtmlForVersion("v1"),
+    "text/html; charset=utf-8",
+  );
   assetsBucket.delete("https://host.example/web/assets/index-v1.js");
   missingUrls.add("https://host.example/web/assets/index-v1.js");
   const requiredNotFound = await f.runFetch({
@@ -1658,7 +1685,7 @@ it("preserves SHELL_CACHE and ASSET_CACHE on activate for remote HTTPS origins w
   assert.equal(buckets.has("codexhost-legacy-v0"), false);
 });
 
-it("refuses to cache 200 text/html SPA fallbacks as immutable assets and invalidates SHELL_CACHE when a required bundle returns HTML", async () => {
+it("refuses to cache 200 text/html SPA fallbacks as immutable assets and invalidates SHELL_CACHE when a required or lazy JS/CSS asset returns HTML", async () => {
   let htmlFallbackUrls = new Set<string>();
   let activeVersion = "v1";
 
@@ -1683,13 +1710,39 @@ it("refuses to cache 200 text/html SPA fallbacks as immutable assets and invalid
   assert.ok(assetsBucket);
   assert.equal(f.buckets.has("codexhost-shell-v1"), true);
 
-  // If a reverse proxy returns 200 text/html for an uncached lazy chunk, never poison ASSET_CACHE.
-  const lazyUrl = "https://host.example/web/assets/retired-lazy-chunk.js";
-  htmlFallbackUrls.add(lazyUrl);
-  const lazyRes = await f.runFetch({ mode: "cors", method: "GET", url: lazyUrl });
-  assert.equal(lazyRes.response.status, 200);
-  assert.equal(assetsBucket.has(lazyUrl), false);
+  // If a reverse proxy returns 200 text/html for an unreferenced non-JS/CSS asset, never poison ASSET_CACHE
+  // and keep SHELL_CACHE intact.
+  const imageUrl = "https://host.example/web/assets/missing-icon.svg";
+  htmlFallbackUrls.add(imageUrl);
+  const imageRes = await f.runFetch({ mode: "cors", method: "GET", url: imageUrl });
+  assert.equal(imageRes.response.status, 200);
+  assert.equal(assetsBucket.has(imageUrl), false);
   assert.equal(f.buckets.has("codexhost-shell-v1"), true);
+
+  // If a reverse proxy returns 200 text/html for an uncached lazy JS or CSS chunk, never poison ASSET_CACHE
+  // and evict SHELL_CACHE so the next launch fetches a matching shell.
+  for (const lazyUrl of [
+    "https://host.example/web/assets/retired-lazy-chunk.js",
+    "https://host.example/web/assets/retired-lazy-style.css",
+  ]) {
+    f.seedEntry(
+      "codexhost-shell-v1",
+      "https://host.example/web/",
+      shellHtmlForVersion("v1"),
+      "text/html; charset=utf-8",
+    );
+    htmlFallbackUrls.add(lazyUrl);
+    const lazyRes = await f.runFetch({ mode: "cors", method: "GET", url: lazyUrl });
+    assert.equal(lazyRes.response.status, 200);
+    assert.equal(assetsBucket.has(lazyUrl), false);
+    assert.equal(f.buckets.has("codexhost-shell-v1"), false, `Expected eviction for ${lazyUrl}`);
+  }
+  f.seedEntry(
+    "codexhost-shell-v1",
+    "https://host.example/web/",
+    shellHtmlForVersion("v1"),
+    "text/html; charset=utf-8",
+  );
 
   // If a candidate shell's entry bundle returns 200 text/html during revalidation, keep v1 intact.
   activeVersion = "v2";

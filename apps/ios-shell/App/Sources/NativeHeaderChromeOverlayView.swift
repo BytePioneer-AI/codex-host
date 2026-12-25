@@ -89,23 +89,24 @@ struct NativeHeaderChromeOverlayView: View {
 
     @ViewBuilder
     private func controlsLayer(useLiquidGlass: Bool) -> some View {
+        // Hidden controls leave the hierarchy instead of fading to opacity 0: Liquid Glass
+        // inside a GlassEffectContainer is composited by the container and keeps drawing
+        // through an `.opacity(0)` on the child, which left the buttons floating over the
+        // phone drawer and the Settings sheet.
         ZStack(alignment: .topLeading) {
-            if let leading = model.renderedLeading {
+            if model.isVisible, let leading = model.renderedLeading {
                 leadingControl(leading, useLiquidGlass: useLiquidGlass)
-                    .opacity(model.isVisible ? 1.0 : 0.0)
-                    .scaleEffect(model.isVisible ? 1.0 : 0.95)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.isVisible)
                     .position(x: leading.rect.midX, y: leading.rect.midY)
+                    .transition(.opacity)
             }
 
-            if let trailing = model.renderedTrailing {
+            if model.isVisible, let trailing = model.renderedTrailing {
                 trailingControl(trailing, useLiquidGlass: useLiquidGlass)
-                    .opacity(model.isVisible ? 1.0 : 0.0)
-                    .scaleEffect(model.isVisible ? 1.0 : 0.95)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.isVisible)
                     .position(x: trailing.rect.midX, y: trailing.rect.midY)
+                    .transition(.opacity)
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.isVisible)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 

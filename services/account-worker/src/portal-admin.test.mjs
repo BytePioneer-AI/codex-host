@@ -212,6 +212,15 @@ test("/account renders widescreen zero-script portal with devices, sync modules,
   assert.equal(meAfterKick.status, 401);
   assert.equal((await meAfterKick.json()).error, "session_revoked");
 
+  // Root path redirects unauthenticated visitors to /login and signed-in users to /account
+  const rootAnon = await harness.req("/");
+  assert.equal(rootAnon.status, 302);
+  assert.equal(rootAnon.headers.get("location"), "/login");
+
+  const rootAuth = await harness.req("/?lang=zh", { headers: { cookie: alice.cookie } });
+  assert.equal(rootAuth.status, 302);
+  assert.equal(rootAuth.headers.get("location"), "/account?lang=zh");
+
   // Issue another session, then test POST /account/logout-all
   const tokens2 = await issueDeviceTokens(harness, alice.cookie, "Workstation");
   const logoutAllRes = await harness.req("/account/logout-all", {

@@ -48,6 +48,22 @@ export async function handleHostedPageRoute({
   keyInfo,
   nowMs,
 }) {
+  if (pathname === "/") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET, HEAD" });
+    }
+    const langParam = url.searchParams.get("lang");
+    const langSuffix = langParam ? `?lang=${encodeURIComponent(resolveLang(request, url))}` : "";
+    const sessionState = await readWebSessionState(request, { env, db, keyInfo, nowMs });
+    if (sessionState?.disabled) {
+      return renderDisabledAccountResponse({ url, lang: resolveLang(request, url) });
+    }
+    if (sessionState) {
+      return redirectResponse(`/account${langSuffix}`);
+    }
+    return redirectResponse(`/login${langSuffix}`);
+  }
+
   if (pathname === "/login") {
     if (request.method !== "GET") {
       return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" });

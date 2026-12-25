@@ -175,8 +175,8 @@
   border-radius: 18px;
   corner-shape: round;
   background: var(--orb-glass-bg);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: var(--dsh-backdrop-override, blur(18px) saturate(140%));
+  backdrop-filter: var(--dsh-backdrop-override, blur(18px) saturate(140%));
   box-shadow: var(--orb-glass-shadow);
   color: var(--dsw-alias-label-primary);
   font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
@@ -676,7 +676,8 @@
 }
 
 .iconAction[data-spinning="true"] svg {
-  animation: orb-spin 900ms linear infinite;
+  animation: orb-spin 900ms steps(8, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes orb-spin {
@@ -1007,6 +1008,7 @@
   .orbValueSlot,
   .overflowRow,
   .iconAction,
+  .iconAction[data-spinning="true"] svg,
   .linkAction,
   .muteAction {
     transition: none;

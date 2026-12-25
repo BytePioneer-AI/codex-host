@@ -733,6 +733,7 @@ final class SessionWebViewController: UIViewController {
         webView.scrollView.alwaysBounceVertical = false
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.delegate = self
+        WebViewKeyboardAccessory.hide(in: webView)
 
         webContainer.addSubview(webView)
         NSLayoutConstraint.activate([

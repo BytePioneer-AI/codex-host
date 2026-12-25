@@ -529,6 +529,106 @@ describe("MenuSubmenu", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("reopens a collapsed component submenu and focuses its first row on ArrowRight", async () => {
+    await renderMenu(
+      createElement(
+        MenuSubmenu,
+        { label: "Open with" },
+        createElement(Row, { key: "a" }, "First"),
+        createElement(Row, { key: "b" }, "Second"),
+      ),
+    );
+    const parent = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    const press = async (key: string) => {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+      });
+    };
+    await act(async () => {
+      parent.focus();
+    });
+    await press("ArrowRight");
+    expect(document.activeElement?.textContent).toBe("First");
+
+    // ArrowLeft closes the submenu; ArrowRight must reopen it before entering.
+    await press("ArrowLeft");
+    expect(parent.getAttribute("aria-expanded")).toBe("false");
+    expect(cardHidden()).toBe(true);
+    await press("ArrowRight");
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    expect(cardHidden()).toBe(false);
+    expect(document.activeElement?.textContent).toBe("First");
+
+    // Escape also returns to the parent closed; ArrowRight reopens again.
+    await press("Escape");
+    expect(parent.getAttribute("aria-expanded")).toBe("false");
+    expect(cardHidden()).toBe(true);
+    expect(document.activeElement).toBe(parent);
+    await press("ArrowRight");
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    expect(cardHidden()).toBe(false);
+    expect(document.activeElement?.textContent).toBe("First");
+  });
+
+  it("reopens a component submenu during its exit animation on ArrowRight", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+    try {
+      await renderMenu(
+        createElement(
+          MenuSubmenu,
+          { label: "Move to" },
+          createElement(Row, { key: "a" }, "First"),
+          createElement(Row, { key: "b" }, "Second"),
+        ),
+      );
+      const parent = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+      const press = async (key: string) => {
+        await act(async () => {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          );
+        });
+      };
+      await act(async () => {
+        parent.click();
+      });
+      await press("ArrowLeft");
+      expect(parent.getAttribute("aria-expanded")).toBe("true"); // no focus in card, stays open
+      await act(async () => {
+        parent.focus();
+      });
+      await press("ArrowRight");
+      expect(document.activeElement?.textContent).toBe("First");
+      await press("ArrowLeft");
+      expect(parent.getAttribute("aria-expanded")).toBe("false");
+      expect(cardElement()?.getAttribute("data-leaving")).toBe("true");
+      await press("ArrowRight");
+      expect(parent.getAttribute("aria-expanded")).toBe("true");
+      expect(cardHidden()).toBe(false);
+      expect(document.activeElement?.textContent).toBe("First");
+      await act(async () => {
+        vi.advanceTimersByTime(130);
+      });
+      expect(cardHidden()).toBe(false);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
+
   it("still opens a submenu when ArrowDown walks onto its parent row", async () => {
     await renderItemsMenu([
       { id: "plain", label: "Plain" },

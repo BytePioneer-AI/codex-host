@@ -183,14 +183,15 @@ export function MenuSubmenu({
   }, [mode, registerComponentSubmenu]);
 
   // Keyboard entry (ArrowRight on the parent row): focus the first enabled row
-  // once the card has mounted.
+  // once the card is open, visible, and placed (placement resolves after the
+  // first open commit, so wait for it before focusing).
   useLayoutEffect(() => {
-    if (!open || phoneView) return;
+    if (!open || phoneView || placement === null) return;
     const request = contextRef.current?.focusRequestRef;
     if (request?.current !== id) return;
     request.current = null;
     cardRef.current?.querySelector<HTMLButtonElement>(ENABLED_SUBMENU_ITEM_SELECTOR)?.focus();
-  }, [open, phoneView, mode, id]);
+  }, [open, phoneView, mode, id, placement]);
 
   // Viewport collision resolution before paint while the card is mounted.
   useLayoutEffect(() => {

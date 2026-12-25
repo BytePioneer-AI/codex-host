@@ -210,13 +210,13 @@ function DataMenuSubmenu({
   const { mounted, leaving } = usePresenceExit(open && !phoneView, SUBMENU_EXIT_MS);
   const show = phoneView ? open : mounted;
   // Keyboard entry (ArrowRight on the parent row): focus the first enabled row
-  // once the card has mounted.
+  // once the card is open (also handles reopening during the exit animation).
   useLayoutEffect(() => {
-    if (!show || phoneView) return;
+    if (!open || !show || phoneView) return;
     if (focusRequestRef.current !== id) return;
     focusRequestRef.current = null;
     surfaceRef.current?.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR)?.focus();
-  }, [show, phoneView, id, focusRequestRef]);
+  }, [open, show, phoneView, id, focusRequestRef]);
   if (!show) return null;
 
   return (
@@ -817,14 +817,27 @@ export function Menu({
         const submenuId = wrapper?.getAttribute("data-menu-submenu-id") ?? null;
         if (submenuId === null) return;
         e.preventDefault();
-        const card = wrapper?.querySelector<HTMLElement>("[data-menu-submenu-card]");
-        const first = card?.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR) ?? null;
-        if (first !== null) {
-          focusWithoutRing(first);
-          return;
+        // A component submenu card stays mounted while collapsed, so check the
+        // real expanded state instead of treating any DOM row as enterable.
+        const expanded = openSubmenuIdRef.current === submenuId;
+        const card = wrapper?.querySelector<HTMLElement>("[data-menu-submenu-card]") ?? null;
+        const cardVisible =
+          expanded &&
+          card !== null &&
+          card.getAttribute("data-menu-submenu-collapsed") === null &&
+          card.getAttribute("data-leaving") === null &&
+          card.style.visibility !== "hidden";
+        if (cardVisible) {
+          const first = card.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR);
+          if (first !== null) {
+            focusWithoutRing(first);
+            return;
+          }
         }
+        // Open first; the card consumes the focus request once it is visible
+        // (after placement resolves for a component card, or on mount for data).
         focusRequestRef.current = submenuId;
-        setOpenSubmenuId(submenuId);
+        if (!expanded) setOpenSubmenuId(submenuId);
         return;
       }
       // Arrows walk the list whether or not the menu focused its first item on

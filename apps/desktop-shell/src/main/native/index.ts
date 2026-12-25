@@ -15,6 +15,10 @@ import {
 } from "../../shared/contracts.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
 import {
+  createSidebarCookieImportController,
+  type SidebarCookieImportController,
+} from "./cookie-import/index.js";
+import {
   createDownloadController,
   defaultDownloadsDirResolver,
   type DownloadController,
@@ -33,6 +37,7 @@ import {
   type NotificationRecord,
 } from "./notifications.js";
 import {
+  SIDEBAR_BROWSER_PARTITION,
   createSidebarBrowserController,
   type SidebarBrowserController,
 } from "./sidebar-browser.js";
@@ -42,6 +47,7 @@ import {
   type TrayAndMenuController,
 } from "./tray-menu.js";
 
+export * from "./cookie-import/index.js";
 export * from "./downloads.js";
 export * from "./fonts.js";
 export * from "./macos-bridge.js";
@@ -77,6 +83,7 @@ export interface NativeCapabilitiesDeps {
 
 export interface NativeCapabilities {
   readonly sidebar: SidebarBrowserController;
+  readonly cookieImport: SidebarCookieImportController;
   readonly downloads: DownloadController;
   readonly notifications: NotificationController;
   readonly trayMenu: TrayAndMenuController;
@@ -291,6 +298,10 @@ export function createNativeCapabilities(
     openExternal: (url) => electron.shell.openExternal(url),
   });
 
+  const cookieImport = createSidebarCookieImportController(ctx, {
+    getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+  });
+
   const downloads = createDownloadController(ctx, {
     getDownloadsDir: defaultDownloadsDirResolver((name) => electron.app.getPath(name)),
     showItemInFolder: (filePath) => electron.shell.showItemInFolder(filePath),
@@ -325,6 +336,7 @@ export function createNativeCapabilities(
 
   return {
     sidebar,
+    cookieImport,
     downloads,
     notifications,
     trayMenu,
@@ -333,6 +345,8 @@ export function createNativeCapabilities(
     listSystemFonts,
     dispose() {
       sidebar.closeAll();
+      cookieImport.cleanupSync?.();
+      void cookieImport.cancel();
       downloads.cancelAll();
       notifications.dispose();
       trayMenu.dispose();

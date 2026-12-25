@@ -805,6 +805,29 @@ export function installMainWorldBridge(
                 sidebarListeners.delete(listener);
               };
             },
+            cookieImport: Object.freeze({
+              listSources: () => invoke("sidebar_browser_import_list_sources"),
+              listSites: (browserId: string, profileId: string) =>
+                invoke("sidebar_browser_import_list_sites", {
+                  browserId: String(browserId ?? ""),
+                  profileId: String(profileId ?? ""),
+                }),
+              importSites: (browserId: string, profileId: string, sites: readonly string[]) =>
+                invoke("sidebar_browser_import_run", {
+                  browserId: String(browserId ?? ""),
+                  profileId: String(profileId ?? ""),
+                  sites: Array.isArray(sites) ? sites.map((s) => String(s ?? "")) : [],
+                }),
+              cancel: () => invoke("sidebar_browser_import_cancel"),
+              listImported: () => invoke("sidebar_browser_import_manage", { action: "list" }),
+              removeImportedSite: (site: string) =>
+                invoke("sidebar_browser_import_manage", {
+                  action: "remove",
+                  site: String(site ?? ""),
+                }),
+              findOffer: (url: string) =>
+                invoke("sidebar_browser_import_find_offer", { url: String(url ?? "") }),
+            }),
           }),
         });
       }

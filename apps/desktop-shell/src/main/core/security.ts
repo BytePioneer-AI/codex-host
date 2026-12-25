@@ -107,6 +107,12 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   sidebar_browser_set_bounds: HOME_WEB_MAIN_ONLY,
   sidebar_browser_nav_action: HOME_WEB_MAIN_ONLY,
   sidebar_browser_close: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_import_list_sources: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_import_list_sites: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_import_run: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_import_cancel: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_import_manage: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_import_find_offer: HOME_WEB_MAIN_ONLY,
   list_system_fonts: HOME_WEB_MAIN_ONLY,
 };
 

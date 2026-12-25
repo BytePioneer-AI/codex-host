@@ -51,31 +51,57 @@
 
 .addressBox {
   position: relative;
-  flex: 1 1 auto;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
   min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  container-type: inline-size;
+  background: var(--dsw-alias-bg-layer-1);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.addressBox:has(.addressUnknown) {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.addressBox:has(.address:focus) {
+  background: var(--dsw-alias-bg-layer-1);
+  outline: 1px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
 }
 
 .address {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
-  height: 28px;
+  height: 100%;
   box-sizing: border-box;
-  padding: 0 34px 0 9px;
+  padding: 0 8px 0 9px;
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xxs-12);
-  background: var(--dsw-alias-bg-layer-1);
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  border: 0;
   border-radius: var(--dsw-radius-sm);
+  outline: none;
+}
+
+.address:focus {
+  padding-right: 30px;
 }
 
 .addressGo {
   position: absolute;
   top: 0;
   right: 0;
+  height: 100%;
   visibility: hidden;
   opacity: 0;
 }
 
-.addressBox:focus-within .addressGo {
+.addressBox:has(.address:focus, .addressGo:focus, .addressGo:active) .addressGo {
   visibility: visible;
   opacity: 1;
 }
@@ -85,17 +111,15 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 
   color: var(--dsw-alias-label-tertiary);
-  background: var(--dsw-alias-bg-layer-2);
 }
 
 .addressUnknown:focus {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-1);
 }
 
 .addressChanged {
   position: absolute;
-  top: 6px;
+  top: 5px;
   right: 8px;
   padding-left: 8px;
   color: var(--dsw-alias-label-tertiary);
@@ -105,14 +129,91 @@
   background: var(--dsw-alias-bg-layer-2);
 }
 
-.addressBox:focus-within .addressChanged {
+.addressBox:has(.address:focus, .addressGo:focus, .addressGo:active) .addressChanged {
   visibility: hidden;
   opacity: 0;
 }
 
-.address:focus {
-  outline: 1px solid var(--dsw-alias-state-business-primary);
-  outline-offset: -1px;
+.signInChipWrap {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-right: 3px;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.addressBox:has(.address:focus, .addressGo:focus, .addressGo:active) .signInChipWrap {
+  position: absolute;
+  right: 3px;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.signInChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  color: var(--dsw-alias-button-tinted-label);
+  font: var(--dsw-font-xxxs-strong-11);
+  background: var(--dsw-alias-button-tinted-fill);
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  animation: signInChipEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+@keyframes signInChipEnter {
+  from {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.signInChip:hover {
+  background: var(--dsw-alias-button-tinted-hover);
+}
+
+.signInChip:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.signInChip:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.signInChipIcon {
+  flex: 0 0 auto;
+  color: currentColor;
+}
+
+.signInChipLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 319px) {
+  .signInChip {
+    justify-content: center;
+    width: 22px;
+    padding: 0;
+  }
+
+  .signInChipLabel {
+    display: none;
+  }
 }
 
 .frame {
@@ -204,13 +305,175 @@
 .start {
   display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  gap: 14px;
   align-items: center;
   justify-content: center;
+  min-width: 0;
   min-height: 0;
   padding: 24px;
   color: var(--dsw-alias-label-tertiary);
   font: var(--dsw-font-xs-13);
   text-align: center;
+}
+
+.startHeroIcon {
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.72;
+}
+
+.startHeroText {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 292px;
+}
+
+.startTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  /* ui-style-allow: optical 15px empty-state hero title between 14px and 16px */
+  font-size: 15px;
+  line-height: 1.35;
+  font-weight: 600;
+}
+
+.startHint {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+  line-height: 1.55;
+}
+
+.startText {
+  margin: 0;
+}
+
+.emptyOfferWrap {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 4px;
+  pointer-events: auto;
+}
+
+.offerCard {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 320px);
+  padding: 12px 12px 12px 14px;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0;
+  border-radius: var(--dsw-alias-settings-card-radius);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2),
+    var(--dsw-elevation-soft);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.offerCard:hover {
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    var(--dsw-elevation-panel);
+  transform: translateY(-1px);
+}
+
+.offerCard:active {
+  box-shadow: var(--dsw-elevation-stroke), var(--dsw-control-shadow-active);
+  transform: translateY(0) scale(var(--dsw-press-scale));
+}
+
+.offerCard:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.offerIconSlot {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.offerCopy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.offerTitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.offerDesc {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.offerArrow {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  transition:
+    transform var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.offerCard:hover .offerArrow {
+  color: var(--dsw-alias-label-secondary);
+  transform: translateX(2px);
+}
+
+.emptyOfferBtn {
+  max-width: 100%;
+  border-radius: var(--dsw-radius-pill);
+  font-variant-numeric: tabular-nums;
+}
+
+.emptyOfferBtnText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signInChipWrap,
+  .signInChip,
+  .offerCard,
+  .offerArrow {
+    animation: none;
+    transition: none;
+  }
+
+  .offerCard:hover,
+  .offerCard:active,
+  .offerCard:hover .offerArrow {
+    transform: none;
+  }
 }
 
 .failure {

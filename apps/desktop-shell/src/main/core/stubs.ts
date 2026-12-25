@@ -4,6 +4,7 @@ import type {
   NativeNotificationController,
   NativeOcclusionBridge,
   NativeSidebarController,
+  NativeSidebarCookieImportController,
   NativeTrayAndMenuController,
   NotificationMode,
   NotificationPermissionState,
@@ -36,6 +37,38 @@ export function createFallbackSidebarController(): NativeSidebarController {
     },
     setZoomFactor() {
       // no-op
+    },
+  };
+}
+
+export function createFallbackSidebarCookieImportController(): NativeSidebarCookieImportController {
+  return {
+    async listSources() {
+      const platform =
+        process.platform === "darwin" ||
+        process.platform === "win32" ||
+        process.platform === "linux"
+          ? process.platform
+          : "other";
+      return { platform, sources: [] };
+    },
+    async listSites() {
+      throw new Error("Sidebar browser cookie import is not available in this build");
+    },
+    async importSites() {
+      throw new Error("Sidebar browser cookie import is not available in this build");
+    },
+    async cancel() {
+      // no-op
+    },
+    async listImported() {
+      return [];
+    },
+    async removeImportedSite() {
+      return [];
+    },
+    async findOffer() {
+      return null;
     },
   };
 }

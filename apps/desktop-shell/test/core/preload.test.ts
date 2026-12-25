@@ -159,6 +159,9 @@ describe("preload main-world bridge contract", () => {
     expect(win.__codexhostNotifications).toBeUndefined();
     expect(win.__codexhostDownloads).toBeUndefined();
     expect(win.__DSH_HOST_PATHS__).toBeUndefined();
+    expect(
+      (win.__codexhostShell as { sidebarBrowser?: unknown } | undefined)?.sidebarBrowser,
+    ).toBeUndefined();
 
     expect(dom.window.document.documentElement.hasAttribute("data-codexhost-shell")).toBe(true);
     expect(dom.window.document.documentElement.hasAttribute("data-windows-titlebar")).toBe(true);
@@ -201,6 +204,54 @@ describe("preload main-world bridge contract", () => {
     expect(typeof win.__codexhostSetDraftInMemory).toBe("function");
     expect(win.__DSH_HOST_PATHS__).toBeDefined();
     expect((win.__codexhostShell as { sidebarBrowser?: unknown })?.sidebarBrowser).toBeDefined();
+    const cookieImport = (
+      win.__codexhostShell as {
+        sidebarBrowser?: {
+          cookieImport?: {
+            listSources: () => Promise<unknown>;
+            listSites: (browserId: string, profileId: string) => Promise<unknown>;
+            importSites: (
+              browserId: string,
+              profileId: string,
+              sites: readonly string[],
+            ) => Promise<unknown>;
+            cancel: () => Promise<unknown>;
+            listImported: () => Promise<unknown>;
+            removeImportedSite: (site: string) => Promise<unknown>;
+            findOffer: (url: string) => Promise<unknown>;
+          };
+        };
+      }
+    )?.sidebarBrowser?.cookieImport;
+    expect(cookieImport).toBeDefined();
+    expect(Object.isFrozen(cookieImport)).toBe(true);
+    await cookieImport!.listSources();
+    await cookieImport!.listSites("chrome", "Default");
+    await cookieImport!.importSites("chrome", "Default", ["github.com"]);
+    await cookieImport!.cancel();
+    await cookieImport!.listImported();
+    await cookieImport!.removeImportedSite("github.com");
+    await cookieImport!.findOffer("https://github.com/login");
+    expect(
+      fake.invokeCalls.filter((call) => call.command.startsWith("sidebar_browser_import_")),
+    ).toEqual([
+      { command: "sidebar_browser_import_list_sources", args: undefined },
+      {
+        command: "sidebar_browser_import_list_sites",
+        args: { browserId: "chrome", profileId: "Default" },
+      },
+      {
+        command: "sidebar_browser_import_run",
+        args: { browserId: "chrome", profileId: "Default", sites: ["github.com"] },
+      },
+      { command: "sidebar_browser_import_cancel", args: undefined },
+      { command: "sidebar_browser_import_manage", args: { action: "list" } },
+      { command: "sidebar_browser_import_manage", args: { action: "remove", site: "github.com" } },
+      {
+        command: "sidebar_browser_import_find_offer",
+        args: { url: "https://github.com/login" },
+      },
+    ]);
     expect(dom.window.document.documentElement.getAttribute("data-platform")).toBe("darwin");
 
     // No ipcRenderer or Node leakage

@@ -6,6 +6,7 @@ import type {
   NativeNotificationController,
   NativeOcclusionBridge,
   NativeSidebarController,
+  NativeSidebarCookieImportController,
   NativeTrayAndMenuController,
   ShellCoreHostContext,
 } from "../../shared/contracts.js";
@@ -105,6 +106,7 @@ export interface ShellWindowLookup {
  */
 export interface NativeCapabilities {
   sidebar?: NativeSidebarController;
+  cookieImport?: NativeSidebarCookieImportController;
   downloads?: NativeDownloadController & {
     attachSessionFallback?: (
       session: Session,

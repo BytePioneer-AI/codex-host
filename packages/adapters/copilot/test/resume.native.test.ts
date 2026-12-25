@@ -23,7 +23,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
         corrupt = randomUUID();
       const directory = path.join(root(), corrupt),
         journal = path.join(directory, "events.jsonl");
-      const client = createCopilotClient({ cwd: process.cwd(), environment: process.env });
+      const client = await createCopilotClient({ cwd: process.cwd(), environment: process.env });
       await mkdir(directory);
       const invalid = "{invalid test journal\n";
       await writeFile(journal, invalid);
@@ -82,7 +82,10 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
       );
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
-          const client = createCopilotClient({ cwd: process.cwd(), environment: process.env });
+          const client = await createCopilotClient({
+            cwd: process.cwd(),
+            environment: process.env,
+          });
           try {
             await client.start();
             const session = await client.resumeSession(id, resumeConfig);

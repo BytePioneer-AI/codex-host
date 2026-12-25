@@ -6,6 +6,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  buildDesktopShellRuntimeManifest,
+  loadElectronRuntimeConfig,
+} from "../../scripts/release/electron-runtime.mjs";
+import {
   expectedPayloadPaths,
   npmReleaseCommand,
   numericPackageVersion,
@@ -15,8 +19,12 @@ import {
   releaseBuildCommands,
   validatePayload,
 } from "../../scripts/release/prepare-payload.mjs";
+import {
+  stageDesktopShellAssets,
+  stageDesktopShellFromCheckout,
+} from "../../scripts/release/shared-js.mjs";
 import { linuxGlibcCargoArguments } from "../../scripts/release/linux-glibc.mjs";
-import { releaseTarget } from "../../scripts/release/targets.mjs";
+import { hostReleaseTarget, releaseTarget } from "../../scripts/release/targets.mjs";
 
 async function temporaryDirectory() {
   return mkdtemp(path.join(os.tmpdir(), "codexhost-payload-"));
@@ -59,7 +67,7 @@ describe("release Payload", () => {
       "C:\\node\\node.exe",
       "C:\\node\\node.exe",
       "cargo",
-      "cargo",
+      "C:\\node\\node.exe",
     ]);
     expect(commands[0].args).toEqual(["C:\\node\\npm-cli.js", "run", "build:typescript"]);
     expect(commands[2].args).toContain("aarch64-pc-windows-msvc");
@@ -67,10 +75,8 @@ describe("release Payload", () => {
     expect(commands[2].args).toContain("codexhost-shim");
     expect(commands[2].args).toContain("codexhost-updater");
     expect(commands[2].args).toContain("codexhost-screenshot");
-    expect(commands[3].args).toContain("apps/desktop-shell/src-tauri/Cargo.toml");
-    expect(commands[3].args).toContain("--release");
-    expect(commands[3].args).toContain("--locked");
-    expect(commands[3].args).toContain("aarch64-pc-windows-msvc");
+    expect(commands[3].label).toBe("Desktop shell JS build");
+    expect(commands[3].args).toEqual(["apps/desktop-shell/scripts/build.mjs", "--js-only"]);
     expect(() => npmReleaseCommand(["--version"], "win32", {})).toThrow("npm_execpath");
 
     const linux = releaseBuildCommands(releaseTarget("linux-x64"), "linux");
@@ -141,10 +147,24 @@ describe("release Payload", () => {
       expect(paths).toContain("libexec/CodexHost.app/Contents/Info.plist");
       expect(paths).toContain("libexec/CodexHost.app/Contents/MacOS/CodexHost");
       expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/AppIcon.icns");
+      expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/app/bootstrap.cjs");
+      expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/app/shell/main.cjs");
+      expect(paths).toContain(
+        "libexec/CodexHost.app/Contents/Resources/app/shell/shell-version.json",
+      );
       expect(paths).toContain("libexec/CodexHost.app/Contents/_CodeSignature/CodeResources");
       expect(paths).not.toContain("libexec/codexhost-shell");
       expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
-        "libexec/codexhost-shell.exe",
+        "libexec/codexhost-shell/codexhost-shell.exe",
+      );
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-shell/resources/app/bootstrap.cjs",
+      );
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-shell/resources/app/shell/main.cjs",
+      );
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-shell/resources/app/shell/shell-version.json",
       );
       const linuxPaths = expectedPayloadPaths(releaseTarget("linux-arm64"));
       expect(linuxPaths).toContain("runtime/node");
@@ -168,6 +188,21 @@ describe("release Payload", () => {
         validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
       ).rejects.toThrow("non-allowlist");
       await rm(wrongPty);
+      const hostEntry = path.join(root, "app/host-runtime.mjs");
+      const hostChunk = "app/host-chunk-ABCD1234.mjs";
+      await writeFile(hostEntry, 'await import("./host-chunk-ABCD1234.mjs");');
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("Missing Host chunk");
+      await writeFile(path.join(root, hostChunk), "export {};");
+      expect(await validatePayload({ payloadRoot: root, target, root: "/repo/source" })).toContain(
+        hostChunk,
+      );
+      await writeFile(hostEntry, "export {};");
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("Unreferenced Host chunks");
+      await rm(path.join(root, hostChunk));
       const claudeEntry = path.join(root, "app/plugins/claude-code/plugin.mjs");
       const originalClaudeEntry = await readFile(claudeEntry, "utf8");
       const sharedChunk = path.join(root, "app/plugins/_shared/chunk-ABCD1234.mjs");
@@ -220,11 +255,50 @@ describe("release Payload", () => {
     }
   });
 
-  it("rejects symbolic links and repository source paths", async () => {
+  it("allows valid relative symlinks inside macOS CodexHost.app while rejecting escapes, absolute links, and symlinks elsewhere", async () => {
     const root = await temporaryDirectory();
     const target = releaseTarget("macos-arm64");
     try {
       await createPayload(root, target);
+
+      // Valid internal relative symlink inside libexec/CodexHost.app/** (Electron .framework layout)
+      const fwDir = path.join(
+        root,
+        "libexec/CodexHost.app/Contents/Frameworks/Electron Framework.framework",
+      );
+      await mkdir(path.join(fwDir, "Versions", "A"), { recursive: true });
+      await writeFile(path.join(fwDir, "Versions", "A", "Electron Framework"), "fw");
+      await symlink("A", path.join(fwDir, "Versions", "Current"));
+      await symlink("Versions/Current/Electron Framework", path.join(fwDir, "Electron Framework"));
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).resolves.toContain("libexec/CodexHost.app/Contents/MacOS/CodexHost");
+
+      // Absolute symlink inside CodexHost.app -> MUST fail
+      const absLink = path.join(fwDir, "abs-link");
+      await symlink(path.join(fwDir, "Versions", "A", "Electron Framework"), absLink);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("absolute symbolic link");
+      await rm(absLink);
+
+      // Escaping relative symlink inside CodexHost.app -> MUST fail
+      const escapeLink = path.join(fwDir, "escape-link");
+      await symlink("../../../../../app/host-runtime.mjs", escapeLink);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("escapes libexec/CodexHost.app");
+      await rm(escapeLink);
+
+      // Broken relative symlink inside CodexHost.app -> MUST fail
+      const brokenLink = path.join(fwDir, "broken-link");
+      await symlink("Versions/A/DoesNotExist", brokenLink);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("broken symbolic link");
+      await rm(brokenLink);
+
+      // Symlink anywhere outside CodexHost.app -> MUST fail
       await rm(path.join(root, "app/renderer-extension.js"));
       await symlink(
         path.join(root, "app/host-runtime.mjs"),
@@ -321,4 +395,144 @@ describe("release Payload", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("writes shell-version.json alongside main.cjs without mutating skeleton package.json", async () => {
+    const work = await temporaryDirectory();
+    try {
+      const fakeRepo = path.join(work, "repo");
+      for (const relative of [
+        "apps/desktop-shell/dist/main/main.cjs",
+        "apps/desktop-shell/dist/preload/main-preload.cjs",
+        "apps/desktop-shell/dist/preload/extension-window-preload.cjs",
+        "apps/desktop-shell/ui/loading.html",
+        "apps/desktop-shell/ui/onboarding.html",
+        "apps/desktop-shell/icons/AppIcon.icns",
+        "apps/desktop-shell/icons/dock.png",
+        "apps/desktop-shell/icons/icon.ico",
+        "apps/desktop-shell/icons/tray-macos.png",
+        "apps/desktop-shell/icons/tray.png",
+      ]) {
+        const absolute = path.join(fakeRepo, ...relative.split("/"));
+        await mkdir(path.dirname(absolute), { recursive: true });
+        await writeFile(absolute, `fixture:${relative}\n`);
+      }
+
+      // Simulate both macOS and Windows skeleton layouts keeping skeleton version 45.8.2-1 in package.json.
+      for (const appRoot of [
+        path.join(work, "mac", "libexec/CodexHost.app/Contents/Resources/app"),
+        path.join(work, "win", "libexec/codexhost-shell/resources/app"),
+      ]) {
+        await mkdir(appRoot, { recursive: true });
+        await writeFile(
+          path.join(appRoot, "package.json"),
+          `${JSON.stringify({ name: "codexhost-desktop-shell", version: "45.8.2-1" }, null, 2)}\n`,
+        );
+        const shellDir = path.join(appRoot, "shell");
+        await stageDesktopShellFromCheckout({
+          repositoryRoot: fakeRepo,
+          destinationDir: shellDir,
+          includeRuntimeInstaller: false,
+          appVersion: "0.57.0",
+        });
+        expect(
+          JSON.parse(await readFile(path.join(shellDir, "shell-version.json"), "utf8")),
+        ).toEqual({
+          appVersion: "0.57.0",
+        });
+        expect(JSON.parse(await readFile(path.join(appRoot, "package.json"), "utf8")).version).toBe(
+          "45.8.2-1",
+        );
+      }
+
+      // Re-staging via stageDesktopShellAssets with a new appVersion updates shell-version.json cleanly.
+      const restagedDir = path.join(work, "restaged");
+      await stageDesktopShellAssets({
+        sourceDir: path.join(work, "mac", "libexec/CodexHost.app/Contents/Resources/app/shell"),
+        destinationDir: restagedDir,
+        appVersion: "0.58.1",
+      });
+      expect(
+        JSON.parse(await readFile(path.join(restagedDir, "shell-version.json"), "utf8")),
+      ).toEqual({ appVersion: "0.58.1" });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "linux")(
+    "enforces pinned Electron runtime manifest integrity during payload preparation",
+    async () => {
+      const work = await temporaryDirectory();
+      const target = hostReleaseTarget();
+      const baseConfig = loadElectronRuntimeConfig();
+      const targetKey =
+        target.hostPlatform === "darwin"
+          ? `darwin-${target.installerArchitecture}`
+          : `win32-${target.installerArchitecture}`;
+      try {
+        const fakeRepo = path.join(work, "repo");
+        await mkdir(path.join(fakeRepo, "target", target.rustTarget, "release"), {
+          recursive: true,
+        });
+        await writeFile(
+          path.join(fakeRepo, "package.json"),
+          `${JSON.stringify({ name: "codexhost", version: "0.57.0" }, null, 2)}\n`,
+        );
+        for (const bin of [
+          `codexhost${target.executableSuffix}`,
+          `codexhost-shim${target.executableSuffix}`,
+          `codexhost-updater${target.executableSuffix}`,
+          ...(target.hostPlatform === "win32"
+            ? ["codexhost-start.exe", "codexhost-node-repl.exe", "codexhost-screenshot.exe"]
+            : []),
+        ]) {
+          await writeFile(path.join(fakeRepo, "target", target.rustTarget, "release", bin), "bin");
+        }
+
+        const runtimeDir = path.join(work, "runtime");
+        await mkdir(runtimeDir, { recursive: true });
+        const downloadedManifest = buildDesktopShellRuntimeManifest(targetKey, {
+          config: baseConfig,
+          size: 54321,
+          sha256: "b".repeat(64),
+          requireIntegrity: true,
+        });
+        await writeFile(
+          path.join(runtimeDir, "desktop-shell-runtime.json"),
+          `${JSON.stringify(downloadedManifest, null, 2)}\n`,
+        );
+
+        const pinnedConfig = structuredClone(baseConfig);
+        pinnedConfig.targets[targetKey].size = 54321;
+        pinnedConfig.targets[targetKey].sha256 = "a".repeat(64);
+        await expect(
+          prepareReleasePayload({
+            target,
+            root: fakeRepo,
+            skipBuild: true,
+            electronRuntimeDir: runtimeDir,
+            requireRuntimeIntegrity: true,
+            electronRuntimeConfig: pinnedConfig,
+          }),
+        ).rejects.toThrow("sha256 mismatch");
+
+        const unpinnedConfig = structuredClone(baseConfig);
+        unpinnedConfig.targets[targetKey].size = 0;
+        unpinnedConfig.targets[targetKey].sha256 = "";
+        await expect(
+          prepareReleasePayload({
+            target,
+            root: fakeRepo,
+            skipBuild: true,
+            electronRuntimeDir: runtimeDir,
+            requireRuntimeIntegrity: true,
+            allowUnpinnedRuntime: false,
+            electronRuntimeConfig: unpinnedConfig,
+          }),
+        ).rejects.toThrow("is not pinned");
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    },
+  );
 });

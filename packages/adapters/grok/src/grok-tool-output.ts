@@ -90,7 +90,7 @@ export function grokCommand(
   const command = stringField(rawInput, "command");
   if (!command) return undefined;
   if (kind === "execute") return command;
-  if (name && EXECUTE_TOOL_NAMES.has(name)) return command;
+  if (name && EXECUTE_TOOL_NAMES.has(name.toLowerCase())) return command;
   return isRecord(rawInput) && rawInput.variant === "Bash" ? command : undefined;
 }
 

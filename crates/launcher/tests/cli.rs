@@ -234,7 +234,7 @@ fn npm_launch_starts_recovery_console_without_desktop_or_bundled_node() {
     fs::write(root.join("console-server.mjs"), "fixture").unwrap();
     let node = root.join("npm-node");
     let calls = root.join("calls");
-    fs::write(&node, "#!/bin/sh\nprintf '%s\n' \"$3\" >> \"$TEST_CONSOLE_CALLS\"\necho 'codexhost console: http://127.0.0.1:4399/'\n").unwrap();
+    fs::write(&node, "#!/bin/sh\nprintf '%s\n' \"$4\" >> \"$TEST_CONSOLE_CALLS\"\necho 'codexhost console: http://127.0.0.1:4399/'\n").unwrap();
     fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
 
     let output = output_of_copied_binary(
@@ -332,7 +332,7 @@ fn help_prints_usage_to_stdout_and_succeeds() {
         assert!(stdout.starts_with("usage:\n"), "{argument}");
         for command in [
             "codexhost --version",
-            "codexhost app [--onboarding]",
+            "codexhost app [--onboarding | --install-runtime [--force]]",
             "codexhost launch-prefs get --json",
             "codexhost desktop-screenshot",
             "codexhost host info|list ...",
@@ -359,7 +359,10 @@ fn native_subcommand_help_succeeds_without_starting_services() {
         (&["inspect"], "codexhost inspect [--json]"),
         (&["status"], "codexhost status"),
         (&["stop"], "codexhost stop ["),
-        (&["app"], "codexhost app [--onboarding]"),
+        (
+            &["app"],
+            "codexhost app [--onboarding | --install-runtime [--force]]",
+        ),
         (&["launch-prefs"], "codexhost launch-prefs get --json"),
         (&["autostart"], "codexhost autostart on|off|status"),
         (
@@ -694,4 +697,58 @@ fn web_ssh_handshake_help_supports_direct_and_npm_injected_options() {
             "{stdout}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn internal_exec_disclaimed_validates_arguments_and_replaces_process_in_place() {
+    use std::process::Stdio;
+
+    for invalid in [
+        &["internal", "exec-disclaimed"][..],
+        &["internal", "exec-disclaimed", "/bin/echo"][..],
+        &["internal", "exec-disclaimed", "--"][..],
+        &["internal", "exec-disclaimed", "--", "relative/echo"][..],
+    ] {
+        let output = Command::new(launcher_path())
+            .args(invalid)
+            .output()
+            .expect("run invalid exec-disclaimed");
+        assert!(!output.status.success(), "{invalid:?}");
+    }
+
+    let mut child = Command::new(launcher_path())
+        .args([
+            "internal",
+            "exec-disclaimed",
+            "--",
+            "/bin/sh",
+            "-c",
+            "body=$(cat); printf 'PID:%s ARG:%s BODY:%s' \"$$\" \"$1\" \"$body\"; exit 17",
+            "--",
+            "--help",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn exec-disclaimed");
+    let spawned_pid = child.id();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"payload")
+        .expect("write stdin");
+    let output = child.wait_with_output().expect("wait exec-disclaimed");
+    assert_eq!(output.status.code(), Some(17));
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("PID:{spawned_pid} ARG:--help BODY:payload")
+    );
 }

@@ -8,12 +8,6 @@
   </picture>
 </p>
 
-<p>
-  <a href="../../README.md">English</a> ·
-  <strong>简体中文</strong> ·
-  <a href="README.ko.md">한국어</a>
-</p>
-
 <h2>Codex 级界面体验，真正好用的多 Agent 协作工作台。</h2>
 
 <p>
@@ -22,10 +16,25 @@
 </p>
 
 <p>
-  <b><a href="#下载与安装">下载 CodexHost</a></b> &nbsp;·&nbsp;
-  <a href="https://chost.dev">访问官网 →</a> &nbsp;·&nbsp;
+  <b><a href="#下载与安装">下载</a></b> &nbsp;·&nbsp;
+  <a href="https://chost.dev">官网</a> &nbsp;·&nbsp;
   <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
-  <a href="#微信交流群">微信交流群</a>
+  <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
+  <a href="../../README.md">English</a>
+</p>
+
+<p>
+  <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
+  <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
+  <a href="#下载与安装"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="https://linux.do"><img alt="LINUX DO" src="../imgs/badge-linuxdo.svg" /></a>
+</p>
+
+<a id="赞助"></a>
+<p><sub>赞助支持 · <a href="mailto:hello@chost.dev?subject=CodexHost%20%E8%B5%9E%E5%8A%A9%E5%90%88%E4%BD%9C">成为赞助商</a></sub></p>
+
+<p>
+  <a href="https://ext-stats.chost.dev/go/vibeapi?src=zh"><picture><source media="(prefers-color-scheme: dark)" srcset="../imgs/sponsors/card-vibeapi-zh-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="../imgs/sponsors/card-vibeapi-zh-light.svg" /><img src="../imgs/sponsors/card-vibeapi-zh-light.svg" alt="VibeAPI — Codex、Claude 等主流 AI 模型统一接入" width="385" /></picture></a>&nbsp;&nbsp;<a href="https://ext-stats.chost.dev/go/mtnapi?src=zh"><picture><source media="(prefers-color-scheme: dark)" srcset="../imgs/sponsors/card-mtnapi-zh-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="../imgs/sponsors/card-mtnapi-zh-light.svg" /><img src="../imgs/sponsors/card-mtnapi-zh-light.svg" alt="千山算力 — 稳定低价的 ChatGPT 与最新生图模型中转" width="385" /></picture></a>
 </p>
 
 <br />
@@ -37,28 +46,6 @@
 </picture>
 
 </div>
-
----
-
-<a id="赞助"></a>
-
-<details open>
-<summary><b>赞助</b></summary>
-
-<br />
-
-<table>
-<tr>
-<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/vibeapi?src=zh"><img src="../imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
-<td>感谢 <b>VibeAPI</b> 赞助本项目！面向开发者与团队提供 Codex、Claude 等主流 AI 模型统一接入，坚持自建可溯源号池，SLA 稳定性 99.9%、缓存命中率 95%+，支持 7×24 人工技术支持与企业对公开票。<a href="https://ext-stats.chost.dev/go/vibeapi?src=zh">前往了解 VibeAPI →</a></td>
-</tr>
-<tr>
-<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/mtnapi?src=zh"><img src="../imgs/sponsors/mtnapi.png" alt="千山算力 API" width="145" /></a></td>
-<td>感谢 <b>千山算力</b> 赞助本项目！千山算力是一家稳定、低价的 AI 服务中转商，GPT 模型最低倍率 0.06x，支持 gpt 2.6 最新生图模型，价格最低 0.05/张，每周四限时活动，不定期开展福利，每日签到领鸡蛋，支持开票，欢迎广大用户接入。新用户注册提交工单，或者加入 QQ 群，可申请 1.00 测试额度。<a href="https://ext-stats.chost.dev/go/mtnapi?src=zh">注册使用 →</a></td>
-</tr>
-</table>
-
-</details>
 
 ---
 
@@ -210,7 +197,7 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直
 <tr>
 <td width="50%" align="center">
 
-[**官网下载（推荐） →**](https://chost.dev/download)<br /><sub>macOS · Windows · Linux · Android · iOS (PWA)</sub>
+[**官网下载（推荐） →**](https://chost.dev/download)<br /><sub>macOS · Windows · Linux · iOS · Android</sub>
 
 </td>
 <td width="50%" align="center">
@@ -221,19 +208,26 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直
 </tr>
 </table>
 
-Windows WinGet：`winget install --id BytePioneer-AI.CodexHost --exact`
+| 平台 | 安装包说明 | 下载入口 |
+| --- | --- | --- |
+| **macOS** | Apple Silicon 与 Intel · 已通过 Apple 签名与公证 `.dmg` | [**官网下载**](https://chost.dev/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Windows** | x64 与 ARM64 · `.exe` 安装包 | [**官网下载**](https://chost.dev/download) · `winget install --id BytePioneer-AI.CodexHost --exact` · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Linux** | x64 与 ARM64 · `.tar.gz` | [**官网下载**](https://chost.dev/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [Linux 说明](../platforms/linux/linux.zh-CN.md) |
+| **iOS & iPad** | 原生 SwiftUI 客户端 · iOS 17+ · TestFlight 公测 | [**TestFlight 公测**](https://testflight.apple.com/join/9MjUuuSy) · [源码](../../apps/ios-shell/README.md) |
+| **Android** | 原生 Kotlin APK · Android 8.0+ · 内置更新检查 | [**下载 APK**](https://chost.dev/download#mobile) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [源码](../../apps/android-shell/README.md) |
+| **Web** | 任意现代浏览器 · 端到端加密远程访问 | [**`app.chost.dev`**](https://app.chost.dev) |
 
-通过 CodexHost 启动的 Windows 官方 Codex Desktop 可以[单独设置代理](../platforms/windows/desktop-proxy.md)。
+**手机端 3 步扫码配对**：电脑端安装启动 CodexHost → 打开 **设置 → 远程访问** → 用 iOS / Android 客户端扫码即可直连（局域网、Tailscale 或加密 Relay 均支持）。
 
-macOS 一键安装（推荐，免验证弹窗）：
+macOS 一键安装：
 
 ```bash
 curl -fsSL https://chost.dev/install.sh | bash
 ```
 
 > [!NOTE]
-> **macOS 手动装 `.dmg` 提示「无法验证」**：执行 `xattr -dr com.apple.quarantine /Applications/codexhost.app`，或在「系统设置 → 隐私与安全性」点「仍要打开」。
 > **更新后不想重授系统权限**：在「设置 → 更新」开启「更新后保留系统权限」即可。
+> **Windows 代理**：通过 CodexHost 启动的 Windows 官方 Codex Desktop 可以[单独设置代理](../platforms/windows/desktop-proxy.md)。
 
 ### 2. npm 安装
 
@@ -300,7 +294,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
 
 **随时随地，实时接管。**
 
-浏览器打开同款界面，搭配 Android 原生 APK 与 iOS PWA，离开工位照样查看进度、审批命令与回复。
+浏览器打开同款界面，搭配 iOS 原生客户端（TestFlight）与 Android 原生 APK，离开电脑照样查看进度、审批命令与回复。
 
 </td>
 
@@ -322,7 +316,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-mobile-zh-light.png" />
     <img src="../imgs/readme-feat-mobile-zh-light.png" alt="CodexHost 手机端实景三联屏：工作区委派树侧栏、多 Agent 实时对话与回流、以及一键跨 Agent 上下文交接" width="100%" />
   </picture>
-  <sub><b>手机端随时掌控（Android APK / iOS PWA）</b> — 离开电脑照样查看工作区委派树、跟进多 Agent 汇报，并一键发起跨 Agent 交接与追问。</sub>
+  <sub><b>手机端随时掌控（iOS TestFlight &amp; Android APK）</b> — 离开电脑照样查看工作区委派树、跟进多 Agent 汇报，并一键发起跨 Agent 交接与追问。</sub>
 </p>
 
 <details>
@@ -364,7 +358,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
       </picture>
     </td>
     <td width="50%" valign="top">
-      <p><strong>多 Agent 统一用量与费用</strong><br /><sub>跨各家 Harness 统计费用、Token、缓存命中率与日趋势，支持导出 CSV</sub></p>
+      <p><strong>多 Agent 统一用量与费用</strong><br /><sub>跨各家 Harness 统计费用、Token、缓存命中率与日趋势，支持热敏小票查看与 PNG 导出</sub></p>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-usage-zh-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-usage-zh-light.png" />
@@ -403,6 +397,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="../imgs/badge-zcode.svg" /></a>
   <a href="../harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
   <a href="../harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
+  <a href="../harnesses/command-code/command-code-harness-integration.md"><img alt="Command Code" src="https://img.shields.io/badge/Command_Code-111111" /></a>
 </p>
 
 <p align="center">
@@ -454,7 +449,7 @@ CodexHost 基于 LGPL-3.0 完全免费开源，不绑定账号也不转卖额度
 <details>
 <summary><b>支持哪些系统和手机端？</b></summary>
 
-桌面端支持 macOS、Windows 和 Linux；浏览器可直接使用响应式 Web 端；手机端提供 Android 原生 APK 和 iOS PWA，离开电脑照样随时查看进度、审批和回复。
+桌面端支持 macOS、Windows 和 Linux；浏览器可直接使用响应式 Web 端；手机端提供 iOS 原生客户端（TestFlight）和 Android 原生 APK，离开电脑照样随时查看进度、审批和回复。
 
 </details>
 
@@ -508,7 +503,7 @@ npm run start:app   # 启动独立桌面端
 
 ## 鸣谢与贡献者
 
-感谢 [LINUX DO](https://linux.do/) 社区、[Paseo](https://github.com/getpaseo/paseo)（多 Harness 架构启发）、[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)（Web 端基础）以及所有为 CodexHost 做出贡献的开发者。
+感谢 [LINUX DO](https://linux.do/) 社区、[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)（Web 端基础）以及所有为 CodexHost 做出贡献的开发者。
 
 <a href="https://github.com/BytePioneer-AI/codex-host/graphs/contributors">
   <img alt="CodexHost 贡献者" src="https://contrib.rocks/image?repo=BytePioneer-AI/codex-host" />

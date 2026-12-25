@@ -1,7 +1,8 @@
-//! One explicitly requested desktop image (primary or chosen display), without input control or persistent files.
+//! Shared contracts, argument parsing, display selection, and image bounds for desktop screenshots.
 //!
-//! macOS captures in-process so TCC Screen Recording permission stays attached to the signed
-//! launcher bundle. Windows captures in the dedicated `codexhost-screenshot` helper binary.
+//! macOS captures in-process inside `codexhost-launcher` so TCC Screen Recording permission stays
+//! attached to the signed launcher bundle. Windows captures in the dedicated `codexhost-screenshot`
+//! helper binary.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -93,125 +94,6 @@ pub fn serialize_desktop_displays(
     serde_json::to_vec(displays).map_err(|_| DesktopScreenshotError::CaptureFailed)
 }
 
-/// Enumerate active displays on macOS without capturing pixels or prompting for TCC permission.
-#[cfg(target_os = "macos")]
-pub fn list_desktop_displays() -> Result<Vec<DesktopDisplay>, DesktopScreenshotError> {
-    let monitors = xcap::Monitor::all().map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-    if monitors.is_empty() {
-        return Err(DesktopScreenshotError::DisplayUnavailable);
-    }
-    let mut displays = Vec::with_capacity(monitors.len());
-    for (index, monitor) in monitors.iter().enumerate() {
-        let id = monitor
-            .id()
-            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-        let width = monitor
-            .width()
-            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-        let height = monitor
-            .height()
-            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-        let is_primary = monitor
-            .is_primary()
-            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-        let raw_name = monitor
-            .friendly_name()
-            .or_else(|_| monitor.name())
-            .unwrap_or_default();
-        displays.push(DesktopDisplay {
-            id: id.to_string(),
-            name: normalize_display_name(&raw_name, index),
-            width,
-            height,
-            is_primary,
-        });
-    }
-    sort_desktop_displays(&mut displays);
-    Ok(displays)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn list_desktop_displays() -> Result<Vec<DesktopDisplay>, DesktopScreenshotError> {
-    Err(DesktopScreenshotError::Unsupported)
-}
-
-/// Capture the primary display or a specific display by ID. Callers own timeout and concurrent-request limits.
-#[cfg(target_os = "macos")]
-pub fn capture_desktop(display_id: Option<u32>) -> Result<Vec<u8>, DesktopScreenshotError> {
-    use xcap::image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
-
-    macos_capture_permission(
-        objc2_core_graphics::CGPreflightScreenCaptureAccess(),
-        || objc2_core_graphics::CGRequestScreenCaptureAccess(),
-        || {
-            let _ = super::open_external_url(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-            );
-        },
-    )?;
-
-    let monitors = xcap::Monitor::all().map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-    let index = select_desktop_index(
-        monitors.iter().map(|monitor| {
-            let id = monitor
-                .id()
-                .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-            let is_primary = monitor
-                .is_primary()
-                .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-            Ok((id, is_primary))
-        }),
-        display_id,
-    )?;
-    let monitor = &monitors[index];
-    check_desktop_screenshot_dimensions(
-        monitor
-            .width()
-            .map_err(|_| DesktopScreenshotError::CaptureFailed)?,
-        monitor
-            .height()
-            .map_err(|_| DesktopScreenshotError::CaptureFailed)?,
-    )?;
-    let image = monitor
-        .capture_image()
-        .map_err(|_| DesktopScreenshotError::CaptureFailed)?;
-    check_desktop_screenshot_dimensions(image.width(), image.height())?;
-    let mut output = LimitedDesktopImage::new();
-    PngEncoder::new(&mut output)
-        .write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            ExtendedColorType::Rgba8,
-        )
-        .map_err(|_| DesktopScreenshotError::ImageTooLarge)?;
-    Ok(output.into_inner())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn capture_desktop(_display_id: Option<u32>) -> Result<Vec<u8>, DesktopScreenshotError> {
-    Err(DesktopScreenshotError::Unsupported)
-}
-
-/// Capture only the primary display. Callers own timeout and concurrent-request limits.
-pub fn capture_primary_desktop() -> Result<Vec<u8>, DesktopScreenshotError> {
-    capture_desktop(None)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_capture_permission(
-    granted: bool,
-    request: impl FnOnce() -> bool,
-    open_settings: impl FnOnce(),
-) -> Result<(), DesktopScreenshotError> {
-    if granted || request() {
-        return Ok(());
-    }
-    // macOS may suppress the permission prompt; opening settings does not grant access.
-    open_settings();
-    Err(DesktopScreenshotError::PermissionDenied)
-}
-
 pub fn select_primary_desktop_index(
     flags: impl IntoIterator<Item = Result<bool, DesktopScreenshotError>>,
 ) -> Result<usize, DesktopScreenshotError> {
@@ -301,32 +183,6 @@ impl Write for LimitedDesktopImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn macos_permission_requests_once_and_opens_settings_only_when_still_denied() {
-        for (granted, request_grants) in [(true, false), (false, true), (false, false)] {
-            let mut requested = false;
-            let mut opened = false;
-            let result = macos_capture_permission(
-                granted,
-                || {
-                    requested = true;
-                    request_grants
-                },
-                || opened = true,
-            );
-            assert_eq!(requested, !granted);
-            assert_eq!(opened, !granted && !request_grants);
-            assert_eq!(
-                result,
-                if granted || request_grants {
-                    Ok(())
-                } else {
-                    Err(DesktopScreenshotError::PermissionDenied)
-                }
-            );
-        }
-    }
 
     #[test]
     fn primary_selection_never_falls_back_to_an_arbitrary_monitor() {
@@ -483,22 +339,5 @@ mod tests {
         let decoded: Vec<DesktopDisplay> =
             serde_json::from_slice(&encoded).expect("deserialize displays");
         assert_eq!(decoded, displays);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn non_macos_in_process_capture_is_unsupported() {
-        assert_eq!(
-            list_desktop_displays(),
-            Err(DesktopScreenshotError::Unsupported)
-        );
-        assert_eq!(
-            capture_primary_desktop(),
-            Err(DesktopScreenshotError::Unsupported)
-        );
-        assert_eq!(
-            capture_desktop(Some(1)),
-            Err(DesktopScreenshotError::Unsupported)
-        );
     }
 }

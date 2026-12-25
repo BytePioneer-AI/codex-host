@@ -147,8 +147,10 @@ export class CopilotAdapter implements HarnessAdapter {
       const effectiveEnvironment = this.hasAuthSlots
         ? await this.auth.ensureEnvironmentLoaded()
         : this.environment;
-      client = createCopilotClient({ cwd, environment: effectiveEnvironment });
+      client = await createCopilotClient({ cwd, environment: effectiveEnvironment });
       this.clients.add(client);
+      if (this.closed)
+        throw new CopilotOperationError("invalidState", "Copilot Adapter is closed.");
       await bounded(client.start());
       if (this.closed)
         throw new CopilotOperationError("invalidState", "Copilot Adapter is closed.");
@@ -290,7 +292,7 @@ export class CopilotAdapter implements HarnessAdapter {
     source?: CopilotHarnessSession,
   ): Promise<HarnessResult<HarnessSession>> {
     const effectiveEnvironment = await this.auth.ensureEnvironmentLoaded();
-    const client = createCopilotClient({
+    const client = await createCopilotClient({
       cwd: input.cwd,
       environment: effectiveEnvironment,
       ...(input.environment ? { sessionEnvironment: input.environment } : {}),
@@ -305,6 +307,7 @@ export class CopilotAdapter implements HarnessAdapter {
       return { ok: false, error: primary };
     };
     try {
+      if (this.closed) return reject("invalidState", "Copilot Adapter is closed.");
       await bounded(client.start());
       if (
         !source &&

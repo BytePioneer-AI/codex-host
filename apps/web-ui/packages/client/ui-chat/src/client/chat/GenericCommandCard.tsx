@@ -28,7 +28,7 @@ export interface GenericCommandCardProps extends CommandRowOwnerProps {
 }
 
 /**
- * Render a command summary and its lazily mounted multiline output.
+ * Render a command summary and its lazily mounted details.
  * @param props - command, locale, and optional running label.
  * @returns the command disclosure.
  */
@@ -40,19 +40,23 @@ export const GenericCommandCard = memo(function GenericCommandCard({
 }: GenericCommandCardProps) {
   const [expanded, setExpanded] = useState(false);
   const text = node.outcome?.text;
-  const summary =
-    node.outcome === null
+  const result = node.outcome?.compactionResult;
+  const summary = result
+    ? t(`message.compaction.${result}`)
+    : node.outcome === null
       ? (runningSummary ?? t("command.running"))
       : (text ??
         (node.outcome.kind === "error"
           ? t("command.failed")
           : (successSummary ?? t("command.done"))));
-  // The summary already carries the settlement text, so the title is the bare
-  // command name.
   const title = node.name ?? t("command.title");
   const state = stateOf(node.outcome);
   const running = state === "running";
-  const body = text !== undefined && text.includes("\n") ? text : null;
+  // A structured result owns the summary, so even a single detail line needs disclosure.
+  const body =
+    text !== undefined && text.length > 0 && (result !== undefined || text.includes("\n"))
+      ? text
+      : null;
   const open = expanded && body !== null;
   const toggle = useCallback(() => {
     setExpanded((value) => !value);

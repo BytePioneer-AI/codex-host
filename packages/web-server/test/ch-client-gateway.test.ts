@@ -19,6 +19,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  HARNESS_INSTALLATION_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
@@ -26,6 +27,7 @@ import {
   PEER_WATCH_NUDGE_METHOD,
   RELATED_THREADS_CHANGED_CAPABILITY,
   RELATED_THREADS_HOST_READ_METHOD,
+  STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_CHANGED_CAPABILITY,
   WATCH_SETS_HOST_LIST_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -158,6 +160,15 @@ it(
     });
     assert.equal(deniedRelatedRead.status, 403);
     assert.match(await deniedRelatedRead.text(), /internal to the Web server/u);
+    const deniedRemoteOpenFolder = await fetch(`${origin}/api/ch/v1/rpc`, {
+      method: "POST",
+      headers: remoteHeaders,
+      body: JSON.stringify({ method: STORAGE_OPEN_FOLDER_METHOD, params: { path: directory } }),
+    });
+    assert.equal(deniedRemoteOpenFolder.status, 403);
+    assert.deepEqual(await deniedRemoteOpenFolder.json(), {
+      error: { code: -32003, message: "Opening local folders is restricted to local clients" },
+    });
     for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
       for (const forwarded of [false, true]) {
         const reply = await fetch(`${origin}/api/ch/v1/rpc`, {
@@ -917,4 +928,51 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
+});
+
+it("returns JSON-RPC errors with HTTP 200 for unavailable Harness installation checks", async (t) => {
+  const host = new FakeChChannel();
+  let errorCode = -32077;
+  t.mock.method(host, "request", async () => {
+    throw Object.assign(new Error("Could not check Harness versions"), { code: errorCode });
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (action: string) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: HARNESS_INSTALLATION_METHOD,
+        params: { harnessId: "pi", action },
+      }),
+    });
+
+  for (const code of [-32077, -32078]) {
+    errorCode = code;
+    const reply = await post("check");
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), {
+      error: { code, message: "Could not check Harness versions" },
+    });
+  }
+
+  errorCode = -32077;
+  const updateReply = await post("update");
+  assert.equal(updateReply.status, 400);
+  assert.deepEqual(await updateReply.json(), {
+    error: { code: -32077, message: "Could not check Harness versions" },
+  });
+
+  errorCode = -32602;
+  const invalidReply = await post("check");
+  assert.equal(invalidReply.status, 400);
 });

@@ -42,6 +42,7 @@ export interface PaletteMessageSource {
   readonly archived: boolean;
   readonly role?: "user" | "assistant";
   readonly messageId?: string;
+  readonly seq?: number;
   readonly updatedAt?: number;
   readonly harnessId?: string;
   readonly harnessName?: string;
@@ -186,9 +187,25 @@ export function sanitizePaletteQuery(raw: string): string {
   return withoutNul.slice(0, end);
 }
 
+/** Lowercase, with `İ` and `i` plus a combining dot, its lowercase form, both read as a plain `i`. */
+export function foldCase(text: string): string {
+  return text.replace(/İ\u0307?|[iI]\u0307/gu, "i").toLowerCase();
+}
+
+/** Where each code unit of the folded text starts in `text`, followed by the length of `text`. */
+function foldedOffsets(text: string): readonly number[] | null {
+  if (!text.includes("\u0307")) return null;
+  const offsets: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (index > 0 && text[index] === "\u0307" && /[iIİ]/u.test(text.charAt(index - 1))) continue;
+    offsets.push(index);
+  }
+  return [...offsets, text.length];
+}
+
 /** Split a raw search string into lowercase non-empty search tokens. */
 export function tokenizeQuery(query: string): readonly string[] {
-  const trimmed = query.trim().toLowerCase();
+  const trimmed = foldCase(query.trim());
   if (trimmed === "") return [];
   return trimmed.split(/\s+/u).filter((part) => part.length > 0);
 }
@@ -251,9 +268,9 @@ export function scoreSearchMatch(
 ): number {
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return 1;
-  const normalizedPrimary = primary.trim().toLowerCase();
+  const normalizedPrimary = foldCase(primary.trim());
   const normalizedSecondary = secondary
-    .map((entry) => entry?.trim().toLowerCase() ?? "")
+    .map((entry) => foldCase(entry?.trim() ?? ""))
     .filter((entry) => entry.length > 0);
   const fullQuery = tokens.join(" ");
 
@@ -287,15 +304,16 @@ export function splitHighlightSegments(text: string, query: string): readonly Hi
   const tokens = [...new Set(tokenizeQuery(query))].sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return [{ text, highlighted: false }];
 
-  const lower = text.toLowerCase();
+  const lower = foldCase(text);
+  const offsets = foldedOffsets(text);
   const ranges: [number, number][] = [];
   for (const token of tokens) {
     let offset = 0;
     while (offset < lower.length) {
       const idx = lower.indexOf(token, offset);
       if (idx < 0) break;
-      ranges.push([idx, idx + token.length]);
       offset = idx + token.length;
+      ranges.push([offsets?.[idx] ?? idx, offsets?.[offset] ?? offset]);
     }
   }
   if (ranges.length === 0) return [{ text, highlighted: false }];

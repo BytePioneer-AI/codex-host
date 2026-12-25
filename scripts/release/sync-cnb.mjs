@@ -3,6 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { isElectronRuntimeTag } from "./electron-runtime.mjs";
 import {
   RELEASE_MANIFEST_FILENAME,
   RELEASE_MANIFEST_SCHEMA_VERSION,
@@ -244,22 +245,35 @@ export function compareReleasesNewestFirst(left, right) {
 export function selectReleasesToPrune(releases, { keep = DEFAULT_KEEP_RELEASES, currentTag } = {}) {
   if (!Array.isArray(releases) || releases.length === 0) return [];
   const formalReleases = releases
-    .filter((release) => release && !release.draft && !release.prerelease && release.id)
+    .filter(
+      (release) =>
+        release &&
+        !release.draft &&
+        !release.prerelease &&
+        release.id &&
+        !isElectronRuntimeTag(release.tag_name),
+    )
     .sort(compareReleasesNewestFirst);
 
   if (formalReleases.length <= keep) return [];
 
   return formalReleases
     .slice(keep)
-    .filter((release) => !currentTag || release.tag_name !== currentTag);
+    .filter(
+      (release) =>
+        (!currentTag || release.tag_name !== currentTag) && !isElectronRuntimeTag(release.tag_name),
+    );
 }
 
 export function resolveMakeLatest(existingReleases, { tag, prerelease = false, publishedAt } = {}) {
-  if (prerelease) return "false";
+  if (prerelease || isElectronRuntimeTag(tag)) return "false";
   if (!Array.isArray(existingReleases) || existingReleases.length === 0) return "true";
 
   const formalReleases = existingReleases
-    .filter((release) => release && !release.draft && !release.prerelease)
+    .filter(
+      (release) =>
+        release && !release.draft && !release.prerelease && !isElectronRuntimeTag(release.tag_name),
+    )
     .sort(compareReleasesNewestFirst);
 
   if (formalReleases.length === 0) return "true";

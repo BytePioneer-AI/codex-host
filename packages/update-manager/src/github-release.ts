@@ -1,15 +1,19 @@
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 
 import type { ArtifactSource } from "./artifact.js";
+import { stripGitHubReleaseSections } from "./release-announcement.js";
 import { fetchReleaseAnnouncementFromManifests } from "./release-manifest.js";
 import { requireSemanticVersion } from "./status.js";
 
 export const OFFICIAL_GITHUB_REPO = "BytePioneer-AI/codex-host";
 export const OFFICIAL_CNB_REPO = "BytePioneer-AI/codex-host";
+export const OFFICIAL_R2_MIRROR_ORIGIN = "https://dl.chost.dev";
 export const CODEXHOST_LATEST_RELEASE_URL =
   "https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest";
 export const CODEXHOST_CNB_LATEST_MANIFEST_URL =
   "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/latest/download/release-manifest.json";
+export const CODEXHOST_R2_LATEST_MANIFEST_URL =
+  "https://dl.chost.dev/releases/latest/release-manifest.json";
 
 const REPO_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const SHA256_DIGEST_PATTERN = /^sha256:([0-9a-f]{64})$/u;
@@ -29,6 +33,18 @@ export function cnbLatestManifestUrl(cnbRepo: string = OFFICIAL_CNB_REPO): strin
 export function cnbAssetDownloadUrl(cnbRepo: string, tagName: string, assetName: string): string {
   const repo = validateRepoSlug(cnbRepo, "CNB repository");
   return `https://cnb.cool/${repo}/-/releases/download/${tagName}/${assetName}`;
+}
+
+export function r2LatestManifestUrl(): string {
+  return CODEXHOST_R2_LATEST_MANIFEST_URL;
+}
+
+export function r2AssetDownloadUrl(tagName: string, assetName: string): string {
+  if (!tagName.startsWith("v")) {
+    throw new Error(`Invalid release tag: ${tagName}`);
+  }
+  const version = requireSemanticVersion(tagName.slice(1));
+  return `${OFFICIAL_R2_MIRROR_ORIGIN}/releases/v${version}/${assetName}`;
 }
 
 export function githubAssetDownloadUrl(
@@ -55,8 +71,8 @@ export interface CodexhostLatestRelease {
   releaseNotes: string | null;
   releaseNotesUrl: string | null;
   assets: readonly CodexhostReleaseAsset[];
-  /** Discovery source that produced this release when fetched via dual-source racing. */
-  discoverySource?: "github" | "cnb";
+  /** Discovery source that produced this release when fetched via multi-source racing. */
+  discoverySource?: "github" | "cnb" | "r2";
 }
 
 export interface CodexhostReleaseAsset {
@@ -65,6 +81,24 @@ export interface CodexhostReleaseAsset {
   digest: string | null;
   downloadUrl: string;
   alternateDownloadUrls?: readonly string[];
+}
+
+export interface CodexhostReleaseHistoryEntry {
+  readonly version: string;
+  readonly tagName: string;
+  readonly publishedAt: string | null;
+  readonly releaseNotes: string | null;
+  readonly releaseNotesUrl: string;
+}
+
+export interface GitHubRecentReleasesFetchOptions {
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+  githubRepo?: string;
+  limit?: number;
+  etag?: string | null;
+  cachedReleases?: readonly CodexhostReleaseHistoryEntry[] | null;
+  onEtag?(etag: string | null): void;
 }
 
 export interface SelectedReleaseArtifact {
@@ -150,10 +184,8 @@ export function parseLatestGitHubRelease(
   if (release.html_url !== expectedNotesUrl) {
     throw new Error("GitHub Release notes URL does not match its tag");
   }
-  const releaseNotes =
-    typeof release.body === "string" && release.body.trim().length > 0
-      ? release.body.slice(0, 20_000)
-      : null;
+  const rawNotes = typeof release.body === "string" ? stripGitHubReleaseSections(release.body) : "";
+  const releaseNotes = rawNotes.trim().length > 0 ? rawNotes.slice(0, 20_000) : null;
   return Object.freeze({
     version,
     tagName: release.tag_name,
@@ -194,6 +226,91 @@ export async function fetchLatestGitHubRelease(
     throw new Error("GitHub latest Release returned HTTP 304 without a cached release");
   }
   return result.release;
+}
+
+const DEFAULT_RECENT_RELEASES_LIMIT = 8;
+const MAX_RECENT_RELEASES_LIMIT = 20;
+
+export function parseRecentGitHubReleases(
+  value: unknown,
+  options: { githubRepo?: string; limit?: number } = {},
+): readonly CodexhostReleaseHistoryEntry[] {
+  const githubRepo = validateRepoSlug(
+    options.githubRepo ?? OFFICIAL_GITHUB_REPO,
+    "GitHub repository",
+  );
+  if (!Array.isArray(value)) {
+    throw new Error("GitHub Releases list must be an array");
+  }
+  const limit = Math.max(
+    1,
+    Math.min(MAX_RECENT_RELEASES_LIMIT, Math.floor(options.limit ?? DEFAULT_RECENT_RELEASES_LIMIT)),
+  );
+  const seenVersions = new Set<string>();
+  const entries: CodexhostReleaseHistoryEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const release = item as Record<string, unknown>;
+    if (release.draft !== false || release.prerelease !== false) continue;
+    if (typeof release.tag_name !== "string" || !release.tag_name.startsWith("v")) continue;
+    let version: string;
+    try {
+      version = requireSemanticVersion(release.tag_name.slice(1));
+    } catch {
+      // Ignore non-semver tags safely without failing the entire list.
+      continue;
+    }
+    if (seenVersions.has(version)) continue;
+    const expectedNotesUrl = githubReleaseNotesUrl(githubRepo, release.tag_name);
+    const htmlUrl =
+      typeof release.html_url === "string" && release.html_url === expectedNotesUrl
+        ? release.html_url
+        : expectedNotesUrl;
+    const rawNotes =
+      typeof release.body === "string" ? stripGitHubReleaseSections(release.body) : "";
+    const releaseNotes = rawNotes.trim().length > 0 ? rawNotes.slice(0, 20_000) : null;
+    seenVersions.add(version);
+    entries.push(
+      Object.freeze({
+        version,
+        tagName: release.tag_name,
+        publishedAt: typeof release.published_at === "string" ? release.published_at : null,
+        releaseNotes,
+        releaseNotesUrl: htmlUrl,
+      }),
+    );
+  }
+  entries.sort((left, right) => compareSemanticVersions(right.version, left.version));
+  return Object.freeze(entries.slice(0, limit));
+}
+
+export async function fetchRecentGitHubReleases(
+  options: GitHubRecentReleasesFetchOptions = {},
+): Promise<readonly CodexhostReleaseHistoryEntry[]> {
+  const githubRepo = validateRepoSlug(
+    options.githubRepo ?? OFFICIAL_GITHUB_REPO,
+    "GitHub repository",
+  );
+  const limit = Math.max(
+    1,
+    Math.min(MAX_RECENT_RELEASES_LIMIT, Math.floor(options.limit ?? DEFAULT_RECENT_RELEASES_LIMIT)),
+  );
+  // Request extra items so filtering drafts or prereleases still returns a full stable window.
+  const perPage = Math.min(30, Math.max(limit * 2, limit));
+  const listUrl = `https://api.github.com/repos/${githubRepo}/releases?per_page=${perPage}`;
+  const response = await requestGitHubRelease(listUrl, options);
+  const etag = response.headers.get("etag") ?? options.etag ?? null;
+  if (response.status === 304) {
+    options.onEtag?.(etag);
+    if (options.cachedReleases) return options.cachedReleases.slice(0, limit);
+    throw new Error("GitHub Releases list returned HTTP 304 without cached releases");
+  }
+  if (!response.ok) {
+    throw new Error(`GitHub Releases list request failed with HTTP ${response.status}`);
+  }
+  const releases = parseRecentGitHubReleases(await response.json(), { githubRepo, limit });
+  options.onEtag?.(response.headers.get("etag"));
+  return releases;
 }
 
 function requestGitHubRelease(url: string, options: GitHubReleaseFetchOptions): Promise<Response> {
@@ -283,7 +400,7 @@ export function expectedInstallerAssetName(version: string, target: ReleaseTarge
 export function selectInstallerReleaseArtifact(
   release: CodexhostLatestRelease,
   target: ReleaseTarget,
-  options: { githubRepo?: string; cnbRepo?: string | null } = {},
+  options: { githubRepo?: string; cnbRepo?: string | null; r2Mirror?: boolean } = {},
 ): SelectedReleaseArtifact {
   const githubRepo = validateRepoSlug(
     options.githubRepo ?? OFFICIAL_GITHUB_REPO,
@@ -297,6 +414,7 @@ export function selectInstallerReleaseArtifact(
         : githubRepo === OFFICIAL_GITHUB_REPO
           ? OFFICIAL_CNB_REPO
           : null;
+  const r2Enabled = githubRepo === OFFICIAL_GITHUB_REPO && options.r2Mirror !== false;
   const name = expectedInstallerAssetName(release.version, target);
   const matches = release.assets.filter((asset) => asset.name === name);
   if (matches.length !== 1) throw new Error(`GitHub Release must contain exactly one ${name}`);
@@ -309,6 +427,9 @@ export function selectInstallerReleaseArtifact(
   const allowedUrls = new Set<string>([githubAssetDownloadUrl(githubRepo, tagName, name)]);
   if (cnbRepo !== null) {
     allowedUrls.add(cnbAssetDownloadUrl(cnbRepo, tagName, name));
+  }
+  if (r2Enabled) {
+    allowedUrls.add(r2AssetDownloadUrl(tagName, name));
   }
   if (!allowedUrls.has(asset.downloadUrl)) {
     throw new Error(`GitHub Release asset ${name} has an unexpected download URL`);

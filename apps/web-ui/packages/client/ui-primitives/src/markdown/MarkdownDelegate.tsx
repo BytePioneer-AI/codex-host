@@ -28,7 +28,23 @@ export interface MarkdownDelegate {
     | {
         /** Absolute preview URL; non-data/blob URLs receive a per-mount `load` query parameter. */
         resolve: (path: string) => string | undefined;
+        /** Optional session or room scope key to isolate downsampled preview cache entries. */
+        readonly scopeKey?: string | undefined;
         labels: ImageLightboxLabels & { open: string; loading: string; failed: string };
+        /**
+         * Optional callback inserting an exported annotated image into the owner's composer.
+         * Pass `null` to explicitly disable composer insertion on surfaces that do not accept uploads;
+         * omit (`undefined`) to fall back to scoped document composer routing.
+         */
+        onInsertAnnotatedImage?:
+          ((file: File) => boolean | void | Promise<boolean | void>) | null | undefined;
+      }
+    | undefined;
+  /** Streaming playback URLs for decoded local video paths in this owner's workspace. */
+  readonly fileVideos?:
+    | {
+        /** Absolute streaming URL, or undefined when this owner cannot serve the path. */
+        resolve: (path: string) => string | undefined;
       }
     | undefined;
   /** Ordinary HTTP(S) activation; absent handlers retain native anchor behavior. */
@@ -70,6 +86,7 @@ export function MarkdownDelegateProvider({
   onLinkContextMenu,
   openFile,
   fileImages,
+  fileVideos,
   resolveLink,
   collapsibleCodeBlocks,
   expandCodeLabel,
@@ -82,6 +99,7 @@ export function MarkdownDelegateProvider({
       onLinkContextMenu,
       openFile,
       fileImages,
+      fileVideos,
       resolveLink,
       collapsibleCodeBlocks,
       expandCodeLabel,
@@ -93,6 +111,7 @@ export function MarkdownDelegateProvider({
       onLinkContextMenu,
       openFile,
       fileImages,
+      fileVideos,
       resolveLink,
       collapsibleCodeBlocks,
       expandCodeLabel,

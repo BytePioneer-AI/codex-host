@@ -10,6 +10,7 @@ import {
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
 import type { InboxState } from "./inbox.ts";
 import { chatNode } from "./common.ts";
 import { contextForm, contextProducer } from "./event-projection.ts";
@@ -21,6 +22,8 @@ interface ReferencedUserMessageNode extends UserMessageNode {
   readonly skillNames?: readonly string[];
   /** Selected passages this message carried, in attachment order. */
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  /** Selected passages carried inside a `<codexhost_group>` wake envelope. */
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 }
 
 interface ReferencedSteeringMessageNode extends SteeringMessageNode {
@@ -30,6 +33,8 @@ interface ReferencedSteeringMessageNode extends SteeringMessageNode {
   readonly skillNames?: readonly string[];
   /** Selected passages this message carried, in attachment order. */
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  /** Selected passages carried inside a `<codexhost_group>` wake envelope. */
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 }
 
 type MessageNode =
@@ -156,15 +161,40 @@ export const messageDefinition: ConversationNodeDefinition<MessageNode> = {
   },
 };
 
+/**
+ * Resolve group wake user annotations only when attribution is unambiguous:
+ * `<codexhost_group>` envelopes do not carry `triggerSeq`, so if multiple user
+ * entries in the same wake carry annotations, fail closed rather than binding
+ * inline reply citations to a potentially non-triggering message.
+ */
+function extractUnambiguousGroupAnnotations(
+  text: string,
+): readonly ResponseAnnotation[] | undefined {
+  const groupContext = parseGroupContextMessage(text);
+  if (groupContext === null) return undefined;
+  let matched: readonly ResponseAnnotation[] | undefined;
+  for (const entry of groupContext.messages) {
+    if (entry.senderType !== "user") continue;
+    const entryAnnotations = responseAnnotationsOf(entry.content);
+    if (entryAnnotations.length === 0) continue;
+    if (matched !== undefined) return undefined;
+    matched = entryAnnotations;
+  }
+  return matched;
+}
+
 /** Attach the message's annotation block when it carries one; absent otherwise. */
 function annotationsOf(state: ReferencedUserMessageNode | ReferencedSteeringMessageNode): {
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 } {
   const text = state.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("\n");
   const responseAnnotations = responseAnnotationsOf(text);
-  return responseAnnotations.length === 0 ? {} : { responseAnnotations };
+  if (responseAnnotations.length > 0) return { responseAnnotations };
+  const groupResponseAnnotations = extractUnambiguousGroupAnnotations(text);
+  return groupResponseAnnotations === undefined ? {} : { groupResponseAnnotations };
 }
 
 /** Developer history uses the input-message lifecycle and context presentation. */

@@ -14,7 +14,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 import { PLUGINS_PANEL_ID } from "../plugins-navigation.ts";
-import { COMMAND_PALETTE_LOCALE_NS, en, zh } from "./locales.ts";
+import { COMMAND_PALETTE_LOCALE_NS, loaders as localeLoaders } from "./locales.ts";
 import {
   COMMAND_PALETTE_MODAL_ID,
   shouldTriggerWebModK,
@@ -33,6 +33,7 @@ export const COMMAND_PALETTE_SHORTCUT_ID = "commandPalette.open" as ShortcutComm
 export interface RegisterCommandPaletteOptions {
   readonly rolesPanelId: MainPanelId;
   readonly groupChatPanelId: MainPanelId;
+  readonly schedulesPanelId: MainPanelId;
   readonly importPanelId: MainPanelId;
 }
 
@@ -106,6 +107,22 @@ function createSettingsAndPanelsSnapshot(
         category: "panel",
         panelId: options.groupChatPanelId,
         keywords: ["groups", "group chat", "rooms", "群聊"],
+      },
+      {
+        id: options.schedulesPanelId,
+        title: t("panel.schedules"),
+        category: "panel",
+        panelId: options.schedulesPanelId,
+        keywords: [
+          "schedules",
+          "cron",
+          "timer",
+          "recurring",
+          "automation",
+          "定时",
+          "定时任务",
+          "计划任务",
+        ],
       },
       {
         id: options.importPanelId,
@@ -229,7 +246,7 @@ export function registerCommandPalette(
   options: RegisterCommandPaletteOptions,
 ): void {
   ctx.effect(
-    () => ctx.locale.register(COMMAND_PALETTE_LOCALE_NS, { zh, en }),
+    () => ctx.locale.registerLazy(COMMAND_PALETTE_LOCALE_NS, localeLoaders),
     "ui-codexhost: global search dictionaries",
   );
 
@@ -341,7 +358,6 @@ export function registerCommandPalette(
           .unarchiveSession(sessionId)
           .then(() => {
             if (navigation.aborted) return;
-            scope.layout.selectPanel(null, navigation);
             scope.uiWorkspace.openSession(sessionId);
             onNavigated?.();
           })
@@ -352,9 +368,12 @@ export function registerCommandPalette(
           });
         return;
       }
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
       onNavigated?.();
+    };
+
+    const revealMessage: NonNullable<CommandPaletteFace["revealMessage"]> = (request) => {
+      scope.get("conversation")?.revealMessage?.(request);
     };
 
     const openWorkspaceFile = (
@@ -363,8 +382,10 @@ export function registerCommandPalette(
       kind: "file" | "directory",
     ): void => {
       const sidebar = scope.get("sidebarRight");
-      scope.layout.selectPanel(null);
-      if (sidebar === undefined) return;
+      if (sidebar === undefined) {
+        scope.layout.selectPanel(null);
+        return;
+      }
       const openNow = (): void => {
         const cwd = scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
         if (kind === "directory") {
@@ -374,6 +395,7 @@ export function registerCommandPalette(
         sidebar.openResourceIn(sessionId, fileAddressFor(sessionId, cwd, path));
       };
       if (sidebar.mounted.getSnapshot() === sessionId) {
+        scope.layout.selectPanel(null);
         openNow();
         return;
       }
@@ -396,7 +418,6 @@ export function registerCommandPalette(
     };
 
     const startSessionInWorkspace = (workspaceId: WorkspaceId): void => {
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.startSession(workspaceId);
     };
 
@@ -434,6 +455,7 @@ export function registerCommandPalette(
             searchMessages,
             searchWorkspaceFiles,
             openSession,
+            revealMessage,
             openWorkspaceFile,
             startSessionInWorkspace,
             openSettingsSection,

@@ -241,3 +241,41 @@ it("settles a Kiro child interrupted by parent cancellation without leaving a ru
     event: { type: "subagent.transcript.changed", nativeSubagentId: "child" },
   });
 });
+
+it("streams agent.thought chunks into reasoning Items and suppresses ellipsis-only placeholders", () => {
+  const outputs: HarnessOutput[] = [];
+  const turn = new KiroTurnOutput(turnId, "/workspace", (output) => outputs.push(output));
+  // Ellipsis-only placeholder before real reasoning is buffered and dropped when no real thought follows.
+  turn.accept({ type: "agent.thought", text: "...", messageId: "hidden-r" });
+  turn.accept({ type: "agent.thought", text: "Inspecting ", messageId: "real-r" });
+  turn.accept({ type: "agent.thought", text: "the transport.", messageId: "real-r" });
+  turn.accept({ type: "agent.text", text: "Final reply.", messageId: "final-m" });
+  turn.finish({ status: "succeeded" });
+
+  const events = outputs.flatMap((output) => (output.kind === "event" ? [output.event] : []));
+  const starts = events.filter((event) => event.type === "item.started");
+  expect(starts.map((event) => event.item.type)).toEqual(["reasoning", "agentMessage"]);
+
+  const completed = events.filter((event) => event.type === "item.completed");
+  expect(completed.map((event) => event.snapshot.item)).toMatchObject([
+    { type: "reasoning", text: "Inspecting the transport." },
+    { type: "agentMessage", text: "Final reply.", phase: "final_answer" },
+  ]);
+
+  const projector = new CodexTurnProjector({
+    threadId: "kiro-thread",
+    turnId,
+    cwd: "/workspace",
+    startedAtMs: 0,
+  });
+  projector.project({ type: "turn.started", turnId });
+  for (const event of events) {
+    if (
+      "turnId" in event &&
+      event.type !== "turn.autonomous.started" &&
+      event.type !== "usage.request.timing"
+    ) {
+      expect(() => projector.project(event)).not.toThrow();
+    }
+  }
+});

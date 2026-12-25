@@ -47,7 +47,7 @@
 | C3 | 版本检查与更新 | 必做 | P1 | 受限 | `src/installation.ts` | 真实检查得到 `0.7.1` | 安装和更新由用户通过官方工具执行，插件不查询可用更新 |
 | C4 | 首次安装 | 可选 | P2 | 不适用 | | | |
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | `src/installation.ts` | Loader 使用配置的官方 Windows `mcode.cmd` 路径并直接启动 Node | |
-| C6 | 会话导入 | 可选 | P2 | 不适用 | | | |
+| C6 | 会话导入 | 可选 | P2 | 支持 | `src/session-import.ts`、`src/adapter.ts` | `test/session-import.test.ts` | 只读扫描 `local_runtime_sessions` 与 `messages.jsonl`；跳过失效工作区、重复 ID 和 Subagent 行；resume 走 ACP `session/load`，`running` 始终为 `null` |
 | C7 | 全局用量统计 | 可选 | P2 | 不适用 | | | |
 | C8 | 账号额度 | 可选 | P2 | 不适用 | | | |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | `scripts/build-user-plugin.mjs` | 构建独立 `manifest.json`、`plugin.mjs` 并通过真实 Loader 加载 | |
@@ -55,6 +55,10 @@
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` | Host 从预装目录加载插件 | |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | `docs/harnesses/minimax-code/minimax-code-harness-integration.md` | 操作方式及限制 | |
 | D5 | 其他 | 可选 | P2 | 不适用 | | | |
+
+## 会话导入
+
+会话导入只读本地数据根并复用恢复使用的 `readHistory` 校验；失效或单条不可用的工作区只跳过该行，不拖垮整页。`running` 始终为 `null`（原生没有跨进程运行标记），导入前应先关闭原生客户端；没有做过“导入后真实原生 resume 并续写”的验收。
 
 ## 受限与已知缺口
 
@@ -70,7 +74,7 @@ MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列�
 
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
-| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code` | 覆盖 ACP 版本与配置、可用性缓存、进程关闭、SQLite WAL、历史身份、命令与 Skill、用量及子会话只读历史 |
+| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code` | 覆盖 ACP 版本与配置、可用性缓存、进程关闭、SQLite WAL、历史身份、命令与 Skill、用量及子会话只读历史、Turn 空闲超时与进展续时 |
 | 首个输出前失败 | macOS arm64，官方 `0.8.4`，隔离数据根、打包插件、本地 HTTP 429 服务 | 两次连续失败均保留原生用量限制消息并返回不同的原生 Turn ref；历史恰为两个失败 Turn，关闭后恢复的 Ref 与实时一致。Host 回归测试验证历史刷新保留实时错误，优先于原生历史中的通用错误 |
 | 类型及边界 | `npx tsc -b packages/adapters/minimax-code`、`node tools/check-boundaries.mjs` | 均通过 |
 | 预装构建与加载 | `npm run build:typescript`、`npx vitest run --config tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 构建预装插件并验证 Host 加载 |

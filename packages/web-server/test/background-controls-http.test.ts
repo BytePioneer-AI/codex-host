@@ -5,7 +5,7 @@ import { connectServer } from "./support/connect-devices.ts";
 import { fakeServe } from "./support/serve-control.ts";
 import { networkAccessUrls } from "../src/network-urls.ts";
 
-it("saves LAN options then exits 42, and calls the Launcher's autostart contract", async (t) => {
+it("hot-swaps LAN listener in-process without exiting 42, and calls the Launcher's autostart contract", async (t) => {
   const cli = fakeServe(t);
   const server = await connectServer(
     t,
@@ -59,6 +59,8 @@ it("saves LAN options then exits 42, and calls the Launcher's autostart contract
   assert.equal(failed.ok, false);
   assert.equal(failed.error.message, "systemd user service unavailable");
   server.setAutostart("off");
+  const initialPid = server.pid();
+  assert.ok(typeof initialPid === "number" && initialPid > 0);
   assert.deepEqual(
     (
       await server.call(
@@ -67,7 +69,7 @@ it("saves LAN options then exits 42, and calls the Launcher's autostart contract
         { authorization: `Bearer ${secret}`, host: "phone.example" },
       )
     ).value,
-    { changed: false },
+    { changed: false, restarting: false },
   );
   assert.deepEqual(server.exits, []);
   assert.deepEqual(
@@ -78,17 +80,33 @@ it("saves LAN options then exits 42, and calls the Launcher's autostart contract
         { authorization: `Bearer ${secret}`, "x-forwarded-for": "198.51.100.1" },
       )
     ).value,
-    { changed: true },
+    { changed: true, restarting: false },
   );
   assert.equal(readServiceOptions(server.data).host, "0.0.0.0");
-  for (let i = 0; !server.restarted() && i < 100; i++)
-    await new Promise((done) => setTimeout(done, 50));
-  assert.ok(server.restarted());
-  await server.restarted();
-  assert.deepEqual(server.exits, [42]);
+  assert.equal(server.restarted(), undefined);
+  assert.deepEqual(server.exits, []);
+  assert.equal(server.pid(), initialPid);
   assert.equal((await server.access()).background?.lan, true);
   assert.deepEqual((await server.access()).networkUrls, initial.directCandidates);
   assert.equal((await server.access()).secret, secret);
+
+  // Toggling LAN back off also hot-swaps back to 127.0.0.1 in-process.
+  assert.deepEqual(
+    (
+      await server.call(
+        "codexhost/lanSet",
+        { enabled: false },
+        { authorization: `Bearer ${secret}` },
+      )
+    ).value,
+    { changed: true, restarting: false },
+  );
+  assert.equal(readServiceOptions(server.data).host, "127.0.0.1");
+  assert.equal(server.restarted(), undefined);
+  assert.deepEqual(server.exits, []);
+  assert.equal(server.pid(), initialPid);
+  assert.equal((await server.access()).background?.lan, false);
+  assert.deepEqual((await server.access()).networkUrls, []);
   assert.deepEqual(cli.mutations(), []);
 });
 

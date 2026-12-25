@@ -39,6 +39,22 @@ describe("Grok Subagent ACP mapping", () => {
         },
       ]),
     ).toBe("session-child");
+    expect(
+      grokNativeSubagentId({ variant: "Task", task_id: "real-task" }, [
+        {
+          type: "content",
+          content: { type: "text", text: "Ask the agent id: example in prose" },
+        },
+      ]),
+    ).toBe("real-task");
+    expect(
+      grokNativeSubagentId({ variant: "Task", task_id: "real-task" }, [
+        {
+          type: "content",
+          content: { type: "text", text: "Subagent started.\nAgent ID: unified-child\n" },
+        },
+      ]),
+    ).toBe("unified-child");
     expect(grokSubagentDescription({ description: "Inspect the repo" }, "spawn_subagent")).toBe(
       "Inspect the repo",
     );

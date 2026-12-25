@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
+  HistoricalImageLease,
   MessageImageLoader,
   OriginalImageLease,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -7,7 +8,11 @@ import {
   IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { ImageLightbox } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  ImageLightbox,
+  routeAnnotatedFileToComposer,
+  useImageLightboxGallery,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ImageLightboxLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./MessageImage.module.css";
 
@@ -160,16 +165,20 @@ export function MessageImage({
 }) {
   const preview = "preview" in image ? image.preview : undefined;
   const attachment = "attachment" in image ? image.attachment : undefined;
+  const gallery = useImageLightboxGallery();
   const frameRef = useRef<HTMLButtonElement | null>(null);
+  const previewLeaseRef = useRef<HistoricalImageLease | null>(null);
   const [loaded, setLoaded] = useState<string | null>(() =>
-    attachment === undefined ? null : (load.peek?.(attachment) ?? null),
+    attachment === undefined || typeof load.peekLease === "function"
+      ? null
+      : (load.peek?.(attachment) ?? null),
   );
   const [nearViewport, setNearViewport] = useState<boolean>(
     () =>
       preview !== undefined ||
       attachment === undefined ||
       typeof IntersectionObserver === "undefined" ||
-      load.peek?.(attachment) !== undefined,
+      (typeof load.peekLease !== "function" && load.peek?.(attachment) !== undefined),
   );
   const [error, setError] = useState<"unavailable" | "too-large" | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number }>();
@@ -235,11 +244,13 @@ export function MessageImage({
 
   useLayoutEffect(() => {
     if (attachment === undefined) return;
-    const cached = thumbnailLoad.peek?.(attachment);
-    if (cached !== undefined) {
-      setLoaded(cached);
-      setNearViewport(true);
-      return;
+    if (typeof thumbnailLoad.peekLease !== "function") {
+      const cached = thumbnailLoad.peek?.(attachment);
+      if (cached !== undefined) {
+        setLoaded(cached);
+        setNearViewport(true);
+        return;
+      }
     }
     if (nearViewport || typeof IntersectionObserver === "undefined") {
       if (!nearViewport) setNearViewport(true);
@@ -260,23 +271,102 @@ export function MessageImage({
   }, [attachment, thumbnailLoad, nearViewport]);
 
   useEffect(() => {
-    if (attachment === undefined) return;
-    const cached = thumbnailLoad.peek?.(attachment) ?? null;
-    if (cached !== null) {
-      setError(null);
-      setLoaded(cached);
-      return;
+    const lease = previewLeaseRef.current;
+    if (lease !== null && loaded === lease.url) {
+      lease.confirmUrlChange();
     }
+  }, [loaded]);
+
+  useLayoutEffect(() => {
+    if (attachment === undefined) return;
+    let live = true;
+    let heldLease: HistoricalImageLease | null = null;
+    let unsubLease: (() => void) | null = null;
+
+    const attachLease = (lease: HistoricalImageLease): void => {
+      heldLease = lease;
+      previewLeaseRef.current = lease;
+      unsubLease = lease.subscribeUrlChange((nextUrl) => {
+        if (live) setLoaded(nextUrl);
+      });
+      setError(null);
+      setLoaded(lease.url);
+    };
+
+    const releaseHeldLease = (): void => {
+      unsubLease?.();
+      unsubLease = null;
+      if (heldLease !== null) {
+        if (previewLeaseRef.current === heldLease) {
+          previewLeaseRef.current = null;
+        }
+        heldLease.release();
+        heldLease = null;
+      }
+    };
+
+    if (typeof thumbnailLoad.peekLease === "function") {
+      const syncLease = thumbnailLoad.peekLease(attachment);
+      if (syncLease !== undefined) {
+        attachLease(syncLease);
+        setNearViewport(true);
+        return () => {
+          live = false;
+          releaseHeldLease();
+        };
+      }
+    } else {
+      const cached = thumbnailLoad.peek?.(attachment) ?? null;
+      if (cached !== null) {
+        setError(null);
+        setLoaded(cached);
+        return;
+      }
+    }
+
     if (!nearViewport && attempt === 0) {
       setError(null);
       setNatural(undefined);
       setLoaded(null);
       return;
     }
-    let live = true;
+
     setError(null);
     setNatural(undefined);
     setLoaded(null);
+
+    if (typeof thumbnailLoad.acquireLease === "function") {
+      void thumbnailLoad
+        .acquireLease(attachment)
+        .then((lease) => {
+          if (!live) {
+            lease.release();
+            return;
+          }
+          attachLease(lease);
+        })
+        .catch((error: unknown) => {
+          if (!live) return;
+          if (retryLoad && error instanceof Error && error.name === "AbortError") {
+            setRetry((current) => (current?.once === retryLoad ? undefined : current));
+            return;
+          }
+          const reason =
+            error !== null && typeof error === "object" && "details" in error
+              ? (error.details as { reason?: unknown } | undefined)?.reason
+              : undefined;
+          setError(
+            reason === "IMAGE_TOO_LARGE" || reason === "IMAGE_TOO_MANY_PIXELS"
+              ? "too-large"
+              : "unavailable",
+          );
+        });
+      return () => {
+        live = false;
+        releaseHeldLease();
+      };
+    }
+
     void thumbnailLoad(attachment)
       .then((url) => {
         if (live) setLoaded(url);
@@ -394,7 +484,37 @@ export function MessageImage({
         aria-label={loadingThumbnail ? labels.loading : labels.openNamed(label)}
         aria-busy={loadingThumbnail || undefined}
         onClick={() => {
-          if (src !== null) setOpen(true);
+          if (src === null) return;
+          if (gallery !== null) {
+            const openKey =
+              attachment !== undefined
+                ? `att:${attachment.attachmentId}`
+                : `preview:${preview!.url}`;
+            const currentSrc = preview !== undefined ? preview.url : (originalSrc ?? src);
+            if (
+              gallery.openImage({
+                key: openKey,
+                src: currentSrc,
+                alt: label,
+                fileName: label,
+                returnFocusTarget: frameRef.current,
+                fallbackEntry: {
+                  key: openKey,
+                  src: currentSrc,
+                  alt: label,
+                  fileName: label,
+                  loadOriginal:
+                    attachment !== undefined && typeof load.loadOriginal === "function"
+                      ? () => load.loadOriginal!(attachment)
+                      : undefined,
+                  returnFocusTarget: frameRef.current,
+                },
+              })
+            ) {
+              return;
+            }
+          }
+          setOpen(true);
         }}
       >
         {src === null ? (
@@ -430,12 +550,17 @@ export function MessageImage({
           />
         )}
       </button>
-      {open && src !== null && (
+      {gallery === null && (
         <ImageLightbox
-          src={preview !== undefined ? preview.url : (originalSrc ?? src)}
+          open={open && src !== null}
+          src={src === null ? "" : preview !== undefined ? preview.url : (originalSrc ?? src)}
           alt={label}
           labels={labels.lightbox}
           onClose={close}
+          annotate={{
+            fileName: label,
+            onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
+          }}
         />
       )}
     </>

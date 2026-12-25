@@ -1,7 +1,12 @@
 /** Group Chat attachment upload, image preview, and download HTTP endpoints (local & remote Peer proxy). */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
-import { groupRoomIdSchema, type GroupAttachment } from "@codexhost/shared-contracts";
+import {
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  groupRoomIdSchema,
+  sanitizeGroupAttachmentFilename,
+  type GroupAttachment,
+} from "@codexhost/shared-contracts";
 import { remoteGroupRoomIdentity } from "./groups.ts";
 import { parseContentLength } from "./http-content-length.ts";
 import { matchesImageETag, PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
@@ -52,7 +57,13 @@ export async function storeLocalGroupAttachment(
   imageMediaType?: string,
 ): Promise<GroupAttachment> {
   const scopeId = `group:${roomId}`;
-  const { receiptId } = await files.upload(scopeId, chunks, name, imageMediaType);
+  const safeUploadName =
+    imageMediaType === undefined
+      ? sanitizeGroupAttachmentFilename(name, {
+          maxEncodedLength: GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+        })
+      : name;
+  const { receiptId } = await files.upload(scopeId, chunks, safeUploadName, imageMediaType);
   const [saved] = await files.resolve(scopeId, [receiptId]);
   files.consume?.(scopeId, [receiptId]);
   if (!saved) {

@@ -24,9 +24,14 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   ConnectionIndicator,
+  SlidingListHighlight,
   Tooltip,
   useModalLayer,
+  usePresenceExit,
+  IconChevronLeftOutlineRegular,
+  IconChevronRightOutlineRegular,
   IconCloseOutlineRegular,
+  IconSearchOutlineRegular,
   IconSettingsAboutOutline,
   IconSettingsAccountsOutline,
   IconSettingsAgentsOutline,
@@ -36,6 +41,7 @@ import {
   IconSettingsOutlineMedium,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
+  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -48,6 +54,7 @@ import css from "./SettingsRoot.module.css";
 import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
 
 const RECOVERY_CONFIRMATION_MS = 2_000;
+const SETTINGS_MODAL_EXIT_MS = 140;
 
 /** Delay before showing the connecting pill so sub-second network blips stay quiet. */
 const CONNECTING_SHOW_DELAY_MS = 1_500;
@@ -96,6 +103,8 @@ function renderNavIcon(row: SettingsSectionRow) {
       return <IconSettingsUpdatesOutline className={css.navIcon} size={16} />;
     case "about":
       return <IconSettingsAboutOutline className={css.navIcon} size={16} />;
+    case "sponsor":
+      return <IconSettingsSponsorOutline className={css.navIcon} size={16} />;
     case "extensions":
       return <IconSettingsExtensionsOutline className={css.navIcon} size={16} />;
     default:
@@ -151,6 +160,8 @@ function groupSections(
 }
 
 type PanelProps = {
+  open: boolean;
+  leaving: boolean;
   rows: readonly SettingsSectionRow[];
   t: SettingsRootComponentProps["t"];
   renderSlot: SettingsRootComponentProps["renderSlot"];
@@ -164,10 +175,47 @@ type PanelProps = {
  * header button, a mask click, and document-level Escape (mounted only while
  * open, so the listener lifetime is the panel's).
  */
-function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: PanelProps) {
+function SettingsPanel({
+  open,
+  leaving,
+  rows,
+  t,
+  renderSlot,
+  activeId,
+  onSelect,
+  onClose,
+}: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
+  const [navQuery, setNavQuery] = useState("");
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 640px)");
+    if (mq.matches) setNavQuery("");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavQuery("");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const groups = useMemo(() => groupSections(rows, t), [rows, t]);
+  const normalizedQuery = navQuery.trim().toLowerCase();
+  const visibleGroups = useMemo(() => {
+    if (normalizedQuery === "") return groups;
+    return groups
+      .map((group) => {
+        const groupMatch = group.label?.toLowerCase().includes(normalizedQuery) ?? false;
+        const matchedRows = groupMatch
+          ? group.rows
+          : group.rows.filter(
+              (row) =>
+                row.label.toLowerCase().includes(normalizedQuery) ||
+                row.id.toLowerCase().includes(normalizedQuery),
+            );
+        return { ...group, rows: matchedRows };
+      })
+      .filter((group) => group.rows.length > 0);
+  }, [groups, normalizedQuery]);
   const orderedRows = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const active = orderedRows.find((r) => r.id === activeId)?.id ?? orderedRows[0]?.id;
   const titleId = useId();
@@ -178,78 +226,204 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
 
   const panel = useRef<HTMLDivElement>(null);
   const navList = useRef<HTMLDivElement>(null);
-  useModalLayer(panel, true, onClose);
+  useModalLayer(panel, open, onClose);
+
+  const [mobileView, setMobileView] = useState<"index" | "detail">(() =>
+    activeId !== undefined ? "detail" : "index",
+  );
+  const lastExternalActiveRef = useRef(activeId);
+  useEffect(() => {
+    if (activeId !== undefined && activeId !== lastExternalActiveRef.current) {
+      setMobileView("detail");
+    }
+    lastExternalActiveRef.current = activeId;
+  }, [activeId]);
 
   useEffect(() => {
+    if (mobileView !== "detail") return;
     const activeButton = navList.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
     activeButton?.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }, [active]);
+  }, [active, mobileView]);
+
+  const activeRow = orderedRows.find((r) => r.id === active);
+  const dragStartYRef = useRef<number | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+
+  const handleSheetPointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.pointerType !== "touch" && !window.matchMedia("(max-width: 640px)").matches) return;
+    if ((event.target as HTMLElement).closest("button")) return;
+    dragStartYRef.current = event.clientY;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handleSheetPointerMove = (event: React.PointerEvent<HTMLElement>) => {
+    if (dragStartYRef.current === null) return;
+    const delta = Math.max(0, event.clientY - dragStartYRef.current);
+    setDragOffsetY(delta);
+  };
+
+  const handleSheetPointerEnd = (event: React.PointerEvent<HTMLElement>) => {
+    if (dragStartYRef.current === null) return;
+    const delta = event.clientY - dragStartYRef.current;
+    dragStartYRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (delta > 88 && !leaving) {
+      setDragOffsetY(0);
+      onClose();
+      return;
+    }
+    setDragOffsetY(0);
+  };
 
   // Portalled beside #root like the Modal primitive: a covering surface mounted
   // inside the root would precede the columns' chrome in document order, so a
   // chrome row that declares window drag after it would override its subtraction.
   // Beside the root, base.css's `body > :not(#root)` rule subtracts it instead.
   return createPortal(
-    <div className={css.overlay} role="presentation">
-      <div className={css.mask} aria-hidden="true" onClick={onClose} />
+    <div
+      className={css.overlay}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
+      role="presentation"
+    >
+      <div className={css.mask} aria-hidden="true" onClick={leaving ? undefined : onClose} />
       <div
         ref={panel}
         tabIndex={-1}
         data-shortcut-modal="settings"
+        data-mobile-view={mobileView}
         className={css.panel}
+        style={
+          dragOffsetY > 0
+            ? { transform: `translateY(${dragOffsetY}px)`, transition: "none" }
+            : undefined
+        }
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
       >
+        <div
+          className={css.sheetGrabArea}
+          aria-hidden="true"
+          onPointerDown={handleSheetPointerDown}
+          onPointerMove={handleSheetPointerMove}
+          onPointerUp={handleSheetPointerEnd}
+          onPointerCancel={handleSheetPointerEnd}
+        >
+          <span className={css.sheetHandle} />
+        </div>
         <nav className={css.nav}>
           <div
             className={css.navTitle}
             id={titleId}
             tabIndex={-1}
             data-modal-autofocus={active === undefined ? "" : undefined}
+            onPointerDown={handleSheetPointerDown}
+            onPointerMove={handleSheetPointerMove}
+            onPointerUp={handleSheetPointerEnd}
+            onPointerCancel={handleSheetPointerEnd}
           >
             {renderSlot("settings.header", {})}
+            <button
+              type="button"
+              className={css.mobileIndexClose}
+              onClick={leaving ? undefined : onClose}
+            >
+              <IconCloseOutlineRegular size={16} />
+              <span className={css.hiddenLabel}>{renderSlot("settings.close", {})}</span>
+            </button>
           </div>
-          <div ref={navList} className={css.navList}>
-            {groups.map((group) => (
-              <div key={group.key} className={css.navGroup}>
-                {group.label !== undefined && (
-                  <div className={css.navGroupLabel} aria-hidden="true">
-                    {group.label}
+          <div className={css.navSearchWrap}>
+            <label className={css.navSearch}>
+              <IconSearchOutlineRegular className={css.navSearchIcon} size={13} />
+              <input
+                type="search"
+                className={css.navSearchInput}
+                value={navQuery}
+                placeholder={t("nav.searchPlaceholder")}
+                aria-label={t("nav.searchPlaceholder")}
+                onChange={(event) => {
+                  setNavQuery(event.currentTarget.value);
+                }}
+              />
+            </label>
+          </div>
+          <SlidingListHighlight
+            ref={navList}
+            className={css.navList}
+            indicatorClassName={css.navHighlight}
+            disabled={leaving}
+          >
+            {visibleGroups.length === 0 ? (
+              <div className={css.navEmpty}>{t("nav.searchEmpty")}</div>
+            ) : (
+              visibleGroups.map((group) => (
+                <div key={group.key} className={css.navGroup}>
+                  {group.label !== undefined && (
+                    <div className={css.navGroupLabel} aria-hidden="true">
+                      {group.label}
+                    </div>
+                  )}
+                  <div className={css.navGroupCard}>
+                    {group.rows.map((row) => (
+                      <button
+                        key={row.id}
+                        type="button"
+                        data-slide-item=""
+                        className={clsx(css.navCell, row.id === active && css.active)}
+                        aria-current={row.id === active ? "true" : undefined}
+                        data-modal-autofocus={row.id === active ? "" : undefined}
+                        onClick={() => {
+                          onSelect(row.id);
+                          setMobileView("detail");
+                        }}
+                      >
+                        <span className={css.navIconWrap}>{renderNavIcon(row)}</span>
+                        <span className={css.navLabel}>{row.label}</span>
+                        <NavBadge badge={row.badge} label={t("nav.updateAvailable")} />
+                        <IconChevronRightOutlineRegular className={css.navChevron} size={14} />
+                      </button>
+                    ))}
                   </div>
-                )}
-                {group.rows.map((row) => (
-                  <button
-                    key={row.id}
-                    type="button"
-                    className={clsx(css.navCell, row.id === active && css.active)}
-                    aria-current={row.id === active ? "true" : undefined}
-                    data-modal-autofocus={row.id === active ? "" : undefined}
-                    onClick={() => {
-                      onSelect(row.id);
-                    }}
-                  >
-                    {renderNavIcon(row)}
-                    <span className={css.navLabel}>{row.label}</span>
-                    <NavBadge badge={row.badge} label={t("nav.updateAvailable")} />
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
+                </div>
+              ))
+            )}
+          </SlidingListHighlight>
         </nav>
         <div className={css.content}>
-          <div className={css.header}>
+          <div
+            className={css.header}
+            onPointerDown={handleSheetPointerDown}
+            onPointerMove={handleSheetPointerMove}
+            onPointerUp={handleSheetPointerEnd}
+            onPointerCancel={handleSheetPointerEnd}
+          >
+            <button
+              type="button"
+              className={css.mobileBack}
+              onClick={() => {
+                setMobileView("index");
+              }}
+            >
+              <IconChevronLeftOutlineRegular size={16} />
+              <span>{t("title")}</span>
+            </button>
+            <div className={css.mobileDetailTitle}>{activeRow?.label}</div>
             <div className={css.actions}>{renderSlot("settings.action", {})}</div>
-            <button type="button" className={css.close} onClick={onClose}>
-              <IconCloseOutlineRegular size={14} />
+            <button type="button" className={css.close} onClick={leaving ? undefined : onClose}>
+              <IconCloseOutlineRegular size={16} />
               <span className={css.hiddenLabel}>{renderSlot("settings.close", {})}</span>
             </button>
           </div>
           <div className={css.options}>
             <GeneralItemRenderProvider value={renderGeneralItem}>
-              {active !== undefined &&
-                renderSlot("settings.section", { close: onClose }, { only: active })}
+              {active !== undefined && (
+                <div key={active} className={css.sectionStage}>
+                  {renderSlot("settings.section", { close: onClose }, { only: active })}
+                </div>
+              )}
             </GeneralItemRenderProvider>
           </div>
         </div>
@@ -281,6 +455,10 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     useShortcuts,
   } = props;
   const { open, activeId } = useStore((state) => state);
+  const { mounted: panelMounted, leaving: panelLeaving } = usePresenceExit(
+    open,
+    SETTINGS_MODAL_EXIT_MS,
+  );
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "settings.open"));
   const { close, openSection } = actions;
   useEffect(() => {
@@ -476,8 +654,10 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           onOpen={openDesktopUpdate}
         />
       </div>
-      {open && (
+      {panelMounted && (
         <SettingsPanel
+          open={open}
+          leaving={panelLeaving}
           rows={rows}
           t={t}
           renderSlot={renderSlot}

@@ -39,25 +39,23 @@
   gap: 6px;
 }
 
+.structuredEnvelope {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .bubble {
-  /* Figma's 525px cap held as a share of the width axis (525/748 ≈ 0.702) so
-     the bubble widens with a user-dragged or adaptive column; percentage
-     keeps narrow windows sane. `.userStack` consumes the width axis; cut
-     inheritance here so bubble internals do not restyle on column drags. */
   --dsh-chat-content-width: initial;
   --dsh-chat-viewport-width: initial;
   max-width: 100%;
   background: var(--dsw-specific-bubble);
-  border-radius: var(--dsw-radius-xl);
-  /* 42px single-line bubble at the default size: 22 line + 10 vertical
-     padding each side; the Settings font-size preference moves size and line
-     height together through the body-published axis. */
+  border-radius: var(--dsw-radius-user-bubble, 22px);
+  corner-shape: round;
   padding: 10px 16px;
   font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(22px + var(--dsh-content-font-delta, 0px));
-  color: var(--dsw-alias-label-primary);
-  /* The projected user text is inline runs; the bubble owns wrapping so a
-     decorated single-line message stays one line. */
+  line-height: calc(23px + var(--dsh-content-font-delta, 0px));
+  letter-spacing: 0;
+  color: var(--dsw-specific-bubble-text, var(--dsw-alias-label-primary));
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -120,7 +118,8 @@
   box-sizing: border-box;
   padding: 3px 10px;
   border: 0;
-  border-radius: var(--dsw-radius-md, 8px);
+  border-radius: calc(var(--dsw-radius-user-bubble, 22px) - 6px);
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-family: inherit;
@@ -424,7 +423,8 @@
   .compactionDisclosureIcon,
   .retrySummary::after,
   button.fileCard,
-  .editAction {
+  .editAction,
+  .editAction svg {
     transition: none;
   }
 }
@@ -589,31 +589,47 @@ button.fileCard:active {
 .editAction {
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  padding: 6px;
-  width: 28px;
-  height: 28px;
+  padding: 0;
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
   border-radius: var(--dsw-radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition:
-    background-color 140ms ease,
-    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .editAction:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
-.editAction:active {
-  transform: scale(0.92);
+.editAction:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .editAction svg {
-  width: 15px;
-  height: 15px;
+  display: block;
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.editAction:active svg {
+  transform: scale(0.9);
+}
+
+@media (pointer: coarse) {
+  .editAction {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .userStack:has(.sentEditor) {

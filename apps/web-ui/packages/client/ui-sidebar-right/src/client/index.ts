@@ -52,7 +52,7 @@ import {
 } from "./split-sidebar-model.ts";
 import { SidebarRightTabRegistry } from "./tab-registry.ts";
 import { createSidebarRightStore } from "./stores.ts";
-import { en, zh } from "./locales.ts";
+import { loaders as localeLoaders } from "./locales.ts";
 import { GUIDE_ID, guideDefinition } from "./tabs/guide/definition.ts";
 import { guideTabInfoFactory, tabInfoFactory } from "./tab-info.ts";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
@@ -313,7 +313,7 @@ export function apply(ctx: ClientContext): void {
     "ui-sidebar-right: service faces",
   );
 
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar-right: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-sidebar-right: dictionaries");
   ctx.effect(
     () =>
       registerSidebarShortcuts(ctx.shortcuts, controller, t, () => {

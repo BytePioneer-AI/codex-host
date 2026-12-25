@@ -11,6 +11,7 @@ import {
   nativeSessionRefSchema,
   nativeTurnRefSchema,
   threadRoleSnapshotSchema,
+  threadScheduleRefSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -101,6 +102,10 @@ const storedThreadCoreV1Shape = {
   inheritedTurnCount: z.number().int().nonnegative().optional().catch(undefined),
   /** Role identity captured at Thread creation, independent of future Role edits. */
   roleSnapshot: threadRoleSnapshotSchema.optional().catch(undefined),
+  /** Schedule provenance when created by a scheduled run. */
+  scheduleRef: threadScheduleRefSchema.optional().catch(undefined),
+  /** Optional sidebar visibility hint (e.g. false for per-run scheduled Threads). */
+  showInSidebar: z.boolean().optional().catch(undefined),
   /** Text not yet delivered; the next Turn carries it. */
   pendingInjectedText: z
     .array(z.string())
@@ -110,8 +115,8 @@ const storedThreadCoreV1Shape = {
   /** How many held texts were released. A Turn releases by position, never by content. */
   releasedInjectedTexts: z.number().int().nonnegative().optional().catch(undefined),
   /**
-   * Turns whose native input begins with delivered injected text, hidden when replayed. One
-   * entry per such Turn, never trimmed, so every replayed Turn stays clean.
+   * Turns whose native input carries delivered injected text, hidden when replayed. One entry per
+   * such Turn, never trimmed, so every replayed Turn stays clean.
    */
   injectedTurnPrefixes: z
     .array(
@@ -119,6 +124,8 @@ const storedThreadCoreV1Shape = {
         hostTurnId: hostTurnIdSchema,
         length: z.number().int().positive(),
         sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+        /** Index where the prefix was inserted in the Turn's first text; absent on older records. */
+        offset: z.number().int().nonnegative().optional(),
       }),
     )
     .optional()
@@ -331,6 +338,7 @@ export const storedDelegationRecordV1Schema = z
     sourceHarnessId: harnessIdSchema,
     targetHarnessId: harnessIdSchema,
     status: delegationStatusSchema,
+    detached: z.literal(true).optional(),
     requestId: nonBlankTextSchema.max(1_024).optional(),
     taskDigest: z.string().regex(/^[a-f0-9]{64}$/u),
     createdAt: isoDateSchema,
@@ -367,6 +375,7 @@ export interface FindRecentDelegationInput {
  * unchanged; `null` clears the stored value.
  */
 export interface ThreadMetadataPatch {
+  cwd?: string;
   preview?: string | null;
   projectId?: string | null;
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"] | null;
@@ -391,6 +400,8 @@ export interface CreateProvisionalThreadInput {
   projectId?: StoredThreadRecordV1["projectId"];
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
   roleSnapshot?: StoredThreadRecordV1["roleSnapshot"];
+  scheduleRef?: StoredThreadRecordV1["scheduleRef"];
+  showInSidebar?: StoredThreadRecordV1["showInSidebar"];
   pendingInjectedText?: StoredThreadRecordV1["pendingInjectedText"];
   forkSource?: { hostThreadId: HostThreadId; hostTurnId: HostTurnId };
   attachedToThreadId?: HostThreadId;
@@ -402,7 +413,7 @@ export interface CreateProvisionalThreadInput {
   };
 }
 
-/** Delivered injected text at the start of a Turn's native input. */
+/** Delivered injected text within a Turn's native input. */
 export type InjectedTurnPrefix = NonNullable<StoredThreadRecordV1["injectedTurnPrefixes"]>[number];
 
 export interface CommitReadyThreadInput {
@@ -436,3 +447,5 @@ export interface ReplaceReadySessionAfterLastTurnInput {
   nativeSessionRef: NativeSessionRef;
   turnMappings: StoredTurnMappingV1[];
 }
+
+export type ReplaceReadySessionPrefixInput = ReplaceReadySessionAfterLastTurnInput;

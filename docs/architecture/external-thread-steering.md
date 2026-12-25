@@ -15,7 +15,7 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 - `TurnSteerCommand { turnId, input }` 定义在 `packages/harness-adapter/src/text-session.ts`。Adapter 在 Harness 确认接受或入队后返回 `{ accepted: true }`，不等待插入实际执行完毕。返回失败即表示 Harness **没有收下**这条输入。已经写入但丢失回执不能作为未收下处理；Broker 对无法确认结果的请求抛错，不转换成触发停止后重发的拒绝结果。没有原生插入的 Adapter 用 `unsupportedSteer()` 拒绝。
 - `ExternalTurnSteering`（`packages/host-runtime/src/external-turn-steering.ts`）对两种送达方式统一校验非空文本、`expectedTurnId` 和 `threadId + clientUserMessageId` 去重，并按以下顺序决定送达方式：
   1. `turn/steer` 带有 `codexhostSteerDelivery`（Renderer 已经按该方式展示）时照它执行：`newTurn` 停止后重发；`activeTurn` 原生插入，Harness 没收下时报错、不改走退路，避免和 Desktop 已有的展示不一致。
-  2. 输入是 Harness 命令（Session 提供命令、文本以 `/命令` 开头）时停止后重发，命令照常解析和执行。
+  2. 输入是 Harness 命令（Session 提供命令、文本以 `/命令` 开头）或当前活动 Turn 为临时命令 Turn（`ephemeralTurnIds`）时不走原生同轮插入。当前活动 Turn 为手动 `/compact` 压缩 Turn 时，`ExternalTurnSteering` 直接拒绝 `turn/steer`（不取消压缩、也不把输入塞进压缩 Turn）；Web 输入栏在 `compacting` 投影为真时自动按排队提交跟进消息，待压缩结束后自动启动新轮。
   3. 其余情况读取实时的 `capabilities.steer`：为 `true` 时原生插入，Harness 没收下就改走停止后重发；如果当前 Turn 在此期间已经结束，直接把输入作为下一个 Turn 启动。
 - 本机和远程 Web 插话要求所属 Host 在外部 Thread 的头部返回 `codexhostSupportsStrictSteer: true`。本机 Web 通过 Client Channel 写入，远程 Web 经 Desktop Controller 写入，两者都发送 `expectedTurnId` 和 `codexhostSteerStrictTarget: true`。目标自然结束或发生切换时，Host 拒绝迟到的输入。只有目标仍有效时，Host 才能选择原生同轮插入或取消目标后开始替换 Turn。缺少能力声明时保留草稿。
 - 原生调用抛错表示交付结果不确定，不触发停止后重发。Host 保留有界的失败回执，防止同一消息身份被自动重试；若输入来自队列，恢复原位置并禁止 Host 自动推进它，包括后续其他 Turn 完成之后。输入钩子的副作用不能假定已撤销；用户应检查影响后再决定手动发送或删除，见[队列执行语义](external-thread-queue.md#执行语义)。
@@ -26,7 +26,11 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 ### 群聊插话
 
-群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。只拿到请求已提交的回执时，Adapter 应省略该能力。无法完整送入的消息继续排队。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
+Antigravity 的群聊文字插话复用并发 ACP `session/prompt`。提交前核对本轮已提交的所有输入均已写入原生历史，并记录最后一条输入的步骤编号。缺少有效边界时拒绝原生插入，由群聊中断旧轮并优先发起新轮。提交后最多等待 15 秒，只在下一条原生用户输入已提交且与本次文本完全一致时确认。旧 prompt 结束、原生工具输出、旧记录中的相同文字都不算回执。结果不明时保留群消息序号并提示核对，不自动重发。单聊仍沿用原有的提交时机。
+
+Aqua Broker 的客户端和服务端按 Session 等待群聊插话回执。同一 Session 的后续普通请求仍按序处理，其他 Session 无需等待这份回执。等待期间，客户端在现有请求上限内为停止和交互答复各保留一个位置，避免一种请求占用另一种请求的名额。达到上限时，尚未发出的群聊插话按明确拒绝处理。客户端在即将写出请求帧时再次检查群聊是否允许投递，等待期间发生的暂停或停止可以阻止这次写入。群聊插话进入线程队列后，Desktop 发来的中断请求只要线程和轮次 ID 都匹配，就能直接处理，无需等插话开始或回执返回。
+
+群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。群聊在读取能力和发送 `turn.steer` 时都传入 `requireConfirmation: true`。Antigravity 只对明确要求确认的能力查询返回 `confirmedSteer`，旧 Host 读取普通能力时仍会保留排队。若只拿到请求已提交的回执，Adapter 不能报告成功。不支持原生插入、无法完整送入图片或明确拒收时，群聊先保留这条消息的优先位置，再中断活跃轮，等结算后单独投递。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
 
 ### 后续 Adapter 接入
 
@@ -71,7 +75,7 @@ Desktop **26.1029.61003 / build 24614** 的提交和队列协调器由主进程�
 - 原生 Coordinator 对每次提交都先以 `steer` 模式调用 preparation，线程空闲时也一样。因此先读 `getThreadExecutionState`：Thread 未加载或没有进行中的 Turn 时，不查询 Host、不加标记，原样交回原生流程，由它走普通 start。只有 Thread 确实在运行时才进入上述分流。
 - Composer 在 Thread 运行中直接提交且送达方式为 `newTurn` 时，包装把 `acceptLocally` 改为 `false`。否则消息先进入本地队列：替换需要先停旧轮，超过原生 250ms 的队列行显示延迟，旧轮 interrupted 又会给它打上暂停标记，界面闪出“队列已暂停”。这是原生支持的直接提交路径，消息由 start 的乐观展示接管；失败时保留在 Composer 并显示错误。官方 Thread、`activeTurn`、空闲 Thread 和判断失败时保留原生请求。
 - 目标 Turn 不可确认、连接更换、绑定卸载或 preparation 失败时，发送前拒绝；已经接受的消息不因清理失败重发。旧 Turn 恰好在提交途中结束时，带标记的 `turn/start` 会以 `-32074` 被拒绝，队列条目恢复原位或文字留在 Composer，不自动重发。
-- 绑定未就绪时，只有外部 Composer 的提交保持禁用；Adapter 总体状态仍为 `ready`，原因字段报告 `native-steering-policy-unavailable`，官方 Codex 提交不受影响。发现失败不抛出，也不重建 Renderer Session；Controller 的监控循环按 5 秒起、最长 5 分钟的退避重试，避免反复遍历堆。
+- 绑定未就绪时，只有外部 Composer 的提交保持禁用；Adapter 总体状态仍为 `ready`，原因字段报告 `native-steering-policy-unavailable`，官方 Codex 提交不受影响。发现失败不抛出，也不重建 Renderer Session；同一页面最多连续失败三次，前两次退避 5 秒、10 秒，安装成功或页面更换后恢复预算。Controller 在进程内保留最近 10 分钟内最多 32 个未收到回执的预留 token，在同一次页面调用中核对恢复与新预留，支持 CDP 重连和多个页面独立协调。恢复回执丢失时可以再次核对；过期或被淘汰的预留保守地计入原页面预算。失败退避最多补写一次，两次均未写入时保留原 60 秒租约。
 
 ### Renderer 内 Manager 的路径
 

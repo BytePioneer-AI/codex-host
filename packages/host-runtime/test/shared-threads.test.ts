@@ -8,8 +8,11 @@ import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
+  IDLE_RELEASE_SETTINGS_METHOD,
   SESSIONS_RECYCLE_METHOD,
+  THREAD_PREWARM_DISCARD_METHOD,
   harnessIdSchema,
+  hostThreadIdSchema,
   type ClientChannelEvent,
   type HarnessAccountSnapshot,
 } from "@codexhost/shared-contracts";
@@ -703,6 +706,154 @@ describe("shared external Threads", () => {
     session(inprocAdapter).succeedTurn();
     await desktop.collector.waitFor((m) => m.method === "turn/completed");
   });
+
+  it.each(["submit", "discard"] as const)(
+    "routes an idle-reclaimed shared prewarm back to the external owner (%s)",
+    async (action) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const sharedDir = mkdtempSync(path.join(tmpdir(), "shared-prewarm-idle-"));
+      const sharedStore = new MappingStore({ directory: sharedDir });
+      await sharedStore.initialize();
+      const inprocOwner = new SharedThreadOwner();
+      const inprocAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      const inprocHost = new AppServerHost({
+        stockCodexPath: "/unused",
+        arguments: [],
+        externalOnly: true,
+        environment: {
+          HOME: sharedDir,
+          CODEX_HOME: path.join(sharedDir, "codex"),
+          CODEXHOST_DATA_DIR: sharedDir,
+        },
+        mappingStore: sharedStore,
+        closeMappingStoreOnExit: false,
+        desktopInput: inprocOwner.input,
+        desktopOutput: inprocOwner.output,
+        diagnosticOutput: new PassThrough(),
+        externalAdapters: new Map([["pi", inprocAdapter]]),
+      });
+      const inprocRun = inprocHost.run();
+      const desktopBridge = new SharedThreadBridge({
+        connect: async () => inprocOwner.connect(),
+        delegateCreates: true,
+        ownsNativeSections: true,
+        diagnose: () => undefined,
+      });
+      const desktop = createFixture({
+        mappingStore: sharedStore,
+        closeMappingStoreOnExit: false,
+        sharedThreads: desktopBridge,
+        sharedExternalStoreOwner: inprocHost.sharedExternalStoreOwner(),
+      });
+      const peerViewer = createFixture({
+        sharedThreads: new SharedThreadBridge({
+          connect: async () => inprocOwner.connect(),
+          delegateCreates: false,
+          diagnose: () => undefined,
+        }),
+      });
+      const officialMethods: string[] = [];
+      for (const viewer of [desktop, peerViewer]) {
+        const official = new JsonLineCollector(viewer.official.stdin);
+        viewer.official.stdin.on("data", () => {
+          for (const request of official.messages.splice(0)) {
+            if (typeof request.method === "string") officialMethods.push(request.method);
+            viewer.official.stdout.write(
+              `${JSON.stringify({
+                id: request.id,
+                result: { data: [], nextCursor: null, backwardsCursor: null },
+              })}\n`,
+            );
+          }
+        });
+      }
+      try {
+        await desktop.ready;
+        await peerViewer.ready;
+        expect(
+          await rpc(desktop, 5, IDLE_RELEASE_SETTINGS_METHOD, {
+            enabled: true,
+            timeoutMinutes: 5,
+          }),
+        ).not.toHaveProperty("error");
+
+        const threadId = await startExternalThread(desktop, "codexhost/pi-native", 10, {
+          codexhostPrewarm: true,
+        });
+        expect(await sharedStore.getThread(hostThreadIdSchema.parse(threadId))).not.toBeNull();
+
+        await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+        await vi.waitFor(async () =>
+          expect(await sharedStore.getThread(hostThreadIdSchema.parse(threadId))).toBeNull(),
+        );
+
+        // Both in-process direct lookup and cross-process ownership RPC must still see the suspended draft.
+        for (const viewer of [desktop, peerViewer]) {
+          for (const includeRoleSnapshots of [false, true]) {
+            expect(
+              await rpc(
+                viewer,
+                includeRoleSnapshots ? 111 : 11,
+                "codexhost/thread/ownership/list",
+                {
+                  threadIds: [threadId],
+                  ...(includeRoleSnapshots ? { includeRoleSnapshots: true } : {}),
+                },
+              ),
+            ).toMatchObject({
+              result: { threads: [{ threadId, owner: "external", harnessId: "pi" }] },
+            });
+          }
+        }
+        // A second viewer without a cached `#known` entry still routes reads of the suspended draft externally.
+        expect(
+          await rpc(peerViewer, 112, "thread/turns/list", { threadId, itemsView: "full" }),
+        ).toMatchObject({ result: { data: [] } });
+        expect(officialMethods).not.toContain("thread/turns/list");
+
+        if (action === "submit") {
+          const started = await rpc(desktop, 12, "turn/start", {
+            threadId,
+            input: [{ type: "text", text: "after idle suspend" }],
+          });
+          expect(started).not.toHaveProperty("error");
+          expect(officialMethods).not.toContain("turn/start");
+          expect(inprocAdapter.sessions).toHaveLength(2);
+          for (const viewer of [desktop, peerViewer]) {
+            await viewer.collector.waitFor((m) => m.method === "thread/started");
+          }
+          inprocAdapter.sessions.at(-1)?.succeedTurn();
+          await desktop.collector.waitFor((m) => m.method === "turn/completed");
+        } else {
+          expect(await rpc(desktop, 12, THREAD_PREWARM_DISCARD_METHOD, { threadId })).toMatchObject(
+            { result: { discarded: true } },
+          );
+          for (const viewer of [desktop, peerViewer]) {
+            expect(
+              await rpc(viewer, 13, "codexhost/thread/ownership/list", { threadIds: [threadId] }),
+            ).toMatchObject({
+              result: { threads: [{ threadId, owner: "codex" }] },
+            });
+          }
+          expect(await rpc(desktop, 14, THREAD_PREWARM_DISCARD_METHOD, { threadId })).toMatchObject(
+            { result: { discarded: false } },
+          );
+        }
+      } finally {
+        vi.useRealTimers();
+        desktop.host.close();
+        peerViewer.host.close();
+        await Promise.all([desktop.running, peerViewer.running]);
+        inprocHost.close();
+        await inprocRun;
+        inprocOwner.close();
+        inprocOwner.output.end();
+        await sharedStore.close();
+        rmSync(sharedDir, { recursive: true, force: true });
+        rmSync(peerViewer.mappingStoreDirectory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("delegates the session recycle from a Desktop viewer to the shared owner", async () => {
     const { front, adapter } = setup();

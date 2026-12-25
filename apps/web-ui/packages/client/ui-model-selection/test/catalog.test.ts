@@ -1,0 +1,496 @@
+import { Context } from "@deepseek-ai/cordis";
+import type {
+  ModelCatalog,
+  ModelSelectionProjection,
+} from "@deepseek-ai/dsh-api-session-controller/types";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { SessionId } from "@deepseek-ai/dsh-session/types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelDirectoryResolver } from "../src/client/service.ts";
+
+function makeMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    key(index: number) {
+      return [...map.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+}
+
+const hostACatalog: ModelCatalog = {
+  default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+  groups: [
+    {
+      id: "codex",
+      name: "Codex",
+      models: [
+        {
+          id: "gpt-5.4",
+          name: "GPT-5.4",
+          reasoning: {
+            efforts: [
+              { id: "medium", name: "中" },
+              { id: "high", name: "高" },
+            ],
+            defaultEffort: "medium",
+          },
+        },
+        {
+          id: "retired-model",
+          name: "Retired Model",
+          reasoning: {
+            efforts: [{ id: "xhigh", name: "超高" }],
+            defaultEffort: "xhigh",
+          },
+        },
+      ],
+    },
+  ],
+  routableProviders: ["codex"],
+  failures: [],
+  notInstalled: [],
+};
+
+const hostAUpdatedCatalog: ModelCatalog = {
+  default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+  groups: [
+    {
+      id: "codex",
+      name: "Codex",
+      models: [
+        {
+          id: "gpt-5.4",
+          name: "GPT-5.4",
+          reasoning: {
+            efforts: [
+              { id: "medium", name: "中" },
+              { id: "high", name: "高" },
+              { id: "xhigh", name: "超高" },
+            ],
+            defaultEffort: "high",
+          },
+        },
+      ],
+    },
+  ],
+  routableProviders: ["codex"],
+  failures: [],
+  notInstalled: [],
+};
+
+const hostBCatalog: ModelCatalog = {
+  default: { provider: "claude-code", model: "claude-opus-4-6" },
+  groups: [
+    {
+      id: "claude-code",
+      name: "Claude Code",
+      models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+    },
+  ],
+  routableProviders: ["claude-code"],
+  failures: [],
+  notInstalled: [],
+};
+
+function createTestHarness(options: {
+  initialHostHome?: string;
+  modelCatalog: (request?: {
+    sessionId?: SessionId;
+    refresh?: true;
+    harnessId?: string;
+  }) => Promise<
+    { ok: true; value: ModelCatalog } | { ok: false; error: { code: string; message: string } }
+  >;
+}) {
+  let hostHome = options.initialHostHome;
+  const disposers: Array<() => void> = [];
+  const bindings = new Map<
+    SessionId,
+    {
+      session: {
+        getSnapshot: () => { blank: boolean };
+        projections: {
+          faceOf: () => ReturnType<
+            typeof createSnapshotStore<ModelSelectionProjection | undefined>
+          >;
+        };
+      };
+    }
+  >();
+
+  const registerSession = (
+    id: SessionId,
+    blank: boolean,
+    projection: ModelSelectionProjection | undefined,
+  ) => {
+    const store = createSnapshotStore<ModelSelectionProjection | undefined>(projection);
+    bindings.set(id, {
+      session: {
+        getSnapshot: () => ({ blank }),
+        projections: { faceOf: () => store },
+      },
+    });
+    return store;
+  };
+
+  const resetListeners = new Set<() => void>();
+  const ctx = new Context();
+  Object.assign(ctx, {
+    sessions: {
+      scope: (id: SessionId) =>
+        bindings.has(id)
+          ? {
+              effect: (fn: () => () => void) => {
+                disposers.push(fn());
+              },
+            }
+          : undefined,
+      binding: (id: SessionId) => bindings.get(id),
+      subagentAddress: () => undefined,
+    },
+    remote: {
+      get $host() {
+        return { home: hostHome, isLoopback: true };
+      },
+      $on: () => () => {},
+      session: {
+        modelCatalog: options.modelCatalog,
+        selectModel: vi.fn(async () => ({ ok: true as const, value: undefined })),
+      },
+    },
+    on: (event: string, listener: () => void) => {
+      if (event === "connection/reset") resetListeners.add(listener);
+      return () => {
+        resetListeners.delete(listener);
+      };
+    },
+    effect: () => () => {},
+  });
+
+  return {
+    ctx,
+    registerSession,
+    setHostHome(next: string | undefined) {
+      hostHome = next;
+    },
+    emitReset() {
+      for (const listener of resetListeners) listener();
+    },
+    dispose() {
+      resetListeners.clear();
+      for (const dispose of disposers) dispose();
+    },
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
+  it("keeps current models and reasoning visible during same-Host connection/reset and atomically replaces reasoning on update", async () => {
+    const draftId = SessionId("draft-swr");
+    let gate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    let calls = 0;
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => {
+        calls += 1;
+        if (calls === 1) return { ok: true, value: hostACatalog };
+        return gate.promise;
+      },
+    });
+    const projection = harness.registerSession(draftId, true, {
+      lastUsed: null,
+      next: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+    });
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    const dir = resolver.directoryFor(draftId);
+    await dir.load();
+
+    expect(dir.store.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      routable: true,
+    });
+    expect(dir.store.getSnapshot().groups[0]?.models.map((m) => m.id)).toEqual([
+      "gpt-5.4",
+      "retired-model",
+    ]);
+
+    // Same-Host reconnect: must NOT drop to loading / current: null / empty groups while revalidating.
+    harness.emitReset();
+    expect(dir.store.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      routable: true,
+    });
+    expect(dir.store.getSnapshot().groups[0]?.models.length).toBe(2);
+
+    // Server replies with updated catalog (retired-model removed, xhigh added to gpt-5.4).
+    gate.resolve({ ok: true, value: hostAUpdatedCatalog });
+    await vi.waitFor(() => {
+      expect(dir.store.getSnapshot().groups[0]?.models.map((m) => m.id)).toEqual(["gpt-5.4"]);
+    });
+    expect(
+      dir.store.getSnapshot().groups[0]?.models[0]?.reasoning?.efforts.map((e) => e.name),
+    ).toEqual(["中", "高", "超高"]);
+
+    // Verify stale reasoning for removed model was replaced atomically instead of lingering.
+    projection.set({
+      lastUsed: null,
+      next: { provider: "codex", model: "retired-model" },
+    });
+    expect(dir.store.getSnapshot().retainedEffort).toBeUndefined();
+
+    // Cross-Host switch MUST clear old Host catalog and transition to loading.
+    gate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    harness.setHostHome("/Users/bob");
+    harness.emitReset();
+    expect(dir.store.getSnapshot()).toMatchObject({
+      status: "loading",
+      current: null,
+      groups: [],
+    });
+
+    gate.resolve({ ok: true, value: hostBCatalog });
+    await vi.waitFor(() => {
+      expect(dir.store.getSnapshot().status).toBe("ready");
+    });
+    expect(dir.store.getSnapshot().harnesses.map((g) => g.id)).toEqual(["claude-code"]);
+
+    harness.dispose();
+  });
+
+  it("seeds local non-blank sessions from the ready global catalog while keeping remote sessions isolated", async () => {
+    const localSessionId = SessionId("thread-local-1");
+    const remoteSessionId = SessionId("web-remote:peer-1:thread-9");
+    const remoteControlId = SessionId("remote-control:box-1");
+    const localSessionGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const remoteSessionGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const remoteControlGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+
+    const sessionSpecificCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: [
+        {
+          id: "codex",
+          name: "Codex",
+          models: [
+            {
+              id: "gpt-5.4",
+              name: "GPT-5.4 Session",
+              reasoning: {
+                efforts: [{ id: "high", name: "高" }],
+                defaultEffort: "high",
+              },
+            },
+          ],
+        },
+      ],
+      routableProviders: ["codex"],
+      failures: [],
+      notInstalled: [],
+    };
+
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async (request) => {
+        if (request?.sessionId === localSessionId) return localSessionGate.promise;
+        if (request?.sessionId === remoteSessionId) return remoteSessionGate.promise;
+        if (request?.sessionId === remoteControlId) return remoteControlGate.promise;
+        return { ok: true, value: hostACatalog };
+      },
+    });
+
+    harness.registerSession(localSessionId, false, {
+      lastUsed: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      next: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+    });
+    harness.registerSession(remoteSessionId, false, {
+      lastUsed: { provider: "claude-code", model: "claude-opus-4-6" },
+      next: { provider: "claude-code", model: "claude-opus-4-6" },
+    });
+    harness.registerSession(remoteControlId, false, {
+      lastUsed: { provider: "claude-code", model: "claude-opus-4-6" },
+      next: { provider: "claude-code", model: "claude-opus-4-6" },
+    });
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    await vi.waitFor(() => {
+      expect(resolver.harnessCatalog.getSnapshot().status).toBe("ready");
+    });
+
+    // Opening a historical local session immediately renders from the local global seed (no loading flash).
+    const localDir = resolver.directoryFor(localSessionId);
+    expect(localDir.store.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      routable: true,
+    });
+    expect(localDir.store.getSnapshot().groups[0]?.models[0]?.name).toBe("GPT-5.4");
+
+    // Remote sessions must NEVER be seeded with local Host models.
+    const remoteDir = resolver.directoryFor(remoteSessionId);
+    expect(remoteDir.store.getSnapshot()).toMatchObject({
+      status: "loading",
+      current: null,
+      groups: [],
+    });
+    const remoteControlDir = resolver.directoryFor(remoteControlId);
+    expect(remoteControlDir.store.getSnapshot()).toMatchObject({
+      status: "loading",
+      current: null,
+      groups: [],
+    });
+
+    // Session-specific response overwrites the local seed seamlessly.
+    localSessionGate.resolve({ ok: true, value: sessionSpecificCatalog });
+    await vi.waitFor(() => {
+      expect(localDir.store.getSnapshot().groups[0]?.models[0]?.name).toBe("GPT-5.4 Session");
+    });
+
+    // Remote session resolves its own catalog cleanly.
+    remoteSessionGate.resolve({ ok: true, value: hostBCatalog });
+    remoteControlGate.resolve({ ok: true, value: hostBCatalog });
+    await vi.waitFor(() => {
+      expect(remoteDir.store.getSnapshot().status).toBe("ready");
+      expect(remoteControlDir.store.getSnapshot().status).toBe("ready");
+    });
+    expect(remoteDir.store.getSnapshot().groups[0]?.id).toBe("claude-code");
+
+    harness.dispose();
+  });
+
+  it("hydrates cold boot from localStorage snapshot, degrades on corrupt JSON, and isolates across Hosts", async () => {
+    const storage = makeMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4400" });
+
+    // 1. First session loads and persists snapshot for Host A.
+    const first = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => ({ ok: true, value: hostACatalog }),
+    });
+    const firstResolver = new ModelDirectoryResolver(first.ctx);
+    await vi.waitFor(() => {
+      expect(firstResolver.harnessCatalog.getSnapshot().status).toBe("ready");
+    });
+    first.dispose();
+
+    // 2. Cold boot on same origin before Host home is known: frame 0 immediately has Host A snapshot.
+    const coldGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const cold = createTestHarness({
+      initialHostHome: undefined,
+      modelCatalog: async () => coldGate.promise,
+    });
+    const coldDraftId = SessionId("draft-cold");
+    cold.registerSession(coldDraftId, true, { lastUsed: null, next: null });
+    const coldResolver = new ModelDirectoryResolver(cold.ctx);
+    const coldDir = coldResolver.directoryFor(coldDraftId);
+
+    expect(coldDir.store.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      routable: true,
+    });
+
+    // If connection/reset then reveals a DIFFERENT Host, the snapshot is immediately discarded.
+    cold.setHostHome("/Users/bob");
+    cold.emitReset();
+    expect(coldDir.store.getSnapshot()).toMatchObject({
+      status: "loading",
+      current: null,
+      groups: [],
+    });
+    coldGate.resolve({ ok: true, value: hostBCatalog });
+    await vi.waitFor(() => {
+      expect(coldDir.store.getSnapshot().status).toBe("ready");
+    });
+    expect(coldDir.store.getSnapshot().harnesses.map((g) => g.id)).toEqual(["claude-code"]);
+    cold.dispose();
+
+    // 3. Cold boot when Host home is ALREADY known to differ from stored Host B snapshot: never hydrates Host B models.
+    const mismatchedGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const mismatched = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => mismatchedGate.promise,
+    });
+    const mismatchedResolver = new ModelDirectoryResolver(mismatched.ctx);
+    expect(mismatchedResolver.harnessCatalog.getSnapshot()).toMatchObject({
+      value: null,
+      status: "loading",
+    });
+    mismatchedGate.resolve({ ok: true, value: hostACatalog });
+    await vi.waitFor(() => {
+      expect(mismatchedResolver.harnessCatalog.getSnapshot().status).toBe("ready");
+    });
+    mismatched.dispose();
+
+    // 4. Corrupt JSON in localStorage degrades gracefully to normal loading without throwing.
+    storage.setItem("codexhost:model-catalog:v1:http://127.0.0.1:4400", "{not-valid-json");
+    const corruptGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const corrupt = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => corruptGate.promise,
+    });
+    const corruptResolver = new ModelDirectoryResolver(corrupt.ctx);
+    expect(corruptResolver.harnessCatalog.getSnapshot()).toMatchObject({
+      value: null,
+      status: "loading",
+    });
+    corruptGate.resolve({ ok: true, value: hostACatalog });
+    await vi.waitFor(() => {
+      expect(corruptResolver.harnessCatalog.getSnapshot().status).toBe("ready");
+    });
+    corrupt.dispose();
+  });
+
+  it("still exposes error state when explicit refreshModels() fails even with a ready catalog", async () => {
+    const draftId = SessionId("draft-manual-refresh");
+    let failRefresh = false;
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async (request) => {
+        if (request?.refresh === true && failRefresh) {
+          return {
+            ok: false,
+            error: { code: "host/unavailable", message: "Refresh failed" },
+          };
+        }
+        return { ok: true, value: hostACatalog };
+      },
+    });
+    harness.registerSession(draftId, true, { lastUsed: null, next: null });
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    const dir = resolver.directoryFor(draftId);
+    await dir.load();
+    expect(dir.store.getSnapshot().status).toBe("ready");
+
+    failRefresh = true;
+    await expect(resolver.refreshModels("codex")).rejects.toThrow(/Refresh failed/);
+    expect(dir.store.getSnapshot()).toMatchObject({
+      status: "error",
+      error: "host/unavailable: Refresh failed",
+    });
+
+    harness.dispose();
+  });
+});

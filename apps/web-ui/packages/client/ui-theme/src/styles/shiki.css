@@ -5,8 +5,6 @@
    alias the markdown code-block tokens so highlighted and plain blocks agree. */
 
 :root {
-  --shiki-foreground: var(--dsw-alias-label-primary);
-  --shiki-background: var(--dsw-alias-markdown-code-block);
   --shiki-token-constant: #1c7ed6;
   --shiki-token-string: #2f9e44;
   --shiki-token-comment: #868e96;
@@ -16,6 +14,13 @@
   --shiki-token-string-expression: #2b8a3e;
   --shiki-token-punctuation: #495057;
   --shiki-token-link: #1971c2;
+}
+
+/* Alias tokens live on `body` (light and `body[data-ds-dark-theme]`), so these
+   mappings must resolve on `body` rather than `:root`. */
+body {
+  --shiki-foreground: var(--dsw-alias-label-primary);
+  --shiki-background: var(--dsw-alias-markdown-code-block);
 }
 
 body[data-ds-dark-theme] {

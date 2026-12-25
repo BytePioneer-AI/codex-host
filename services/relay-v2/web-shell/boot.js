@@ -17,11 +17,30 @@ import {
   utf8Encode,
   verifySha256Sri,
 } from "./crypto.js";
-import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
+import {
+  RelayV2MuxSession,
+  buildRelayConnectWsUrl,
+  buildRelayInfoUrl,
+  buildRelayNodesUrl,
+} from "./mux.js";
+import {
+  createNativeRelayWebSocketClass,
+  fetchJsonViaNativeBridge,
+  getNativeRelayTransport,
+  parsePinnedNodesCatalog,
+} from "./native-transport.js";
+import {
+  AccountPairClient,
+  classifyAccountDevice,
+  findMatchingSavedHostForDevice,
+} from "./account-pair.js";
 import { decodeQrFromImageFile, decodeQrFromSource } from "./qr.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
+const STAGED_LINK_SESSION_KEY = "codexhost.relayV2.stagedLink.v1";
+const LAST_PINNED_NODE_KEY = "codexhost.relayV2.lastPinnedNode.v1";
+const NODES_CATALOG_STORAGE_KEY = "codexhost.relayV2.nodesCatalog.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_HOST = "ws.chost.dev";
@@ -195,13 +214,18 @@ const I18N = {
     statusReconnectingDesc: "隧道已断开，{sec} 秒后自动重试。",
     statusTooManyTitle: "远程连接数已满",
     statusTooManyDesc: "连接名额已满，{sec} 秒后自动重试。",
+    statusDailyQuotaTitle: "今日中转额度已达上限",
+    statusDailyQuotaDesc:
+      "今天通过官方中转传输的数据已达上限，明天会自动恢复。你可以登录账号获取更高额度，或切换局域网 / 自建中转继续使用。",
     statusAuthTitle: "访问密钥无效或已更新",
     statusAuthDesc: "目标电脑可能已更新令牌，请重新配对。",
+    statusStagedAuthDesc: "该配对链接或密钥已失效，已保留原有已保存的电脑连接未被覆盖。",
     statusErrorTitle: "无法建立连接",
     statusErrorDesc: "请检查中转地址与网络后重试。",
     statusNoSwTitle: "浏览器不支持隧道模式",
     statusNoSwDesc: "当前浏览器禁用了 Service Worker，且该中转未配置静态资源 CDN。",
     badgeAutoRetry: "自动重试",
+    badgeDailyQuota: "今日上限",
     badgeActionReq: "需重新配对",
     badgeBrowserLimit: "浏览器受限",
     badgeConnFailed: "连接失败",
@@ -214,6 +238,8 @@ const I18N = {
     recAuth: "打开「设置 → 连接设备」扫码|或切换电脑粘贴新链接",
     recNoSw: "改用 Safari 普通模式或桌面浏览器|或为中转配置静态资源 CDN",
     recTooMany: "关闭其他设备多余远程标签页|释放后将自动重连",
+    recDailyQuota:
+      "在电脑端登录 CodexHost 账号获取更高每日额度|或切换至局域网直连、自建中转继续使用|每日额度将在明天自动恢复",
     recTransient: "保持页面打开将自动重连|或点击「立即重试」",
     recError: "确认网络可访问上方中转|重试或切换其他电脑",
     timeJustNow: "刚刚",
@@ -226,6 +252,43 @@ const I18N = {
     bannerAuthError: "密钥失效，请重新扫码",
     bannerRetry: "重试",
     bannerSwitch: "切换电脑",
+    acctBannerTitle: "登录 CodexHost 账号",
+    acctBannerDesc: "自动发现并直连名下所有电脑",
+    acctSignInBtn: "登录账号",
+    acctStarting: "正在发起登录…",
+    acctPendingTitle: "在浏览器中完成授权",
+    acctPendingHint: "已为你打开授权页，核对以下配对码并点击确认：",
+    acctOpenAuthBtn: "在浏览器中打开",
+    acctCopyCode: "复制",
+    acctCopied: "已复制",
+    acctWaitingApproval: "等待浏览器确认登录…",
+    acctDevicesTitle: "账号下的电脑",
+    acctRefreshAria: "刷新账号电脑",
+    acctSignOutBtn: "退出",
+    acctLoadingDevices: "正在加载账号下的电脑…",
+    acctEmptyDevices: "当前账号下暂无在线或近期活跃的电脑，请在电脑端登录 CodexHost 账号。",
+    acctBadgeRelay: "远程中继",
+    acctBadgeLan: "仅局域网",
+    acctBadgeOffline: "离线",
+    acctConnectBtn: "直连",
+    acctPairing: "安全配对中…",
+    acctLanOnlyNotice:
+      "「{name}」仅启用局域网访问，未开启远程中继。请在电脑端「设置 → 连接设备」开启远程中继，或在同一局域网下直接访问其局域网地址。",
+    acctOfflineNotice: "「{name}」当前离线，请确认电脑已开机且 CodexHost 正在运行后刷新重试。",
+    acctPairDenied: "配对请求已被取消或拒绝，请重试。",
+    acctPairTimeout: "等待「{name}」响应超时，请确认该电脑在线后重试。",
+    acctPairFailed: "安全配对失败，请稍后重试或改用扫码连接。",
+    acctLoginDenied: "登录已取消或授权被拒绝。",
+    acctLoginExpired: "登录配对码已过期，请重新发起登录。",
+    acctLoginFailed: "无法连接账号服务，请检查网络后重试。",
+    acctSessionExpired: "账号登录状态已过期，请重新登录。",
+    acctLoadFailed: "无法获取账号下的电脑列表，请稍后重试。",
+    acctRetry: "重试",
+    acctOrPairManual: "或通过链接与二维码配对",
+    acctPlatformMac: "macOS",
+    acctPlatformWin: "Windows",
+    acctPlatformLinux: "Linux",
+    acctPlatformOther: "电脑",
   },
   en: {
     pageTitle: "CodexHost — Remote Connect",
@@ -318,13 +381,19 @@ const I18N = {
     statusReconnectingDesc: "Tunnel dropped. Retrying in {sec}s.",
     statusTooManyTitle: "Session limit reached",
     statusTooManyDesc: "All session slots are in use. Retrying in {sec}s.",
+    statusDailyQuotaTitle: "Daily relay limit reached",
+    statusDailyQuotaDesc:
+      "Today's official relay usage has reached its limit and will reset tomorrow. Sign in for a higher allowance, or switch to LAN / a self-hosted relay to continue.",
     statusAuthTitle: "Access key rejected",
     statusAuthDesc: "This computer may have rotated its token. Re-pair to reconnect.",
+    statusStagedAuthDesc:
+      "This pairing link or key has expired. Your previously saved computer connection was kept unchanged.",
     statusErrorTitle: "Unable to connect",
     statusErrorDesc: "Verify the relay URL and network, then retry.",
     statusNoSwTitle: "Browser restricts tunnel mode",
     statusNoSwDesc: "Service Worker is disabled and this relay has no static asset CDN.",
     badgeAutoRetry: "Auto-retry",
+    badgeDailyQuota: "Daily limit",
     badgeActionReq: "Action required",
     badgeBrowserLimit: "Browser limit",
     badgeConnFailed: "Failed",
@@ -340,6 +409,8 @@ const I18N = {
     recNoSw:
       "Open in standard Safari or a desktop browser|Configure a static asset CDN on self-hosted relays",
     recTooMany: "Close unused remote tabs on other devices|This tab reconnects once a slot opens",
+    recDailyQuota:
+      "Sign in on desktop for a higher daily allowance|Or switch to LAN / a self-hosted relay to continue|Daily usage resets automatically tomorrow",
     recTransient:
       "Keep this tab open for automatic retry|Select Retry now to reconnect immediately",
     recError:
@@ -354,6 +425,45 @@ const I18N = {
     bannerAuthError: "Key invalid — re-scan required",
     bannerRetry: "Retry",
     bannerSwitch: "Switch",
+    acctBannerTitle: "Sign in to CodexHost",
+    acctBannerDesc: "Auto-discover and connect all your computers",
+    acctSignInBtn: "Sign in",
+    acctStarting: "Starting sign-in…",
+    acctPendingTitle: "Approve in your browser",
+    acctPendingHint: "Confirm the verification code below in the opened browser tab:",
+    acctOpenAuthBtn: "Open verification page",
+    acctCopyCode: "Copy",
+    acctCopied: "Copied",
+    acctWaitingApproval: "Waiting for browser approval…",
+    acctDevicesTitle: "Account Computers",
+    acctRefreshAria: "Refresh account computers",
+    acctSignOutBtn: "Sign out",
+    acctLoadingDevices: "Loading account computers…",
+    acctEmptyDevices:
+      "No active computers found under this account yet. Sign in to CodexHost on your computer first.",
+    acctBadgeRelay: "Relay",
+    acctBadgeLan: "LAN only",
+    acctBadgeOffline: "Offline",
+    acctConnectBtn: "Connect",
+    acctPairing: "Pairing…",
+    acctLanOnlyNotice:
+      '"{name}" is only reachable on LAN without Remote Relay enabled. Enable Remote Relay in Settings → Connect devices on that computer, or open its LAN address directly.',
+    acctOfflineNotice:
+      '"{name}" is currently offline. Confirm the computer is awake with CodexHost running, then refresh.',
+    acctPairDenied: "Pairing request was rejected or cancelled.",
+    acctPairTimeout: 'Timed out waiting for "{name}" to respond. Confirm it is online and retry.',
+    acctPairFailed: "Encrypted pairing failed. Retry or pair with a QR code / link instead.",
+    acctLoginDenied: "Sign-in was cancelled or denied.",
+    acctLoginExpired: "Verification code expired. Start sign-in again.",
+    acctLoginFailed: "Unable to reach the account service. Check your network and retry.",
+    acctSessionExpired: "Account session expired. Sign in again.",
+    acctLoadFailed: "Unable to load account computers. Please retry.",
+    acctRetry: "Retry",
+    acctOrPairManual: "Or pair with link or QR code",
+    acctPlatformMac: "macOS",
+    acctPlatformWin: "Windows",
+    acctPlatformLinux: "Linux",
+    acctPlatformOther: "Computer",
   },
 };
 
@@ -403,8 +513,34 @@ export function shouldAdoptAutoHostName(profile) {
   return isDefaultGeneratedLabel(profile.label, profile.hostId);
 }
 
-function hostProfileKey(hostId, relayUrl) {
-  return `${relayUrl || ""}\0${hostId || ""}`;
+function normalizePin(pin) {
+  return typeof pin === "string" ? pin.trim() : "";
+}
+
+function normalizeIdentityRelayUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const normalized = normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp: true });
+  if (normalized) return normalized;
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+function hostProfileKey(hostOrId, relayUrl, pin = "") {
+  if (hostOrId && typeof hostOrId === "object") {
+    if (isOfficialTrustProfile(hostOrId)) {
+      return `official\0${hostOrId.hostId || ""}`;
+    }
+    return `self\0${normalizeIdentityRelayUrl(hostOrId.relayUrl)}\0${normalizePin(hostOrId.pin)}\0${hostOrId.hostId || ""}`;
+  }
+  return `self\0${normalizeIdentityRelayUrl(relayUrl)}\0${normalizePin(pin)}\0${hostOrId || ""}`;
 }
 
 function encodeBase32HostId(bytes) {
@@ -550,12 +686,15 @@ export function encodeCompactRelayV2Fragment({
       .replace(/^ws:/i, "http:");
     if (!normalizedRelay) return null;
     const normalizedEntry = normalizeEntryBaseUrl(webEntryUrl);
-    const officialRelay = isOfficialRelayUrl(normalizedRelay);
+    // Only omit `r=` for the default official relay (`ws.chost.dev`); non-default official
+    // nodes keep their explicit route param while the display layer hides official URLs.
+    const isDefaultOfficialRelay =
+      normalizedRelay.toLowerCase() === OFFICIAL_RELAY_URL.toLowerCase();
     const officialEntry =
       !normalizedEntry ||
       new URL(normalizedEntry).hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST;
     const sameAsEntry = Boolean(normalizedEntry) && normalizedRelay === normalizedEntry;
-    if (!((officialRelay && officialEntry) || sameAsEntry)) {
+    if (!((isDefaultOfficialRelay && officialEntry) || sameAsEntry)) {
       const shortVal = normalizedRelay.startsWith("https://")
         ? normalizedRelay.slice("https://".length)
         : normalizedRelay;
@@ -651,11 +790,819 @@ export function parsePasteInput(raw, options = {}) {
   return parseFragmentProfile(raw, options);
 }
 
+const NODE_DISCOVERY_COOLDOWN_MS = 10_000;
+const NODE_CATALOG_TTL_MS = 60_000;
+const NODE_CATALOG_STALE_FALLBACK_MS = 120_000;
+const NODE_CATALOG_PERSISTED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_PERSISTED_NODES_CATALOG_BYTES = 32 * 1024;
+const NODE_CATALOG_FETCH_TIMEOUT_MS = 6_000;
+const NODE_PROBE_TIMEOUT_MS = 6_500;
+const NODE_PROBE_TOTAL_BUDGET_MS = 14_000;
+const PINNED_CONNECT_TIMEOUT_MS = 2_500;
+const PINNED_TOTAL_BUDGET_MS = 3_500;
+const NODE_PROBE_CONCURRENCY = 4;
+const NODE_PROBE_STAGGER_MS = 200;
+const OFFICIAL_WEB_ENTRY_URL = "https://app.chost.dev";
+const OFFICIAL_RELAY_DIRECTORY_SUFFIX = ".n.chost.dev";
+
+let cachedNodesCatalog = {
+  fetchedAt: 0,
+  hasSuccess: false,
+  nodes: [],
+  pinnedNodes: [],
+  fetchedViaBridge: false,
+};
+
+export function resetNodesCatalogCacheForTests({ clearStorage = true } = {}) {
+  cachedNodesCatalog = {
+    fetchedAt: 0,
+    hasSuccess: false,
+    nodes: [],
+    pinnedNodes: [],
+    fetchedViaBridge: false,
+  };
+  if (clearStorage) {
+    try {
+      localStorage.removeItem(NODES_CATALOG_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function readPersistedNodesCatalog() {
+  try {
+    const raw = localStorage.getItem(NODES_CATALOG_STORAGE_KEY);
+    if (!raw || raw.length > MAX_PERSISTED_NODES_CATALOG_BYTES) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const fetchedAt =
+      typeof parsed.fetchedAt === "number" && Number.isFinite(parsed.fetchedAt)
+        ? parsed.fetchedAt
+        : 0;
+    if (fetchedAt <= 0 || Date.now() - fetchedAt > NODE_CATALOG_PERSISTED_MAX_AGE_MS) {
+      return null;
+    }
+    const nodes = parseNodesCatalog({ nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [] });
+    const pinnedNodes = parsePinnedNodesCatalog({
+      pinnedNodes: Array.isArray(parsed.pinnedNodes) ? parsed.pinnedNodes : [],
+    });
+    if (nodes.length === 0 && pinnedNodes.length === 0) return null;
+    return { fetchedAt, nodes, pinnedNodes };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedNodesCatalog({ fetchedAt, nodes, pinnedNodes }) {
+  try {
+    let nextNodes = Array.isArray(nodes) ? nodes : [];
+    let nextPinned = Array.isArray(pinnedNodes) ? pinnedNodes : [];
+    const encodePayload = (n, p) =>
+      JSON.stringify({
+        version: 1,
+        fetchedAt,
+        nodes: n,
+        ...(p.length > 0 ? { pinnedNodes: p } : {}),
+      });
+    let json = encodePayload(nextNodes, nextPinned);
+    if (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES) {
+      while (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES && nextPinned.length > 0) {
+        nextPinned = nextPinned.slice(0, nextPinned.length - 1);
+        json = encodePayload(nextNodes, nextPinned);
+      }
+      while (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES && nextNodes.length > 0) {
+        nextNodes = nextNodes.slice(0, nextNodes.length - 1);
+        json = encodePayload(nextNodes, nextPinned);
+      }
+      if (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES) return;
+    }
+    localStorage.setItem(NODES_CATALOG_STORAGE_KEY, json);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getKnownOfficialNodesCatalog() {
+  if (cachedNodesCatalog.hasSuccess && cachedNodesCatalog.nodes.length > 0) {
+    return cachedNodesCatalog.nodes;
+  }
+  return readPersistedNodesCatalog()?.nodes || [];
+}
+
+function getHealthyOfficialFallbackCandidates(profile, catalog) {
+  if (!isOfficialTrustProfile(profile) || !Array.isArray(catalog) || catalog.length === 0) {
+    return null;
+  }
+  const normalizedCurrent = normalizeCatalogRelayUrl(profile.relayUrl, {
+    allowInsecureHttp: true,
+  }).toLowerCase();
+  if (!normalizedCurrent) return null;
+  const currentEntry = catalog.find(
+    (node) => node.tier === "official" && node.url.toLowerCase() === normalizedCurrent,
+  );
+  if (!currentEntry || currentEntry.healthy !== false) {
+    return null;
+  }
+  const healthySiblings = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
+    pin: profile.pin || "",
+    trustDomain: profile.trustDomain || "",
+  });
+  return healthySiblings.length > 0 ? healthySiblings : null;
+}
+
+function loadLastPinnedNode(hostId) {
+  if (!hostId) return null;
+  try {
+    const raw = localStorage.getItem(LAST_PINNED_NODE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const entry = parsed && typeof parsed === "object" ? parsed[hostId] : null;
+    if (entry && typeof entry.url === "string" && typeof entry.pin === "string") {
+      return { url: entry.url, pin: entry.pin };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveLastPinnedNode(hostId, entry) {
+  if (!hostId) return;
+  try {
+    const raw = localStorage.getItem(LAST_PINNED_NODE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    const next = map && typeof map === "object" && !Array.isArray(map) ? { ...map } : {};
+    if (entry && entry.url && entry.pin) {
+      delete next[hostId];
+      next[hostId] = { url: entry.url, pin: entry.pin };
+      const keys = Object.keys(next);
+      while (keys.length > 20) {
+        delete next[keys.shift()];
+      }
+    } else {
+      delete next[hostId];
+    }
+    localStorage.setItem(LAST_PINNED_NODE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+export function orderPinnedCandidatesForHost(pinnedNodes, hostId) {
+  const healthy = (Array.isArray(pinnedNodes) ? pinnedNodes : []).filter(
+    (node) => node && node.tier === "official" && node.healthy && node.url && node.pin,
+  );
+  if (healthy.length <= 1 || !hostId) return healthy;
+  const remembered = loadLastPinnedNode(hostId);
+  if (!remembered) return healthy;
+  const matchIdx = healthy.findIndex(
+    (node) =>
+      node.url.toLowerCase() === remembered.url.toLowerCase() && node.pin === remembered.pin,
+  );
+  if (matchIdx <= 0) return healthy;
+  return [healthy[matchIdx], ...healthy.slice(0, matchIdx), ...healthy.slice(matchIdx + 1)];
+}
+
+function normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp = false } = {}) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    if (parsed.protocol === "http:" && !allowInsecureHttp) return "";
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return "";
+  }
+}
+
+export function parseNodesCatalog(raw) {
+  const list = Array.isArray(raw) ? raw : raw && Array.isArray(raw.nodes) ? raw.nodes : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const id = typeof item.id === "string" ? item.id.trim().toLowerCase() : "";
+    if (!id || seen.has(id)) continue;
+    // Reject plaintext http:// nodes in the official directory.
+    const normalizedUrl = normalizeCatalogRelayUrl(String(item.url || ""), {
+      allowInsecureHttp: false,
+    });
+    if (!normalizedUrl) continue;
+    // First release: official tier only; reject community and unknown tiers.
+    const rawTier =
+      typeof item.tier === "string" && item.tier.trim().length > 0
+        ? item.tier.trim().toLowerCase()
+        : "official";
+    if (rawTier !== "official") continue;
+    const healthy = typeof item.healthy === "boolean" ? item.healthy : true;
+    const legacyConnect = item.legacyConnect === false ? false : undefined;
+    seen.add(id);
+    out.push({
+      id,
+      url: normalizedUrl,
+      region: typeof item.region === "string" ? item.region.trim() : "",
+      label: typeof item.label === "string" ? item.label.trim() : "",
+      tier: "official",
+      healthy,
+      ...(legacyConnect === false ? { legacyConnect: false } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Resolve official-only sibling relay URLs when a host cannot be reached on `failedRelayUrl`.
+ * - Pinned self-signed profiles and self-hosted/private relays return `[]`.
+ * - Recognizes official directory nodes (including retired `healthy: false` official URLs and
+ *   `ws.chost.dev` / `*.n.chost.dev`), and returns only healthy official siblings.
+ * - Never re-injects `ws.chost.dev` if the catalog explicitly marks it `healthy: false`.
+ */
+export function resolveFailoverCandidateUrls(
+  failedRelayUrl,
+  catalog,
+  { pin = "", trustDomain = "" } = {},
+) {
+  if (pin || trustDomain === "self-hosted") return [];
+  const normalizedFailed = normalizeCatalogRelayUrl(failedRelayUrl, {
+    allowInsecureHttp: true,
+  }).toLowerCase();
+  if (!normalizedFailed) return [];
+
+  const officialDefaultLower = OFFICIAL_RELAY_URL.toLowerCase();
+  const list = Array.isArray(catalog) ? catalog : [];
+  const matched = list.find(
+    (n) => n.tier === "official" && n.url.toLowerCase() === normalizedFailed,
+  );
+  const isOfficialDefault = normalizedFailed === officialDefaultLower;
+  let isOfficialSubdomain = false;
+  try {
+    isOfficialSubdomain = new URL(normalizedFailed).hostname
+      .toLowerCase()
+      .endsWith(OFFICIAL_RELAY_DIRECTORY_SUFFIX);
+  } catch {
+    isOfficialSubdomain = false;
+  }
+  if (!matched && !isOfficialDefault && !isOfficialSubdomain && trustDomain !== "official") {
+    return [];
+  }
+
+  const candidates = [];
+  const seen = new Set([normalizedFailed]);
+  for (const node of list) {
+    if (node.tier !== "official" || !node.healthy) continue;
+    const key = node.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(node.url);
+  }
+  const defaultInCatalog = list.find(
+    (node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
+  );
+  if (!seen.has(officialDefaultLower) && !defaultInCatalog) {
+    candidates.push(OFFICIAL_RELAY_URL);
+  }
+  return candidates;
+}
+
+/**
+ * Resolve final-round legacy fallback official nodes (`healthy: false` unless explicitly disabled
+ * with `legacyConnect: false`), prioritizing `https://ws.chost.dev` so newer clients can still
+ * reach older desktop hosts that remain attached to the legacy official relay.
+ */
+export function resolveLegacyFallbackCandidateUrls(
+  failedRelayUrl,
+  catalog,
+  { pin = "", trustDomain = "", excludeUrls = [] } = {},
+) {
+  if (normalizePin(pin) || trustDomain === "self-hosted") return [];
+  const normalizedFailed = normalizeCatalogRelayUrl(failedRelayUrl, {
+    allowInsecureHttp: true,
+  }).toLowerCase();
+  if (!normalizedFailed) return [];
+
+  const officialDefaultLower = OFFICIAL_RELAY_URL.toLowerCase();
+  const list = Array.isArray(catalog) ? catalog : [];
+  const matched = list.find(
+    (n) => n.tier === "official" && n.url.toLowerCase() === normalizedFailed,
+  );
+  const isOfficialDefault = normalizedFailed === officialDefaultLower;
+  let isOfficialSubdomain = false;
+  try {
+    isOfficialSubdomain = new URL(normalizedFailed).hostname
+      .toLowerCase()
+      .endsWith(OFFICIAL_RELAY_DIRECTORY_SUFFIX);
+  } catch {
+    isOfficialSubdomain = false;
+  }
+  if (!matched && !isOfficialDefault && !isOfficialSubdomain && trustDomain !== "official") {
+    return [];
+  }
+
+  const seen = new Set([normalizedFailed]);
+  for (const excluded of Array.isArray(excludeUrls) ? excludeUrls : []) {
+    const norm = normalizeCatalogRelayUrl(excluded, { allowInsecureHttp: true }).toLowerCase();
+    if (norm) seen.add(norm);
+  }
+
+  const prioritized = [];
+  const others = [];
+  for (const node of list) {
+    if (node.tier !== "official" || node.healthy !== false || node.legacyConnect === false) {
+      continue;
+    }
+    const key = node.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === officialDefaultLower) {
+      prioritized.push(node.url);
+    } else {
+      others.push(node.url);
+    }
+  }
+  return [...prioritized, ...others];
+}
+
+/**
+ * Probe candidate relay nodes in parallel batches within a bounded total duration to locate
+ * which node currently holds `hostId`.
+ * - By default returns the first winning candidate URL string (closing all probe sockets).
+ * - When `keepWinnerSocket: true`, keeps the winning socket open (detaching probe listeners)
+ *   and returns `{ url, ws, pairedCdnBaseUrl }` so the caller can run the E2EE handshake directly
+ *   on the winning connection without redialing or prematurely overwriting the saved card.
+ */
+export async function probeHostOnCandidateNodes({
+  candidateUrls,
+  candidates,
+  hostId,
+  WebSocketImpl = NativeWebSocket,
+  createWebSocketImpl = null,
+  timeoutMs = NODE_PROBE_TIMEOUT_MS,
+  totalBudgetMs = NODE_PROBE_TOTAL_BUDGET_MS,
+  concurrency = NODE_PROBE_CONCURRENCY,
+  staggerMs = NODE_PROBE_STAGGER_MS,
+  keepWinnerSocket = false,
+}) {
+  const normalizedCandidates =
+    Array.isArray(candidates) && candidates.length > 0
+      ? candidates
+      : Array.isArray(candidateUrls)
+        ? candidateUrls.map((url) => ({ url, pin: "" }))
+        : [];
+  if (
+    normalizedCandidates.length === 0 ||
+    !hostId ||
+    (!WebSocketImpl && typeof createWebSocketImpl !== "function")
+  ) {
+    return null;
+  }
+
+  const totalCount = normalizedCandidates.length;
+  const initialBurst = Math.min(totalCount, Math.max(1, concurrency));
+  const budgetMs = Math.max(100, totalBudgetMs);
+  const deadline = Date.now() + budgetMs;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let nextIndex = 0;
+    let completedCount = 0;
+    const sockets = [];
+    const perSocketTimers = new Set();
+    let staggerTimer = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(budgetTimer);
+      if (staggerTimer !== null) {
+        clearInterval(staggerTimer);
+        staggerTimer = null;
+      }
+      for (const timer of perSocketTimers) {
+        clearTimeout(timer);
+      }
+      perSocketTimers.clear();
+      const keptWs = keepWinnerSocket && result ? result.ws : null;
+      for (const ws of sockets) {
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        if (ws === keptWs) continue;
+        try {
+          ws.close(1000, "probe done");
+        } catch {
+          // ignore
+        }
+      }
+      resolve(result);
+    };
+
+    const budgetTimer = setTimeout(() => finish(null), budgetMs);
+
+    const launchNext = () => {
+      if (settled || nextIndex >= totalCount) return false;
+      const remainingBudget = deadline - Date.now();
+      if (remainingBudget <= 50) {
+        finish(null);
+        return false;
+      }
+      const candidate = normalizedCandidates[nextIndex];
+      nextIndex += 1;
+
+      const candidateUrl = typeof candidate === "string" ? candidate : candidate?.url;
+      const candidatePin = typeof candidate === "string" ? "" : candidate?.pin || "";
+      const WsCtor =
+        typeof createWebSocketImpl === "function"
+          ? createWebSocketImpl({ url: candidateUrl, pin: candidatePin })
+          : WebSocketImpl;
+
+      let handled = false;
+      let socketTimer = null;
+      const doneOne = () => {
+        if (handled || settled) return;
+        handled = true;
+        if (socketTimer !== null) {
+          clearTimeout(socketTimer);
+          perSocketTimers.delete(socketTimer);
+          socketTimer = null;
+        }
+        completedCount += 1;
+        if (completedCount >= totalCount) {
+          finish(null);
+          return;
+        }
+        launchNext();
+      };
+
+      if (!candidateUrl || !WsCtor) {
+        doneOne();
+        return true;
+      }
+
+      let ws;
+      try {
+        ws = new WsCtor(buildRelayConnectWsUrl(candidateUrl, hostId));
+      } catch {
+        doneOne();
+        return true;
+      }
+      sockets.push(ws);
+
+      const perSocketTimeout = Math.max(50, Math.min(timeoutMs, remainingBudget));
+      socketTimer = setTimeout(() => {
+        perSocketTimers.delete(socketTimer);
+        socketTimer = null;
+        if (!settled && !handled) {
+          try {
+            ws.close(1000, "probe timeout");
+          } catch {
+            // ignore
+          }
+          doneOne();
+        }
+      }, perSocketTimeout);
+      perSocketTimers.add(socketTimer);
+
+      ws.onmessage = (event) => {
+        if (settled || handled || typeof event.data !== "string") return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg?.type === "paired") {
+            handled = true;
+            const pairedCdnBaseUrl =
+              typeof msg.cdnBaseUrl === "string" ? msg.cdnBaseUrl.trim() : "";
+            finish(
+              keepWinnerSocket
+                ? {
+                    url: candidateUrl,
+                    ...(candidatePin ? { pin: candidatePin } : {}),
+                    ws,
+                    pairedCdnBaseUrl,
+                  }
+                : candidateUrl,
+            );
+          }
+        } catch {
+          // ignore
+        }
+      };
+      ws.onerror = doneOne;
+      ws.onclose = doneOne;
+      return true;
+    };
+
+    for (let i = 0; i < initialBurst; i += 1) {
+      if (!launchNext()) break;
+    }
+
+    if (!settled && nextIndex < totalCount && staggerMs > 0) {
+      staggerTimer = setInterval(() => {
+        if (settled || nextIndex >= totalCount) {
+          if (staggerTimer !== null) {
+            clearInterval(staggerTimer);
+            staggerTimer = null;
+          }
+          return;
+        }
+        launchNext();
+      }, staggerMs);
+    }
+  });
+}
+
+export async function fetchNodesCatalog({
+  force = false,
+  timeoutMs = NODE_CATALOG_FETCH_TIMEOUT_MS,
+  includePinned = false,
+} = {}) {
+  const bridge = getNativeRelayTransport();
+  const formatResult = (nodes, pinnedNodes) => (includePinned ? { nodes, pinnedNodes } : nodes);
+  const now = Date.now();
+
+  if (bridge) {
+    if (
+      !force &&
+      cachedNodesCatalog.hasSuccess &&
+      cachedNodesCatalog.fetchedViaBridge &&
+      now - cachedNodesCatalog.fetchedAt < NODE_CATALOG_TTL_MS
+    ) {
+      return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
+    }
+    const fallbackOnError = () => {
+      if (
+        cachedNodesCatalog.hasSuccess &&
+        cachedNodesCatalog.fetchedViaBridge &&
+        Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
+      ) {
+        return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
+      }
+      const persisted = readPersistedNodesCatalog();
+      if (persisted) {
+        return formatResult(persisted.nodes, persisted.pinnedNodes);
+      }
+      return formatResult([], []);
+    };
+    const res = await fetchJsonViaNativeBridge(bridge, {
+      url: buildRelayNodesUrl(OFFICIAL_WEB_ENTRY_URL),
+      timeoutMs: Math.max(50, timeoutMs),
+    });
+    if (!res.ok) return fallbackOnError();
+    const json = res.data;
+    const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
+    if (!isValidContainer) return fallbackOnError();
+    const nodes = parseNodesCatalog(json);
+    const pinnedNodes = parsePinnedNodesCatalog(json);
+    const fetchedAt = Date.now();
+    cachedNodesCatalog = {
+      fetchedAt,
+      hasSuccess: true,
+      nodes,
+      pinnedNodes,
+      fetchedViaBridge: true,
+    };
+    writePersistedNodesCatalog({ fetchedAt, nodes, pinnedNodes });
+    return formatResult(nodes, pinnedNodes);
+  }
+
+  const fetchImpl = globalThis.fetch || NativeFetch;
+  if (!fetchImpl) {
+    if (cachedNodesCatalog.hasSuccess) {
+      return formatResult(cachedNodesCatalog.nodes, []);
+    }
+    const persisted = readPersistedNodesCatalog();
+    return formatResult(persisted ? persisted.nodes : [], []);
+  }
+  if (
+    !force &&
+    cachedNodesCatalog.hasSuccess &&
+    now - cachedNodesCatalog.fetchedAt < NODE_CATALOG_TTL_MS
+  ) {
+    return formatResult(cachedNodesCatalog.nodes, []);
+  }
+  const fallbackOnError = () => {
+    if (
+      cachedNodesCatalog.hasSuccess &&
+      Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
+    ) {
+      return formatResult(cachedNodesCatalog.nodes, []);
+    }
+    const persisted = readPersistedNodesCatalog();
+    if (persisted) {
+      return formatResult(persisted.nodes, []);
+    }
+    return formatResult([], []);
+  };
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  let timer = null;
+  try {
+    const fetchPromise = fetchImpl(buildRelayNodesUrl(OFFICIAL_WEB_ENTRY_URL), {
+      cache: "no-store",
+      headers: { accept: "application/json" },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => {
+          try {
+            controller?.abort();
+          } catch {
+            // ignore
+          }
+          reject(new Error("nodes catalog fetch timed out"));
+        },
+        Math.max(50, timeoutMs),
+      );
+    });
+    const res = await Promise.race([fetchPromise, timeoutPromise]);
+    if (!res || !res.ok) return fallbackOnError();
+    const json = await res.json();
+    const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
+    if (!isValidContainer) return fallbackOnError();
+    const parsed = parseNodesCatalog(json);
+    const fetchedAt = Date.now();
+    cachedNodesCatalog = {
+      fetchedAt,
+      hasSuccess: true,
+      nodes: parsed,
+      pinnedNodes: [],
+      fetchedViaBridge: false,
+    };
+    writePersistedNodesCatalog({ fetchedAt, nodes: parsed, pinnedNodes: [] });
+    return formatResult(parsed, []);
+  } catch {
+    return fallbackOnError();
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export function notifyNativeOfficialRelayHint(hostId, nextRelayUrl) {
+  if (!hostId || !nextRelayUrl) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.notifyOfficialRelayHint === "function") {
+      bridge.notifyOfficialRelayHint(String(hostId), String(nextRelayUrl));
+      return true;
+    }
+  } catch {
+    // Older native shells without notifyOfficialRelayHint silently ignore.
+  }
+  return false;
+}
+
+export function readNativeStagedAttemptId() {
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (!bridge) return "";
+    if (typeof bridge.getStagedAttemptId === "function") {
+      const value = bridge.getStagedAttemptId();
+      return typeof value === "string" ? value.trim() : "";
+    }
+    if (typeof bridge.stagedAttemptId === "string") {
+      return bridge.stagedAttemptId.trim();
+    }
+  } catch {
+    // Older native shells without staged attempt tracking return empty.
+  }
+  return "";
+}
+
+export function notifyNativeStagedAttemptCancelled(attemptId) {
+  const cleanId = typeof attemptId === "string" ? attemptId.trim() : "";
+  if (!cleanId) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.clearStagedAttempt === "function") {
+      bridge.clearStagedAttempt(cleanId);
+      return true;
+    }
+  } catch {
+    // Older native shells without clearStagedAttempt silently ignore.
+  }
+  return false;
+}
+
+export function notifyNativeSessionReady(hostId, relayUrl, attemptId = "") {
+  if (!hostId || !relayUrl) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.notifySessionReady === "function") {
+      const cleanAttemptId = typeof attemptId === "string" ? attemptId.trim() : "";
+      if (cleanAttemptId) {
+        bridge.notifySessionReady(String(hostId), String(relayUrl), cleanAttemptId);
+      } else {
+        bridge.notifySessionReady(String(hostId), String(relayUrl));
+      }
+      return true;
+    }
+  } catch {
+    // Older native shells without notifySessionReady silently ignore.
+  }
+  return false;
+}
+
+export function migrateSavedHostRelayUrl(hostId, oldRelayUrl, nextRelayUrl, profileMeta = null) {
+  if (!hostId || !nextRelayUrl) return null;
+  const hosts = loadSavedHosts();
+  const lookupProfile = {
+    hostId,
+    relayUrl: oldRelayUrl || "",
+    ...(normalizePin(profileMeta?.pin) ? { pin: normalizePin(profileMeta.pin) } : {}),
+    ...(profileMeta?.trustDomain ? { trustDomain: profileMeta.trustDomain } : {}),
+  };
+  let idx = hosts.findIndex((h) => matchesHostIdentity(h, lookupProfile));
+  if (idx < 0 && !normalizePin(profileMeta?.pin) && isOfficialRelayUrl(nextRelayUrl)) {
+    idx = hosts.findIndex((h) => isOfficialTrustProfile(h) && h.hostId === hostId);
+  }
+  if (idx < 0) return null;
+  const current = hosts[idx];
+  const isOfficial = isOfficialTrustProfile(current);
+  if (
+    !isOfficial &&
+    normalizeIdentityRelayUrl(oldRelayUrl) === normalizeIdentityRelayUrl(nextRelayUrl)
+  ) {
+    return null;
+  }
+  if (normalizeIdentityRelayUrl(current.relayUrl) === normalizeIdentityRelayUrl(nextRelayUrl)) {
+    if (isOfficial && isOfficialRelayUrl(nextRelayUrl)) {
+      notifyNativeOfficialRelayHint(hostId, nextRelayUrl);
+    }
+    return current;
+  }
+  const migrated = {
+    ...current,
+    relayUrl: nextRelayUrl,
+    ...(isOfficial ? { trustDomain: "official" } : {}),
+  };
+  hosts.splice(idx, 1);
+  const dupIdx = hosts.findIndex((h) => matchesHostIdentity(h, migrated));
+  if (dupIdx >= 0) hosts.splice(dupIdx, 1);
+  hosts.unshift(migrated);
+  saveHosts(hosts.slice(0, 20));
+  const active = loadActiveHostRef();
+  if (active && matchesHostIdentity(active, migrated)) {
+    saveActiveHostRef(migrated);
+  }
+  if (isOfficial && isOfficialRelayUrl(nextRelayUrl)) {
+    notifyNativeOfficialRelayHint(hostId, nextRelayUrl);
+  }
+  return migrated;
+}
+
+function hasPin(profile) {
+  return normalizePin(profile?.pin).length > 0;
+}
+
+function isOfficialTrustProfile(profile) {
+  if (!profile || typeof profile !== "object") return false;
+  if (hasPin(profile)) return false;
+  if (profile.trustDomain === "self-hosted") return false;
+  if (profile.trustDomain === "official") return true;
+  return Boolean(profile.relayUrl) && isOfficialRelayUrl(profile.relayUrl);
+}
+
+export function matchesHostIdentity(a, b) {
+  if (!a || !b || a.hostId !== b.hostId) return false;
+  const aOfficial = isOfficialTrustProfile(a);
+  const bOfficial = isOfficialTrustProfile(b);
+  if (aOfficial && bOfficial) return true;
+  if (aOfficial || bOfficial) return false;
+  return (
+    normalizeIdentityRelayUrl(a.relayUrl) === normalizeIdentityRelayUrl(b.relayUrl) &&
+    normalizePin(a.pin) === normalizePin(b.pin)
+  );
+}
+
 function isOfficialRelayUrl(relayUrl) {
   if (!relayUrl) return true;
   try {
     const parsed = new URL(relayUrl);
-    return parsed.hostname.toLowerCase() === OFFICIAL_RELAY_HOST;
+    const host = parsed.hostname.toLowerCase();
+    if (host === OFFICIAL_RELAY_HOST || host.endsWith(OFFICIAL_RELAY_DIRECTORY_SUFFIX)) return true;
+    const normalized = normalizeCatalogRelayUrl(relayUrl, {
+      allowInsecureHttp: false,
+    }).toLowerCase();
+    const knownNodes = getKnownOfficialNodesCatalog();
+    return Boolean(
+      normalized &&
+      knownNodes.some((n) => n.tier === "official" && n.url.toLowerCase() === normalized),
+    );
   } catch {
     return false;
   }
@@ -678,19 +1625,139 @@ function isIpLiteralUrl(rawUrl) {
   }
 }
 
+function normalizeFallbackKeys(keys, primaryKey = "") {
+  const out = [];
+  const seen = new Set();
+  const primary = typeof primaryKey === "string" ? primaryKey.trim() : "";
+  if (primary) seen.add(primary);
+  for (const raw of Array.isArray(keys) ? keys : []) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function mergeOfficialHostPair(existing, incoming) {
+  const existingTime =
+    typeof existing.lastConnectedAt === "number" && Number.isFinite(existing.lastConnectedAt)
+      ? existing.lastConnectedAt
+      : 0;
+  const incomingTime =
+    typeof incoming.lastConnectedAt === "number" && Number.isFinite(incoming.lastConnectedAt)
+      ? incoming.lastConnectedAt
+      : 0;
+  const primary = incomingTime > existingTime ? incoming : existing;
+  const secondary = primary === incoming ? existing : incoming;
+
+  const primaryCustom =
+    Boolean(primary.customLabel) &&
+    typeof primary.label === "string" &&
+    primary.label.trim().length > 0;
+  const secondaryCustom =
+    Boolean(secondary.customLabel) &&
+    typeof secondary.label === "string" &&
+    secondary.label.trim().length > 0;
+
+  let label = primary.label;
+  let customLabel = Boolean(primary.customLabel || secondary.customLabel);
+  if (primaryCustom) {
+    label = primary.label;
+  } else if (secondaryCustom) {
+    label = secondary.label;
+  } else if (
+    isDefaultGeneratedLabel(primary.label, primary.hostId) &&
+    typeof secondary.label === "string" &&
+    secondary.label.trim() &&
+    !isDefaultGeneratedLabel(secondary.label, secondary.hostId)
+  ) {
+    label = secondary.label;
+  } else if (!label && secondary.label) {
+    label = secondary.label;
+  }
+
+  const maxConnectedAt = Math.max(existingTime, incomingTime);
+  const lastConnectedAt =
+    maxConnectedAt > 0
+      ? maxConnectedAt
+      : (primary.lastConnectedAt ?? secondary.lastConnectedAt ?? null);
+  const platform =
+    normalizeRemotePlatform(primary.platform) || normalizeRemotePlatform(secondary.platform);
+  const primaryKey = primary.key || secondary.key;
+  const fallbackKeys = normalizeFallbackKeys(
+    [
+      ...(Array.isArray(primary.fallbackKeys) ? primary.fallbackKeys : []),
+      ...(secondary.key && secondary.key !== primaryKey ? [secondary.key] : []),
+      ...(Array.isArray(secondary.fallbackKeys) ? secondary.fallbackKeys : []),
+    ],
+    primaryKey,
+  );
+
+  const merged = {
+    ...secondary,
+    ...primary,
+    hostId: primary.hostId,
+    relayUrl: primary.relayUrl || secondary.relayUrl,
+    key: primaryKey,
+    pin: "",
+    label: label || shortHostLabel(primary.hostId),
+    customLabel,
+    lastConnectedAt,
+    lastAppVersion: primary.lastAppVersion || secondary.lastAppVersion || "",
+    trustDomain: "official",
+    ...(platform ? { platform } : {}),
+  };
+  if (fallbackKeys.length > 0) {
+    merged.fallbackKeys = fallbackKeys;
+  } else {
+    delete merged.fallbackKeys;
+  }
+  return merged;
+}
+
+function deduplicateSavedHosts(items) {
+  const result = [];
+  const officialIndexByHostId = new Map();
+  let changed = false;
+
+  for (const item of items) {
+    if (isOfficialTrustProfile(item)) {
+      const existingIdx = officialIndexByHostId.get(item.hostId);
+      if (existingIdx !== undefined) {
+        result[existingIdx] = mergeOfficialHostPair(result[existingIdx], item);
+        changed = true;
+      } else {
+        officialIndexByHostId.set(item.hostId, result.length);
+        result.push(item);
+      }
+    } else {
+      result.push(item);
+    }
+  }
+  return { hosts: result, changed };
+}
+
 function loadSavedHosts() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const valid = parsed.filter(
       (item) =>
         item &&
         typeof item.hostId === "string" &&
         typeof item.relayUrl === "string" &&
         typeof item.key === "string",
     );
+    const { hosts, changed } = deduplicateSavedHosts(valid);
+    if (changed) {
+      saveHosts(hosts);
+    }
+    return hosts;
   } catch {
     return [];
   }
@@ -704,29 +1771,98 @@ function saveHosts(hosts) {
   }
 }
 
+function stripTransientProfileFields(profile) {
+  if (!profile || typeof profile !== "object") return profile;
+  const copy = { ...profile };
+  delete copy._stagedCredential;
+  delete copy._stagedPreserveExistingLabel;
+  delete copy._existingSnapshot;
+  delete copy._nativeStagedAttemptId;
+  return copy;
+}
+
 function upsertHost(profile) {
   const hosts = loadSavedHosts();
-  const idx = hosts.findIndex(
-    (h) => h.hostId === profile.hostId && h.relayUrl === profile.relayUrl,
-  );
+  const cleanIncoming = stripTransientProfileFields(profile);
+  const idx = hosts.findIndex((h) => matchesHostIdentity(h, cleanIncoming));
   const existing = idx >= 0 ? hosts[idx] : null;
-  const rawLabel = typeof profile.label === "string" ? profile.label.trim().slice(0, 64) : "";
-  const label = rawLabel || existing?.label || shortHostLabel(profile.hostId);
-  const customLabel =
-    typeof profile.customLabel === "boolean" ? profile.customLabel : Boolean(existing?.customLabel);
+  const rawLabel =
+    typeof cleanIncoming.label === "string" ? cleanIncoming.label.trim().slice(0, 64) : "";
+  const keepExistingCustom =
+    Boolean(existing?.customLabel) && (!rawLabel || cleanIncoming.preserveExistingCustomLabel);
+  const label = keepExistingCustom
+    ? existing.label
+    : rawLabel || existing?.label || shortHostLabel(cleanIncoming.hostId);
+  const customLabel = keepExistingCustom
+    ? true
+    : typeof cleanIncoming.customLabel === "boolean"
+      ? cleanIncoming.customLabel
+      : Boolean(existing?.customLabel);
   const platform =
-    normalizeRemotePlatform(profile.platform) || normalizeRemotePlatform(existing?.platform);
+    normalizeRemotePlatform(cleanIncoming.platform) || normalizeRemotePlatform(existing?.platform);
+  const isOfficial = isOfficialTrustProfile(cleanIncoming) || isOfficialTrustProfile(existing);
+  const trustDomain = isOfficial
+    ? "official"
+    : (cleanIncoming.trustDomain ?? existing?.trustDomain);
+  const existingTime =
+    typeof existing?.lastConnectedAt === "number" && Number.isFinite(existing.lastConnectedAt)
+      ? existing.lastConnectedAt
+      : 0;
+  const incomingTime =
+    typeof cleanIncoming.lastConnectedAt === "number" &&
+    Number.isFinite(cleanIncoming.lastConnectedAt)
+      ? cleanIncoming.lastConnectedAt
+      : 0;
+  const maxConnectedAt = Math.max(existingTime, incomingTime);
+  const lastConnectedAt =
+    maxConnectedAt > 0
+      ? maxConnectedAt
+      : (cleanIncoming.lastConnectedAt ?? existing?.lastConnectedAt ?? null);
+  const clearFallbackKeys = cleanIncoming.clearFallbackKeys === true;
+  const nextPin = normalizePin(cleanIncoming.pin ?? existing?.pin ?? "");
+  const fallbackKeys = clearFallbackKeys
+    ? []
+    : normalizeFallbackKeys(
+        [
+          ...(Array.isArray(cleanIncoming.fallbackKeys) ? cleanIncoming.fallbackKeys : []),
+          ...(Array.isArray(existing?.fallbackKeys) ? existing.fallbackKeys : []),
+        ],
+        cleanIncoming.key,
+      );
+  const accountDeviceId =
+    typeof cleanIncoming.accountDeviceId === "string" && cleanIncoming.accountDeviceId.trim()
+      ? cleanIncoming.accountDeviceId.trim()
+      : typeof existing?.accountDeviceId === "string" && existing.accountDeviceId.trim()
+        ? existing.accountDeviceId.trim()
+        : "";
+  const shareFingerprint =
+    typeof cleanIncoming.shareFingerprint === "string" && cleanIncoming.shareFingerprint.trim()
+      ? cleanIncoming.shareFingerprint.trim()
+      : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
+        ? existing.shareFingerprint.trim()
+        : "";
   const entry = {
-    hostId: profile.hostId,
-    relayUrl: profile.relayUrl,
-    key: profile.key,
-    pin: profile.pin ?? existing?.pin ?? "",
+    ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
+    hostId: cleanIncoming.hostId,
+    relayUrl: cleanIncoming.relayUrl,
+    key: cleanIncoming.key,
+    pin: nextPin,
     label,
     customLabel,
-    lastConnectedAt: profile.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
-    lastAppVersion: profile.lastAppVersion ?? existing?.lastAppVersion ?? "",
+    lastConnectedAt,
+    lastAppVersion: cleanIncoming.lastAppVersion ?? existing?.lastAppVersion ?? "",
+    ...(trustDomain ? { trustDomain } : {}),
     ...(platform ? { platform } : {}),
+    ...(accountDeviceId ? { accountDeviceId } : {}),
+    ...(shareFingerprint ? { shareFingerprint } : {}),
   };
+  delete entry.preserveExistingCustomLabel;
+  delete entry.clearFallbackKeys;
+  if (fallbackKeys.length > 0) {
+    entry.fallbackKeys = fallbackKeys;
+  } else {
+    delete entry.fallbackKeys;
+  }
   if (idx >= 0) {
     hosts.splice(idx, 1);
   }
@@ -735,7 +1871,159 @@ function upsertHost(profile) {
   return entry;
 }
 
-export function renameHost(hostId, relayUrl, nextLabel) {
+function buildHostIdentityRef(hostId, relayUrl, profileMeta = null) {
+  const pin = normalizePin(profileMeta?.pin);
+  return {
+    hostId,
+    relayUrl,
+    ...(pin ? { pin } : {}),
+    ...(profileMeta?.trustDomain ? { trustDomain: profileMeta.trustDomain } : {}),
+  };
+}
+
+function findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta = null) {
+  const hasExplicitMeta = hasPin(profileMeta) || Boolean(profileMeta?.trustDomain);
+  const targetRef = buildHostIdentityRef(hostId, relayUrl, profileMeta);
+  if (hasExplicitMeta) {
+    return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+  }
+  if (relayUrl) {
+    const normalizedRelay = normalizeIdentityRelayUrl(relayUrl);
+    const exactIdx = hosts.findIndex(
+      (h) => h.hostId === hostId && normalizeIdentityRelayUrl(h.relayUrl) === normalizedRelay,
+    );
+    if (exactIdx >= 0) return exactIdx;
+  }
+  return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+}
+
+export function prepareIncomingLinkProfile(
+  incoming,
+  { explicitUserLabel = false, ephemeral = false, nativeStagedAttemptId = "" } = {},
+) {
+  const hosts = loadSavedHosts();
+  const normalizedPin = normalizePin(incoming.pin);
+  const cleanNativeAttemptId =
+    typeof nativeStagedAttemptId === "string" ? nativeStagedAttemptId.trim() : "";
+  const candidate = {
+    ...incoming,
+    pin: normalizedPin,
+  };
+  const existing = hosts.find((h) => matchesHostIdentity(h, candidate)) || null;
+  const rawLabel = typeof incoming.label === "string" ? incoming.label.trim().slice(0, 64) : "";
+  const hasNonDefaultIncomingLabel =
+    Boolean(rawLabel) && !isDefaultGeneratedLabel(rawLabel, incoming.hostId);
+
+  if (ephemeral) {
+    return {
+      relayUrl: candidate.relayUrl,
+      hostId: candidate.hostId,
+      key: candidate.key,
+      pin: normalizedPin,
+      label: rawLabel || existing?.label || shortHostLabel(candidate.hostId),
+      customLabel: explicitUserLabel ? hasNonDefaultIncomingLabel : Boolean(existing?.customLabel),
+      ephemeral: true,
+      lastConnectedAt: null,
+      lastAppVersion: "",
+      ...(isOfficialTrustProfile(candidate)
+        ? { trustDomain: "official" }
+        : candidate.trustDomain
+          ? { trustDomain: candidate.trustDomain }
+          : {}),
+    };
+  }
+
+  if (!existing && !cleanNativeAttemptId) {
+    return upsertHost({
+      ...candidate,
+      label: rawLabel,
+      customLabel: hasNonDefaultIncomingLabel,
+    });
+  }
+
+  if (existing && existing.key === candidate.key && !cleanNativeAttemptId) {
+    const keepCustom = Boolean(existing.customLabel) && !explicitUserLabel;
+    const nextLabel = keepCustom
+      ? existing.label
+      : rawLabel || existing.label || shortHostLabel(candidate.hostId);
+    const nextCustomLabel = keepCustom
+      ? true
+      : explicitUserLabel && hasNonDefaultIncomingLabel
+        ? true
+        : Boolean(existing.customLabel || hasNonDefaultIncomingLabel);
+    return upsertHost({
+      ...candidate,
+      label: nextLabel,
+      customLabel: nextCustomLabel,
+      preserveExistingCustomLabel: keepCustom,
+      lastConnectedAt: existing.lastConnectedAt ?? null,
+    });
+  }
+
+  // Existing card has a different key (or native shell staged this attempt for verification):
+  // NEVER overwrite localStorage before E2EE handshake succeeds.
+  const preserveExistingCustomLabel = Boolean(existing?.customLabel) && !explicitUserLabel;
+  const stagedLabel = preserveExistingCustomLabel
+    ? existing.label
+    : rawLabel || existing?.label || shortHostLabel(candidate.hostId);
+  const stagedCustomLabel = preserveExistingCustomLabel
+    ? true
+    : explicitUserLabel && hasNonDefaultIncomingLabel
+      ? true
+      : Boolean(existing?.customLabel || hasNonDefaultIncomingLabel);
+  const isOfficial = isOfficialTrustProfile(candidate) || isOfficialTrustProfile(existing);
+  const trustDomain = isOfficial ? "official" : (candidate.trustDomain ?? existing?.trustDomain);
+
+  return {
+    ...(existing ? stripTransientProfileFields(existing) : {}),
+    hostId: candidate.hostId,
+    relayUrl: candidate.relayUrl,
+    key: candidate.key,
+    pin: normalizedPin,
+    label: stagedLabel,
+    customLabel: stagedCustomLabel,
+    ephemeral: false,
+    ...(trustDomain ? { trustDomain } : {}),
+    _stagedCredential: true,
+    _stagedPreserveExistingLabel: preserveExistingCustomLabel,
+    ...(existing ? { _existingSnapshot: stripTransientProfileFields(existing) } : {}),
+    ...(cleanNativeAttemptId ? { _nativeStagedAttemptId: cleanNativeAttemptId } : {}),
+  };
+}
+
+function saveStagedSessionProfile(profile) {
+  try {
+    if (!profile) {
+      sessionStorage.removeItem(STAGED_LINK_SESSION_KEY);
+      return;
+    }
+    sessionStorage.setItem(STAGED_LINK_SESSION_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore
+  }
+}
+
+function consumeStagedSessionProfile() {
+  try {
+    const raw = sessionStorage.getItem(STAGED_LINK_SESSION_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(STAGED_LINK_SESSION_KEY);
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.hostId === "string" &&
+      typeof parsed.relayUrl === "string" &&
+      typeof parsed.key === "string"
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function renameHost(hostId, relayUrl, nextLabel, profileMeta = null) {
   const cleaned = String(nextLabel || "")
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
     .trim()
@@ -743,7 +2031,7 @@ export function renameHost(hostId, relayUrl, nextLabel) {
     .trim();
   if (!cleaned) return null;
   const hosts = loadSavedHosts();
-  const idx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === relayUrl);
+  const idx = findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta);
   if (idx < 0) return null;
   const updated = {
     ...hosts[idx],
@@ -780,20 +2068,19 @@ function saveActiveHostRef(profile) {
       localStorage.removeItem(ACTIVE_HOST_KEY);
       return;
     }
-    localStorage.setItem(
-      ACTIVE_HOST_KEY,
-      JSON.stringify({ hostId: profile.hostId, relayUrl: profile.relayUrl }),
-    );
+    const payload = buildHostIdentityRef(profile.hostId, profile.relayUrl, profile);
+    localStorage.setItem(ACTIVE_HOST_KEY, JSON.stringify(payload));
   } catch {
     // ignore
   }
 }
 
-function removeHost(hostId, relayUrl) {
-  const hosts = loadSavedHosts().filter((h) => !(h.hostId === hostId && h.relayUrl === relayUrl));
+function removeHost(hostId, relayUrl, profileMeta = null) {
+  const targetRef = buildHostIdentityRef(hostId, relayUrl, profileMeta);
+  const hosts = loadSavedHosts().filter((h) => !matchesHostIdentity(h, targetRef));
   saveHosts(hosts);
   const active = loadActiveHostRef();
-  if (active && active.hostId === hostId && active.relayUrl === relayUrl) {
+  if (active && matchesHostIdentity(active, targetRef)) {
     saveActiveHostRef(null);
   }
   return hosts;
@@ -813,9 +2100,22 @@ function formatRelayHost(relayUrl) {
 }
 
 export function normalizeRemotePlatform(raw) {
-  if (raw === "darwin" || raw === "mac") return "mac";
-  if (raw === "win32" || raw === "windows") return "windows";
-  if (raw === "linux") return "linux";
+  if (typeof raw !== "string") return "";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "darwin" || lower === "mac" || lower === "macos" || lower.startsWith("darwin-")) {
+    return "mac";
+  }
+  if (
+    lower === "win32" ||
+    lower === "windows" ||
+    lower.startsWith("win32-") ||
+    lower.startsWith("windows-")
+  ) {
+    return "windows";
+  }
+  if (lower === "linux" || lower.startsWith("linux-")) {
+    return "linux";
+  }
   return "";
 }
 
@@ -1117,9 +2417,22 @@ function installWebSocketProxy(getSession) {
 /**
  * Query `<relay>/v2/info` (best-effort) to learn `cdnBaseUrl`.
  */
-async function fetchRelayInfo(relayUrl) {
+export async function fetchRelayInfo(relayUrl, { pin = "" } = {}) {
   try {
     const infoUrl = buildRelayInfoUrl(relayUrl);
+    const bridge = getNativeRelayTransport();
+    if (bridge && (pin || isOfficialRelayUrl(relayUrl))) {
+      const res = await fetchJsonViaNativeBridge(bridge, {
+        url: infoUrl,
+        pin,
+        timeoutMs: 4000,
+      });
+      if (!res.ok || !res.data || typeof res.data !== "object") return { cdnBaseUrl: "" };
+      return {
+        cdnBaseUrl: typeof res.data.cdnBaseUrl === "string" ? res.data.cdnBaseUrl.trim() : "",
+        version: typeof res.data.version === "string" ? res.data.version : "",
+      };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
@@ -5458,6 +6771,8 @@ export class ShellApp {
     this.assetSource = "";
     this.assetIntegrity = {};
     this._wsImpl = options.WebSocketImpl || NativeWebSocket;
+    this._hasCustomWsImpl = Boolean(options.WebSocketImpl);
+    this._connectSeq = 0;
     this._infoFallbackStarted = false;
     this.retryCountdownTimer = null;
     this.retryRemainingSec = 0;
@@ -5508,7 +6823,32 @@ export class ShellApp {
     this._beamCycle = 0;
     this._onResizeBound = () => this._layoutBeams();
 
-    this.root = typeof document !== "undefined" ? document.getElementById("shell-root") : null;
+    this.accountClient = new AccountPairClient({
+      baseUrl: options.accountBaseUrl,
+      fetchImpl: options.accountFetchImpl,
+      storage: options.accountStorage,
+    });
+    this.accountLoginPending = null;
+    this.accountLoginStarting = false;
+    this.accountCodeCopied = false;
+    this._accountCodeCopyTimer = null;
+    this._accountPollTimer = null;
+    this._accountLoginSeq = 0;
+    this.accountDevices = [];
+    this.accountDevicesLoading = false;
+    this.accountDevicesLoadedOnce = false;
+    this.accountDevicesError = "";
+    this.accountLastFetchedAt = 0;
+    this.accountNotice = null;
+    this.pairingDeviceId = "";
+    this._pairingAbort = null;
+
+    this.root =
+      options.root !== undefined
+        ? options.root
+        : typeof document !== "undefined"
+          ? document.getElementById("shell-root")
+          : null;
     this._bindGlobalHandle();
     installWebSocketProxy(() => this.session);
     installFileUploadHook(() => this.session);
@@ -5525,6 +6865,9 @@ export class ShellApp {
       },
       disconnect: () => app.switchHost(),
       switchHost: () => app.switchHost(),
+      listSavedHosts: () => app.listSavedHostsForBridge(),
+      connectSavedHost: (hostId, relayUrl, profileMeta) =>
+        app.connectSavedHost(hostId, relayUrl, profileMeta),
       signOut: () => app.signOut(),
       updateCurrentHostKey: (nextSecret) => app.updateCurrentHostKey(nextSecret),
       getCurrentHostName: () =>
@@ -5549,10 +6892,23 @@ export class ShellApp {
     const probeForeground = () => {
       void this.session?.probeLiveness();
       void this.swBridge?.verifyOrRebind();
+      if (!this.appMounted && this.view.kind === "hosts") {
+        if (this.accountLoginPending) {
+          this._scheduleAccountPoll(200);
+        } else if (
+          this.accountClient.isSignedIn() &&
+          !this.accountDevicesLoading &&
+          Date.now() - this.accountLastFetchedAt > 15_000
+        ) {
+          void this._refreshAccountDevices({ silent: true });
+        }
+      }
     };
     const suspendBridge = () => {
       this._stopQrScanner();
       this._stopBeams();
+      this._cancelAccountPairing();
+      this._stopAccountPoll();
       this.swBridge?.suspend();
     };
     document.addEventListener("visibilitychange", () => {
@@ -5585,11 +6941,15 @@ export class ShellApp {
       return;
     }
 
+    const stagedProfile = consumeStagedSessionProfile();
+    if (stagedProfile) {
+      this.connect(stagedProfile);
+      return;
+    }
+
     const activeRef = loadActiveHostRef();
     if (activeRef) {
-      const saved = loadSavedHosts().find(
-        (h) => h.hostId === activeRef.hostId && h.relayUrl === activeRef.relayUrl,
-      );
+      const saved = loadSavedHosts().find((h) => matchesHostIdentity(h, activeRef));
       if (saved) {
         this.connect(saved);
         return;
@@ -5599,6 +6959,19 @@ export class ShellApp {
 
     this.view = { kind: "hosts" };
     this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
+  }
+
+  _cancelActiveNativeStagedAttempt() {
+    const attemptId =
+      typeof this.activeProfile?._nativeStagedAttemptId === "string"
+        ? this.activeProfile._nativeStagedAttemptId.trim()
+        : "";
+    if (!attemptId) return;
+    delete this.activeProfile._nativeStagedAttemptId;
+    notifyNativeStagedAttemptCancelled(attemptId);
   }
 
   _consumeLocationHash() {
@@ -5616,9 +6989,103 @@ export class ShellApp {
       // ignore
     }
     if (!hashProfile) return false;
-    const customLabel =
-      Boolean(hashProfile.label) && !isDefaultGeneratedLabel(hashProfile.label, hashProfile.hostId);
-    const saved = upsertHost({ ...hashProfile, customLabel });
+    this._cancelActiveNativeStagedAttempt();
+    const nativeStagedAttemptId = !this._nativeStagedAttemptConsumed
+      ? readNativeStagedAttemptId()
+      : "";
+    if (nativeStagedAttemptId) {
+      this._nativeStagedAttemptConsumed = true;
+    }
+    const prepared = prepareIncomingLinkProfile(hashProfile, {
+      explicitUserLabel: false,
+      nativeStagedAttemptId,
+    });
+    if (this.appMounted) {
+      this._stopQrScanner();
+      this._stopCountdown();
+      this._stopBeams();
+      if (prepared._stagedCredential) {
+        saveStagedSessionProfile(prepared);
+      } else {
+        saveActiveHostRef(prepared);
+      }
+      if (this.session) {
+        this.session.close();
+        this.session = null;
+      }
+      if (this.swBridge) {
+        this.swBridge.unbind();
+        this.swBridge = null;
+      }
+      this.noSw = false;
+      window.location.replace("/");
+      return true;
+    }
+    this.connect(prepared);
+    return true;
+  }
+
+  listSavedHostsForBridge() {
+    const active = this.activeProfile;
+    const rawSaved = loadSavedHosts();
+    const saved = rawSaved.map((host) => ({
+      hostId: host.hostId,
+      relayUrl: host.relayUrl,
+      ...(normalizePin(host.pin) ? { pin: normalizePin(host.pin) } : {}),
+      name: host.label?.trim() || shortHostLabel(host.hostId),
+      ...(host.platform ? { platform: host.platform } : {}),
+      active: Boolean(active && matchesHostIdentity(active, host)),
+    }));
+    if (active && !saved.some((item) => item.active)) {
+      saved.unshift({
+        hostId: active.hostId,
+        relayUrl: active.relayUrl,
+        ...(normalizePin(active.pin) ? { pin: normalizePin(active.pin) } : {}),
+        name: active.label?.trim() || shortHostLabel(active.hostId),
+        ...(active.platform ? { platform: active.platform } : {}),
+        active: true,
+      });
+    }
+    return saved;
+  }
+
+  connectSavedHost(hostId, relayUrl, profileMeta = null) {
+    const targetHostId = typeof hostId === "string" ? hostId.trim() : "";
+    const targetRelayUrl = typeof relayUrl === "string" ? relayUrl.trim() : "";
+    if (!targetHostId) return false;
+    const savedHosts = loadSavedHosts();
+    const saved = targetRelayUrl
+      ? (() => {
+          const idx = findMatchingHostIndex(savedHosts, targetHostId, targetRelayUrl, profileMeta);
+          return idx >= 0 ? savedHosts[idx] : undefined;
+        })()
+      : savedHosts.find((host) => host.hostId === targetHostId);
+    if (!saved) return false;
+    if (
+      this.activeProfile &&
+      !this.activeProfile._stagedCredential &&
+      matchesHostIdentity(this.activeProfile, saved)
+    ) {
+      return true;
+    }
+    this._cancelActiveNativeStagedAttempt();
+    this._stopQrScanner();
+    this._stopCountdown();
+    this._stopBeams();
+    saveActiveHostRef(saved);
+    if (this.session) {
+      this.session.close();
+      this.session = null;
+    }
+    if (this.swBridge) {
+      this.swBridge.unbind();
+      this.swBridge = null;
+    }
+    this.noSw = false;
+    if (this.appMounted) {
+      window.location.replace("/");
+      return true;
+    }
     this.connect(saved);
     return true;
   }
@@ -5628,23 +7095,20 @@ export class ShellApp {
     const trimmed = nextSecret.trim();
     if (!trimmed || !this.activeProfile) return false;
     this.activeProfile = { ...this.activeProfile, key: trimmed };
-    if (!this.activeProfile.ephemeral) {
-      upsertHost(this.activeProfile);
+    if (!this.activeProfile.ephemeral && !this.activeProfile._stagedCredential) {
+      upsertHost({ ...this.activeProfile, clearFallbackKeys: true });
     }
-    if (this.session) {
+    if (this.session && this.session.key !== trimmed) {
+      this._nodeDiscovery?.abort();
       this.session.key = trimmed;
     }
     return true;
   }
 
-  renameSavedHost(hostId, relayUrl, nextLabel) {
-    const updated = renameHost(hostId, relayUrl, nextLabel);
+  renameSavedHost(hostId, relayUrl, nextLabel, profileMeta = null) {
+    const updated = renameHost(hostId, relayUrl, nextLabel, profileMeta);
     if (!updated) return null;
-    if (
-      this.activeProfile &&
-      this.activeProfile.hostId === hostId &&
-      this.activeProfile.relayUrl === relayUrl
-    ) {
+    if (this.activeProfile && matchesHostIdentity(this.activeProfile, updated)) {
       this.activeProfile = {
         ...this.activeProfile,
         label: updated.label,
@@ -5664,13 +7128,15 @@ export class ShellApp {
   }
 
   signOut() {
+    this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
     const profile = this.activeProfile;
     saveActiveHostRef(null);
-    if (profile && !profile.ephemeral) {
-      removeHost(profile.hostId, profile.relayUrl);
+    if (profile && !profile.ephemeral && !profile._stagedCredential) {
+      removeHost(profile.hostId, profile.relayUrl, profile);
     }
     if (this.session) {
       this.session.close();
@@ -5694,9 +7160,14 @@ export class ShellApp {
     this.confirmClearAll = false;
     this.view = { kind: "hosts" };
     this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
   }
 
   switchHost() {
+    this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -5721,18 +7192,50 @@ export class ShellApp {
     this.confirmClearAll = false;
     this.view = { kind: "hosts" };
     this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
   }
 
-  connect(profile) {
+  _resolvePublicWebSocketImpl(bridge) {
+    if (bridge && !this._hasCustomWsImpl) {
+      return createNativeRelayWebSocketClass(bridge, { pin: "" });
+    }
+    return this._wsImpl;
+  }
+
+  connect(profile, { preserveFallbackQueue = false } = {}) {
+    const connectSeq = ++this._connectSeq;
+    const prevAttemptId =
+      typeof this.activeProfile?._nativeStagedAttemptId === "string"
+        ? this.activeProfile._nativeStagedAttemptId.trim()
+        : "";
+    const nextAttemptId =
+      typeof profile?._nativeStagedAttemptId === "string"
+        ? profile._nativeStagedAttemptId.trim()
+        : "";
+    if (prevAttemptId && prevAttemptId !== nextAttemptId) {
+      this._cancelActiveNativeStagedAttempt();
+    }
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
+    this._cancelAccountPairing();
+    this._stopAccountPoll();
+    this.accountLoginPending = null;
+    this.accountLoginStarting = false;
     if (this.session) {
       this.session.close();
       this.session = null;
     }
     this.activeProfile = profile;
-    if (!profile.ephemeral) {
+    if (!preserveFallbackQueue) {
+      this._remainingFallbackKeys =
+        profile?._stagedCredential || profile?._nativeStagedAttemptId
+          ? []
+          : normalizeFallbackKeys(profile?.fallbackKeys, profile?.key);
+    }
+    if (!profile.ephemeral && !profile._stagedCredential) {
       saveActiveHostRef(profile);
     }
     this.noSw = false;
@@ -5740,11 +7243,46 @@ export class ShellApp {
     this.assetSource = "";
     this.assetIntegrity = {};
     this._infoFallbackStarted = false;
+    this._nodeDiscovery = null;
+    this._lastNodeDiscoveryAt = 0;
+    this._pendingRelayMigration = null;
     this.editingHostKey = null;
     this.confirmDeleteKey = null;
     this.confirmClearAll = false;
     this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
     this.render();
+
+    const isOfficialProfile = isOfficialTrustProfile(profile);
+    const bridge = getNativeRelayTransport();
+    if (bridge) {
+      if (profile.pin) {
+        const wsImpl = createNativeRelayWebSocketClass(bridge, { pin: profile.pin });
+        const session = new RelayV2MuxSession({
+          relayUrl: profile.relayUrl,
+          hostId: profile.hostId,
+          key: profile.key,
+          pin: profile.pin,
+          WebSocketImpl: wsImpl,
+          onStateChange: (ev) => this._onSessionState(session, ev),
+        });
+        this.session = session;
+        session.start();
+        return;
+      }
+      if (isOfficialProfile) {
+        void this._connectOfficialWithNativeBridge(profile, bridge, connectSeq);
+        return;
+      }
+    }
+
+    if (isOfficialProfile) {
+      const knownCatalog = getKnownOfficialNodesCatalog();
+      const healthyFallbacks = getHealthyOfficialFallbackCandidates(profile, knownCatalog);
+      if (healthyFallbacks && healthyFallbacks.length > 0) {
+        void this._connectOfficialSkippingUnhealthy(profile, healthyFallbacks, connectSeq);
+        return;
+      }
+    }
 
     const session = new RelayV2MuxSession({
       relayUrl: profile.relayUrl,
@@ -5756,10 +7294,206 @@ export class ShellApp {
     });
     this.session = session;
     session.start();
+
+    if (
+      isOfficialProfile &&
+      (!cachedNodesCatalog.hasSuccess ||
+        Date.now() - cachedNodesCatalog.fetchedAt >= NODE_CATALOG_TTL_MS)
+    ) {
+      const staleCheckTimer = setTimeout(() => {
+        if (connectSeq !== this._connectSeq || this.session !== session) return;
+        if (session.state === "ready" || session._closedByUser) return;
+        void fetchNodesCatalog().then((catalog) => {
+          if (connectSeq !== this._connectSeq || this.session !== session) return;
+          if (session.state === "ready" || session._closedByUser) return;
+          if (getHealthyOfficialFallbackCandidates(profile, catalog)) {
+            void this._maybeDiscoverHostNode(session);
+          }
+        });
+      }, 1_200);
+      if (typeof staleCheckTimer.unref === "function") staleCheckTimer.unref();
+    }
+  }
+
+  async _connectOfficialSkippingUnhealthy(profile, candidateUrls, connectSeq) {
+    const winner = await probeHostOnCandidateNodes({
+      candidateUrls,
+      hostId: profile.hostId,
+      WebSocketImpl: this._wsImpl,
+      keepWinnerSocket: true,
+    });
+    if (connectSeq !== this._connectSeq) {
+      if (winner?.ws) {
+        try {
+          winner.ws.close(1000, "cancelled");
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (winner) {
+      const session = new RelayV2MuxSession({
+        relayUrl: winner.url,
+        hostId: profile.hostId,
+        key: this.activeProfile.key,
+        pin: "",
+        WebSocketImpl: this._wsImpl,
+        onStateChange: (ev) => this._onSessionState(session, ev),
+      });
+      this._pendingRelayMigration = {
+        session,
+        fromRelayUrl: profile.relayUrl,
+        fromPin: "",
+        fromWebSocketImpl: this._wsImpl,
+        toRelayUrl: winner.url,
+        toPin: "",
+        isPinned: false,
+      };
+      this.session = session;
+      session.start({
+        prePairedWs: winner.ws,
+        pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+      });
+      return;
+    }
+
+    // All healthy candidates did not answer; fall back to the saved relayUrl.
+    const session = new RelayV2MuxSession({
+      relayUrl: profile.relayUrl,
+      hostId: profile.hostId,
+      key: this.activeProfile.key,
+      pin: "",
+      WebSocketImpl: this._wsImpl,
+      onStateChange: (ev) => this._onSessionState(session, ev),
+    });
+    this.session = session;
+    session.start();
+  }
+
+  async _connectOfficialWithNativeBridge(profile, bridge, connectSeq) {
+    const catalogResult = await fetchNodesCatalog({
+      force: !cachedNodesCatalog.fetchedViaBridge,
+      includePinned: true,
+    });
+    if (connectSeq !== this._connectSeq) return;
+
+    const orderedPinned = orderPinnedCandidatesForHost(catalogResult.pinnedNodes, profile.hostId);
+    if (orderedPinned.length > 0) {
+      const winner = await probeHostOnCandidateNodes({
+        candidates: orderedPinned,
+        hostId: profile.hostId,
+        createWebSocketImpl: (cand) => createNativeRelayWebSocketClass(bridge, { pin: cand.pin }),
+        timeoutMs: PINNED_CONNECT_TIMEOUT_MS,
+        totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
+        keepWinnerSocket: true,
+      });
+      if (connectSeq !== this._connectSeq) {
+        if (winner?.ws) {
+          try {
+            winner.ws.close(1000, "cancelled");
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      if (winner) {
+        saveLastPinnedNode(profile.hostId, { url: winner.url, pin: winner.pin });
+        const pinnedWsImpl = createNativeRelayWebSocketClass(bridge, { pin: winner.pin });
+        const session = new RelayV2MuxSession({
+          relayUrl: winner.url,
+          hostId: profile.hostId,
+          key: this.activeProfile.key,
+          pin: winner.pin,
+          WebSocketImpl: pinnedWsImpl,
+          onStateChange: (ev) => this._onSessionState(session, ev),
+        });
+        this.session = session;
+        session.start({
+          prePairedWs: winner.ws,
+          pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+        });
+        return;
+      }
+    }
+
+    if (connectSeq !== this._connectSeq) return;
+    const publicWsImpl = this._resolvePublicWebSocketImpl(bridge);
+    const healthyFallbacks = getHealthyOfficialFallbackCandidates(profile, catalogResult.nodes);
+    if (healthyFallbacks && healthyFallbacks.length > 0) {
+      const winner = await probeHostOnCandidateNodes({
+        candidateUrls: healthyFallbacks,
+        hostId: profile.hostId,
+        WebSocketImpl: publicWsImpl,
+        keepWinnerSocket: true,
+      });
+      if (connectSeq !== this._connectSeq) {
+        if (winner?.ws) {
+          try {
+            winner.ws.close(1000, "cancelled");
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      if (winner) {
+        const session = new RelayV2MuxSession({
+          relayUrl: winner.url,
+          hostId: profile.hostId,
+          key: this.activeProfile.key,
+          pin: "",
+          WebSocketImpl: publicWsImpl,
+          onStateChange: (ev) => this._onSessionState(session, ev),
+        });
+        this._pendingRelayMigration = {
+          session,
+          fromRelayUrl: profile.relayUrl,
+          fromPin: "",
+          fromWebSocketImpl: publicWsImpl,
+          toRelayUrl: winner.url,
+          toPin: "",
+          isPinned: false,
+        };
+        this.session = session;
+        session.start({
+          prePairedWs: winner.ws,
+          pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+        });
+        return;
+      }
+    }
+
+    if (connectSeq !== this._connectSeq) return;
+    // Fallback seamlessly to public official `nodes[]` domain relay when pinned nodes are empty,
+    // unreachable, or host is an older desktop without dual-attachment.
+    const session = new RelayV2MuxSession({
+      relayUrl: profile.relayUrl,
+      hostId: profile.hostId,
+      key: this.activeProfile.key,
+      pin: "",
+      WebSocketImpl: publicWsImpl,
+      onStateChange: (ev) => this._onSessionState(session, ev),
+    });
+    this.session = session;
+    session.start();
   }
 
   async _onSessionState(session, ev) {
     if (this.session !== session) return;
+
+    // The original relay keeps retrying during discovery and candidate authentication.
+    if (
+      ev.state === "ready" ||
+      ev.state === "auth-error" ||
+      ev.state === "closed" ||
+      (ev.state === "error" && ev.nodeFailoverEligible !== true)
+    ) {
+      if (ev.state !== "closed") this._connectSeq += 1;
+      this._nodeDiscovery?.abort();
+      this._nodeDiscovery = null;
+    }
 
     if (ev.state === "connecting") {
       this._stopCountdown();
@@ -5776,11 +7510,20 @@ export class ShellApp {
       this._stopCountdown();
       if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
         this.cdnBaseUrl = ev.pairedCdnBaseUrl;
-      } else if (!this._infoFallbackStarted && this.activeProfile?.relayUrl) {
+      } else if (!this._infoFallbackStarted && (session.relayUrl || this.activeProfile?.relayUrl)) {
         // Non-blocking fallback for older relays that do not include cdnBaseUrl in `paired`.
         this._infoFallbackStarted = true;
-        void fetchRelayInfo(this.activeProfile.relayUrl).then((info) => {
-          if (this.session !== session || this.cdnBaseUrl || !info.cdnBaseUrl) return;
+        const infoTargetUrl = session.relayUrl || this.activeProfile.relayUrl;
+        const infoPin = session.pin || "";
+        void fetchRelayInfo(infoTargetUrl, { pin: infoPin }).then((info) => {
+          if (
+            this.session !== session ||
+            session.relayUrl !== infoTargetUrl ||
+            session.pin !== infoPin ||
+            this.cdnBaseUrl ||
+            !info.cdnBaseUrl
+          )
+            return;
           this.cdnBaseUrl = info.cdnBaseUrl;
           this.swBridge?.setCdnBaseUrl(info.cdnBaseUrl);
         });
@@ -5795,6 +7538,33 @@ export class ShellApp {
     if (ev.state === "ready") {
       this._stopCountdown();
       this._updateRuntimeBanner(null);
+
+      // Commit pending node migration atomically ONLY after E2EE handshake succeeds.
+      if (
+        this._pendingRelayMigration &&
+        this._pendingRelayMigration.session === session &&
+        session.relayUrl === this._pendingRelayMigration.toRelayUrl &&
+        this.activeProfile
+      ) {
+        const { toRelayUrl, isPinned, toPin } = this._pendingRelayMigration;
+        this._pendingRelayMigration = null;
+        if (isPinned) {
+          saveLastPinnedNode(this.activeProfile.hostId, { url: toRelayUrl, pin: toPin || "" });
+        } else {
+          const previousProfileRelayUrl = this.activeProfile.relayUrl;
+          this.activeProfile = { ...this.activeProfile, relayUrl: toRelayUrl };
+          if (!this.activeProfile.ephemeral && !this.activeProfile._stagedCredential) {
+            migrateSavedHostRelayUrl(
+              this.activeProfile.hostId,
+              previousProfileRelayUrl,
+              toRelayUrl,
+              this.activeProfile,
+            );
+          }
+        }
+      } else if (this._pendingRelayMigration?.session === session) {
+        this._pendingRelayMigration = null;
+      }
 
       const appVersion = String(ev.meta?.appVersion || "dev");
       if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
@@ -5818,18 +7588,47 @@ export class ShellApp {
         };
       }
 
+      this._remainingFallbackKeys = [];
+      const verifiedStagedAttemptId =
+        typeof this.activeProfile?._nativeStagedAttemptId === "string"
+          ? this.activeProfile._nativeStagedAttemptId.trim()
+          : "";
       if (this.activeProfile?.ephemeral) {
+        const cleanedEphemeral = stripTransientProfileFields(this.activeProfile);
         this.activeProfile = {
-          ...this.activeProfile,
+          ...cleanedEphemeral,
           lastConnectedAt: Date.now(),
           lastAppVersion: appVersion,
         };
       } else if (this.activeProfile) {
-        this.activeProfile = upsertHost({
-          ...this.activeProfile,
+        const wasStaged = Boolean(this.activeProfile._stagedCredential);
+        const preserveExistingCustomLabel = Boolean(
+          this.activeProfile._stagedPreserveExistingLabel,
+        );
+        const committed = upsertHost({
+          ...stripTransientProfileFields(this.activeProfile),
+          ...(preserveExistingCustomLabel ? { preserveExistingCustomLabel: true } : {}),
+          clearFallbackKeys: true,
           lastConnectedAt: Date.now(),
           lastAppVersion: appVersion,
         });
+        this.activeProfile = committed;
+        saveActiveHostRef(committed);
+        if (
+          wasStaged &&
+          isOfficialTrustProfile(committed) &&
+          isOfficialRelayUrl(committed.relayUrl)
+        ) {
+          notifyNativeOfficialRelayHint(committed.hostId, committed.relayUrl);
+        }
+      }
+
+      if (this.activeProfile) {
+        notifyNativeSessionReady(
+          this.activeProfile.hostId,
+          session.relayUrl || this.activeProfile.relayUrl,
+          verifiedStagedAttemptId,
+        );
       }
 
       // Seamless 60s E2EE session continuity: keep the mounted SPA and active streams intact,
@@ -5872,8 +7671,10 @@ export class ShellApp {
 
         if (swUnavailable) {
           this.noSw = true;
-          if (!this.cdnBaseUrl && this.activeProfile?.relayUrl) {
-            const info = await fetchRelayInfo(this.activeProfile.relayUrl);
+          if (!this.cdnBaseUrl && (session.relayUrl || this.activeProfile?.relayUrl)) {
+            const info = await fetchRelayInfo(session.relayUrl || this.activeProfile.relayUrl, {
+              pin: session.pin || "",
+            });
             if (this.session !== session) return;
             if (info.cdnBaseUrl) this.cdnBaseUrl = info.cdnBaseUrl;
           }
@@ -5935,11 +7736,38 @@ export class ShellApp {
       ev.state === "reconnecting" ||
       ev.state === "error"
     ) {
+      // If a candidate failover socket failed before reaching `ready`, keep the original saved
+      // card intact and revert the session's target URL back to the original node.
+      if (
+        this._pendingRelayMigration &&
+        this._pendingRelayMigration.session === session &&
+        session.relayUrl === this._pendingRelayMigration.toRelayUrl
+      ) {
+        const { fromRelayUrl, fromPin, fromWebSocketImpl } = this._pendingRelayMigration;
+        this._pendingRelayMigration = null;
+        session.relayUrl = fromRelayUrl;
+        if (fromPin !== undefined) session.pin = fromPin;
+        if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
+      }
+      if (ev.nodeFailoverEligible === true) {
+        void this._maybeDiscoverHostNode(session, ev.failoverSignal);
+      }
       if (this.appMounted) {
-        this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
+        const bannerMode =
+          ev.reason === "daily_quota_exceeded"
+            ? "daily-quota"
+            : ev.state === "offline"
+              ? "offline"
+              : "reconnecting";
+        this._updateRuntimeBanner(bannerMode);
         return;
       }
-      const retryInMs = typeof ev.retryInMs === "number" ? ev.retryInMs : 0;
+      const retryInMs =
+        ev.reason === "daily_quota_exceeded"
+          ? 0
+          : typeof ev.retryInMs === "number"
+            ? ev.retryInMs
+            : 0;
       this.view = {
         kind: ev.state === "error" && !retryInMs ? "error" : ev.state,
         reason: ev.reason || "",
@@ -5955,6 +7783,36 @@ export class ShellApp {
     }
 
     if (ev.state === "auth-error") {
+      this._cancelActiveNativeStagedAttempt();
+      if (
+        this._pendingRelayMigration &&
+        this._pendingRelayMigration.session === session &&
+        session.relayUrl === this._pendingRelayMigration.toRelayUrl
+      ) {
+        const { fromRelayUrl, fromPin, fromWebSocketImpl } = this._pendingRelayMigration;
+        this._pendingRelayMigration = null;
+        session.relayUrl = fromRelayUrl;
+        if (fromPin !== undefined) session.pin = fromPin;
+        if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
+      }
+      if (
+        this.activeProfile &&
+        !this.activeProfile._stagedCredential &&
+        Array.isArray(this._remainingFallbackKeys) &&
+        this._remainingFallbackKeys.length > 0
+      ) {
+        const nextKey = this._remainingFallbackKeys.shift();
+        if (nextKey) {
+          this.connect(
+            {
+              ...this.activeProfile,
+              key: nextKey,
+            },
+            { preserveFallbackQueue: true },
+          );
+          return;
+        }
+      }
       this._stopCountdown();
       if (this.appMounted) {
         this._updateRuntimeBanner("auth-error");
@@ -5962,6 +7820,177 @@ export class ShellApp {
       }
       this.view = { kind: "auth-error", message: ev.message || "" };
       this.render();
+    }
+  }
+
+  async _maybeDiscoverHostNode(session, failoverSignal) {
+    if (this.session !== session || !this.activeProfile) return;
+    // Bind a delayed refusal to this round only, including an already running probe.
+    const discovery = this._nodeDiscovery ?? new AbortController();
+    failoverSignal?.addEventListener("abort", () => discovery.abort(), { once: true });
+    if (this._nodeDiscovery) return;
+    const now = Date.now();
+    if (
+      this._lastNodeDiscoveryAt > 0 &&
+      now - this._lastNodeDiscoveryAt < NODE_DISCOVERY_COOLDOWN_MS
+    ) {
+      return;
+    }
+    const profile = this.activeProfile;
+    if (profile.pin || profile.trustDomain === "self-hosted") return;
+    if (profile.trustDomain !== "official" && !isOfficialRelayUrl(profile.relayUrl)) {
+      return;
+    }
+
+    this._nodeDiscovery = discovery;
+    const isCurrent = () => this.session === session && !discovery.signal.aborted;
+    this._lastNodeDiscoveryAt = now;
+    try {
+      const bridge = getNativeRelayTransport();
+      const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
+      const catalog = catalogResult.nodes;
+      if (!isCurrent()) return;
+
+      const currentSessionUrl = session.relayUrl || profile.relayUrl;
+      const currentSessionPin = session.pin || "";
+      const currentSessionWsImpl = session._WebSocket;
+      const switchTo = (winner, WebSocketImpl) =>
+        session.switchRelayUrl(winner.url, {
+          prePairedWs: winner.ws,
+          pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+          WebSocketImpl,
+          pin: winner.pin || "",
+          signal: discovery.signal,
+          onSwitch: () => {
+            this._pendingRelayMigration = {
+              session,
+              fromRelayUrl: currentSessionUrl,
+              fromPin: currentSessionPin,
+              fromWebSocketImpl: currentSessionWsImpl,
+              toRelayUrl: winner.url,
+              toPin: winner.pin || "",
+              isPinned: Boolean(winner.pin),
+            };
+          },
+        });
+
+      // In native shells, try remaining healthy pinnedNodes[] first before falling back to public nodes[].
+      if (bridge) {
+        const pinnedCandidates = orderPinnedCandidatesForHost(
+          catalogResult.pinnedNodes,
+          profile.hostId,
+        ).filter(
+          (node) =>
+            node.url.toLowerCase() !== currentSessionUrl.toLowerCase() ||
+            node.pin !== currentSessionPin,
+        );
+        if (pinnedCandidates.length > 0) {
+          const pinnedWinner = await probeHostOnCandidateNodes({
+            candidates: pinnedCandidates,
+            hostId: profile.hostId,
+            createWebSocketImpl: (cand) =>
+              createNativeRelayWebSocketClass(bridge, { pin: cand.pin }),
+            timeoutMs: PINNED_CONNECT_TIMEOUT_MS,
+            totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
+            keepWinnerSocket: true,
+          });
+          if (pinnedWinner) {
+            if (!isCurrent()) {
+              try {
+                pinnedWinner.ws.close(1000, "cancelled");
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            await switchTo(
+              pinnedWinner,
+              createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin }),
+            );
+            return;
+          }
+        }
+      }
+
+      if (!isCurrent()) return;
+      const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
+        pin: profile.pin || "",
+        trustDomain: profile.trustDomain || "",
+      });
+      const profileCatalogEntry = catalog.find(
+        (node) =>
+          node.tier === "official" && node.url.toLowerCase() === profile.relayUrl.toLowerCase(),
+      );
+      const profileHealthy = !profileCatalogEntry || profileCatalogEntry.healthy !== false;
+      // When failing over away from a pinned IP node, also allow falling back to profile.relayUrl
+      // (putting unhealthy profile.relayUrl last so healthy siblings win first).
+      const candidates =
+        currentSessionPin && profile.relayUrl
+          ? profileHealthy
+            ? [
+                profile.relayUrl,
+                ...publicCandidates.filter(
+                  (u) => u.toLowerCase() !== profile.relayUrl.toLowerCase(),
+                ),
+              ]
+            : [
+                ...publicCandidates.filter(
+                  (u) => u.toLowerCase() !== profile.relayUrl.toLowerCase(),
+                ),
+                profile.relayUrl,
+              ]
+          : publicCandidates;
+      const publicWsImpl = this._resolvePublicWebSocketImpl(bridge);
+      let winner =
+        candidates.length > 0
+          ? await probeHostOnCandidateNodes({
+              candidateUrls: candidates,
+              hostId: profile.hostId,
+              WebSocketImpl: publicWsImpl,
+              keepWinnerSocket: true,
+            })
+          : null;
+
+      if (!winner && isCurrent()) {
+        // Final-round legacy fallback: try unhealthy official compatibility nodes (e.g. ws.chost.dev)
+        // only after all healthy official nodes fail to answer, so newer clients still reach older hosts.
+        const legacyCandidates = resolveLegacyFallbackCandidateUrls(profile.relayUrl, catalog, {
+          pin: profile.pin || "",
+          trustDomain: profile.trustDomain || "",
+          excludeUrls: [currentSessionUrl, ...candidates],
+        });
+        if (legacyCandidates.length > 0) {
+          winner = await probeHostOnCandidateNodes({
+            candidateUrls: legacyCandidates,
+            hostId: profile.hostId,
+            WebSocketImpl: publicWsImpl,
+            keepWinnerSocket: true,
+          });
+        }
+      }
+      if (!winner || !isCurrent()) {
+        if (winner?.ws) {
+          try {
+            winner.ws.close(1000, "cancelled");
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      const previousUrl = this.activeProfile?.relayUrl || profile.relayUrl;
+      if (!currentSessionPin && winner.url === previousUrl) {
+        try {
+          winner.ws.close(1000, "same node");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      await switchTo(winner, publicWsImpl);
+    } finally {
+      if (this._nodeDiscovery === discovery) this._nodeDiscovery = null;
     }
   }
 
@@ -5991,6 +8020,7 @@ export class ShellApp {
     if (this.view.kind === "offline") return t("statusOfflineDesc", { sec });
     if (this.view.kind === "draining") return t("statusDrainingDesc", { sec });
     if (this.view.kind === "reconnecting") return t("statusReconnectingDesc", { sec });
+    if (this.view.reason === "daily_quota_exceeded") return t("statusDailyQuotaDesc");
     if (this.view.reason === "too-many") return t("statusTooManyDesc", { sec });
     if (this.view.reason === "sw-unsupported") return t("statusNoSwDesc");
     return this.view.message || t("statusErrorDesc");
@@ -6010,11 +8040,13 @@ export class ShellApp {
       document.body.appendChild(this.bannerHost);
     }
     const text =
-      mode === "offline"
-        ? t("bannerOffline")
-        : mode === "auth-error"
-          ? t("bannerAuthError")
-          : t("bannerReconnecting");
+      mode === "daily-quota"
+        ? t("statusDailyQuotaTitle")
+        : mode === "offline"
+          ? t("bannerOffline")
+          : mode === "auth-error"
+            ? t("bannerAuthError")
+            : t("bannerReconnecting");
     const isError = mode === "auth-error";
     const shadow = this.bannerHost.shadowRoot;
     const dot = isError ? "#c83e49" : "#b4720d";
@@ -6022,6 +8054,14 @@ export class ShellApp {
     shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.92);--fg:#14171c;--muted:#5c6472;--bd:rgba(15,23,42,.1);--sep:rgba(15,23,42,.12);--hv:rgba(15,23,42,.05);--acc:#1e6b61;--acc-h:#195c53;--afg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(20,22,27,.92);--fg:#eef1f5;--muted:#98a1b0;--bd:rgba(255,255,255,.11);--sep:rgba(255,255,255,.11);--hv:rgba(255,255,255,.07);--acc:#1f8274;--acc-h:#259585;--afg:#fff;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:9px;max-width:calc(100vw - 24px);padding:5px 5px 5px 13px;border-radius:999px;border:.5px solid var(--bd);background:var(--bg);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.05),0 12px 28px -12px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;letter-spacing:-0.01em;-webkit-font-smoothing:antialiased;backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%)}.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--sep);flex:none}.act{display:inline-flex;align-items:center;gap:4px;flex:none}button{height:28px;border:none;background:transparent;color:var(--muted);border-radius:999px;padding:0 11px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:background-color 140ms ease,color 140ms ease}button.primary{background:var(--acc);color:var(--afg)}button:active{transform:scale(.97)}button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:var(--hv);color:var(--fg)}button.primary:hover{background:var(--acc-h);color:var(--afg)}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#14161b}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.38}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
     shadow.getElementById("retry")?.addEventListener("click", () => this.session?.retryNow());
     shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
+  }
+
+  _resolveEffectiveFormRelayUrl() {
+    const candidate = this.formState.relayUrl.trim();
+    if (this.relayMode === "official") {
+      return candidate && isOfficialRelayUrl(candidate) ? candidate : OFFICIAL_RELAY_URL;
+    }
+    return candidate;
   }
 
   _canSubmitManual() {
@@ -6207,7 +8247,8 @@ export class ShellApp {
     this.relayMode = official ? "official" : "self-hosted";
     Object.assign(this.formState, {
       paste: rawValue,
-      relayUrl: official ? OFFICIAL_RELAY_URL : parsed.relayUrl,
+      // Preserve the exact parsed relayUrl (never rewrite non-default official nodes back to default).
+      relayUrl: parsed.relayUrl,
       hostId: parsed.hostId,
       key: parsed.key,
       pin: parsed.pin,
@@ -6492,6 +8533,473 @@ export class ShellApp {
     this._beamRaf = requestAnimationFrame(tick);
   }
 
+  _stopAccountPoll() {
+    if (this._accountPollTimer !== null) {
+      clearTimeout(this._accountPollTimer);
+      this._accountPollTimer = null;
+    }
+  }
+
+  _cancelAccountPairing() {
+    if (this._pairingAbort) {
+      try {
+        this._pairingAbort.abort();
+      } catch {
+        // ignore
+      }
+      this._pairingAbort = null;
+    }
+    this.pairingDeviceId = "";
+  }
+
+  async _startAccountLogin(preOpenedPopup = null) {
+    const seq = ++this._accountLoginSeq;
+    this._stopAccountPoll();
+    this.accountLoginPending = null;
+    this.accountLoginStarting = true;
+    this.accountNotice = null;
+    this.accountCodeCopied = false;
+    this.render();
+
+    try {
+      const started = await this.accountClient.startDeviceLogin();
+      if (seq !== this._accountLoginSeq) {
+        try {
+          preOpenedPopup?.close?.();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      const intervalSec = Math.max(2, Number(started.interval) || 5);
+      const expiresIn = Math.max(60, Number(started.expiresIn) || 600);
+      this.accountLoginStarting = false;
+      this.accountLoginPending = {
+        deviceCode: started.deviceCode,
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+        verificationUriComplete: started.verificationUriComplete || started.verificationUri,
+        intervalSec,
+        expiresAt: Date.now() + expiresIn * 1000,
+      };
+      if (preOpenedPopup && !preOpenedPopup.closed) {
+        try {
+          preOpenedPopup.opener = null;
+          preOpenedPopup.location.replace(this.accountLoginPending.verificationUriComplete);
+        } catch {
+          // Fallback link stays visible in the Device Code panel.
+        }
+      }
+      this.render();
+      this._scheduleAccountPoll(intervalSec * 1000);
+    } catch {
+      try {
+        preOpenedPopup?.close?.();
+      } catch {
+        // ignore
+      }
+      if (seq !== this._accountLoginSeq) return;
+      this.accountLoginStarting = false;
+      this.accountLoginPending = null;
+      this.accountNotice = { tone: "error", text: t("acctLoginFailed") };
+      this.render();
+    }
+  }
+
+  _cancelAccountLogin() {
+    this._accountLoginSeq += 1;
+    this._stopAccountPoll();
+    this.accountLoginStarting = false;
+    this.accountLoginPending = null;
+    this.accountCodeCopied = false;
+    this.render();
+  }
+
+  _scheduleAccountPoll(delayMs) {
+    this._stopAccountPoll();
+    if (!this.accountLoginPending) return;
+    const seq = this._accountLoginSeq;
+    this._accountPollTimer = setTimeout(
+      () => {
+        this._accountPollTimer = null;
+        void this._pollAccountLoginTick(seq);
+      },
+      Math.max(200, delayMs),
+    );
+  }
+
+  async _pollAccountLoginTick(seq) {
+    const pending = this.accountLoginPending;
+    if (!pending || seq !== this._accountLoginSeq) return;
+    if (Date.now() >= pending.expiresAt) {
+      this.accountLoginPending = null;
+      this.accountNotice = { tone: "warn", text: t("acctLoginExpired") };
+      this.render();
+      return;
+    }
+
+    try {
+      const res = await this.accountClient.pollDeviceLoginOnce(pending.deviceCode);
+      if (seq !== this._accountLoginSeq || !this.accountLoginPending) return;
+
+      if (res.status === "approved") {
+        this._stopAccountPoll();
+        this.accountLoginPending = null;
+        this.accountNotice = null;
+        this.showManualForm = false;
+        this.render();
+        void this._refreshAccountDevices({ silent: false });
+        return;
+      }
+      if (res.status === "denied") {
+        this._stopAccountPoll();
+        this.accountLoginPending = null;
+        this.accountNotice = { tone: "warn", text: t("acctLoginDenied") };
+        this.render();
+        return;
+      }
+      if (res.status === "expired") {
+        this._stopAccountPoll();
+        this.accountLoginPending = null;
+        this.accountNotice = { tone: "warn", text: t("acctLoginExpired") };
+        this.render();
+        return;
+      }
+      if (res.status === "slow_down" && typeof res.interval === "number") {
+        pending.intervalSec = Math.max(pending.intervalSec, res.interval);
+      }
+      this._scheduleAccountPoll(pending.intervalSec * 1000);
+    } catch {
+      if (seq !== this._accountLoginSeq || !this.accountLoginPending) return;
+      this._scheduleAccountPoll(Math.min(15_000, pending.intervalSec * 1000 + 2_000));
+    }
+  }
+
+  async _refreshAccountDevices({ silent = false } = {}) {
+    if (!this.accountClient.isSignedIn()) return;
+    this.accountDevicesLoading = true;
+    this.accountDevicesError = "";
+    if (!silent || !this.accountDevicesLoadedOnce) {
+      this.render();
+    }
+    try {
+      const { devices } = await this.accountClient.listDevices();
+      if (!this.accountClient.isSignedIn()) return;
+      this.accountDevices = devices;
+      this.accountDevicesLoadedOnce = true;
+      this.accountLastFetchedAt = Date.now();
+      this.accountDevicesLoading = false;
+      this.accountDevicesError = "";
+      this.render();
+    } catch (err) {
+      this.accountDevicesLoading = false;
+      if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+        this._cancelAccountPairing();
+        this.accountDevices = [];
+        this.accountDevicesLoadedOnce = false;
+        this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
+      } else {
+        this.accountDevicesError = t("acctLoadFailed");
+      }
+      this.render();
+    }
+  }
+
+  async _signOutAccount() {
+    this._cancelAccountPairing();
+    this._cancelAccountLogin();
+    this.accountDevices = [];
+    this.accountDevicesLoadedOnce = false;
+    this.accountDevicesLoading = false;
+    this.accountDevicesError = "";
+    this.accountNotice = null;
+    await this.accountClient.logout();
+    this.render();
+  }
+
+  async _handleAccountDeviceClick(deviceId) {
+    const dev = this.accountDevices.find((d) => d.deviceId === deviceId);
+    if (!dev) return;
+
+    if (this.pairingDeviceId === dev.deviceId) return;
+
+    const kind = classifyAccountDevice(dev);
+    if (kind === "offline") {
+      this.accountNotice = {
+        tone: "info",
+        text: t("acctOfflineNotice", { name: dev.name || dev.deviceId }),
+      };
+      this.render();
+      return;
+    }
+
+    if (kind !== "relay") {
+      this.accountNotice = {
+        tone: "warn",
+        text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
+      };
+      this.render();
+      return;
+    }
+
+    const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
+      loadSavedHosts(),
+      dev,
+    );
+    if (savedMatch && fingerprintMatch) {
+      this.accountNotice = null;
+      this.connect(savedMatch);
+      return;
+    }
+
+    this._cancelAccountPairing();
+    const abortCtrl = new AbortController();
+    this._pairingAbort = abortCtrl;
+    this.pairingDeviceId = dev.deviceId;
+    this.accountNotice = null;
+    this.render();
+
+    try {
+      const { payload } = await this.accountClient.pairAndGetRelayProfile(dev, {
+        signal: abortCtrl.signal,
+      });
+      if (this._pairingAbort !== abortCtrl) return;
+      this._pairingAbort = null;
+      this.pairingDeviceId = "";
+
+      if (!payload.relayV2) {
+        this.accountNotice = {
+          tone: "warn",
+          text: t("acctLanOnlyNotice", { name: payload.name || dev.name || dev.deviceId }),
+        };
+        this.render();
+        return;
+      }
+
+      const relayUrl = payload.relayV2.relayUrl;
+      const trustDomain =
+        payload.relayV2.trustDomain || (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
+      const saved = upsertHost({
+        relayUrl,
+        hostId: payload.relayV2.hostId,
+        key: payload.token,
+        pin: payload.relayV2.pin || "",
+        label: payload.name || dev.name || "",
+        platform: normalizeRemotePlatform(dev.platform),
+        trustDomain,
+        accountDeviceId: dev.deviceId,
+        shareFingerprint: dev.shareFingerprint || "",
+        lastAppVersion: dev.appVersion || "",
+        clearFallbackKeys: true,
+      });
+      this.connect(saved);
+    } catch (err) {
+      if (this._pairingAbort !== abortCtrl) return;
+      this._pairingAbort = null;
+      this.pairingDeviceId = "";
+      if (err?.name === "AbortError" || err?.code === "ABORTED") {
+        this.render();
+        return;
+      }
+      if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+        this.accountDevices = [];
+        this.accountDevicesLoadedOnce = false;
+        this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
+      } else if (err?.code === "PAIR_REJECTED") {
+        this.accountNotice = { tone: "warn", text: t("acctPairDenied") };
+      } else if (err?.code === "PAIR_TIMEOUT" || err?.code === "PAIR_EXPIRED") {
+        this.accountNotice = {
+          tone: "warn",
+          text: t("acctPairTimeout", { name: dev.name || dev.deviceId }),
+        };
+      } else {
+        this.accountNotice = { tone: "error", text: t("acctPairFailed") };
+      }
+      this.render();
+    }
+  }
+
+  _renderAccountSection() {
+    const session = this.accountClient.getSession();
+
+    const noticeHtml = this.accountNotice
+      ? `
+        <div class="acct-notice acct-notice--${this.accountNotice.tone}" role="${this.accountNotice.tone === "error" ? "alert" : "status"}">
+          ${ALERT_SM_SVG}
+          <span class="acct-notice-text">${escapeHtml(this.accountNotice.text)}</span>
+          <button type="button" class="acct-notice-close" data-action="acct-dismiss-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
+        </div>
+      `
+      : "";
+
+    if (!session) {
+      if (this.accountLoginPending) {
+        const p = this.accountLoginPending;
+        return `
+          <section class="acct-card acct-card--pending" aria-live="polite">
+            <div class="acct-pending-head">
+              <div class="acct-pending-title-wrap">
+                <span class="acct-icon-badge" aria-hidden="true">${USER_SVG}</span>
+                <div class="acct-copy">
+                  <h2 class="acct-title">${escapeHtml(t("acctPendingTitle"))}</h2>
+                  <p class="acct-sub">${escapeHtml(t("acctPendingHint"))}</p>
+                </div>
+              </div>
+              <button type="button" class="icon-action" data-action="acct-cancel-login" aria-label="${escapeAttr(t("btnCancel"))}" title="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+            </div>
+            <div class="acct-code-row">
+              <code class="acct-user-code mono">${escapeHtml(p.userCode)}</code>
+              <button type="button" class="btn btn--secondary acct-copy-btn" data-action="acct-copy-code">
+                ${this.accountCodeCopied ? CHECK_SVG : CLIPBOARD_SVG}
+                <span>${escapeHtml(this.accountCodeCopied ? t("acctCopied") : t("acctCopyCode"))}</span>
+              </button>
+            </div>
+            <div class="acct-pending-actions">
+              <a class="btn btn--primary" href="${escapeAttr(p.verificationUriComplete)}" target="_blank" rel="noopener noreferrer">
+                ${EXT_LINK_SVG}<span>${escapeHtml(t("acctOpenAuthBtn"))}</span>
+              </a>
+              <span class="acct-poll-status">
+                <span class="acct-poll-dot" aria-hidden="true"></span>
+                <span>${escapeHtml(t("acctWaitingApproval"))}</span>
+              </span>
+            </div>
+          </section>
+        `;
+      }
+
+      return `
+        <section class="acct-strip acct-card--signed-out">
+          <div class="acct-strip-main">
+            <span class="acct-strip-icon" aria-hidden="true">${USER_SVG}</span>
+            <span class="acct-strip-text">${escapeHtml(t("acctBannerTitle"))}</span>
+          </div>
+          <button type="button" class="acct-strip-btn" data-action="acct-start-login" ${this.accountLoginStarting ? "disabled" : ""}>
+            ${this.accountLoginStarting ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : ""}
+            <span>${escapeHtml(this.accountLoginStarting ? t("acctStarting") : t("acctSignInBtn"))}</span>
+          </button>
+          ${noticeHtml}
+        </section>
+      `;
+    }
+
+    const user = session.user;
+    const initial = (user.displayName || user.email || "U").trim().slice(0, 1).toUpperCase();
+    const avatarHtml = user.avatarUrl
+      ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
+
+    const savedHosts = loadSavedHosts();
+    let devicesBodyHtml = "";
+
+    if (this.accountDevicesLoading && !this.accountDevicesLoadedOnce) {
+      devicesBodyHtml = `
+        <div class="acct-empty-state">
+          <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+          <span>${escapeHtml(t("acctLoadingDevices"))}</span>
+        </div>
+      `;
+    } else if (this.accountDevicesError && this.accountDevices.length === 0) {
+      devicesBodyHtml = `
+        <div class="acct-empty-state acct-empty-state--err">
+          <span>${escapeHtml(this.accountDevicesError)}</span>
+          <button type="button" class="btn btn--secondary acct-retry-btn" data-action="acct-refresh-devices">${escapeHtml(t("acctRetry"))}</button>
+        </div>
+      `;
+    } else if (this.accountDevices.length === 0) {
+      devicesBodyHtml = `<p class="acct-empty-text">${escapeHtml(t("acctEmptyDevices"))}</p>`;
+    } else {
+      devicesBodyHtml = `
+        <div class="acct-dev-list" role="list">
+          ${this.accountDevices
+            .map((dev) => {
+              const kind = classifyAccountDevice(dev);
+              const platform = normalizeRemotePlatform(dev.platform) || "unknown";
+              const platformLabel =
+                platform === "mac"
+                  ? t("acctPlatformMac")
+                  : platform === "windows"
+                    ? t("acctPlatformWin")
+                    : platform === "linux"
+                      ? t("acctPlatformLinux")
+                      : t("acctPlatformOther");
+              const isPairing = this.pairingDeviceId === dev.deviceId;
+              const isOnline = Boolean(dev.online);
+              const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
+
+              const statusText =
+                kind === "relay"
+                  ? t("acctBadgeRelay")
+                  : kind === "lan-only"
+                    ? t("acctBadgeLan")
+                    : dev.lastSeenAt
+                      ? formatRelativeTime(dev.lastSeenAt)
+                      : t("acctBadgeOffline");
+
+              const metaParts = [platformLabel, statusText].filter(Boolean);
+
+              const actionHtml = isPairing
+                ? `
+                  <span class="acct-pairing-pill">
+                    <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+                    <span>${escapeHtml(t("acctPairing"))}</span>
+                  </span>
+                  <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+                `
+                : kind === "relay"
+                  ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
+                  : "";
+
+              return `
+                <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                    <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
+                  </span>
+                  <span class="acct-dev-main">
+                    <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
+                    <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
+                  </span>
+                  <span class="acct-dev-right">${actionHtml}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    }
+
+    return `
+      <section class="acct-card acct-card--signed-in" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
+        <div class="acct-bar">
+          <div class="acct-user">
+            <span class="acct-avatar">${avatarHtml}</span>
+            <div class="acct-user-copy">
+              <span class="acct-user-name">${escapeHtml(user.displayName)}</span>
+              ${user.email ? `<span class="acct-user-email">${escapeHtml(user.email)}</span>` : ""}
+            </div>
+          </div>
+          <div class="acct-bar-actions">
+            <button type="button" class="icon-action acct-refresh-btn${this.accountDevicesLoading ? " is-spinning" : ""}" data-action="acct-refresh-devices" aria-label="${escapeAttr(t("acctRefreshAria"))}" title="${escapeAttr(t("acctRefreshAria"))}" ${this.accountDevicesLoading ? "disabled" : ""}>${RETRY_SVG}</button>
+            <button type="button" class="btn btn--ghost acct-signout-btn" data-action="acct-sign-out">${escapeHtml(t("acctSignOutBtn"))}</button>
+          </div>
+        </div>
+
+        <div class="acct-devices-head">
+          <div class="acct-devices-head-left">
+            <span class="acct-devices-title">${escapeHtml(t("acctDevicesTitle"))}</span>
+            <span class="acct-devices-count tnum">${this.accountDevices.length}</span>
+          </div>
+          <button type="button" class="acct-add-link" data-action="toggle-manual">
+            ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
+          </button>
+        </div>
+
+        ${noticeHtml}
+        ${devicesBodyHtml}
+      </section>
+    `;
+  }
+
   _renderLangToggle() {
     return `
       <div class="lang-toggle" role="group" aria-label="${escapeAttr(t("langToggleAria"))}">
@@ -6595,7 +9103,7 @@ export class ShellApp {
   _renderConnectingView() {
     const profile = this.activeProfile;
     const step = this.view.step;
-    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const official = isOfficialTrustProfile(profile);
     const relayHost = formatRelayHost(profile?.relayUrl || OFFICIAL_RELAY_URL);
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
     const versionSuffix = step === "load" && this.view.version ? ` v${this.view.version}` : "";
@@ -6645,18 +9153,24 @@ export class ShellApp {
           ? "offline"
           : kind === "draining"
             ? "draining"
-            : reason === "too-many"
-              ? "tooMany"
-              : kind === "reconnecting"
-                ? "reconnecting"
-                : "error";
+            : reason === "daily_quota_exceeded"
+              ? "dailyQuota"
+              : reason === "too-many"
+                ? "tooMany"
+                : kind === "reconnecting"
+                  ? "reconnecting"
+                  : "error";
 
     const [titleKey, badgeKey, baseCode, recKey] = STATUS_SPECS[key];
     const diagCode = key === "error" && reason === "boot-failed" ? "SHELL_BOOT_ERROR" : baseCode;
-    const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
-    const isErrTone = isAuth || kind === "error";
+    const desc = isAuth
+      ? profile?._stagedCredential
+        ? t("statusStagedAuthDesc")
+        : t("statusAuthDesc")
+      : this._statusDescText();
+    const isErrTone = isAuth || (kind === "error" && reason !== "daily_quota_exceeded");
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
-    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const official = isOfficialTrustProfile(profile);
     const relayDisplay = official ? t("officialBadge") : formatRelayHost(profile?.relayUrl || "");
     const hostIdText = truncateHostId(profile?.hostId || "");
 
@@ -6726,23 +9240,43 @@ export class ShellApp {
   }
 
   _renderHostsList(hosts) {
-    const countMode = hosts.length === 1 ? "1" : hosts.length === 2 ? "2" : "many";
+    const isSignedInWithDevices = this.accountClient.isSignedIn() && this.accountDevices.length > 0;
+    const visibleHosts = isSignedInWithDevices
+      ? hosts.filter(
+          (host) =>
+            !this.accountDevices.some((dev) =>
+              Boolean(findMatchingSavedHostForDevice([host], dev).host),
+            ),
+        )
+      : hosts;
+
+    if (isSignedInWithDevices && visibleHosts.length === 0) {
+      return `
+        <main id="view-hosts" class="body body--narrow">
+          ${this._renderAccountSection()}
+          ${this._renderE2eeHub(true)}
+        </main>
+      `;
+    }
+
+    const countMode = visibleHosts.length === 1 ? "1" : visibleHosts.length === 2 ? "2" : "many";
     const bodyMod =
-      hosts.length === 1
+      visibleHosts.length === 1
         ? " body--hosts-1"
-        : hosts.length === 2
+        : visibleHosts.length === 2
           ? " body--hosts-2"
-          : hosts.length === 4
+          : visibleHosts.length === 4
             ? " body--hosts-4"
             : "";
 
-    const cardsHtml = hosts
-      .map((host, idx) => {
-        const key = hostProfileKey(host.hostId, host.relayUrl);
+    const cardsHtml = visibleHosts
+      .map((host) => {
+        const idx = hosts.indexOf(host);
+        const key = hostProfileKey(host);
         const isEditing = this.editingHostKey === key;
         const isConfirmDelete = this.confirmDeleteKey === key;
         const name = host.label || shortHostLabel(host.hostId);
-        const official = isOfficialRelayUrl(host.relayUrl);
+        const official = isOfficialTrustProfile(host);
         const relayHost = formatRelayHost(host.relayUrl);
         const seen = host.lastConnectedAt
           ? formatRelativeTime(host.lastConnectedAt)
@@ -6804,11 +9338,11 @@ export class ShellApp {
       .join("");
 
     const clearAllHtml =
-      hosts.length >= 2
+      visibleHosts.length >= 2
         ? this.confirmClearAll
           ? `
             <div class="clear-all-confirm" data-clear-all-confirm>
-              <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+              <span>${escapeHtml(t("clearAllConfirmMsg", { n: visibleHosts.length }))}</span>
               <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
               <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
             </div>
@@ -6820,14 +9354,19 @@ export class ShellApp {
 
     return `
       <main id="view-hosts" class="body${bodyMod}">
+        ${this._renderAccountSection()}
         <div class="stage-header">
           <div class="stage-title-group">
             <h1 id="hosts-heading" class="heading">${escapeHtml(t("hostsTitle"))}</h1>
-            <span class="heading-count tnum">${hosts.length}</span>
+            <span class="heading-count tnum">${visibleHosts.length}</span>
           </div>
-          <button type="button" class="btn btn--primary" data-action="toggle-manual">
+          ${
+            isSignedInWithDevices
+              ? ""
+              : `<button type="button" class="btn btn--primary" data-action="toggle-manual">
             ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
-          </button>
+          </button>`
+          }
         </div>
 
         <div class="sync-zone">
@@ -6910,6 +9449,7 @@ export class ShellApp {
         <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : t("addEmptyTitle"))}</h1>
         <p class="subheading">${escapeHtml(t("addSub"))}</p>
       </div>
+      ${!hasSaved ? this._renderAccountSection() : ""}
     `;
 
     if (this.qrScannerOpen) {
@@ -6989,14 +9529,19 @@ export class ShellApp {
     }
 
     if (showParsedSummary) {
-      const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
+      const effectiveRelay = this._resolveEffectiveFormRelayUrl();
       const relayHost = formatRelayHost(effectiveRelay);
       const hasPin = Boolean(this.formState.pin.trim());
       const routeText = !isSelfHosted
         ? t("officialBadge")
         : `${t("selfHostedBadge")} · ${relayHost}`;
-      const existingHost = hosts.find(
-        (h) => h.hostId === this.formState.hostId && h.relayUrl === effectiveRelay,
+      const existingHost = hosts.find((h) =>
+        matchesHostIdentity(h, {
+          hostId: this.formState.hostId,
+          relayUrl: effectiveRelay,
+          pin: this.formState.pin,
+          trustDomain: this.relayMode,
+        }),
       );
       const displayName =
         this.formState.label || existingHost?.label || shortHostLabel(this.formState.hostId);
@@ -7266,6 +9811,10 @@ export class ShellApp {
           if (mode !== "official" && mode !== "self-hosted") return;
           if (mode === this.relayMode) return;
           this.relayMode = mode;
+          if (mode === "official" && !isOfficialRelayUrl(this.formState.relayUrl.trim())) {
+            this.formState.relayUrl = "";
+            this.formState.pin = "";
+          }
           this.formError = "";
           this.render();
         } else if (action === "paste-clipboard") {
@@ -7303,7 +9852,7 @@ export class ShellApp {
         } else if (action === "start-rename") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
-          const targetKey = hostProfileKey(host.hostId, host.relayUrl);
+          const targetKey = hostProfileKey(host);
           if (this.confirmDeleteKey === targetKey) this.confirmDeleteKey = null;
           this.confirmClearAll = false;
           this.editingHostKey = targetKey;
@@ -7320,7 +9869,7 @@ export class ShellApp {
         } else if (action === "prompt-delete") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
-          const targetKey = hostProfileKey(host.hostId, host.relayUrl);
+          const targetKey = hostProfileKey(host);
           if (this.editingHostKey === targetKey) this.editingHostKey = null;
           this.confirmClearAll = false;
           this.confirmDeleteKey = targetKey;
@@ -7331,7 +9880,7 @@ export class ShellApp {
         } else if (action === "confirm-delete" || action === "remove-host") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
-          removeHost(host.hostId, host.relayUrl);
+          removeHost(host.hostId, host.relayUrl, host);
           this.confirmDeleteKey = null;
           this.render();
         } else if (action === "prompt-clear-all") {
@@ -7348,6 +9897,43 @@ export class ShellApp {
         } else if (action === "connect-host") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (host) this.connect(host);
+        } else if (action === "acct-start-login") {
+          let popup = null;
+          try {
+            popup = window.open("", "_blank");
+          } catch {
+            popup = null;
+          }
+          void this._startAccountLogin(popup);
+        } else if (action === "acct-cancel-login") {
+          this._cancelAccountLogin();
+        } else if (action === "acct-copy-code") {
+          const code = this.accountLoginPending?.userCode || "";
+          if (code && navigator.clipboard?.writeText) {
+            void navigator.clipboard
+              .writeText(code)
+              .then(() => {
+                this.accountCodeCopied = true;
+                this.render();
+                if (this._accountCodeCopyTimer) clearTimeout(this._accountCodeCopyTimer);
+                this._accountCodeCopyTimer = setTimeout(() => {
+                  this._accountCodeCopyTimer = null;
+                  this.accountCodeCopied = false;
+                  this.render();
+                }, 1800);
+              })
+              .catch(() => {});
+          }
+        } else if (action === "acct-refresh-devices") {
+          void this._refreshAccountDevices({ silent: false });
+        } else if (action === "acct-sign-out") {
+          void this._signOutAccount();
+        } else if (action === "acct-cancel-pair") {
+          this._cancelAccountPairing();
+          this.render();
+        } else if (action === "acct-dismiss-notice") {
+          this.accountNotice = null;
+          this.render();
         } else if (action === "toggle-key-visibility") {
           this.showKey = !this.showKey;
           const keyInput = this.root.querySelector('input[name="key"]');
@@ -7368,6 +9954,15 @@ export class ShellApp {
         return;
       }
 
+      const acctRow = event.target?.closest?.("[data-acct-device]");
+      if (acctRow && this.root.contains(acctRow)) {
+        const deviceId = acctRow.getAttribute("data-acct-device");
+        if (deviceId) {
+          void this._handleAccountDeviceClick(deviceId);
+        }
+        return;
+      }
+
       const card = event.target?.closest?.("[data-host-card]");
       if (card && this.root.contains(card)) {
         if (card.getAttribute("data-editing") === "true") return;
@@ -7382,6 +9977,18 @@ export class ShellApp {
         }
       }
     };
+
+    const acctRows = this.root.querySelectorAll?.("[data-acct-device]") || [];
+    acctRows.forEach((row) => {
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          if (ev.target !== row) return;
+          ev.preventDefault();
+          const deviceId = row.getAttribute("data-acct-device");
+          if (deviceId) void this._handleAccountDeviceClick(deviceId);
+        }
+      });
+    });
 
     const cards = this.root.querySelectorAll?.("[data-host-card]") || [];
     cards.forEach((card) => {
@@ -7426,7 +10033,7 @@ export class ShellApp {
         const host = loadSavedHosts()[idx];
         const nextVal = renameInput ? renameInput.value.trim() : this.editingDraft.trim();
         if (host && nextVal) {
-          this.renameSavedHost(host.hostId, host.relayUrl, nextVal);
+          this.renameSavedHost(host.hostId, host.relayUrl, nextVal, host);
         }
         this.editingHostKey = null;
         this.render();
@@ -7549,8 +10156,7 @@ export class ShellApp {
           this.render();
           return;
         }
-        const relayUrl =
-          this.relayMode === "official" ? OFFICIAL_RELAY_URL : this.formState.relayUrl.trim();
+        const relayUrl = this._resolveEffectiveFormRelayUrl();
         const hostId = this.formState.hostId.trim();
         const key = this.formState.key.trim();
         const label = this.formState.label.trim();
@@ -7570,23 +10176,20 @@ export class ShellApp {
           return;
         }
 
-        const customLabel = Boolean(label) && !isDefaultGeneratedLabel(label, hostId);
-        let profile;
-        if (ephemeral) {
-          profile = {
+        const profile = prepareIncomingLinkProfile(
+          {
             relayUrl,
             hostId,
             key,
             pin,
-            label: label || shortHostLabel(hostId),
-            customLabel,
-            ephemeral: true,
-            lastConnectedAt: null,
-            lastAppVersion: "",
-          };
-        } else {
-          profile = upsertHost({ relayUrl, hostId, key, pin, label, customLabel });
-        }
+            label,
+            trustDomain: this.relayMode === "self-hosted" ? "self-hosted" : "official",
+          },
+          {
+            explicitUserLabel: Boolean(label) && !isDefaultGeneratedLabel(label, hostId),
+            ephemeral,
+          },
+        );
         this.showManualForm = false;
         this._resetForm();
         this.connect(profile);
@@ -7646,8 +10249,7 @@ function osIconSvg(platform) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M8.5 19.5h7"/><path d="M12 16v3.5"/></svg>';
 }
 
-const OTTER_SVG =
-  '<svg viewBox="28 8 328 368" focusable="false"><path class="otter-body" fill-rule="evenodd" d="M 152.500 10.075 C 129.025 14.023, 104.595 27.399, 95.563 41.250 C 94.051 43.569, 93.073 44, 89.320 44 C 71.027 44, 63.404 62.631, 76.952 74.227 C 80.957 77.655, 80.957 77.655, 78.826 84.578 C 77.038 90.382, 76.648 94.489, 76.413 110 L 76.132 128.500 64.714 152 C 41.628 199.516, 33.823 235.669, 38.117 275.211 C 42.456 315.166, 60.630 343.145, 92.810 359.411 C 118.968 372.632, 173.494 379.565, 208.895 374.170 C 219.397 372.569, 219.476 361.316, 209.058 350.898 C 202.120 343.960, 196.931 342.052, 182.500 341.135 C 177 340.786, 172.634 340.172, 172.797 339.771 C 172.960 339.370, 174.022 336.943, 175.157 334.379 C 185.925 310.036, 176.859 284.223, 153.603 273.007 C 144.240 268.491, 138.780 267.059, 130.799 267.024 C 113.376 266.950, 97.903 275.331, 87.455 290.501 C 85.372 293.526, 83.536 295.869, 83.375 295.709 C 82.253 294.586, 86.406 282.928, 89.560 278.348 C 94.785 270.762, 107.797 261, 112.683 261 C 115.145 261, 114.931 259.022, 111.951 254.228 C 108.884 249.294, 108.884 249.294, 99.192 248.664 C 80.845 247.473, 65.485 240.122, 60.519 230.157 C 58.194 225.493, 58.692 225.513, 66.274 230.390 C 81.511 240.192, 107.139 244.317, 131.678 240.916 C 148.025 238.650, 154.372 233.751, 154.623 223.203 C 154.891 211.913, 151.463 207.610, 138.500 202.970 C 135.200 201.788, 130.475 199.902, 128 198.778 C 125.525 197.654, 121.649 195.937, 119.388 194.962 C 114.653 192.921, 102.571 182.005, 100.401 177.808 C 96.661 170.577, 107.506 152.012, 120.854 142.792 C 123.207 141.167, 123.207 141.167, 119.975 134.601 C 117.063 128.685, 116.866 127.739, 117.982 125.043 C 119.734 120.815, 127.191 114.260, 133.575 111.337 C 138.979 108.863, 140.126 107.179, 137.750 105.208 C 134.476 102.492, 112.886 113.199, 103.250 122.317 C 100.217 125.187, 100 125.249, 100 123.248 C 100 120.647, 109.225 109.310, 112.587 107.778 C 113.914 107.174, 115 106.378, 115 106.010 C 115 105.141, 122.782 101.608, 130.987 98.752 C 138.540 96.123, 140.156 93.485, 134.812 92.509 C 128.753 91.403, 116.219 94.594, 105.165 100.056 C 99.481 102.865, 94.655 104.988, 94.441 104.775 C 94.227 104.561, 95.953 102.290, 98.276 99.730 C 106.009 91.205, 121.186 85.063, 134.628 85.017 C 137.812 85.007, 140.200 84.463, 140.930 83.584 C 143.855 80.060, 156.139 72.964, 163 70.835 C 177.789 66.246, 200.577 67.946, 208.571 74.235 C 210.996 76.142, 211.681 76.233, 215.642 75.173 C 218.055 74.528, 221.574 74, 223.463 74 C 227.711 74, 241.366 78.270, 245.750 80.970 C 248.732 82.806, 248.999 82.828, 248.993 81.235 C 248.983 78.712, 245.165 63.178, 244.038 61.070 C 243.293 59.680, 243.660 58.739, 245.668 56.888 C 253.535 49.635, 252.566 36.463, 243.759 30.937 C 241.124 29.283, 239.256 28.963, 234 29.268 C 227.544 29.642, 227.457 29.611, 221.138 24.783 C 211.089 17.102, 200.215 12.468, 186.566 10.051 C 179.695 8.834, 159.795 8.848, 152.500 10.075 M 206.655 52.829 C 201.815 58.177, 209.347 66.510, 214.429 61.429 C 216.701 59.156, 216.476 53.325, 214.066 52.035 C 211.182 50.492, 208.511 50.778, 206.655 52.829 M 130.228 60.107 C 126.349 61.549, 125.352 66.523, 128.296 69.750 C 130.847 72.547, 132.976 72.593, 136.365 69.927 C 141.897 65.576, 136.924 57.618, 130.228 60.107 M 170 76.577 C 164.501 78.022, 160 81.620, 160 84.570 C 160 87.230, 166.425 92.916, 171.500 94.747 C 177.094 96.765, 178.267 99.526, 175.929 105.172 C 174.227 109.281, 165.836 113.978, 160.177 113.991 C 154.668 114.003, 154.553 117.015, 160.011 118.361 C 164.807 119.544, 170.663 117.786, 176.137 113.521 C 180.625 110.024, 180.625 110.024, 184.524 112.012 C 189.204 114.398, 195 114.569, 199.113 112.441 C 203.543 110.151, 202.268 108.550, 196.268 108.869 C 182.432 109.603, 178.867 100.798, 189.070 91.090 C 194.710 85.723, 195.117 85.039, 194.820 81.430 C 194.576 78.466, 193.908 77.248, 192 76.288 C 188.683 74.618, 176.862 74.774, 170 76.577 M 218 82.354 C 215.683 83.231, 214.500 84.324, 214.500 85.589 C 214.500 87.235, 215.505 87.590, 221.736 88.146 C 229.250 88.818, 240.850 93.682, 245.684 98.188 C 247.867 100.224, 247.867 100.224, 248.511 96.795 C 250.095 88.347, 249.198 86.732, 241.500 84.173 C 232.924 81.321, 222.801 80.538, 218 82.354 M 215.162 97.033 C 215.433 98.882, 216.757 99.759, 221.835 101.450 C 228.312 103.607, 236 109.646, 236 112.577 C 236 113.767, 235.257 113.661, 232.022 112.011 C 228.043 109.981, 228.043 109.981, 225.459 115.081 C 224.038 117.886, 221.103 122.103, 218.937 124.452 C 214.116 129.682, 214.077 128.895, 219.499 135.551 C 226.900 144.638, 228.056 147.784, 229.748 163.433 C 230.585 171.170, 231.623 177.892, 232.056 178.371 C 232.495 178.858, 234.860 178.554, 237.421 177.682 C 239.939 176.824, 242 176.450, 242 176.852 C 242 179.011, 232.214 186.397, 223.141 191.087 C 211.431 197.140, 207.405 201.119, 206.433 207.595 C 204.593 219.868, 212.158 227.267, 229.386 230.046 C 249.355 233.267, 264.421 228.151, 270.391 216.120 C 279.018 198.735, 275.222 178.470, 258.474 152.500 C 253.212 144.341, 247.317 131.998, 244.995 124.280 C 242.824 117.060, 242.824 117.060, 244.912 111.026 C 246.060 107.707, 247 104.748, 247 104.450 C 247 104.152, 243.147 102.059, 238.439 99.800 C 227.428 94.517, 214.571 92.988, 215.162 97.033 M 306.986 162.517 C 306.031 163.668, 305.941 166.135, 306.614 172.767 C 307.869 185.132, 307.574 210.440, 306.096 217.276 C 296.787 260.333, 263.769 303.618, 231.967 314.458 C 227.500 315.981, 227.500 315.981, 230 313.923 C 246.782 300.107, 257.533 289.291, 263.481 280.239 C 266.128 276.210, 266.251 275.528, 265.741 267.739 C 264.829 253.795, 258.847 244.491, 248.382 240.740 C 238.577 237.225, 238.238 237.495, 237.844 249.143 C 237.500 259.286, 237.500 259.286, 234 261.893 C 220.563 271.901, 215.211 279.679, 201.928 308.500 C 198.179 316.635, 194.149 322.783, 188.657 328.750 C 186.506 331.087, 184.915 333.037, 185.123 333.082 C 185.330 333.127, 186.850 333.369, 188.500 333.620 C 210.412 336.946, 222.715 347.490, 223.820 363.890 L 224.251 370.280 232.875 369.703 C 243.458 368.995, 251.665 367.118, 264.586 362.452 C 330.014 338.826, 363.830 263.317, 338.235 198 C 329.100 174.688, 312.515 155.855, 306.986 162.517"/><path class="otter-accent" fill-rule="evenodd" d="M 208 147.673 C 196.334 149.545, 164.145 154.396, 149.500 156.489 C 122.830 160.300, 123.891 159.337, 126.429 177.418 C 128.742 193.901, 128.373 193.300, 138.181 196.524 C 154.885 202.015, 162 209.476, 162 221.500 C 162 232.829, 156.432 239.510, 143 244.299 C 136.500 246.617, 136.500 246.617, 136.809 251.058 C 137.196 256.617, 140.797 260.411, 144.868 259.551 C 146.316 259.245, 153.125 258.139, 160 257.094 C 233.547 245.912, 230 246.775, 230 240.045 C 230 236.400, 230 236.400, 223.804 235.120 C 207.987 231.853, 199.599 223.464, 199.670 210.983 C 199.730 200.457, 205.028 193.222, 216.660 187.778 C 220.146 186.147, 223.251 184.402, 223.562 183.900 C 224.309 182.692, 220.166 153.178, 218.923 150.856 C 217.114 147.476, 214.314 146.660, 208 147.673"/></svg>';
+const OTTER_SVG = '<img src="/favicon.svg" alt="" draggable="false" />';
 
 const svg16 = (d, w = 1.65, cls = "") =>
   `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -7721,6 +10323,16 @@ const EYE_SVG = svg24(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 14.5, 1.8);
 const EYE_OFF_SVG = svg24(`${P_EYE}<path d="M3 3l18 18"/>`, 14.5, 1.8);
 const SPINNER_SVG =
   '<svg class="spin" viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
+const SPINNER_SM_SVG =
+  '<svg class="spin" viewBox="0 0 24 24" width="14" height="14" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.4"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
+const USER_SVG = svg16(
+  '<circle cx="8" cy="5.4" r="2.7"/><path d="M3.2 13.4c.7-2.2 2.5-3.4 4.8-3.4s4.1 1.2 4.8 3.4"/>',
+  1.65,
+);
+const EXT_LINK_SVG = svg16(
+  '<path d="M9.5 3h3.5v3.5"/><path d="M7.5 8.5 13 3"/><path d="M12.5 9v3a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 12V5.5A1.5 1.5 0 0 1 4.5 4h3"/>',
+  1.6,
+);
 const CAM_OFF_SVG = svg24(
   '<path d="M2 2l20 20M10.5 6h5.5l2 2h2a2 2 0 0 1 2 2v7.5M18 18H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.5"/><path d="M14.5 14.5A3 3 0 0 1 9.5 10.5"/>',
   26,
@@ -7734,6 +10346,7 @@ const STATUS_SPECS = {
   offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", "recOffline"],
   draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", "recTransient"],
   tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", "recTooMany"],
+  dailyQuota: ["statusDailyQuotaTitle", "badgeDailyQuota", "DAILY_QUOTA_EXCEEDED", "recDailyQuota"],
   reconnecting: [
     "statusReconnectingTitle",
     "badgeAutoRetry",

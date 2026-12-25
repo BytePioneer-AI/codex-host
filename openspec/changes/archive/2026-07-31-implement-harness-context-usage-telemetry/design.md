@@ -11,7 +11,7 @@ params.tokenUsage.last
 params.tokenUsage.modelContextWindow
 ```
 
-Paseo提供了经过多Harness验证的架构参考：具体Provider/Adapter把原生Telemetry映射为`AgentUsage`和`usage_updated`，Manager持有`lastUsage`，客户端只读取统一快照。该责任分配适合codexhost，但Paseo的持久化Timeline、Daemon Agent Record和自有UI不适合本项目；其Pi实现只在Turn后异步刷新、首次恢复与手动Compact存在缺口，也不应照搬。
+本设计采用清晰的职责划分：具体Provider/Adapter把原生Telemetry映射为Session级用量快照和更新事件，Host持有最新快照，客户端只读取统一投影；不引入持久化Timeline、Daemon Agent Record或自有UI。
 
 ## Goals / Non-Goals
 
@@ -32,7 +32,7 @@ Paseo提供了经过多Harness验证的架构参考：具体Provider/Adapter把�
 - 不为Renderer增加第二个上下文表盘、轮询器或通用Host请求通道。
 - 不在本Change实现Claude Code、官方Codex或其他生产Adapter的Usage producer；官方Codex通知继续透明转发。
 - 不实现历史Turn Usage展示或把Session aggregate伪装成每Turn账单。
-- 不复制Paseo AGPL代码。
+- 不复制第三方 AGPL 代码。
 
 ## Decisions
 
@@ -116,7 +116,7 @@ close/fault                  -> cancel or bound pending refresh
 
 替代方案：维护Model Ref到context window的静态表。拒绝，因为Pi实际Provider和Model状态由Native Session拥有，Model ID不能证明实际窗口。
 
-### 4. External Thread Runtime承担Paseo Manager对应职责
+### 4. External Thread Runtime持有当前Usage快照
 
 `ExternalThread`增加：
 
@@ -168,7 +168,7 @@ tokenUsage.modelContextWindow = HostUsage.contextWindowTokens
 
 `session.usage.changed`与其他Harness输出经过同一个单消费者队列，因此不增加revision、seq或epoch。Host只需要现有response gate和Session对象身份来解决进程内顺序。
 
-这与Paseo的责任划分一致，但不复制其多客户端WebSocket Timeline同步。codexhost不持久化规范化Timeline，断线后从Native Session恢复历史和当前Usage。
+codexhost不持久化规范化Timeline，也不引入多客户端WebSocket Timeline同步；断线后从Native Session恢复历史和当前Usage。
 
 高频原生Provider可以在Adapter内按完整快照去重或短窗合并；Pi只在权威边界刷新，不轮询运行中的Token。UI在Turn运行期间可以显示最近可靠值，但不得标记为实时估算。
 
@@ -192,7 +192,7 @@ tokenUsage.modelContextWindow = HostUsage.contextWindowTokens
 - [Model切换后旧请求迟到] -> generation加Native Session/Model关联，改变时先清除不适用值。
 - [恢复时统计读取增加延迟] -> bounded且可失败；Telemetry失败不阻止Session恢复。
 - [高频未来Adapter造成输出压力] -> producer去重/合并完整快照；公共契约不暴露每Token delta。
-- [Paseo许可证边界] -> 只引用架构和公开行为，独立编码并保持reference目录不提交。
+- [第三方实现许可证边界] -> 独立设计与编码，不引入外部源码。
 
 ## Migration Plan
 

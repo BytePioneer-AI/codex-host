@@ -210,3 +210,66 @@ it("requests liveDeltaV1=1 and routes item-delta only to opt-in subscribers whil
   );
   controller.close();
 });
+
+it("requests composerSuggestionV1=1 and routes composer-suggestion only to opt-in subscribers", async () => {
+  const { channel, hello } = await fixture();
+  const subscriptions: URL[] = [];
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  vi.stubGlobal("fetch", async (input: string | URL) => {
+    const url = new URL(input);
+    expect(url.pathname).toBe("/v1/events");
+    subscriptions.push(url);
+    return new Response(
+      new ReadableStream({
+        start(streamController) {
+          controller = streamController;
+          streamController.enqueue(encode(hello(5)));
+        },
+      }),
+    );
+  });
+
+  const legacyUpdates: HostClientUpdate[] = [];
+  const suggestionUpdates: HostClientUpdate[] = [];
+  const offLegacy = channel.subscribe((update) => legacyUpdates.push(update));
+  const offSuggestion = channel.subscribe((update) => suggestionUpdates.push(update), undefined, {
+    composerSuggestion: true,
+  });
+  cleanup.push(offLegacy, offSuggestion);
+
+  await channel.start();
+  expect(subscriptions).toHaveLength(1);
+  expect(subscriptions[0]?.searchParams.get("composerSuggestionV1")).toBe("1");
+
+  const epoch = hello(5).cursor.epoch;
+  const sameSeqSuggestion = {
+    type: "composer-suggestion" as const,
+    cursor: { epoch, sequence: 5 },
+    threadId: "thread-1",
+    sourceTurnId: "turn-1",
+    text: "Next step",
+  };
+  const nextChanged = {
+    type: "changed" as const,
+    cursor: { epoch, sequence: 6 },
+    threadId: "thread-1",
+    method: "turn/completed",
+  };
+  controller.enqueue(encode(sameSeqSuggestion));
+  controller.enqueue(encode(nextChanged));
+
+  await vi.waitFor(() => {
+    expect(legacyUpdates.some((u) => u.type === "changed" && u.method === "turn/completed")).toBe(
+      true,
+    );
+  });
+
+  expect(legacyUpdates.filter((u) => u.type === "composer-suggestion")).toEqual([]);
+  expect(suggestionUpdates.filter((u) => u.type === "composer-suggestion")).toEqual([
+    sameSeqSuggestion,
+  ]);
+  expect(suggestionUpdates.some((u) => u.type === "changed" && u.method === "turn/completed")).toBe(
+    true,
+  );
+  controller.close();
+});

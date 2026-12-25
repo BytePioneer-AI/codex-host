@@ -209,15 +209,19 @@ describe("Harness Model runtime contracts", () => {
       expect(harnessModelRefSchema.safeParse({ id }).success).toBe(false);
     }
     expect(harnessModelRefSchema.parse(firstRef)).toEqual(firstRef);
+    for (const id of ["xhigh", "thinking option", "thinking/option"]) {
+      expect(harnessThinkingOptionIdSchema.parse(id)).toBe(id);
+    }
     for (const id of [
       "",
-      "thinking option",
-      "thinking/option",
+      "   ",
+      "thinking\noption",
+      "thinking\u0085",
+      "thinking\uD800",
       "x".repeat(HARNESS_THINKING_OPTION_ID_MAX_LENGTH + 1),
     ]) {
       expect(harnessThinkingOptionIdSchema.safeParse(id).success).toBe(false);
     }
-    expect(harnessThinkingOptionIdSchema.parse("xhigh")).toBe("xhigh");
   });
 
   it("rejects duplicate refs and a default outside the catalog", () => {

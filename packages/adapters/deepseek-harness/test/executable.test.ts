@@ -1,10 +1,12 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { accessSync, constants, readlinkSync, statSync, type Stats } from "node:fs";
 import type * as filesystem from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   deepSeekEnvironment,
+  deepSeekNpxVersionFile,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
   resolveDeepSeekCommand,
@@ -164,6 +166,43 @@ describe("DeepSeek executable helpers", () => {
       command: String.raw`C:\npm\npx.cmd`,
       kind: "npx",
     });
+  });
+
+  it("discovers dsh.cmd under Windows APPDATA\\npm after version-manager roots", () => {
+    platform("win32");
+    const appData = String.raw`C:\Users\alice\AppData\Roaming`;
+    const globalShim = String.raw`C:\Users\alice\AppData\Roaming\npm\dsh.cmd`;
+    const pnpmHome = String.raw`D:\pnpm`;
+    const versionManagerShim = String.raw`D:\pnpm\dsh.cmd`;
+    entries.set(globalShim, "file");
+
+    expect(
+      resolveDeepSeekCommand(undefined, {
+        APPDATA: appData,
+        PNPM_HOME: pnpmHome,
+        USERPROFILE: String.raw`C:\Users\alice`,
+        PATH: "",
+      }),
+    ).toEqual({
+      command: globalShim,
+      arguments: [],
+      kind: "dsh",
+    });
+
+    entries.set(versionManagerShim, "file");
+    expect(
+      resolveDeepSeekCommand(undefined, {
+        APPDATA: appData,
+        PNPM_HOME: pnpmHome,
+        USERPROFILE: String.raw`C:\Users\alice`,
+        PATH: "",
+      }),
+    ).toEqual({
+      command: versionManagerShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
   it("discovers the Windows DeepSeek Harness desktop CLI in registry and default-folder priority order", () => {
@@ -518,6 +557,48 @@ describe("DeepSeek executable helpers", () => {
     }
   });
 
+  it("accepts a partial Windows tree stop only for confirmed missing descendants of the terminated root", () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
+    const root = `SUCCESS: The process with PID 1234 (child process of PID ${process.pid}) has been terminated.`;
+    const stderr = [
+      "错误: 无法终止 PID 3456 (属于 PID 2345 子进程)的进程。",
+      "原因: 操作不被支持。",
+      "",
+      "错误: 无法终止 PID 2345 (属于 PID 1234 子进程)的进程。",
+      "原因: 操作不被支持。",
+    ].join("\r\n");
+    const stop = (out = root, err = stderr) => {
+      vi.mocked(spawnSync).mockReturnValueOnce({
+        status: 128,
+        signal: null,
+        stdout: Buffer.from(out),
+        stderr: Buffer.from(err),
+      } as ReturnType<typeof spawnSync>);
+      killDeepSeekProcessTree(child, "win32", 50);
+    };
+    const gone = () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    };
+    const probe = vi.spyOn(process, "kill").mockImplementation(gone);
+    expect(() => stop()).not.toThrow();
+    expect(probe).toHaveBeenCalledWith(3456, 0);
+    expect(probe).toHaveBeenCalledWith(2345, 0);
+    expect(() => stop("")).toThrow("status 128");
+    expect(() => stop(root, "")).toThrow("status 128");
+    Object.assign(child, { exitCode: 1 });
+    expect(() => stop()).toThrow("status 128");
+    Object.assign(child, { exitCode: null });
+    expect(() => stop(root, stderr.replace("PID 1234", "PID 9876"))).toThrow("status 128");
+    expect(() => stop(root, stderr + "\r\nunknown failure")).toThrow("status 128");
+    probe.mockImplementation((pid) => (pid === 3456 ? true : gone()));
+    expect(() => stop()).toThrow("status 128");
+    probe.mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    expect(() => stop()).toThrow("status 128");
+  });
+
   it("uses bounded hidden taskkill for the owned Windows tree and reports failures", () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
     vi.mocked(spawnSync).mockReturnValue({ status: 0, signal: null } as ReturnType<
@@ -528,7 +609,7 @@ describe("DeepSeek executable helpers", () => {
     expect(spawnSync).toHaveBeenCalledWith(
       String.raw`C:\Windows\System32\taskkill.exe`,
       ["/pid", "1234", "/t", "/f"],
-      { stdio: "ignore", windowsHide: true, timeout: 50 },
+      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 50 },
     );
     vi.mocked(spawnSync).mockReturnValue({ status: 128, signal: null } as ReturnType<
       typeof spawnSync
@@ -545,5 +626,24 @@ describe("DeepSeek executable helpers", () => {
     const error = new Error("taskkill could not start");
     vi.mocked(spawnSync).mockReturnValue({ error } as ReturnType<typeof spawnSync>);
     expect(() => killDeepSeekProcessTree(child, "win32", 50)).toThrow(error);
+  });
+
+  it("trims CODEXHOST_DATA_DIR and falls back for blank env values in deepSeekNpxVersionFile", () => {
+    expect(deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: "", HOME: "/home/alice" })).toBe(
+      path.join("/home/alice", ".codexhost", "deepseek-npx-version"),
+    );
+    expect(deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: "   ", HOME: "/home/alice" })).toBe(
+      path.join("/home/alice", ".codexhost", "deepseek-npx-version"),
+    );
+    expect(
+      deepSeekNpxVersionFile({
+        CODEXHOST_DATA_DIR: "   ",
+        HOME: "   ",
+        USERPROFILE: " C:\\Users\\alice ",
+      }),
+    ).toBe(path.join("C:\\Users\\alice", ".codexhost", "deepseek-npx-version"));
+    expect(
+      deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: " /custom/data ", HOME: "/home/alice" }),
+    ).toBe(path.join("/custom/data", "deepseek-npx-version"));
   });
 });

@@ -179,9 +179,11 @@ export interface AntigravityAcpTransportOptions {
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
   initializeTimeoutMs?: number;
+  openSessionTimeoutMs?: number;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   onFault?: (error: AntigravityTransportError) => void;
+  onParkedPromptSettled?: () => void;
 }
 
 export interface AntigravityAcpTransportLike {
@@ -201,6 +203,8 @@ export interface AntigravityAcpTransportLike {
     handler: AntigravityActivePromptHandler,
   ): Promise<AntigravityPromptResult>;
   steer(parts: readonly AntigravityPromptInputPart[]): Promise<AntigravityPromptResult>;
+  parkActivePrompt?(): boolean;
+  hasParkedPrompt?(): boolean;
   cancel(): Promise<void>;
   closeSession(): Promise<void>;
   close(): Promise<void>;

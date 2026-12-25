@@ -10,7 +10,7 @@ export interface RectLike {
   readonly height: number;
 }
 
-/** Selectors covering modals, dialogs, menus, popovers, dropdowns, and tooltips rendered above page content. */
+/** Selectors covering modals, dialogs, menus, popovers, dropdowns, drawers, and overlays rendered above page content. */
 export const OVERLAY_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',
@@ -19,6 +19,12 @@ export const OVERLAY_SELECTOR = [
   '[role="tooltip"]',
   '[aria-modal="true"]',
   "[data-menu-popup]",
+  "[data-drop-overlay]",
+  "[data-hover-card]",
+  "[data-selection-actions]",
+  '[data-preview-floating-chat="expanded"]',
+  '[data-download-tray="expanded"]',
+  "#codexhost-post-mount-recovery",
   '[data-state="open"]',
   "[data-radix-popper-content-wrapper]",
   "dialog[open]",

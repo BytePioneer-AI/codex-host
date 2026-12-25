@@ -39,6 +39,8 @@ import {
   type ThreadAnswerResult,
   type ThreadCancelInput,
   type ThreadCancelResult,
+  type ThreadRenameInput,
+  type ThreadRenameResult,
   type DelegationThreadListItem,
   type ThreadListInput,
   type ThreadReadInput,
@@ -61,6 +63,7 @@ import { DelegationWatchService, type ClientEventSink } from "./delegation-watch
 import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { interruptAndSend } from "./delegation-interrupt-send.js";
+import { threadRoleFields } from "./role-threads.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import type { PeerStartIdempotencyStore } from "./peer-start-idempotency-store.js";
 import { mergeRefs, normalizeRefs, type ThreadRefsStore } from "./thread-refs.js";
@@ -162,7 +165,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   readonly #remoteWaitPollIntervalsMs: readonly number[] | undefined;
   readonly #remoteOriginHops = new Map<string, number>();
   readonly #peerStartLocks = new Map<string, Promise<unknown>>();
-  readonly #peerStartCache = new Map<string, { configHash: string; result: unknown }>();
+  readonly #peerStartCache = new Map<
+    string,
+    { configHash: string; rawConfigHash?: string; result: unknown }
+  >();
   readonly #refs: ThreadRefsStore | undefined;
   readonly #environment: NodeJS.ProcessEnv | undefined;
 
@@ -421,6 +427,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   /** Handle an authenticated inbound Peer delegation request arriving over the local Client Channel. */
   async handlePeerDelegationChannelRequest(params: unknown): Promise<{ result: JsonValue }> {
     const result = await dispatchPeerDelegationRequest(this, params, {
+      normalizeStartSelection: async (input) =>
+        (await this.#registrationForStart(input)).normalizeStartSelection?.(input),
       roleHarness: async (slug, input) =>
         (await this.#registrationForStart(input)).roleHarness?.(slug),
       onRemoteThreadStarted: (threadId, hopCount) => {
@@ -571,6 +579,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return (
       this.#harnessCatalog?.groups ??
       [...this.#registrations].find((registration) => registration.groups)?.groups
+    );
+  }
+
+  get schedules() {
+    return (
+      this.#harnessCatalog?.schedules ??
+      [...this.#registrations].find((registration) => registration.schedules)?.schedules
     );
   }
 
@@ -845,6 +860,20 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.cancel(local.threadId, async () =>
       (await this.#registrationForThread(local.threadId)).cancel(local),
     );
+  }
+
+  async rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    if (typeof input.threadId !== "string" || !input.threadId.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+    }
+    if (typeof input.title !== "string" || !input.title.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
+    }
+    const registration = await this.#registrationForThread(input.threadId);
+    if (!registration.rename) {
+      throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+    }
+    return registration.rename({ threadId: input.threadId, title: input.title.trim() });
   }
 
   async read(input: ThreadReadInput) {
@@ -1127,6 +1156,16 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.mail({ ...local, ...(from ? { from } : {}) });
   }
 
+  /** True while a schedule-originated mailbox delivery Turn is active on `threadId`. */
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return this.#watchService.isScheduleOriginatedTurn(threadId);
+  }
+
+  /** Clear tracked schedule-originated mailbox Turn state once a Turn finishes. */
+  noteThreadTurnCompleted(threadId: string, turnId?: string): void {
+    this.#watchService.noteThreadTurnCompleted(threadId, turnId);
+  }
+
   /** Stops watching in this process; stored watches resume in the next Runtime. */
   close(): void {
     this.#watchService.close();
@@ -1249,6 +1288,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
                 status: snapshot.status,
                 ...(cwd ? { cwd } : {}),
                 ...(resolvedTitle ? { title: resolvedTitle } : {}),
+                ...threadRoleFields({
+                  ...(snapshot.roleSlug !== undefined ? { slug: snapshot.roleSlug } : {}),
+                  ...(snapshot.roleName !== undefined ? { name: snapshot.roleName } : {}),
+                }),
               },
               snapshot.refs ?? [],
             );

@@ -18,7 +18,14 @@ pub(crate) struct ProxySettings {
 /// helper path; explicit environment values (including empty) win.
 #[cfg(target_os = "windows")]
 pub fn desktop_helper_proxy_environment() -> Vec<(OsString, OsString)> {
-    proxy_environment()
+    helper_variables(proxy_environment())
+}
+
+#[cfg(windows)]
+fn helper_variables(mut environment: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    // The shim has already stripped Host internals before applying this overlay.
+    environment.retain(|(key, _)| !key.to_string_lossy().starts_with("CODEXHOST_"));
+    environment
 }
 
 /// Returns the proxy environment that should be passed to a codexhost child.
@@ -103,9 +110,17 @@ fn proxy_environment_from(
             Some("HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY")
         ) && !value.is_empty()
     });
+    #[cfg(windows)]
+    let inherited_no_proxy = inherited.iter().filter_map(|(name, value)| {
+        name.eq_ignore_ascii_case(OsStr::new("NO_PROXY"))
+            .then_some(value)
+    });
+    #[cfg(not(windows))]
     let inherited_no_proxy = ["NO_PROXY", "no_proxy"]
         .into_iter()
         .filter_map(|name| inherited.get(OsStr::new(name)));
+    let mut inherited_no_proxy = inherited_no_proxy.peekable();
+    let has_no_proxy = inherited_no_proxy.peek().is_some();
     let mut exceptions = inherited_no_proxy
         .flat_map(|value| {
             value
@@ -125,10 +140,7 @@ fn proxy_environment_from(
         .collect::<Vec<_>>();
     let mut seen = HashSet::new();
     exceptions.retain(|value| seen.insert(value.to_ascii_lowercase()));
-    if proxy_active
-        || inherited.contains_key(OsStr::new("NO_PROXY"))
-        || inherited.contains_key(OsStr::new("no_proxy"))
-    {
+    if proxy_active || has_no_proxy {
         let value = OsString::from(exceptions.join(","));
         environment.push((OsString::from("NO_PROXY"), value.clone()));
         environment.push((OsString::from("no_proxy"), value));
@@ -149,6 +161,16 @@ fn append_proxy_pair(
     lowercase: &str,
     system_value: Option<&str>,
 ) {
+    // Windows preserves the original spelling in vars_os, but lookups are case-insensitive.
+    #[cfg(windows)]
+    if let Some((_, value)) = inherited
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(OsStr::new(uppercase)))
+    {
+        environment.push((uppercase.into(), value.clone()));
+        environment.push((lowercase.into(), value.clone()));
+        return;
+    }
     match (
         inherited.get(OsStr::new(uppercase)),
         inherited.get(OsStr::new(lowercase)),
@@ -163,6 +185,16 @@ fn append_proxy_pair(
         }
         (None, None) => {
             if let Some(value) = system_value {
+                // Keep Node's proxy. Mark only this fallback so officialEnvironment
+                // can distinguish it from later overrides without copying credentials.
+                #[cfg(windows)]
+                {
+                    use sha2::{Digest, Sha256};
+                    environment.push((
+                        format!("CODEXHOST_SYSTEM_{uppercase}").into(),
+                        format!("{:x}", Sha256::digest(value)).into(),
+                    ));
+                }
                 environment.push((OsString::from(uppercase), OsString::from(value)));
                 environment.push((OsString::from(lowercase), OsString::from(value)));
             }
@@ -174,6 +206,51 @@ fn append_proxy_pair(
 mod tests {
     use super::{ProxySettings, proxy_environment_from};
     use std::ffi::OsString;
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_only_windows_system_proxy_fallbacks() {
+        use sha2::{Digest, Sha256};
+        let url = "http://127.0.0.1:3128";
+        let bypass = proxy_environment_from([("No_Proxy".into(), "example.org".into())], None);
+        assert!(bypass.iter().any(
+            |(key, value)| key == "NO_PROXY" && value.to_string_lossy().contains("example.org")
+        ));
+        let system = ProxySettings {
+            http_proxy: Some(url.into()),
+            https_proxy: Some(url.into()),
+            all_proxy: Some(url.into()),
+            ..Default::default()
+        };
+        let vars = proxy_environment_from(
+            [
+                ("Http_Proxy".into(), url.into()),
+                ("all_proxy".into(), "".into()),
+            ],
+            Some(&system),
+        );
+        let markers: Vec<_> = vars
+            .iter()
+            .filter(|(key, _)| key.to_string_lossy().starts_with("CODEXHOST_SYSTEM_"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            markers,
+            vec![(
+                "CODEXHOST_SYSTEM_HTTPS_PROXY".into(),
+                format!("{:x}", Sha256::digest(url)).into()
+            )]
+        );
+        assert!(vars.contains(&("HTTPS_PROXY".into(), url.into())));
+        assert!(vars.contains(&("ALL_PROXY".into(), "".into())));
+        let helper = super::helper_variables(vars);
+        assert!(helper.contains(&("HTTPS_PROXY".into(), url.into())));
+        assert!(
+            !helper
+                .iter()
+                .any(|(key, _)| key.to_string_lossy().starts_with("CODEXHOST_"))
+        );
+    }
 
     #[test]
     fn normalizes_inherited_proxy_variables_without_overriding_them() {

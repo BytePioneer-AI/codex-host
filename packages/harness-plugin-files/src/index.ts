@@ -57,6 +57,7 @@ export {
   fetchHostExtensionCatalog,
   installHostExtension,
   prepareHostExtension,
+  releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   type CachedCatalogIcon,

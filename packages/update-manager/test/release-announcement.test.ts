@@ -2,6 +2,7 @@ import { releaseAnnouncementSchema } from "@codexhost/shared-contracts";
 import {
   fetchGitHubReleaseAnnouncement,
   parseReleaseAnnouncementMarkdown,
+  stripGitHubReleaseSections,
 } from "@codexhost/update-manager";
 import { expect, test, vi } from "vitest";
 
@@ -177,4 +178,53 @@ test("falls back to CNB tag manifest and preserves untruncated body beyond 20,00
   const announcement = await fetchGitHubReleaseAnnouncement(version, { fetch });
   expect(announcement).toMatchObject({ version, publishedAt, url });
   expect(announcement?.en?.themes[0]?.title).toBe("Plugins on both Desktop and Web");
+});
+
+test.each([
+  {
+    name: "marked GitHub Release sections",
+    body: [
+      "<!-- codexhost:github-release-nav:start -->",
+      "[⬇️ 前往下载 / Download](#download)",
+      "<!-- codexhost:github-release-nav:end -->",
+      "",
+      markdown,
+      "",
+      "<!-- codexhost:github-release-download:start -->",
+      "---",
+      "",
+      '## <a id="download"></a>⬇️ 下载 / Download',
+      "",
+      "- **常用版本**（在下方 Assets 直接点击下载）：",
+      "  - Windows 64位：`codexhost-0.49.0-windows-x64.exe`",
+      "  - macOS M芯片：`codexhost-0.49.0-macos-arm64.dmg`",
+      "- **国内高速下载**：[前往官网下载 →](https://chost.dev/download?src=gh_release&v=0.49.0)",
+      "<!-- codexhost:github-release-download:end -->",
+    ].join("\n"),
+  },
+  {
+    name: "unmarked GitHub Release sections",
+    body: [
+      "[⬇️ 前往下载 / Download](#-下载--download)",
+      "",
+      markdown,
+      "",
+      "---",
+      "",
+      "## ⬇️ 下载 / Download",
+      "",
+      "- **常用版本**（在下方 Assets 直接点击下载）：",
+      "  - Windows 64位：`codexhost-0.49.0-windows-x64.exe`",
+      "  - macOS M芯片：`codexhost-0.49.0-macos-arm64.dmg`",
+      "- **国内高速下载**：[前往官网下载 →](https://chost.dev/download?src=gh_release&v=0.49.0)",
+    ].join("\n"),
+  },
+])("strips $name before parsing announcement markdown", ({ body }) => {
+  expect(stripGitHubReleaseSections(body)).toBe(markdown);
+  const parsed = parseReleaseAnnouncementMarkdown(body);
+  expect(parsed).toEqual(parseReleaseAnnouncementMarkdown(markdown));
+  const serialized = JSON.stringify(parsed);
+  expect(serialized).not.toContain("前往下载");
+  expect(serialized).not.toContain("国内高速下载");
+  expect(serialized).not.toContain("chost.dev/download");
 });

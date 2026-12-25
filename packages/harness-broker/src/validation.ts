@@ -39,6 +39,7 @@ const createSchema = z
   .object({
     kind: z.literal("create"),
     cwd: cwdSchema,
+    prewarm: z.literal(true).optional(),
     executionPolicy: z.enum(["default", "unattended-full-access"]).optional(),
     environment: brokerEnvironmentSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -49,6 +50,7 @@ const createSchema = z
 const resumeSchema = z
   .object({
     kind: z.literal("resume"),
+    restoreSelection: z.literal(true).optional(),
     environment: brokerEnvironmentSchema.optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -96,6 +98,12 @@ export const brokerInspectInputSchema = z
   .strict();
 
 export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
+
+export const brokerNormalizeStoredThinkingOptionIdSchema = z.strictObject({
+  id: harnessThinkingOptionIdSchema,
+  catalog: harnessModelCatalogSchema,
+  model: harnessModelRefSchema.optional(),
+});
 
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,
@@ -150,6 +158,7 @@ const turnStartSchema = z
 const turnSteerSchema = z
   .object({
     type: z.literal("turn.steer"),
+    requireConfirmation: z.literal(true).optional(),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
     imagePaths: z.array(z.string().min(1)).optional(),
@@ -212,6 +221,10 @@ export const brokerCommandInvocationSchema = z
 export const sessionParamsSchema = z
   .object({ sessionId: z.string().uuid(), sessionGeneration: z.number().int().positive() })
   .strict();
+
+export const sessionReadCapabilitiesParamsSchema = sessionParamsSchema.extend({
+  requireConfirmation: z.literal(true).optional(),
+});
 
 export const sessionExecuteParamsSchema = sessionParamsSchema.extend({
   command: brokerHostCommandSchema,
@@ -391,9 +404,8 @@ const subagentStateSchema = z.strictObject({
   resultSummary: z.string().optional(),
 });
 const itemBase = { itemId: hostItemIdSchema };
-const toolFields = {
+const toolInvocationFields = {
   ...itemBase,
-  toolName: z.string(),
   arguments: jsonValueSchema,
   output: toolOutputSchema.optional(),
   durationMs: z.number().nonnegative().optional(),
@@ -407,7 +419,11 @@ const snapshotItemSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ ...itemBase, type: z.literal("userMessage"), input: z.array(textInputSchema) }),
   z.strictObject({ ...itemBase, type: z.literal("reasoning"), text: z.string() }),
-  z.strictObject({ ...itemBase, type: z.literal("contextCompaction") }),
+  z.strictObject({
+    ...itemBase,
+    type: z.literal("contextCompaction"),
+    compactionResult: z.enum(["committed", "noop", "failed", "unconfirmed"]).optional(),
+  }),
   z.strictObject({
     ...itemBase,
     type: z.literal("commandExecution"),
@@ -419,12 +435,23 @@ const snapshotItemSchema = z.discriminatedUnion("type", [
     durationMs: z.number().nonnegative().optional(),
   }),
   z.strictObject({
-    ...toolFields,
+    ...toolInvocationFields,
     type: z.literal("toolExecution"),
+    toolName: z.string(),
     namespace: z.string().optional(),
   }),
-  z.strictObject({ ...toolFields, type: z.literal("mcpToolCall"), server: z.string() }),
-  z.strictObject({ ...itemBase, type: z.literal("webSearch"), query: z.string() }),
+  z.strictObject({
+    ...toolInvocationFields,
+    type: z.literal("mcpToolCall"),
+    server: z.string(),
+    tool: z.string(),
+  }),
+  z.strictObject({
+    ...itemBase,
+    type: z.literal("webSearch"),
+    query: z.string(),
+    output: toolOutputSchema.optional(),
+  }),
   z.strictObject({
     ...itemBase,
     type: z.literal("fileChange"),
@@ -512,6 +539,10 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
     if (event.type === "session.state.changed")
       return harnessSessionStateSchema.safeParse(event.state).success;
     if (event.type === "session.title.changed") return typeof event.title === "string";
+    if (event.type === "item.completed") {
+      const item = (event.snapshot as { item?: { type?: unknown } } | undefined)?.item;
+      if (item?.type === "contextCompaction") return snapshotItemSchema.safeParse(item).success;
+    }
     if (event.type === "item.background.started")
       return (
         hostTurnIdSchema.safeParse(event.turnId).success &&

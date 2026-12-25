@@ -14,7 +14,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
+import { Notification01Icon, NotificationOff01Icon } from "@hugeicons/core-free-icons";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -33,11 +35,16 @@ import {
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
+  ImageLightbox,
   Menu,
+  MenuSurface,
   ResponseAnnotationTray,
+  SlidingListHighlight,
   Tooltip,
+  usePresenceExit,
   type MenuEntry,
   type ResponseAnnotationTrayItem,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canUploadGroupAttachments,
@@ -50,11 +57,16 @@ import {
   type GroupDraftAnnotation,
   type GroupPendingAttachment,
 } from "./composer-drafts.ts";
+import {
+  shouldBlockSendingKeyDown,
+  useGroupComposerFocus,
+  type GroupComposerSendFocusSource,
+} from "./composer-focus.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
-import { groupAnnotationTrayLabels } from "./locales.ts";
-import type { VoiceComposerActions, VoiceInputState, VoiceInsertionSpan } from "../voice-input.ts";
+import { groupAnnotationTrayLabels, groupImageAnnotatorLabels } from "./locales.ts";
+import type { VoiceComposerActions, VoiceInsertionSpan } from "../voice-input.ts";
 import { groupVoiceKey, IDLE_VOICE_STATE, type VoiceInputLike } from "../voice-status-store.ts";
 import {
   fallbackVoiceTranslate,
@@ -72,6 +84,7 @@ import {
   resolveReplyPolicySelectionId,
   serializeMentionDraft,
   type ComposerMentionSpan,
+  type GroupReplyTargetResolution,
   type LatestPolicyQueue,
   type MentionDraft,
   type PendingReplyPolicy,
@@ -79,6 +92,7 @@ import {
 import css from "./GroupChatPage.module.css";
 
 const noopVoiceSubscribe = (): (() => void) => () => {};
+const MENTION_EXIT_MS = 140;
 
 export interface GroupComposerReplyFocusRequest {
   readonly roomId: string;
@@ -94,6 +108,8 @@ export interface GroupComposerSendPayload {
   readonly attachments?: readonly GroupAttachment[];
   readonly annotations?: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number;
+  readonly replyToMemberId?: string;
+  readonly replyWake?: boolean;
   readonly private?: boolean;
 }
 
@@ -109,7 +125,8 @@ export interface GroupComposerProps {
   readonly runningMemberIds?: ReadonlySet<string> | undefined;
   readonly stoppingAll?: boolean | undefined;
   readonly queueDock?: ReactNode | undefined;
-  readonly willQueueForContent?: ((content: string) => boolean) | undefined;
+  readonly willQueueForContent?:
+    ((content: string, replyToMemberId?: string) => boolean) | undefined;
   readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
   readonly onRevealAnnotation?: ((annotation: GroupDraftAnnotation) => void) | undefined;
@@ -346,14 +363,25 @@ export const GroupComposer = memo(function GroupComposer({
   const effectiveReplyTarget = hasExternalDraftStore ? draftSnapshot.replyTarget : replyTarget;
   const [dragging, setDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const [privateMode, setPrivateMode] = useState(false);
+  const [replyWake, setReplyWake] = useState(true);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionKeyboardNav, setMentionKeyboardNav] = useState(true);
   const mentionPopoverRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imeGuard = useImeGuard(room.roomId);
+  const composerFocus = useGroupComposerFocus({
+    roomId: room.roomId,
+    text,
+    replyTarget: effectiveReplyTarget,
+    hasExternalDraftStore,
+    replyFocusRequest,
+    imeGuard,
+  });
+  const { composerBoxRef, sendBtnRef, textareaRef, syncTextareaHeight } = composerFocus;
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draftStoreRef = useRef(activeDraftStore);
@@ -366,6 +394,8 @@ export const GroupComposer = memo(function GroupComposer({
   roomRef.current = room;
   const privateModeRef = useRef(privateMode);
   privateModeRef.current = privateMode;
+  const replyWakeRef = useRef(replyWake);
+  replyWakeRef.current = replyWake;
   const membersByRoomRef = useRef<Map<string, readonly GroupMember[]>>(new Map());
   membersByRoomRef.current.set(room.roomId, room.members);
   const replyTargetRef = useRef(effectiveReplyTarget);
@@ -376,13 +406,6 @@ export const GroupComposer = memo(function GroupComposer({
   const onClearReplyRef = useRef(onClearReply);
   onClearReplyRef.current = onClearReply;
   const prevRoomIdRef = useRef(room.roomId);
-  const lastHandledReplySeqRef = useRef(0);
-  const textareaHeightDirtyRef = useRef(false);
-  const pendingReplyPrependRef = useRef<{
-    readonly name: string;
-    readonly targetId: string;
-  } | null>(null);
-  const pendingReplyFocusRef = useRef(false);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -427,12 +450,10 @@ export const GroupComposer = memo(function GroupComposer({
     if (prevRoomIdRef.current === room.roomId) return;
     draftStoreRef.current.flushPersistence();
     prevRoomIdRef.current = room.roomId;
-    pendingReplyPrependRef.current = null;
-    pendingReplyFocusRef.current = false;
-    if (textareaRef.current) textareaRef.current.style.height = "";
-    textareaHeightDirtyRef.current = false;
     setDragging(false);
     setPrivateMode(false);
+    setReplyWake(true);
+    setPreviewAttachmentId(null);
     setMentionMatch(null);
     setReplyMenuOpen(false);
     policyQueueRef.current?.reset();
@@ -459,115 +480,53 @@ export const GroupComposer = memo(function GroupComposer({
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
   );
-  const memberByIdRef = useRef(memberById);
-  memberByIdRef.current = memberById;
   const displayRoom = useMemo(
     () => applyPendingReplyPolicy(room, pendingPolicy),
     [room, pendingPolicy],
   );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
+  const replyTargetActiveMember = useMemo(() => {
+    if (
+      effectiveReplyTarget === null ||
+      effectiveReplyTarget.senderType !== "agent" ||
+      effectiveReplyTarget.senderMemberId === undefined
+    ) {
+      return undefined;
+    }
+    const candidate = memberById.get(effectiveReplyTarget.senderMemberId);
+    return candidate?.status === "active" ? candidate : undefined;
+  }, [effectiveReplyTarget, memberById]);
+  const effectiveReplyToMemberId =
+    replyWake && replyTargetActiveMember !== undefined
+      ? replyTargetActiveMember.memberId
+      : undefined;
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
+  const effectiveReplyWake =
+    effectiveReplyTarget !== null && replyTargetActiveMember !== undefined ? replyWake : undefined;
   const effectiveReply = useMemo(
-    () => deriveGroupComposerReplyTarget({ room: displayRoom, content }),
-    [displayRoom, content],
+    () =>
+      deriveGroupComposerReplyTarget({
+        room: displayRoom,
+        content,
+        replyToMemberId: effectiveReplyToMemberId,
+        replyWake: effectiveReplyWake,
+      }),
+    [displayRoom, content, effectiveReplyToMemberId, effectiveReplyWake],
   );
+  const defaultReply = useMemo(
+    () => deriveGroupComposerReplyTarget({ room: displayRoom, content: "" }),
+    [displayRoom],
+  );
+  const hasPerMessageOverride = effectiveReply.source !== "default";
+  const showReplyWakeToggle =
+    replyTargetActiveMember !== undefined && effectiveReply.source !== "explicit";
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
-  const applyReplyMention = (name: string, targetId: string, baseText?: string): void => {
-    updateDraft((prev) => {
-      const synced =
-        baseText !== undefined && baseText !== prev.text
-          ? { text: baseText, spans: reconcileMentionSpans(prev.text, baseText, prev.spans) }
-          : prev;
-      if (synced.spans.some((span) => span.target === targetId)) return synced;
-      return insertMentionInDraft(synced, 0, 0, name, targetId, false).draft;
-    });
-  };
-
-  const scheduleReplyFocus = (): void => {
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el && !imeGuard.isActiveComposition()) {
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      }
-    });
-  };
-
-  const syncTextareaHeight = (
-    el: HTMLTextAreaElement,
-    currentText: string,
-    allowShrink: boolean,
-  ): void => {
-    if (currentText === "" && !textareaHeightDirtyRef.current) return;
-    if (currentText === "") {
-      textareaHeightDirtyRef.current = false;
-      el.style.height = "";
-      return;
-    }
-    textareaHeightDirtyRef.current = true;
-    if (allowShrink) {
-      el.style.height = "auto";
-      el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
-      return;
-    }
-    const nextHeight = Math.min(168, Math.max(36, el.scrollHeight));
-    if (nextHeight > el.clientHeight) {
-      el.style.height = `${nextHeight}px`;
-    }
-  };
-
-  // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
-  // Reads memberById via ref so background room.members refreshes never re-trigger focus/selection
-  // jumps, ignores restored reply targets on room switch, and defers controlled value mutations
-  // until compositionend if IME composition is active.
+  const replyTargetSeq = effectiveReplyTarget?.seq ?? null;
   useEffect(() => {
-    if (effectiveReplyTarget === null) {
-      pendingReplyPrependRef.current = null;
-      pendingReplyFocusRef.current = false;
-      return;
-    }
-    let triggerMessage: GroupMessage | null = null;
-    if (hasExternalDraftStore) {
-      if (
-        replyFocusRequest === null ||
-        replyFocusRequest.roomId !== room.roomId ||
-        replyFocusRequest.seq === lastHandledReplySeqRef.current
-      ) {
-        return;
-      }
-      lastHandledReplySeqRef.current = replyFocusRequest.seq;
-      triggerMessage = replyFocusRequest.message;
-    } else {
-      triggerMessage = effectiveReplyTarget;
-    }
-    const targetMember =
-      triggerMessage.senderMemberId !== undefined
-        ? memberByIdRef.current.get(triggerMessage.senderMemberId)
-        : undefined;
-    const name = targetMember?.displayName ?? triggerMessage.senderName;
-    const targetId = targetMember?.memberId ?? triggerMessage.senderMemberId;
-    if (imeGuard.isActiveComposition()) {
-      pendingReplyPrependRef.current = name && targetId ? { name, targetId } : null;
-      pendingReplyFocusRef.current = true;
-      return;
-    }
-    pendingReplyPrependRef.current = null;
-    pendingReplyFocusRef.current = false;
-    if (name && targetId) {
-      applyReplyMention(name, targetId);
-    }
-    scheduleReplyFocus();
-  }, [effectiveReplyTarget, hasExternalDraftStore, replyFocusRequest, room.roomId, imeGuard]);
-
-  // Auto-resize textarea height cleanly without forcing layout on an empty mount or collapsing
-  // `height: auto` mid-composition.
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    syncTextareaHeight(el, text, !imeGuard.isActiveComposition());
-  }, [text, imeGuard]);
+    setReplyWake(true);
+  }, [replyTargetSeq]);
 
   const isSteerMention = mentionMatch !== null && mentionMatch.query.startsWith("!");
 
@@ -614,10 +573,40 @@ export const GroupComposer = memo(function GroupComposer({
 
   const activeMentionIndex =
     mentionCandidates.length === 0 ? 0 : Math.min(mentionIndex, mentionCandidates.length - 1);
+  const mentionOpen = mentionMatch !== null;
+  const { mounted: mentionMounted, leaving: mentionLeaving } = usePresenceExit(
+    mentionOpen,
+    MENTION_EXIT_MS,
+  );
+  const lastMentionSnapshotRef = useRef<{
+    readonly candidates: typeof mentionCandidates;
+    readonly activeIndex: number;
+    readonly isSteer: boolean;
+  } | null>(null);
+  if (mentionOpen) {
+    lastMentionSnapshotRef.current = {
+      candidates: mentionCandidates,
+      activeIndex: activeMentionIndex,
+      isSteer: isSteerMention,
+    };
+  }
+  const renderedMention =
+    mentionLeaving && lastMentionSnapshotRef.current !== null
+      ? lastMentionSnapshotRef.current
+      : {
+          candidates: mentionCandidates,
+          activeIndex: activeMentionIndex,
+          isSteer: isSteerMention,
+        };
+
+  useEffect(() => {
+    if (!mentionMounted) lastMentionSnapshotRef.current = null;
+  }, [mentionMounted]);
 
   useEffect(() => {
     setMentionIndex(0);
-  }, [mentionMatch?.query]);
+    setMentionKeyboardNav(true);
+  }, [mentionMatch?.query, mentionOpen]);
 
   // Focus stays in the textarea (combobox pattern), so the browser never
   // scrolls the active option into view on keyboard moves — do it here.
@@ -628,72 +617,68 @@ export const GroupComposer = memo(function GroupComposer({
       ?.scrollIntoView({ block: "nearest" });
   }, [mentionMatch, activeMentionIndex, mentionCandidates.length]);
 
-  const insertMention = (label: string, target: string): void => {
-    if (sending) return;
+  const insertMention = (label: string, target: string, match?: MentionMatch): void => {
+    if (sending || imeGuard.isActiveComposition()) return;
     const el = textareaRef.current;
-    if (!el) {
-      updateDraft(
-        (prev) =>
-          insertMentionInDraft(prev, prev.text.length, prev.text.length, label, target, true).draft,
-      );
-      return;
-    }
-    const start = el.selectionStart ?? draft.text.length;
-    const end = el.selectionEnd ?? draft.text.length;
     const { draft: nextDraft, nextCursor } = insertMentionInDraft(
       draft,
-      start,
-      end,
+      match?.start ?? el?.selectionStart ?? draft.text.length,
+      match?.end ?? el?.selectionEnd ?? draft.text.length,
       label,
       target,
-      true,
+      match === undefined,
     );
-    updateDraft(nextDraft);
-    setMentionMatch(null);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(nextCursor, nextCursor);
+    // Commit the controlled value before positioning the caret. The next frame may follow a keystroke.
+    flushSync(() => {
+      updateDraft(nextDraft);
+      setMentionMatch(null);
     });
+    el?.focus();
+    el?.setSelectionRange(nextCursor, nextCursor);
   };
 
   const applyMentionChoice = (label: string, target: string): void => {
-    if (sending || !mentionMatch) return;
-    const { draft: nextDraft, nextCursor } = insertMentionInDraft(
-      draft,
-      mentionMatch.start,
-      mentionMatch.end,
-      label,
-      target,
-      false,
-    );
-    updateDraft(nextDraft);
-    setMentionMatch(null);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    if (mentionMatch) insertMention(label, target, mentionMatch);
   };
 
   const attachmentsSupported = canUploadGroupAttachments(room);
 
-  const enqueueFiles = (fileList: readonly File[]): void => {
+  const enqueueFiles = (fileList: readonly File[]): boolean => {
     if (fileList.length === 0 || draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
-      return;
+      return false;
     }
     if (!attachmentsSupported) {
       if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
         setLocalError(t("composer.remoteAttachmentsUnsupported"));
       }
-      return;
+      return false;
     }
     setLocalError(null);
-    const { limitExceeded } = draftStoreRef.current.enqueueFiles(activeRoomRef.current, fileList);
+    const { added, limitExceeded } = draftStoreRef.current.enqueueFiles(
+      activeRoomRef.current,
+      fileList,
+    );
     if (limitExceeded) {
       setLocalError(t("composer.attachmentLimit", { max: String(MAX_GROUP_COMPOSER_ATTACHMENTS) }));
     }
+    return added > 0;
+  };
+
+  const replaceAttachment = async (id: string, file: File): Promise<boolean> => {
+    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return false;
+    if (!attachmentsSupported) {
+      if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
+        setLocalError(t("composer.remoteAttachmentsUnsupported"));
+      }
+      return false;
+    }
+    setLocalError(null);
+    return draftStoreRef.current.replaceAttachment(
+      activeRoomRef.current,
+      id,
+      file,
+      t("composer.replaceFailed"),
+    );
   };
 
   const removeAttachment = (id: string): void => {
@@ -708,6 +693,10 @@ export const GroupComposer = memo(function GroupComposer({
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
+      event.preventDefault();
+      return;
+    }
     const pastedFiles: File[] = [];
     for (const item of Array.from(event.clipboardData.items)) {
       if (item.kind === "file") {
@@ -747,6 +736,45 @@ export const GroupComposer = memo(function GroupComposer({
       })
     : (draftSnapshot.sendError ?? localError);
   const annotationTrayLabels = useMemo(() => groupAnnotationTrayLabels(t), [t]);
+  const imageAnnotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
+  const imageAttachments = useMemo(
+    () => attachments.filter((item) => item.isImage && item.previewUrl !== undefined),
+    [attachments],
+  );
+  const previewAttachment = useMemo(
+    () =>
+      previewAttachmentId === null
+        ? null
+        : (imageAttachments.find((item) => item.id === previewAttachmentId) ?? null),
+    [imageAttachments, previewAttachmentId],
+  );
+  const previewAttachmentIndex =
+    previewAttachment === null
+      ? -1
+      : imageAttachments.findIndex((item) => item.id === previewAttachment.id);
+  const handlePreviousPreviewAttachment = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreviewAttachmentId((currentId) => {
+      if (currentId === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === currentId);
+      if (idx === -1) return currentId;
+      return (
+        imageAttachments[(idx - 1 + imageAttachments.length) % imageAttachments.length]?.id ?? null
+      );
+    });
+  }, [imageAttachments]);
+  const handleNextPreviewAttachment = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreviewAttachmentId((currentId) => {
+      if (currentId === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === currentId);
+      if (idx === -1) return currentId;
+      return imageAttachments[(idx + 1) % imageAttachments.length]?.id ?? null;
+    });
+  }, [imageAttachments]);
+  const closePreviewAttachment = useCallback(() => {
+    setPreviewAttachmentId(null);
+  }, []);
   const annotationTrayItems = useMemo<readonly ResponseAnnotationTrayItem[]>(
     () =>
       annotations.map((item) => ({
@@ -762,7 +790,10 @@ export const GroupComposer = memo(function GroupComposer({
   const readyAttachments = attachments
     .filter(
       (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-        item.status === "ready" && item.uploaded !== undefined,
+        item.status === "ready" &&
+        item.uploaded !== undefined &&
+        item.replacing !== true &&
+        item.replaceError === undefined,
     )
     .map((item) => item.uploaded);
   const privateSupported = room.remote === undefined;
@@ -780,7 +811,8 @@ export const GroupComposer = memo(function GroupComposer({
     : runningCount > 1
       ? t("composer.stopAll", { count: String(runningCount) })
       : t("composer.stop");
-  const willQueueDraft = hasDraft && willQueueForContent?.(content) === true;
+  const willQueueDraft =
+    hasDraft && willQueueForContent?.(content, effectiveReplyToMemberId) === true;
   const primaryLabel = showStopAll
     ? stopAllLabel
     : sending
@@ -791,7 +823,11 @@ export const GroupComposer = memo(function GroupComposer({
   const primaryDisabled = showStopAll ? stoppingAll : !canSend;
 
   const handleSend = useCallback(
-    async (explicitRoomId?: string, explicitMembers?: readonly GroupMember[]): Promise<void> => {
+    async (
+      explicitRoomId?: string,
+      explicitMembers?: readonly GroupMember[],
+      focusSource: GroupComposerSendFocusSource = "programmatic",
+    ): Promise<void> => {
       const targetRoomId = explicitRoomId ?? activeRoomRef.current;
       const targetMembers = explicitMembers ?? roomRef.current.members;
       const store = draftStoreRef.current;
@@ -801,7 +837,10 @@ export const GroupComposer = memo(function GroupComposer({
       const currentReadyAttachments = currentAttachments
         .filter(
           (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-            item.status === "ready" && item.uploaded !== undefined,
+            item.status === "ready" &&
+            item.uploaded !== undefined &&
+            item.replacing !== true &&
+            item.replaceError === undefined,
         )
         .map((item) => item.uploaded);
       if (currentReadyAttachments.length !== currentAttachments.length) return;
@@ -814,6 +853,14 @@ export const GroupComposer = memo(function GroupComposer({
       )
         return;
       const bodyContent = serializeMentionDraft(currentDraft, targetMembers);
+      const currentReplyTarget = hasExternalDraftStoreRef.current
+        ? snapshot.replyTarget
+        : replyTargetRef.current;
+      const currentReplyWake = replyWakeRef.current;
+      const currentReplyToMemberId =
+        currentReplyWake && currentReplyTarget?.senderType === "agent"
+          ? currentReplyTarget.senderMemberId
+          : undefined;
       const targetRoom = roomRef.current;
       const sendPrivate =
         privateModeRef.current &&
@@ -823,6 +870,8 @@ export const GroupComposer = memo(function GroupComposer({
         const replyCheck = deriveGroupComposerReplyTarget({
           room: targetRoom,
           content: bodyContent,
+          replyToMemberId: currentReplyToMemberId,
+          replyWake: currentReplyTarget !== null ? currentReplyWake : undefined,
         });
         if (!isValidPrivateReplyTarget(replyCheck)) {
           if (mountedRef.current && activeRoomRef.current === targetRoomId) {
@@ -845,12 +894,18 @@ export const GroupComposer = memo(function GroupComposer({
               bodyContent,
             )
           : bodyContent;
-      const currentReplyTarget = hasExternalDraftStoreRef.current
-        ? snapshot.replyTarget
-        : replyTargetRef.current;
-      if (!store.beginSend(targetRoomId)) return;
+      const sendFocus =
+        mountedRef.current && activeRoomRef.current === targetRoomId
+          ? composerFocus.captureSendGuard(focusSource)
+          : null;
+      if (!store.beginSend(targetRoomId)) {
+        sendFocus?.dispose();
+        return;
+      }
+      if (sendFocus !== null) composerFocus.activateSendGuard(sendFocus);
       if (mountedRef.current && activeRoomRef.current === targetRoomId) {
         setLocalError(null);
+        setMentionMatch(null);
       }
       try {
         await onSendRef.current({
@@ -861,11 +916,16 @@ export const GroupComposer = memo(function GroupComposer({
           ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
           ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
           ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
+          ...(currentReplyToMemberId !== undefined
+            ? { replyToMemberId: currentReplyToMemberId }
+            : {}),
+          ...(currentReplyTarget !== null && !currentReplyWake ? { replyWake: false } : {}),
           ...(sendPrivate ? { private: true } : {}),
         });
         store.finishSendSuccess(targetRoomId);
         if (mountedRef.current && activeRoomRef.current === targetRoomId) {
           setPrivateMode(false);
+          setReplyWake(true);
           setMentionMatch(null);
           onClearReplyRef.current();
         }
@@ -875,9 +935,16 @@ export const GroupComposer = memo(function GroupComposer({
           targetRoomId,
           translateRef.current("composer.postFailed", { message: msg }),
         );
+      } finally {
+        if (sendFocus !== null) {
+          composerFocus.finishSendGuard(
+            sendFocus,
+            mountedRef.current && activeRoomRef.current === targetRoomId,
+          );
+        }
       }
     },
-    [],
+    [composerFocus],
   );
 
   const voiceActions = useMemo<VoiceComposerActions>(() => {
@@ -933,6 +1000,10 @@ export const GroupComposer = memo(function GroupComposer({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (imeGuard.isComposing(event)) return;
+    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
+      if (shouldBlockSendingKeyDown(event)) event.preventDefault();
+      return;
+    }
 
     if (event.key === "Enter") {
       if (event.shiftKey) return;
@@ -959,7 +1030,7 @@ export const GroupComposer = memo(function GroupComposer({
       }
       if (sendShortcut || mentionCandidates.length === 0) {
         event.preventDefault();
-        if (!event.repeat) void handleSend();
+        if (!event.repeat) void handleSend(undefined, undefined, "enter");
         return;
       }
     }
@@ -967,6 +1038,7 @@ export const GroupComposer = memo(function GroupComposer({
     if (mentionMatch !== null && mentionCandidates.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
+        setMentionKeyboardNav(true);
         setMentionIndex(
           (i) => (Math.min(i, mentionCandidates.length - 1) + 1) % mentionCandidates.length,
         );
@@ -974,6 +1046,7 @@ export const GroupComposer = memo(function GroupComposer({
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
+        setMentionKeyboardNav(true);
         setMentionIndex(
           (i) =>
             (Math.min(i, mentionCandidates.length - 1) - 1 + mentionCandidates.length) %
@@ -1024,27 +1097,33 @@ export const GroupComposer = memo(function GroupComposer({
         effectiveReplyTarget.senderName ??
         t("timeline.you"));
 
-  const replyTriggerLabel =
-    effectiveReply.kind === "all"
+  const formatReplyTargetLabel = (resolution: GroupReplyTargetResolution): string =>
+    resolution.kind === "all"
       ? t("composer.replyAll")
-      : effectiveReply.kind === "members"
-        ? effectiveReply.members.length === 1
-          ? effectiveReply.members[0]!.displayName
+      : resolution.kind === "members"
+        ? resolution.members.length === 1
+          ? resolution.members[0]!.displayName
           : t("composer.replyMultiple", {
-              name: effectiveReply.members[0]!.displayName,
-              count: String(effectiveReply.members.length),
-              others: String(effectiveReply.members.length - 1),
+              name: resolution.members[0]!.displayName,
+              count: String(resolution.members.length),
+              others: String(resolution.members.length - 1),
             })
         : t("composer.replyNone");
+  const replyTriggerLabel = formatReplyTargetLabel(effectiveReply);
+  const defaultReplyLabel = formatReplyTargetLabel(defaultReply);
   const replyTriggerTooltip =
     effectiveReply.kind === "all"
       ? t("composer.replyTooltipAll", { count: String(effectiveReply.members.length) })
       : effectiveReply.kind === "members"
-        ? t("composer.replyTooltipMembers", {
-            names: effectiveReply.members
-              .map((member) => member.displayName)
-              .join(t("timeline.nameSeparator")),
-          })
+        ? effectiveReply.source === "reply" && effectiveReply.members.length === 1
+          ? t("composer.replyTooltipReplyingMember", {
+              name: effectiveReply.members[0]!.displayName,
+            })
+          : t("composer.replyTooltipMembers", {
+              names: effectiveReply.members
+                .map((member) => member.displayName)
+                .join(t("timeline.nameSeparator")),
+            })
         : effectiveReply.reason === "no_last_speaker"
           ? t("composer.replyTooltipNoLastSpeaker")
           : effectiveReply.reason === "removed_mention"
@@ -1146,14 +1225,46 @@ export const GroupComposer = memo(function GroupComposer({
   return (
     <div className={css.composerDock}>
       <div className={css.composerInner}>
-        {/* @ Name Autocomplete Floating Glass Popover */}
-        {mentionMatch !== null && (
-          <div ref={mentionPopoverRef} className={css.mentionPopover}>
-            <div className={css.mentionList} role="listbox">
-              {mentionCandidates.length === 0 ? (
+        {/* @ Name Autocomplete Floating Popover */}
+        {mentionMounted && (
+          <MenuSurface
+            ref={mentionPopoverRef}
+            material="solid"
+            animateSide="top"
+            animateAlign="start"
+            leaving={mentionLeaving}
+            className={css.mentionPopover}
+          >
+            <SlidingListHighlight
+              className={css.mentionList}
+              indicatorClassName={css.mentionHighlight}
+              disabled={mentionLeaving || mentionKeyboardNav}
+              role="listbox"
+              onPointerMove={(event) => {
+                if (mentionLeaving || event.pointerType === "touch") return;
+                if (mentionKeyboardNav) {
+                  setMentionKeyboardNav(false);
+                }
+                const rawIndex =
+                  event.target instanceof Element
+                    ? event.target.closest<HTMLElement>("[data-mention-index]")?.dataset
+                        .mentionIndex
+                    : undefined;
+                if (rawIndex !== undefined) {
+                  const idx = Number(rawIndex);
+                  if (Number.isInteger(idx) && idx >= 0 && idx < mentionCandidates.length) {
+                    setMentionIndex((prev) => (prev === idx ? prev : idx));
+                  }
+                }
+              }}
+              onPointerLeave={() => {
+                setMentionKeyboardNav(true);
+              }}
+            >
+              {renderedMention.candidates.length === 0 ? (
                 <div className={css.mentionEmpty}>{t("composer.mentionEmpty")}</div>
               ) : (
-                mentionCandidates.map((item, idx) => {
+                renderedMention.candidates.map((item, idx) => {
                   const isMemberRunning =
                     item.kind === "member" &&
                     (runningMemberIds?.has(item.member.memberId) === true ||
@@ -1164,7 +1275,7 @@ export const GroupComposer = memo(function GroupComposer({
                     <div
                       key={item.kind === "all" ? "__all__" : item.member.memberId}
                       className={
-                        item.kind === "all" && mentionCandidates.length > 1
+                        item.kind === "all" && renderedMention.candidates.length > 1
                           ? css.mentionAllGroup
                           : undefined
                       }
@@ -1172,7 +1283,9 @@ export const GroupComposer = memo(function GroupComposer({
                       <button
                         type="button"
                         role="option"
-                        aria-selected={idx === activeMentionIndex}
+                        aria-selected={idx === renderedMention.activeIndex}
+                        data-slide-item=""
+                        data-mention-index={idx}
                         style={
                           item.kind === "member"
                             ? ({
@@ -1183,11 +1296,14 @@ export const GroupComposer = memo(function GroupComposer({
                         className={clsx(
                           css.mentionOption,
                           item.kind === "all" && css.mentionOptionAll,
-                          idx === activeMentionIndex && css.mentionOptionActive,
+                          idx === renderedMention.activeIndex && css.mentionOptionActive,
                         )}
+                        onMouseEnter={() => {
+                          if (!mentionLeaving) setMentionIndex(idx);
+                        }}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          applyMentionChoice(item.label, item.target);
+                          if (!mentionLeaving) applyMentionChoice(item.label, item.target);
                         }}
                       >
                         {item.kind === "member" ? (
@@ -1220,7 +1336,7 @@ export const GroupComposer = memo(function GroupComposer({
                             {effectiveLeaderMemberId === item.member.memberId && (
                               <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
                             )}
-                            {isSteerMention && (
+                            {renderedMention.isSteer && (
                               <span
                                 className={clsx(
                                   css.mentionModeTag,
@@ -1252,13 +1368,13 @@ export const GroupComposer = memo(function GroupComposer({
                   );
                 })
               )}
-            </div>
-            {!isSteerMention && mentionCandidates.length > 0 && (
+            </SlidingListHighlight>
+            {!renderedMention.isSteer && renderedMention.candidates.length > 0 && (
               <div className={css.mentionFooterHint} data-group-mention-steer-hint="">
                 {t("composer.mentionSteerHint")}
               </div>
             )}
-          </div>
+          </MenuSurface>
         )}
 
         {/* Restrained quick-pick @member strip above native composer card */}
@@ -1351,6 +1467,7 @@ export const GroupComposer = memo(function GroupComposer({
         {queueDock}
 
         <div
+          ref={composerBoxRef}
           className={clsx(
             css.composerBox,
             dragging && css.composerBoxDragging,
@@ -1375,24 +1492,56 @@ export const GroupComposer = memo(function GroupComposer({
             </div>
           )}
           {effectiveReplyTarget !== null && (
-            <div className={css.replyBar}>
+            <div className={css.replyBar} data-group-reply-bar="">
               <span className={css.replyBarText}>
                 {t("timeline.replyingTo", {
                   seq: String(effectiveReplyTarget.seq),
                   sender: replyTargetSender,
                 })}
               </span>
-              <button
-                type="button"
-                className={css.replyCancelBtn}
-                aria-label={t("composer.replyCancel")}
-                onClick={() => {
-                  draftStoreRef.current.setReplyTarget(activeRoomRef.current, null);
-                  onClearReply();
-                }}
-              >
-                <IconCloseOutlineRegular size={12} />
-              </button>
+              <div className={css.replyBarActions}>
+                {showReplyWakeToggle && replyTargetActiveMember !== undefined && (
+                  <Tooltip
+                    label={t(
+                      replyWake ? "composer.replyWakeOnTooltip" : "composer.replyWakeOffTooltip",
+                      { name: replyTargetActiveMember.displayName },
+                    )}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      className={clsx(css.replyWakeToggle, replyWake && css.replyWakeToggleActive)}
+                      aria-pressed={replyWake}
+                      data-group-reply-wake={replyWake ? "true" : "false"}
+                      disabled={sending}
+                      onClick={() => setReplyWake((prev) => !prev)}
+                    >
+                      <UiIcon
+                        icon={replyWake ? Notification01Icon : NotificationOff01Icon}
+                        size={11}
+                        className={css.replyWakeIcon}
+                      />
+                      <span className={css.replyWakeLabel}>
+                        {replyWake
+                          ? t("composer.replyWakeOn", { name: replyTargetActiveMember.displayName })
+                          : t("composer.replyWakeOff")}
+                      </span>
+                    </button>
+                  </Tooltip>
+                )}
+                <button
+                  type="button"
+                  className={css.replyCancelBtn}
+                  aria-label={t("composer.replyCancel")}
+                  onClick={() => {
+                    setReplyWake(true);
+                    draftStoreRef.current.setReplyTarget(activeRoomRef.current, null);
+                    onClearReply();
+                  }}
+                >
+                  <IconCloseOutlineRegular size={12} />
+                </button>
+              </div>
             </div>
           )}
 
@@ -1437,12 +1586,33 @@ export const GroupComposer = memo(function GroupComposer({
                     key={item.id}
                     className={clsx(
                       css.attachmentThumbWrap,
-                      item.status === "uploading" && css.attachmentPending,
-                      item.status === "error" && css.attachmentError,
+                      (item.status === "uploading" || item.replacing === true) &&
+                        css.attachmentPending,
+                      (item.status === "error" || item.replaceError !== undefined) &&
+                        css.attachmentError,
                     )}
-                    title={item.error ?? item.name}
+                    title={item.replaceError ?? item.error ?? item.name}
+                    aria-busy={item.status === "uploading" || item.replacing === true || undefined}
                   >
-                    <img src={item.previewUrl} alt={item.name} className={css.attachmentThumb} />
+                    <button
+                      type="button"
+                      className={css.attachmentThumbBtn}
+                      aria-label={t("composer.previewAttachment", { name: item.name })}
+                      disabled={item.replacing === true}
+                      onClick={() => setPreviewAttachmentId(item.id)}
+                    >
+                      <img src={item.previewUrl} alt={item.name} className={css.attachmentThumb} />
+                    </button>
+                    {item.replacing === true && (
+                      <span className={css.attachmentStatusBadge} role="status">
+                        {t("composer.replacing")}
+                      </span>
+                    )}
+                    {item.replaceError !== undefined && item.replacing !== true && (
+                      <span className={css.attachmentErrorBadge} role="alert">
+                        !
+                      </span>
+                    )}
                     <button
                       type="button"
                       className={css.attachmentRemoveBtn}
@@ -1489,9 +1659,11 @@ export const GroupComposer = memo(function GroupComposer({
             className={css.textarea}
             placeholder={t("composer.placeholder")}
             value={text}
-            disabled={sending}
+            readOnly={sending}
+            aria-disabled={sending || undefined}
             onPaste={handlePaste}
             onChange={(e) => {
+              if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return;
               const nextVal = e.target.value;
               const nextSpans = reconcileMentionSpans(draft.text, nextVal, draft.spans);
               updateDraft({ text: nextVal, spans: nextSpans }, { clearError: true });
@@ -1507,6 +1679,7 @@ export const GroupComposer = memo(function GroupComposer({
               }
             }}
             onClick={(e) => {
+              if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return;
               const target = e.currentTarget;
               setMentionMatch(
                 detectActiveMention(
@@ -1519,41 +1692,29 @@ export const GroupComposer = memo(function GroupComposer({
             onCompositionStart={imeGuard.onCompositionStart}
             onCompositionEnd={(e) => {
               imeGuard.onCompositionEnd();
+              if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
+                composerFocus.cancelPendingReplyFocus();
+                return;
+              }
               const target = e.currentTarget;
               const committedVal = target.value;
-              const pendingReply = pendingReplyPrependRef.current;
-              const shouldFocusReply = pendingReplyFocusRef.current;
-              pendingReplyPrependRef.current = null;
-              pendingReplyFocusRef.current = false;
-              if (pendingReply !== null) {
-                applyReplyMention(pendingReply.name, pendingReply.targetId, committedVal);
-                setMentionMatch(null);
-              } else {
-                const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
-                if (committedVal !== draft.text) {
-                  updateDraft({ text: committedVal, spans: nextSpans });
-                }
-                setMentionMatch(
-                  detectActiveMention(
-                    committedVal,
-                    target.selectionStart ?? committedVal.length,
-                    nextSpans,
-                  ),
-                );
+              const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
+              if (committedVal !== draft.text) {
+                updateDraft({ text: committedVal, spans: nextSpans });
               }
+              setMentionMatch(
+                detectActiveMention(
+                  committedVal,
+                  target.selectionStart ?? committedVal.length,
+                  nextSpans,
+                ),
+              );
               syncTextareaHeight(target, committedVal, true);
-              if (shouldFocusReply) {
-                scheduleReplyFocus();
-              }
+              composerFocus.flushPendingReplyFocus();
             }}
             onBlur={() => {
               imeGuard.onBlur();
-              const pendingReply = pendingReplyPrependRef.current;
-              pendingReplyPrependRef.current = null;
-              pendingReplyFocusRef.current = false;
-              if (pendingReply !== null) {
-                applyReplyMention(pendingReply.name, pendingReply.targetId);
-              }
+              composerFocus.cancelPendingReplyFocus();
             }}
             onKeyDown={handleKeyDown}
           />
@@ -1589,30 +1750,15 @@ export const GroupComposer = memo(function GroupComposer({
                   </>
                 )}
 
-                <Menu
-                  open={replyMenuOpen}
-                  onClose={() => setReplyMenuOpen(false)}
-                  align="start"
-                  side="top"
-                  dense
-                  portal
-                  className={css.replyMenuAnchor}
-                  listClassName={css.replyMenu}
-                  items={replyMenuItems}
-                  selectedId={replyMenuSelectedId}
-                  onSelect={handleReplyMenuSelect}
-                  anchor={
-                    <button
-                      type="button"
+                {hasPerMessageOverride && (
+                  <Tooltip label={replyTriggerTooltip} side="top">
+                    <span
                       className={clsx(
-                        css.replyTrigger,
-                        effectiveReply.kind === "members" && css.replyTriggerTargeted,
-                        effectiveReply.kind === "all" && css.replyTriggerAll,
+                        css.replyOverridePill,
+                        effectiveReply.kind === "members" && css.replyOverridePillTargeted,
+                        effectiveReply.kind === "all" && css.replyOverridePillAll,
                       )}
-                      title={replyTriggerTooltip}
-                      aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
-                      aria-expanded={replyMenuOpen}
-                      onClick={() => setReplyMenuOpen((v) => !v)}
+                      data-group-composer-override-target={effectiveReply.source}
                     >
                       {effectiveReply.kind === "members" &&
                         effectiveReply.members[0] !== undefined && (
@@ -1627,13 +1773,80 @@ export const GroupComposer = memo(function GroupComposer({
                           <AtSignIcon size={10} />
                         </span>
                       )}
-                      <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                      <span className={css.replyTriggerPrefix}>
+                        {t("composer.replyOverridePrefix")}
+                      </span>
                       <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
-                      <IconChevronDownOutlineRegular
-                        size={11}
-                        className={css.replyTriggerChevron}
-                      />
-                    </button>
+                    </span>
+                  </Tooltip>
+                )}
+
+                <Menu
+                  open={replyMenuOpen}
+                  onClose={() => setReplyMenuOpen(false)}
+                  align="start"
+                  side="top"
+                  dense
+                  portal
+                  className={css.replyMenuAnchor}
+                  listClassName={css.replyMenu}
+                  items={replyMenuItems}
+                  selectedId={replyMenuSelectedId}
+                  onSelect={handleReplyMenuSelect}
+                  anchor={
+                    hasPerMessageOverride ? (
+                      <button
+                        type="button"
+                        className={css.replyDefaultTrigger}
+                        title={t("composer.replyDefaultTooltip")}
+                        aria-label={`${t("composer.replyDefaultPrefix")} ${defaultReplyLabel}`}
+                        aria-expanded={replyMenuOpen}
+                        data-group-composer-default-policy-trigger=""
+                        onClick={() => setReplyMenuOpen((v) => !v)}
+                      >
+                        <span className={css.replyTriggerPrefix}>
+                          {t("composer.replyDefaultPrefix")}
+                        </span>
+                        <span className={css.replyTriggerValue}>{defaultReplyLabel}</span>
+                        <IconChevronDownOutlineRegular
+                          size={11}
+                          className={css.replyTriggerChevron}
+                        />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={clsx(
+                          css.replyTrigger,
+                          effectiveReply.kind === "members" && css.replyTriggerTargeted,
+                          effectiveReply.kind === "all" && css.replyTriggerAll,
+                        )}
+                        title={replyTriggerTooltip}
+                        aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
+                        aria-expanded={replyMenuOpen}
+                        onClick={() => setReplyMenuOpen((v) => !v)}
+                      >
+                        {effectiveReply.kind === "members" &&
+                          effectiveReply.members[0] !== undefined && (
+                            <MemberAvatar
+                              member={effectiveReply.members[0]}
+                              size={16}
+                              className={css.replyTriggerAvatar}
+                            />
+                          )}
+                        {effectiveReply.kind === "all" && (
+                          <span className={css.replyTriggerAllBadge} aria-hidden="true">
+                            <AtSignIcon size={10} />
+                          </span>
+                        )}
+                        <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                        <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
+                        <IconChevronDownOutlineRegular
+                          size={11}
+                          className={css.replyTriggerChevron}
+                        />
+                      </button>
+                    )
                   }
                 />
 
@@ -1724,6 +1937,7 @@ export const GroupComposer = memo(function GroupComposer({
                 disabled={voiceLive ? voiceSendDisabled : primaryDisabled}
               >
                 <button
+                  ref={sendBtnRef}
                   type="button"
                   className={css.sendBtn}
                   aria-label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
@@ -1732,6 +1946,12 @@ export const GroupComposer = memo(function GroupComposer({
                   data-group-composer-action={
                     voiceLive ? "voice-send" : showStopAll ? "stop" : "send"
                   }
+                  onMouseDown={(event) => {
+                    composerFocus.handleSendButtonMouseDown(event, {
+                      showStopAll: !voiceLive && showStopAll,
+                      disabled: voiceLive ? voiceSendDisabled : primaryDisabled,
+                    });
+                  }}
                   onClick={() => {
                     const liveVoiceAction = resolveVoicePrimaryAction(voice, voiceKey);
                     if (liveVoiceAction !== undefined) {
@@ -1746,7 +1966,7 @@ export const GroupComposer = memo(function GroupComposer({
                     if (showStopAll) {
                       onStopAll?.();
                     } else {
-                      void handleSend();
+                      void handleSend(undefined, undefined, "button");
                     }
                   }}
                 >
@@ -1788,6 +2008,37 @@ export const GroupComposer = memo(function GroupComposer({
               <span>{t("composer.privateRequiresMention")}</span>
             </div>
           )
+        )}
+        {previewAttachment !== null && previewAttachment.previewUrl !== undefined && (
+          <ImageLightbox
+            src={previewAttachment.previewUrl}
+            alt={previewAttachment.name}
+            labels={{
+              dialog: t("markdown.image.dialog"),
+              close: t("markdown.image.close"),
+              annotator: imageAnnotatorLabels,
+            }}
+            navigation={
+              previewAttachmentIndex !== -1 && imageAttachments.length > 1
+                ? {
+                    itemKey: previewAttachment.id,
+                    previousLabel: t("markdown.image.previous"),
+                    nextLabel: t("markdown.image.next"),
+                    counter: `${previewAttachmentIndex + 1} / ${imageAttachments.length}`,
+                    onPrevious: handlePreviousPreviewAttachment,
+                    onNext: handleNextPreviewAttachment,
+                  }
+                : undefined
+            }
+            onClose={closePreviewAttachment}
+            annotate={{
+              fileName: previewAttachment.name,
+              onInsert: attachmentsSupported ? (file) => enqueueFiles([file]) : undefined,
+              onReplace: attachmentsSupported
+                ? (file) => replaceAttachment(previewAttachment.id, file)
+                : undefined,
+            }}
+          />
         )}
       </div>
     </div>

@@ -662,7 +662,12 @@ export class FakeHarnessSession implements HarnessSession {
 
   askQuestion(
     question: HostQuestion,
-    options: { itemId?: HostItemId; title?: string; expiresAt?: string } = {},
+    options: {
+      itemId?: HostItemId;
+      title?: string;
+      expiresAt?: string;
+      sharedCard?: boolean;
+    } = {},
   ): HostInteractionId {
     const active = this.#requireActive();
     const interactionId = this.#nextInteractionId();
@@ -674,6 +679,7 @@ export class FakeHarnessSession implements HarnessSession {
       ...(options.itemId ? { itemId: options.itemId } : {}),
       ...(options.title ? { title: options.title } : {}),
       ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
+      ...(options.sharedCard ? { sharedCard: true } : {}),
     };
     active.interactions.set(interactionId, interaction);
     this.#channel.emit({ kind: "interaction", interaction });

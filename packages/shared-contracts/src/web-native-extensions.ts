@@ -90,6 +90,55 @@ export interface WebExtensionRightSidebarApi {
   toggleTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean;
 }
 
+export type WebExtensionMessageRole = "user" | "assistant";
+export type WebExtensionMessageKind = "user" | "steering" | "assistant-step";
+export type WebExtensionMessageMountPosition = "append" | "prepend";
+
+export interface WebExtensionMessageMountOptions {
+  /** Attachment placement relative to the message body (`"append"` below, `"prepend"` above). Defaults to `"append"`. */
+  readonly position?: WebExtensionMessageMountPosition;
+}
+
+export interface WebExtensionObserveMessagesOptions {
+  /**
+   * Deliver callbacks while an assistant message is still streaming (`isStreaming === true`).
+   * Defaults to `false` so extensions only process settled messages and never interfere with active streaming DOM diffing.
+   */
+  readonly includeStreaming?: boolean;
+}
+
+export interface WebExtensionObservedMessage {
+  readonly sessionId: string;
+  readonly messageId: string | null;
+  readonly nodeKey: string;
+  readonly turn: number | null;
+  readonly role: WebExtensionMessageRole;
+  readonly kind: WebExtensionMessageKind;
+  readonly isStreaming: boolean;
+  readonly cwd: string | null;
+  /** Read-only view reference to the rendered message content element; use `mount()` instead of mutating React-managed children. */
+  readonly element: HTMLElement;
+  /** Aborted when the message unmounts, rebuilds, switches session, unsubscribes, or when the extension unloads. */
+  readonly signal: AbortSignal;
+  /** Mount an extension-owned container in an isolated host tray adjacent to this message. */
+  mount(options?: WebExtensionMessageMountOptions): WebExtensionMount;
+}
+
+export type WebExtensionMessageObserver = (
+  message: WebExtensionObservedMessage,
+) => void | WebExtensionDispose | Promise<void | WebExtensionDispose>;
+
+export interface WebExtensionConversationApi {
+  /**
+   * Observe rendered conversation messages. Defaults to settled (non-streaming) messages only.
+   * Returns a disposer function that stops observing and cleans up this subscription's mounts.
+   */
+  observeMessages(
+    callback: WebExtensionMessageObserver,
+    options?: WebExtensionObserveMessagesOptions,
+  ): () => void;
+}
+
 export interface WebExtensionApi {
   readonly id: string;
   readonly signal: AbortSignal;
@@ -134,9 +183,12 @@ export interface WebExtensionApi {
   tabIcon?: { set(pngDataUrl: string | null): void };
   settings: { registerPage(page: WebExtensionContribution): () => void };
   panels: {
+    /** Select this extension's registered main panel by local id. Returns false if unavailable. */
+    openMain?(id: string): boolean;
     register(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void;
   };
   rightSidebar?: WebExtensionRightSidebarApi;
+  conversation?: WebExtensionConversationApi;
 }
 export interface WebExtensionModule {
   /* eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- A CSS/DOM-only extension may not need a disposer. */

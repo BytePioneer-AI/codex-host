@@ -1,0 +1,21 @@
+{
+  "name": "@codexhost/desktop-shell",
+  "version": "0.61.0",
+  "private": true,
+  "license": "LGPL-3.0-only",
+  "description": "CodexHost standalone Electron desktop thin shell",
+  "main": "dist/main/bootstrap.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:js": "node scripts/build.mjs --js-only",
+    "build:native": "node scripts/build-macos-native.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "electron": "45.8.2",
+    "esbuild": "0.28.1",
+    "tldts": "7.4.18",
+    "typescript": "6.0.3"
+  }
+}

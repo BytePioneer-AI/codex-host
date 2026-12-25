@@ -46,4 +46,10 @@ Codexhost 发起委派时使用 `unattended-full-access`。插件在新建 Sessi
 
 从委派卡片打开子会话可只读查看其 `messages.jsonl` 中的用户与助手文本、推理、工具调用及结果和上下文压缩标记。插件使用父 Session 记录的规范数据根（包括会话级覆盖），核对工作目录和直属关系。SQLite 主库与子会话查询使用同一规则：没有 WAL（预写日志）等附属文件时才用不可变只读模式；存在附属文件时用普通只读模式读取尚未合并到主文件的记录。若活动数据库中还查不到子会话目录，仅在当前 ACP Session 已验证直属关联并报告创建时间时，才按该时间核实目录和 manifest。原生通知触发合并后的 transcript 刷新，不轮询存储。此入口不会启动子会话或写入原生存储，不支持发送消息、恢复或停止子会话。
 
-当前未提供 Fork、回滚、会话导入或自主 Turn。MiniMax Code `0.7.1` 的 ACP Fork 只能复制当前 Session，并校验工作目录，接口没有指定历史 Turn 的检查点。接收委派所需的普通 Prompt、审批和提问回落已经验证，多成员端到端委派尚未验证。
+## 会话导入
+
+会话导入只读扫描 MiniMax Code 的数据根（`MINIMAX_DATA_DIR`、`MAVIS_DATA_DIR` 或 `~/.minimax`）中的 `v2/sqlite/runtime-state.sqlite` 和对应 Session 的 `messages.jsonl`，不启动 mcode、不复制 Transcript，也不改写原生文件。工作区路径先解析为真实路径并确认仍是目录，再复用恢复使用的 `readHistory` 校验 manifest、SQLite 结构、Session 身份和工作区；候选的 `cwd` 使用规范真实路径。数据根在读取时按需解析，并核对按候选工作区解析出的数据根与发现时一致，避免相对数据根下发现与恢复指向不同目录。
+
+同一 Session ID 出现在多行、没有用户输入、清单或结构校验失败、工作区已失效的记录只跳过该行，不会让整页列表变成不可用；SQLite 行带有 `parent_session_id` 或 `session_kind` 时还会过滤掉原生 Subagent 行。`running` 始终为 `null`，因为 mcode 没有跨进程运行标记；导入前应在原生客户端关闭该会话。原生引用保存规范数据根（`mcode-data-root-v1`），打开后继续通过 ACP `session/load` 恢复同一原生 Session。
+
+当前未提供 Fork、回滚或自主 Turn。MiniMax Code `0.7.1` 的 ACP Fork 只能复制当前 Session，并校验工作目录，接口没有指定历史 Turn 的检查点。接收委派所需的普通 Prompt、审批和提问回落已经验证，多成员端到端委派尚未验证。

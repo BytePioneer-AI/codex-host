@@ -64,6 +64,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       readonly sessionId: SessionId;
       readonly beforeSessionId?: SessionId;
     };
+    /** The request names an archive scope this backend does not serve; nothing was written. */
+    "session/archive-invalid": {};
     /** The verb needs an interaction the composed backend does not serve. */
     "directory-picker/unavailable": { readonly capability: string };
     /** The target is not fully qualified, or the backend cannot list it. */
@@ -128,7 +130,8 @@ export interface WorkspaceInsertSessionBeforeRequest {
 /** Session requested for archival from Workspace grouping surfaces. */
 export interface WorkspaceArchiveSessionRequest {
   readonly sessionId: SessionId;
-  readonly scope?: "single";
+  /** `"tree"` archives or restores the Session together with its delegation tree. */
+  readonly scope?: "single" | "tree";
   /**
    * Stop the Session's running work — its turn, subagent descendants, owned
    * background jobs, and active schedules — instead of refusing the archive
@@ -156,6 +159,11 @@ export type WorkspaceDeleteSessionValue = Record<string, never>;
 /** Complete archived Session set after a mutation. */
 export interface WorkspaceArchiveValue {
   readonly archivedSessionIds: readonly SessionId[];
+  /**
+   * Descendants a `"tree"` archive left unarchived, such as running ones; omitted
+   * when nothing was left behind.
+   */
+  readonly failedSessionIds?: readonly SessionId[];
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */
@@ -295,6 +303,8 @@ export interface WorkspaceBaseline {
   readonly pinnedWorkspaceIds?: readonly WorkspaceId[];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  /** The official catalog confirmed the currently published section IDs. */
+  readonly threadSectionsComplete?: true;
 }
 
 /** One ordered Workspace change after a generation's baseline. */
@@ -309,6 +319,7 @@ export type WorkspaceFollowIncrement =
       readonly type: "threadSections";
       readonly threadSections: readonly WorkspaceThreadSection[];
       readonly threadSectionsV1?: true;
+      readonly threadSectionsComplete?: true;
     };
 
 /** Workspace state stream; every generation starts with exactly one baseline. */

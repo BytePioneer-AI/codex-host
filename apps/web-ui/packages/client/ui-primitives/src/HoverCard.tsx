@@ -11,6 +11,14 @@ import css from "./HoverCard.module.css";
 
 /** Preview opacity transition and retained lifetime during dismissal. */
 const PREVIEW_FADE_MS = 140;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 const PREVIEW_MAX_HEIGHT = 420;
 const PREVIEW_INSET = 24;
 const INLINE_PREVIEW_WIDTH = 300;
@@ -69,6 +77,7 @@ export function HoverCard({
   const copyHeightRef = useRef<number | null>(null);
   const copyEpochRef = useRef(0);
   const copyingRef = useRef(false);
+  const deferredEnterRef = useRef(false);
   const mountedRef = useRef(true);
   const [phase, setPhase] = useState<"closed" | "open" | "closing">("closed");
   const open = phase !== "closed";
@@ -95,8 +104,11 @@ export function HoverCard({
   const close = useCallback(() => {
     copyEpochRef.current += 1;
     clearCopied();
-    setPhase((current) => (variant === "preview" && current !== "closed" ? "closing" : "closed"));
-  }, [clearCopied, variant]);
+    setPhase((current) => {
+      if (current === "closed") return "closed";
+      return prefersReducedMotion() ? "closed" : "closing";
+    });
+  }, [clearCopied]);
 
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(close);
 
@@ -120,6 +132,7 @@ export function HoverCard({
   // Owner disabling mid-hover (menu opened, drag started) starts dismissal.
   useEffect(() => {
     if (!disabled) return;
+    deferredEnterRef.current = false;
     clearTimer();
     cancelClose();
     close();
@@ -139,7 +152,7 @@ export function HoverCard({
   }, []);
 
   useEffect(() => {
-    if (!open || (variant !== "preview" && !inline)) return;
+    if (!open || closing || (variant !== "preview" && !inline)) return;
     const dismiss = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       if (inline) event.stopPropagation();
@@ -151,7 +164,7 @@ export function HoverCard({
     return () => {
       window.removeEventListener("keydown", dismiss, inline);
     };
-  }, [open, variant, inline, cancelClose, close]);
+  }, [open, closing, variant, inline, cancelClose, close]);
 
   // Fixed-position from the anchor rect before paint; track the anchor while
   // open (capture-phase scroll catches nested panes), as in Menu portal mode.
@@ -218,20 +231,44 @@ export function HoverCard({
           : r.top;
       setPos({ left: r.right + ANCHOR_GAP, top });
     };
+    let frameId: number | null = null;
+    const schedulePlace = (): void => {
+      if (frameId !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        frameId = requestAnimationFrame(() => {
+          frameId = null;
+          place();
+        });
+      } else {
+        place();
+      }
+    };
+    const onScroll = (event: Event): void => {
+      const wrapper = rootRef.current;
+      if (wrapper === null) return;
+      const target = event.target;
+      if (target instanceof Node && target !== document && !target.contains(wrapper)) {
+        return;
+      }
+      schedulePlace();
+    };
     place();
     const observer =
       (variant === "preview" || inline) && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(place)
+        ? new ResizeObserver(schedulePlace)
         : null;
     for (const element of [cardRef.current, rootRef.current, widthAnchorRef?.current]) {
       if (element !== null && element !== undefined) observer?.observe(element);
     }
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", schedulePlace, { passive: true });
     return () => {
+      if (frameId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frameId);
+      }
       observer?.disconnect();
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", schedulePlace);
     };
   }, [open, variant, widthAnchorRef, positioned, inline]);
 
@@ -262,10 +299,24 @@ export function HoverCard({
     copyTimerRef.current = setTimeout(clearCopied, 1000);
   };
 
+  const armOpen = (): void => {
+    // Coming back inside during the grace (the gap, or the card itself)
+    // keeps the current card rather than restarting the dwell.
+    cancelClose();
+    if (open) {
+      setPhase("open");
+      return;
+    }
+    clearTimer();
+    timerRef.current = setTimeout(() => {
+      setPhase("open");
+    }, openDelayMs);
+  };
   const copyable = copyText !== undefined;
   const dismissFromAnchor = (event: SyntheticEvent<HTMLSpanElement>): void => {
     // Portal content is a React child, but its clicks and text selection do not activate the anchor.
     if (cardRef.current?.contains(event.target as Node)) return;
+    deferredEnterRef.current = false;
     clearTimer();
     cancelClose();
     close();
@@ -274,6 +325,7 @@ export function HoverCard({
   const card = open && pos !== null && !suppressed && (
     <div
       ref={cardRef}
+      data-hover-card=""
       className={clsx(
         css.card,
         variant === "preview" && css.preview,
@@ -282,6 +334,8 @@ export function HoverCard({
         copied && css.feedback,
       )}
       data-closing={closing || undefined}
+      aria-hidden={closing || undefined}
+      inert={closing || undefined}
       style={
         {
           ...pos,
@@ -290,10 +344,10 @@ export function HoverCard({
         } as CSSProperties
       }
       role={copyable ? "button" : undefined}
-      tabIndex={copyable ? 0 : undefined}
+      tabIndex={copyable && !closing ? 0 : undefined}
       aria-label={copyable ? `${copyLabel}: ${copyText}` : undefined}
       onClick={
-        copyable
+        copyable && !closing
           ? (e) => {
               const selection = window.getSelection();
               if (selection !== null && !selection.isCollapsed) {
@@ -306,7 +360,7 @@ export function HoverCard({
           : undefined
       }
       onKeyDown={
-        copyable
+        copyable && !closing
           ? (e) => {
               if (e.key !== "Enter" && e.key !== " ") return;
               e.preventDefault();
@@ -352,25 +406,35 @@ export function HoverCard({
       }
       onPointerEnter={(event) => {
         if (disabled || (inline && event.pointerType === "touch")) return;
-        // Coming back inside during the grace (the gap, or the card itself)
-        // keeps the current card rather than restarting the dwell.
-        cancelClose();
-        if (open) {
-          setPhase("open");
+        if (event.buttons !== 0) {
+          deferredEnterRef.current = true;
           return;
         }
-        clearTimer();
-        timerRef.current = setTimeout(() => {
-          setPhase("open");
-        }, openDelayMs);
+        deferredEnterRef.current = false;
+        armOpen();
+      }}
+      onPointerUpCapture={(event) => {
+        if (cardRef.current?.contains(event.target as Node)) return;
+        if (
+          !deferredEnterRef.current ||
+          disabled ||
+          event.buttons !== 0 ||
+          (inline && event.pointerType === "touch")
+        ) {
+          return;
+        }
+        deferredEnterRef.current = false;
+        armOpen();
       }}
       onPointerLeave={() => {
+        deferredEnterRef.current = false;
         clearTimer();
         // Leaving a closed card schedules a no-op close; only arm while
         // open, matching Menu's shape.
         if (open) armClose();
       }}
       onPointerDownCapture={dismissFromAnchor}
+      onDragStartCapture={dismissFromAnchor}
       onClickCapture={dismissFromAnchor}
     >
       <TooltipSuppression.Provider value={setSuppressed}>{anchor}</TooltipSuppression.Provider>

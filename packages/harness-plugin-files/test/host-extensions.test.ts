@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ import {
   readHostExtensionConfiguration,
   readHostExtensionSettings,
   readSeededDefaultHostExtensions,
+  releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   rollbackHostExtension,
@@ -39,6 +41,11 @@ import {
   writeHostExtensionSettings,
 } from "../src/index.js";
 import { rewriteLegacyGitHubZipballUrl } from "../src/host-extension-sources.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
@@ -96,6 +103,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await releaseHostExtensionCatalog(dataDir);
   await rm(dataDir, { force: true, recursive: true });
 });
 
@@ -314,20 +322,66 @@ it("guards local ZIPs and directory copies, rejects unsafe archive content and n
     await installHostExtension({ dataDir, source: input, localZipRoot: upload }),
   ).toMatchObject({ source: { type: "zip" } });
   const localDir = path.join(dataDir, "loose");
-  await mkdir(localDir);
+  await mkdir(path.join(localDir, "assets"), { recursive: true });
   await writeFile(
     path.join(localDir, "manifest.json"),
-    JSON.stringify(manifest("loose", { desktop })),
+    JSON.stringify(manifest("loose", { desktop, backend })),
   );
   await writeFile(path.join(localDir, desktop.script), script);
+  await writeFile(path.join(localDir, backend.entry), script);
   await symlink(upload, path.join(localDir, "link"), "junction");
   await expect(
     prepareHostExtension({ dataDir, source: { type: "localDir", localDir } }),
   ).rejects.toThrow("Symlink");
   await rm(path.join(localDir, "link"));
-  expect(
-    await installHostExtension({ dataDir, source: { type: "localDir", localDir } }),
-  ).toMatchObject({ id: "loose" });
+  // Symlinked metadata names must still be rejected rather than silently skipped.
+  await symlink(upload, path.join(localDir, ".git"), "junction");
+  await expect(
+    prepareHostExtension({ dataDir, source: { type: "localDir", localDir } }),
+  ).rejects.toThrow("Symlink");
+  await rm(path.join(localDir, ".git"));
+  // Real Git metadata and OS junk files are skipped during localDir import and never copied into the store.
+  await mkdir(path.join(localDir, ".git"), { recursive: true });
+  await writeFile(path.join(localDir, ".git", "COMMIT_EDITMSG"), "feat: test\n");
+  await mkdir(path.join(localDir, "__MACOSX"), { recursive: true });
+  await writeFile(path.join(localDir, "__MACOSX", "._manifest.json"), "junk");
+  await writeFile(path.join(localDir, ".DS_Store"), "finder");
+  await writeFile(path.join(localDir, "assets", ".DS_Store"), "finder");
+  await writeFile(path.join(localDir, "assets", "Thumbs.db"), "thumbs");
+  const installedLocal = await installHostExtension({
+    dataDir,
+    source: { type: "localDir", localDir },
+  });
+  expect(installedLocal).toMatchObject({ id: "loose" });
+  expect(existsSync(path.join(installedLocal.directory, ".git"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, "__MACOSX"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, ".DS_Store"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, "assets", ".DS_Store"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, "assets", "Thumbs.db"))).toBe(false);
+  // Unsupported non-metadata files must still fail localDir import.
+  await writeFile(path.join(localDir, "unsafe.exe"), "bin");
+  await expect(
+    prepareHostExtension({ dataDir, source: { type: "localDir", localDir } }),
+  ).rejects.toThrow("Unsupported extension package file: unsafe.exe");
+  await rm(path.join(localDir, "unsafe.exe"));
+  // Also allow git-worktree `.git` pointer files at the local directory root.
+  await rm(path.join(localDir, ".git"), { recursive: true, force: true });
+  await writeFile(path.join(localDir, ".git"), "gitdir: /tmp/example-worktree\n");
+  const worktreeLocal = await installHostExtension({
+    dataDir,
+    source: { type: "localDir", localDir },
+    expectedDigest: installedLocal.digest,
+  });
+  expect(worktreeLocal).toMatchObject({ id: "loose", digest: installedLocal.digest });
+  expect(existsSync(path.join(worktreeLocal.directory, ".git"))).toBe(false);
+  // Installed package verification must remain strict and still reject unexpected metadata files.
+  const currentLocal = await readHostExtension({ dataDir, id: "loose" });
+  expect(currentLocal).toBeDefined();
+  await writeFile(path.join(currentLocal!.directory, ".DS_Store"), "tamper");
+  await expect(readHostExtensionBackend({ dataDir, id: "loose" })).rejects.toThrow(
+    "Unsupported extension package file: .DS_Store",
+  );
+  await rm(path.join(currentLocal!.directory, ".DS_Store"));
   for (const extra of [
     { name: "../escape" },
     { name: "release/link", mode: 0xa000 },
@@ -1022,6 +1076,35 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   await expect(
     fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
   ).rejects.toThrow("Unsafe download URL");
+});
+
+it("waits for an in-flight catalog rename before releasing the data directory", async () => {
+  const catalog = { schemaVersion: 2, generatedAt: "2026-12-07T00:00:00.000Z", extensions: [] };
+  vi.stubGlobal("fetch", async () => Response.json(catalog));
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(rename).mockImplementationOnce(async (src, dest) => {
+    started.resolve();
+    await resume.promise;
+    await fs.rename(src, dest);
+  });
+
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  await started.promise;
+  let released = false;
+  const release = releaseHostExtensionCatalog(dataDir).then(() => {
+    released = true;
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released).toBe(false);
+  } finally {
+    resume.resolve();
+    await release;
+  }
+  const file = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject(catalog);
 });
 
 it("waits for primary when mirror returns stale version, never downgrades fresher cache, and falls back to disk cache with dataDir", async () => {

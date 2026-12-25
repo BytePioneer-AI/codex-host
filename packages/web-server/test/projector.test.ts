@@ -207,14 +207,116 @@ describe("TurnProjector", () => {
     assert.equal(call.name, "bash");
     assert.deepEqual(JSON.parse(call.arguments), { command: "ls" });
     const result = defined(log.events.find((event) => event.type === "tool/result"));
-    const text = defined(
-      (result.data as { message: { content: Array<{ text: string }> } }).message.content[0],
-    ).text;
+    const resultData = result.data as {
+      message: { content: Array<{ text: string }> };
+      meta?: { cwd?: string };
+    };
+    const text = defined(resultData.message.content[0]).text;
     assert.equal(text, "a\nb\n\n[exit code: 2]");
+    assert.deepEqual(resultData.meta, { cwd: "/w", commandExitCode: 2 });
     assert.deepEqual(result.sourceEventSeqs, [
       defined(log.events.find((event) => event.type === "tool/call")).seq,
     ]);
     assertBalancedSteps(log.events);
+  });
+
+  it("replaces live narration text before closing its block", () => {
+    const log = newLog();
+    const chunks: Array<{ type?: string; block?: { text?: string } }> = [];
+    log.follow(
+      {
+        id: "projector-test",
+        closed: false,
+        push: (frame: unknown) => {
+          const value = frame as {
+            type?: string;
+            frame?: { type?: string; chunk?: { type?: string; block?: { text?: string } } };
+          };
+          if (
+            value.type === "assistant-stream" &&
+            value.frame?.type === "chunk" &&
+            value.frame.chunk
+          )
+            chunks.push(value.frame.chunk);
+        },
+        onClose: () => undefined,
+        end: () => undefined,
+        fail: () => undefined,
+      },
+      { assistantStream: true },
+    );
+    const projector = new TurnProjector(log, { live: true });
+    projector.begin([{ type: "text", text: "rewrite" }], undefined);
+    projector.itemStarted({ type: "agentMessage", itemId: "m1", text: "" });
+    projector.itemUpdated("m1", { type: "text.append", text: "Draft answer" });
+    projector.itemUpdated("m1", { type: "text.replace", text: "Final answer" });
+    projector.itemCompleted(
+      { type: "agentMessage", itemId: "m1", text: "Final answer" },
+      { status: "succeeded" },
+    );
+    projector.finish({ status: "succeeded" });
+
+    assert.equal(
+      chunks.findLast((chunk) => chunk.type === "block-end")?.block?.text,
+      "Final answer",
+    );
+    assert.equal(defined(messages(log.events)[0]).content[0]?.text, "Final answer");
+    assertBalancedSteps(log.events);
+  });
+
+  it("records resolved absolute cwd on commandExecution tool/result meta without empty workdir args", () => {
+    const log = newLog();
+    const projector = new TurnProjector(log, { live: true, cwd: "C:\\workspace\\repo" });
+    projector.begin([{ type: "text", text: "run commands" }], undefined);
+    // Empty item.cwd falls back to session cwd and omits empty workdir from tool/call args
+    projector.itemStarted({
+      type: "commandExecution",
+      itemId: "c1",
+      command: "echo one\necho two",
+      cwd: "",
+    });
+    projector.itemCompleted(
+      {
+        type: "commandExecution",
+        itemId: "c1",
+        command: "echo one\necho two",
+        cwd: "",
+        output: "one\ntwo\n",
+        exitCode: 0,
+      },
+      { status: "succeeded" },
+    );
+    // Relative item.cwd resolves against session cwd in result meta
+    projector.itemStarted({
+      type: "commandExecution",
+      itemId: "c2",
+      command: "pwd",
+      cwd: "apps\\web",
+    });
+    projector.itemCompleted(
+      {
+        type: "commandExecution",
+        itemId: "c2",
+        command: "pwd",
+        cwd: "apps\\web",
+        output: "ok",
+        exitCode: 0,
+      },
+      { status: "succeeded" },
+    );
+    projector.finish({ status: "succeeded" });
+
+    const calls = log.events.filter((event) => event.type === "tool/call");
+    const results = log.events.filter((event) => event.type === "tool/result");
+    assert.deepEqual(JSON.parse((defined(calls[0]).data as { arguments: string }).arguments), {
+      command: "echo one\necho two",
+    });
+    assert.deepEqual((defined(results[0]).data as { meta?: { cwd?: string } }).meta, {
+      cwd: "C:\\workspace\\repo",
+    });
+    assert.deepEqual((defined(results[1]).data as { meta?: { cwd?: string } }).meta, {
+      cwd: "C:\\workspace\\repo\\apps\\web",
+    });
   });
 
   it("does not commit an empty assistant message for a failed attempt", () => {

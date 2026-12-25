@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
   QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
   QUOTA_ORB_HIDDEN_KEY,
   QUOTA_ORB_POSITION_KEY,
   QUOTA_ORB_TOP_RATIO_KEY,
+  areCliUpdatesDismissed,
+  dismissCliUpdateVersions,
   opsPreferencesStore,
   reloadOpsPreferences,
   setCliUpdatesMuted,
@@ -904,6 +907,7 @@ describe("ops-preferences-store", () => {
   it("persists CLI mute, orb visibility, and 2D free-floating or edge-docked position", () => {
     expect(opsPreferencesStore.getSnapshot()).toEqual({
       cliUpdatesMuted: false,
+      dismissedCliUpdateVersions: {},
       quotaOrbHidden: false,
       quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
@@ -924,6 +928,7 @@ describe("ops-preferences-store", () => {
     });
     expect(opsPreferencesStore.getSnapshot()).toEqual({
       cliUpdatesMuted: true,
+      dismissedCliUpdateVersions: {},
       quotaOrbHidden: true,
       quotaOrbPosition: { xRatio: 0.42, yRatio: 0.35, edge: null },
       hasCustomOrbPosition: true,
@@ -939,6 +944,55 @@ describe("ops-preferences-store", () => {
       yRatio: 0,
       edge: "top",
     });
+  });
+
+  it("dismisses a batch of CLI versions and resurfaces when any newer version appears", () => {
+    const batch = [
+      { harnessId: "claude-code", latestVersion: "1.2.0" },
+      { harnessId: "codex", latestVersion: "0.170.0" },
+    ];
+    dismissCliUpdateVersions(batch);
+
+    expect(JSON.parse(storage.get(CLI_UPDATES_DISMISSED_VERSIONS_KEY) ?? "{}")).toEqual({
+      "claude-code": "1.2.0",
+      codex: "0.170.0",
+    });
+
+    // Reload from storage to confirm persistence across sessions.
+    reloadOpsPreferences();
+    const dismissed = opsPreferencesStore.getSnapshot().dismissedCliUpdateVersions;
+    expect(areCliUpdatesDismissed(batch, dismissed)).toBe(true);
+    // Remaining subset of the same versions stays silenced.
+    expect(
+      areCliUpdatesDismissed([{ harnessId: "claude-code", latestVersion: "1.2.0" }], dismissed),
+    ).toBe(true);
+    // Any CLI publishing a newer version resurfaces the reminder.
+    expect(
+      areCliUpdatesDismissed(
+        [
+          { harnessId: "claude-code", latestVersion: "1.2.1" },
+          { harnessId: "codex", latestVersion: "0.170.0" },
+        ],
+        dismissed,
+      ),
+    ).toBe(false);
+    // A newly available CLI resurfaces the reminder.
+    expect(
+      areCliUpdatesDismissed(
+        [...batch, { harnessId: "gemini-cli", latestVersion: "0.5.0" }],
+        dismissed,
+      ),
+    ).toBe(false);
+
+    // Toggling the master switch off and back on clears dismissed versions.
+    setCliUpdatesMuted(true);
+    expect(opsPreferencesStore.getSnapshot().dismissedCliUpdateVersions).toEqual({
+      "claude-code": "1.2.0",
+      codex: "0.170.0",
+    });
+    setCliUpdatesMuted(false);
+    expect(opsPreferencesStore.getSnapshot().dismissedCliUpdateVersions).toEqual({});
+    expect(storage.has(CLI_UPDATES_DISMISSED_VERSIONS_KEY)).toBe(false);
   });
 
   it("migrates legacy right-edge top ratio and ignores blank stored values", () => {

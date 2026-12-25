@@ -89,7 +89,7 @@ export const chatFileMentions: ChatFileMentions = {
       const location = parseInlineFilePath(value);
       if (location === undefined) return undefined;
       return {
-        path: location.path,
+        ...location,
         label: pathPartsOf(location.path).name,
         title: value,
         open: () => {

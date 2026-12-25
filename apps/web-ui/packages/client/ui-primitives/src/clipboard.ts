@@ -58,3 +58,30 @@ export async function writeClipboard(text: string): Promise<boolean> {
   }
   /* oxlint-enable typescript/no-deprecated */
 }
+
+/**
+ * Write both plain text and sanitized HTML representations to the host
+ * clipboard so pasting into spreadsheets or rich-text editors preserves
+ * structure while plain-text targets receive clean text. Falls back to
+ * {@link writeClipboard} when `ClipboardItem` or `clipboard.write` is
+ * unavailable or rejected.
+ */
+export async function writeRichClipboard(payload: {
+  readonly text: string;
+  readonly html: string;
+}): Promise<boolean> {
+  /* oxlint-disable-next-line typescript/no-unnecessary-condition */
+  if (typeof navigator.clipboard?.write === "function" && typeof ClipboardItem === "function") {
+    try {
+      const item = new ClipboardItem({
+        "text/plain": new Blob([payload.text], { type: "text/plain" }),
+        "text/html": new Blob([payload.html], { type: "text/html" }),
+      });
+      await navigator.clipboard.write([item]);
+      return true;
+    } catch {
+      // Fall through to plain-text clipboard write.
+    }
+  }
+  return writeClipboard(payload.text);
+}

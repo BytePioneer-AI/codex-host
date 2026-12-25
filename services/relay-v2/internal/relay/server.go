@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -63,8 +65,11 @@ type Server struct {
 	activeConns atomic.Int64
 	wg          sync.WaitGroup
 
-	stats      *StatsLedger
-	policy     *PolicyManager
+	stats           *StatsLedger
+	policy          *PolicyManager
+	accountVerifier *AccountTokenVerifier
+	nodes           *NodeCatalog
+	apns       *APNSGateway
 	statusPath string
 	stopFlush  chan struct{}
 	flushDone  chan struct{}
@@ -75,6 +80,10 @@ type Server struct {
 	softDrainWG          sync.WaitGroup
 
 	adminPolicyMu sync.Mutex
+
+	selfUpdateMu          sync.Mutex
+	selfUpdateInFlight    bool
+	selfUpdateTriggeredAt time.Time
 
 	embeddedMu    sync.RWMutex
 	embeddedCache map[string]*cachedEmbeddedAsset
@@ -106,8 +115,21 @@ type cachedEmbeddedAsset struct {
 // NewServer creates a Relay v2 Server from cfg.
 // If cfg.Open is false and cfg.AccessKey is empty, the key is loaded from or created in cfg.DataDir.
 func NewServer(cfg Config) (*Server, error) {
+	if cfg.SoftMaxConns < 0 {
+		return nil, fmt.Errorf("soft max conns must be non-negative")
+	}
+	if cfg.SoftBandwidthBps < 0 {
+		return nil, fmt.Errorf("soft bandwidth must be non-negative")
+	}
+	if cfg.AccountDailyQuotaBytes < 0 {
+		return nil, fmt.Errorf("account daily quota must be non-negative")
+	}
 	cfg.normalize()
 	if err := ValidateBillingDay(cfg.BillingDay); err != nil {
+		return nil, err
+	}
+	accountVerifier, err := NewAccountTokenVerifier(cfg.AccountPubkeys, cfg.AccountIssuer, cfg.Now)
+	if err != nil {
 		return nil, err
 	}
 	statusPath, err := NormalizeStatusPath(cfg.StatusPath)
@@ -122,7 +144,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy, err := NewPolicyManager(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.BillingDay, cfg.Now)
+	policy, err := NewPolicyManagerWithAccountQuota(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.AccountDailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.BillingDay, cfg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -140,15 +162,28 @@ func NewServer(cfg Config) (*Server, error) {
 				return true
 			},
 		},
-		hosts:          make(map[string]*hostSession),
-		hostPairCounts: make(map[string]int),
-		pendingPairs:   make(map[string]*pendingPair),
-		activePairs:    make(map[*activePair]struct{}),
-		stats:          stats,
-		policy:         policy,
-		statusPath:     statusPath,
-		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
+		hosts:           make(map[string]*hostSession),
+		hostPairCounts:  make(map[string]int),
+		pendingPairs:    make(map[string]*pendingPair),
+		activePairs:     make(map[*activePair]struct{}),
+		stats:           stats,
+		policy:          policy,
+		accountVerifier: accountVerifier,
+		statusPath:      statusPath,
+		embeddedCache:   preloadEmbeddedAssets(cfg.EmbeddedWebFS),
 	}
+
+	nodesCatalog, err := NewNodeCatalog(cfg.NodesFile, cfg.Now, s.logOperationalError)
+	if err != nil {
+		return nil, err
+	}
+	s.nodes = nodesCatalog
+
+	apnsGateway, err := NewAPNSGateway(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.apns = apnsGateway
 
 	if cfg.DataDir != "" {
 		s.stopFlush = make(chan struct{})
@@ -324,6 +359,73 @@ func (s *Server) broadcastSoftDrain() {
 	}(sockets)
 }
 
+// SetAccountPubkeys hot-rotates the Ed25519 public keys used to verify relayTokens.
+func (s *Server) SetAccountPubkeys(spec string) error {
+	if s.accountVerifier == nil {
+		return nil
+	}
+	return s.accountVerifier.SetPubkeys(spec)
+}
+
+func quotaSubjectForHost(hostID string) string {
+	if hostID == "" {
+		return ""
+	}
+	return "h:" + hostID
+}
+
+func quotaSubjectForUser(userID string) string {
+	if userID == "" {
+		return ""
+	}
+	return "u:" + userID
+}
+
+func (s *Server) accountNowUnix() int64 {
+	if s != nil && s.accountVerifier != nil && s.accountVerifier.nowFn != nil {
+		return s.accountVerifier.nowFn().UTC().Unix()
+	}
+	return time.Now().UTC().Unix()
+}
+
+func (s *Server) resolveQuotaTarget(hostID string, host *hostSession, clientAuth *AccountClaims) (subject string, dailyQuota int64, rateLimit int64, tier string) {
+	nowUnix := s.accountNowUnix()
+	if claims, ok := host.getAccountAuth(); ok && !claims.isExpiredAt(nowUnix) {
+		daily := claims.DailyQuotaBytes
+		if daily <= 0 {
+			daily = s.policy.AccountDailyQuotaBytes()
+		}
+		rate := claims.RateBytesPerSec
+		if rate <= 0 {
+			rate = s.policy.RateBytesPerSec()
+		}
+		return quotaSubjectForUser(claims.UserID), daily, rate, claims.Tier
+	}
+	if clientAuth != nil && clientAuth.UserID != "" && !clientAuth.isExpiredAt(nowUnix) {
+		daily := clientAuth.DailyQuotaBytes
+		if daily <= 0 {
+			daily = s.policy.AccountDailyQuotaBytes()
+		}
+		rate := clientAuth.RateBytesPerSec
+		if rate <= 0 {
+			rate = s.policy.RateBytesPerSec()
+		}
+		return quotaSubjectForUser(clientAuth.UserID), daily, rate, clientAuth.Tier
+	}
+	return quotaSubjectForHost(hostID), s.policy.DailyQuotaBytes(), s.policy.RateBytesPerSec(), ""
+}
+
+func (s *Server) resolvePairQuotaTarget(p *activePair) (subject string, dailyQuota int64, rateLimit int64, tier string) {
+	if p == nil {
+		return "", 0, 0, ""
+	}
+	return s.resolveQuotaTarget(p.hostID, p.hostSession, p.clientAuth)
+}
+
+func (s *Server) isSubjectDailyQuotaExceeded(subject string, dailyQuota int64) bool {
+	return dailyQuota > 0 && subject != "" && s.stats.SubjectTodayBytes(subject) >= dailyQuota
+}
+
 func (s *Server) closeActivePairsForMonthlyQuota(exclude *activePair) {
 	s.mu.Lock()
 	var toClose []*activePair
@@ -337,23 +439,30 @@ func (s *Server) closeActivePairsForMonthlyQuota(exclude *activePair) {
 	s.closeQuotaPairs(toClose, "monthly_quota_exceeded")
 }
 
-func (s *Server) closeActivePairsForHostDailyQuota(hostID string, exclude *activePair) {
-	if hostID == "" {
+func (s *Server) closeActivePairsForDailyQuotaSubject(subject string, exclude *activePair) {
+	if subject == "" {
 		return
 	}
 	s.mu.Lock()
 	var toClose []*activePair
 	for p := range s.activePairs {
-		if p == exclude || p.hostID != hostID {
+		if p == exclude {
 			continue
 		}
-		toClose = append(toClose, p)
+		pairSubj, _, _, _ := s.resolvePairQuotaTarget(p)
+		if pairSubj == subject {
+			toClose = append(toClose, p)
+		}
 	}
 	s.mu.Unlock()
-	s.closeQuotaPairs(toClose, "daily_quota_exceeded")
+	s.closeQuotaPairsForSubject(toClose, subject, "daily_quota_exceeded")
 }
 
 func (s *Server) closeQuotaPairs(pairs []*activePair, reason string) {
+	s.closeQuotaPairsForSubject(pairs, "", reason)
+}
+
+func (s *Server) closeQuotaPairsForSubject(pairs []*activePair, subject, reason string) {
 	if len(pairs) == 0 {
 		return
 	}
@@ -363,7 +472,11 @@ func (s *Server) closeQuotaPairs(pairs []*activePair, reason string) {
 	}
 	jobs := make(chan *activePair, len(pairs))
 	for _, p := range pairs {
-		s.stats.RecordQuotaRejected(p.hostID)
+		subj := subject
+		if subj == "" {
+			subj, _, _, _ = s.resolvePairQuotaTarget(p)
+		}
+		s.stats.RecordSubjectQuotaRejected(p.hostID, subj)
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -485,34 +598,64 @@ func (s *Server) DisconnectHost(hostID string, code int, reason string) {
 	}
 }
 
-// EnforceActiveQuotas updates soft-drain state and closes any active data tunnels
-// that violate newly lowered hard quota policies.
-func (s *Server) EnforceActiveQuotas() {
-	s.syncSoftDrainState()
-	monthlyExceeded := s.isMonthlyQuotaExceeded()
-	dailyQuota := s.policy.DailyQuotaBytes()
-	if !monthlyExceeded && dailyQuota <= 0 {
+func (s *Server) enforceHostActiveQuotas(hostID string) {
+	if hostID == "" {
 		return
 	}
-
 	type pairClose struct {
-		pair   *activePair
-		reason string
+		pair    *activePair
+		subject string
+		reason  string
 	}
 	var toClose []pairClose
 
 	s.mu.Lock()
 	for p := range s.activePairs {
-		if monthlyExceeded {
-			toClose = append(toClose, pairClose{pair: p, reason: "monthly_quota_exceeded"})
-		} else if dailyQuota > 0 && s.stats.HostTodayBytes(p.hostID) >= dailyQuota {
-			toClose = append(toClose, pairClose{pair: p, reason: "daily_quota_exceeded"})
+		if p.hostID != hostID {
+			continue
+		}
+		subj, dailyQuota, _, _ := s.resolvePairQuotaTarget(p)
+		if dailyQuota > 0 && s.stats.SubjectTodayBytes(subj) >= dailyQuota {
+			toClose = append(toClose, pairClose{pair: p, subject: subj, reason: "daily_quota_exceeded"})
 		}
 	}
 	s.mu.Unlock()
 
 	for _, item := range toClose {
-		s.stats.RecordQuotaRejected(item.pair.hostID)
+		s.stats.RecordSubjectQuotaRejected(item.pair.hostID, item.subject)
+		if item.pair.cancel != nil {
+			item.pair.cancel()
+		}
+		closePairWithCode(item.pair.client, item.pair.host, CloseTooMany, item.reason)
+	}
+}
+
+// EnforceActiveQuotas updates soft-drain state and closes any active data tunnels
+// that violate newly lowered hard quota policies.
+func (s *Server) EnforceActiveQuotas() {
+	s.syncSoftDrainState()
+	monthlyExceeded := s.isMonthlyQuotaExceeded()
+
+	type pairClose struct {
+		pair    *activePair
+		subject string
+		reason  string
+	}
+	var toClose []pairClose
+
+	s.mu.Lock()
+	for p := range s.activePairs {
+		subj, dailyQuota, _, _ := s.resolvePairQuotaTarget(p)
+		if monthlyExceeded {
+			toClose = append(toClose, pairClose{pair: p, subject: subj, reason: "monthly_quota_exceeded"})
+		} else if dailyQuota > 0 && s.stats.SubjectTodayBytes(subj) >= dailyQuota {
+			toClose = append(toClose, pairClose{pair: p, subject: subj, reason: "daily_quota_exceeded"})
+		}
+	}
+	s.mu.Unlock()
+
+	for _, item := range toClose {
+		s.stats.RecordSubjectQuotaRejected(item.pair.hostID, item.subject)
 		if item.pair.cancel != nil {
 			item.pair.cancel()
 		}
@@ -549,6 +692,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case p == "/v2/info":
 		s.handleInfo(w, r)
+		return
+	case p == "/v2/nodes.json":
+		s.handleNodes(w, r)
+		return
+	case p == "/v2/push/apns":
+		s.handleAPNSPush(w, r)
+		return
+	case p == "/v2/admin/self-update":
+		s.handleRemoteSelfUpdate(w, r)
 		return
 	case p == "/v2/host":
 		s.handleHost(w, r)
@@ -595,6 +747,109 @@ func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Headers", "*")
 }
 
+func wantsJSONHealthz(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "json") {
+		return true
+	}
+	accept := r.Header.Get("Accept")
+	if accept == "" {
+		return false
+	}
+	for _, part := range strings.Split(accept, ",") {
+		fields := strings.Split(part, ";")
+		mediaType := strings.ToLower(strings.TrimSpace(fields[0]))
+		if mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+			continue
+		}
+		rejected := false
+		for _, param := range fields[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.ToLower(strings.TrimSpace(kv[0])) == "q" {
+				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) effectiveSoftMaxConns() int64 {
+	if s.cfg.SoftMaxConns > 0 {
+		return int64(s.cfg.SoftMaxConns)
+	}
+	if s.cfg.MaxConns > 0 {
+		return int64(math.Ceil(float64(s.cfg.MaxConns) * 0.85))
+	}
+	return 0
+}
+
+func (s *Server) healthStatus() HealthzResponse {
+	activeConns := s.activeConns.Load()
+	draining := s.isDraining()
+	quotaDraining := s.isMonthlyQuotaDraining()
+	quotaExceeded := s.isMonthlyQuotaExceeded()
+
+	capacity := s.effectiveSoftMaxConns()
+	var connsRatio float64
+	if capacity > 0 {
+		connsRatio = float64(activeConns) / float64(capacity)
+	}
+
+	var bwRatio float64
+	var curBps int64
+	if s.cfg.SoftBandwidthBps > 0 {
+		curBps = s.stats.CurrentTotalBps()
+		bwRatio = float64(curBps) / float64(s.cfg.SoftBandwidthBps)
+	}
+
+	load := connsRatio
+	if bwRatio > load {
+		load = bwRatio
+	}
+	if load < 0 {
+		load = 0
+	} else if load > 1 {
+		load = 1
+	}
+	load = math.Round(load*1000) / 1000
+
+	accepting := true
+	reason := ""
+	switch {
+	case draining:
+		accepting = false
+		reason = "draining"
+	case quotaExceeded:
+		accepting = false
+		reason = "quota_exceeded"
+	case quotaDraining:
+		accepting = false
+		reason = "quota_draining"
+	case s.cfg.MaxConns > 0 && activeConns >= int64(s.cfg.MaxConns):
+		accepting = false
+		reason = "soft_full"
+	case capacity > 0 && activeConns >= capacity:
+		accepting = false
+		reason = "soft_full"
+	case s.cfg.SoftBandwidthBps > 0 && curBps >= s.cfg.SoftBandwidthBps:
+		accepting = false
+		reason = "soft_full"
+	}
+
+	return HealthzResponse{
+		OK:          true,
+		Accepting:   accepting,
+		Load:        load,
+		ActiveConns: activeConns,
+		Capacity:    capacity,
+		Reason:      reason,
+	}
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	setCORSHeaders(w)
 	if r.Method == http.MethodOptions {
@@ -605,7 +860,19 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if wantsJSONHealthz(r) {
+		resp := s.healthStatus()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Accept")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(resp)
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Add("Vary", "Accept")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte("ok"))
@@ -623,20 +890,46 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := InfoResponse{
-		Protocol:          ProtocolVersion,
-		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link"},
-		AccessKeyRequired: s.accessKeyRequired,
-		CDNBaseURL:        s.cfg.CDNBaseURL,
-		Regions:           []string{},
-		QuotaDraining:     s.isMonthlyQuotaDraining(),
-		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
+		Protocol:                  ProtocolVersion,
+		Version:                   Version,
+		Features:                  []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"},
+		AccessKeyRequired:         s.accessKeyRequired,
+		CDNBaseURL:                s.cfg.CDNBaseURL,
+		Regions:                   s.nodes.Regions(),
+		QuotaDraining:             s.isMonthlyQuotaDraining(),
+		QuotaExceeded:             s.isMonthlyQuotaExceeded(),
+		APNSPushSupported:         s.apns != nil,
+		RemoteSelfUpdateSupported: s.canRemoteSelfUpdate(),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	setCORSHeaders(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	payload, etag, _ := s.nodes.Snapshot()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(payload)
 	}
 }
 
@@ -651,6 +944,7 @@ func isReservedHostPath(cleanPath string) bool {
 		"/preview",
 		"/cdn",
 		"/role-avatars",
+		"/group-avatars",
 		"/harness-icons",
 	} {
 		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") {
@@ -741,41 +1035,62 @@ func isImmutableWebDirPath(urlPath string) bool {
 	return false
 }
 
+func isNoCacheShellPath(rawPath string) bool {
+	clean := strings.TrimPrefix(path.Clean("/"+rawPath), "/")
+	switch clean {
+	case "", "index.html", "sw.js", "boot.js", "mux.js", "crypto.js", "native-transport.js", "qr.js", "styles.css", "manifest.webmanifest":
+		return true
+	default:
+		return false
+	}
+}
+
+func computeFileETag(filePath string) string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	sum := h.Sum(nil)
+	return `"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
 func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlPath string) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if isImmutableWebDirPath(urlPath) {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if ct := shellContentType(filepath.Ext(target)); ct != "" {
+		w.Header().Set("Content-Type", ct)
 	}
+
+	servedTarget := target
 	ae := r.Header.Get("Accept-Encoding")
 	if !strings.HasSuffix(target, ".br") && !strings.HasSuffix(target, ".gz") {
 		if strings.Contains(ae, "br") {
 			if info, err := os.Stat(target + ".br"); err == nil && !info.IsDir() {
-				if ct := shellContentType(filepath.Ext(target)); ct != "" {
-					w.Header().Set("Content-Type", ct)
-				}
 				w.Header().Set("Content-Encoding", "br")
-				http.ServeFile(w, r, target+".br")
-				return
+				servedTarget = target + ".br"
 			}
 		}
-		if strings.Contains(ae, "gzip") {
+		if servedTarget == target && strings.Contains(ae, "gzip") {
 			if info, err := os.Stat(target + ".gz"); err == nil && !info.IsDir() {
-				if ct := shellContentType(filepath.Ext(target)); ct != "" {
-					w.Header().Set("Content-Type", ct)
-				}
 				w.Header().Set("Content-Encoding", "gzip")
-				http.ServeFile(w, r, target+".gz")
-				return
+				servedTarget = target + ".gz"
 			}
 		}
 	}
-	if ct := shellContentType(filepath.Ext(target)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	if urlPath == "/manifest.webmanifest" {
+
+	if isImmutableWebDirPath(urlPath) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else if isNoCacheShellPath(urlPath) {
 		w.Header().Set("Cache-Control", "no-cache")
+		if etag := computeFileETag(servedTarget); etag != "" {
+			w.Header().Set("ETag", etag)
+		}
 	}
-	http.ServeFile(w, r, target)
+	http.ServeFile(w, r, servedTarget)
 }
 
 func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
@@ -876,7 +1191,7 @@ func buildCachedEmbeddedAsset(rel string, data []byte) *cachedEmbeddedAsset {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	cacheControl := "public, max-age=300, stale-while-revalidate=86400"
-	if rel == "sw.js" || rel == "index.html" || rel == "manifest.webmanifest" {
+	if isNoCacheShellPath(rel) {
 		cacheControl = "no-cache"
 	} else if isImmutableShellAsset(rel) {
 		cacheControl = "public, max-age=31536000, immutable"
@@ -918,6 +1233,12 @@ func preloadEmbeddedAssets(fsys fs.FS) map[string]*cachedEmbeddedAsset {
 	for _, rel := range []string{
 		"index.html",
 		"sw.js",
+		"boot.js",
+		"mux.js",
+		"crypto.js",
+		"native-transport.js",
+		"qr.js",
+		"styles.css",
 		"cove-otter-day.webp",
 		"cove-otter-night.webp",
 		"apple-touch-icon.png",

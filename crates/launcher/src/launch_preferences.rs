@@ -129,7 +129,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
                 status(
                     preferences,
                     discover_desktop(None).is_ok(),
-                    installed.desktop_shell.is_some(),
+                    installed.desktop_shell_available(),
                 )
             );
             Ok(())

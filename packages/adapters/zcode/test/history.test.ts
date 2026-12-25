@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { modelCatalog } from "../src/models.js";
+import { history } from "../src/history.js";
 import { snapshotSchema } from "../src/protocol.js";
 import { readHistory } from "../src/read-history.js";
 import { CliTransport } from "../src/transport.js";
@@ -57,6 +58,66 @@ const noVerifier = (): never => {
 };
 
 describe("ZCode subagent history", () => {
+  it.each([true, false])(
+    "keeps a notification continuation separate with visibility metadata=%s",
+    (markedHidden) => {
+      const data = snapshotSchema.parse({
+        ...snapshot,
+        messages: [
+          ...snapshot.messages,
+          {
+            info: {
+              messageId: "notification",
+              sessionId: "parent",
+              role: "user",
+              time: { created: 3 },
+              synthetic: true,
+              ...(markedHidden ? { visibility: "model-only" } : {}),
+              semantics: {
+                kind: "background_notification",
+                ...(markedHidden ? { transcriptVisibility: "hidden" } : {}),
+              },
+            },
+            parts: [
+              {
+                partId: "notice",
+                messageId: "notification",
+                sessionId: "parent",
+                type: "text",
+                text: "<task-notification>",
+              },
+            ],
+          },
+          {
+            info: {
+              messageId: "reply",
+              sessionId: "parent",
+              role: "assistant",
+              time: { created: 4, completed: 5 },
+              finish: "stop",
+            },
+            parts: [
+              {
+                partId: "response",
+                messageId: "reply",
+                sessionId: "parent",
+                type: "text",
+                text: "Finished",
+              },
+            ],
+          },
+        ],
+      });
+      const turns = history(data).turns;
+      expect(turns).toHaveLength(2);
+      expect(turns[1]).toMatchObject({
+        nativeTurnRef: { nativeTurnKey: "notification" },
+        input: [],
+        items: [{ item: { type: "agentMessage", text: "Finished" } }],
+        outcome: { status: "succeeded" },
+      });
+    },
+  );
   it("restores child links from every native page", async () => {
     const transport = new CliTransport({ cwd: "/fixture", environment: {}, verifier: noVerifier });
     const request = vi

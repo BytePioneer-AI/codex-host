@@ -962,6 +962,34 @@ export class RelayV2ReplayRing {
   }
 }
 
+const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9a-zA-Z]+$/u;
+const INVALID_HTTP_HEADER_VALUE_CHAR = /[^\t\x20-\x7e\x80-\xff]/u;
+
+export function isValidHttpToken(value: string): boolean {
+  return value.length > 0 && HTTP_TOKEN_PATTERN.test(value);
+}
+
+export function sanitizeHttpHeaderValue(value: string | string[]): string | string[] | undefined {
+  if (typeof value === "string") {
+    return INVALID_HTTP_HEADER_VALUE_CHAR.test(value) ? undefined : value;
+  }
+  const filtered = value.filter((item) => !INVALID_HTTP_HEADER_VALUE_CHAR.test(item));
+  return filtered.length > 0 ? filtered : undefined;
+}
+
+export function truncateWsCloseReason(reason: string, maxBytes = 123): string {
+  if (Buffer.byteLength(reason, "utf8") <= maxBytes) return reason;
+  let out = "";
+  let bytes = 0;
+  for (const ch of reason) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 function normalizeDecodedHeaders(raw: unknown): MuxHeaders {
   const result: MuxHeaders = {};
   const append = (key: string, value: string): void => {
@@ -1128,8 +1156,13 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
       return { type, streamId };
     case MUX_HTTP_RES_HEAD: {
       const obj = parseJsonObject(payload, "HTTP_RES_HEAD");
-      if (typeof obj.status !== "number" || !Number.isInteger(obj.status)) {
-        throw new RelayV2CryptoError("format", "HTTP_RES_HEAD missing integer status");
+      if (
+        typeof obj.status !== "number" ||
+        !Number.isInteger(obj.status) ||
+        obj.status < 100 ||
+        obj.status > 999
+      ) {
+        throw new RelayV2CryptoError("format", "HTTP_RES_HEAD missing valid HTTP status");
       }
       return {
         type,

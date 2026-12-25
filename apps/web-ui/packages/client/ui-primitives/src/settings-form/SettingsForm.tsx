@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { Button } from "../Button.tsx";
 import type { SettingsFormShell } from "./form-model.ts";
 import css from "./SettingsForm.module.css";
 
@@ -78,9 +79,9 @@ export function SettingsForm(props: SettingsFormProps) {
             {labels.saveFailed}
           </p>
         ) : null}
-        <button type="button" className={css.save} disabled={blocked} onClick={props.onSave}>
+        <Button variant="tinted" className={css.save} disabled={blocked} onClick={props.onSave}>
           {state.saving ? labels.saving : labels.save}
-        </button>
+        </Button>
       </div>
     </div>
   );

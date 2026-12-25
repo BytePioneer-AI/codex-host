@@ -9,6 +9,7 @@ import {
   compareSemanticVersions,
   fetchLatestCnbRelease,
   fetchLatestGitHubManifestRelease,
+  fetchLatestR2Release,
   raceReleaseDiscovery,
 } from "@codexhost/update-manager";
 
@@ -16,7 +17,7 @@ const DEFAULT_TTL_MS = 10 * 60_000;
 const DEFAULT_FAILURE_TTL_MS = 60_000;
 const DEFAULT_FORCE_COOLDOWN_MS = 30_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
-const DEFAULT_CNB_FRESHNESS_WAIT_MS = 1_500;
+const DEFAULT_FRESHNESS_WAIT_MS = 1_500;
 
 function normalizeStableVersion(raw: string | null | undefined): string | null {
   const parsed = c.parseStrictSemver(raw);
@@ -164,7 +165,7 @@ export class PeerLatestReleaseCache {
       }
     }
 
-    // 2. Fallback: dual-source GitHub Releases + CNB manifest race (covers source checkouts / legacy local host).
+    // 2. Fallback: three-way GitHub + CNB + R2 manifest race (covers source checkouts / legacy local host).
     if (resolved === null && !this.options.disableGitHubFallback) {
       try {
         const fetched = await this.fetchRemoteLatestVersion();
@@ -196,27 +197,30 @@ export class PeerLatestReleaseCache {
 
   private async fetchRemoteLatestVersion(): Promise<string | null> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
+    const resolveFrom =
+      (
+        label: string,
+        fetcher: (opts: {
+          fetch: typeof fetch;
+          signal: AbortSignal;
+        }) => Promise<{ version: string }>,
+      ) =>
+      async (signal: AbortSignal): Promise<string> => {
+        const release = await fetcher({ fetch: fetchImpl, signal });
+        const version = normalizeStableVersion(release.version);
+        if (version === null) {
+          throw new Error(`${label} latest release returned no usable stable version`);
+        }
+        return version;
+      };
     try {
       return await raceReleaseDiscovery<string>({
         timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
-        freshnessWaitMs: this.options.freshnessWaitMs ?? DEFAULT_CNB_FRESHNESS_WAIT_MS,
+        freshnessWaitMs: this.options.freshnessWaitMs ?? DEFAULT_FRESHNESS_WAIT_MS,
         getVersion: (version) => version,
-        fetchGitHub: async (signal) => {
-          const release = await fetchLatestGitHubManifestRelease({ fetch: fetchImpl, signal });
-          const version = normalizeStableVersion(release.version);
-          if (version === null) {
-            throw new Error("GitHub latest release returned no usable stable version");
-          }
-          return version;
-        },
-        fetchCnb: async (signal) => {
-          const release = await fetchLatestCnbRelease({ fetch: fetchImpl, signal });
-          const version = normalizeStableVersion(release.version);
-          if (version === null) {
-            throw new Error("CNB latest release returned no usable stable version");
-          }
-          return version;
-        },
+        fetchGitHub: resolveFrom("GitHub", fetchLatestGitHubManifestRelease),
+        fetchCnb: resolveFrom("CNB", fetchLatestCnbRelease),
+        fetchR2: resolveFrom("R2", fetchLatestR2Release),
       });
     } catch {
       return null;

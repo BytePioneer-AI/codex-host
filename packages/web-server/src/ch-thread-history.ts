@@ -1,8 +1,15 @@
 /** Native CH pagination feeding a disposable, backwards-extensible Web journal. */
 import type { ChHostClient } from "./ch-host-client.ts";
-import { WEB_HANDOFF_PROJECTION, type ClientThreadSnapshot } from "@codexhost/shared-contracts";
+import {
+  WEB_HANDOFF_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  type ClientSnapshotOptions,
+  type ClientThreadSnapshot,
+} from "@codexhost/shared-contracts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
+import { threadRolloutPath } from "./codex-rollout-images.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
+import { ChRealtimeTimeline } from "./codex-realtime-voice/ch-realtime-timeline.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
 import { ChQueueProjectionCache, type QueueEditEvaluator } from "./ch-queue-edit.ts";
 import type { ProjectionListener } from "./session-log.ts";
@@ -21,6 +28,35 @@ interface TurnsPage {
   nextCursor: string | null;
 }
 
+/** A hinted first read ended without readable history; the user re-reads manually, nothing retries it. */
+export const INITIAL_HISTORY_UNAVAILABLE = "host/initial-history-unavailable";
+const INITIAL_HISTORY_MESSAGE =
+  "Codex has not finished creating this conversation's history. Retry reading it.";
+// Host unavailable / timed out: transient connectivity, not a verdict on the history.
+const TRANSIENT_HOST_CODES = new Set([-32090, -32093]);
+
+export function isInitialHistoryUnavailable(error: unknown): error is RpcError {
+  return error instanceof RpcError && error.code === INITIAL_HISTORY_UNAVAILABLE;
+}
+
+function initialHistoryUnavailable(hostCode?: unknown): RpcError {
+  return new RpcError(
+    INITIAL_HISTORY_UNAVAILABLE,
+    INITIAL_HISTORY_MESSAGE,
+    typeof hostCode === "number" ? { hostCode } : {},
+  );
+}
+
+/** Newest page that has no Turn yet, or only one running Turn without items. */
+function isOpeningPage(snapshot: ClientThreadSnapshot): boolean {
+  const { data } = snapshot.turnsPage;
+  const [turn] = data;
+  return (
+    data.length === 0 ||
+    (data.length === 1 && turn?.status === "inProgress" && turn.items.length === 0)
+  );
+}
+
 function isInvalidCursorError(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
   if (error.code !== "host/rejected" && error.code !== "remote/request-failed") return false;
@@ -30,13 +66,16 @@ function isInvalidCursorError(error: unknown): boolean {
 export class ChThreadHistory extends ChThreadView {
   private loaded = false;
   private readonly commands: ChCommandPresentation;
+  private readonly realtimeTimeline: ChRealtimeTimeline | undefined;
   private readonly queueProjection = new ChQueueProjectionCache();
   private readonly hasProjectInput: boolean;
   private readonly canEditQueueItem: QueueEditEvaluator | undefined;
-  private readonly prewarmImages: ((turns: readonly ChTurn[]) => Promise<void>) | undefined;
+  private readonly prewarmImages:
+    ((turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>) | undefined;
+  private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
-  private prefetched = false;
+  private prefetchState: "idle" | "pending" | "done" = "idle";
   private refreshing: Promise<void> | undefined;
   private refreshGeneration = 0;
   private loadingOlder: Promise<void> | undefined;
@@ -58,12 +97,18 @@ export class ChThreadHistory extends ChThreadView {
     projectImage?: (path: string, projectionKey: string) => unknown,
     options?: {
       hostThreadId?: string;
+      remoteHostId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
-      prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
+      prewarmImages?: (turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>;
+      retryRealtimeTranscript?: () => void;
+      /** Read-time first-turn hint of a just-created official Thread; see `nativeFirstHistory`. */
+      firstHistory?: () => ClientSnapshotOptions["nativeFirstHistory"];
     },
   ) {
     const pagination = { cursor: null as string | null };
+    const realtimeTranscript =
+      harnessId === "codex" && Boolean(host.realtime) && !options?.hostThreadId;
     super(
       { ...thread, turns: [] },
       harnessId,
@@ -75,8 +120,10 @@ export class ChThreadHistory extends ChThreadView {
       projectImage,
       {
         ...(options?.projectText ? { projectText: options.projectText } : {}),
+        ...(options?.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
         generatedImages: harnessId === "codex" && projectImage !== undefined,
         compactToolOutputs: true,
+        realtimeTranscript,
         loadTurn: (turnId) => this.readTurn(turnId),
       },
     );
@@ -84,10 +131,17 @@ export class ChThreadHistory extends ChThreadView {
     this.hasProjectInput = projectInput !== undefined;
     this.canEditQueueItem = options?.canEditQueueItem;
     this.prewarmImages = options?.prewarmImages;
+    this.firstHistory = options?.firstHistory;
     this.hostThreadId = options?.hostThreadId ?? thread.id;
     this.overrideThreadIdentity = options?.hostThreadId !== undefined;
     this.viewId = thread.id;
     this.viewCwd = thread.cwd;
+    if (realtimeTranscript)
+      this.realtimeTimeline = new ChRealtimeTimeline(
+        host,
+        this.hostThreadId,
+        options?.retryRealtimeTranscript,
+      );
     this.commands = new ChCommandPresentation(this.log);
   }
 
@@ -162,10 +216,12 @@ export class ChThreadHistory extends ChThreadView {
     return result;
   }
 
-  /** Invalidate any in-flight refresh so reconnects/resets issue a fresh snapshot. */
+  /** Invalidate in-flight history reads so reconnects/resets can issue fresh ones. */
   invalidateRefresh(): void {
     this.refreshGeneration += 1;
     this.refreshing = undefined;
+    this.loadingOlder = undefined;
+    if (this.prefetchState === "pending") this.prefetchState = "idle";
   }
 
   /** After a Host `reset`, the next read uses full snapshot semantics. */
@@ -182,6 +238,45 @@ export class ChThreadHistory extends ChThreadView {
   private async snapshot(
     realtime: NonNullable<ChHostClient["realtime"]>,
   ): Promise<ClientThreadSnapshot> {
+    let hint = this.firstHistory?.();
+    if (!hint) return this.readSnapshot(realtime);
+    let snapshot = await this.readFirstHistory(realtime, hint);
+    // A Turn appeared while an empty first read was in flight: judge once more as `turnSeen`.
+    if (hint === "new" && this.firstHistory?.() === "turnSeen" && isOpeningPage(snapshot)) {
+      hint = "turnSeen";
+      snapshot = await this.readFirstHistory(realtime, hint);
+    }
+    // Nothing is published from an opening page that contradicts a known Turn.
+    // Before any send (`new`), an empty page is legal; a running Turn without items never is.
+    if (isOpeningPage(snapshot) && (hint === "turnSeen" || snapshot.turnsPage.data.length > 0))
+      throw initialHistoryUnavailable();
+    return snapshot;
+  }
+
+  /** Only a Host rejection of the hinted read is a final verdict; connectivity errors keep their retry path. */
+  private async readFirstHistory(
+    realtime: NonNullable<ChHostClient["realtime"]>,
+    nativeFirstHistory: NonNullable<ClientSnapshotOptions["nativeFirstHistory"]>,
+  ): Promise<ClientThreadSnapshot> {
+    try {
+      return await this.readSnapshot(realtime, nativeFirstHistory);
+    } catch (error) {
+      const hostCode = (error instanceof RpcError ? error.details : undefined) as
+        { hostCode?: unknown } | undefined;
+      if (
+        error instanceof RpcError &&
+        error.code === "host/rejected" &&
+        !TRANSIENT_HOST_CODES.has(hostCode?.hostCode as number)
+      )
+        throw initialHistoryUnavailable(hostCode?.hostCode);
+      throw error;
+    }
+  }
+
+  private async readSnapshot(
+    realtime: NonNullable<ChHostClient["realtime"]>,
+    nativeFirstHistory?: ClientSnapshotOptions["nativeFirstHistory"],
+  ): Promise<ClientThreadSnapshot> {
     const held = new Map(this.thread.turns.map((turn) => [turn.id, turn]));
     const knownTurns = this.thread.turns
       .slice(-KNOWN_TURNS)
@@ -192,6 +287,7 @@ export class ChThreadHistory extends ChThreadView {
       knownTurns,
       truncateToolOutput: true,
       acknowledgeHistory: true,
+      ...(nativeFirstHistory ? { nativeFirstHistory } : {}),
     });
     const unresolved = (value: ClientThreadSnapshot) =>
       value.turnsPage.data.some(
@@ -203,6 +299,7 @@ export class ChThreadHistory extends ChThreadView {
         knownTurns: [],
         truncateToolOutput: true,
         acknowledgeHistory: true,
+        ...(nativeFirstHistory ? { nativeFirstHistory } : {}),
       });
       if (snapshot.turnsPage.data.some((turn) => turn.unchanged))
         throw new RpcError("host/history-invalid", "CH replaced a Turn it was not asked to.");
@@ -219,7 +316,10 @@ export class ChThreadHistory extends ChThreadView {
   /** First open reads only the newest five Turns. Later opens reuse this window;
    * a metadata probe avoids rereading unchanged idle history, even after cache TTL.
    */
-  refresh(force = false): Promise<void> {
+  refresh(
+    force = false,
+    realtime?: { reset: boolean; realtimeTranscriptChanged?: boolean },
+  ): Promise<void> {
     if (this.refreshing) return this.refreshing;
     const generation = this.refreshGeneration;
     const isStale = () => generation !== this.refreshGeneration;
@@ -238,6 +338,13 @@ export class ChThreadHistory extends ChThreadView {
       this.ownerSnapshot = snapshot;
       if (snapshot) {
         this.log.setProjection(WEB_HANDOFF_PROJECTION, snapshot.handoff ?? null);
+        this.log.setProjection(
+          "todos",
+          snapshot.turnPlan?.plan.map(({ step, status }) => ({
+            content: step,
+            status: status === "inProgress" ? "in_progress" : status,
+          })) ?? null,
+        );
         const readOnly = thread.canAcceptDirectInput === false;
         const allowsAttachments =
           !readOnly && !(thread.parentThreadId ?? this.thread.parentThreadId);
@@ -317,16 +424,28 @@ export class ChThreadHistory extends ChThreadView {
           "host/history-changed",
           "CH history was rewritten. Reload this page to reopen its current history.",
         );
+      await this.realtimeTimeline?.refresh(
+        this.thread.turns[0]?.id ?? descending.at(-1)?.id,
+        realtime ? realtime.reset || realtime.realtimeTranscriptChanged === true : force,
+      );
+      if (isStale()) return;
       if (!this.loaded) {
         const chronological = [...descending].reverse();
-        await this.prewarmImages?.(chronological);
+        await this.prewarmImages?.(chronological, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
-        this.update({ ...thread, turns: chronological }, snapshot?.activeTurnId);
+        this.update(
+          {
+            ...thread,
+            turns: chronological,
+            codexhostProgress: snapshot?.threadProgress,
+          },
+          snapshot?.activeTurnId,
+        );
         this.loaded = true;
       } else {
-        await this.prewarmImages?.(descending);
+        await this.prewarmImages?.(descending, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
@@ -346,6 +465,7 @@ export class ChThreadHistory extends ChThreadView {
           {
             ...thread,
             turns: nextTurns,
+            codexhostProgress: snapshot?.threadProgress,
           },
           snapshot?.activeTurnId,
         );
@@ -364,7 +484,8 @@ export class ChThreadHistory extends ChThreadView {
           },
         };
       }
-      this.commands.update(snapshot?.command, this.thread.turns);
+      this.publishRealtimeTranscript();
+      this.commands.update(snapshot, this.thread.turns);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
       if (this.refreshing === run) this.refreshing = undefined;
@@ -373,14 +494,26 @@ export class ChThreadHistory extends ChThreadView {
     return run;
   }
 
+  private publishRealtimeTranscript(): void {
+    const projection = this.realtimeTimeline?.project(
+      this.log.firstSeq,
+      this.thread.turns,
+      (turnId, type) => this.nativeBoundarySeq(turnId, type),
+      (turnId, itemId) => this.nativeItemSeq(turnId, itemId),
+    );
+    if (projection) this.log.setProjection(WEB_REALTIME_TRANSCRIPT_PROJECTION, projection);
+  }
+
   /** Warm one page once per loaded window, not once per browser subscriber. */
   async prefetchOlder(): Promise<void> {
-    if (this.prefetched) return;
-    this.prefetched = true;
+    if (this.prefetchState !== "idle") return;
+    const generation = this.refreshGeneration;
+    this.prefetchState = "pending";
     try {
       await this.loadOlder();
+      if (generation === this.refreshGeneration) this.prefetchState = "done";
     } catch (error) {
-      this.prefetched = false;
+      if (generation === this.refreshGeneration) this.prefetchState = "idle";
       throw error;
     }
   }
@@ -389,28 +522,40 @@ export class ChThreadHistory extends ChThreadView {
    * Failed requests do not advance the cursor; retry remains possible.
    */
   loadOlder(): Promise<void> {
-    this.loadingOlder ??= (async () => {
+    if (this.loadingOlder) return this.loadingOlder;
+    const generation = this.refreshGeneration;
+    const run = (async () => {
       const cursor = this.pagination.cursor;
       if (!cursor) return;
       const page = await this.page(cursor);
+      if (generation !== this.refreshGeneration) return;
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
-      this.rememberPageCursors(page.data, cursor);
       const olderTurns = [...page.data].reverse();
-      await this.prewarmImages?.(olderTurns);
+      await this.prewarmImages?.(olderTurns, threadRolloutPath(this.thread));
+      if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
+      if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();
       this.prepend(olderTurns);
+      this.publishRealtimeTranscript();
+      this.rememberPageCursors(page.data, cursor);
       this.seenCursors.add(cursor);
       this.pagination.cursor = page.nextCursor;
     })().finally(() => {
-      this.loadingOlder = undefined;
+      if (this.loadingOlder === run) this.loadingOlder = undefined;
     });
-    return this.loadingOlder;
+    this.loadingOlder = run;
+    return run;
   }
 
   /** Extend only when the requested backwards boundary reaches native history. */
   async olderPage(throughSeq: number, beforeSeq: number | undefined, maxMessages?: number) {
-    if (beforeSeq !== undefined && beforeSeq <= this.log.firstSeq) await this.loadOlder();
+    if (beforeSeq !== undefined && beforeSeq <= this.log.firstSeq) {
+      const generation = this.refreshGeneration;
+      await this.loadOlder();
+      if (generation !== this.refreshGeneration)
+        throw new RpcError("host/resync", "Host history page was superseded by a new generation");
+    }
     return this.log.page(throughSeq, beforeSeq, { ...(maxMessages ? { maxMessages } : {}) });
   }
 }

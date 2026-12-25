@@ -70,6 +70,13 @@ export interface ProjectionsBaseline {
 type Row =
   { kind: "cached"; value: unknown } | { kind: "sequenced"; value: unknown; seq: SessionSeqCursor };
 
+/**
+ * Global projections whose value can transition without advancing the durable journal `seq`
+ * (e.g. a remote history read failing and later recovering at the same tail `seq`).
+ * A fresh follow/control baseline at equal `seq` supersedes a stale value for these keys.
+ */
+const SAME_SEQ_BASELINE_KEYS: ReadonlySet<string> = new Set(["remoteHistoryError"]);
+
 /** Per-key notification channel: the bare face plus its batching notifier. */
 interface Channel {
   face: ObservableSnapshot<unknown>;
@@ -259,11 +266,13 @@ export class ProjectionValueStore {
    * @param baseline - the response's projections block.
    * @param liveKeys - follow-owned keys whose ordered openings can replace values at equal seq.
    * @param preservedKeys - keys owned by another stream, retained when absent from this baseline.
+   * @param allowSameSeqKeys - whether `SAME_SEQ_BASELINE_KEYS` may overwrite equal-seq rows.
    */
   seed(
     baseline: ProjectionsBaseline,
     liveKeys?: ReadonlySet<string>,
     preservedKeys?: ReadonlySet<string>,
+    allowSameSeqKeys = true,
   ): void {
     // Erased walk: the framework crosses the open key space; per-key typing
     // is re-established at the consumer (useProjection's map lookup).
@@ -274,8 +283,11 @@ export class ProjectionValueStore {
       this.changed(key);
     }
     for (const key of Object.keys(values)) {
-      if (liveKeys?.has(key)) this.applyLive(key, values[key], baseline.asOfSeq);
-      else this.apply(key, values[key], baseline.asOfSeq);
+      if (liveKeys?.has(key) || (allowSameSeqKeys && SAME_SEQ_BASELINE_KEYS.has(key))) {
+        this.applyLive(key, values[key], baseline.asOfSeq);
+      } else {
+        this.apply(key, values[key], baseline.asOfSeq);
+      }
     }
     for (const [key, row] of this.rows) {
       if (Object.hasOwn(values, key) || preservedKeys?.has(key)) continue;

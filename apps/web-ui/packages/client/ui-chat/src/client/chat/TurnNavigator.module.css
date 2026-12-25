@@ -3,28 +3,24 @@
   position: absolute;
   top: 0;
   right: 0;
+  bottom: 0;
   left: 0;
   /* Above transcript CodeBlock banners (z-index 6). The rail band excludes
      the composer, so its preview never needs to cross the footer. */
   z-index: 7;
-  height: 0;
   /* Query the transcript's usable width while keeping the rail full-bleed. */
   padding-inline: calc(var(--dsh-composer-side-clearance) + 16px);
-  container-type: inline-size;
+  container-type: size;
   pointer-events: none;
 }
 
-:global([data-conversation-scroll]) .slot {
-  position: sticky;
-}
-
 .frame {
-  /* The band a reader actually sees: the scrollport minus the sticky composer
-     stack covering its floor. ConversationRoot publishes both measurements on
-     the scrollport; the fallbacks carry the first paint before its observer
+  /* The band a reader actually sees: the scrollport minus the overlaid composer
+     stack covering its floor. ConversationContent publishes both measurements on
+     the scroll host; the fallbacks carry the first paint before its observer
      fires. */
   --turn-rail-band: calc(
-    var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px)
+    var(--dsh-conversation-viewport-height, 100cqh) - var(--dsh-composer-height, 152px)
   );
   --turn-preview-height: 104px;
 
@@ -40,6 +36,32 @@
   cursor: pointer;
   pointer-events: auto;
   transform: translateY(-50%);
+}
+
+/* Side Chat's slot already excludes the composer. Use a length so the scroller
+   inherits the cap without resolving a percentage against the auto-sized frame. */
+.slot[data-variant="side"] .frame {
+  --turn-rail-band: 100cqh;
+}
+
+/* Fit the existing gutter, including the 16px Side Chat inset. Keeping the
+   hit area inside it leaves links, copy controls and wide tables untouched. */
+.frame[data-compact] {
+  left: 4px;
+  width: clamp(0px, calc(var(--turn-gutter) - 4px), 22px);
+}
+
+.frame[data-compact] .mark::before,
+.frame[data-compact] .mark:focus-visible::after {
+  width: min(100%, 20px);
+}
+
+/* Retain the existing space requirement on touch screens. */
+@media (pointer: coarse) {
+  .frame[data-compact],
+  .slot[data-variant="side"] .frame {
+    display: none;
+  }
 }
 
 .frame[hidden] {

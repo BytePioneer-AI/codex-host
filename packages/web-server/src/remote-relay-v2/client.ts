@@ -1,5 +1,6 @@
 import { sign } from "node:crypto";
 import { hostname as osHostname } from "node:os";
+import type { WebRelayConnectionErrorCode } from "@codexhost/shared-contracts";
 import { WebSocket, type RawData } from "ws";
 import type { relayIdentity } from "../remote-relay/identity.ts";
 import { attachRelayV2Bridge, type RelayV2BridgeHandle } from "./bridge.ts";
@@ -12,7 +13,14 @@ import {
   sanitizeRelayHostName,
   sanitizeRelayPlatform,
 } from "./crypto.ts";
-import { buildRelayV2WsUrl, createRelayV2WsOptions, fetchRelayV2Info } from "./links.ts";
+import {
+  buildRelayV2WsUrl,
+  createRelayV2WsOptions,
+  fetchRelayV2Info,
+  RELAY_V2_NO_CERT_CODE,
+  RELAY_V2_PIN_MISMATCH_CODE,
+  type RelayV2TransportMode,
+} from "./links.ts";
 
 const CHALLENGE_TIMEOUT_MS = 10_000;
 const REGISTER_TIMEOUT_MS = 10_000;
@@ -24,21 +32,63 @@ const STANDBY_INITIAL_BACKOFF_MS = 250;
 const STANDBY_MAX_BACKOFF_MS = 10_000;
 const DEFAULT_STANDBY_POOL_SIZE = 2;
 const DEFAULT_MAX_ACTIVE_PAIRS = 32;
+const FAILURE_LOG_THROTTLE_MS = 60_000;
 
 const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_FORBIDDEN = 4403;
 const CLOSE_NOT_FOUND = 4404;
 const CLOSE_REPLACED = 4409;
 
+const TIMEOUT_ERROR_CODES = new Set([
+  "ETIMEDOUT",
+  "ESOCKETTIMEDOUT",
+  "ERR_SOCKET_CONNECTION_TIMEOUT",
+]);
+const DNS_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EAI_NONAME",
+  "EAI_FAIL",
+  "EAI_NODATA",
+  "EAI_ADDRFAMILY",
+]);
+const TLS_PIN_ERROR_CODES = new Set([RELAY_V2_PIN_MISMATCH_CODE, RELAY_V2_NO_CERT_CODE]);
+const TLS_CERT_ERROR_CODES = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_UNTRUSTED",
+  "CERT_REVOKED",
+  "CERT_SIGNATURE_FAILURE",
+  "HOSTNAME_MISMATCH",
+  "EPROTO",
+]);
+const SAFE_RAW_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+
 export type RelayV2ConnectingReason = "unreachable" | "draining";
-export type RelayV2StopReason = "unauthorized" | "replaced" | "unsupported-version";
+export type RelayV2StopReason = "unauthorized" | "banned" | "replaced" | "unsupported-version";
+
+export interface RelayV2ConnectingDetail {
+  errorCode?: WebRelayConnectionErrorCode | undefined;
+  httpStatus?: number | undefined;
+}
 
 export interface RelayV2RegisteredInfo {
   hostId: string;
   heartbeatIntervalMs: number;
+  quotaDraining?: boolean | undefined;
+  quotaExceeded?: boolean | undefined;
 }
 
 export interface ConnectRelayV2Options {
   relayUrl: string;
+  /** Optional transport-only override (e.g. `http://127.0.0.1:3085`) for co-located self-hosted relays. */
+  dialUrl?: string | undefined;
   identity: ReturnType<typeof relayIdentity>;
   accessKey?: string | undefined;
   pin?: string | undefined;
@@ -47,21 +97,46 @@ export interface ConnectRelayV2Options {
   platform?: string | undefined;
   region?: string | undefined;
   peerId?: string | undefined;
+  transport?: RelayV2TransportMode | undefined;
   localPort: () => number | undefined;
   getPskCandidates: () => readonly string[];
-  connecting(reason?: RelayV2ConnectingReason): void;
+  getRelayToken?: (() => string | undefined) | undefined;
+  connecting(reason?: RelayV2ConnectingReason, detail?: RelayV2ConnectingDetail): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
   featuresUpdated?: ((features: readonly string[]) => void) | undefined;
+  serverVersionUpdated?: ((version: string) => void) | undefined;
+  serverInfoUpdated?:
+    | ((info: {
+        version?: string | undefined;
+        remoteSelfUpdateSupported?: boolean | undefined;
+      }) => void)
+    | undefined;
+  quotaWarning?:
+    ((info: { retryAfterMs: number; reason?: string | undefined }) => void) | undefined;
+  attemptFailed?:
+    ((info: { consecutiveFailures: number; reason: RelayV2ConnectingReason }) => void) | undefined;
+  onDrained?: (() => void) | undefined;
+  handshakeTimeoutMs?: number | undefined;
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
   standbyPoolSize?: number | undefined;
+  enableStandby?: boolean | undefined;
   resumeGraceMs?: number | undefined;
   replayRingMaxBytes?: number | undefined;
 }
 
 export interface RelayV2ClientHandle {
   close(): void;
+  /**
+   * Stops accepting new client sessions on this node (closes control, standby, and pending
+   * accepts and stops reconnecting) while keeping existing active data bridges alive until they
+   * finish naturally or `close()` is called. `revokeInvalidSessions()` continues to cover them.
+   */
+  drainForCutover?(): void;
+  activeBridgeCount?(): number;
+  hasActiveTunnels?(): boolean;
+  refreshAuth?(relayToken: string): void;
   revokeInvalidSessions(): void;
 }
 
@@ -89,6 +164,52 @@ function resolveRelayHostName(override?: string): string | undefined {
   }
 }
 
+function extractRawErrorCode(error: unknown, seen = new Set<unknown>()): string | undefined {
+  if (!error || typeof error !== "object" || seen.has(error)) return undefined;
+  seen.add(error);
+  const record = error as { code?: unknown; errors?: unknown; cause?: unknown };
+  if (typeof record.code === "string" && SAFE_RAW_CODE_PATTERN.test(record.code)) {
+    return record.code;
+  }
+  if (Array.isArray(record.errors)) {
+    for (const inner of record.errors) {
+      const nested = extractRawErrorCode(inner, seen);
+      if (nested !== undefined) return nested;
+    }
+  }
+  if (record.cause !== undefined) {
+    return extractRawErrorCode(record.cause, seen);
+  }
+  return undefined;
+}
+
+export function classifyRelayV2Error(error: unknown): WebRelayConnectionErrorCode {
+  const code = extractRawErrorCode(error);
+  if (code !== undefined) {
+    if (TIMEOUT_ERROR_CODES.has(code)) return "timeout";
+    if (code === "ECONNREFUSED") return "refused";
+    if (DNS_ERROR_CODES.has(code)) return "dns";
+    if (TLS_PIN_ERROR_CODES.has(code)) return "tls-pin";
+    if (
+      TLS_CERT_ERROR_CODES.has(code) ||
+      code.startsWith("ERR_TLS_") ||
+      code.startsWith("ERR_SSL_") ||
+      code.startsWith("SSL_")
+    ) {
+      return "tls-cert";
+    }
+  }
+  return "network";
+}
+
+function formatSanitizedRelayOrigin(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return "<invalid-relay-url>";
+  }
+}
+
 /**
  * Connects this computer to a Relay v2 server (`/v2/host`), authenticates with its Ed25519
  * identity, maintains pre-warmed `/v2/standby/{hostId}` sockets when supported, accepts paired
@@ -96,7 +217,11 @@ function resolveRelayHostName(override?: string): string | undefined {
  * resumptions (`0x04 ResumeHello`), and bridges each authenticated session locally.
  */
 export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHandle {
-  const hostWsUrl = buildRelayV2WsUrl(options.relayUrl, "/v2/host");
+  const transportUrl = options.dialUrl ?? options.relayUrl;
+  const hostWsUrl = buildRelayV2WsUrl(transportUrl, "/v2/host");
+  const relayOrigin = formatSanitizedRelayOrigin(transportUrl);
+  const challengeTimeoutMs = options.handshakeTimeoutMs ?? CHALLENGE_TIMEOUT_MS;
+  const registerTimeoutMs = options.handshakeTimeoutMs ?? REGISTER_TIMEOUT_MS;
   const resolvedHostName = resolveRelayHostName(options.hostName);
   const resolvedPlatform = sanitizeRelayPlatform(options.platform ?? process.platform);
   const maxActivePairs = options.maxActivePairs ?? DEFAULT_MAX_ACTIVE_PAIRS;
@@ -106,14 +231,41 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
   const standbySockets = new Set<WebSocket>();
 
   let closed = false;
+  let drainingForCutover = false;
   let backoff = INITIAL_BACKOFF_MS;
+  let consecutiveFailures = 0;
   let retryTimer: NodeJS.Timeout | undefined;
   let disposeAttempt: (() => void) | undefined;
   let controlGeneration = 0;
+  let sendRefreshAuth: ((relayToken: string) => void) | undefined;
   let standbyEnabled = false;
   let standbyTarget = 0;
   let standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
   let standbyRetryTimer: NodeJS.Timeout | undefined;
+  let lastLoggedFailure: { signature: string; at: number } | undefined;
+
+  const logConnectionFailure = (detail: RelayV2ConnectingDetail, rawCode?: string): void => {
+    const errorCode = detail.errorCode ?? "network";
+    const codeTag =
+      detail.httpStatus !== undefined
+        ? `http=${String(detail.httpStatus)}`
+        : rawCode !== undefined
+          ? `code=${rawCode}`
+          : undefined;
+    const signature = `${errorCode}|${codeTag ?? ""}`;
+    const now = Date.now();
+    if (
+      lastLoggedFailure !== undefined &&
+      lastLoggedFailure.signature === signature &&
+      now - lastLoggedFailure.at < FAILURE_LOG_THROTTLE_MS
+    ) {
+      return;
+    }
+    lastLoggedFailure = { signature, at: now };
+    console.warn(
+      `[relay-v2] connection to ${relayOrigin} failed (${errorCode}${codeTag ? `, ${codeTag}` : ""}); retrying`,
+    );
+  };
 
   const attachedBridgeCount = (): number => {
     let count = 0;
@@ -317,6 +469,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           if (bridgesBySessionId.get(tunnelSessionId) === bridge) {
             bridgesBySessionId.delete(tunnelSessionId);
           }
+          if (drainingForCutover && activeBridges.size === 0) {
+            options.onDrained?.();
+          }
         },
       });
       activeBridges.add(bridge);
@@ -350,7 +505,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     if (attachedBridgeCount() + pendingAccepts.size + standbySockets.size >= maxActivePairs) return;
 
     const standbyUrl = buildRelayV2WsUrl(
-      options.relayUrl,
+      transportUrl,
       `/v2/standby/${encodeURIComponent(options.identity.id)}`,
     );
     const ws = new WebSocket(
@@ -358,6 +513,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(standbyUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
     standbySockets.add(ws);
@@ -480,7 +636,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     if (attachedBridgeCount() + pendingAccepts.size >= maxActivePairs) return;
 
     const acceptUrl = buildRelayV2WsUrl(
-      options.relayUrl,
+      transportUrl,
       `/v2/accept/${encodeURIComponent(options.identity.id)}/${encodeURIComponent(pairToken)}`,
     );
     const acceptWs = new WebSocket(
@@ -488,14 +644,18 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(acceptUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
     attachHandshakeHandler(acceptWs);
   };
 
-  const attempt = (connectingReason?: RelayV2ConnectingReason): void => {
+  const attempt = (
+    connectingReason?: RelayV2ConnectingReason,
+    connectingDetail?: RelayV2ConnectingDetail,
+  ): void => {
     if (closed) return;
-    options.connecting(connectingReason);
+    options.connecting(connectingReason, connectingDetail);
 
     let finished = false;
     let registered = false;
@@ -511,6 +671,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(hostWsUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
 
@@ -528,14 +689,18 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     const resetHeartbeat = (): void => {
       if (heartbeatTimer !== undefined) clearTimeout(heartbeatTimer);
       heartbeatTimer = setTimeout(() => {
-        ws.terminate();
+        finish(undefined, { errorCode: "timeout" }, "heartbeat-timeout");
       }, heartbeatTimeoutMs);
       heartbeatTimer.unref();
     };
 
-    const scheduleReconnect = (reason: RelayV2ConnectingReason, explicitDelayMs?: number): void => {
+    const scheduleReconnect = (
+      reason: RelayV2ConnectingReason,
+      explicitDelayMs?: number,
+      detail?: RelayV2ConnectingDetail,
+    ): void => {
       if (closed) return;
-      options.connecting(reason);
+      options.connecting(reason, detail);
       const delayMs =
         explicitDelayMs !== undefined
           ? Math.max(50, Math.min(explicitDelayMs, MAX_BACKOFF_MS))
@@ -545,7 +710,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       }
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
-        attempt(reason);
+        attempt(reason, detail);
       }, delayMs);
       retryTimer.unref();
     };
@@ -553,9 +718,16 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     const attemptGeneration = ++controlGeneration;
     clearStandbyPool();
 
-    const finish = (stopReason?: RelayV2StopReason): void => {
+    const finish = (
+      stopReason?: RelayV2StopReason,
+      failureDetail?: RelayV2ConnectingDetail,
+      rawCode?: string,
+    ): void => {
       if (finished) return;
       finished = true;
+      if (attemptGeneration === controlGeneration) {
+        sendRefreshAuth = undefined;
+      }
       clearTimers();
       if (attemptGeneration === controlGeneration) {
         clearStandbyPool();
@@ -568,21 +740,31 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         options.stopped(stopReason);
         return;
       }
+      consecutiveFailures += 1;
+      const failReason: RelayV2ConnectingReason = draining ? "draining" : "unreachable";
+      options.attemptFailed?.({ consecutiveFailures, reason: failReason });
+      if (closed) return;
       if (draining) {
         scheduleReconnect("draining", drainDelayMs);
         return;
       }
-      scheduleReconnect("unreachable");
+      const detail: RelayV2ConnectingDetail = failureDetail ?? { errorCode: "network" };
+      logConnectionFailure(detail, rawCode);
+      scheduleReconnect("unreachable", undefined, detail);
     };
 
     disposeAttempt = () => {
       finished = true;
+      sendRefreshAuth = undefined;
       clearTimers();
       clearStandbyPool();
       ws.terminate();
     };
 
-    handshakeTimer = setTimeout(() => finish(), CHALLENGE_TIMEOUT_MS);
+    handshakeTimer = setTimeout(
+      () => finish(undefined, { errorCode: "timeout" }, "challenge-timeout"),
+      challengeTimeoutMs,
+    );
     handshakeTimer.unref();
 
     ws.once("open", () => {
@@ -601,8 +783,27 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     });
 
     ws.once("unexpected-response", (_request, response) => {
+      const statusCode = response.statusCode;
       response.destroy();
-      finish(response.statusCode === 404 ? "unsupported-version" : undefined);
+      if (statusCode === 404) {
+        finish("unsupported-version");
+        return;
+      }
+      const httpStatus =
+        typeof statusCode === "number" &&
+        Number.isInteger(statusCode) &&
+        statusCode >= 100 &&
+        statusCode <= 599
+          ? statusCode
+          : undefined;
+      finish(
+        undefined,
+        {
+          errorCode: "http-status",
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+        },
+        httpStatus !== undefined ? `HTTP_${String(httpStatus)}` : "unexpected-response",
+      );
     });
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
@@ -628,7 +829,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         }
         challenged = true;
         if (handshakeTimer !== undefined) clearTimeout(handshakeTimer);
-        handshakeTimer = setTimeout(() => finish(), REGISTER_TIMEOUT_MS);
+        handshakeTimer = setTimeout(
+          () => finish(undefined, { errorCode: "timeout" }, "register-timeout"),
+          registerTimeoutMs,
+        );
         handshakeTimer.unref();
 
         const hostId = options.identity.id;
@@ -647,13 +851,22 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         };
         if (options.accessKey) payload.accessKey = options.accessKey;
         if (options.region) payload.region = options.region;
+        const relayToken = options.getRelayToken?.();
+        if (relayToken) payload.relayToken = relayToken;
         ws.send(JSON.stringify(payload));
         return;
       }
 
       if (type === "registered" && challenged && !registered) {
         registered = true;
+        sendRefreshAuth = (nextRelayToken: string) => {
+          if (!finished && !closed && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "refresh_auth", relayToken: nextRelayToken }));
+          }
+        };
         backoff = INITIAL_BACKOFF_MS;
+        consecutiveFailures = 0;
+        lastLoggedFailure = undefined;
         if (handshakeTimer !== undefined) {
           clearTimeout(handshakeTimer);
           handshakeTimer = undefined;
@@ -674,14 +887,44 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           typeof rawStandbyCap === "number" && Number.isInteger(rawStandbyCap) && rawStandbyCap > 0
             ? Math.min(2, rawStandbyCap)
             : undefined;
-        options.registered({ hostId: registeredHostId, heartbeatIntervalMs });
+        const quotaDraining = message.quotaDraining === true;
+        const quotaExceeded = message.quotaExceeded === true;
+        options.registered({
+          hostId: registeredHostId,
+          heartbeatIntervalMs,
+          ...(quotaDraining ? { quotaDraining: true } : {}),
+          ...(quotaExceeded ? { quotaExceeded: true } : {}),
+        });
 
-        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
-        void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
+        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link")
+        // and the self-hosted server version without adding extra HTTP requests.
+        const standbyDisabled = options.enableStandby === false || options.standbyPoolSize === 0;
+        if (
+          options.featuresUpdated === undefined &&
+          options.serverVersionUpdated === undefined &&
+          options.serverInfoUpdated === undefined &&
+          standbyDisabled
+        ) {
+          return;
+        }
+        void fetchRelayV2Info(transportUrl, {
+          pin: options.pin,
+          transport: options.transport,
+        }).then((info) => {
           if (closed || finished || attemptGeneration !== controlGeneration) return;
           if (info?.features) {
             options.featuresUpdated?.(info.features);
           }
+          if (info?.version) {
+            options.serverVersionUpdated?.(info.version);
+          }
+          if (info !== undefined) {
+            options.serverInfoUpdated?.({
+              version: info.version,
+              remoteSelfUpdateSupported: info.remoteSelfUpdateSupported,
+            });
+          }
+          if (quotaDraining || quotaExceeded || standbyDisabled) return;
           if (!info?.features.includes("standby-pool")) return;
           const desired = options.standbyPoolSize ?? serverStandbyCap ?? DEFAULT_STANDBY_POOL_SIZE;
           if (desired <= 0) return;
@@ -707,6 +950,17 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         return;
       }
 
+      if (type === "quota_warning") {
+        const rawRetry = message.retryAfterMs;
+        const retryAfterMs =
+          typeof rawRetry === "number" && Number.isFinite(rawRetry) && rawRetry >= 0
+            ? rawRetry
+            : 60_000;
+        const reason = typeof message.reason === "string" ? message.reason : undefined;
+        options.quotaWarning?.({ retryAfterMs, ...(reason ? { reason } : {}) });
+        return;
+      }
+
       if (type === "drain") {
         const rawRetry = message.retryAfterMs;
         drainDelayMs =
@@ -728,37 +982,64 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         finish("unauthorized");
         return;
       }
+      if (code === CLOSE_FORBIDDEN) {
+        finish("banned");
+        return;
+      }
       if (code === CLOSE_REPLACED) {
         finish("replaced");
         return;
       }
-      finish();
+      finish(undefined, { errorCode: "network" }, `close:${String(code)}`);
     });
 
-    ws.on("error", () => {
-      finish();
+    ws.on("error", (error) => {
+      finish(undefined, { errorCode: classifyRelayV2Error(error) }, extractRawErrorCode(error));
     });
   };
 
   attempt();
 
+  const stopControlAndNewSessions = (): void => {
+    controlGeneration += 1;
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    clearStandbyPool();
+    disposeAttempt?.();
+    disposeAttempt = undefined;
+    for (const acceptWs of [...pendingAccepts]) acceptWs.terminate();
+    pendingAccepts.clear();
+  };
+
   return {
     close(): void {
-      if (closed) return;
       closed = true;
-      controlGeneration += 1;
-      if (retryTimer !== undefined) {
-        clearTimeout(retryTimer);
-        retryTimer = undefined;
-      }
-      clearStandbyPool();
-      disposeAttempt?.();
-      disposeAttempt = undefined;
-      for (const acceptWs of [...pendingAccepts]) acceptWs.terminate();
-      pendingAccepts.clear();
+      drainingForCutover = false;
+      stopControlAndNewSessions();
       for (const bridge of [...activeBridges]) bridge.close(1001, "host closing");
       activeBridges.clear();
       bridgesBySessionId.clear();
+    },
+    drainForCutover(): void {
+      if (closed) return;
+      closed = true;
+      drainingForCutover = true;
+      stopControlAndNewSessions();
+      if (activeBridges.size === 0) {
+        options.onDrained?.();
+      }
+    },
+    activeBridgeCount(): number {
+      return activeBridges.size;
+    },
+    hasActiveTunnels(): boolean {
+      return activeBridges.size > 0 || pendingAccepts.size > 0;
+    },
+    refreshAuth(relayToken: string): void {
+      if (closed || drainingForCutover) return;
+      sendRefreshAuth?.(relayToken);
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));
@@ -770,6 +1051,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             bridgesBySessionId.delete(bridge.tunnelSessionId);
           }
         }
+      }
+      if (drainingForCutover && activeBridges.size === 0) {
+        options.onDrained?.();
       }
     },
   };

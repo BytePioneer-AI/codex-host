@@ -5,22 +5,30 @@
 import {
   encodeHarnessPluginRoute,
   harnessModelRefFromKey,
+  harnessPermissionModeIdSchema,
   harnessPluginRouteSchema,
+  harnessThinkingOptionIdSchema,
   officialCodexModelSelection,
   type HarnessModelRef,
+  type HarnessPermissionModeId,
   type RelatedSideChatContextMode,
   type RelatedSideChatQuote,
   type ThreadOwnership,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChItem, ChThread, ChTurn } from "./ch-thread-view.ts";
+import type { RelatedSideChatImage } from "@codexhost/shared-contracts";
 import { isRecord, nonEmptyString } from "./collab-tool-normalize.ts";
 import { readSafeRelatedHistoryPage } from "./related-threads-history.ts";
 import { RpcError } from "./transport.ts";
+import type { WebImages } from "./web-images.ts";
 
-const MAX_SUMMARY_TURNS = 6;
-const MAX_SUMMARY_CHARS = 6_000;
-const MAX_TURN_SNIPPET_CHARS = 900;
+const SIDE_CHAT_PERMISSION_INHERIT_TIMEOUT_MS = 2_000;
+const MAX_SUMMARY_TURNS = 10;
+const MAX_SUMMARY_CHARS = 16_000;
+const MAX_TURN_SNIPPET_CHARS = 2_400;
+const USER_TRUNCATED_MARKER = "\n[...truncated]";
+const ASSISTANT_TRUNCATED_MARKER = "[...earlier output truncated]\n";
 
 export const SIDE_CHAT_BOUNDARY_NOTE =
   "You are replying in a private Side Chat attached to the main conversation. " +
@@ -74,24 +82,46 @@ function extractTextFromUserContent(content: unknown): string {
   return parts.join("\n").trim();
 }
 
+function clipHead(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const budget = Math.max(0, maxChars - USER_TRUNCATED_MARKER.length);
+  const sliced = value.slice(0, budget).replace(/[\ud800-\udbff]$/u, "");
+  return `${sliced.trimEnd()}${USER_TRUNCATED_MARKER}`;
+}
+
+function clipTail(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const budget = Math.max(0, maxChars - ASSISTANT_TRUNCATED_MARKER.length);
+  const sliced = value.slice(value.length - budget).replace(/^[\udc00-\udfff]/u, "");
+  return `${ASSISTANT_TRUNCATED_MARKER}${sliced.trimStart()}`;
+}
+
 function extractTurnExcerpt(turn: ChTurn): { user?: string; assistant?: string } {
   const userParts: string[] = [];
-  const assistantParts: string[] = [];
+  const assistantAllParts: string[] = [];
+  const assistantFinalParts: string[] = [];
   for (const item of (turn.items ?? []) as ChItem[]) {
     if (item.type === "userMessage") {
       const text = extractTextFromUserContent(item.content);
       if (text) userParts.push(text);
     } else if (item.type === "agentMessage") {
       const text = String(item.codexhostNativeText ?? item.text ?? "").trim();
-      if (text) assistantParts.push(text);
+      if (!text) continue;
+      assistantAllParts.push(text);
+      if (item.phase === "final" || item.phase === "final_answer") {
+        assistantFinalParts.push(text);
+      }
     }
   }
-  const clip = (value: string) =>
-    value.length > MAX_TURN_SNIPPET_CHARS
-      ? `${value.slice(0, MAX_TURN_SNIPPET_CHARS - 1).trimEnd()}…`
-      : value;
-  const user = userParts.length > 0 ? clip(userParts.join("\n")) : undefined;
-  const assistant = assistantParts.length > 0 ? clip(assistantParts.join("\n")) : undefined;
+  const user =
+    userParts.length > 0 ? clipHead(userParts.join("\n"), MAX_TURN_SNIPPET_CHARS) : undefined;
+  const assistantRaw =
+    assistantFinalParts.length > 0
+      ? assistantFinalParts.at(-1)
+      : assistantAllParts.length > 0
+        ? assistantAllParts.join("\n")
+        : undefined;
+  const assistant = assistantRaw ? clipTail(assistantRaw, MAX_TURN_SNIPPET_CHARS) : undefined;
   return { ...(user ? { user } : {}), ...(assistant ? { assistant } : {}) };
 }
 
@@ -105,62 +135,117 @@ export async function buildParentSideChatContext(
   parentOwner: ThreadOwnership,
 ): Promise<{ text: string; turnCount: number }> {
   let completedTurnsDesc: ChTurn[] = [];
+  let inProgressTurnCount = 0;
+  let totalCompletedTurns: number | undefined;
+  let hasMorePages = false;
   try {
     if (parentOwner.owner === "codex" && parentThread.historyMode === "legacy") {
       const full = await host.request<{ thread?: ChThread }>("thread/read", {
         threadId: parentThread.id,
         includeTurns: true,
       });
-      completedTurnsDesc = (full.thread?.turns ?? [])
-        .filter((turn) => turn.status === "completed")
-        .slice(-MAX_SUMMARY_TURNS)
-        .reverse();
+      const turns = full.thread?.turns ?? [];
+      inProgressTurnCount = turns.filter(
+        (turn) => turn.status === "inProgress" || turn.status === "running",
+      ).length;
+      const completed = turns.filter((turn) => turn.status === "completed");
+      totalCompletedTurns = completed.length;
+      completedTurnsDesc = completed.slice(-MAX_SUMMARY_TURNS).reverse();
     } else {
-      const page = await host.request<{ data?: ChTurn[] }>("thread/turns/list", {
-        threadId: parentThread.id,
-        cursor: null,
-        limit: MAX_SUMMARY_TURNS * 2,
-        sortDirection: "desc",
-        itemsView: "full",
-      });
-      completedTurnsDesc = (page.data ?? [])
-        .filter((turn) => turn.status === "completed")
-        .slice(0, MAX_SUMMARY_TURNS);
+      const page = await host.request<{ data?: ChTurn[]; nextCursor?: string | null }>(
+        "thread/turns/list",
+        {
+          threadId: parentThread.id,
+          cursor: null,
+          limit: MAX_SUMMARY_TURNS * 2,
+          sortDirection: "desc",
+          itemsView: "full",
+        },
+      );
+      const turns = page.data ?? [];
+      inProgressTurnCount = turns.filter(
+        (turn) => turn.status === "inProgress" || turn.status === "running",
+      ).length;
+      completedTurnsDesc = turns.filter((turn) => turn.status === "completed");
+      hasMorePages = Boolean(page.nextCursor);
     }
   } catch {
     completedTurnsDesc = [];
+    inProgressTurnCount = 0;
+    totalCompletedTurns = undefined;
+    hasMorePages = false;
   }
 
   const sectionsNewestFirst: string[] = [];
   let totalChars = 0;
   let includedTurns = 0;
+  let omittedByLimitOrBudget = false;
+  let skippedEmptyCompletedTurns = 0;
   for (const turn of completedTurnsDesc) {
+    if (includedTurns >= MAX_SUMMARY_TURNS) {
+      omittedByLimitOrBudget = true;
+      break;
+    }
     const excerpt = extractTurnExcerpt(turn);
-    if (!excerpt.user && !excerpt.assistant) continue;
+    if (!excerpt.user && !excerpt.assistant) {
+      skippedEmptyCompletedTurns += 1;
+      continue;
+    }
     const lines: string[] = [];
     if (excerpt.user) lines.push(`User: ${excerpt.user}`);
     if (excerpt.assistant) lines.push(`Assistant: ${excerpt.assistant}`);
     const block = lines.join("\n");
-    if (totalChars + block.length > MAX_SUMMARY_CHARS && sectionsNewestFirst.length > 0) break;
+    if (totalChars + block.length > MAX_SUMMARY_CHARS && sectionsNewestFirst.length > 0) {
+      omittedByLimitOrBudget = true;
+      break;
+    }
     sectionsNewestFirst.push(block);
     totalChars += block.length;
     includedTurns += 1;
   }
   const sections = sectionsNewestFirst.reverse();
+  const hasConfirmedOmittedCompleted =
+    omittedByLimitOrBudget ||
+    skippedEmptyCompletedTurns > 0 ||
+    (totalCompletedTurns !== undefined && totalCompletedTurns > includedTurns);
 
   const headerLines = [
     "<side_chat_context>",
     SIDE_CHAT_BOUNDARY_NOTE,
+    `Main thread: thread://${parentThread.id}`,
     ...(nonEmptyString(parentThread.name)
       ? [`Main thread title: ${nonEmptyString(parentThread.name)}`]
       : []),
     ...(parentThread.cwd ? [`Workspace: ${parentThread.cwd}`] : []),
   ];
-  if (sections.length > 0) {
+  if (inProgressTurnCount > 0) {
+    const label = inProgressTurnCount === 1 ? "turn" : "turns";
     headerLines.push(
-      `Recent main conversation turns (${String(includedTurns)}):`,
-      "",
-      sections.join("\n\n---\n\n"),
+      `Main thread status: ${String(inProgressTurnCount)} ${label} in progress (omitted from snapshot).`,
+    );
+  }
+  if (sections.length > 0) {
+    let turnsHeading = `Recent main conversation turns (${String(includedTurns)}):`;
+    if (totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted) {
+      turnsHeading = `Recent main conversation turns (${String(includedTurns)} of ${String(totalCompletedTurns)} completed; earlier turns omitted):`;
+    } else if (hasConfirmedOmittedCompleted) {
+      turnsHeading = `Recent main conversation turns (${String(includedTurns)}; earlier completed turns omitted):`;
+    } else if (hasMorePages) {
+      turnsHeading = `Recent main conversation turns (${String(includedTurns)}; earlier turns not read):`;
+    }
+    headerLines.push(turnsHeading, "", sections.join("\n\n---\n\n"));
+  } else if (totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted) {
+    const label = totalCompletedTurns === 1 ? "turn" : "turns";
+    headerLines.push(
+      `Main thread history: ${String(totalCompletedTurns)} completed ${label} omitted (no extractable text excerpts).`,
+    );
+  } else if (hasConfirmedOmittedCompleted) {
+    headerLines.push(
+      "Main thread history: earlier completed turns omitted (no extractable text excerpts).",
+    );
+  } else if (hasMorePages) {
+    headerLines.push(
+      "Main thread history: earlier turns not read (no extractable text excerpts in recent page).",
     );
   }
   headerLines.push("</side_chat_context>");
@@ -176,6 +261,7 @@ export function composeSideChatPrompt(
     .map((quote) => ({
       text: quote.text.trim(),
       source: quote.source?.trim() || undefined,
+      annotation: quote.annotation?.trim() || undefined,
     }))
     .filter((quote) => quote.text.length > 0);
   const body = rawText.trim();
@@ -186,7 +272,8 @@ export function composeSideChatPrompt(
       .split(/\r?\n/u)
       .map((line) => (line.length > 0 ? `> ${line}` : ">"))
       .join("\n");
-    return quote.source ? `> **${quote.source}**\n${quotedLines}` : quotedLines;
+    const block = quote.source ? `> **${quote.source}**\n${quotedLines}` : quotedLines;
+    return quote.annotation ? `${block}\n\nComment: ${quote.annotation}` : block;
   });
   return body.length > 0
     ? `${formattedQuotes.join("\n\n")}\n\n${body}`
@@ -217,6 +304,14 @@ async function injectSideChatContext(
   }
 }
 
+function sideChatThinking(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const parsed = harnessThinkingOptionIdSchema.safeParse(value);
+  if (!parsed.success)
+    throw new RpcError("related-thread/invalid-request", "Invalid Thinking option.");
+  return parsed.data;
+}
+
 async function applySideChatModelSelection(
   host: ChHostClient,
   threadId: string,
@@ -237,10 +332,74 @@ async function applySideChatModelSelection(
   }
 }
 
+function harnessModesOf(inspection: unknown): Array<{ id: string; dangerous: boolean }> {
+  if (!isRecord(inspection) || inspection.status !== "ready") return [];
+  const modes = isRecord(inspection.permissionModes) ? inspection.permissionModes.modes : undefined;
+  if (!Array.isArray(modes)) return [];
+  return modes.flatMap((entry) => {
+    const id = isRecord(entry) ? nonEmptyString(entry.id) : undefined;
+    return id ? [{ id, dangerous: isRecord(entry) && entry.dangerous === true }] : [];
+  });
+}
+
+/**
+ * Permission mode IDs are Harness-specific; only carry the source's dangerous bypass intent to a
+ * target-advertised mode instead of copying raw IDs or mapping complex modes like plan/acceptEdits.
+ */
+async function inheritedSideChatPermissionMode(input: {
+  host: ChHostClient;
+  parentThread: ChThread;
+  parentHarnessId: string;
+  targetHarnessId: string;
+}): Promise<HarnessPermissionModeId | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = async (): Promise<HarnessPermissionModeId | undefined> => {
+    const inspectHarness = async (harnessId: string) =>
+      harnessModesOf(
+        await input.host.request("codexhost/harness/inspect", {
+          harnessId,
+          ...(input.parentThread.cwd ? { cwd: input.parentThread.cwd } : {}),
+        }),
+      );
+    const threadInspection = await input.host.request<unknown>("codexhost/thread/inspect", {
+      threadId: input.parentThread.id,
+    });
+    const parentModeId = isRecord(threadInspection)
+      ? nonEmptyString(threadInspection.effectivePermissionModeId)
+      : undefined;
+    if (!parentModeId) return undefined;
+    const parentModes = await inspectHarness(input.parentHarnessId);
+    if (!parentModes.some((mode) => mode.id === parentModeId && mode.dangerous)) return undefined;
+    const targetModes = (await inspectHarness(input.targetHarnessId)).filter(
+      (mode) => mode.dangerous,
+    );
+    // bypassPermissions can still prompt on HIGH/CRITICAL actions; prefer fullAccess where offered.
+    const chosen =
+      (targetModes.some((mode) => mode.id === parentModeId) ? parentModeId : undefined) ??
+      targetModes.find((mode) => mode.id !== "bypassPermissions")?.id ??
+      targetModes[0]?.id;
+    const parsed = harnessPermissionModeIdSchema.safeParse(chosen);
+    return parsed.success ? parsed.data : undefined;
+  };
+  try {
+    return await Promise.race([
+      check(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), SIDE_CHAT_PERMISSION_INHERIT_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function startAttachedExternalSideChat(input: {
   host: ChHostClient;
   parentThread: ChThread;
   parentOwner: ThreadOwnership;
+  parentHarnessId: string;
   targetHarnessId: string;
   modelRef?: HarnessModelRef;
   reasoningEffort?: string;
@@ -260,9 +419,17 @@ async function startAttachedExternalSideChat(input: {
     );
   }
   const summary = await buildParentSideChatContext(host, parentThread, parentOwner);
+  const permissionModeId = await inheritedSideChatPermissionMode({
+    host,
+    parentThread,
+    parentHarnessId: input.parentHarnessId,
+    targetHarnessId,
+  });
   const started = await host.request<{ thread?: ChThread }>("thread/start", {
     cwd: parentThread.cwd,
-    model: encodeHarnessPluginRoute(route.data),
+    model: encodeHarnessPluginRoute(
+      permissionModeId ? { ...route.data, permissionModeId } : route.data,
+    ),
     ephemeral: false,
     historyMode: "paginated",
     attachedToThreadId: parentThread.id,
@@ -320,7 +487,10 @@ export async function createAttachedSideChat(input: {
   const { host, parentThread, parentOwner, parentHarnessId } = input;
   const targetHarnessId = nonEmptyString(input.harnessId) ?? parentHarnessId;
   const modelRef = parseOptionalModelRef(input.model);
-  const reasoningEffort = nonEmptyString(input.reasoningEffort);
+  const reasoningEffort =
+    targetHarnessId === "codex"
+      ? nonEmptyString(input.reasoningEffort)
+      : sideChatThinking(input.reasoningEffort);
   const title = nonEmptyString(input.title);
 
   if (targetHarnessId === parentHarnessId) {
@@ -372,6 +542,7 @@ export async function createAttachedSideChat(input: {
         host,
         parentThread,
         parentOwner,
+        parentHarnessId,
         targetHarnessId,
         ...(modelRef ? { modelRef } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -441,6 +612,7 @@ export async function createAttachedSideChat(input: {
     host,
     parentThread,
     parentOwner,
+    parentHarnessId,
     targetHarnessId,
     ...(modelRef ? { modelRef } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -450,12 +622,19 @@ export async function createAttachedSideChat(input: {
   });
 }
 
-/** Send one user message (plus optional quotes & model switch) to a verified attached Side Chat. */
+/**
+ * Send one user message (plus optional quotes, inline images & model switch) to a verified
+ * attached Side Chat. Images pass through the main conversation's image gate, which validates the
+ * batch, saves the bytes, and leaves only their path references in the Turn text.
+ */
 export async function sendAttachedSideChatMessage(input: {
   host: ChHostClient;
+  owner?: ThreadOwnership["owner"];
   thread: ChThread;
   text: string;
   quotes?: readonly RelatedSideChatQuote[];
+  images?: readonly RelatedSideChatImage[];
+  webImages?: Pick<WebImages, "prepare">;
   model?: string;
   reasoningEffort?: string;
   requestId?: string;
@@ -467,17 +646,42 @@ export async function sendAttachedSideChatMessage(input: {
     );
   }
   const composedText = composeSideChatPrompt(input.text, input.quotes);
-  if (!composedText) {
+  const images = input.images ?? [];
+  if (!composedText && images.length === 0) {
     throw new RpcError("related-thread/invalid-request", "Side Chat message cannot be empty.");
   }
+  let prompt: ReadonlyArray<{ type: "text"; text: string }> = [
+    { type: "text", text: composedText },
+  ];
+  if (images.length > 0) {
+    if (!input.webImages) {
+      throw new RpcError(
+        "session/attachment-invalid",
+        "This Web connection does not store Side Chat images.",
+        { reason: "ATTACHMENTS_UNAVAILABLE" },
+      );
+    }
+    // Validate and save every image before any model switch or Turn reaches the Host.
+    prompt = input.webImages.prepare([
+      ...prompt,
+      ...images.map((image) => ({
+        type: "image" as const,
+        data: image.data,
+        mediaType: image.mediaType,
+      })),
+    ]);
+  }
   const modelRef = parseOptionalModelRef(input.model);
-  const reasoningEffort = nonEmptyString(input.reasoningEffort);
+  const reasoningEffort =
+    input.owner === "codex"
+      ? nonEmptyString(input.reasoningEffort)
+      : sideChatThinking(input.reasoningEffort);
   if (modelRef || reasoningEffort) {
     await applySideChatModelSelection(input.host, input.thread.id, modelRef, reasoningEffort);
   }
   const startedRaw = await input.host.request("turn/start", {
     threadId: input.thread.id,
-    input: [{ type: "text", text: composedText, text_elements: [] }],
+    input: prompt.map((part) => ({ type: "text", text: part.text, text_elements: [] })),
     ...(input.requestId ? { clientUserMessageId: input.requestId } : {}),
   });
   let turnId: string | undefined;

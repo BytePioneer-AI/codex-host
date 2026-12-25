@@ -1377,6 +1377,7 @@ function StrictSessionEntry({
   hasHookContext,
   onEntryError,
   only,
+  exclude,
   showDefaultFallback,
   locale,
 }: {
@@ -1388,6 +1389,7 @@ function StrictSessionEntry({
   hasHookContext: boolean;
   onEntryError: (error: unknown) => void;
   only?: string | undefined;
+  exclude?: string | undefined;
   showDefaultFallback?: boolean | undefined;
   locale?: LocaleFace | undefined;
 }) {
@@ -1399,7 +1401,7 @@ function StrictSessionEntry({
   }
   const scopedBinding = binding as ScopedStandardSourceBinding;
   const generationKey = sessionGenerationKeyOf(scopedBinding);
-  const resetKey = `${scopedBinding.key}:${generationKey}:${only ?? ""}`;
+  const resetKey = `${scopedBinding.key}:${generationKey}:${only ?? ""}:${exclude ?? ""}`;
   // Per-session remount rides this key; per-entry remount rides the outer
   // element's entry-identity key (the outlet's guarded() call).
   return (
@@ -1489,7 +1491,7 @@ function renderOutletContent(
   const slotInjected = cachedSlotInject(spec.inject);
 
   const isRecoverableMainSlot = RECOVERABLE_MAIN_SLOTS.has(slotKey);
-  const baseResetKey = `${scopeBinding.key ?? ""}:${opts?.only ?? ""}`;
+  const baseResetKey = `${scopeBinding.key ?? ""}:${opts?.only ?? ""}:${opts?.exclude ?? ""}`;
 
   // The boundary must wrap the Entry ELEMENT, not live inside it: inject
   // factories and kit synthesis run in the Entry body and must land in the
@@ -1515,6 +1517,7 @@ function renderOutletContent(
         hasHookContext={hasHookContext}
         onEntryError={onEntryError}
         only={opts?.only}
+        exclude={opts?.exclude}
         showDefaultFallback={isRecoverableMainSlot}
         locale={host.locale}
         key={key}
@@ -1622,6 +1625,7 @@ function renderOutletContent(
   }
   let list = [...rows].sort((a, b) => a.order - b.order);
   if (opts?.only !== undefined) list = list.filter((item) => item.id === opts.only);
+  if (opts?.exclude !== undefined) list = list.filter((item) => item.id !== opts.exclude);
   if (list.length === 0) return <>{opts?.fallback ?? null}</>;
   // Winner rows key by entry identity (see entryKeyOf); dry-cell rows key by
   // id — the disjoint prefixes keep the two namespaces from colliding.
@@ -1666,12 +1670,20 @@ function RootOutlet({ ownerProps }: { ownerProps: object }) {
   useLocaleRevision(host.locale);
   const entry = host.entriesOfSlot("root")[0];
   if (!entry) {
-    // Registrations exist but every one abdicated: the shadowing collapse ran
-    // dry, so the crash face replaces the tree (registered-but-broken is a
-    // crash, not the boot-order assembly failure below).
-    if (host.entriesOf("root").length > 0) return <div data-slot-error="root" />;
+    // Registrations exist but every one abdicated: keep a visible root recovery
+    // card instead of degrading to an empty white viewport.
+    if (host.entriesOf("root").length > 0) {
+      return <SlotErrorFallbackCard slotKey="root" locale={host.locale} />;
+    }
     throw new SlotAssemblyError("renderSlot('root') before any 'root' registration (boot order)");
   }
+  // `entriesOfSlot` returns only the shadowing winner for single slots, so count
+  // live, non-abdicated registrations on `entriesOf` to know whether another survivor can take over.
+  const hasFallbackSurvivor =
+    host
+      .entriesOf("root")
+      .filter((candidate) => host.isLive(candidate) && !(host.isAbdicated?.(candidate) ?? false))
+      .length > 1;
   // Same anchor contract as SlotOutlet: 'root' is a slot like any other, and
   // display:contents keeps the wrapper out of the shell's layout.
   return (
@@ -1679,8 +1691,10 @@ function RootOutlet({ ownerProps }: { ownerProps: object }) {
       <SlotErrorBoundary
         slotKey="root"
         key={entryKeyOf(entry)}
+        showDefaultFallback={!hasFallbackSurvivor}
+        locale={host.locale}
         onEntryError={(error) => {
-          host.reportEntryError("root", entry, error, { abdicate: true });
+          host.reportEntryError("root", entry, error, { abdicate: hasFallbackSurvivor });
         }}
       >
         <RootEntry
@@ -1715,13 +1729,20 @@ export function createSlotRenderer(): SlotRenderer {
   return {
     renderRoot(host, ownerProps) {
       return (
-        <HostContext.Provider value={host}>
-          <RootStandardProvider>
-            <ScopeProvider scope="session-maybe">
-              <RootOutlet ownerProps={ownerProps} />
-            </ScopeProvider>
-          </RootStandardProvider>
-        </HostContext.Provider>
+        <SlotErrorBoundary
+          slotKey="root"
+          showDefaultFallback
+          locale={host.locale}
+          onEntryError={() => {}}
+        >
+          <HostContext.Provider value={host}>
+            <RootStandardProvider>
+              <ScopeProvider scope="session-maybe">
+                <RootOutlet ownerProps={ownerProps} />
+              </ScopeProvider>
+            </RootStandardProvider>
+          </HostContext.Provider>
+        </SlotErrorBoundary>
       );
     },
   };

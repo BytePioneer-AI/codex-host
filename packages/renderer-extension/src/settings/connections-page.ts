@@ -50,7 +50,11 @@ import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext }
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
-import { createHarnessLaunchControls } from "./harness-launch-controls.js";
+import {
+  appendHarnessLaunchControls,
+  type HarnessLaunchControls,
+  type LaunchPathDraft,
+} from "./harness-launch-controls.js";
 import { mountHarnessAuthPanel, type HarnessAuthPanelHandle } from "./harness-auth.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
@@ -398,13 +402,13 @@ function renderConnectionInspector(
   hostId: string,
   messages: RendererSettingsMessages,
   diagnostics: RendererConnectionDiagnostics | null,
-  existingLaunchControls: HTMLElement | null,
+  existingLaunchControls: HarnessLaunchControls | null,
   authPanelElement: HTMLElement | null,
   refresh: () => void,
   codexVersionPanel?: CodexEngineVersionPanel,
   refreshCodex?: () => void,
   enablementElement?: HTMLElement,
-): HTMLElement | null {
+): HarnessLaunchControls | null {
   const header = createInspectorHeader(document, item, messages);
   inspector.replaceChildren(header);
   const body = document.createElement("div");
@@ -451,8 +455,8 @@ function renderConnectionInspector(
     body.append(error);
   }
   const notice = item.agentSnapshot?.plugin?.notice;
-  if (notice) {
-    const compatibility = document.createElement("p");
+  const compatibility = notice && document.createElement("p");
+  if (notice && compatibility) {
     compatibility.className = "settings-connection-compatibility";
     compatibility.textContent = notice[messages.locale] ?? notice.en;
     body.append(compatibility);
@@ -588,28 +592,24 @@ function renderConnectionInspector(
           });
       });
       body.append(open);
+      if (item.agentSnapshot?.agent === "deepseek-harness") {
+        const hint = document.createElement("p");
+        hint.className = "settings-connection-compatibility";
+        hint.textContent = messages.dshWebProviderHint;
+        body.append(hint);
+      }
     }
   }
 
-  let launchControls: HTMLElement | null = null;
-  const agent = item.agentSnapshot?.agent;
-  const getLaunchSettings = diagnostics?.getLaunchSettings?.bind(diagnostics);
-  const setLaunchSettings = diagnostics?.setLaunchSettings?.bind(diagnostics);
-  if (
-    hostId === "local" &&
-    agent &&
-    item.agentSnapshot?.plugin?.launchCommand &&
-    getLaunchSettings &&
-    setLaunchSettings
-  ) {
-    launchControls =
-      existingLaunchControls ??
-      createHarnessLaunchControls(document, messages, agent, {
-        get: () => getLaunchSettings(hostId, agent),
-        set: (path) => setLaunchSettings(hostId, agent, path),
-      });
-    body.append(launchControls);
-  }
+  const launchControls = appendHarnessLaunchControls(
+    body,
+    messages,
+    item,
+    hostId,
+    diagnostics,
+    existingLaunchControls,
+    compatibility ?? null,
+  );
   inspector.append(body);
   return launchControls;
 }
@@ -823,8 +823,11 @@ export function createConnectionsSettingsPage(
       let selectedItemKey: string | null = null;
       // Background availability updates must not discard a path draft, an in-flight save,
       // or an active OAuth / device-code sign-in panel.
-      let launchControls: { hostId: string; itemKey: string; element: HTMLElement | null } | null =
-        null;
+      let launchControls: {
+        hostId: string;
+        itemKey: string;
+        controls: HarnessLaunchControls | null;
+      } | null = null;
       let authPanel: {
         hostId: string;
         itemKey: string;
@@ -1116,12 +1119,17 @@ export function createConnectionsSettingsPage(
           return;
         }
         const key = JSON.stringify([hostId, item.key]);
+        const previousStderr =
+          inspectorSwitchKey === key
+            ? inspector.querySelector<HTMLElement>(".settings-connection-stderr")
+            : null;
+        const savedStderrScrollTop = previousStderr ? previousStderr.scrollTop : null;
         const root = inspector.getRootNode?.() as Document | ShadowRoot | undefined;
         const restoreSwitchFocus =
           inspectorSwitchKey === key && root?.activeElement === inspectorSwitch?.input;
         const existing =
           launchControls?.hostId === hostId && launchControls.itemKey === item.key
-            ? launchControls.element
+            ? launchControls.controls
             : null;
         let authPanelElement: HTMLElement | null = null;
         if (shouldMountHarnessAuthPanel(item, currentDiagnostics) && item.agentSnapshot) {
@@ -1175,7 +1183,7 @@ export function createConnectionsSettingsPage(
           : null;
         inspectorSwitchKey = key;
         if (inspectorSwitch && item.enablement) inspectorSwitch.update(item.name, item.enablement);
-        const element = renderConnectionInspector(
+        const controls = renderConnectionInspector(
           document,
           inspector,
           item,
@@ -1199,7 +1207,11 @@ export function createConnectionsSettingsPage(
           },
           inspectorSwitch?.element,
         );
-        launchControls = { hostId, itemKey: item.key, element };
+        launchControls = { hostId, itemKey: item.key, controls };
+        if (savedStderrScrollTop !== null && savedStderrScrollTop > 0) {
+          const nextStderr = inspector.querySelector<HTMLElement>(".settings-connection-stderr");
+          if (nextStderr) nextStderr.scrollTop = savedStderrScrollTop;
+        }
         if (restoreSwitchFocus) inspectorSwitch?.input.focus();
         if (versionElement) inspector.append(versionElement);
         renderedInspector = { signature, versionElement };
@@ -1492,13 +1504,27 @@ export function createConnectionsSettingsPage(
         }
         currentHostRows = hostRows;
 
-        const selectItem = (item: ConnectionListItem, userInitiated = false): void => {
+        const selectItem = (
+          item: ConnectionListItem,
+          userInitiated = false,
+          draft?: LaunchPathDraft,
+        ): void => {
           if (userInitiated) deferredFocusAgent = null;
+          if (draft && moreKeys.has(item.key) && !moreOpen) {
+            moreOpen = true;
+            scheduleRender();
+          }
           selectedItemKey = item.key;
           for (const [key, view] of currentHostRows) {
             view.setSelected(key === item.key);
           }
           syncSelectedInspector(selectedHost.hostId, item);
+          launchControls?.controls?.updateGuide(
+            item,
+            items,
+            (target, path) => selectItem(target, true, path),
+            draft,
+          );
         };
 
         const ensureRowView = (key: string, groupable: boolean): ConnectionRowView => {

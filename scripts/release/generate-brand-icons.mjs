@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 
 const { values } = parseArgs({ options: { channel: { type: "string" } } });
 const assets = path.resolve(import.meta.dirname, "../../crates/launcher/assets");
-const desktopIcons = path.resolve(import.meta.dirname, "../../apps/desktop-shell/src-tauri/icons");
+const desktopIcons = path.resolve(import.meta.dirname, "../../apps/desktop-shell/icons");
 const source = await readFile(
   path.resolve(
     import.meta.dirname,

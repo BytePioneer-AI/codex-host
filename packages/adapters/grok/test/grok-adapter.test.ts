@@ -4,7 +4,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import type { HarnessOutput, HostEvent } from "@codexhost/harness-adapter";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { resolve } from "node:path";
 import {
@@ -24,6 +24,7 @@ import {
   GrokAdapter,
   GrokTransportError,
   GROK_SESSION_FORK_METHOD,
+  readGrokNativeHistory,
   type GrokAcpTransportLike,
   type GrokOpenInput,
   type GrokOpenResult,
@@ -32,6 +33,9 @@ import {
 } from "../src/index.js";
 
 import { parseGrokQuestionRequest } from "../src/grok-questions.js";
+import * as quota from "../src/grok-credits.js";
+import { unifiedFixture } from "./unified-quota-fixture.js";
+import { writeUnifiedGrokSession } from "./unified-storage-fixture.js";
 
 const initialize: InitializeResponse = {
   protocolVersion: 1,
@@ -2494,7 +2498,8 @@ describe("Grok Adapter ACP projection", () => {
     await adapter.close();
   });
 
-  it("refreshes Grok account credits after a Turn settles", async () => {
+  it("refreshes Grok account credits without delaying Turn completion", async () => {
+    const pending = Promise.withResolvers<void>();
     let fetches = 0;
     let uuid = 0;
     const transport = new FakeGrokTransport();
@@ -2505,6 +2510,7 @@ describe("Grok Adapter ACP projection", () => {
         createTransport: () => transport,
         fetchCredits: async () => {
           fetches += 1;
+          if (fetches > 1) await pending.promise;
           return {
             usedPercent: Math.min(fetches * 10, 100),
             periodType: "weekly",
@@ -2535,13 +2541,129 @@ describe("Grok Adapter ACP projection", () => {
         costUsdTicks: 1000,
       },
     );
-    for (;;) {
-      if ((await nextEvent(iterator)).type === "turn.completed") break;
+    try {
+      for (;;) {
+        if ((await nextEvent(iterator)).type === "turn.completed") break;
+      }
+      await vi.waitFor(() => expect(fetches).toBeGreaterThan(fetchesAfterOpen));
+      pending.resolve();
+      expect((await nextEvent(iterator)).type).toBe("session.accountCredits.changed");
+      expect(adapter.credits()?.usedPercent).toBe(fetches * 10);
+    } finally {
+      pending.resolve();
+      await adapter.close();
     }
-    expect(fetches).toBeGreaterThan(fetchesAfterOpen);
-    expect(adapter.credits()?.usedPercent).toBe(Math.min(fetches * 10, 100));
-    await adapter.close();
   });
+
+  it("clears Composer quota when the native Grok login changes between turns", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "grok-login-"));
+    const fixture = await unifiedFixture(
+      root,
+      `console.log(JSON.stringify({
+      status: "ok", period: "weekly", usedPercent: 21, resetsAt: "2099-09-08T00:00:00Z"
+    }));`,
+    );
+    const adapter = new GrokAdapter(fixture, {
+      createTransport: () => new FakeGrokTransport(),
+      randomUUID: () => "login-test",
+    });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+      const iterator = opened.value.outputs[Symbol.asyncIterator]();
+      const changed = nextEvent(iterator);
+      await writeFile(path.join(root, "auth.json"), "{}");
+      expect((await changed).type).toBe("session.accountCredits.changed");
+      expect(adapter.credits()).toBeNull();
+    } finally {
+      await adapter.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["expiry", "overlap", "overlap failure"])(
+    "notifies after post-Turn quota %s",
+    async (mode) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "grok-notify-"));
+      const fixture = await unifiedFixture(root, "console.log(process.env.USAGE);");
+      const usage = (usedPercent: number) =>
+        JSON.stringify({
+          status: "ok",
+          period: "weekly",
+          usedPercent,
+          resetsAt: "2099-09-08T00:00:00Z",
+        });
+      const environment = { ...fixture.environment, USAGE: usage(21) };
+      const transport = new FakeGrokTransport();
+      const adapter = new GrokAdapter(
+        { command: fixture.command, environment },
+        {
+          createTransport: () => transport,
+          randomUUID: () => "quota-test",
+        },
+      );
+      const started = Promise.withResolvers<void>();
+      const releaseTurn = Promise.withResolvers<void>();
+      const releaseAccount = Promise.withResolvers<void>();
+      const fetch = quota.fetchGrokAccount;
+      const spy = vi.spyOn(quota, "fetchGrokAccount");
+      try {
+        const opened = await adapter.open({ kind: "create", cwd: root });
+        if (!opened.ok) throw new Error(opened.error.message);
+        expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+        const session = opened.value;
+        const iterator = session.outputs[Symbol.asyncIterator]();
+        const turnId = hostTurnIdSchema.parse("turn-notify");
+        await session.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "hello" }],
+        });
+        if (mode === "expiry") vi.setSystemTime(Date.now() + 13 * 60_000);
+        spy.mockImplementation((input) =>
+          fetch({
+            ...input,
+            environment: { ...environment, USAGE: mode === "overlap" ? usage(42) : "invalid" },
+            readAuthFile: async (file) => {
+              if (input?.includePlan === false) await releaseTurn.promise;
+              else {
+                started.resolve();
+                await releaseAccount.promise;
+              }
+              return readFile(file, "utf8");
+            },
+          }),
+        );
+        transport.finish({ stopReason: "end_turn" });
+        while ((await nextEvent(iterator)).type !== "turn.completed") {
+          // Drain the Turn before allowing the background quota request to finish.
+        }
+        const refresh = adapter.refreshCredits();
+        const changed = nextEvent(iterator).then((event) => ({
+          type: event.type,
+          used: adapter.credits()?.usedPercent,
+        }));
+        const account = mode === "expiry" ? null : adapter.inspectAccount();
+        if (account) await started.promise;
+        releaseTurn.resolve();
+        await refresh;
+        releaseAccount.resolve();
+        await account;
+        expect(await changed).toEqual({
+          type: "session.accountCredits.changed",
+          used: mode === "overlap" ? 42 : undefined,
+        });
+      } finally {
+        releaseTurn.resolve();
+        releaseAccount.resolve();
+        spy.mockRestore();
+        vi.useRealTimers();
+        await adapter.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("forks an exact Native prefix at the requested Prompt Index", async () => {
     const transport = new FakeGrokTransport();
@@ -3822,6 +3944,223 @@ describe("Grok Adapter ACP projection", () => {
           outcome: { status: "succeeded" },
         });
       }
+      await adapter.close();
+    } finally {
+      await rm(grokHome, { recursive: true, force: true });
+    }
+  });
+
+  it("settles turns, resumes usage, and reads subagents from Grok 2.0.x unified storage", async () => {
+    const grokHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-grok-unified-adapter-"));
+    const cwd = "/workspace/unified";
+    const sessionId = "01a0unified-2000-7000-8000-000000000001";
+    const childId = "01a0unified-child-7000-8000-000000000002";
+    try {
+      await writeUnifiedGrokSession(grokHome, {
+        cwd,
+        sessionId,
+        turns: [],
+      });
+      const env = { GROK_HOME: grokHome };
+      const createTransport = new FakeGrokTransport();
+      createTransport.sessionId = sessionId;
+      createTransport.getHistory = async () =>
+        readGrokNativeHistory({ cwd, environment: env }, sessionId);
+      createTransport.runTurn = async (_text, onEvent) => {
+        await writeUnifiedGrokSession(grokHome, {
+          cwd,
+          sessionId,
+          title: "Hello unified",
+          turns: [
+            {
+              promptId: "prompt-u1",
+              requestId: "req-u1",
+              userText: "Hello unified",
+              reasoningText: "Step 1",
+              assistantText: "Unified reply",
+              toolCall: {
+                callId: "call-shell-1",
+                toolName: "Shell",
+                args: { command: "echo hi" },
+                resultText: "hi\n",
+              },
+            },
+          ],
+          usage: {
+            sessionId,
+            updatedAt: "2026-12-14T05:00:00.000Z",
+            turns: [
+              {
+                turnNumber: 1,
+                endedAt: "2026-12-14T05:00:00.000Z",
+                turnId: "req-u1",
+                inputTokens: 120,
+                outputTokens: 30,
+                cachedReadTokens: 40,
+                cacheCreationTokens: 0,
+                reasoningTokens: 5,
+                totalTokens: 150,
+              },
+            ],
+          },
+        });
+        onEvent({ type: "agent.text", text: "Unified reply" });
+        onEvent({
+          type: "turn.completed",
+          nativeTurnKey: "prompt-u1",
+          stopReason: "end_turn",
+        });
+        return { stopReason: "end_turn" };
+      };
+
+      const resumeTransport = new FakeGrokTransport();
+      resumeTransport.sessionId = sessionId;
+      resumeTransport.getHistory = async () =>
+        readGrokNativeHistory({ cwd, environment: env }, sessionId);
+
+      let calls = 0;
+      const adapter = new GrokAdapter(
+        { environment: env },
+        {
+          randomUUID: () => "grok-unified-id",
+          createTransport: () => (calls++ === 0 ? createTransport : resumeTransport),
+          fetchCredits: async () => null,
+        },
+      );
+
+      const opened = await adapter.open({ kind: "create", cwd });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      const turnId = hostTurnIdSchema.parse("turn-unified-1");
+      const completedPromise = (async () => {
+        for await (const output of opened.value.outputs) {
+          if (
+            output.kind === "event" &&
+            output.event.type === "turn.completed" &&
+            output.event.turnId === turnId
+          ) {
+            return output.event;
+          }
+        }
+        return undefined;
+      })();
+      expect(
+        await opened.value.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "Hello unified" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId } });
+      const completed = await completedPromise;
+      expect(completed).toMatchObject({
+        type: "turn.completed",
+        nativeTurnRef: { nativeSessionId: sessionId, nativeTurnKey: "prompt-u1" },
+        outcome: { status: "succeeded", checkpoint: { checkpointId: "0" } },
+      });
+      await opened.value.close();
+
+      // Cold resume reads persisted turns + usage from unified store.
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd,
+        nativeRef: nativeSessionRefSchema.parse({
+          harnessId: adapter.harnessId,
+          nativeSessionId: sessionId,
+          formatVersion: 1,
+        }),
+      });
+      expect(resumed.ok).toBe(true);
+      if (!resumed.ok) return;
+      expect(resumed.value.initialUsage).toMatchObject({
+        inputTokens: 120,
+        cachedInputTokens: 40,
+        outputTokens: 30,
+        totalTokens: 150,
+      });
+      const snapshot = await resumed.value.readSnapshot();
+      expect(snapshot.ok).toBe(true);
+      if (snapshot.ok) {
+        expect(snapshot.value.turns).toHaveLength(1);
+        expect(snapshot.value.turns[0]?.items.map(({ item }) => item.type)).toEqual([
+          "reasoning",
+          "commandExecution",
+          "agentMessage",
+        ]);
+      }
+
+      // Unified subagent transcript readSnapshot.
+      await writeUnifiedGrokSession(grokHome, {
+        cwd,
+        sessionId: childId,
+        subagentParentId: sessionId,
+        turns: [
+          {
+            promptId: "subagent-task-call_1",
+            userText: "Inspect child",
+            assistantText: "Child inspected.",
+            isSubagent: true,
+          },
+        ],
+      });
+      const subSnapshot = await adapter.subagents.readSnapshot({
+        parent: nativeSessionRefSchema.parse({
+          harnessId: adapter.harnessId,
+          nativeSessionId: sessionId,
+          formatVersion: 1,
+        }),
+        nativeSubagentId: childId,
+        cwd,
+      });
+      expect(subSnapshot.ok).toBe(true);
+      if (subSnapshot.ok) {
+        expect(subSnapshot.value.turns).toHaveLength(1);
+        expect(subSnapshot.value.turns[0]?.input).toEqual([
+          { type: "text", text: "Inspect child" },
+        ]);
+      }
+
+      // Empty unified directory falls back cleanly to 1.0.x legacy updates.jsonl.
+      const fallbackId = "01a0fallback-1000-7000-8000-000000000003";
+      await mkdir(path.join(grokHome, "agent-host", "sessions", fallbackId), { recursive: true });
+      const legacyDir = path.join(
+        grokHome,
+        "sessions",
+        encodeURIComponent(path.resolve(cwd)),
+        fallbackId,
+      );
+      await mkdir(legacyDir, { recursive: true });
+      await writeFile(
+        path.join(legacyDir, "updates.jsonl"),
+        [
+          {
+            method: "session/update",
+            params: {
+              sessionId: fallbackId,
+              update: {
+                sessionUpdate: "user_message_chunk",
+                content: { type: "text", text: "Legacy" },
+              },
+              _meta: { eventId: "u-legacy" },
+            },
+          },
+          {
+            method: "session/update",
+            params: {
+              sessionId: fallbackId,
+              update: {
+                sessionUpdate: "turn_completed",
+                prompt_id: "p-legacy",
+                stop_reason: "end_turn",
+              },
+            },
+          },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n"),
+      );
+      const fallbackHistory = await readGrokNativeHistory({ cwd, environment: env }, fallbackId);
+      expect(fallbackHistory.some((event) => event.type === "turn.completed")).toBe(true);
+
       await adapter.close();
     } finally {
       await rm(grokHome, { recursive: true, force: true });

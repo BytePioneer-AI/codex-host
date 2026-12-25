@@ -17,17 +17,25 @@ description: 下载 8 MB 预编译 Go 静态单二进制（零 Docker、零 Go�
 
 ## 一键脚本安装（最快，推荐）
 
-SSH 登录你的 Linux 服务器，运行一条命令即可自动下载约 8 MB 的静态二进制、创建非 root `systemd` 常驻服务并直接打印配对链接（再次运行可平滑升级，保留已有密钥与证书）：
+SSH 登录你的 Linux 服务器（仅需系统自带 `curl` 与 `bash`，零其他依赖），运行一条命令即可自动竞速选择最快镜像（CNB / GitHub）下载约 8 MB 的静态二进制、创建非 root `systemd` 常驻服务、执行健康自检并直接打印配对链接（再次运行可平滑升级，保留已有密钥与证书）：
 
 ```bash
-# 纯 IP 无域名（默认自签 TLS，监听 TCP 18443；运行后放行防火墙与云安全组 TCP 18443）
-curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash
+# 1. 纯 IP 无域名（默认自签 TLS，监听 TCP 18443；运行后放行防火墙与云安全组 TCP 18443）
+curl -fsSL https://app.chost.dev/install.sh | sudo bash
 
-# 有域名（挂在 Nginx / Caddy / Cloudflare 后，监听 127.0.0.1:8080）
-curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash -s -- --domain relay.example.com
+#    如需自定义端口（如已放行的 8443），追加 --port 即可：
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --port 8443
+
+# 2. 有域名直连（内置 Let's Encrypt 自动 HTTPS，监听 TCP 443 + HTTP-01 TCP 80）
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --domain relay.example.com
+
+# 3. 挂在已有 Nginx / Caddy / Cloudflare 反向代理后（仅监听本机 127.0.0.1:8080）
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --proxy relay.example.com
 ```
 
-运行完毕后直接复制终端输出的配对链接，跳到下方 [在电脑上连接自建中转](#在电脑上连接自建中转) 粘贴启用即可。脚本支持 `--port`、`--public-url`、`--version`、`--data-dir` 参数，源码见 [`services/relay-v2/install.sh`](https://github.com/BytePioneer-AI/codex-host/blob/main/services/relay-v2/install.sh)。
+> 备选直连 GitHub Raw 地址：`curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash`（追加 `-s -- [选项]` 使用同样参数）。
+
+运行完毕后直接复制终端输出的配对链接，跳到下方 [在电脑上连接自建中转](#在电脑上连接自建中转) 粘贴启用即可。脚本支持 `--port`、`--public-url`、`--acme-email`、`--version`、`--data-dir` 参数，源码见 [`services/relay-v2/install.sh`](https://github.com/BytePioneer-AI/codex-host/blob/main/services/relay-v2/install.sh)。
 
 如果你想手动下载并完全自行配置，请继续查看下方手动步骤。
 

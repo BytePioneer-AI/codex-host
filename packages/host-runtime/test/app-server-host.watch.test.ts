@@ -7,6 +7,7 @@ import {
   harnessIdSchema,
   type ClientChannelEvent,
 } from "@codexhost/shared-contracts";
+import { routeDelegationRequest } from "../src/delegation-control-server.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import {
   attachCallerAuthContext,
@@ -26,6 +27,7 @@ import {
   stopFixture,
   threadStatus,
   turnEvent,
+  writeRequest,
 } from "./app-server-host-fixture.js";
 
 describe("watch delivery on Host idle events", () => {
@@ -140,6 +142,59 @@ describe("watch delivery on Host idle events", () => {
       await stopFixture(fixture);
     }
   });
+});
+
+it("delegates and watches from an auto-started native queue after provisional history", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({ onDelegationApi: (api) => registry.register(api) });
+  const threadId = "native-parent";
+  const turn = { id: "queued-turn", status: "inProgress", items: [] };
+  let started = false;
+  const lines = createInterface({ input: fixture.official.stdin });
+  lines.on("line", (line) => {
+    const { id, method, params } = JSON.parse(line);
+    if (method !== "thread/read") return;
+    const turns = started ? [turn] : [{ ...turn, status: "interrupted", completedAt: null }];
+    const thread = {
+      id: threadId,
+      cwd: "/synthetic",
+      status: { type: started ? "active" : "idle" },
+      turns: params.includeTurns ? turns : [],
+    };
+    writeRequest(fixture.official.stdout, { id, result: { thread } });
+  });
+  try {
+    await fixture.ready;
+    // Codex can consume the queue without a start RPC on this connection.
+    writeRequest(fixture.desktopInput, {
+      id: 1,
+      method: "thread/read",
+      params: { threadId, includeTurns: true },
+    });
+    await fixture.collector.waitFor((message) => message.id === 1);
+    started = true;
+    writeRequest(fixture.official.stdout, { method: "turn/started", params: { threadId, turn } });
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turn.id));
+
+    const result = await routeDelegationRequest(
+      { api: registry, watchApi: registry },
+      "/v1/delegate/start",
+      { parentThreadId: threadId, harnessId: "pi", task: "child", watchTimeoutMs: 60000 },
+      { kind: "agent" },
+    );
+    const [child] = await fixture.mappingStore.listDelegations();
+    expect(child?.parentHostThreadId).toBe(threadId);
+    expect(result).toMatchObject({
+      threadId: child?.childHostThreadId,
+      status: "running",
+      watch: { state: "watching", threadId: child?.childHostThreadId, notifyThreadId: threadId },
+    });
+    expect(registry.groups?.activeNativeThreadIds()).toContain(threadId);
+  } finally {
+    registry.close();
+    lines.close();
+    await stopFixture(fixture);
+  }
 });
 
 it("reads native history once per observation of a missing pinned Turn", async () => {

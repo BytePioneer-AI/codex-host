@@ -1,3 +1,5 @@
+import { LAUNCHER_EXECUTABLE_ENV } from "@codexhost/harness-discovery";
+
 /**
  * Codex Desktop hands its app tools MCP (`codex_app`, e.g. `automation_update`) a per-launch
  * pipe or socket. A Desktop reopen creates a new one, so the official backend must use the
@@ -28,8 +30,20 @@ export function withoutDesktopContext(environment: NodeJS.ProcessEnv): NodeJS.Pr
   );
 }
 
+/** Shared Host bootstrap variables that control native Launcher and Desktop installation discovery. */
+export function isHostBootstrapDiscoveryVariable(key: string): boolean {
+  const upper = key.toUpperCase();
+  return (
+    upper === LAUNCHER_EXECUTABLE_ENV ||
+    upper === "CODEXHOST_INSTALL_ROOT" ||
+    upper.startsWith("CODEXHOST_PROBE_")
+  );
+}
+
 /** Desktop variables the Independent Host accepts besides codexhost's own `CODEXHOST_*` context. */
 export function isDesktopContextVariable(key: string): boolean {
+  // The shared service owns the proxy values, so Desktop cannot supply their provenance.
+  if (/^CODEXHOST_SYSTEM_(HTTP|HTTPS|ALL)_PROXY$/i.test(key)) return false;
   return key.startsWith("CODEXHOST_") || DESKTOP_CONTEXT_ENV.includes(key);
 }
 

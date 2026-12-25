@@ -133,6 +133,56 @@ describe("Delegation uses the existing Question request and reply", () => {
     }
   });
 
+  it("exposes a shared-card Question to delegation and answers it through the shared surface", async () => {
+    const { fixture, ready } = questionFixture();
+    try {
+      const api = await ready();
+      const threadId = await startPiThread(fixture);
+      await startPiTurn(fixture, threadId);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Missing Session");
+      const nativeId = session.askQuestion(
+        {
+          id: "answer",
+          type: "text",
+          prompt: "Type your answer",
+          multiline: false,
+          secret: false,
+          optional: false,
+        },
+        { sharedCard: true },
+      );
+      const snapshot = await vi.waitFor(async () => {
+        const read = await api.read({ threadId, view: "result" });
+        expect(read.pendingQuestions).toHaveLength(1);
+        return read;
+      });
+      const pending = snapshot.pendingQuestions?.[0];
+      if (!pending) throw new Error("Missing shared Question");
+      expect(pending.request).toMatchObject({
+        questions: [{ id: "answer", question: "Type your answer", options: null }],
+      });
+      await expect(
+        api.answer({
+          threadId,
+          interactionId: pending.interactionId,
+          result: { answers: { answer: { answers: ["typed inline"] } } },
+        }),
+      ).resolves.toMatchObject({ threadId, turnId: pending.turnId });
+      expect(session.interactionResponses).toMatchObject([
+        {
+          interactionId: nativeId,
+          response: { type: "question", answers: { answer: ["typed inline"] } },
+        },
+      ]);
+      await vi.waitFor(async () =>
+        expect((await api.read({ threadId, view: "result" })).pendingQuestions).toEqual([]),
+      );
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it.each(["answer", "close"] as const)(
     "scopes %s when two Sessions reuse an interaction ID",
     async (operation) => {

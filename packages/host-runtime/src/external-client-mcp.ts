@@ -387,6 +387,23 @@ const TOOLS: Tool[] = [
     call: (args) => ({ route: "/v1/thread/cancel", body: threadTarget(args) }),
   },
   {
+    name: "thread_rename",
+    description:
+      "Rename a writable local Thread (official Codex or external Harness) and notify connected Desktop/Web clients.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread,
+        title: string("New non-empty Thread title"),
+      },
+      required: ["thread", "title"],
+    },
+    call: (args) => ({
+      route: "/v1/thread/rename",
+      body: { ...threadTarget(args), title: text(args, "title", true)! },
+    }),
+  },
+  {
     name: "thread_watch_all",
     description:
       "Watch a fixed list of Threads. Return a settled summary immediately if ready, otherwise append one summary event when all complete or a member needs attention.",
@@ -438,10 +455,20 @@ const TOOLS: Tool[] = [
   {
     name: "thread_watch",
     description:
-      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops or the watch expires.",
+      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops, has an unskipped pending Question, or the watch expires.",
     inputSchema: {
       type: "object",
-      properties: { thread, hostId: hostIdProp, timeoutMs: integer("Default 29 minutes") },
+      properties: {
+        thread,
+        hostId: hostIdProp,
+        timeoutMs: integer("Default 29 minutes"),
+        skipQuestions: {
+          type: "array",
+          items: { type: "string", minLength: 1 },
+          description:
+            "Question interaction IDs to skip. A pending Question outside this list returns alreadyNeedsInput without registering a watch.",
+        },
+      },
       required: ["thread"],
     },
     call: (args) => ({
@@ -450,6 +477,7 @@ const TOOLS: Tool[] = [
         ...threadTarget(args),
         timeoutMs:
           bounded(args, "timeoutMs", DEFAULT_WATCH_TIMEOUT_MS, Number.MAX_SAFE_INTEGER) || 1,
+        ...pick(args, ["skipQuestions"]),
       },
     }),
   },

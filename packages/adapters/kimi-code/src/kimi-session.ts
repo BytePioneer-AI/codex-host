@@ -146,11 +146,13 @@ export interface KimiSessionOptions {
   initialState: HarnessSessionState;
   initialUsage?: HostUsage | null;
   contextWindowTokens?: number;
+  resolveContextWindow?: (modelAlias?: string) => number;
   homeDirectory?: string;
   kimiCodeHome?: string;
   readNativeSnapshot?: () => Promise<HostThreadSnapshot>;
   nativeTurnFlushTimeoutMs?: number;
   onCommandsUpdate?: (catalog: HarnessCommandCatalog) => void;
+  onClose?: () => void;
 }
 
 export class KimiSession implements HarnessSession {
@@ -165,6 +167,7 @@ export class KimiSession implements HarnessSession {
   #state: HarnessSessionState;
   #usage: HostUsage | null = null;
   #contextWindowTokens: number;
+  #resolveContextWindow: ((modelAlias?: string) => number) | undefined;
   #homeDirectory: string | undefined;
   #kimiCodeHome: string | undefined;
   #readNativeSnapshot: () => Promise<HostThreadSnapshot>;
@@ -172,6 +175,7 @@ export class KimiSession implements HarnessSession {
   #closed = false;
   #closing = false;
   #closePromise: Promise<void> | null = null;
+  #notifiedClosed = false;
   #faulted = false;
   #transportFault: KimiTransportError | null = null;
   #activeTurn: {
@@ -179,9 +183,11 @@ export class KimiSession implements HarnessSession {
     cancellationRequested: boolean;
   } | null = null;
   #activeTurnPromise: Promise<void> | null = null;
+  #startingTurn = false;
   #activeInteractions = new Map<HostInteractionId, ActiveInteraction>();
   #availableCommands: AvailableCommand[] = [...KIMI_DEFAULT_COMMANDS];
   #onCommandsUpdate: ((catalog: HarnessCommandCatalog) => void) | undefined;
+  #onClose: (() => void) | undefined;
   #autonomousTurns: KimiAutonomousTurnObserver;
 
   constructor(options: KimiSessionOptions) {
@@ -190,7 +196,11 @@ export class KimiSession implements HarnessSession {
     this.#cwd = options.cwd;
     this.#state = { ...options.initialState };
     this.#usage = options.initialUsage ?? null;
-    this.#contextWindowTokens = options.contextWindowTokens ?? 200_000;
+    this.#resolveContextWindow = options.resolveContextWindow;
+    this.#contextWindowTokens =
+      options.contextWindowTokens ??
+      options.resolveContextWindow?.(options.initialState.effectiveModel?.id) ??
+      200_000;
     this.#homeDirectory = options.homeDirectory;
     this.#kimiCodeHome = options.kimiCodeHome;
     this.#nativeTurnFlushTimeoutMs =
@@ -203,17 +213,16 @@ export class KimiSession implements HarnessSession {
           ...(options.kimiCodeHome ? { kimiCodeHome: options.kimiCodeHome } : {}),
         }));
     this.#onCommandsUpdate = options.onCommandsUpdate;
+    this.#onClose = options.onClose;
     this.outputs = this.#channel.outputs;
     this.#autonomousTurns = new KimiAutonomousTurnObserver({
       sessionId: options.sessionId,
+      cwd: options.cwd,
       ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
       ...(options.kimiCodeHome ? { kimiCodeHome: options.kimiCodeHome } : {}),
-      publish: (snapshot) => {
+      publish: (event) => {
         if (!this.#closed && !this.#closing && !this.#faulted)
-          this.#channel.emit({
-            kind: "event",
-            event: { type: "turn.autonomous.completed", snapshot },
-          });
+          this.#channel.emit({ kind: "event", event });
       },
     });
     this.#transport.setSessionEventHandler((event) => this.#handleSessionEvent(event));
@@ -228,7 +237,7 @@ export class KimiSession implements HarnessSession {
   }
 
   get hasActiveTurn(): boolean {
-    return this.#activeTurn !== null;
+    return this.#activeTurn !== null || this.#autonomousTurns.hasActiveTurn;
   }
 
   async refreshUsage(): Promise<void> {
@@ -403,6 +412,13 @@ export class KimiSession implements HarnessSession {
     this.#closed = true;
     this.#closing = false;
     this.#channel.end();
+    this.#notifyClosed();
+  }
+
+  #notifyClosed(): void {
+    if (this.#notifiedClosed) return;
+    this.#notifiedClosed = true;
+    this.#onClose?.();
   }
 
   handleTransportFault(error: KimiTransportError): void {
@@ -415,7 +431,13 @@ export class KimiSession implements HarnessSession {
 
   async #finishTransportFault(error: KimiTransportError): Promise<void> {
     await this.#autonomousTurns.close();
-    await this.#transport.close().catch(() => undefined);
+    let transportClosed = false;
+    try {
+      await this.#transport.close();
+      transportClosed = true;
+    } catch {
+      // Keep the session registered on the adapter when transport exit is unconfirmed.
+    }
     await this.#activeTurnPromise?.catch(() => undefined);
     this.#channel.emit({
       kind: "event",
@@ -430,6 +452,7 @@ export class KimiSession implements HarnessSession {
       },
     });
     this.#channel.end();
+    if (transportClosed) this.#notifyClosed();
   }
 
   #applyConfigOptions(configOptions: unknown[]): void {
@@ -441,7 +464,12 @@ export class KimiSession implements HarnessSession {
     delete state.effectiveModel;
     delete state.effectiveThinkingOptionId;
     delete state.effectivePermissionModeId;
-    if (effective.modelAlias) state.effectiveModel = kimiModelRef(effective.modelAlias);
+    if (effective.modelAlias) {
+      state.effectiveModel = kimiModelRef(effective.modelAlias);
+      if (this.#resolveContextWindow) {
+        this.#contextWindowTokens = this.#resolveContextWindow(effective.modelAlias);
+      }
+    }
     if (effective.thinkingOptionId) state.effectiveThinkingOptionId = effective.thinkingOptionId;
     if (effective.permissionModeId)
       state.effectivePermissionModeId = harnessPermissionModeIdSchema.parse(
@@ -484,23 +512,41 @@ export class KimiSession implements HarnessSession {
   }
 
   async #handleTurnStart(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>> {
-    if (this.#activeTurn) {
+    if (this.#activeTurn || this.#startingTurn || this.#autonomousTurns.hasActiveTurn) {
       return err("sessionBusy", "Another turn is already in progress");
     }
     if (!command.input.some((input) => input.text.trim())) {
       return err("invalidRequest", "Kimi prompt cannot be empty");
     }
 
-    const turnId = command.turnId;
-    this.#activeTurn = {
-      turnId,
-      cancellationRequested: false,
-    };
+    this.#startingTurn = true;
+    try {
+      // A background notification turn may have started natively before the file observer
+      // notified the Host. Observe it first so a new prompt reports sessionBusy instead of
+      // failing with Kimi's "another turn is already in progress".
+      await this.#autonomousTurns.ready;
+      await this.#autonomousTurns.refresh();
+      if (this.#closed || this.#closing || this.#faulted) {
+        return err("invalidState", "Kimi session is closed");
+      }
+      if (this.#activeTurn || this.#autonomousTurns.hasActiveTurn) {
+        return err("sessionBusy", "Another turn is already in progress");
+      }
 
-    // Asynchronously drive the turn on outputs
-    this.#activeTurnPromise = this.#runTurn(command);
+      const turnId = command.turnId;
+      this.#activeTurn = {
+        turnId,
+        cancellationRequested: false,
+      };
+      this.#autonomousTurns.beginForeground();
 
-    return ok({ turnId });
+      // Asynchronously drive the turn on outputs
+      this.#activeTurnPromise = this.#runTurn(command);
+
+      return ok({ turnId });
+    } finally {
+      this.#startingTurn = false;
+    }
   }
 
   async #runTurn(command: TurnStartCommand): Promise<void> {
@@ -526,6 +572,7 @@ export class KimiSession implements HarnessSession {
       this.#closeActiveInteractions("cancelled");
       this.#activeTurn = null;
       this.#activeTurnPromise = null;
+      this.#autonomousTurns.endForeground();
     }
   }
 
@@ -1122,6 +1169,20 @@ export class KimiSession implements HarnessSession {
   }
 
   async #handleTurnCancel(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>> {
+    const autonomousTurnId = this.#autonomousTurns.activeTurnId;
+    if (!this.#activeTurn && autonomousTurnId === command.turnId) {
+      try {
+        await this.#transport.cancel();
+      } catch (error) {
+        return err(
+          "unavailable",
+          `Kimi cancellation failed: ${error instanceof Error ? error.message : String(error)}`,
+          true,
+        );
+      }
+      this.#closeActiveInteractions("cancelled");
+      return ok({ cancellationRequested: true });
+    }
     if (!this.#activeTurn || this.#activeTurn.turnId !== command.turnId) {
       return err("invalidRequest", "No active turn matches the cancellation request");
     }

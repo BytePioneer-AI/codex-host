@@ -1,0 +1,41 @@
+.block {
+  position: relative;
+}
+
+/* Give major sidebar sections uniform 12px vertical rhythm so blocks breathe evenly. */
+.block:not(:empty) + .block:not(:empty) {
+  margin-top: 12px;
+}
+
+.block[data-sidebar-order-dragging] {
+  opacity: 0.55;
+}
+
+.block[data-sidebar-order-drop="before"]::before,
+.block[data-sidebar-order-drop="after"]::after {
+  position: absolute;
+  right: 8px;
+  left: 8px;
+  z-index: 2;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--dsw-alias-state-business-primary);
+  content: "";
+  pointer-events: none;
+}
+
+.block[data-sidebar-order-drop="before"]::before {
+  top: -1px;
+}
+
+.block[data-sidebar-order-drop="after"]::after {
+  bottom: -1px;
+}
+
+.block [data-sidebar-order-handle] {
+  cursor: grab;
+}
+
+.block[data-sidebar-order-dragging] [data-sidebar-order-handle] {
+  cursor: grabbing;
+}

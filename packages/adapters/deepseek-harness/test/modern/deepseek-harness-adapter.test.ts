@@ -4526,4 +4526,63 @@ describe("Modern DeepSeek Harness Adapter", () => {
       vi.useRealTimers();
     }
   });
+
+  it("bypasses an in-flight catalog load when inspect({ refresh: true }) is requested", async () => {
+    const conn = new FakeConnection();
+    const gate = Promise.withResolvers<ModernRemoteResult<unknown>>();
+    const origCall = conn.call.bind(conn);
+    let catalogCall = 0;
+    conn.call = async <T>(
+      endpoint: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<ModernRemoteResult<T>> => {
+      if (endpoint === "session/modelCatalog") {
+        catalogCall += 1;
+        if (catalogCall === 1) return gate.promise as Promise<ModernRemoteResult<T>>;
+        return {
+          ok: true,
+          value: {
+            default: { provider: "deepseek-account", model: "deepseek-reasoner" },
+            groups: [
+              {
+                id: "deepseek-account",
+                name: "DeepSeek",
+                models: [
+                  { id: "deepseek-chat", name: "DeepSeek Chat" },
+                  { id: "deepseek-reasoner", name: "DeepSeek Reasoner" },
+                ],
+              },
+            ],
+            routableProviders: ["deepseek-account"],
+            failures: [],
+          },
+        } as ModernRemoteResult<T>;
+      }
+      return origCall(endpoint, args);
+    };
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION },
+      { createConnection: () => conn },
+    );
+    try {
+      const stale = adapter.inspect();
+      await vi.waitFor(() => expect(catalogCall).toBe(1));
+      const refreshed = await adapter.inspect({ refresh: true });
+      expect(catalogCall).toBe(2);
+      expect(refreshed).toMatchObject({
+        status: "ready",
+        catalog: {
+          models: expect.arrayContaining([
+            expect.objectContaining({ label: expect.stringContaining("DeepSeek Reasoner") }),
+          ]),
+        },
+      });
+    } finally {
+      gate.resolve({
+        ok: true,
+        value: catalogValue(),
+      });
+      await adapter.close();
+    }
+  });
 });

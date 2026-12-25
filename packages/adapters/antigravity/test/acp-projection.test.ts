@@ -340,6 +340,76 @@ describe("elicitation form mapping", () => {
 });
 
 describe("tool lifecycle and file changes", () => {
+  it("publishes update_steps once after success, including late input and explicit clears", () => {
+    const { tools, events } = tracker();
+    const steps = [
+      { title: "Read", status: "done" },
+      { title: "Build", status: "in_progress" },
+      { title: "Test", status: "pending" },
+      { title: "Upload", status: "skipped" },
+      { title: "Publish", status: "failed" },
+    ];
+    const call = { type: "tool.call", toolCallId: "steps", name: "update_steps" } as const;
+    const result = { type: "tool.update", toolCallId: "steps", status: "completed" } as const;
+    tools.handleToolEvent({ ...call, status: "in_progress" });
+    expect(events).toMatchObject([
+      { type: "item.started", item: { toolName: "TodoWrite", arguments: {} } },
+    ]);
+    tools.handleToolEvent({ ...result, rawInput: { steps } });
+    tools.handleToolEvent(result);
+    const todos = [
+      { content: "Read", status: "completed" },
+      { content: "Build", status: "in_progress" },
+      { content: "Test", status: "pending" },
+      { content: "[skipped] Upload", status: "pending" },
+      { content: "[failed] Publish", status: "pending" },
+    ];
+    expect(events).toMatchObject([
+      { type: "item.started", item: { toolName: "TodoWrite" } },
+      {
+        type: "item.completed",
+        snapshot: { item: { toolName: "TodoWrite", arguments: { todos } } },
+      },
+    ]);
+    expect(events[0]).toHaveProperty("item.arguments", {});
+    expect(tools.rawToolInput("steps")).toEqual({ steps });
+    tools.handleToolEvent({
+      ...call,
+      toolCallId: "clear",
+      args: '{"steps":[]}',
+      status: "completed",
+    });
+    expect(events.at(-1)).toHaveProperty("snapshot.item.arguments", { todos: [] });
+  });
+
+  it("starts the pending plan before later tools and restores unsuccessful or malformed calls", () => {
+    const { tools, events } = tracker();
+    const args = { steps: [{ title: "Test", status: "done" }] };
+    const call = { type: "tool.call", name: "update_steps", args } as const;
+    tools.handleToolEvent({ ...call, toolCallId: "err", status: "in_progress" });
+    tools.handleToolEvent({ type: "tool.call", toolCallId: "read", name: "view_file" });
+    tools.handleToolEvent({ type: "tool.update", toolCallId: "err", status: "failed" });
+    expect(events).toMatchObject([
+      { type: "item.started", item: { toolName: "TodoWrite", arguments: {} } },
+      { type: "item.started", item: { toolName: "view_file" } },
+      {
+        type: "item.completed",
+        snapshot: { item: { toolName: "update_steps" }, outcome: { status: "failed" } },
+      },
+    ]);
+    tools.handleToolEvent({ type: "tool.update", toolCallId: "read", status: "completed" });
+    const bad = { steps: [...args.steps, {}] };
+    tools.handleToolEvent({ ...call, toolCallId: "bad", args: bad, status: "completed" });
+    tools.handleToolEvent({ ...call, toolCallId: "partial", status: "in_progress" });
+    tools.finishPending({ status: "cancelled" });
+    expect(tools.completedSnapshots()).toMatchObject([
+      { item: { toolName: "update_steps", arguments: args }, outcome: { status: "failed" } },
+      { item: { toolName: "view_file" }, outcome: { status: "succeeded" } },
+      { item: { toolName: "update_steps", arguments: bad } },
+      { item: { toolName: "update_steps", arguments: args }, outcome: { status: "cancelled" } },
+    ]);
+  });
+
   it("uses updated rawInput instead of stale initial args", () => {
     const { tools } = tracker();
     tools.handleToolEvent({
@@ -374,6 +444,68 @@ describe("tool lifecycle and file changes", () => {
     expect(tools.completedSnapshots()[0]).toMatchObject({
       item: { type: "commandExecution", command: "false", exitCode: 1 },
       outcome: { status: "failed" },
+    });
+  });
+  it("unwraps ACP { output, exit_code? } wrappers while preserving other structured rawOutput", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "cmd-wrapped",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "echo hi" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "cmd-wrapped",
+      status: "completed",
+      rawOutput: {
+        output: "Command exited with code 2.\n\nCommand output:\nhi\n",
+        exit_code: 2,
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "cmd-single-key",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "echo ok" },
+      status: "completed",
+      rawOutput: { output: "ok\n" },
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "structured",
+      name: "custom_tool",
+      status: "completed",
+      rawOutput: { output: "summary", meta: "extra" },
+    });
+    expect(events).toContainEqual({
+      type: "item.updated",
+      turnId,
+      itemId: expect.any(String),
+      update: {
+        type: "output.append",
+        text: "Command exited with code 2.\n\nCommand output:\nhi\n",
+      },
+    });
+    expect(tools.completedSnapshots()[0]?.item).toMatchObject({
+      type: "commandExecution",
+      command: "echo hi",
+      output: "Command exited with code 2.\n\nCommand output:\nhi\n",
+      exitCode: 2,
+    });
+    expect(tools.completedSnapshots()[1]?.item).toMatchObject({
+      type: "commandExecution",
+      command: "echo ok",
+      output: "ok\n",
+      exitCode: 0,
+    });
+    expect(tools.completedSnapshots()[2]?.item).toMatchObject({
+      type: "toolExecution",
+      toolName: "custom_tool",
+      output: { content: [{ type: "text", text: '{"output":"summary","meta":"extra"}' }] },
     });
   });
   it("projects ask_question as an active toolExecution item and exposes itemId + raw input for elicitation", () => {

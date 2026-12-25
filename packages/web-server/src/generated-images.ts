@@ -61,10 +61,9 @@ export function projectGeneratedImage(threadId: string, turnId: string, item: Ch
 }
 
 /** Require both the displayed attachment and matching bytes in the current native history. */
-export function readGeneratedImage(
-  view: ChThreadView,
-  expected: (WebImageRef & { name: string; fingerprint?: string }) | undefined,
-) {
+export function readGeneratedImageBytes<
+  Ref extends WebImageRef & { name: string; fingerprint?: string },
+>(view: ChThreadView, expected: Ref | undefined): { attachment: Ref; bytes: Buffer; etag: string } {
   if (expected?.fingerprint) {
     for (const turn of view.thread.turns) {
       for (const item of turn.items) {
@@ -74,10 +73,24 @@ export function readGeneratedImage(
         )
           continue;
         const image = inspectResult(item);
-        if (image?.fingerprint === expected.fingerprint)
-          return { attachment: expected, data: image.result.slice(image.offset) };
+        if (image?.fingerprint === expected.fingerprint) {
+          return {
+            attachment: expected,
+            bytes: Buffer.from(image.result.slice(image.offset), "base64"),
+            etag: `"${image.fingerprint}"`,
+          };
+        }
       }
     }
   }
   throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");
+}
+
+/** Require both the displayed attachment and matching bytes in the current native history. */
+export function readGeneratedImage(
+  view: ChThreadView,
+  expected: (WebImageRef & { name: string; fingerprint?: string }) | undefined,
+) {
+  const { attachment, bytes } = readGeneratedImageBytes(view, expected);
+  return { attachment, data: bytes.toString("base64") };
 }

@@ -16,6 +16,29 @@ export interface ModelCatalogState {
   error: string | null;
 }
 
+export interface ModelCatalogDirectoryOptions {
+  /** Initial catalog shown immediately while a silent background fetch reconciles it. */
+  seed?: ModelCatalog;
+  /** Called whenever an authoritative server catalog load succeeds. */
+  onLoaded?: (catalog: ModelCatalog) => void;
+}
+
+function buildReasoningMap(
+  catalog: ModelCatalog,
+): Map<string, ModelProviderGroup["models"][number]["reasoning"]> {
+  const reasoning = new Map<string, ModelProviderGroup["models"][number]["reasoning"]>();
+  for (const group of catalog.groups) {
+    for (const model of group.models) {
+      reasoning.set(JSON.stringify([group.id, model.id]), model.reasoning);
+      if (model.fastModel !== undefined)
+        reasoning.set(JSON.stringify([group.id, model.fastModel]), model.reasoning);
+      if (model.ultrafastModel !== undefined)
+        reasoning.set(JSON.stringify([group.id, model.ultrafastModel]), model.reasoning);
+    }
+  }
+  return reasoning;
+}
+
 /** Loads at most one model catalog for the current Host generation. */
 export class ModelCatalogDirectory {
   /** Current shared catalog value and load lifecycle. */
@@ -25,7 +48,7 @@ export class ModelCatalogDirectory {
     error: null,
   });
 
-  private readonly reasoning = new Map<string, ModelProviderGroup["models"][number]["reasoning"]>();
+  private reasoning = new Map<string, ModelProviderGroup["models"][number]["reasoning"]>();
 
   /**
    * Read the last advertised reasoning metadata, including unavailable models.
@@ -38,19 +61,34 @@ export class ModelCatalogDirectory {
 
   private disposed = false;
   private refreshRequested = false;
+  private replaceReasoningOnNextLoad = false;
   private readonly hostRefreshes = new Set<string | undefined>();
+  private readonly onLoaded: ((catalog: ModelCatalog) => void) | undefined;
   private generation = 0;
   private inflight: Promise<ModelCatalog> | undefined;
 
   /**
    * @param ctx - the providing plugin's context, whose `remote.session`
    * namespace carries the model catalog.
-   * @param sessionId - remote Session whose Host owns this catalog; omitted for the shared local catalog.
+   * @param sessionId - remote or non-blank Session whose Host owns this catalog; omitted for the shared local catalog.
+   * @param options - optional initial seed and server-load observer.
    */
   constructor(
     private readonly ctx: ClientContext,
     private readonly sessionId?: SessionId,
-  ) {}
+    options?: ModelCatalogDirectoryOptions,
+  ) {
+    this.onLoaded = options?.onLoaded;
+    if (options?.seed !== undefined) {
+      this.reasoning = buildReasoningMap(options.seed);
+      this.replaceReasoningOnNextLoad = true;
+      this.store.set({
+        value: options.seed,
+        status: "ready",
+        error: null,
+      });
+    }
+  }
 
   /**
    * Return the current generation's catalog, sharing its one in-flight load.
@@ -58,33 +96,51 @@ export class ModelCatalogDirectory {
    */
   load(): Promise<ModelCatalog> {
     if (this.disposed) return Promise.reject(new Error("Model catalog disposed"));
+    if (this.inflight !== undefined) return this.inflight;
     const state = this.store.getSnapshot();
     if (state.status === "ready" && state.value !== null) return Promise.resolve(state.value);
+    return this.startLoad(false);
+  }
+
+  /**
+   * Silently reconcile a seeded or already-ready catalog against the server without
+   * flashing loading state; falls back to an ordinary load when empty.
+   */
+  revalidate(): Promise<ModelCatalog> {
+    if (this.disposed) return Promise.reject(new Error("Model catalog disposed"));
     if (this.inflight !== undefined) return this.inflight;
+    if (this.store.getSnapshot().value === null) return this.startLoad(false);
+    return this.startLoad(true);
+  }
+
+  private startLoad(silent: boolean): Promise<ModelCatalog> {
+    if (this.disposed) return Promise.reject(new Error("Model catalog disposed"));
     const generation = this.generation;
-    this.store.update((draft) => {
-      draft.status = "loading";
-      draft.error = null;
-    });
+    if (!silent) {
+      this.store.update((draft) => {
+        draft.status = "loading";
+        draft.error = null;
+      });
+    }
+    let refreshFailure: Error | undefined;
     const operation = (async () => {
       let result: { value: ModelCatalog } | { error: Error };
-      let refreshFailure: Error | undefined;
       do {
         this.refreshRequested = false;
         const target = this.hostRefreshes.values().next();
         if (!target.done) this.hostRefreshes.delete(target.value);
         try {
-          const response = await (this.sessionId === undefined
-            ? // The pinned gateway requires one argument slot; undefined is omitted on the wire.
-              this.ctx.remote.session.modelCatalog(
-                target.done
-                  ? undefined
-                  : {
-                      refresh: true,
-                      ...(target.value === undefined ? {} : { harnessId: target.value }),
-                    },
-              )
-            : this.ctx.remote.session.modelCatalog({ sessionId: this.sessionId }));
+          const request = target.done
+            ? this.sessionId === undefined
+              ? undefined
+              : { sessionId: this.sessionId }
+            : {
+                ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }),
+                refresh: true as const,
+                ...(target.value === undefined ? {} : { harnessId: target.value }),
+              };
+          // The pinned gateway requires one argument slot; undefined is omitted on the wire.
+          const response = await this.ctx.remote.session.modelCatalog(request);
           if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`);
           result = { value: response.value };
         } catch (error) {
@@ -100,13 +156,13 @@ export class ModelCatalogDirectory {
       if ("error" in result) throw refreshFailure ?? result.error;
       const { value } = result;
       if (generation === this.generation) {
-        for (const group of value.groups) {
-          for (const model of group.models) {
-            this.reasoning.set(JSON.stringify([group.id, model.id]), model.reasoning);
-            if (model.fastModel !== undefined)
-              this.reasoning.set(JSON.stringify([group.id, model.fastModel]), model.reasoning);
-            if (model.ultrafastModel !== undefined)
-              this.reasoning.set(JSON.stringify([group.id, model.ultrafastModel]), model.reasoning);
+        const nextReasoning = buildReasoningMap(value);
+        if (this.replaceReasoningOnNextLoad) {
+          this.reasoning = nextReasoning;
+          this.replaceReasoningOnNextLoad = false;
+        } else {
+          for (const [key, metadata] of nextReasoning) {
+            this.reasoning.set(key, metadata);
           }
         }
         this.store.set({
@@ -114,12 +170,16 @@ export class ModelCatalogDirectory {
           status: refreshFailure ? "error" : "ready",
           error: refreshFailure?.message ?? null,
         });
+        this.onLoaded?.(value);
       }
       if (refreshFailure) throw refreshFailure;
       return value;
     })()
       .catch((error: unknown) => {
-        if (generation === this.generation) {
+        if (
+          generation === this.generation &&
+          (!silent || refreshFailure !== undefined || this.store.getSnapshot().value === null)
+        ) {
           this.store.update((draft) => {
             draft.status = "error";
             draft.error = error instanceof Error ? error.message : String(error);
@@ -155,6 +215,13 @@ export class ModelCatalogDirectory {
       this.refreshRequested = true;
       return;
     }
+    const state = this.store.getSnapshot();
+    if (state.status === "ready" && state.value !== null) {
+      void this.startLoad(true).catch(() => {
+        /* preserve the ready catalog during silent background sync */
+      });
+      return;
+    }
     this.invalidate();
     void this.load().catch(() => {
       /* the selector exposes the shared error */
@@ -176,12 +243,26 @@ export class ModelCatalogDirectory {
     this.inflight = undefined;
   }
 
-  resetGeneration(): void {
+  resetGeneration(options?: { clear?: boolean }): void {
     if (this.disposed) return;
-    this.reasoning.clear();
-    this.invalidate(true);
-    void this.load().catch(() => {
-      /* the selector exposes the shared error */
+    const clear = options?.clear === true;
+    const hasValue = this.store.getSnapshot().value !== null;
+    if (clear || !hasValue) {
+      this.reasoning = new Map();
+      this.replaceReasoningOnNextLoad = false;
+      this.invalidate(true);
+      void this.load().catch(() => {
+        /* the selector exposes the shared error */
+      });
+      return;
+    }
+    this.generation += 1;
+    this.refreshRequested = false;
+    this.hostRefreshes.clear();
+    this.inflight = undefined;
+    this.replaceReasoningOnNextLoad = true;
+    void this.startLoad(true).catch(() => {
+      /* preserve the ready catalog during silent background sync */
     });
   }
 }

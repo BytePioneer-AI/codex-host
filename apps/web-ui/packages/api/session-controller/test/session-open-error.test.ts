@@ -1,4 +1,4 @@
-import { SessionId } from "@deepseek-ai/dsh-session/types";
+import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -6,6 +6,7 @@ import type {
   RemoteStreamItem,
   RemoteStreamOptions,
 } from "../../gateway/src/client/remote-stream.ts";
+import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
 
@@ -157,6 +158,83 @@ describe("Session open and event stream error containment", () => {
     expect(snapshot.openError?.code).toBe("session/not-found");
     expect(snapshot.openError?.message).toBe("session missing");
 
+    await session.dispose();
+  });
+
+  it("clears remoteHistoryError when a follow baseline arrives at the same seq, while ignoring older baselines", async () => {
+    const store = new ProjectionValueStore();
+    let anyNotified = 0;
+    const stopAny = store.subscribeAny(() => {
+      anyNotified += 1;
+    });
+    const face = store.faceOf("remoteHistoryError");
+
+    // Live error frame lands at seq = 10.
+    store.applyLive(
+      "remoteHistoryError",
+      { code: "remote/request-failed", message: "Remote peer returned HTTP 502" },
+      SessionSeq(10),
+    );
+    expect(face.getSnapshot()).toEqual({
+      code: "remote/request-failed",
+      message: "Remote peer returned HTTP 502",
+    });
+
+    // Older baseline (seq = 9 < 10) must not clobber the newer live error.
+    store.seed({
+      asOfSeq: SessionSeq(9),
+      values: { remoteHistoryError: null },
+    });
+    expect(face.getSnapshot()).toEqual({
+      code: "remote/request-failed",
+      message: "Remote peer returned HTTP 502",
+    });
+
+    // Fresh follow/control baseline at the same seq (10) supersedes the stale error and notifies
+    // both the per-key face and list-level subscribers. Drain the initial error notification first.
+    await Promise.resolve();
+    anyNotified = 0;
+    let attempt = 0;
+    const session = new Session(
+      sessionId,
+      createRawStreamRemotes(async function* (signal) {
+        attempt += 1;
+        yield {
+          generation: attempt,
+          signal,
+          value: {
+            type: "opened",
+            cursor: 10,
+            page: {
+              records: [
+                {
+                  type: "event",
+                  event: { type: "turn/end", seq: 10, time: 1, data: {} },
+                },
+              ],
+              hasMore: false,
+              projections: {
+                asOfSeq: 10,
+                values: { remoteHistoryError: null },
+              },
+              assistantStream: { revision: 0 },
+            },
+          },
+          accept() {},
+        };
+        await waitUntilAborted(signal);
+      }),
+      { projections: store },
+    );
+
+    await session.open();
+    expect(session.getSnapshot().openState).toBe("open");
+    await Promise.resolve();
+    expect(face.getSnapshot()).toBeNull();
+    expect(store.values().remoteHistoryError).toBeNull();
+    expect(anyNotified).toBeGreaterThan(0);
+
+    stopAny();
     await session.dispose();
   });
 });

@@ -33,6 +33,7 @@ export function ChatMarkdown({
   openLinkInSidebar,
   hideLocalFileActions = false,
   saveFileAs,
+  registerWideTable,
   t,
   ...delegate
 }: ChatMarkdownProps) {
@@ -51,6 +52,7 @@ export function ChatMarkdown({
         expandCodeLabel={expandCodeLabel}
         collapseCodeLabel={collapseCodeLabel}
         {...delegate}
+        {...(registerWideTable === undefined ? {} : { registerWideTable })}
         openFile={openFile}
         onLinkContextMenu={setTarget}
       >

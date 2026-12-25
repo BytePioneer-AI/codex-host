@@ -68,8 +68,8 @@ fn node_command(command: &ConsoleCommand) -> Result<Command, Box<dyn Error>> {
     let launcher = env::current_exe()?.canonicalize()?;
     let mut process = Command::new(&command.node);
     process
-        // Suppress only the experimental proxy notice, not other diagnostics.
-        .arg("--disable-warning=UNDICI-EHPA")
+        // Suppress only the experimental proxy notice and trust system CAs.
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&command.console_server))
         .env(LAUNCHER_EXECUTABLE_ENV, &launcher)
         // The console checks and downloads updates itself when no Host is running.
@@ -370,6 +370,7 @@ fn desktop_json(installation: &DesktopInstallation, process_ids: &[u32]) -> Valu
         "version": installation.version,
         "build": installation.build,
         "installRoot": installation.install_root.display().to_string(),
+        "executableCodexCli": installation.executable_codex_cli.display().to_string(),
         "processIds": process_ids,
     })
 }
@@ -461,7 +462,11 @@ mod tests {
         .expect("console command");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            ["--disable-warning=UNDICI-EHPA", "console-server.mjs"]
+            [
+                "--disable-warning=UNDICI-EHPA",
+                "--use-system-ca",
+                "console-server.mjs",
+            ]
         );
     }
 
@@ -526,7 +531,7 @@ mod tests {
         std::fs::write(
             &node,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$3\" >> '{}'\nif [ \"$3\" = ensure ] || [ \"$3\" = open ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$4\" >> '{}'\nif [ \"$4\" = ensure ] || [ \"$4\" = open ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
                 calls.display()
             ),
         )
@@ -624,7 +629,7 @@ mod tests {
         std::fs::write(
             &node,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$3\" >> '{}'\nif [ \"$3\" = ensure ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$4\" >> '{}'\nif [ \"$4\" = ensure ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
                 calls.display()
             ),
         )
@@ -850,6 +855,10 @@ mod tests {
             msix_json["identity"]["appxActivation"]["appUserModelId"],
             "OpenAI.Codex_2p2nqsd0c76g0!App"
         );
+        assert_eq!(
+            msix_json["executableCodexCli"],
+            "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\resources\\codex.exe"
+        );
 
         let portable_installation = DesktopInstallation {
             identity: DesktopIdentity::WindowsPackage {
@@ -884,6 +893,10 @@ mod tests {
         assert_eq!(
             portable_json["identity"].get("appxActivation"),
             Some(&Value::Null)
+        );
+        assert_eq!(
+            portable_json["executableCodexCli"],
+            "E:\\Develop\\codex\\versions\\current\\app\\resources\\codex.exe"
         );
     }
 }

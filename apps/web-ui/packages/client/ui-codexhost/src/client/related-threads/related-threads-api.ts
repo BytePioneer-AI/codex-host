@@ -4,10 +4,14 @@ import {
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+  RELATED_THREADS_TURN_DIFFS_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  RelatedSideChatTarget,
+  RelatedSideChatActionResponse,
   RelatedSideChatCreateRequest,
   RelatedSideChatCreateResponse,
   RelatedSideChatInterruptRequest,
@@ -21,6 +25,9 @@ import type {
   RelatedThreadProbeResponse,
   RelatedThreadReadRequest,
   RelatedThreadReadResponse,
+  RelatedThreadTurnDiffsRequest,
+  RelatedThreadTurnDiffsResponse,
+  WebFileDiff,
 } from "@codexhost/shared-contracts";
 
 export const RELATED_PARENT_UNAVAILABLE = "related-thread/parent-unavailable";
@@ -115,6 +122,18 @@ export function readRelatedThread(
   );
 }
 
+export async function readRelatedThreadTurnDiffs(
+  request: RelatedThreadTurnDiffsRequest,
+  signal?: AbortSignal,
+): Promise<WebFileDiff[]> {
+  const response = await callRelatedRpc<RelatedThreadTurnDiffsResponse>(
+    RELATED_THREADS_TURN_DIFFS_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+  return response.diffs;
+}
+
 export function probeHiddenRelatedThread(
   childId: string,
   signal?: AbortSignal,
@@ -146,6 +165,14 @@ export function sendSideChatMessage(
     request as unknown as Record<string, unknown>,
     signal,
   );
+}
+
+export function deleteSideChat({
+  hostId,
+  parentId,
+  childId,
+}: RelatedSideChatTarget): Promise<RelatedSideChatActionResponse> {
+  return callRelatedRpc(RELATED_THREADS_SIDE_CHAT_DELETE_METHOD, { hostId, parentId, childId });
 }
 
 export function interruptSideChat(

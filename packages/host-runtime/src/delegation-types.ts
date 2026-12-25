@@ -2,11 +2,13 @@ import type { WatchSetSnapshot } from "./delegation-watch-set.js";
 import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-export.js";
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
+import type { ScheduleCliApi } from "./schedule-cli.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type {
   HarnessAccountInspectResult,
   PeerDelegationHostsResult,
   SessionsRecycleResult,
+  ThreadScheduleRef,
 } from "@codexhost/shared-contracts";
 import type {
   HarnessInspection,
@@ -121,6 +123,9 @@ export interface DelegationThreadSnapshot {
   harnessId: RoutedHarnessId;
   cwd?: string;
   title?: string;
+  /** Role identity captured at Thread creation; omitted when the Thread has no Role. */
+  roleSlug?: string;
+  roleName?: string;
   status: DelegationThreadStatus;
   turn: { turnId: string; status: DelegationThreadStatus } | null;
   progress: DelegationProgress[];
@@ -129,8 +134,13 @@ export interface DelegationThreadSnapshot {
     text?: string;
     message?: string;
   };
-  /** Status of the requested historical Turns in the same read as the current Turn. */
-  matchedTurns?: { turnId: string; status: DelegationThreadStatus }[];
+  /** Status (and final text/error) of requested historical Turns in the same read as the current Turn. */
+  matchedTurns?: {
+    turnId: string;
+    status: DelegationThreadStatus;
+    text?: string;
+    errorMessage?: string;
+  }[];
   turns?: DelegationMessageTurn[];
   totalTurns?: number;
   /** Inclusive absolute Turn numbers; null when the range contains no Turns. */
@@ -164,6 +174,12 @@ export interface DelegationStartInput {
   model?: HarnessModelRef | string;
   officialModelArgument?: string;
   thinkingOptionId?: HarnessThinkingOptionId;
+  /** Optional explicit Permission Mode; omitted keeps unattended-full-access delegation defaults. */
+  permissionModeId?: string;
+  /** Optional sidebar visibility hint persisted on newly created External Threads. */
+  showInSidebar?: boolean;
+  /** Optional schedule provenance persisted on newly created External Threads. */
+  scheduleRef?: ThreadScheduleRef;
   /** Absolute URIs of where the work came from; children inherit them. */
   refs?: string[];
 }
@@ -269,6 +285,12 @@ export interface ThreadMailInput {
   callerThreadId?: string;
   threadId: string;
   message: string;
+  /** Optional deduplication key; pending undelivered mailbox entries with the same key coalesce in place. */
+  dedupeKey?: string;
+  /** Deliver as a direct 1:1 send (detaching sticky group reply) rather than an automatic watch notification. */
+  directDelivery?: true;
+  /** Mark the delivered Turn as schedule-originated so it cannot recursively mutate schedules. */
+  scheduleOriginated?: true;
   /** Watch the Turn that delivers this message, notifying this Thread or client. */
   watch?: { notifyThreadId: string; timeoutMs: number };
 }
@@ -281,6 +303,10 @@ export interface ThreadSendMailboxResult {
   /** The recipient's status when the message was kept. */
   status: DelegationThreadStatus;
   delivery: "mailbox";
+  /** True when the message coalesced into an existing undelivered mailbox entry with the same dedupeKey. */
+  coalesced?: boolean;
+  /** Number of updates merged into this mailbox entry when deduplicated. */
+  coalescedCount?: number;
   /** Present when a watch was requested; it is registered once the message is delivered. */
   watch?:
     | { state: "afterDelivery"; notifyThreadId: string; timeoutMs: number }
@@ -300,6 +326,17 @@ export interface ThreadCancelResult {
   turnId: string | null;
   harnessId: RoutedHarnessId;
   cancelled: boolean;
+}
+
+export interface ThreadRenameInput {
+  threadId: string;
+  title: string;
+}
+
+export interface ThreadRenameResult {
+  threadId: string;
+  harnessId: RoutedHarnessId;
+  title: string;
 }
 
 export interface ThreadReadInput {
@@ -370,6 +407,9 @@ export interface DelegationThreadListItem {
   status: DelegationThreadStatus;
   cwd?: string;
   title?: string;
+  /** Role identity captured at Thread creation; omitted when the Thread has no Role. */
+  roleSlug?: string;
+  roleName?: string;
   createdAt?: string;
   updatedAt?: string;
   /** Set by native rows; recency-* sorts order by it, falling back to updatedAt. */
@@ -401,6 +441,8 @@ export interface ThreadWatchInput {
   /** Thread that receives the single notification. */
   notifyThreadId: string;
   timeoutMs: number;
+  /** Pending Question interaction IDs this watch ignores. */
+  skipQuestions?: string[];
 }
 
 export type ThreadWatchOutcome =
@@ -420,12 +462,13 @@ export interface ThreadWatchResult {
   threadId: string;
   notifyThreadId: string;
   /**
-   * `alreadyTerminal` and `alreadyNeedsInput` mean no watch was registered and
-   * no notification will be sent.
+   * `alreadyTerminal` and `alreadyNeedsInput` do not register a new watch.
    */
   state: "watching" | "alreadyTerminal" | "alreadyNeedsInput";
   status: DelegationThreadStatus;
   timeoutMs: number;
+  /** Effective list for a watching result, omitted when empty. */
+  skipQuestions?: string[];
   /** Present for `alreadyNeedsInput`, so the caller can answer without re-reading. */
   pendingQuestions?: DelegationPendingQuestion[];
 }
@@ -456,6 +499,10 @@ export interface ThreadWatchEntry {
   message?: string;
   /** Mailbox message sender: a Thread ID or `client:<name>`; absent when unidentified. */
   from?: string;
+  /** Optional deduplication key for coalescing pending mailbox updates. */
+  dedupeKey?: string;
+  /** Number of updates merged into this mailbox entry. */
+  coalescedCount?: number;
 }
 
 export interface ThreadWatchListResult {
@@ -536,6 +583,7 @@ export interface HarnessAccountCliListResult {
 
 export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
+  schedules?: ScheduleCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;
@@ -545,6 +593,8 @@ export interface DelegationControlApi {
   start(input: DelegationStartInput): Promise<DelegationStartResult>;
   send(input: ThreadSendInput): Promise<ThreadSendResult>;
   cancel(input: ThreadCancelInput): Promise<ThreadCancelResult>;
+  /** Optional for older control registrations that do not support renaming Threads. */
+  rename?(input: ThreadRenameInput): Promise<ThreadRenameResult>;
   read(input: ThreadReadInput): Promise<DelegationThreadSnapshot>;
   /** Optional for older control registrations that do not support debug exports. */
   exportThread?(input: ThreadExportInput): Promise<ThreadExportResult>;
@@ -564,6 +614,10 @@ export type DelegationTurnNotifier = (
 ) => void;
 
 export interface DelegationControlRegistration extends DelegationControlApi {
+  normalizeStartSelection?(input: DelegationStartInput): Promise<{
+    model: DelegationStartInput["model"];
+    thinkingOptionId: DelegationStartInput["thinkingOptionId"];
+  }>;
   roleHarness?(slug: string): Promise<RoutedHarnessId | undefined>;
   executionHostId?(threadId: string): string | undefined;
   nativeExecutionHostId?(threadId: string): string | undefined;

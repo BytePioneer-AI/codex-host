@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { RelatedThreadTarget } from "@codexhost/shared-contracts";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { RELATED_THREADS_LOCALE_NS } from "./related-threads-locales.ts";
@@ -33,9 +33,10 @@ export function CollabToolRow({
   store,
   openRelatedAside,
   getLocale,
+  useDisclosure,
   t,
 }: CollabToolRowProps): ReactNode {
-  const [open, setOpen] = useState(false);
+  const { expanded: open, setExpanded: setOpen } = useDisclosure();
   const collab = useMemo(() => parseCollabPayload(block), [block]);
   const collabs = useMemo(() => (collab && !isEmptySubagentWait(collab) ? [collab] : []), [collab]);
 

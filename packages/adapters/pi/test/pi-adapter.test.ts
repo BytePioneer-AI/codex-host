@@ -447,6 +447,30 @@ async function nextInteraction(
 }
 
 describe("Pi adapter credential imports wiring", () => {
+  it("refreshes a cached catalog after a failed credential mutation", async () => {
+    const { adapter, transports } = fixture({ command: path.join(process.execPath, "missing-pi") });
+    const input = { cwd: "/synthetic" };
+    try {
+      const first = adapter.inspect(input);
+      transports[0]?.getAvailableModels.mockResolvedValueOnce([]);
+      await expect(first).resolves.toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: "synthetic-provider / synthetic-model" }] },
+      });
+      await expect(adapter.credentialImports.remove("work")).rejects.toThrow();
+      await expect(adapter.inspect(input)).resolves.toMatchObject({
+        status: "ready",
+        catalog: {
+          models: expect.arrayContaining([
+            expect.objectContaining({ label: "synthetic-provider / alternate-model" }),
+          ]),
+        },
+      });
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it("exposes the read-only other-logins listing through the adapter, not just the inner module", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "pi-adapter-others-"));
     try {

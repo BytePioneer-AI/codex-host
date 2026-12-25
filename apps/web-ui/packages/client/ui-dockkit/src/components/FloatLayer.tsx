@@ -13,7 +13,7 @@
  * only `state` and the outward contracts. An embedder may portal it anywhere,
  * and nothing here assumes the docked tree is an ancestor or even present.
  */
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import clsx from "clsx";
 import {
@@ -24,7 +24,7 @@ import {
 import type { DockIntents, DockLabels, TabRenderer } from "../contract/adapter.ts";
 import type { FloatRect, LayoutState, PaneId, TabId, TabRecord } from "../contract/types.ts";
 import { FLOAT_MIN_SIZE } from "../engine/constraints.ts";
-import { movedRect, resizedRect } from "../engine/geometry.ts";
+import { clampFloatRect, movedRect, passedThreshold, resizedRect } from "../engine/geometry.ts";
 import { floatRect, getPane, getTab, onlyTabId } from "../engine/tree.ts";
 import { useGesture } from "./pointer.ts";
 import { TabTitle } from "./TabTitle.tsx";
@@ -50,13 +50,28 @@ interface FloatDrag {
   readonly rect: FloatRect;
 }
 
-/** The rectangle a gesture has reached. */
-function draggedRect(drag: FloatDrag, x: number, y: number): FloatRect {
+/** The rectangle a gesture has reached, bounded to the live viewport when measured. */
+function draggedRect(
+  drag: FloatDrag,
+  x: number,
+  y: number,
+  viewport: FloatViewport | undefined,
+): FloatRect {
   const dx = x - drag.originX;
   const dy = y - drag.originY;
-  return drag.mode === "move"
-    ? movedRect(drag.rect, dx, dy)
-    : resizedRect(drag.rect, dx, dy, FLOAT_MIN_SIZE);
+  if (drag.mode === "move") {
+    return clampToViewport(movedRect(drag.rect, dx, dy), viewport);
+  }
+  const resized = resizedRect(drag.rect, dx, dy, FLOAT_MIN_SIZE);
+  if (viewport === undefined) return resized;
+  return clampToViewport(
+    {
+      ...resized,
+      width: Math.min(resized.width, Math.max(1, viewport.width - drag.rect.x)),
+      height: Math.min(resized.height, Math.max(1, viewport.height - drag.rect.y)),
+    },
+    viewport,
+  );
 }
 
 /** Whether two rectangles agree in every coordinate. */
@@ -69,18 +84,99 @@ function raised(state: LayoutState, paneId: PaneId): boolean {
   return state.activePaneId === paneId && state.floats.at(-1) === paneId;
 }
 
+/** Current viewport bounds and top chrome clearance for floating panels. */
+export interface FloatViewport {
+  readonly width: number;
+  readonly height: number;
+  readonly minTop: number;
+}
+
+/** Read live viewport size and host top-chrome clearance for floating panels. */
+export function readFloatViewport(): FloatViewport | undefined {
+  if (typeof window === "undefined") return undefined;
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  if (!(width > 0) || !(height > 0)) return undefined;
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  const windows = root?.hasAttribute("data-windows-titlebar") ?? false;
+  // Desktop publishes the caption height in pixels on the root's inline style.
+  const caption =
+    windows && !root?.hasAttribute("data-fullscreen")
+      ? Number.parseFloat(root?.style.getPropertyValue("--dsh-windows-titlebar-height") ?? "")
+      : 0;
+  const minTop = windows ? (Number.isFinite(caption) ? caption : 0) + 20 : 0;
+  return { width, height, minTop };
+}
+
+/** Clamp a floating rectangle to `viewport` when measured. */
+export function clampToViewport(rect: FloatRect, viewport: FloatViewport | undefined): FloatRect {
+  return viewport === undefined ? rect : clampFloatRect(rect, viewport, viewport.minTop);
+}
+
+/** Track live viewport size only while floating panels are mounted. */
+function useFloatViewport(active: boolean): FloatViewport | undefined {
+  const [viewport, setViewport] = useState<FloatViewport | undefined>(() =>
+    active ? readFloatViewport() : undefined,
+  );
+  useEffect(() => {
+    if (!active || typeof window === "undefined") {
+      setViewport(undefined);
+      return undefined;
+    }
+    const sync = (): void => {
+      const next = readFloatViewport();
+      setViewport((current) =>
+        current !== undefined &&
+        next !== undefined &&
+        current.width === next.width &&
+        current.height === next.height &&
+        current.minTop === next.minTop
+          ? current
+          : next,
+      );
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => {
+      window.removeEventListener("resize", sync);
+    };
+  }, [active]);
+  return active ? (viewport ?? readFloatViewport()) : undefined;
+}
+
+/** Optional bridge letting a floating-panel move preview and commit docking onto a docked surface. */
+export interface FloatDockBridge {
+  /** Update the docked surface's drop preview for `(x, y)`; returns whether a dock target matched. */
+  readonly preview: (x: number, y: number) => boolean;
+  /** Commit docking `tabId` at `(x, y)` if a dock target matches; returns whether docking handled the release. */
+  readonly commit: (tabId: TabId, x: number, y: number) => boolean;
+  /** Clear any active dock preview (e.g. on cancel or gesture end). */
+  readonly clear: () => void;
+}
+
 /**
  * Shared move/resize gestures; changing layout mode never owns the content DOM.
  * @param state - committed layout and float stacking order.
  * @param intents - gesture settlements.
+ * @param dockDrop - optional docked-surface hit-tester for dragging floats back into dock panes.
  * @returns the current preview and focus/gesture callbacks.
  */
-export function useFloatGestures(state: LayoutState, intents: DockIntents) {
-  const [preview, setPreview] = useState<{ paneId: PaneId; rect: FloatRect } | undefined>(
-    undefined,
+export function useFloatGestures(
+  state: LayoutState,
+  intents: DockIntents,
+  dockDrop?: FloatDockBridge,
+) {
+  const [preview, setPreview] = useState<
+    { paneId: PaneId; rect: FloatRect; docking: boolean } | undefined
+  >(undefined);
+  const viewport = useFloatViewport(state.floats.length > 0);
+  const clamp = useCallback(
+    (rect: FloatRect): FloatRect => clampToViewport(rect, viewport),
+    [viewport],
   );
   const begin = useGesture(() => {
     setPreview(undefined);
+    dockDrop?.clear();
   });
 
   /** Focus and raise a panel from a press or click on it, unless it is raised already. */
@@ -98,30 +194,47 @@ export function useFloatGestures(state: LayoutState, intents: DockIntents) {
     // The press stops here: the panel's own press-to-focus would record a focus
     // entry before the drag's, and the release below decides which one it is.
     event.stopPropagation();
-    const root = document.documentElement;
-    const windows = root.hasAttribute("data-windows-titlebar");
-    // Desktop publishes the caption height in pixels on the root's inline style.
-    const caption =
-      windows && !root.hasAttribute("data-fullscreen")
-        ? Number.parseFloat(root.style.getPropertyValue("--dsh-windows-titlebar-height"))
-        : 0;
-    const saved = floatRect(getPane(state, paneId));
-    const rect = { ...saved, y: Math.max(saved.y, windows ? caption + 20 : 0) };
+    event.preventDefault();
+    const liveViewport = readFloatViewport();
+    const pane = getPane(state, paneId);
+    const saved = floatRect(pane);
+    const tabId = onlyTabId(pane);
+    const rect = clampToViewport(saved, liveViewport);
     const start: FloatDrag = { mode, originX: event.clientX, originY: event.clientY, rect };
+    const canDockOnMove = mode === "move" && state.expanded && dockDrop !== undefined;
+    let dragging = false;
     begin(event.currentTarget, event.pointerId, {
       move: (moved) => {
-        setPreview({ paneId, rect: draggedRect(start, moved.clientX, moved.clientY) });
+        if (!dragging) {
+          if (!passedThreshold(start.originX, start.originY, moved.clientX, moved.clientY)) return;
+          dragging = true;
+        }
+        const docking = canDockOnMove && dockDrop.preview(moved.clientX, moved.clientY);
+        setPreview({
+          paneId,
+          rect: draggedRect(start, moved.clientX, moved.clientY, liveViewport),
+          docking,
+        });
       },
       up: (released) => {
-        const rect = draggedRect(start, released.clientX, released.clientY);
-        if (sameRect(rect, start.rect)) raise(paneId);
-        else if (mode === "move") intents.moveFloat(paneId, rect.x, rect.y);
-        else intents.resizeFloat(paneId, rect);
+        const dragged =
+          dragging ||
+          passedThreshold(start.originX, start.originY, released.clientX, released.clientY);
+        if (!dragged) {
+          raise(paneId);
+          return;
+        }
+        if (canDockOnMove && dockDrop.commit(tabId, released.clientX, released.clientY)) return;
+        const next = draggedRect(start, released.clientX, released.clientY, liveViewport);
+        if (sameRect(next, saved)) raise(paneId);
+        else if (mode === "move" && next.width === saved.width && next.height === saved.height)
+          intents.moveFloat(paneId, next.x, next.y);
+        else intents.resizeFloat(paneId, next);
       },
     });
   };
 
-  return { preview, raise, drag };
+  return { preview, raise, drag, clamp };
 }
 
 /**
@@ -210,7 +323,7 @@ export function FloatLayer({
   renderTabTitle,
   canCloseTab,
 }: FloatLayerProps): ReactNode {
-  const { preview, raise, drag } = useFloatGestures(state, intents);
+  const { preview, raise, drag, clamp } = useFloatGestures(state, intents);
 
   return (
     <>
@@ -220,7 +333,7 @@ export function FloatLayer({
         // A panel mid-gesture draws where the pointer has taken it and on top,
         // as the operation its release records will leave it.
         const lifted = preview?.paneId === paneId ? preview.rect : undefined;
-        const live = lifted ?? floatRect(pane);
+        const live = clamp(lifted ?? floatRect(pane));
         return (
           <div
             key={paneId}

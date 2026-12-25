@@ -1,8 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { ompUsageHistory, ompUsageRecord } from "../src/omp-usage.js";
+import { ompUsageHistory, ompUsageRecord, parseOmpSessionUsage } from "../src/omp-usage.js";
 
 describe("Omp usage records", () => {
+  it("normalizes cumulative native input to include both cache buckets", () => {
+    expect(
+      parseOmpSessionUsage({
+        data: {
+          tokens: { input: 100, output: 40, cacheRead: 900, cacheWrite: 50, total: 1_090 },
+        },
+      }),
+    ).toEqual({
+      inputTokens: 1_050,
+      cachedInputTokens: 900,
+      cacheWriteInputTokens: 50,
+      outputTokens: 40,
+      totalTokens: 1_090,
+    });
+  });
+
   it("adds cache back into input and reads Omp's reasoningTokens", () => {
     expect(
       ompUsageRecord({

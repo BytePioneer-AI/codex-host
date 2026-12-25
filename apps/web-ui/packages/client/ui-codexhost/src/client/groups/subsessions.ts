@@ -68,6 +68,36 @@ function visiblePendingKind(kind: string | undefined): GroupSubsessionPendingKin
   return undefined;
 }
 
+/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
+export function remoteSessionHostIdOf(sessionId: string): string | undefined {
+  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
+    return undefined;
+  }
+  const encoded = sessionId.slice("web-remote:".length);
+  try {
+    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0].length > 0 &&
+      parsed[0] !== "local" &&
+      parsed[0] !== "durable" &&
+      typeof parsed[1] === "string" &&
+      parsed[1].length > 0
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function sessionHostId(summary: SessionSummary): string {
   return (
     summary.projectionValues?.threadReference?.hostId ??
@@ -76,8 +106,19 @@ function sessionHostId(summary: SessionSummary): string {
   );
 }
 
-function roomHostId(room: Pick<GroupRoom, "remote">): string {
-  return room.remote?.hostId ?? "local";
+function memberHostId(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room: Pick<GroupRoom, "remote">,
+): string {
+  if (room.remote !== undefined) {
+    if (member.hostId !== undefined && member.hostId !== room.remote.hostId) {
+      return `transitive:${room.remote.hostId}/${member.hostId}`;
+    }
+    return room.remote.hostId;
+  }
+  return (
+    member.hostId ?? member.remote?.hostId ?? remoteSessionHostIdOf(member.threadId) ?? "local"
+  );
 }
 
 export function delegatedParentIdOf(
@@ -143,23 +184,41 @@ function compareDelegatedThreadItems(
 
 /**
  * Derive all delegated descendant subsessions spawned by non-removed members of `room`
- * (including recursive grandchildren), sorted active-first (`needsYou` > `running` > `failed` > `completed`)
- * then newest `updatedAt`, together with per-member active counts for header avatar badges.
+ * (including recursive grandchildren and descendants rooted in a seat's earlier bindings,
+ * but never an earlier seat root itself), sorted active-first
+ * (`needsYou` > `running` > `failed` > `completed`) then newest `updatedAt`, together
+ * with per-member active counts for header avatar badges.
  */
 export function deriveRoomDelegatedThreads(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
 ): GroupRoomDelegatedThreadsSummary {
-  const hostId = roomHostId(room);
-  const memberByThreadId = new Map<string, GroupMember>();
+  const memberByKey = new Map<string, GroupMember>();
   for (const member of room.members) {
     if (member.status === "removed") continue;
-    if (!memberByThreadId.has(member.threadId)) {
-      memberByThreadId.set(member.threadId, member);
+    const key = `${memberHostId(member, room)}\0${member.threadId}`;
+    if (!memberByKey.has(key)) {
+      memberByKey.set(key, member);
     }
   }
-  if (memberByThreadId.size === 0) {
+  // Current bindings keep priority; former seat threads join as seat-owned roots.
+  const seatOwnerByKey = new Map(memberByKey);
+  const formerSeatKeys = new Set<string>();
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    const hostId = memberHostId(member, room);
+    for (const formerThreadId of member.formerThreadIds ?? []) {
+      if (formerThreadId === member.threadId) continue;
+      const key = `${hostId}\0${formerThreadId}`;
+      if (memberByKey.has(key)) continue;
+      formerSeatKeys.add(key);
+      if (!seatOwnerByKey.has(key)) {
+        seatOwnerByKey.set(key, member);
+      }
+    }
+  }
+  if (memberByKey.size === 0) {
     return {
       items: [],
       totalCount: 0,
@@ -180,8 +239,11 @@ export function deriveRoomDelegatedThreads(
 
   for (const summary of Object.values(sessionList.byId)) {
     if (summary === undefined || summary.origin === "subagent") continue;
-    if (sessionHostId(summary) !== hostId) continue;
-    if (memberByThreadId.has(summary.id)) continue;
+    const hostId = sessionHostId(summary);
+    const selfKey = `${hostId}\0${summary.id}`;
+    if (memberByKey.has(selfKey)) continue;
+    // Earlier seat roots stay out of delegated lists; only their true descendants belong here.
+    if (formerSeatKeys.has(selfKey)) continue;
 
     const visited = new Set<string>([summary.id]);
     let cursor: SessionSummary | undefined = summary;
@@ -192,14 +254,13 @@ export function deriveRoomDelegatedThreads(
       if (parentId === null || visited.has(parentId)) break;
       visited.add(parentId);
       depth += 1;
-      const matched = memberByThreadId.get(parentId);
+      const matched = seatOwnerByKey.get(`${hostId}\0${parentId}`);
       if (matched !== undefined) {
         ownerMember = matched;
         break;
       }
       cursor = sessionList.byId[parentId as SessionId];
     }
-
     if (ownerMember === undefined) continue;
 
     const { status, pendingKind } = deriveDelegatedThreadStatus(summary, sessionStatuses);
@@ -270,6 +331,50 @@ export function deriveRoomDelegatedThreads(
   };
 }
 
+export interface GroupFormerSeatThreadActivitySummary {
+  readonly runningCount: number;
+  readonly needsYouCount: number;
+}
+
+/**
+ * Count a room's earlier seat-bound root Threads (`formerThreadIds`) that are currently
+ * running or waiting for user input. Earlier roots stay out of delegated lists, but room
+ * activity still reflects their live status.
+ */
+export function deriveRoomFormerSeatThreadActivity(
+  room: GroupRoom,
+  sessionList: SessionListState,
+  sessionStatuses: SessionStatusSnapshot,
+): GroupFormerSeatThreadActivitySummary {
+  const currentMemberKeys = new Set<string>();
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    currentMemberKeys.add(`${memberHostId(member, room)}\0${member.threadId}`);
+  }
+  const seen = new Set<string>();
+  let runningCount = 0;
+  let needsYouCount = 0;
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    const hostId = memberHostId(member, room);
+    for (const formerThreadId of member.formerThreadIds ?? []) {
+      if (formerThreadId === member.threadId) continue;
+      const key = `${hostId}\0${formerThreadId}`;
+      if (currentMemberKeys.has(key)) continue;
+      if (seen.has(key)) continue;
+      const summary = sessionList.byId[formerThreadId as SessionId];
+      if (summary === undefined || summary.origin === "subagent") continue;
+      if (sessionHostId(summary) !== hostId) continue;
+      seen.add(key);
+      const { status } = deriveDelegatedThreadStatus(summary, sessionStatuses);
+      if (summary.blank && status !== "running" && status !== "needsYou") continue;
+      if (status === "running") runningCount += 1;
+      else if (status === "needsYou") needsYouCount += 1;
+    }
+  }
+  return { runningCount, needsYouCount };
+}
+
 /**
  * Resolve hidden member thread IDs and all their recursive delegated descendants per room.
  * Members visible in any room (`showInSidebar !== false`) and descendants rooted under a visible
@@ -284,12 +389,11 @@ export function collectHiddenGroupThreadIdsByRoom(
   const perRoom = new Map<string, Set<SessionId>>();
 
   for (const room of rooms) {
-    const hostId = roomHostId(room);
     const roomHidden = new Set<SessionId>();
     perRoom.set(room.roomId, roomHidden);
     for (const member of room.members) {
       if (member.status === "removed") continue;
-      const key = `${hostId}\0${member.threadId}`;
+      const key = `${memberHostId(member, room)}\0${member.threadId}`;
       if (member.showInSidebar !== false) {
         visibleKeys.add(key);
       } else {
@@ -308,7 +412,7 @@ export function collectHiddenGroupThreadIdsByRoom(
   for (const key of visibleKeys) {
     const owners = hiddenRoomsByKey.get(key);
     if (owners !== undefined) {
-      const threadId = key.slice(key.indexOf("\0") + 1) as SessionId;
+      const threadId = key.slice(key.lastIndexOf("\0") + 1) as SessionId;
       for (const roomId of owners) {
         perRoom.get(roomId)?.delete(threadId);
       }
@@ -398,9 +502,9 @@ function findDelegatedOriginInRooms(
     { readonly room: GroupRoom; readonly member: GroupMember }
   >();
   for (const room of rooms) {
-    if (roomHostId(room) !== hostId) continue;
     for (const member of room.members) {
       if (member.status === "removed") continue;
+      if (memberHostId(member, room) !== hostId) continue;
       if (!ownerByMemberThread.has(member.threadId)) {
         ownerByMemberThread.set(member.threadId, { room, member });
       }

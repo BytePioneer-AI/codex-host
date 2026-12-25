@@ -20,10 +20,12 @@ import {
 } from "../src/renderer-handoff-control.js";
 import { formatRendererHandoffTurnsSummary } from "../src/renderer-harness-localization.js";
 import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   createRendererModelClient,
   type RendererModelClient,
 } from "../src/renderer-model-client.js";
+import { RendererMethodUnavailableError } from "../src/renderer-request-sender.js";
 
 const claudePlugin: HarnessPluginDescriptor = {
   id: harnessIdSchema.parse("claude-code"),
@@ -902,5 +904,80 @@ describe("installRendererHandoffControl", () => {
     }
 
     control.dispose();
+  });
+
+  it("passes rebindWatches: true when the Host advertises watchRebindV1 and degrades cleanly when unsupported", async () => {
+    const cases: Array<{
+      name: string;
+      handoffCapabilities: NonNullable<RendererModelClient["handoffCapabilities"]>;
+      expectedRebindWatches: true | undefined;
+    }> = [
+      {
+        name: "supported",
+        handoffCapabilities: vi.fn(async () => ({ watchRebindV1: true })),
+        expectedRebindWatches: true,
+      },
+      {
+        name: "disabled",
+        handoffCapabilities: vi.fn(async () => ({ watchRebindV1: false })),
+        expectedRebindWatches: undefined,
+      },
+      {
+        name: "method-unavailable",
+        handoffCapabilities: vi.fn(async () => {
+          throw new RendererMethodUnavailableError(
+            THREAD_HANDOFF_CAPABILITIES_METHOD,
+            new Error("not supported"),
+          );
+        }),
+        expectedRebindWatches: undefined,
+      },
+    ];
+
+    for (const testCase of cases) {
+      document.body.innerHTML = "";
+      const threadId = `source-watch-${testCase.name}`;
+      createConversationDom(threadId, { withTurns: true });
+      const openThread = vi.fn(async () => undefined);
+      const handoffThread = vi.fn(async (input): Promise<ThreadHandoffResult> => ({
+        threadId: hostThreadIdSchema.parse(`target-${testCase.name}`),
+        handoff: {
+          ...sampleHandoff,
+          sourceThreadId: input.sourceThreadId,
+          targetHarnessId: input.targetHarnessId,
+        },
+      }));
+      const client = createMockClient({
+        handoffCapabilities: testCase.handoffCapabilities,
+        handoffThread,
+      });
+
+      const control = installRendererHandoffControl({
+        getClient: () => client,
+        getHostId: () => "local",
+        getLocale: () => "en",
+        openThread,
+      });
+      await flush();
+
+      document.querySelector<HTMLButtonElement>("[data-codexhost-handoff-trigger]")?.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>("[data-codexhost-handoff-confirm]")?.click();
+      await flush();
+
+      expect(testCase.handoffCapabilities).toHaveBeenCalledExactlyOnceWith({
+        sourceThreadId: threadId,
+      });
+      expect(handoffThread).toHaveBeenCalledExactlyOnceWith({
+        sourceThreadId: threadId,
+        targetHarnessId: "claude-code",
+        ...(testCase.expectedRebindWatches ? { rebindWatches: true } : {}),
+      });
+      expect(openThread).toHaveBeenCalledExactlyOnceWith(`target-${testCase.name}`, {
+        hostId: "local",
+      });
+
+      control.dispose();
+    }
   });
 });

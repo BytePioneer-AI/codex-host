@@ -32,6 +32,7 @@ import type {
 } from "../contract/input.ts";
 import type { ComposerKeyboard } from "../contract/draft-editor.ts";
 import type { InputSubmitMode } from "../contract/composer-submission.ts";
+import type { PasteMarkdownMode } from "../../submission-settings.ts";
 import type { ComposerAttachment } from "../contract/slots.ts";
 import type { PopupDismissFace } from "./facade.ts";
 import { SessionInputShell } from "./facade.ts";
@@ -79,6 +80,7 @@ interface ConversationAttachmentFace {
 interface PendingCancelledRestore {
   readonly binding: SessionBinding;
   readonly items: RestoredCancelledPrompt[];
+  focusEnd: boolean;
   applying: boolean;
   unsubscribe: () => void;
 }
@@ -97,6 +99,7 @@ export class InputHub implements SessionInputResolver {
     private readonly rootCtx: Context,
     private readonly t: TranslateNS<"conversation">,
     private readonly pendingDraft?: PendingDraftBuffer,
+    private readonly pasteMarkdownMode?: () => PasteMarkdownMode,
   ) {}
 
   /**
@@ -146,8 +149,7 @@ export class InputHub implements SessionInputResolver {
           shell.state.subscribe(listener),
           blocks.subscribe(listener),
           status.subscribe(listener),
-          shell.editor.registerEditableListener(listener),
-          shell.editor.registerRootListener(listener),
+          shell.editor.subscribeAvailability(listener),
         ];
         return () => off.forEach((dispose) => dispose());
       },
@@ -294,6 +296,9 @@ export class InputHub implements SessionInputResolver {
       onSubmissionFailed: (requestId) => {
         this.cancelledRecovery.markFailed(requestId);
       },
+      ...(this.pasteMarkdownMode === undefined
+        ? {}
+        : { pasteMarkdownMode: this.pasteMarkdownMode }),
     });
     this.shells.set(binding, shell);
     // The one teardown axis: listeners, shell, and map entries all ride the
@@ -424,9 +429,32 @@ export class InputHub implements SessionInputResolver {
     this.cancelledRecovery.dispose();
   }
 
+  /** Restore a rewound user message into the session composer and focus the editor. */
+  restoreRewoundPrompt(
+    sessionId: SessionId,
+    input: { readonly text: string; readonly rpcId?: string },
+  ): void {
+    this.cancelledRecovery.clearWatch(sessionId);
+    this.clearPendingCancelledRestore(sessionId);
+    const binding = this.sessions().binding(sessionId);
+    if (binding === undefined) return;
+    const remembered =
+      input.rpcId === undefined ? undefined : this.cancelledRecovery.takeRemembered(input.rpcId);
+    const restored: RestoredCancelledPrompt =
+      remembered !== undefined
+        ? { kind: "lossless", submission: remembered }
+        : {
+            kind: "fallback",
+            text: input.text,
+            ...(input.rpcId === undefined ? {} : { rpcId: input.rpcId }),
+          };
+    this.applyCancelledRestore(binding, [restored], { focusEnd: true });
+  }
+
   private applyCancelledRestore(
     binding: SessionBinding,
     restored: readonly RestoredCancelledPrompt[],
+    options?: { readonly focusEnd?: boolean },
   ): void {
     if (restored.length === 0) return;
     const sessionId = binding.sessionId;
@@ -438,12 +466,14 @@ export class InputHub implements SessionInputResolver {
     let entry: PendingCancelledRestore;
     if (existing !== undefined && existing.binding === binding) {
       existing.items.push(...restored);
+      if (options?.focusEnd) existing.focusEnd = true;
       entry = existing;
     } else {
       this.clearPendingCancelledRestore(sessionId);
       entry = {
         binding,
         items: [...restored],
+        focusEnd: options?.focusEnd === true,
         applying: false,
         unsubscribe: () => {},
       };
@@ -507,7 +537,11 @@ export class InputHub implements SessionInputResolver {
         entry.items.shift();
       }
       if (entry.items.length === 0) {
+        const shouldFocus = entry.focusEnd;
         this.clearPendingCancelledRestore(sessionId, entry.binding);
+        if (shouldFocus && !shell.isDisposed) {
+          shell.focus("end");
+        }
       }
     } finally {
       entry.applying = false;

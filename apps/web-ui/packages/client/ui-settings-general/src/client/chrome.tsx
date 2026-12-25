@@ -4,7 +4,8 @@
  * The shell renders the surrounding chrome (button, nav heading row) and
  * reads each entry's `label` option for aria text.
  */
-import { IconSettingsOutlineMedium } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Settings02Icon } from "@hugeicons/core-free-icons";
+import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./chrome.module.css";
 
@@ -22,7 +23,7 @@ export type HeaderContentProps = PropsRuntime<"settings.header"> & PropsLocale<"
 export function TriggerContent({ wide, t }: TriggerContentProps) {
   return (
     <>
-      <IconSettingsOutlineMedium size={wide ? 16 : 18} />
+      <UiIcon icon={Settings02Icon} size={wide ? 15 : 17} />
       {wide && <span className={css.triggerLabel}>{t("trigger")}</span>}
     </>
   );

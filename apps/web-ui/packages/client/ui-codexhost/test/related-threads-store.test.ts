@@ -283,6 +283,47 @@ describe("Related deep-link parsing & error classification", () => {
     });
   });
 
+  it("parses new-session folder links only for the shell", () => {
+    const shellLink = (query: string) =>
+      parseRelatedDeepLink(new URL(`http://127.0.0.1:4400/?${query}`), true);
+    expect(shellLink("newSessionPath=%2FUsers%2Fme%2Fa+folder")).toEqual({
+      kind: "new-session",
+      path: "/Users/me/a folder",
+    });
+    expect(shellLink("newSessionPath=C%3A%5Cwork%5Crepo")).toEqual({
+      kind: "new-session",
+      path: "C:\\work\\repo",
+    });
+    for (const query of [
+      "newSessionPath=",
+      "newSessionPath=relative",
+      "newSessionPath=%2Ftmp%00",
+      "newSessionPath=%2Ftmp&newSessionPath=%2F",
+    ]) {
+      expect(shellLink(query)).toEqual({ kind: "invalid-new-session" });
+    }
+    expect(
+      shellLink(
+        "newSessionPath=%2Ftmp&newSessionHarness=claude-code&newSessionModel=sonnet&newSessionPrompt=Line+1%0ALine+2%2B",
+      ),
+    ).toEqual({
+      kind: "new-session",
+      path: "/tmp",
+      harnessId: "claude-code",
+      model: "sonnet",
+      prompt: "Line 1\nLine 2+",
+    });
+    expect(shellLink("newSessionPath=%2Ftmp&newSessionModel=a&newSessionModel=b")).toEqual({
+      kind: "invalid-new-session",
+    });
+    const query = "newSessionPath=%2Ftmp&session=p1";
+    expect(shellLink(query)).toEqual({ kind: "new-session", path: "/tmp" });
+    expect(parseRelatedDeepLink(new URL(`http://127.0.0.1:4400/?${query}`))).toEqual({
+      kind: "session",
+      sessionId: "p1",
+    });
+  });
+
   it("distinguishes unsupported legacy Host from offline and relation errors", () => {
     expect(
       classifyRelatedProbeError(new RelatedThreadsApiError("no handler", "gateway/not-found")),
@@ -325,6 +366,60 @@ describe("related navigation", () => {
     }
   });
 
+  it.each(["ready", "timeout"])(
+    "keeps a notification pending until sidebar %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const probe = { hidden: true, viewable: true, target: TARGET };
+      vi.stubGlobal("fetch", async () => Response.json({ result: { ok: true, value: probe } }));
+      try {
+        const navigation = new AbortController();
+        const waiting = Promise.withResolvers<() => void>();
+        let readyId: string | undefined;
+        const unsubscribe = vi.fn();
+        const ready = {
+          getSnapshot: () => readyId,
+          subscribe: (check: () => void) => {
+            waiting.resolve(check);
+            return unsubscribe;
+          },
+        };
+        const events: string[] = [];
+        const path = navigateRelatedLink(TARGET.childId, navigation.signal, {
+          openSession: () => {
+            throw new Error("unexpected main session");
+          },
+          showUnavailable: () => {
+            throw new Error("unexpected rejection");
+          },
+          openRelated: (target, signal) =>
+            waitForRelatedParent(
+              target.parentId,
+              ready,
+              signal,
+              () => events.push(target.childId),
+              () => {},
+            ),
+        }).then((result) => events.push(String(result)));
+        const check = await waiting.promise;
+        await Promise.resolve();
+        expect(events).toEqual([]);
+        if (outcome === "ready") {
+          readyId = TARGET.parentId;
+          check();
+        } else {
+          vi.advanceTimersByTime(10_000);
+        }
+        await path;
+        expect(events).toEqual(outcome === "ready" ? [TARGET.childId, "related"] : ["retry"]);
+        expect(unsubscribe).toHaveBeenCalledOnce();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("ignores delayed probes, verification errors and a sidebar that becomes ready after leaving", async () => {
     vi.useFakeTimers();
     const lateProbe = Promise.withResolvers<Response>();
@@ -351,7 +446,7 @@ describe("related navigation", () => {
         },
       };
       const open = vi.fn();
-      waitForRelatedParent(TARGET.parentId, ready, next.signal, open, () =>
+      const pending = waitForRelatedParent(TARGET.parentId, ready, next.signal, open, () =>
         route.showUnavailable(false),
       );
       next.abort();
@@ -359,7 +454,7 @@ describe("related navigation", () => {
       lateRead.reject(new TypeError("Failed to fetch"));
       readyId = TARGET.parentId;
       for (const listener of watchers) listener();
-      await Promise.all([probe, read]);
+      expect(await Promise.all([probe, read, pending])).toEqual(["cancelled", "cancelled", false]);
       vi.runAllTimers();
       expect(open).not.toHaveBeenCalled();
       expect(route.openSession).not.toHaveBeenCalled();

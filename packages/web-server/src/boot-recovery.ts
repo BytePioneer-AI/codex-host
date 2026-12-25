@@ -5,20 +5,28 @@
  * mounts `#root`, standalone mobile PWAs (which have no browser address bar or reload button)
  * would otherwise stay trapped on an unresponsive solid `#151517`/`#ffffff` viewport.
  *
- * - Boot script load errors clear `codexhost-shell-v1` and trigger at most one automatic reload
- *   per failed startup (cleared only once `#root` actually mounts).
+ * - Boot script load errors clear `codexhost-shell-v1` and `codexhost-assets-v1` and trigger
+ *   at most one automatic reload per failed startup (cleared only once `#root` actually mounts).
  * - Repeated errors (or environments without `sessionStorage`) render a bilingual Reload overlay.
  * - Slow-startup timeouts render a non-destructive Reload overlay without interrupting in-flight
  *   downloads and remove it automatically once `#root` mounts.
  */
 export const BOOT_RECOVERY_SCRIPT = `(() => {
-  // The Tauri desktop shell is intentionally absent from this list: its WKWebView/WebView2
-  // window has no address bar or reload control, so a failed entry bundle strands it exactly
-  // like a PWA. Shells that carry their own native recovery stay excluded.
+  const getMobileSwitcher = () => {
+    const mobile = globalThis.__codexhostMobileHostSwitcher;
+    if (typeof mobile?.openHostSwitcher === "function") return mobile;
+    const android = globalThis.__codexhostAndroidHostSwitcher;
+    if (typeof android?.openHostSwitcher === "function") return android;
+    return null;
+  };
+  // The Tauri desktop shell and Android/iOS mobile shells stay enabled here: their WebView
+  // windows have no address bar or reload control, so a failed entry bundle strands them
+  // like a PWA (and mobile shells expose Switch computer in the overlay). Other shells that
+  // carry their own native recovery remain excluded.
   if (
     "dshDesktop" in globalThis ||
     "dshDesktopBoot" in globalThis ||
-    globalThis.__CODEXHOST_NATIVE_SHELL__ === true
+    (globalThis.__CODEXHOST_NATIVE_SHELL__ === true && getMobileSwitcher() === null)
   ) {
     return;
   }
@@ -26,6 +34,7 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
   const BOOT_TIMEOUT_MS = 15000;
   const VISIBLE_GRACE_MS = 5000;
   const SHELL_CACHE_NAME = "codexhost-shell-v1";
+  const ASSET_CACHE_NAME = "codexhost-assets-v1";
   const OVERLAY_ID = "codexhost-boot-recovery";
   let settled = false;
   let errorRecovering = false;
@@ -72,6 +81,7 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
     try {
       if (typeof caches !== "undefined" && typeof caches.delete === "function") {
         tasks.push(caches.delete(SHELL_CACHE_NAME).catch(() => false));
+        tasks.push(caches.delete(ASSET_CACHE_NAME).catch(() => false));
       }
     } catch {}
     return Promise.race([
@@ -162,7 +172,25 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
         location.reload();
       });
     });
-    card.append(heading, message, button);
+    const mobileSwitcher = getMobileSwitcher();
+    if (mobileSwitcher) {
+      const switchButton = document.createElement("button");
+      switchButton.type = "button";
+      switchButton.setAttribute("data-boot-recovery-action", "switch-host");
+      switchButton.style.cssText =
+        "margin-left:10px;padding:10px 20px;border:1px solid " +
+        (dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)") +
+        ";border-radius:10px;font:inherit;font-weight:500;cursor:pointer;background:transparent;color:inherit;";
+      switchButton.textContent = zh ? "切换电脑" : "Switch computer";
+      switchButton.addEventListener("click", () => {
+        try {
+          mobileSwitcher.openHostSwitcher();
+        } catch {}
+      });
+      card.append(heading, message, button, switchButton);
+    } else {
+      card.append(heading, message, button);
+    }
     overlay.append(card);
     host.append(overlay);
   };

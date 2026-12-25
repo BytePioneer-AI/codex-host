@@ -23,6 +23,7 @@ const LONG_RUNNING_METHODS: ReadonlySet<WebConnectDevicesAllowedMethod> = new Se
   "codexhost/remote-peers/upgrade",
 ]);
 const SSH_INTERACTIVE_METHODS: ReadonlySet<WebConnectDevicesAllowedMethod> = new Set([
+  "codexhost/remote-peers/update",
   "codexhost/remote-peers/ssh/test",
   "codexhost/remote-peers/ssh/add",
 ]);

@@ -348,6 +348,9 @@ function fixture(
     inspect: ReturnType<typeof vi.fn>;
   }> = [];
   const inspectInstallation = vi.fn();
+  const readNativeTitle = vi.fn(
+    async (_input: { cwd: string; sessionId: string }): Promise<string | null> => null,
+  );
   let uuid = 0;
   const dependencies: ClaudeAdapterDependencies = {
     randomUUID: () => `claude-id-${++uuid}`,
@@ -388,6 +391,7 @@ function fixture(
     deleteSession: vi.fn(async () => undefined),
     forkSession: vi.fn(async () => ({ sessionId: "derived-session" })),
     getSessionInfo: vi.fn(async () => ({ cwd: "/synthetic" })),
+    readNativeTitle,
     readSessionMessages: vi.fn(async () => structuredClone(history)),
     readSubagentMessages: vi.fn(async () => []),
     createTransport: vi.fn((input) => {
@@ -405,7 +409,15 @@ function fixture(
     { closeTimeoutMs: 50, continuationQuiescenceMs: 50, cancelTimeoutMs: 5_000, ...options },
     dependencies,
   );
-  return { adapter, dependencies, history, inspectors, inspectInstallation, transports };
+  return {
+    adapter,
+    dependencies,
+    history,
+    inspectors,
+    inspectInstallation,
+    readNativeTitle,
+    transports,
+  };
 }
 
 async function openSession(
@@ -1703,6 +1715,7 @@ describe("Claude Code HarnessAdapter", () => {
       },
       history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
       subagents: { observe: true, readTranscript: true },
+      nativeAutoTitle: true,
       persistentPlan: true,
       confirmedSteer: "textAndImages",
       // No CLI has reported its init capabilities yet.
@@ -2263,6 +2276,50 @@ describe("Claude Code HarnessAdapter", () => {
     });
     expect(dependencies.createInspector).toHaveBeenCalledTimes(4);
     expect(close).toHaveBeenCalledTimes(4);
+
+    // Explicit refresh: true bypasses an in-flight inspection instead of reusing it.
+    const inFlightPending = deferred<{
+      models: Array<{ value: string; displayName: string }>;
+      canSelectModel: boolean;
+      canSelectPermissionMode: boolean;
+    }>();
+    dependencies.createInspector
+      .mockReturnValueOnce({
+        inspect: () => inFlightPending.promise,
+        close,
+      })
+      .mockReturnValueOnce({
+        inspect: async () => ({
+          models: [
+            { value: "default", displayName: "Default" },
+            { value: "claude-sonnet-4-6", displayName: "Sonnet 4.6" },
+          ],
+          canSelectModel: true,
+          canSelectPermissionMode: true,
+        }),
+        close,
+      });
+    const staleInFlight = adapter.inspect({ cwd: "/refresh-in-flight" });
+    const forcedRefresh = adapter.inspect({ cwd: "/refresh-in-flight", refresh: true });
+    expect(dependencies.createInspector).toHaveBeenCalledTimes(6);
+    await expect(forcedRefresh).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([expect.objectContaining({ label: "Sonnet 4.6" })]),
+      },
+    });
+    inFlightPending.resolve({
+      models: [{ value: "default", displayName: "Default" }],
+      canSelectModel: true,
+      canSelectPermissionMode: true,
+    });
+    await staleInFlight;
+    await expect(adapter.inspect({ cwd: "/refresh-in-flight" })).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([expect.objectContaining({ label: "Sonnet 4.6" })]),
+      },
+    });
   });
 
   it("reports a missing installation without starting a Transport", async () => {
@@ -2769,6 +2826,91 @@ describe("Claude Code HarnessAdapter", () => {
       },
     });
     await session.close();
+  });
+
+  it("declares native auto titles and publishes the persisted title after a successful Turn", async () => {
+    const { adapter, readNativeTitle, transports } = fixture();
+    readNativeTitle.mockResolvedValue("毕设数据来源的 C 开头项");
+    const session = await openSession(adapter);
+    expect(session.capabilities.nativeAutoTitle).toBe(true);
+    expect(readNativeTitle).not.toHaveBeenCalled();
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    const completeTurn = async (id: string) => {
+      await session.execute(textTurn(id));
+      for (;;) {
+        if ((await nextEvent(iterator)).type === "turn.started") break;
+      }
+      transports[0]?.finish({ status: "succeeded" });
+      for (;;) {
+        if ((await nextEvent(iterator)).type === "turn.completed") break;
+      }
+    };
+
+    await completeTurn("first-turn");
+    expect(readNativeTitle).toHaveBeenCalledExactlyOnceWith({
+      cwd: path.resolve("/synthetic"),
+      sessionId: transports[0]?.sessionId,
+    });
+    await expect(nextEvent(iterator)).resolves.toEqual({
+      type: "session.title.changed",
+      title: "毕设数据来源的 C 开头项",
+    });
+
+    // A published title is never re-read; the Host keeps the first native title.
+    await completeTurn("second-turn");
+    expect(readNativeTitle).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
+  it("retries the native title read after later Turns until Claude Code has persisted one", async () => {
+    const { adapter, readNativeTitle, transports } = fixture();
+    readNativeTitle.mockResolvedValueOnce(null).mockResolvedValue("MLP 的概念");
+    const session = await openSession(adapter);
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    const completeTurn = async (id: string) => {
+      await session.execute(textTurn(id));
+      for (;;) {
+        if ((await nextEvent(iterator)).type === "turn.started") break;
+      }
+      transports[0]?.finish({ status: "succeeded" });
+      for (;;) {
+        if ((await nextEvent(iterator)).type === "turn.completed") break;
+      }
+    };
+
+    await completeTurn("untitled-turn");
+    expect(readNativeTitle).toHaveBeenCalledTimes(1);
+    await completeTurn("titled-turn");
+    expect(readNativeTitle).toHaveBeenCalledTimes(2);
+
+    await expect(nextEvent(iterator)).resolves.toEqual({
+      type: "session.title.changed",
+      title: "MLP 的概念",
+    });
+    await session.close();
+  });
+
+  it("republishes the stored native title when a known Session opens", async () => {
+    const { adapter, readNativeTitle } = fixture();
+    readNativeTitle.mockResolvedValue("剩余的 issue");
+    const sourceRef = nativeSessionRefSchema.parse({
+      harnessId: "claude-code",
+      nativeSessionId: "resumed-with-title",
+      formatVersion: 1,
+    });
+
+    const opened = await adapter.open({ kind: "resume", cwd: "/synthetic", nativeRef: sourceRef });
+    if (!opened.ok) throw new Error(opened.error.message);
+
+    expect(readNativeTitle).toHaveBeenCalledExactlyOnceWith({
+      cwd: path.resolve("/synthetic"),
+      sessionId: "resumed-with-title",
+    });
+    await expect(nextEvent(opened.value.outputs[Symbol.asyncIterator]())).resolves.toEqual({
+      type: "session.title.changed",
+      title: "剩余的 issue",
+    });
+    await opened.value.close();
   });
 
   it("exposes Claude compact as a command whose native events drive the standard UI lifecycle", async () => {
@@ -7052,7 +7194,7 @@ describe("Claude Code HarnessAdapter", () => {
     await session.close();
   });
 
-  it("uses auto Permission Mode for unattended delegation sessions", async () => {
+  it("uses bypass permissions for unattended delegation sessions", async () => {
     const { adapter, dependencies } = fixture();
     const opened = await adapter.open({
       kind: "create",
@@ -7063,8 +7205,34 @@ describe("Claude Code HarnessAdapter", () => {
 
     await opened.value.execute(textTurn("unattended"));
     expect(dependencies.createTransport).toHaveBeenCalledWith(
-      expect.objectContaining({ permissionMode: "auto" }),
+      expect.objectContaining({
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+      }),
     );
+    await opened.value.close();
+  });
+
+  it("falls back to auto Permission Mode for unattended sessions when bypass is unavailable", async () => {
+    const { adapter, dependencies, transports } = fixture(
+      {},
+      { bypassPermissionsAvailable: false },
+    );
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: "/synthetic",
+      executionPolicy: "unattended-full-access",
+    });
+    if (!opened.ok) throw new Error(opened.error.message);
+
+    await opened.value.execute(textTurn("unattended-without-bypass"));
+    expect(dependencies.createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permissionMode: "auto",
+        allowDangerouslySkipPermissions: false,
+      }),
+    );
+    transports[0]?.finish({ status: "succeeded" });
     await opened.value.close();
   });
 

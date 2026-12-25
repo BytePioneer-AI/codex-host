@@ -1,13 +1,22 @@
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
-import type { HostExtensionBackendContext } from "@codexhost/shared-contracts";
+import type {
+  ExtensionBackendServices,
+  HostExtensionBackendContext,
+} from "@codexhost/shared-contracts";
 import {
   extensionHarnessPresentationSchema,
+  extensionNotificationEventSchema,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
+  type ExtensionNotificationEvent,
   type ExtensionThreadUnreadSnapshot,
 } from "@codexhost/shared-contracts";
-import { createExtensionWindows } from "./windows.js";
+import {
+  closeExtensionWindowById,
+  createExtensionWindows,
+  extensionWindowIdForDataDir,
+} from "./windows.js";
 
 export type ExtensionBackendEntry = Pick<
   HostExtensionBackendContext,
@@ -19,6 +28,9 @@ export type ExtensionBackendEntry = Pick<
   desktopShell?: string | undefined;
   hostDataDir?: string | undefined;
   watchUnread?: boolean | undefined;
+  /** `undefined` means the Host lacks notification subscriptions; otherwise whether the
+   * extension manifest grants the `notifications:subscribe` permission. */
+  notifications?: "allowed" | "denied" | undefined;
 };
 export interface ExtensionBackendOptions {
   readSettings(): Promise<Record<string, unknown>>;
@@ -32,6 +44,8 @@ export interface ExtensionBackendOptions {
     threadIds: readonly string[],
     receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
   ): () => void;
+  /** Subscribe one extension backend to deduplicated Host notification events. */
+  watchNotifications?(receive: (event: ExtensionNotificationEvent) => void): () => void;
   describeHarness?(id: string): Promise<ExtensionHarnessPresentation | null>;
 }
 
@@ -40,7 +54,9 @@ type Command =
   | { op: "invoke"; method: string; params: unknown }
   | { op: "dispose" };
 type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string };
-type HostPush = { unread: { watchId: number; snapshot: ExtensionThreadUnreadSnapshot } };
+type HostPush =
+  | { unread: { watchId: number; snapshot: ExtensionThreadUnreadSnapshot } }
+  | { notification: { watchId: number; event: ExtensionNotificationEvent } };
 type RecoverableDiagnostic = { recoverable: string };
 type HostCall =
   | { op: "read" }
@@ -48,8 +64,12 @@ type HostCall =
   | { op: "activity" }
   | { op: "watchUnread"; watchId: number; threadIds: string[] }
   | { op: "unwatchUnread"; watchId: number }
+  | { op: "watchNotifications"; watchId: number }
+  | { op: "unwatchNotifications"; watchId: number }
   | { op: "harness"; harnessId: string }
-  | { op: "showHost"; route: string };
+  | { op: "showHost"; route: string }
+  | { op: "windowOpen"; options: { url: string; width: number; height: number } }
+  | { op: "windowClose" };
 type HostCallLane = keyof typeof HOST_CALL_LIMITS;
 
 type BackendExports = { activate?: (context: HostExtensionBackendContext) => unknown };
@@ -72,9 +92,16 @@ const IPC_ERRORS = {
 };
 
 function hostCallLane(op: HostCall["op"]): HostCallLane {
-  if (op === "activity" || op === "watchUnread" || op === "unwatchUnread") return "activity";
+  if (
+    op === "activity" ||
+    op === "watchUnread" ||
+    op === "unwatchUnread" ||
+    op === "watchNotifications" ||
+    op === "unwatchNotifications"
+  )
+    return "activity";
   if (op === "harness") return "harness";
-  if (op === "showHost") return "window";
+  if (op === "showHost" || op === "windowOpen" || op === "windowClose") return "window";
   return "settings";
 }
 
@@ -133,9 +160,16 @@ function backendChild(
     laneWaiters[lane].shift()?.();
   };
   const laneFor = (op: HostCall["op"]): HostCallLane => {
-    if (op === "activity" || op === "watchUnread" || op === "unwatchUnread") return "activity";
+    if (
+      op === "activity" ||
+      op === "watchUnread" ||
+      op === "unwatchUnread" ||
+      op === "watchNotifications" ||
+      op === "unwatchNotifications"
+    )
+      return "activity";
     if (op === "harness") return "harness";
-    if (op === "showHost") return "window";
+    if (op === "showHost" || op === "windowOpen" || op === "windowClose") return "window";
     return "settings";
   };
   const limitErrorFor = (lane: HostCallLane): string => {
@@ -146,8 +180,10 @@ function backendChild(
   };
   const handlers = new Map<string, (params: unknown) => unknown>();
   const unreadWatchers = new Map<number, (snapshot: ExtensionThreadUnreadSnapshot) => void>();
+  const notificationWatchers = new Map<number, (event: ExtensionNotificationEvent) => void>();
   let callId = 0;
   let unreadWatchId = 0;
+  let notificationWatchId = 0;
   let dispose: (() => unknown) | undefined;
   let closeWindow: (() => Promise<void>) | undefined;
   const send = (
@@ -251,7 +287,12 @@ function backendChild(
     if (command.op === "activate") {
       const { extensionId, extensionDir, dataDir } = command.entry;
       const windowService = windows(command.entry.desktopShell, dataDir, command.entry.hostDataDir);
-      closeWindow = () => windowService.close();
+      let openedWindow = false;
+      closeWindow = async () => {
+        if (!openedWindow) return;
+        openedWindow = false;
+        await callHost({ op: "windowClose" }, true).catch(() => undefined);
+      };
       const module = await loadEntry(command.entry);
       const owner = typeof module.activate === "function" ? module : module.default;
       if (typeof owner?.activate !== "function")
@@ -307,11 +348,51 @@ function backendChild(
             callHost({ op: "harness", harnessId }) as Promise<ExtensionHarnessPresentation | null>,
         },
         windows: {
-          ...windowService,
+          get available() {
+            return windowService.available;
+          },
+          get clickThroughSupported() {
+            return windowService.clickThroughSupported;
+          },
+          open: async (options) => {
+            openedWindow = true;
+            await callHost({ op: "windowOpen", options });
+          },
+          close: async () => {
+            openedWindow = false;
+            await callHost({ op: "windowClose" }, true);
+          },
           showHost: async (route = "/") => {
             await callHost({ op: "showHost", route });
           },
         },
+        ...(command.entry.notifications === undefined
+          ? {}
+          : {
+              notifications: {
+                subscribe: (listener: (event: ExtensionNotificationEvent) => void) => {
+                  if (command.entry.notifications !== "allowed")
+                    throw new Error("Extension permission notifications:subscribe is required");
+                  if (typeof listener !== "function")
+                    throw new TypeError("Invalid notification listener");
+                  const watchId = ++notificationWatchId;
+                  notificationWatchers.set(watchId, listener);
+                  void callHost({ op: "watchNotifications", watchId }).catch((error) => {
+                    reportBackendError("Notification subscription", error);
+                    notificationWatchers.delete(watchId);
+                  });
+                  let stopped = false;
+                  return () => {
+                    if (stopped) return;
+                    stopped = true;
+                    notificationWatchers.delete(watchId);
+                    void callHost({ op: "unwatchNotifications", watchId }, true).catch((error) => {
+                      reportBackendError("Notification unsubscribe", error);
+                    });
+                  };
+                },
+              },
+            }),
         handle: (method, handler) => {
           if (!registering) throw new Error("Register handlers during activate(ctx)");
           if (
@@ -344,6 +425,7 @@ function backendChild(
     if (command.op === "dispose") {
       handlers.clear();
       unreadWatchers.clear();
+      notificationWatchers.clear();
       await dispose?.();
       await closeWindow?.();
       return null;
@@ -376,6 +458,19 @@ function backendChild(
           receive(Object.freeze(message.unread.snapshot));
         } catch {
           unreadWatchers.delete(message.unread.watchId);
+        }
+        return;
+      }
+      if ("notification" in message) {
+        const watchId = message.notification.watchId;
+        const receive = notificationWatchers.get(watchId);
+        if (!receive) return;
+        try {
+          // Awaited so an async listener's rejection is contained like a synchronous throw.
+          await Promise.resolve(receive(Object.freeze(message.notification.event)));
+        } catch {
+          if (notificationWatchers.delete(watchId))
+            void callHost({ op: "unwatchNotifications", watchId }, true).catch(() => undefined);
         }
         return;
       }
@@ -412,10 +507,14 @@ const reapAll = () => {
 
 export class ExtensionBackendProcess {
   readonly #child;
+  readonly #env: NodeJS.ProcessEnv;
   readonly #closed: Promise<void>;
   readonly #pending = new Map<number, (reply: Reply) => void>();
   readonly #hostCalls = new Set<Promise<unknown>>();
+  readonly #windowCleanups = new Set<Promise<void>>();
+  readonly #openWindowIds = new Set<string>();
   readonly #unreadWatches = new Map<number, () => void>();
+  readonly #notificationWatches = new Map<number, () => void>();
   readonly #inFlightByLane: Record<HostCallLane, number> = {
     settings: 0,
     activity: 0,
@@ -429,8 +528,32 @@ export class ExtensionBackendProcess {
   #stop: Promise<void> | undefined;
   readonly #methods = new Set<string>();
   #entry: ExtensionBackendEntry | undefined;
+  #windowService: ExtensionBackendServices["windows"] | undefined;
 
   constructor(options: ExtensionBackendOptions) {
+    this.#env = {
+      SystemRoot: process.env.SystemRoot,
+      PATH: process.env.PATH,
+      USERPROFILE: process.env.USERPROFILE,
+      HOME: process.env.HOME,
+      APPDATA: process.env.APPDATA,
+      LOCALAPPDATA: process.env.LOCALAPPDATA,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+      DISPLAY: process.env.DISPLAY,
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+      XDG_SESSION_TYPE: process.env.XDG_SESSION_TYPE,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      LANG: process.env.LANG,
+      LC_ALL: process.env.LC_ALL,
+      CODEXHOST_LAUNCHER_EXECUTABLE: process.env.CODEXHOST_LAUNCHER_EXECUTABLE,
+      CODEXHOST_RUNTIME_CACHE_DIR: process.env.CODEXHOST_RUNTIME_CACHE_DIR,
+      CODEXHOST_SHELL_APP_DIR: process.env.CODEXHOST_SHELL_APP_DIR,
+      ...options.env,
+      NODE_OPTIONS: undefined,
+    };
     this.#child = spawn(
       process.execPath,
       [
@@ -443,26 +566,7 @@ export class ExtensionBackendProcess {
       {
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         serialization: "advanced",
-        env: {
-          SystemRoot: process.env.SystemRoot,
-          PATH: process.env.PATH,
-          USERPROFILE: process.env.USERPROFILE,
-          HOME: process.env.HOME,
-          APPDATA: process.env.APPDATA,
-          LOCALAPPDATA: process.env.LOCALAPPDATA,
-          TEMP: process.env.TEMP,
-          TMP: process.env.TMP,
-          DISPLAY: process.env.DISPLAY,
-          WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
-          XDG_SESSION_TYPE: process.env.XDG_SESSION_TYPE,
-          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
-          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
-          DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-          LANG: process.env.LANG,
-          LC_ALL: process.env.LC_ALL,
-          ...options.env,
-          NODE_OPTIONS: undefined,
-        },
+        env: this.#env,
         detached: process.platform !== "win32",
         windowsHide: true,
       },
@@ -479,10 +583,15 @@ export class ExtensionBackendProcess {
     const failed = (message: string) => {
       this.#methods.clear();
       this.#clearUnreadWatches();
+      this.#clearNotificationWatches();
+      void this.#cleanupOrphanWindows();
       for (const [id, finish] of this.#pending) finish({ id, ok: false, error: message });
       if (!this.#stopping) options.diagnose?.(message);
     };
     this.#child.on("error", (error) => failed(error.message));
+    this.#child.on("disconnect", () => {
+      void this.#cleanupOrphanWindows();
+    });
     this.#child.on("exit", (code, signal) => {
       this.#killTree();
       failed(`Backend exited (${signal ?? code})`);
@@ -514,8 +623,12 @@ export class ExtensionBackendProcess {
           "activity",
           "watchUnread",
           "unwatchUnread",
+          "watchNotifications",
+          "unwatchNotifications",
           "harness",
           "showHost",
+          "windowOpen",
+          "windowClose",
         ].includes(request.op)
       )
         return;
@@ -569,6 +682,56 @@ export class ExtensionBackendProcess {
             }
             return null;
           }
+          if (request.op === "watchNotifications" || request.op === "unwatchNotifications") {
+            const watchId = request.watchId;
+            if (!Number.isSafeInteger(watchId) || watchId <= 0)
+              throw new Error("Invalid notification watch id");
+            if (request.op === "unwatchNotifications") {
+              this.#notificationWatches.get(watchId)?.();
+              this.#notificationWatches.delete(watchId);
+              return null;
+            }
+            if (!options.watchNotifications)
+              throw new Error("Host notification watch is unavailable");
+            // The manifest permission is enforced again at the IPC boundary: an unauthorized or
+            // inactive backend cannot subscribe by bypassing the child-side SDK.
+            if (this.#stopping || this.#entry?.notifications !== "allowed")
+              throw new Error("Extension permission notifications:subscribe is required");
+            if (this.#notificationWatches.has(watchId))
+              throw new Error("Duplicate notification watch id");
+            let unsubscribe: () => void = () => undefined;
+            const release = () => {
+              unsubscribe();
+              this.#notificationWatches.delete(watchId);
+            };
+            this.#notificationWatches.set(watchId, release);
+            try {
+              unsubscribe = options.watchNotifications((raw) => {
+                if (
+                  this.#stopping ||
+                  !this.#child.connected ||
+                  this.#notificationWatches.get(watchId) !== release
+                )
+                  return;
+                let event: ExtensionNotificationEvent;
+                try {
+                  event = extensionNotificationEventSchema.parse(raw);
+                } catch {
+                  options.diagnoseRecoverable?.("Notification event rejected");
+                  return;
+                }
+                try {
+                  this.#child.send({ notification: { watchId, event } }, () => undefined);
+                } catch {
+                  // The child may disconnect between the connected check and send.
+                }
+              });
+            } catch (error) {
+              this.#notificationWatches.delete(watchId);
+              throw error;
+            }
+            return null;
+          }
           if (request.op === "harness") {
             if (
               typeof request.harnessId !== "string" ||
@@ -581,12 +744,69 @@ export class ExtensionBackendProcess {
           }
           if (request.op === "showHost") {
             if (!this.#entry || this.#stopping) throw new Error("Backend is not active");
-            return createExtensionWindows(
-              this.#entry.desktopShell,
-              this.#entry.dataDir,
-              this.#entry.hostDataDir,
-            )
+            return this.#getWindowService()
               .showHost(request.route)
+              .then(() => null);
+          }
+          if (request.op === "windowOpen") {
+            if (!this.#entry || this.#stopping || this.#reaped)
+              throw new Error("Backend is not active");
+            const rawOptions = request.options as Partial<{
+              url: unknown;
+              width: unknown;
+              height: unknown;
+            }> | null;
+            if (
+              !rawOptions ||
+              typeof rawOptions !== "object" ||
+              typeof rawOptions.url !== "string" ||
+              typeof rawOptions.width !== "number" ||
+              typeof rawOptions.height !== "number"
+            ) {
+              throw new Error("Invalid window options");
+            }
+            const windowService = this.#getWindowService();
+            const windowId = extensionWindowIdForDataDir(this.#entry.dataDir);
+            const wasOpen = this.#openWindowIds.has(windowId);
+            if (windowService.available) {
+              this.#openWindowIds.add(windowId);
+            }
+            return windowService
+              .open({
+                url: rawOptions.url,
+                width: rawOptions.width,
+                height: rawOptions.height,
+              })
+              .then(
+                () => {
+                  if (this.#stopping || !this.#child.connected || this.#reaped) {
+                    void this.#cleanupOrphanWindows();
+                    throw new Error("Backend is not active");
+                  }
+                  return null;
+                },
+                (error) => {
+                  if (!wasOpen) {
+                    const msg = error instanceof Error ? error.message : "";
+                    if (
+                      msg.includes("unavailable") ||
+                      msg.includes("loopback HTTP URL") ||
+                      msg.includes("Invalid window size") ||
+                      msg.includes("rejected")
+                    ) {
+                      this.#openWindowIds.delete(windowId);
+                    }
+                  }
+                  throw error;
+                },
+              );
+          }
+          if (request.op === "windowClose") {
+            if (!this.#entry) return null;
+            const windowId = extensionWindowIdForDataDir(this.#entry.dataDir);
+            this.#openWindowIds.delete(windowId);
+            return this.#getWindowService()
+              .close()
               .then(() => null);
           }
           if (request.op === "activity") {
@@ -607,20 +827,29 @@ export class ExtensionBackendProcess {
         })
         .then(
           (value) => this.#sendSettingsReply({ id: request.id, ok: true, value }),
-          () =>
+          (error) =>
             this.#sendSettingsReply({
               id: request.id,
               ok: false,
               error:
-                request.op === "showHost"
-                  ? "Could not open the CodexHost Desktop Shell window"
-                  : request.op === "watchUnread" || request.op === "unwatchUnread"
-                    ? "Could not subscribe to Host Thread unread state"
-                    : request.op === "harness"
-                      ? "Could not read Harness metadata"
-                      : request.op === "activity"
-                        ? "Could not read Host activity"
-                        : "Could not read or save backend settings",
+                request.op === "windowOpen"
+                  ? error instanceof Error && error.message
+                    ? error.message.slice(0, 512)
+                    : "CodexHost Desktop Shell managed windows are unavailable"
+                  : request.op === "windowClose"
+                    ? "Could not close the CodexHost Desktop Shell window"
+                    : request.op === "showHost"
+                      ? "Could not open the CodexHost Desktop Shell window"
+                      : request.op === "watchUnread" || request.op === "unwatchUnread"
+                        ? "Could not subscribe to Host Thread unread state"
+                        : request.op === "watchNotifications" ||
+                            request.op === "unwatchNotifications"
+                          ? "Could not subscribe to Host notifications"
+                          : request.op === "harness"
+                            ? "Could not read Harness metadata"
+                            : request.op === "activity"
+                              ? "Could not read Host activity"
+                              : "Could not read or save backend settings",
             }),
         )
         .finally(() => {
@@ -697,12 +926,65 @@ export class ExtensionBackendProcess {
     this.#unreadWatches.clear();
   }
 
+  #clearNotificationWatches(): void {
+    for (const unsubscribe of this.#notificationWatches.values()) unsubscribe();
+    this.#notificationWatches.clear();
+  }
+
+  #getWindowService(): ExtensionBackendServices["windows"] {
+    if (!this.#entry) throw new Error("Backend is not active");
+    return (this.#windowService ??= createExtensionWindows(
+      this.#entry.desktopShell,
+      this.#entry.dataDir,
+      this.#entry.hostDataDir,
+      this.#env,
+    ));
+  }
+
+  #effectiveHostDataDir(): string | undefined {
+    if (!this.#entry) return undefined;
+    if (typeof this.#entry.hostDataDir === "string" && path.isAbsolute(this.#entry.hostDataDir)) {
+      return this.#entry.hostDataDir;
+    }
+    if (typeof this.#entry.dataDir === "string" && path.isAbsolute(this.#entry.dataDir)) {
+      return this.#entry.dataDir;
+    }
+    return undefined;
+  }
+
+  #cleanupOrphanWindows(): Promise<void> {
+    const windowIds = [...this.#openWindowIds];
+    this.#openWindowIds.clear();
+    if (windowIds.length === 0) return Promise.resolve();
+    const hostDataDir = this.#effectiveHostDataDir();
+    const primaryWindowId = this.#entry ? extensionWindowIdForDataDir(this.#entry.dataDir) : null;
+    const tasks: Array<Promise<void>> = [];
+    if (this.#windowService && primaryWindowId && windowIds.includes(primaryWindowId)) {
+      tasks.push(this.#windowService.close().catch(() => undefined));
+    }
+    if (hostDataDir) {
+      for (const windowId of windowIds) {
+        if (this.#windowService && windowId === primaryWindowId) continue;
+        tasks.push(closeExtensionWindowById(hostDataDir, windowId));
+      }
+    }
+    if (tasks.length === 0) return Promise.resolve();
+    const cleanup = Promise.allSettled(tasks).then(() => undefined);
+    this.#windowCleanups.add(cleanup);
+    void cleanup.finally(() => {
+      this.#windowCleanups.delete(cleanup);
+    });
+    return cleanup;
+  }
+
   async terminate(): Promise<void> {
     this.#stopping = true;
     this.#clearUnreadWatches();
+    this.#clearNotificationWatches();
+    const orphanCleanup = this.#cleanupOrphanWindows();
     this.#killTree();
     await this.#closed;
-    await Promise.allSettled(this.#hostCalls);
+    await Promise.allSettled([...this.#hostCalls, orphanCleanup, ...this.#windowCleanups]);
   }
 
   #request(command: Command, timeout: number): Promise<unknown> {

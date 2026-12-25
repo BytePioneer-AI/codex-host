@@ -11,6 +11,7 @@ import {
   threadOwnershipListResultSchema,
   type ThreadOwnership,
   type ThreadTreeHandoff,
+  THREAD_TREE_DETACH_METHOD,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -21,9 +22,12 @@ import {
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
+  isStorageRpcMethod,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_PREWARM_DISCARD_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
   threadQuestionsPendingResultSchema,
@@ -93,12 +97,15 @@ const LIST_CHANGING_METHODS = new Set([
   "codexhost/thread/pins/set",
   "codexhost/thread/pins/reorder",
   "codexhost/thread/sections/move",
+  THREAD_TREE_DETACH_METHOD,
   "thread/archive",
   "thread/delete",
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   "thread/fork",
   "thread/metadata/update",
   "thread/name/set",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/rollback",
   "thread/section/move",
   "thread/start",
@@ -486,17 +493,19 @@ export class SharedThreadBridge {
   handlesControl(method: string): boolean {
     return (
       this.options.delegateCreates &&
-      [
-        LOADED_SESSIONS_METHOD,
-        IDLE_RELEASE_SETTINGS_METHOD,
-        SESSIONS_RECYCLE_METHOD,
-        USAGE_STATISTICS_METHOD,
-        SKILLS_LIST_METHOD,
-        THREAD_HANDOFF_METHOD,
-        THREAD_HANDOFF_CAPABILITIES_METHOD,
-        THREAD_HANDOFF_HISTORY_METHOD,
-        THREAD_QUESTIONS_PENDING_METHOD,
-      ].some((value) => value === method)
+      (isStorageRpcMethod(method) ||
+        [
+          LOADED_SESSIONS_METHOD,
+          IDLE_RELEASE_SETTINGS_METHOD,
+          SESSIONS_RECYCLE_METHOD,
+          USAGE_STATISTICS_METHOD,
+          SKILLS_LIST_METHOD,
+          THREAD_HANDOFF_METHOD,
+          THREAD_HANDOFF_CAPABILITIES_METHOD,
+          THREAD_HANDOFF_HISTORY_METHOD,
+          THREAD_TREE_DETACH_METHOD,
+          THREAD_QUESTIONS_PENDING_METHOD,
+        ].some((value) => value === method))
     );
   }
 
@@ -690,6 +699,23 @@ export class SharedThreadBridge {
     const peer = await this.#connect();
     if (!peer) throw new Error("Shared Thread Host is disconnected");
     const reply = await peer.request(request.method, params);
+    if (
+      reply.error === undefined &&
+      object(reply.result) &&
+      object(reply.result.thread) &&
+      reply.result.thread.modelProvider === "codexhost" &&
+      typeof reply.result.thread.id === "string"
+    ) {
+      this.#known.add(reply.result.thread.id);
+    } else if (
+      request.method === THREAD_PREWARM_DISCARD_METHOD &&
+      routedThreadId !== null &&
+      reply.error === undefined &&
+      object(reply.result) &&
+      reply.result.discarded === true
+    ) {
+      this.#known.delete(routedThreadId);
+    }
     if (LIST_CHANGING_METHODS.has(request.method)) this.#invalidateLists();
     return { ...reply, id: request.id };
   }

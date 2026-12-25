@@ -8,12 +8,6 @@
   </picture>
 </p>
 
-<p>
-  <strong>English</strong> ·
-  <a href="docs/project/README.zh-CN.md">简体中文</a> ·
-  <a href="docs/project/README.ko.md">한국어</a>
-</p>
-
 <h2>Codex-grade interface. Multi-agent collaboration that just works.</h2>
 
 <p>
@@ -22,10 +16,25 @@
 </p>
 
 <p>
-  <b><a href="#download--install">Download CodexHost</a></b> &nbsp;·&nbsp;
-  <a href="https://chost.dev/en">Website →</a> &nbsp;·&nbsp;
+  <b><a href="#download--install">Download</a></b> &nbsp;·&nbsp;
+  <a href="https://chost.dev/en">Website</a> &nbsp;·&nbsp;
   <a href="#faq">FAQ</a> &nbsp;·&nbsp;
-  <a href="#微信交流群">微信交流群</a>
+  <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
+  <a href="docs/project/README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
+  <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
+  <a href="#download--install"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="https://linux.do"><img alt="LINUX DO" src="docs/imgs/badge-linuxdo.svg" /></a>
+</p>
+
+<a id="sponsors"></a>
+<p><sub>Sponsored by · <a href="mailto:hello@chost.dev?subject=CodexHost%20Sponsorship">Become a sponsor</a></sub></p>
+
+<p>
+  <a href="https://ext-stats.chost.dev/go/vibeapi?src=en"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/imgs/sponsors/card-vibeapi-en-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/imgs/sponsors/card-vibeapi-en-light.svg" /><img src="docs/imgs/sponsors/card-vibeapi-en-light.svg" alt="VibeAPI — Unified Codex, Claude and leading AI model APIs" width="385" /></picture></a>&nbsp;&nbsp;<a href="https://ext-stats.chost.dev/go/mtnapi?src=en"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/imgs/sponsors/card-mtnapi-en-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/imgs/sponsors/card-mtnapi-en-light.svg" /><img src="docs/imgs/sponsors/card-mtnapi-en-light.svg" alt="Mountains API — Affordable ChatGPT and image generation APIs" width="385" /></picture></a>
 </p>
 
 <br />
@@ -37,28 +46,6 @@
 </picture>
 
 </div>
-
----
-
-<a id="sponsors"></a>
-
-<details open>
-<summary><b>Sponsors</b></summary>
-
-<br />
-
-<table>
-<tr>
-<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/vibeapi?src=en"><img src="docs/imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
-<td>Thanks to <b>VibeAPI</b> for sponsoring CodexHost! Built for developers and teams, VibeAPI provides unified access to Codex, Claude, and leading AI models with a traceable self-managed account pool, 99.9% SLA, 95%+ cache hit rate, 24/7 human support, and enterprise invoicing. <a href="https://ext-stats.chost.dev/go/vibeapi?src=en">Learn more about VibeAPI →</a></td>
-</tr>
-<tr>
-<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/mtnapi?src=en"><img src="docs/imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
-<td>Thanks to <b>Mountains API</b> for sponsoring CodexHost! Try Mountains API to access ChatGPT models at lower prices. Check in daily to earn credits, and look out for occasional top-up deals. Sign up now and submit a support ticket to claim 1.00 in API credit! <a href="https://ext-stats.chost.dev/go/mtnapi?src=en">Sign up for Mountains API →</a></td>
-</tr>
-</table>
-
-</details>
 
 ---
 
@@ -208,7 +195,7 @@ In addition to one-click peering, you can also reuse official Codex Desktop remo
 <tr>
 <td width="50%" align="center">
 
-[**Download from Website (Recommended) →**](https://chost.dev/en/download)<br /><sub>macOS · Windows · Linux · Android · iOS (PWA)</sub>
+[**Download from Website (Recommended) →**](https://chost.dev/en/download)<br /><sub>macOS · Windows · Linux · iOS · Android</sub>
 
 </td>
 <td width="50%" align="center">
@@ -219,19 +206,26 @@ In addition to one-click peering, you can also reuse official Codex Desktop remo
 </tr>
 </table>
 
-Windows WinGet: `winget install --id BytePioneer-AI.CodexHost --exact`
+| Platform | Package | Download |
+| --- | --- | --- |
+| **macOS** | Apple Silicon & Intel · Signed & notarized `.dmg` | [**Download**](https://chost.dev/en/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Windows** | x64 & ARM64 · `.exe` installer | [**Download**](https://chost.dev/en/download) · `winget install --id BytePioneer-AI.CodexHost --exact` · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Linux** | x64 & ARM64 · `.tar.gz` | [**Download**](https://chost.dev/en/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [Linux Guide](docs/platforms/linux/linux.md) |
+| **iOS & iPad** | Native SwiftUI · iOS 17+ · Public beta (pairs with desktop) | [**TestFlight**](https://testflight.apple.com/join/9MjUuuSy) · [Source](apps/ios-shell/README.md) |
+| **Android** | Native Kotlin APK with in-app updates · Android 8.0+ | [**Download APK**](https://chost.dev/en/download#mobile) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [Source](apps/android-shell/README.md) |
+| **Web** | Any modern browser · End-to-end encrypted remote access | [**`app.chost.dev`**](https://app.chost.dev) |
 
-You can [configure a separate proxy](docs/platforms/windows/desktop-proxy.md) for official Codex Desktop launched by CodexHost on Windows.
+**Pair mobile in seconds**: install CodexHost on your computer, open **Settings → Remote Access**, and scan the QR code from the iOS or Android app (works over LAN, Tailscale, or encrypted Relay).
 
-macOS one-line install (recommended, no Gatekeeper prompt):
+macOS one-line install:
 
 ```bash
 curl -fsSL https://chost.dev/install.sh | bash
 ```
 
 > [!NOTE]
-> **macOS manual `.dmg` shows "App can't be verified"**: run `xattr -dr com.apple.quarantine /Applications/codexhost.app`, or click **Open Anyway** in **System Settings → Privacy & Security**.
 > **Keep macOS permissions across updates**: enable **Keep macOS permissions after updates** in **Settings → Updates**.
+> **Windows proxy**: you can [configure a separate proxy](docs/platforms/windows/desktop-proxy.md) for official Codex Desktop launched by CodexHost on Windows.
 
 ### 2. npm
 
@@ -298,7 +292,7 @@ Enhances official Codex Desktop non-invasively without modifying its installer�
 
 **Stay in reach away from your desk.**
 
-Responsive Web UI paired with the native Android APK and iOS PWA to inspect progress, approve commands, and reply anywhere.
+Responsive Web UI paired with native iOS (TestFlight) and Android apps to inspect progress, approve commands, and reply anywhere.
 
 </td>
 
@@ -318,9 +312,9 @@ Responsive Web UI paired with the native Android APK and iOS PWA to inspect prog
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-mobile-en-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-mobile-en-light.png" />
-    <img src="docs/imgs/readme-feat-mobile-en-light.png" alt="CodexHost Mobile UI (Android APK & iOS PWA) syncing workspace delegation trees, live multi-agent replies, and one-tap cross-agent handoff" width="100%" />
+    <img src="docs/imgs/readme-feat-mobile-en-light.png" alt="CodexHost Mobile UI (iOS & Android native apps) syncing workspace delegation trees, live multi-agent replies, and one-tap cross-agent handoff" width="100%" />
   </picture>
-  <sub><b>Mobile Companion (Android APK / iOS PWA)</b> — browse workspaces &amp; delegation trees, review multi-agent updates, and trigger cross-agent handoffs right from your phone.</sub>
+  <sub><b>Mobile Companion (iOS TestFlight &amp; Android APK)</b> — browse workspaces &amp; delegation trees, review multi-agent updates, and trigger cross-agent handoffs right from your phone.</sub>
 </p>
 
 <details>
@@ -401,6 +395,7 @@ Directly reuses the official CLIs and subscriptions already logged in on your ma
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="docs/imgs/badge-zcode.svg" /></a>
   <a href="docs/harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
   <a href="docs/harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
+  <a href="docs/harnesses/command-code/command-code-harness-integration.md"><img alt="Command Code" src="https://img.shields.io/badge/Command_Code-111111" /></a>
 </p>
 
 <p align="center">
@@ -452,7 +447,7 @@ Everything stays on your own machines. Each agent connects directly to its offic
 <details>
 <summary><b>Which platforms are supported?</b></summary>
 
-Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native Android APK and iOS PWA to check progress, approve commands, and reply away from your desk.
+Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native iOS (TestFlight) and Android apps to check progress, approve commands, and reply away from your desk.
 
 </details>
 
@@ -496,7 +491,7 @@ npm run start:app   # Launch standalone Desktop
 
 ## Acknowledgements & Contributors
 
-Thanks to the [LINUX DO](https://linux.do/) community, [Paseo](https://github.com/getpaseo/paseo) (multi-harness architecture inspiration), [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) (Web UI foundation), and everyone contributing to CodexHost.
+Thanks to the [LINUX DO](https://linux.do/) community, [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) (Web UI foundation), and everyone contributing to CodexHost.
 
 <a href="https://github.com/BytePioneer-AI/codex-host/graphs/contributors">
   <img alt="CodexHost Contributors" src="https://contrib.rocks/image?repo=BytePioneer-AI/codex-host" />

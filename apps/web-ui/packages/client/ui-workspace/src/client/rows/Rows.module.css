@@ -110,6 +110,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
   opacity: 0.45;
   flex-shrink: 0;
@@ -150,6 +151,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsh-row-surface);
   color: var(--ch-peer-dot-color);
   pointer-events: none;
@@ -206,6 +208,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
   margin-inline-start: auto;
   margin-inline-end: 4px;
   background: var(--dsw-alias-label-tertiary);
@@ -227,18 +230,19 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
-  color: #cfd3d6;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .hoverHostDot {
-  --ch-peer-dot-color: #7bb0f8;
+  --ch-peer-dot-color: var(--dsw-alias-state-business-primary);
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #94a3b8;
+  corner-shape: round;
+  background: var(--dsw-alias-label-tertiary);
   opacity: 0.55;
 }
 
@@ -248,7 +252,7 @@
 }
 
 .hoverHostDot[data-state="connecting"] {
-  background: #e0ae58;
+  background: var(--dsw-alias-state-warn-primary);
   opacity: 0.9;
 }
 
@@ -256,18 +260,39 @@
 .sessionRow {
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   position: relative;
+  isolation: isolate;
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   border-radius: var(--dsw-radius-md);
   padding: 0 8px;
   padding-inline-start: calc(8px + var(--dsh-workspace-indent, 0px));
+  background-color: transparent;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
   color: var(--dsw-alias-label-primary);
-  transition: background-color 140ms ease;
+}
+
+.rowSurface {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--dsh-row-surface);
+  pointer-events: none;
+}
+
+/* Promote the mounted row fill onto its own CoreAnimation layer on Apple WebKit
+   so its rounded-rect pixels never rasterize into the shared `.content` tile
+   surface; unmounting detaches the layer atomically without partial dirty-rect
+   remnants. At most 1-2 rows mount `.rowSurface` at a time (selected / open menu). */
+@supports (font: -apple-system-body) {
+  .rowSurface {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
 }
 
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
@@ -277,19 +302,29 @@
     var(--dsw-alias-label-primary) 4%,
     var(--dsw-specific-sidebar-fill)
   );
+}
+
+:global([role="tree"]:not([data-glide-active="true"]))
+  :is(.projectRow, .sessionRow):not(.selected):not([aria-current="location"]):not(.menuOpen):not(
+    [data-touch-dragging]
+  ):is(:focus-visible, :has(:focus-visible)) {
   background: var(--dsh-row-surface);
 }
 
-.sessionRow.selected {
+:is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 6%,
     var(--dsw-specific-sidebar-fill)
   );
-  background: var(--dsh-row-surface);
+  color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
 }
 
-.sessionRow.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+:is(.projectRow[aria-current="location"], .sessionRow.selected):is(
+  :focus-visible,
+  :has(:focus-visible),
+  .menuOpen
+) {
   --dsh-row-surface: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 8%,
@@ -298,24 +333,26 @@
 }
 
 @media (hover: hover) {
-  .projectRow:hover,
-  .sessionRow:hover {
+  .projectRow[data-hovered="true"],
+  .sessionRow[data-hovered="true"] {
     --dsh-row-surface: color-mix(
       in srgb,
       var(--dsw-alias-label-primary) 4%,
       var(--dsw-specific-sidebar-fill)
     );
+  }
+
+  /* Fallback hover fill when the list's compositor glide capsule is inactive. */
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .projectRow:not([aria-current="location"]):not(.menuOpen):not(
+      [data-touch-dragging]
+    )[data-hovered="true"],
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .sessionRow:not(.selected):not(.menuOpen):not([data-touch-dragging])[data-hovered="true"] {
     background: var(--dsh-row-surface);
   }
 
-  /* When the list's compositor glide capsule is active, let the pill paint
-     the hover fill so unselected rows glide smoothly without double-tinting. */
-  :global([role="tree"][data-glide-active="true"]) .projectRow:not(.menuOpen):hover,
-  :global([role="tree"][data-glide-active="true"]) .sessionRow:not(.selected):not(.menuOpen):hover {
-    background: transparent;
-  }
-
-  .sessionRow.selected:hover {
+  :is(.projectRow[aria-current="location"], .sessionRow.selected)[data-hovered="true"] {
     --dsh-row-surface: color-mix(
       in srgb,
       var(--dsw-alias-label-primary) 8%,
@@ -324,23 +361,15 @@
   }
 }
 
-/* Match Codex Desktop 26.1007 sidebar typography and text-primary/85.
-   Harness artwork using currentColor shares the title color, not the tertiary
-   status-slot tint. Workspace folders and status colors keep DSH semantics. */
+/* Codex-aligned sidebar row typography: 14px / 20px, 430 weight. */
 .sessionRow,
 .searchResultRow {
-  --ch-sidebar-text-primary: #1a1c1f;
   font-family: var(--dsw-font-family);
-  font-size: 14px;
-  font-weight: 430;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: normal;
-  color: color-mix(in oklab, var(--ch-sidebar-text-primary) 85%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .sessionRow,
-:global(body[data-ds-dark-theme]) .searchResultRow {
-  --ch-sidebar-text-primary: #ffffff;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
+  color: var(--dsw-alias-label-primary);
 }
 
 .projectRow:focus-visible,
@@ -426,11 +455,14 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* Compact one-line Workspace row after removing the session-count subtitle. */
+/* Compact one-line Workspace row matching Codex Desktop nav-row height. */
 .projectRow {
-  height: 34px;
+  height: 30px;
   align-items: center;
   box-sizing: border-box;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
+  color: var(--dsw-alias-label-primary);
   /* Keep short vertical swipes native; the activated long-press layer consumes them. */
   touch-action: pan-y;
   -webkit-touch-callout: none;
@@ -449,7 +481,6 @@
     var(--dsw-specific-sidebar-fill)
   );
   z-index: 2;
-  background: var(--dsh-row-surface);
   outline: 1px solid var(--dsw-alias-state-business-primary);
   outline-offset: -1px;
   box-shadow: var(--dsw-elevation-prominent);
@@ -538,12 +569,12 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .identityButton:hover > :not(.foldChevron),
+  .sessionRow[data-hovered="true"] .identityButton:hover > :not(.foldChevron),
   .identityButton:focus-visible > :not(.foldChevron) {
     visibility: hidden;
   }
 
-  .identityButton:hover .foldChevron,
+  .sessionRow[data-hovered="true"] .identityButton:hover .foldChevron,
   .identityButton:focus-visible .foldChevron {
     display: flex;
     color: var(--dsw-alias-text-secondary, currentColor);
@@ -556,13 +587,14 @@
 }
 
 .sessionRow .title {
-  margin: 0 6px 0 4px;
+  margin: 0 6px 0 0;
 }
 
+/* Lock every row's leading icon/avatar into a fixed 18px column so all titles share one left edge. */
 .slot {
   position: relative;
   flex: none;
-  width: 16px;
+  width: 18px;
   height: 20px;
   display: inline-flex;
   align-items: center;
@@ -570,28 +602,35 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.sessionRow .slot,
 .slot:has([data-harness-id]),
 .slot:has([data-role-avatar]) {
-  width: 14px;
+  width: 22px;
+  height: 22px;
   color: inherit;
 }
 
-.sessionRow:has([data-harness-id]) .title,
+.sessionRow .titleGroup {
+  margin-inline-start: 6px;
+}
+
+.sessionRow .titleGroup [data-group-prefix] {
+  margin-inline-start: 0;
+  margin-inline-end: 4px;
+}
+
+/* Keep the role badge pill inline between the avatar (or group prefix) and the title. */
+.sessionRow .titleGroup [data-role-badge] {
+  flex: 0 1 auto;
+  margin-inline-end: 6px;
+}
+
 .searchResultHeading:has([data-harness-id]) .searchResultTitle {
   margin-left: 8px;
 }
 
-.sessionRow:has([data-role-avatar]) .title,
 .searchResultHeading:has([data-role-avatar]) .searchResultTitle {
-  margin-left: 10px;
-}
-
-.sessionRow:has([data-role-badge]) .title {
-  margin-left: 5px;
-}
-
-.sessionRow:has([data-group-prefix]) .title {
-  margin-left: 4px;
+  margin-left: 8px;
 }
 
 .statusOverlay {
@@ -631,7 +670,7 @@
   transition: color 140ms ease;
 }
 
-.projectRow:hover > .slot:not(.folderExpanded) {
+.projectRow[data-hovered="true"] > .slot:not(.folderExpanded) {
   color: inherit;
 }
 
@@ -659,7 +698,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
 }
 
@@ -691,6 +730,24 @@
 
 .sessionRow .title {
   margin-inline-end: calc(6px - var(--dsh-title-ink-bleed));
+}
+
+:global([data-sidebar-pinned]) .sessionRow .title {
+  display: block;
+  min-width: 0;
+  margin-inline-end: 8px;
+  padding-inline-end: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global([data-sidebar-pinned]) .sessionRow .title > .titleText {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 .projectRow .projectText > .title > .titleText,
@@ -767,11 +824,13 @@
 
 .time {
   flex: none;
-  font-size: 10px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 400;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
-  transition: opacity 120ms ease;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .timeStatus {
@@ -788,11 +847,16 @@
   animation: status-breathe 2.4s ease-in-out infinite;
 }
 
-/* Completion unread is an informational reminder, not a Harness success badge. */
+/* Completion unread is an informational reminder rendered as a compact 5px blue dot. */
 .timeStatus [data-state="done"],
 .projectActivity [data-state="done"] {
   color: var(--dsw-alias-state-business-primary);
   animation: status-dot-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.timeStatus [data-state="done"]::after,
+.projectActivity [data-state="done"]::after {
+  inset: 25%;
 }
 
 @keyframes status-dot-pop {
@@ -894,8 +958,8 @@
   gap: 2px;
 }
 
-.projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
-.sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+.projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+.sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
 .searchResultRow:is(:hover, :focus-visible, :has(:focus-visible)) .rowActions {
   visibility: visible;
   pointer-events: auto;
@@ -908,13 +972,21 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sessionRow:not(.disabledMember):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+  /* Hide trailing timestamps, status dots, and host badges whenever hover/focus/menu
+     actions take the trailing edge, so timestamps stay crisp at rest and yield completely
+     to the action strip without colliding. */
+  .sessionRow:not(.disabledMember):is(
+      [data-hovered="true"],
+      :focus-visible,
+      :has(:focus-visible),
+      .menuOpen
+    )
     :is(.time, .hostBadge) {
     opacity: 0;
     pointer-events: none;
   }
 
-  .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+  .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
     :is(.hostBadge, .remoteHostStatusDot, .projectActivity) {
     opacity: 0;
     pointer-events: none;
@@ -930,19 +1002,18 @@
     transform: translateY(-50%) translateX(4px);
     background: var(--dsh-row-surface);
     border-radius: var(--dsw-radius-sm);
-    transition:
-      opacity 130ms ease,
-      transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
-      visibility 0s linear 165ms;
+    transition: none;
   }
 
-  .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) > .rowActions,
-  .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions {
+  .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    > .rowActions,
+  .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
     opacity: 1;
     transform: translateY(-50%) translateX(0);
     transition:
-      opacity 135ms ease,
-      transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 110ms ease,
+      transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
       visibility 0s linear 0s;
   }
 
@@ -970,9 +1041,9 @@
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) {
   display: grid;
-  grid-template-columns: var(--dsh-thread-icon-size, 16px) minmax(0, 1fr) auto;
-  grid-template-rows: 24px 24px;
-  column-gap: 8px;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-rows: 24px 22px;
+  column-gap: 6px;
   padding-block: 2px;
 }
 
@@ -994,6 +1065,7 @@
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .titleGroup {
   grid-column: 2;
   grid-row: 1;
+  margin-inline-start: 0;
   align-self: center;
 }
 
@@ -1002,28 +1074,9 @@
 }
 
 :global([data-phone-drawer])
-  .sessionRow:has(> [data-thread-summary]):has([data-role-badge])
-  .title {
-  margin-inline-start: 5px;
-}
-
-:global([data-phone-drawer])
-  .sessionRow:has(> [data-thread-summary]):has([data-group-prefix]):not(:has([data-role-badge]))
-  .title {
-  margin-inline-start: 4px;
-}
-
-:global([data-phone-drawer])
   .sessionRow:has(> [data-thread-summary])
   :is([data-role-badge], [data-group-prefix]) {
   margin-inline-start: 0;
-}
-
-:global([data-phone-drawer])
-  .sessionRow:has(> [data-thread-summary])
-  [data-group-prefix]
-  + [data-role-badge] {
-  margin-inline-start: 4px;
 }
 
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .trailing {
@@ -1098,7 +1151,7 @@
   bottom: -7px;
 }
 
-/* Hover-card body (figma 169:16903): dark surface, fixed colors both themes. */
+/* Hover-card body: follows active Light/Dark theme tokens. */
 .hoverContent {
   display: flex;
   flex-direction: column;
@@ -1106,32 +1159,34 @@
 }
 
 .hoverTitle {
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: 500;
   line-height: 20px;
-  color: #ffffff;
+  color: var(--dsw-alias-label-primary);
   overflow-wrap: break-word;
 }
 
 .hoverPath {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
-  color: #cfd3d6;
+  color: var(--dsw-alias-label-secondary);
   word-break: break-all;
 }
 
 .hoverTime {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
-  color: #cfd3d6;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .hoverStatus {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 20px;
-  color: #adb2b8;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* Archive glyph rides the status row's text color; slight inset aligns it with the 6px status dots. */
@@ -1175,7 +1230,6 @@
    Hover alone stays clear; menu/press feedback is weaker than selection. */
 :global([data-phone-drawer]) :is(.projectRow, .sessionRow) {
   --dsh-row-surface: transparent;
-  background: var(--dsh-row-surface);
 }
 
 :global([data-phone-drawer])
@@ -1183,7 +1237,14 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
 }
 
-:global([data-phone-drawer]) .sessionRow.selected {
+:global([data-phone-drawer])
+  :is(.projectRow, .sessionRow):not(.selected):not([aria-current="location"]):not(.menuOpen):not(
+    [data-touch-dragging]
+  ):is(:active, :focus-visible, :has(:focus-visible)) {
+  background: var(--dsh-row-surface);
+}
+
+:global([data-phone-drawer]) :is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
@@ -1206,21 +1267,27 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
-:global(body[data-codexhost-wallpaper]) .sessionRow.selected {
+:global(body[data-codexhost-wallpaper])
+  :is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
 }
 
 :global(body[data-codexhost-wallpaper])
-  .sessionRow.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  :is(.projectRow[aria-current="location"], .sessionRow.selected):is(
+    :focus-visible,
+    :has(:focus-visible),
+    .menuOpen
+  ) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
 }
 
 @media (hover: hover) {
-  :global(body[data-codexhost-wallpaper]) :is(.projectRow, .sessionRow):hover {
+  :global(body[data-codexhost-wallpaper]) :is(.projectRow, .sessionRow)[data-hovered="true"] {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
   }
 
-  :global(body[data-codexhost-wallpaper]) .sessionRow.selected:hover {
+  :global(body[data-codexhost-wallpaper])
+    :is(.projectRow[aria-current="location"], .sessionRow.selected)[data-hovered="true"] {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }
@@ -1232,8 +1299,10 @@
 
   :global(body[data-codexhost-wallpaper])
     :is(
-      .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) > .rowActions,
-      .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions
+      .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+        > .rowActions,
+      .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+        .rowActions
     ) {
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
@@ -1282,7 +1351,9 @@
   }
 
   .sessionRow .time:not(.timeStatus) {
-    display: none;
+    max-width: none;
+    opacity: 0.72;
+    overflow: visible;
   }
 
   .sessionRow .timeStatus {
@@ -1297,8 +1368,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .projectRow,
-  .sessionRow,
   .foldChevron::before,
   .time,
   .projectActivity,

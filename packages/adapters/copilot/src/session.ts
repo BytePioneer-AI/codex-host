@@ -176,11 +176,12 @@ export class CopilotHarnessSession implements HarnessSession {
   }
 
   private async initializeNative(): Promise<void> {
-    const client = createCopilotClient({
+    const client = await createCopilotClient({
       cwd: this.input.cwd,
       environment: this.environment,
       ...(this.input.environment ? { sessionEnvironment: this.input.environment } : {}),
     });
+    if (this.closed || this.faulted) throw new Error("Copilot session is closed");
     this.client = client;
     try {
       await bounded(client.start());

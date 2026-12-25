@@ -1,4 +1,4 @@
-/** Kettu-inspired minimalist extension card / lightweight row and non-blank fading icon. */
+/** Minimalist extension card and non-blank fading icon. */
 import {
   useEffect,
   useRef,
@@ -8,10 +8,20 @@ import {
   type ReactNode,
 } from "react";
 import {
+  ChartColumnIcon,
+  CubeIcon,
+  FavouriteIcon,
+  GitForkIcon,
+  Link02Icon,
+  PanelLeftIcon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
+import {
   IconCheckCircleFillRegular,
   IconCheckOutlineRegular,
   IconDownloadOutlineRegular,
   IconWarningTriangleOutlineRegular,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
@@ -32,73 +42,26 @@ import css from "./WebExtensionsSection.module.css";
 function CategoryGlyph({
   category,
   size,
-  strokeWidth = 1.9,
+  strokeWidth,
 }: {
   category: DesktopExtensionCategory;
   size: number;
   strokeWidth?: number;
 }): ReactNode {
-  const shared = {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true as const,
-  };
+  const shared = strokeWidth === undefined ? { size } : { size, strokeWidth };
   switch (category) {
     case "appearance":
-      return (
-        <svg {...shared}>
-          <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
-          <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
-        </svg>
-      );
+      return <UiIcon icon={SparklesIcon} {...shared} />;
     case "interface":
-      return (
-        <svg {...shared}>
-          <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
-          <line x1="9.5" y1="4.5" x2="9.5" y2="19.5" />
-        </svg>
-      );
+      return <UiIcon icon={PanelLeftIcon} {...shared} />;
     case "workflow":
-      return (
-        <svg {...shared}>
-          <circle cx="6.5" cy="7" r="2.5" />
-          <circle cx="17.5" cy="7" r="2.5" />
-          <circle cx="17.5" cy="17" r="2.5" />
-          <path d="M9 7h6" />
-          <path d="M6.5 9.5V13a4 4 0 0 0 4 4H15" />
-        </svg>
-      );
+      return <UiIcon icon={GitForkIcon} {...shared} />;
     case "analytics":
-      return (
-        <svg {...shared}>
-          <line x1="6.5" y1="18.5" x2="6.5" y2="13" />
-          <line x1="12" y1="18.5" x2="12" y2="6.5" />
-          <line x1="17.5" y1="18.5" x2="17.5" y2="10.5" />
-          <line x1="4" y1="18.5" x2="20" y2="18.5" />
-        </svg>
-      );
+      return <UiIcon icon={ChartColumnIcon} {...shared} />;
     case "integrations":
-      return (
-        <svg {...shared}>
-          <path d="M10 14a4.2 4.2 0 0 0 6 0l2.5-2.5a4.2 4.2 0 0 0-6-6L11 7" />
-          <path d="M14 10a4.2 4.2 0 0 0-6 0L5.5 12.5a4.2 4.2 0 0 0 6 6L13 17" />
-        </svg>
-      );
+      return <UiIcon icon={Link02Icon} {...shared} />;
     default:
-      return (
-        <svg {...shared}>
-          <path d="M12 3.5l7.5 4.25v8.5L12 20.5l-7.5-4.25v-8.5L12 3.5z" />
-          <path d="M12 12l7.5-4.25" />
-          <path d="M12 12v8.5" />
-          <path d="M12 12L4.5 7.75" />
-        </svg>
-      );
+      return <UiIcon icon={CubeIcon} {...shared} />;
   }
 }
 
@@ -128,7 +91,7 @@ export function ExtensionIcon({
     !safeSyncUrl && loadSrcKey && asyncUrl?.key === loadSrcKey ? asyncUrl.url : null;
   const safeUrl = safeSyncUrl ?? resolvedAsyncUrl;
   const category = categories?.[0] ?? "tools";
-  const glyphSize = size === "detail" ? 26 : size === "sidebar" ? 13 : 22;
+  const glyphSize = size === "detail" ? 24 : size === "sidebar" ? 12 : 16;
 
   useEffect(() => {
     if (safeSyncUrl || !loadSrcKey || !loadSrcRef.current) return;
@@ -193,26 +156,12 @@ export function ExtensionIcon({
 
 export function ExtensionHeartIcon({
   filled,
-  size = 11.5,
+  size = 12,
 }: {
   readonly filled: boolean;
   readonly size?: number;
 }): ReactNode {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill={filled ? "currentColor" : "none"}
-      stroke="currentColor"
-      strokeWidth={1.5}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 13.4s-4.9-3.1-5.8-6C1.6 5.4 2.7 3.2 4.8 3.2c1.3 0 2.4.7 3.2 1.8.8-1.1 1.9-1.8 3.2-1.8 2.1 0 3.2 2.2 2.6 4.2-.9 2.9-5.8 6-5.8 6Z" />
-    </svg>
-  );
+  return <UiIcon icon={FavouriteIcon} size={size} fill={filled ? "currentColor" : "none"} />;
 }
 
 export function WebExtensionPlatformBadge({
@@ -262,6 +211,7 @@ export interface WebExtensionCardProps {
   readonly update?:
     { readonly version: string; readonly label: string; readonly action?: ReactNode } | undefined;
   readonly attention?: { readonly tone: "warning" | "danger"; readonly text: string } | undefined;
+  readonly archived?: boolean | undefined;
   readonly secondaryAction?: ReactNode;
   readonly actionControl: ReactNode;
   readonly busy?: boolean | undefined;
@@ -295,6 +245,7 @@ export function WebExtensionCard({
   stateBadge,
   update,
   attention,
+  archived = false,
   secondaryAction,
   actionControl,
   busy = false,
@@ -364,47 +315,6 @@ export function WebExtensionCard({
   const stopBubble = (event: MouseEvent | KeyboardEvent) => {
     event.stopPropagation();
   };
-
-  const titleNode = (
-    <div className={css.cardTitleGroup}>
-      <h3 className={css.cardTitle} title={displayName}>
-        {displayName}
-      </h3>
-      {trustTier === "official" && (
-        <span
-          className={css.verifiedIcon}
-          role="img"
-          aria-label={t("extensions.trust.official")}
-          title={t("extensions.trust.official")}
-        >
-          <IconCheckCircleFillRegular size={13} />
-        </span>
-      )}
-      {statusDot !== undefined && (
-        <span
-          className={css.statusDot}
-          data-tone={statusDot.tone}
-          role="img"
-          aria-label={statusDot.label}
-          title={statusDot.label}
-        />
-      )}
-      {stateBadge !== undefined && (
-        <span className={css.stateBadge} data-tone={stateBadge.tone}>
-          {stateBadge.label}
-        </span>
-      )}
-      {incompatiblePlatformLabel && (
-        <span
-          className={css.compatHint}
-          data-platform={incompatiblePlatformTarget}
-          data-incompatible="true"
-        >
-          {incompatiblePlatformLabel}
-        </span>
-      )}
-    </div>
-  );
 
   const versionNode = versionSummary !== undefined && (
     <span
@@ -480,7 +390,7 @@ export function WebExtensionCard({
               key={likePopSeq}
               className={likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart}
             >
-              <ExtensionHeartIcon filled={liked} size={11.5} />
+              <ExtensionHeartIcon filled={liked} size={12} />
             </span>
             <span className={css.likeCount}>{formattedLikes}</span>
           </button>
@@ -504,7 +414,7 @@ export function WebExtensionCard({
         data-extension-like-count={extensionId}
       >
         <span className={css.likeHeart}>
-          <ExtensionHeartIcon filled={false} size={11.5} />
+          <ExtensionHeartIcon filled={false} size={12} />
         </span>
         <span className={css.likeCount}>{formattedLikes}</span>
       </span>
@@ -514,12 +424,13 @@ export function WebExtensionCard({
   const categorySegment = primaryCategory !== undefined && (
     <span className={`${css.metaSegment} ${css.metaCategory}`}>
       <span className={css.metaCategoryIcon} aria-hidden="true">
-        <CategoryGlyph category={primaryCategoryKey} size={12} strokeWidth={1.8} />
+        <CategoryGlyph category={primaryCategoryKey} size={12} strokeWidth={1.7} />
       </span>
       <span>{primaryCategory}</span>
     </span>
   );
 
+  const isFeatured = layout === "featured";
   const metaLine = (primaryCategory !== undefined ||
     trimmedAuthor !== undefined ||
     versionSummary !== undefined ||
@@ -527,48 +438,24 @@ export function WebExtensionCard({
     likeNode !== null) && (
     <div className={css.metaLine} title={metaTitle}>
       {categorySegment}
-      {trimmedAuthor && <span className={css.metaSegment}>{trimmedAuthor}</span>}
-      {versionNode}
-      {downloadsNode}
-      {likeNode}
-    </div>
-  );
-
-  const featuredMetaLine = (primaryCategory !== undefined ||
-    trimmedAuthor !== undefined ||
-    formattedUpdateVersion !== undefined ||
-    formattedDownloads !== null ||
-    likeNode !== null) && (
-    <div className={css.metaLine} title={metaTitle}>
-      {categorySegment}
-      {formattedUpdateVersion ? (
-        versionNode
-      ) : trimmedAuthor ? (
-        <span className={css.metaSegment}>{trimmedAuthor}</span>
-      ) : (
-        versionNode
+      {!isFeatured && trimmedAuthor && (
+        <span className={`${css.metaSegment} ${css.metaAuthor}`}>{trimmedAuthor}</span>
       )}
+      {!isFeatured && versionNode}
       {downloadsNode}
       {likeNode}
-    </div>
-  );
-
-  const actionNode = (
-    <div className={css.cardAction} onClick={stopBubble} onKeyDown={stopBubble}>
-      {update?.action}
-      {secondaryAction}
-      {actionControl}
     </div>
   );
 
   return (
     <article
-      className={layout === "featured" ? css.featuredCard : css.rowCard}
+      className={css.card}
       data-web-extension={cardKey}
       data-extension-id={extensionId}
       data-card-kind={cardKind}
       data-layout={layout}
       data-install-state={installState}
+      data-archived={archived ? "true" : undefined}
       data-busy={busy ? "true" : undefined}
       data-update-available={update ? "true" : undefined}
       tabIndex={0}
@@ -584,59 +471,75 @@ export function WebExtensionCard({
         }
       }}
     >
-      {layout === "featured" ? (
-        <>
-          <div className={css.featuredTop}>
-            <ExtensionIcon
-              src={iconUrl}
-              loadSrc={loadIcon}
-              loadSrcKey={loadIconKey}
-              categories={categories}
-              size="card"
+      <div className={css.cardHeader}>
+        <ExtensionIcon
+          src={iconUrl}
+          loadSrc={loadIcon}
+          loadSrcKey={loadIconKey}
+          categories={categories}
+          size="card"
+        />
+        <div className={css.cardTitleGroup}>
+          <h3 className={css.cardTitle} title={displayName}>
+            {displayName}
+          </h3>
+          {trustTier === "official" && (
+            <span
+              className={css.verifiedIcon}
+              role="img"
+              aria-label={t("extensions.trust.official")}
+              title={t("extensions.trust.official")}
+            >
+              <IconCheckCircleFillRegular size={13} />
+            </span>
+          )}
+          {statusDot !== undefined && (
+            <span
+              className={css.statusDot}
+              data-tone={statusDot.tone}
+              role="img"
+              aria-label={statusDot.label}
+              title={statusDot.label}
             />
-            {actionNode}
-          </div>
-          <div className={css.featuredBody}>
-            {titleNode}
-            {featuredMetaLine}
-            {trimmedDescription !== "" && (
-              <p className={css.featuredDescription} title={trimmedDescription}>
-                {trimmedDescription}
-              </p>
-            )}
-          </div>
-        </>
-      ) : (
-        <>
-          <div className={css.rowIconWrap}>
-            <ExtensionIcon
-              src={iconUrl}
-              loadSrc={loadIcon}
-              loadSrcKey={loadIconKey}
-              categories={categories}
-              size="card"
-            />
-          </div>
-          <div className={css.rowMain}>
-            <div className={css.rowTop}>
-              {titleNode}
-              {actionNode}
-            </div>
-            {metaLine}
-            {trimmedDescription !== "" && (
-              <p className={css.rowDescription} title={trimmedDescription}>
-                {trimmedDescription}
-              </p>
-            )}
-            {attention !== undefined && (
-              <div className={css.cardAttention} data-tone={attention.tone} role="alert">
-                <IconWarningTriangleOutlineRegular size={13} className={css.cardAttentionIcon} />
-                <span>{attention.text}</span>
-              </div>
-            )}
-          </div>
-        </>
+          )}
+          {stateBadge !== undefined && (
+            <span className={css.stateBadge} data-tone={stateBadge.tone}>
+              {stateBadge.label}
+            </span>
+          )}
+          {incompatiblePlatformLabel && (
+            <span
+              className={css.compatHint}
+              data-platform={incompatiblePlatformTarget}
+              data-incompatible="true"
+            >
+              {incompatiblePlatformLabel}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {trimmedDescription !== "" && (
+        <p className={css.cardDescription} title={trimmedDescription}>
+          {trimmedDescription}
+        </p>
       )}
+
+      {attention !== undefined && (
+        <div className={css.cardAttention} data-tone={attention.tone} role="alert">
+          <IconWarningTriangleOutlineRegular size={13} className={css.cardAttentionIcon} />
+          <span>{attention.text}</span>
+        </div>
+      )}
+
+      <div className={css.cardFooter}>
+        <div className={css.cardMetaSlot}>{metaLine}</div>
+        <div className={css.cardAction} onClick={stopBubble} onKeyDown={stopBubble}>
+          {update?.action}
+          {secondaryAction}
+          {actionControl}
+        </div>
+      </div>
     </article>
   );
 }

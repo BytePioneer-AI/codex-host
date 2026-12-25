@@ -6,6 +6,7 @@
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import { createConsoleConnectionDiagnostics } from "./console/connection-diagnostics.js";
 import consoleComponentsCss from "./console/components.css";
+import receiptCss from "./console/receipt.css";
 import usageCss from "./console/usage/usage.css";
 import { startAgentGroupSync } from "./agent-group-sync.js";
 import { getAgentGroupPreferenceStore } from "./agent-group-preference.js";
@@ -15,6 +16,10 @@ import { createRendererModelClient, type RendererModelClient } from "./renderer-
 import coloredBrandCss from "./renderer-brand-mark.css";
 import accountsCss from "./settings/accounts.css";
 import delegationCss from "./settings/delegation.css";
+import sponsorEffectsCss from "./settings/sponsor-effects.css";
+import aboutPageCss from "./settings/about-page.css";
+import updatesPageCss from "./settings/updates-page.css";
+import { createRendererUpdatePageCache } from "./settings/update-cache.js";
 import { RendererSettingsPageScope, type RendererSettingsPageDefinition } from "./settings/core.js";
 import { mountIdleReleaseControls } from "./settings/idle-release-controls.js";
 import { preferenceId } from "./settings/preference-ui.js";
@@ -49,10 +54,12 @@ interface WebSettingsMountOptions {
     listener: (harnessId?: string, directoryChanged?: boolean) => void,
   ) => () => void;
   installationCache?: CliInstallationCache;
+  navigateToPage?: (pageId: string) => boolean;
 }
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
 let sharedInstallationCache: CliInstallationCache | undefined;
+const sharedUpdatePageCache = createRendererUpdatePageCache();
 
 function getWebConnectionDiagnostics(
   client: RendererModelClient,
@@ -112,7 +119,7 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
   if (!cachedSettingsSheet) {
     cachedSettingsSheet = new CSSStyleSheet();
     cachedSettingsSheet.replaceSync(
-      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${consoleComponentsCss}\n${usageCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
+      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
     );
   }
   return cachedSettingsSheet;
@@ -145,22 +152,12 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     ...(modelClient.starGitHubRepository && {
       starGitHubRepository: modelClient.starGitHubRepository,
     }),
-    checkUpdate: () => modelClient.checkUpdate(),
+    checkUpdate: (params?: { force?: boolean }) => modelClient.checkUpdate(params),
+    listReleaseHistory: (params?: { force?: boolean; limit?: number }) =>
+      modelClient.listReleaseHistory?.(params) ??
+      Promise.resolve({ releases: [], fetchedAt: null, degraded: true }),
     startUpdate: () => modelClient.startUpdate(),
     readUpdateStatus: () => modelClient.readUpdateStatus(),
-    getMacOsSigningStatus: () => modelClient.getMacOsSigningStatus?.() ?? Promise.resolve(null),
-    setupMacOsSigning: () => {
-      if (!modelClient.setupMacOsSigning) {
-        return Promise.reject(new Error("macOS local signing is unavailable"));
-      }
-      return modelClient.setupMacOsSigning();
-    },
-    removeMacOsSigning: () => {
-      if (!modelClient.removeMacOsSigning) {
-        return Promise.reject(new Error("macOS local signing is unavailable"));
-      }
-      return modelClient.removeMacOsSigning();
-    },
     getReleaseAnnouncement: (params?: { manual?: boolean }) =>
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };
@@ -184,6 +181,9 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       () => modelClient,
       undefined,
       () => modelClient,
+      undefined,
+      undefined,
+      sharedUpdatePageCache,
     ),
     resourcesPage(messages, modelClient),
   ].find((candidate) => candidate.id === pageId);
@@ -194,6 +194,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
   shadow.adoptedStyleSheets = [getWebSettingsStyleSheet()];
   const content = document.createElement("div");
   content.className = "settings-page__content";
+  content.dataset.page = pageId;
   const root = document.createElement("div");
   root.className = "settings-page";
   root.append(content);
@@ -206,6 +207,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       content,
       signal: scope.signal,
       runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      ...(options.navigateToPage ? { navigateToPage: options.navigateToPage } : {}),
     });
   } catch {
     content.textContent = messages.pageUnavailable;

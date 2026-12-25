@@ -12,6 +12,7 @@ export interface OpsCliUpdate {
   readonly latestVersion: string;
   readonly canUpdate: boolean;
   readonly versionKind: "cli" | "application";
+  readonly latestVerifiedVersion?: string;
 }
 
 export interface HarnessCliCheckInput {
@@ -54,6 +55,9 @@ export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): Op
       latestVersion: state.latestVersion,
       canUpdate: state.canUpdate,
       versionKind: state.versionKind ?? "cli",
+      ...(state.latestVerifiedVersion
+        ? { latestVerifiedVersion: state.latestVerifiedVersion }
+        : {}),
     }))
     .sort((left, right) => left.harnessName.localeCompare(right.harnessName));
 }

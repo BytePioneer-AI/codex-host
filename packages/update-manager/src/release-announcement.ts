@@ -8,6 +8,27 @@ import {
 const graphemes = new Intl.Segmenter();
 const CONTRIBUTOR_PREFIX = "— ";
 
+const GITHUB_NAV_BLOCK_PATTERN =
+  /<!--\s*codexhost:github-release-nav:start\s*-->[\s\S]*?<!--\s*codexhost:github-release-nav:end\s*-->/gu;
+const GITHUB_DOWNLOAD_BLOCK_PATTERN =
+  /<!--\s*codexhost:github-release-download:start\s*-->[\s\S]*?<!--\s*codexhost:github-release-download:end\s*-->/gu;
+const UNMARKED_TOP_JUMP_PATTERN =
+  /^[\t ]*\n*\[⬇️\s*前往下载\s*\/\s*Download\]\(#[^)\r\n]+\)[ \t]*(?:\n+|$)/u;
+const UNMARKED_DOWNLOAD_SECTION_PATTERN =
+  /(?:^|\n{1,})(?:---[ \t]*\n{1,})?##[ \t]+(?:<a\b[^>]*>\s*<\/a>\s*)?⬇️\s*下载\s*\/\s*Download\b[\s\S]*$/u;
+
+/** Strip GitHub-only top jump navigation and bottom download blocks from Release notes. */
+export function stripGitHubReleaseSections(markdown: string): string {
+  const normalized = markdown.replaceAll("\r\n", "\n");
+  let stripped = normalized
+    .replace(GITHUB_NAV_BLOCK_PATTERN, "")
+    .replace(GITHUB_DOWNLOAD_BLOCK_PATTERN, "");
+  stripped = stripped
+    .replace(UNMARKED_TOP_JUMP_PATTERN, "")
+    .replace(UNMARKED_DOWNLOAD_SECTION_PATTERN, "");
+  return stripped === normalized ? markdown : stripped.trim();
+}
+
 function bounded(text: string, length: number): string {
   return text.trim().slice(0, length).toWellFormed().trimEnd();
 }
@@ -53,7 +74,7 @@ function parseLanguage(markdown: string): ReleaseAnnouncementContent | null {
 export function parseReleaseAnnouncementMarkdown(
   markdown: string,
 ): Pick<ReleaseAnnouncement, "zh" | "en"> {
-  const text = markdown.replaceAll("\r\n", "\n");
+  const text = stripGitHubReleaseSections(markdown).replaceAll("\r\n", "\n");
   const separator = /^---[ \t]*$/mu.exec(text);
   return separator
     ? {

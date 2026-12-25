@@ -1,8 +1,17 @@
-import { memo, useCallback, useMemo, type KeyboardEvent } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useMemo, type KeyboardEvent } from "react";
+import {
+  shellActions,
+  commandBody,
+  commandFailed,
+  shellCategory,
+} from "@deepseek-ai/dsh-client-ui-conversation/shell-actions";
 import type { Context } from "@deepseek-ai/cordis";
 import clsx from "clsx";
 import {
   IconApiOutlineRegular,
+  IconBrowseOutlineRegular,
+  IconFolderOpenOutlineRegular,
+  IconSearchOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconInspectOutlineRegular,
@@ -23,6 +32,31 @@ import { formatToolBody, toolRowModel, type ToolRowState } from "../models/tool-
 import { CONVERSATION_NS as NS } from "../../locale.ts";
 import css from "./bash-sample.module.css";
 import { ToolOutputCopyButton } from "../components/ToolOutputCopyButton.tsx";
+
+// A capped process group uses column-reverse. Hold the clicked header in place
+// across this disclosure only, leaving streaming output and user scrolling alone.
+function useAnchoredToggle(open: boolean, toggle: () => void) {
+  const anchor = useRef<{ row: HTMLElement; body: HTMLElement; offset: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!anchor.current) return;
+    const { row, body, offset } = anchor.current;
+    anchor.current = null;
+    body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
+  }, [open]);
+  return useCallback(
+    (row: HTMLElement) => {
+      const body = row.closest<HTMLElement>("[data-process-scroll-reversed]");
+      if (body)
+        anchor.current = {
+          row,
+          body,
+          offset: row.getBoundingClientRect().top - body.getBoundingClientRect().top,
+        };
+      toggle();
+    },
+    [toggle],
+  );
+}
 
 type BashRowProps = ToolCallViewProps & PropsLocale<"conversation">;
 
@@ -75,7 +109,8 @@ export const BashRow = memo(function BashRow({
   // A failing exit status is the terminal card's own error signal (the call
   // itself settles isError:false), surfaced through the row's error summary.
   const state =
-    model.state === "ok" && terminalModel !== null && terminalFailed(terminalModel)
+    model.state === "ok" &&
+    (commandFailed(block) || (terminalModel !== null && terminalFailed(terminalModel)))
       ? "error"
       : model.state;
   const status = stateStatus(state, t);
@@ -95,10 +130,38 @@ export const BashRow = memo(function BashRow({
         : null,
     [genericBody, model.bodyRaw, model.variant, open],
   );
-  const normalSummary = terminal?.description ?? model.summary;
+  const actions = useMemo(
+    () => (state === "ok" ? shellActions(toolName, block) : undefined),
+    [state, toolName, block],
+  );
+  const kind = actions?.[0] && shellCategory(actions[0]);
+  const icon =
+    kind === "read" ? (
+      <IconBrowseOutlineRegular size={14} />
+    ) : kind === "directory" ? (
+      <IconFolderOpenOutlineRegular size={14} />
+    ) : kind === "search" ? (
+      <IconSearchOutlineRegular size={14} />
+    ) : (
+      BASH_ICON
+    );
+  const summary = actions
+    ? actions.map(({ kind, target }) => t(`shell.${kind}`, { target })).join(t("shell.join")) +
+      (actions[0]?.partial ? t("shell.more") : "")
+    : undefined;
+  const command = block.args.text?.("command");
+  const displayCommand = command && commandBody(command);
+  const normalSummary =
+    terminal?.description ??
+    (block.args.text?.("description") ? model.summary : undefined) ??
+    summary ??
+    (displayCommand && displayCommand !== command ? displayCommand : model.summary);
+  const failedCommand = state === "error" ? command : undefined;
   const settlementLine =
     state === "error"
-      ? (model.errorSummary ?? normalSummary)
+      ? failedCommand
+        ? displayCommand
+        : (model.errorSummary ?? normalSummary)
       : state === "stopped"
         ? t("bash.stopped")
         : null;
@@ -108,43 +171,51 @@ export const BashRow = memo(function BashRow({
     "codexhostToolOutput",
   ) as Readonly<Record<string, string>> | undefined;
   const liveOutput = running ? liveOutputs?.[callId] : undefined;
+  const toggleRow = useAnchoredToggle(open, toggleExpand);
   const toggleFromKeyboard = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (!expandable || (event.key !== "Enter" && event.key !== " ")) return;
       event.preventDefault();
-      toggleExpand();
+      toggleRow(event.currentTarget);
     },
-    [expandable, toggleExpand],
+    [expandable, toggleRow],
   );
   const leading = open ? (
     <IconChevronUpOutlineRegular className={css.chevron} />
   ) : expandable ? (
     <>
-      <span className={css.iconIdle}>{BASH_ICON}</span>
+      <span className={css.iconIdle}>{icon}</span>
       <IconChevronDownOutlineRegular className={clsx(css.chevron, css.chevronHover)} />
     </>
   ) : (
-    BASH_ICON
+    icon
   );
   return (
     <div className={css.card}>
       <div
         className={css.root}
         data-sample="bash"
+        data-wrap-summary={(open && !!summary && !settlementLine) || undefined}
         data-variant="bash"
         data-state={state}
         data-expandable={expandable || undefined}
         role={expandable ? "button" : undefined}
         tabIndex={expandable ? 0 : undefined}
         aria-expanded={expandable ? open : undefined}
-        onClick={expandable ? toggleExpand : undefined}
+        onClick={expandable ? (event) => toggleRow(event.currentTarget) : undefined}
         onKeyDown={expandable ? toggleFromKeyboard : undefined}
       >
         <span className={css.leading}>{leading}</span>
         {status !== null && <span className={css.visuallyHidden}>{status}</span>}
         <TextShimmer active={running}>
-          <TextShimmer className={css.title}>{t(model.titleKey)}</TextShimmer>
-          <span className={css.sep} data-shimmer-decoration aria-hidden />
+          {!summary && (
+            <>
+              <TextShimmer className={clsx(css.title, failedCommand && css.errorSummary)}>
+                {failedCommand ? t("shell.failure") : t(model.titleKey)}
+              </TextShimmer>
+              <span className={css.sep} data-shimmer-decoration aria-hidden />
+            </>
+          )}
           <span
             className={clsx(
               css.summary,
@@ -158,6 +229,9 @@ export const BashRow = memo(function BashRow({
       </div>
       {open && (
         <div className={css.bodyWrap}>
+          {failedCommand && terminal?.description && (
+            <div className={css.ioText}>{terminal.description}</div>
+          )}
           {terminal !== null ? (
             <TerminalBlock
               {...terminal.card}

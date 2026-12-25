@@ -207,8 +207,17 @@ pub(super) fn ensure(
     fs::create_dir_all(&launches)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let ready = launches.join(format!("web-{}-{nonce}.ready", std::process::id()));
-    let mut command = Command::new(env::current_exe()?);
+    let current_exe = env::current_exe()?;
+    let mut command = Command::new(&current_exe);
     clean(&mut command);
+    #[cfg(target_os = "macos")]
+    if crate::is_update_recovery_disclaim_active() {
+        command
+            .arg("internal")
+            .arg("exec-disclaimed")
+            .arg("--")
+            .arg(&current_exe);
+    }
     command
         .current_dir(&options.data)
         .arg("web-service")
@@ -257,7 +266,7 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
     clean(&mut command);
     command
         .current_dir(&options.data)
-        .arg("--disable-warning=UNDICI-EHPA")
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.runtime))
         .arg("--background")
         .arg("--ready-file")

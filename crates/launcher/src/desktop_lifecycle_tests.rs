@@ -253,11 +253,13 @@ fn matches_replaced_linux_executable_only_when_unlinked() {
     let temp = Temp::new();
     let expected = temp.0.join("codexhost");
     fs::write(&expected, b"new").unwrap();
+    let expected_canonical = expected.canonicalize().unwrap();
     let deleted = PathBuf::from(format!("{} (deleted)", expected.display()));
     assert_eq!(
         stripped_deleted_executable(&deleted).as_deref(),
         Some(expected.as_path())
     );
+    assert!(is_current_installation_for(&deleted, &expected_canonical, true).unwrap());
     #[cfg(target_os = "linux")]
     assert!(same_executable(&expected, &deleted));
     let other = temp.0.join("other-codexhost (deleted)");
@@ -265,10 +267,17 @@ fn matches_replaced_linux_executable_only_when_unlinked() {
         stripped_deleted_executable(&other).as_deref(),
         Some(expected.as_path())
     );
+    // A dangling symlink named "... (deleted)" must not masquerade as an unlinked binary.
+    std::os::unix::fs::symlink(temp.0.join("missing"), &deleted).unwrap();
+    assert_eq!(stripped_deleted_executable(&deleted), None);
+    assert!(!same_executable(&expected, &deleted));
+    assert!(is_current_installation_for(&deleted, &expected_canonical, true).is_err());
+    fs::remove_file(&deleted).unwrap();
     // A literal file on disk named "... (deleted)" must not masquerade as an unlinked binary.
     fs::write(&deleted, b"spoof").unwrap();
     assert_eq!(stripped_deleted_executable(&deleted), None);
     assert!(!same_executable(&expected, &deleted));
+    assert!(!is_current_installation_for(&deleted, &expected_canonical, true).unwrap());
 }
 
 struct ChildGuard(std::process::Child);
@@ -456,4 +465,50 @@ fn update_rejects_same_data_active_desktop_from_different_installation() {
     ] {
         assert!(error.contains("different installation"), "{error}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn verifies_live_launcher_after_in_place_executable_replacement() {
+    use std::io::BufRead;
+
+    const TEST: &str =
+        "desktop_lifecycle::tests::verifies_live_launcher_after_in_place_executable_replacement";
+    const HELPER: &str = "CODEXHOST_TEST_UNLINKED_LAUNCHER";
+    const READY: &str = "codexhost-unlinked-launcher-ready";
+    if std::env::var_os(HELPER).is_some() {
+        println!("{READY}");
+        std::io::stdout().flush().unwrap();
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        return;
+    }
+
+    let temp = Temp::new();
+    let binary = temp.0.join("codexhost-helper");
+    fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+    let mut child = ChildGuard(
+        Command::new(&binary)
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env(HELPER, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let ready = std::io::BufReader::new(child.0.stdout.take().unwrap())
+        .lines()
+        .map_while(std::result::Result::ok)
+        .any(|line| line.ends_with(READY));
+    assert!(ready, "unlinked launcher fixture never became ready");
+
+    let recorded = Instance::from(&snapshot(child.0.id()));
+
+    // Simulate an in-place npm/app update unlinking the running launcher binary.
+    fs::remove_file(&binary).unwrap();
+
+    assert!(matches!(
+        process_snapshot(recorded.pid),
+        Err(PlatformError::NotFound(_))
+    ));
+    recorded.verify_recorded_image().unwrap();
 }

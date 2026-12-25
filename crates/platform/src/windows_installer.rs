@@ -18,6 +18,14 @@ use windows::core::{Owned, PWSTR};
 
 use crate::{PlatformError, node_entrypoint_path, windows_process};
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetConsoleCtrlHandler(
+        handler_routine: Option<unsafe extern "system" fn(u32) -> i32>,
+        add: i32,
+    ) -> i32;
+}
+
 struct RestartSession(u32);
 
 impl Drop for RestartSession {
@@ -170,7 +178,13 @@ pub fn shutdown_processes_for_executables(executables: &[PathBuf]) -> Result<(),
         restart_result("register installer processes", unsafe {
             RmRegisterResources(session.0, None, Some(&identities), None)
         })?;
+        // Restart Manager shuts down console targets with CTRL_C_EVENT. Do not let
+        // that event terminate the installer helper if a target shares its console.
+        let ignored_ctrl_c = unsafe { SetConsoleCtrlHandler(None, 1) != 0 };
         let result = unsafe { RmShutdown(session.0, RmForceShutdown.0 as u32, None) };
+        if ignored_ctrl_c {
+            let _ = unsafe { SetConsoleCtrlHandler(None, 0) };
+        }
         // Headless processes may have no Restart Manager shutdown mechanism. They
         // can still be terminated by exact instance; never fall back to image names.
         let force_remaining = result == ERROR_FAIL_SHUTDOWN || result == ERROR_FAIL_NOACTION_REBOOT;

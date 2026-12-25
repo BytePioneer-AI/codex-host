@@ -2,7 +2,11 @@
  * Root-owned frame measurement, panel preferences, and presentation reports.
  * The registration supplies a fresh store and binds its actions to ctx.layout.
  */
-import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
+import {
+  defineStore,
+  scopeRelayV2StorageKey,
+  type EngineStoreHandle,
+} from "@deepseek-ai/dsh-client-store";
 import type { MainPanelId } from "./service.ts";
 import {
   clampWidth,
@@ -15,11 +19,34 @@ import {
   SIDEBAR_MIN,
 } from "./columns.ts";
 
+const SIDEBAR_WIDTH_KEY = "codexhost.sidebar.width";
+
+function readSidebarWidth(): number {
+  try {
+    const px = Number(localStorage.getItem(scopeRelayV2StorageKey(SIDEBAR_WIDTH_KEY)));
+    return Number.isFinite(px) && px > 0
+      ? clampWidth(px, SIDEBAR_MIN, SIDEBAR_MAX)
+      : SIDEBAR_DEFAULT;
+  } catch {
+    return SIDEBAR_DEFAULT;
+  }
+}
+
+/** Persist only a completed drag, never an intermediate frame or the collapsed rail. */
+export function saveSidebarWidth(px: number): void {
+  try {
+    const width = clampWidth(px, SIDEBAR_MIN, SIDEBAR_MAX);
+    localStorage.setItem(scopeRelayV2StorageKey(SIDEBAR_WIDTH_KEY), String(width));
+  } catch {
+    // The in-memory width still works when browser storage is unavailable.
+  }
+}
+
 /** Default initial width policy for a main panel's rightbar before user dragging. */
 export type RightbarDefaultWidth = "default" | "min";
 
 /**
- * Transient layout preferences. Responsive concessions never rewrite widths;
+ * Layout preferences. Responsive concessions never rewrite widths;
  * the right panel's expanded state belongs to its occupant.
  */
 type LayoutState = {
@@ -37,7 +64,9 @@ type LayoutState = {
 };
 
 type LayoutInfo = {
+  /** Last expanded width, independent of the rail and phone drawer. */
   sidebar: number;
+  sidebarCollapsed: boolean;
   /** Last positive frame measurement; window width bootstraps the first render. */
   viewportWidth: number;
   narrowExpanded: boolean;
@@ -87,6 +116,7 @@ type LayoutActions = {
   ) => void;
   setSidebar: (draft: LayoutState, px: number) => void;
   toggleSidebar: (draft: LayoutState) => void;
+  setNarrowExpanded: (draft: LayoutState, expanded: boolean) => void;
   setViewportWidth: (draft: LayoutState, width: number) => void;
   setRightbar: (draft: LayoutState, px: number, expectedSlot?: MainPanelId | null) => void;
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void;
@@ -128,9 +158,8 @@ function syncActiveRightbar(draft: LayoutState): void {
 }
 
 /**
- * Create the layout panel store handle. For the sidebar the preference IS the
- * width, so closing it forgets its drag width — reopening restores the contract
- * default. The right panel initializes at 45% of the frame on first opening
+ * Restore the left sidebar width independently of transient visibility.
+ * The right panel initializes at 45% of the frame on first opening
  * (or RIGHTBAR_MIN for panels opting into `"min"`) and keeps that px preference
  * across resizes and close. Drag writes clamp to the current frame's range.
  * Narrow sidebar toggles change only the expansion override; opening the right
@@ -145,7 +174,8 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       panelRightbarWidths: {},
       conversationRightbar: null,
       layoutInfo: {
-        sidebar: SIDEBAR_DEFAULT,
+        sidebar: readSidebarWidth(),
+        sidebarCollapsed: false,
         viewportWidth: window.innerWidth,
         narrowExpanded: false,
         rightbar: null,
@@ -193,7 +223,15 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         d.layoutInfo.rightbarInstant = false;
         if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
           d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded;
-        else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0;
+        else d.layoutInfo.sidebarCollapsed = !d.layoutInfo.sidebarCollapsed;
+      },
+      // Idempotent narrow-drawer setter: avoids stale-closure double-toggles when
+      // a child effect (e.g. openRightbar) already collapsed the drawer in the same commit.
+      setNarrowExpanded: (d, expanded: boolean) => {
+        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) {
+          d.layoutInfo.rightbarInstant = false;
+          d.layoutInfo.narrowExpanded = expanded;
+        }
       },
       // Crossing the breakpoint in either direction drops the override: the
       // narrow default is auto-collapsed, the wide state is the preference.

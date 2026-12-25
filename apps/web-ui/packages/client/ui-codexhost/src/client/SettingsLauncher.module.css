@@ -64,7 +64,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #3b82f6;
+  background: var(--dsw-static-blue-500);
 }
 
 .label {
@@ -72,15 +72,21 @@
   white-space: nowrap;
 }
 
-/* Ultra-quiet inline CLI update reminder beside Settings (same row, ghost finish). */
+.cliHintAnchor {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-right: 2px;
+}
+
+/* Four-state inline CLI update pill beside Settings: idle, updating, failed, done. */
 .cliHint {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 24px;
-  margin-right: 2px;
-  padding: 0 7px;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -93,21 +99,77 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
+    color 140ms ease,
+    opacity 260ms ease,
+    transform 260ms ease;
+}
+
+.cliHintPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: transparent;
+  transition:
     background-color 140ms ease,
     color 140ms ease;
 }
 
-.cliHint:hover,
-.cliHint[aria-expanded="true"] {
+.cliHint:hover .cliHintPill,
+.cliHint[aria-expanded="true"] .cliHintPill {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
-.cliHint:focus-visible,
-.cliPrimaryAction:focus-visible,
-.cliMuteAction:focus-visible {
+.cliHint[data-state="updating"] .cliHintPill {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.cliHint[data-state="updating"]:hover .cliHintPill,
+.cliHint[data-state="updating"][aria-expanded="true"] .cliHintPill {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.cliHint[data-state="failed"] .cliHintPill {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.cliHint[data-state="failed"]:hover .cliHintPill,
+.cliHint[data-state="failed"][aria-expanded="true"] .cliHintPill {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.cliHint[data-state="done"] .cliHintPill {
+  padding: 0 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.cliHint[data-state="done"]:hover .cliHintPill {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 18%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.cliHint[data-fading="true"] {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+.cliHint:focus-visible {
+  outline: none;
+}
+
+.cliHint:focus-visible .cliHintPill {
   outline: var(--dsw-focus-ring-width, 2px) solid
-    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #2563eb));
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -1px;
 }
 
@@ -116,14 +178,19 @@
   height: 5px;
   flex: none;
   border-radius: 50%;
-  background: color-mix(in srgb, #3b82f6 78%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-blue-500) 78%, transparent);
 }
 
 :global(body[data-ds-dark-theme]) .cliHintDot {
-  background: color-mix(in srgb, #60a5fa 82%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-blue-400) 82%, transparent);
 }
 
-.cliHintArrow {
+.cliHint[data-state="failed"] .cliHintDot {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.cliHintArrow,
+.cliHintAlert {
   width: 11px;
   height: 11px;
   flex: none;
@@ -132,151 +199,73 @@
   stroke-width: 1.65;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.cliHintArrow {
   opacity: 0.78;
+}
+
+.cliHintSpinner {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  fill: none;
+  animation: settingsCliHintSpin 750ms linear infinite;
+}
+
+.cliHintSpinnerTrack {
+  stroke: currentColor;
+  stroke-width: 1.7;
+  opacity: 0.24;
+}
+
+.cliHintSpinnerArc {
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+
+.cliHintCheck {
+  flex: none;
 }
 
 .cliHintCount {
   letter-spacing: -0.01em;
 }
 
-/* Lightweight upward popover for CLI updates + mute toggle. */
-.cliPopover {
-  position: fixed;
-  z-index: 1100;
-  box-sizing: border-box;
-  width: min(252px, calc(100vw - 24px));
-  padding: 11px 12px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 13px;
-  background: var(--dsw-specific-menu);
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
-  box-shadow: var(--dsw-elevation-prominent);
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-family);
-  font-size: 12px;
-  line-height: 17px;
-  font-variant-numeric: tabular-nums;
+@keyframes settingsCliHintSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
-.cliPopoverHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
+@media (pointer: coarse) {
+  .trigger {
+    min-height: 44px;
+  }
 
-.cliPopoverTitle {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
+  .cliHint {
+    min-width: 44px;
+    min-height: 44px;
+  }
 
-.cliList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.cliItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-}
-
-.cliItemName {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.cliItemName > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cliItemVersion {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.cliActions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 80%, transparent);
-}
-
-.cliPrimaryAction {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 26px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 7px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 550;
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-
-.cliPrimaryAction:hover {
-  background: var(--dsw-alias-interactive-bg-active);
-}
-
-.cliChevron {
-  width: 11px;
-  height: 11px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.65;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.cliMuteAction {
-  height: 26px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 450;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
-}
-
-.cliMuteAction:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
+  .cliHintPill {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .cliHint,
-  .cliPrimaryAction,
-  .cliMuteAction {
+  .cliHintPill {
     transition: none;
+  }
+
+  .cliHintSpinner {
+    animation: none;
   }
 }

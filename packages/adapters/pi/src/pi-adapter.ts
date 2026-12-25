@@ -118,6 +118,7 @@ import {
   PiRpcFaultError,
   PiRpcBusyError,
   PiRpcSession,
+  PiRpcSteerNotTakenError,
   PiRpcSteerRejectedError,
   PiRpcSteerTargetEndedError,
   PiRpcUnsupportedCommandError,
@@ -1269,7 +1270,6 @@ class PiHarnessSession implements HarnessSession {
       active &&
       !active.cancellationRequested &&
       active.acceptingSteers &&
-      active.tools.size > 0 &&
       this.#transport,
     );
   }
@@ -1305,7 +1305,8 @@ class PiHarnessSession implements HarnessSession {
       await accepted;
       return { ok: true, value: { accepted: true } };
     } catch (error) {
-      if (error instanceof PiRpcSteerRejectedError) {
+      if (error instanceof PiRpcSteerRejectedError || error instanceof PiRpcSteerNotTakenError) {
+        // Nothing reached this Turn: the Host may deliver the input as the next one.
         return { ok: false, error: invalidState(error.message) };
       }
       if (error instanceof PiRpcSteerTargetEndedError) active.steerFailure = error;
@@ -2591,17 +2592,13 @@ export class PiAdapter implements HarnessAdapter {
       this.#inspectionInFlight.clear();
       this.#thinkingSelectionSupported = null;
     };
-    const updateCatalog = async (operation: Promise<void>): Promise<void> => {
-      await operation;
-      invalidateInspection();
-    };
+    // A failed operation can still have changed the on-disk catalog.
+    const updateCatalog = (operation: Promise<void>) => operation.finally(invalidateInspection);
     this.credentialImports = {
-      providers: imports.providers,
-      list: () => imports.list(),
-      listOthers: () => imports.listOthers?.() ?? Promise.resolve([]),
+      ...imports,
       add: (name, credential) => updateCatalog(imports.add(name, credential)),
       reimport: (name, credential) => updateCatalog(imports.reimport(name, credential)),
-      remove: (name) => updateCatalog(imports.remove(name)),
+      remove: (name, expected) => updateCatalog(imports.remove(name, expected)),
     };
     this.auth = createPiAuthCapability({
       ...(options.command ? { command: options.command } : {}),

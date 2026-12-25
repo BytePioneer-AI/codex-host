@@ -38,8 +38,12 @@ export function captureCodexRuntimeFiles(executable: string): CodexRuntimeFile[]
   return files.map(runtimeFileIdentity).filter((file) => file !== undefined);
 }
 
+export function hasRemovedCodexRuntimeFiles(files: readonly CodexRuntimeFile[]): boolean {
+  return files.some((file) => !existsSync(file.path));
+}
+
 export function assertCodexRuntimeFilesPresent(files: readonly CodexRuntimeFile[]): void {
-  if (files.some((file) => !existsSync(file.path))) throw new CodexRuntimeFilesRemovedError();
+  if (hasRemovedCodexRuntimeFiles(files)) throw new CodexRuntimeFilesRemovedError();
 }
 
 export function codexRuntimeFilesChanged(files: readonly CodexRuntimeFile[]): boolean {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { OfficeToPdfGeneration } from "@deepseek-ai/dsh-office-to-pdf/types";
 import type { RemoteFailure } from "@deepseek-ai/dsh-api-remotes/client";
+import { Config } from "../src/config.ts";
 import {
   OfficePreviewCache,
   decodeRemoteHostScope,
@@ -10,11 +11,15 @@ import {
 } from "../src/client/office/cache.ts";
 import { createOfficeReader } from "../src/client/office/face.ts";
 import {
+  directoryPathFromFailure,
   emptyFailureRecourse,
   failureLine,
   remoteWorkspacePreviewBlockKey,
 } from "../src/client/failure-line.ts";
-import { en, zh, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
+import { createFileResourceProvider } from "../../../api/workspace-files/src/client/provider.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
+import { type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
 import { markdownImageUrl } from "../src/client/markdown/path-images.ts";
 import {
   fileMentionAccess,
@@ -235,6 +240,79 @@ describe("OfficePreviewCache host-scope isolation & stale generation protection"
 
     await cache.dispose();
   });
+
+  it("tightens default Office preview cache limits and evicts idle completed PDFs without interrupting active readers", async () => {
+    const defaults = Config({});
+    expect(defaults.office.maxCachedEntries).toBe(4);
+    expect(defaults.office.maxCachedBytes).toBe(16 * 1024 * 1024);
+
+    const localSession = "local-thread" as SessionId;
+    const gate = Promise.withResolvers<void>();
+    let blockSecond = false;
+    const renderSpy = vi.fn(async (file: { sessionId: SessionId; path: string }) => {
+      if (blockSecond && file.path === "/second.docx") {
+        await gate.promise;
+      }
+      const data = new Uint8Array(64);
+      const value: OfficeFileBytes = {
+        absolutePath: file.path,
+        version: "v1",
+        offset: 0,
+        eof: true,
+        bytes: data.byteLength,
+        data,
+        missingFonts: [],
+        generation: "gen-1" as OfficeToPdfGeneration,
+      };
+      return { ok: true as const, value };
+    });
+
+    const cache = new OfficePreviewCache(
+      async (file) => ({
+        ok: true as const,
+        value: { absolutePath: file.path, version: "v1" },
+      }),
+      renderSpy,
+      defaults.office.maxCachedEntries,
+      defaults.office.maxCachedBytes,
+      defaults.office.maxPending,
+      defaults.office.maxReaders,
+      async () => ({ ok: true as const, value: "gen-1" as OfficeToPdfGeneration }),
+      () => new Error("busy"),
+      (file) => officeScopeForSession(file.sessionId),
+    );
+
+    const signal = new AbortController().signal;
+    const first = await cache.read({ sessionId: localSession, path: "/first.docx" }, signal);
+    expect(first.ok).toBe(true);
+    expect(cache.cachedEntries).toBe(1);
+    expect(cache.cachedBytes).toBe(64);
+
+    // While a reader is active for /second.docx, evictIdleEntries() refuses to evict.
+    blockSecond = true;
+    const inFlight = cache.read({ sessionId: localSession, path: "/second.docx" }, signal);
+    await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
+    expect(cache.evictIdleEntries()).toBe(0);
+    expect(cache.cachedEntries).toBe(1);
+
+    // Once active readers finish, evictIdleEntries() reclaims completed cached PDFs cleanly.
+    gate.resolve();
+    const second = await inFlight;
+    expect(second.ok).toBe(true);
+    expect(cache.cachedEntries).toBe(2);
+    expect(cache.cachedBytes).toBe(128);
+
+    expect(cache.evictIdleEntries()).toBe(2);
+    expect(cache.cachedEntries).toBe(0);
+    expect(cache.cachedBytes).toBe(0);
+
+    // Cache remains fully operational after idle eviction.
+    const reloaded = await cache.read({ sessionId: localSession, path: "/first.docx" }, signal);
+    expect(reloaded.ok).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(3);
+    expect(cache.cachedEntries).toBe(1);
+    await cache.dispose();
+  });
 });
 
 describe("Remote workspace file preview failure messages, capability gating, mentions, and Markdown image routing", () => {
@@ -432,14 +510,98 @@ describe("Remote workspace file preview failure messages, capability gating, men
     const parsed = new URL(remoteUrl ?? "");
     expect(parsed.pathname).toBe("/api/remote-peer/file");
     expect(parsed.searchParams.get("sessionId")).toBe(remoteSession);
-    expect(parsed.searchParams.get("path")).toBe("/remote/work/docs/./img/pic.png");
+    expect(parsed.searchParams.get("path")).toBe("/remote/work/docs/img/pic.png");
+
+    const outsideRelRemoteUrl = markdownImageUrl(
+      "http://localhost:4400/",
+      "/outside/docs/README.md",
+      "../images/shot.png",
+      remoteSession,
+    );
+    const parsedOutside = new URL(outsideRelRemoteUrl ?? "");
+    expect(parsedOutside.searchParams.get("path")).toBe("/outside/images/shot.png");
 
     const localUrl = markdownImageUrl(
       "http://localhost:4400/",
       "/local/work/docs/README.md",
-      "./img/pic.png",
+      "../img/pic.png",
       "local-1",
     );
     expect(localUrl).toContain("/api/file?");
+    expect(new URL(localUrl ?? "").searchParams.get("path")).toBe("/local/work/img/pic.png");
+  });
+
+  it("extracts target directory paths only from directory not-regular-file failures", () => {
+    const dirErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a directory",
+      details: { path: "docs/guides", kind: "directory" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(dirErr, "fallback")).toBe("docs/guides");
+
+    const emptyPathDirErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a directory",
+      details: { path: "", kind: "directory" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(emptyPathDirErr, "docs/guides")).toBe("docs/guides");
+    expect(directoryPathFromFailure(emptyPathDirErr)).toBe(".");
+
+    const symlinkErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a symlink",
+      details: { path: "alias", kind: "symlink" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(symlinkErr, "alias")).toBeUndefined();
+    expect(directoryPathFromFailure(undefined)).toBeUndefined();
+  });
+
+  it("skips doomed workspaceFiles/changes watches for remote sessions and stats directly", async () => {
+    const remoteSession = makeRemoteSessionId("remote-peer:peer-1", "t1");
+    const remoteControlSession = "remote-control:box-1" as SessionId;
+    const localSession = "local-thread-1" as SessionId;
+
+    const stat = vi.fn(async (_sid: SessionId, path: string) => ({
+      ok: true as const,
+      value: { absolutePath: `/workspace/${path}`, version: "v1", bytes: 42 },
+    }));
+    const follow = vi.fn(() => ({
+      ready: Promise.resolve(false),
+      bind: vi.fn(),
+      dispose: vi.fn(),
+      async *[Symbol.asyncIterator]() {},
+    }));
+    const provider = createFileResourceProvider(
+      {
+        $stream: vi.fn(),
+        workspaceFiles: { stat, changes: vi.fn() },
+      } as never,
+      { follow } as never,
+    );
+
+    const readFrames = async (sid: SessionId, path: string) => {
+      const frames = [];
+      for await (const frame of provider.open(`dsh-resource://file/session/${sid}/${path}`, {
+        signal: new AbortController().signal,
+      })) {
+        frames.push(frame);
+      }
+      return frames;
+    };
+
+    const remoteFrames = await readFrames(remoteSession, "before.png");
+    expect(remoteFrames).toEqual([
+      { ok: true, value: { absolutePath: "/workspace/before.png", version: "v1", bytes: 42 } },
+    ]);
+    expect(follow).not.toHaveBeenCalled();
+
+    const controlFrames = await readFrames(remoteControlSession, "before.png");
+    expect(controlFrames).toHaveLength(1);
+    expect(follow).not.toHaveBeenCalled();
+
+    const localFrames = await readFrames(localSession, "before.png");
+    expect(localFrames).toHaveLength(1);
+    expect(follow).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(3);
   });
 });

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   webAccessStateSchema,
+  webRelayConnectionErrorCodeSchema,
   webRelayHostSchema,
   webRelayNameSchema,
   webRelayPinSchema,
@@ -106,6 +107,45 @@ it("accepts Relay v2 connected state without certificate and validates Relay v2 
     protocol: "v2",
     reason: "draining",
   });
+  for (const errorCode of [
+    "timeout",
+    "refused",
+    "dns",
+    "tls-cert",
+    "tls-pin",
+    "http-status",
+    "network",
+  ] as const) {
+    expect(webRelayConnectionErrorCodeSchema.parse(errorCode)).toBe(errorCode);
+    const connectingState = {
+      status: "connecting" as const,
+      protocol: "v2" as const,
+      reason: "unreachable" as const,
+      errorCode,
+      ...(errorCode === "http-status" ? { httpStatus: 502 } : {}),
+    };
+    expect(webRelayStateSchema.parse(connectingState)).toEqual(connectingState);
+  }
+  expect(
+    webRelayStateSchema.safeParse({
+      status: "connecting",
+      protocol: "v2",
+      reason: "unreachable",
+      errorCode: "unknown-code",
+    }).success,
+  ).toBe(false);
+  for (const badStatus of [99, 600, 502.5]) {
+    expect(
+      webRelayStateSchema.safeParse({
+        status: "connecting",
+        protocol: "v2",
+        reason: "unreachable",
+        errorCode: "http-status",
+        httpStatus: badStatus,
+      }).success,
+      String(badStatus),
+    ).toBe(false);
+  }
   for (const url of [
     "https://ws.chost.dev",
     "https://192.0.2.10:18443",

@@ -12,28 +12,28 @@
  * above the composer.
  */
 import {
+  IconCheckOutlineRegular,
   MenuGroup,
   MenuSurface,
   observeStickyMenuGroups,
+  RiskConfirmation,
+  shouldAutoFocusTextInput,
+  useAnchoredMaxHeight,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { Fragment, useEffect, useMemo, useRef } from "react";
 import { useSyncExternalStore } from "react";
 import clsx from "clsx";
-import {
-  IconCheckOutlineRegular,
-  RiskConfirmation,
-  shouldAutoFocusTextInput,
-  useAnchoredMaxHeight,
-} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { filterOptions } from "./popup.ts";
 import type { SelectOption } from "./contract.ts";
 import { groupOptions } from "./option-groups.ts";
-import type { PopupSelectController } from "./popup.ts";
+import type { PopupSelectController, PopupState } from "./popup.ts";
 import css from "./PopupSelectView.module.css";
 
 /** Design cap on the card height (same MenuDropdown family as the slash menu). */
 const MAX_HEIGHT = 320;
+const POPUP_EXIT_MS = 140;
 
 /** Injected business face of the popupSelect overlay entry. */
 export interface PopupSelectInjected {
@@ -54,23 +54,45 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
     (fn) => popup.state.subscribe(fn),
     () => popup.state.getSnapshot(),
   );
+  const cardOpen = state.open && state.confirming === null;
+  // Unmount the list card immediately when handing off to RiskConfirmation so
+  // the modal never overlaps an exiting popover.
+  const { mounted: cardMounted, leaving: cardLeaving } = usePresenceExit(
+    cardOpen,
+    state.confirming !== null ? 0 : POPUP_EXIT_MS,
+  );
+  const lastOpenStateRef = useRef<PopupState | null>(null);
+  const lastMaxHeightRef = useRef<number | undefined>(undefined);
+  if (cardOpen) lastOpenStateRef.current = state;
+  const viewState =
+    cardLeaving && lastOpenStateRef.current !== null ? lastOpenStateRef.current : state;
+
   const cardRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(
-    () => filterOptions(state.options, state.search, state.searchMode),
-    [state.options, state.search, state.searchMode],
+    () => filterOptions(viewState.options, viewState.search, viewState.searchMode),
+    [viewState.options, viewState.search, viewState.searchMode],
   );
   const groups = useMemo(() => groupOptions(rows), [rows]);
   useEffect(() => {
+    if (!cardOpen) return;
     const viewport = viewportRef.current;
     if (viewport === null) return;
     return observeStickyMenuGroups(viewport);
-  }, [state.open, state.status, state.confirming, groups]);
+  }, [cardOpen, state.status, groups]);
   // The card is bottom-anchored above the composer; clamp the design cap to
   // the space above it, re-measured on every store update.
   const maxHeight = useAnchoredMaxHeight(cardRef, MAX_HEIGHT, state);
-  const active = state.open ? state.active : null;
+  if (cardOpen && maxHeight !== undefined) lastMaxHeightRef.current = maxHeight;
+  const effectiveMaxHeight = cardLeaving ? lastMaxHeightRef.current : maxHeight;
+  const active = cardOpen ? state.active : null;
+
+  useEffect(() => {
+    if (cardMounted) return;
+    lastOpenStateRef.current = null;
+    lastMaxHeightRef.current = undefined;
+  }, [cardMounted]);
 
   // The search input keeps focus while arrows move a virtual highlight, so
   // the browser never scrolls the active row into view — do it here.
@@ -84,7 +106,7 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
   // closes the shell before its own handlers run; that click's target then
   // takes focus naturally, so no focusComposer here.
   useEffect(() => {
-    if (!state.open || state.confirming !== null) return;
+    if (!cardOpen) return;
     const onPointerDown = (ev: PointerEvent): void => {
       if (
         cardRef.current !== null &&
@@ -98,26 +120,27 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [state.open, state.confirming, popup]);
+  }, [cardOpen, popup]);
 
   // Focus the search input after it mounts (separate effect so the ref is populated).
   useEffect(() => {
-    if (!state.open || state.confirming !== null) return;
+    if (!cardOpen) return;
     if (!shouldAutoFocusTextInput()) return;
     searchRef.current?.focus();
-  }, [state.open, state.confirming]);
+  }, [cardOpen]);
 
-  if (!state.open) return null;
+  const confirmation = state.open ? state.confirming?.confirmation : undefined;
+  if (!cardMounted && confirmation === undefined) return null;
 
-  const confirmation = state.confirming?.confirmation;
   const emptyLabel =
-    state.searchLabels === null
+    viewState.searchLabels === null
       ? t("status.empty")
-      : state.options.length === 0
-        ? state.searchLabels.empty
-        : state.searchLabels.noResults;
+      : viewState.options.length === 0
+        ? viewState.searchLabels.empty
+        : viewState.searchLabels.noResults;
 
   const onKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (!cardOpen) return;
     // ArrowLeft/ArrowRight fall through on purpose: the search input keeps
     // its native caret movement.
     switch (ev.key) {
@@ -158,13 +181,15 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
     <div
       key={option.id}
       role="option"
-      aria-selected={index === state.active}
+      aria-selected={index === viewState.active}
       aria-label={option.badge === undefined ? undefined : `${option.label} ${option.badge}`}
-      className={clsx(css.row, index === state.active && css.rowActive)}
+      className={clsx(css.row, index === viewState.active && css.rowActive)}
       onClick={() => {
+        if (!cardOpen) return;
         void popup.select(index);
       }}
       onMouseEnter={() => {
+        if (!cardOpen) return;
         popup.highlight(index);
       }}
     >
@@ -183,34 +208,39 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
   let optionIndex = 0;
   return (
     <>
-      {state.confirming === null && (
+      {cardMounted && (
         <MenuSurface
           ref={cardRef}
           className={css.card}
-          style={{ maxHeight }}
-          aria-label={t("overlay.aria", { command: String(state.command) })}
+          animateSide="top"
+          animateAlign="start"
+          leaving={cardLeaving}
+          style={{ maxHeight: effectiveMaxHeight }}
+          aria-label={t("overlay.aria", { command: String(viewState.command) })}
           onKeyDown={onKeyDown}
         >
           <input
             ref={searchRef}
             className={css.search}
             type="text"
-            placeholder={state.searchLabels?.placeholder ?? t("search.placeholder")}
+            placeholder={viewState.searchLabels?.placeholder ?? t("search.placeholder")}
             aria-label={t("search.aria")}
-            value={state.search}
-            readOnly={state.submitting}
+            value={viewState.search}
+            readOnly={viewState.submitting || cardLeaving}
             onChange={(ev) => {
+              if (!cardOpen) return;
               popup.setSearch(ev.currentTarget.value);
             }}
           />
-          {state.error !== null && (
+          {viewState.error !== null && (
             <div className={css.error} role="alert">
-              <span className={css.errorText}>{state.error}</span>
-              {state.status === "failed" && (
+              <span className={css.errorText}>{viewState.error}</span>
+              {viewState.status === "failed" && (
                 <button
                   type="button"
                   className={css.retry}
                   onClick={() => {
+                    if (!cardOpen) return;
                     popup.retry();
                   }}
                 >
@@ -219,16 +249,18 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
               )}
             </div>
           )}
-          {state.status === "pending" && <div className={css.status}>{t("status.loading")}</div>}
-          {state.submitting && <div className={css.status}>{t("status.applying")}</div>}
-          {state.status === "ready" && rows.length === 0 && (
+          {viewState.status === "pending" && (
+            <div className={css.status}>{t("status.loading")}</div>
+          )}
+          {viewState.submitting && <div className={css.status}>{t("status.applying")}</div>}
+          {viewState.status === "ready" && rows.length === 0 && (
             <div className={css.status}>{emptyLabel}</div>
           )}
-          {state.status === "ready" && (
+          {viewState.status === "ready" && (
             <div
               ref={viewportRef}
               role="listbox"
-              aria-label={t("listbox.aria", { command: String(state.command) })}
+              aria-label={t("listbox.aria", { command: String(viewState.command) })}
               className={css.viewport}
             >
               {groups.map(({ group, rows: groupRows }) =>

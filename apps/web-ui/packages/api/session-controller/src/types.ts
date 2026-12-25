@@ -57,6 +57,16 @@ export interface SessionListMetadata {
   readonly blank: boolean;
   /** Latest human-authored prompt time in the folded prefix. */
   readonly lastPromptAt: number | null;
+  /** When false, hide this Session from regular sidebar lists unless pinned or opened directly. */
+  readonly showInSidebar?: boolean | undefined;
+  /** Originating scheduled run metadata for schedule-created Sessions. */
+  readonly scheduleRef?:
+    | {
+        readonly scheduleId: string;
+        readonly runId: string;
+        readonly runNumber: number;
+      }
+    | undefined;
 }
 
 /**
@@ -346,6 +356,8 @@ export interface SessionCreateRequest {
   readonly agentPreset?: string;
   /** Require an adopted blank draft to match the project's current default Harness. */
   readonly matchProjectDefault?: boolean;
+  /** Resolve a fresh draft's selection without saving it as a new-thread default. */
+  readonly initialModel?: { readonly harnessId?: string; readonly model?: string };
   /** Bind the new draft to a Role; its Harness, Model, and Thinking prefill the selection. */
   readonly roleSlug?: string;
 }

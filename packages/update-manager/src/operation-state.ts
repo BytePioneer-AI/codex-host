@@ -4,6 +4,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -12,11 +13,18 @@ import {
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import { parseUpdateStatus, type BackgroundUpdateStatus } from "./status.js";
+import {
+  buildInterruptedUpdateStatus,
+  isInterruptedUpdatePhase,
+  parseUpdateStatus,
+  type BackgroundUpdateStatus,
+} from "./status.js";
 
 const LOCK_FILE = "active-update-v1.lock";
 const STATUS_FILE = "status-v1.json";
+const UPDATER_LOG_FILE = "updater.log";
 const TERMINAL_PHASES = new Set(["succeeded", "failed"]);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 30, 70, 150, 300] as const;
 
 export interface DiscoveredUpdateStatus {
   statusPath: string;
@@ -208,41 +216,140 @@ function processIsAlive(processId: number): boolean {
   }
 }
 
+async function replaceFileAtomically(filePath: string, content: string): Promise<void> {
+  const temporary = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    let retryIndex = 0;
+    for (;;) {
+      try {
+        await rename(temporary, filePath);
+        return;
+      } catch (error) {
+        const retryDelay = WINDOWS_RENAME_RETRY_DELAYS_MS[retryIndex];
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          process.platform !== "win32" ||
+          retryDelay === undefined ||
+          (code !== "EACCES" && code !== "EBUSY" && code !== "EPERM")
+        ) {
+          throw error;
+        }
+        retryIndex += 1;
+        await new Promise((resolve) => setTimeout(resolve, retryDelay));
+      }
+    }
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function isOperationStatusPath(stateDirectory: string, statusPath: string): Promise<boolean> {
+  if (path.basename(statusPath) !== STATUS_FILE) return false;
+  if (!(await regularFile(statusPath))) return false;
+  try {
+    const resolvedState = await realpath(stateDirectory);
+    const resolvedOperation = await realpath(path.dirname(statusPath));
+    return (
+      path.dirname(resolvedOperation) === resolvedState &&
+      path.basename(resolvedOperation).startsWith("update-")
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function finalizeInterruptedStatus(
+  stateDirectory: string,
+  statusPath: string,
+  status: BackgroundUpdateStatus,
+): Promise<void> {
+  if (!isInterruptedUpdatePhase(status.phase)) return;
+  if (!(await isOperationStatusPath(stateDirectory, statusPath))) return;
+  const updaterLogPath = path.join(path.dirname(statusPath), UPDATER_LOG_FILE);
+  const hasUpdaterLog = await regularFile(updaterLogPath);
+  const failed = buildInterruptedUpdateStatus(
+    status,
+    hasUpdaterLog ? { updaterLogPath } : undefined,
+  );
+  await replaceFileAtomically(statusPath, `${JSON.stringify(failed)}\n`);
+}
+
+async function recoverOrphanedInterruptedStatuses(
+  stateDirectory: string,
+  lockPath: string,
+): Promise<void> {
+  if (!path.isAbsolute(stateDirectory)) return;
+  let entries;
+  try {
+    entries = await readdir(stateDirectory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !entry.name.startsWith("update-"))
+      continue;
+    if (await regularFile(lockPath)) return;
+    const statusPath = path.join(stateDirectory, entry.name, STATUS_FILE);
+    if (!(await regularFile(statusPath))) continue;
+    try {
+      const status = parseUpdateStatus(JSON.parse(await readFile(statusPath, "utf8")));
+      if (!isInterruptedUpdatePhase(status.phase)) continue;
+      if (await regularFile(lockPath)) return;
+      await finalizeInterruptedStatus(stateDirectory, statusPath, status);
+    } catch {
+      // Preserve malformed local state for diagnostics.
+    }
+  }
+}
+
 export async function recoverUpdateOperationLock(stateDirectory: string): Promise<void> {
   const lockPath = path.join(stateDirectory, LOCK_FILE);
-  if (!(await regularFile(lockPath))) return;
-  let ownerPid: unknown;
-  let statusPath: unknown;
-  let remoteUpdate = false;
-  try {
-    const value = JSON.parse(await readFile(lockPath, "utf8")) as Record<string, unknown>;
-    ownerPid = value.ownerPid;
-    statusPath = value.statusPath;
-    remoteUpdate = value.remoteUpdate === true;
-  } catch {
-    return;
-  }
-  if (
-    remoteUpdate &&
-    typeof ownerPid === "number" &&
-    Number.isSafeInteger(ownerPid) &&
-    ownerPid > 0 &&
-    !processIsAlive(ownerPid)
-  ) {
-    await rm(lockPath, { force: true });
-    return;
-  }
-  if (typeof statusPath !== "string" || !path.isAbsolute(statusPath)) return;
-  try {
-    const status = parseUpdateStatus(JSON.parse(await readFile(statusPath, "utf8")));
+  if (await regularFile(lockPath)) {
+    let ownerPid: unknown;
+    let statusPath: unknown;
+    let remoteUpdate = false;
+    try {
+      const value = JSON.parse(await readFile(lockPath, "utf8")) as Record<string, unknown>;
+      ownerPid = value.ownerPid;
+      statusPath = value.statusPath;
+      remoteUpdate = value.remoteUpdate === true;
+    } catch {
+      return;
+    }
     if (
-      TERMINAL_PHASES.has(status.phase) ||
-      typeof ownerPid !== "number" ||
+      remoteUpdate &&
+      typeof ownerPid === "number" &&
+      Number.isSafeInteger(ownerPid) &&
+      ownerPid > 0 &&
       !processIsAlive(ownerPid)
     ) {
       await rm(lockPath, { force: true });
+    } else {
+      if (typeof statusPath !== "string" || !path.isAbsolute(statusPath)) return;
+      try {
+        const status = parseUpdateStatus(JSON.parse(await readFile(statusPath, "utf8")));
+        const ownerDead = typeof ownerPid !== "number" || !processIsAlive(ownerPid);
+        if (TERMINAL_PHASES.has(status.phase)) {
+          await rm(lockPath, { force: true });
+        } else if (ownerDead) {
+          try {
+            await finalizeInterruptedStatus(stateDirectory, statusPath, status);
+          } catch {
+            // Diagnostic status finalization is best-effort and must not block unlocking.
+          }
+          await rm(lockPath, { force: true });
+        } else {
+          return;
+        }
+      } catch {
+        // Keep an ambiguous active lock fail-closed.
+        return;
+      }
     }
-  } catch {
-    // Keep an ambiguous active lock fail-closed.
+  }
+  if (!(await regularFile(lockPath))) {
+    await recoverOrphanedInterruptedStatuses(stateDirectory, lockPath);
   }
 }

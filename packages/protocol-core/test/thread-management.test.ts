@@ -205,6 +205,84 @@ describe("Codex Thread list and management protocol boundary", () => {
     ).toThrow("does not match");
   });
 
+  it("round-trips optional official pagination optimization fields and rejects malformed values", () => {
+    const decoded = decodeThreadListRequest({
+      id: 1,
+      method: "thread/list",
+      params: { archived: false, sortDirection: "desc" },
+    });
+    if (!decoded) throw new Error("Expected thread/list decoding");
+    const encoded = encodeHostThreadListCursor({
+      queryFingerprint: decoded.queryFingerprint,
+      sortDirection: decoded.sortDirection,
+      officialCursor: null,
+      officialDone: false,
+      officialSkip: 7,
+      officialBatchToken: "b1_abcDEF-09",
+      officialBackwardsPrefix: { cursor: "official-prev", count: 3, useStateDbOnly: true },
+      officialStateDbOnly: true,
+      externalAnchor: { timestamp: 100, threadId: "external-1" },
+      externalDone: false,
+    });
+    expect(
+      decodeHostThreadListCursor(encoded, {
+        queryFingerprint: decoded.queryFingerprint,
+        sortDirection: "desc",
+      }),
+    ).toEqual({
+      queryFingerprint: decoded.queryFingerprint,
+      sortDirection: "desc",
+      officialCursor: null,
+      officialDone: false,
+      officialSkip: 7,
+      officialBatchToken: "b1_abcDEF-09",
+      officialBackwardsPrefix: { cursor: "official-prev", count: 3, useStateDbOnly: true },
+      officialStateDbOnly: true,
+      externalAnchor: { timestamp: 100, threadId: "external-1" },
+      externalDone: false,
+    });
+    expect(() =>
+      decodeThreadListRequest({
+        id: 2,
+        method: "thread/list",
+        params: { archived: false, sortDirection: "desc", useStateDbOnly: false, cursor: encoded },
+      }),
+    ).toThrow("does not match");
+    expect(() =>
+      encodeHostThreadListCursor({
+        queryFingerprint: decoded.queryFingerprint,
+        sortDirection: "desc",
+        officialCursor: null,
+        officialDone: true,
+        officialSkip: 1,
+        externalAnchor: null,
+        externalDone: false,
+      }),
+    ).toThrow("invalid");
+    expect(() =>
+      encodeHostThreadListCursor({
+        queryFingerprint: decoded.queryFingerprint,
+        sortDirection: "desc",
+        officialCursor: null,
+        officialDone: false,
+        officialBatchToken: "invalid/token with spaces",
+        externalAnchor: null,
+        externalDone: false,
+      }),
+    ).toThrow("invalid");
+    expect(() =>
+      encodeHostThreadListCursor({
+        queryFingerprint: decoded.queryFingerprint,
+        sortDirection: "desc",
+        officialCursor: null,
+        officialDone: false,
+        officialBackwardsPrefix: { cursor: null, count: 0 },
+        externalAnchor: null,
+        externalDone: false,
+      }),
+    ).toThrow("invalid");
+  });
+
   it("decodes archive and metadata update targets without generic forwarding semantics", () => {
     expect(
       decodeThreadArchiveRequest({

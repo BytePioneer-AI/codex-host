@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { webToolOutputPreviews } from "@codexhost/shared-contracts";
+import {
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  webToolOutputPreviews,
+  type ClientThreadSnapshot,
+  type WebRealtimeTranscriptProjection,
+} from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
-import { EXTERNAL_RESUME_TEXT } from "../src/ch-resume.ts";
+import { formatThreadAsMarkdown } from "../src/ch-thread-markdown.ts";
+import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "../src/ch-resume.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -43,6 +49,305 @@ function fixture(count = 205) {
   row.turns = turns(count);
   const view = new ChThreadHistory(host, row, "fake", () => {});
   return { host, row, view };
+}
+
+it("updates and clears the todo dock when only the Host plan changes", async () => {
+  const host = new FakeChChannel();
+  const row = host.add("steps", "/project");
+  row.turns = turns(1);
+  const view = new ChThreadHistory(host, row, "fake", () => {});
+  let turnPlan: ClientThreadSnapshot["turnPlan"] = {
+    turnId: "turn-0",
+    plan: [
+      { step: "Read", status: "completed" },
+      { step: "Build", status: "inProgress" },
+      { step: "Test", status: "pending" },
+    ],
+  };
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => ({ ...(await snapshot(id, options)), turnPlan });
+  await view.refresh();
+  assert.deepEqual(view.log.projections.todos, [
+    { content: "Read", status: "completed" },
+    { content: "Build", status: "in_progress" },
+    { content: "Test", status: "pending" },
+  ]);
+  turnPlan = { turnId: "turn-0", plan: [] };
+  await view.refresh();
+  assert.deepEqual(view.log.projections.todos, []);
+  turnPlan = undefined;
+  await view.refresh();
+  assert.equal(view.log.projections.todos, null);
+});
+
+it("hides marked native resume input in live history, reopened pages, and Markdown", async () => {
+  const { host, row } = fixture(7);
+  row.modelProvider = "openai";
+  const history = new ChThreadHistory(host, row, "codex", () => {});
+  const earlierInstruction = "Continue the interrupted task.";
+  defined(row.turns[0]?.items[0]).content = [
+    {
+      ...NATIVE_RESUME_INPUT,
+      text: earlierInstruction,
+      text_elements: [
+        {
+          ...NATIVE_RESUME_INPUT.text_elements[0],
+          byteRange: { start: 0, end: Buffer.byteLength(earlierInstruction) },
+        },
+      ],
+    },
+  ];
+  defined(row.turns[6]?.items[0]).content = [NATIVE_RESUME_INPUT];
+  const plainText = NATIVE_RESUME_INPUT.text;
+  defined(row.turns[5]?.items[0]).content = [{ type: "text", text: plainText }];
+  const resumed = defined(row.turns[6]);
+  resumed.status = "inProgress";
+  row.status = { type: "active" };
+
+  const messages = (view: ChThreadHistory) =>
+    view.log.events.filter((event) => event.type === "user/message");
+  await history.refresh();
+  assert.equal(messages(history).length, 4);
+  assert.equal(
+    messages(history).filter((event) => JSON.stringify(event.data).includes(plainText)).length,
+    1,
+  );
+
+  resumed.status = "completed";
+  row.status = { type: "idle" };
+  const reopened = new ChThreadHistory(host, row, "codex", () => {});
+  await reopened.refresh();
+  await reopened.loadOlder();
+  assert.equal(messages(reopened).length, 5);
+  assert.equal(
+    messages(reopened).filter((event) => JSON.stringify(event.data).includes(plainText)).length,
+    1,
+  );
+  for (const answer of ["Answer 0", "Answer 6"])
+    assert.ok(
+      reopened.log.events.some(
+        (event) =>
+          event.type === "assistant/message" && JSON.stringify(event.data).includes(answer),
+      ),
+    );
+  const { markdown } = formatThreadAsMarkdown(row, row.turns);
+  assert.equal(markdown.split(plainText).length - 1, 1);
+  assert.ok(!markdown.includes(earlierInstruction));
+  assert.match(markdown, /Answer 6/u);
+});
+
+it("projects only native speech in order, with live and reopened history sharing the same timeline", async () => {
+  const host = new FakeChChannel();
+  const row = host.add("voice-thread", "/project");
+  row.modelProvider = "openai";
+  const handoff = [
+    "<realtime_delegation>",
+    "  <input>Current &lt;request&gt; &amp; reply.</input>",
+    "  <transcript_delta>assistant: Previous reply.",
+    "user: Current &lt;request&gt; &amp; reply.</transcript_delta>",
+    "</realtime_delegation>",
+  ].join("\n");
+  const tail = handoff.replace("  <input>", "  <source>transcript_tail_flush</source>\n  <input>");
+  const user = (id: string, text: string, clientId: string | null = null) => ({
+    id,
+    type: "userMessage",
+    clientId,
+    content: [{ type: "text", text, text_elements: [] }],
+  });
+  const delegated = user("delegated", handoff);
+  const copied = user("typed", handoff, "web-request");
+  const assistant = {
+    id: "written",
+    type: "agentMessage",
+    text: "Identical reply",
+    phase: "final_answer",
+  };
+  const duplicate = user("delegated-again", handoff);
+  const raw = [delegated, assistant, duplicate, user("tail", tail), copied];
+  const turn = {
+    id: "turn-voice",
+    status: "inProgress",
+    items: [delegated],
+  };
+  row.turns = [turn];
+  row.status = { type: "active" };
+  const boundary = (type: string) => ({ type, turnId: turn.id });
+  const item = (value: object) => ({ type: "item", turnId: turn.id, item: value });
+  const speech = (id: string, role: string, text: string) => ({
+    type: "realtime",
+    item: { type: "transcriptSegment", id, role, text, realtimeSessionId: "call" },
+  });
+  const spokenRequest = speech("heard", "user", "Current <request> & reply.");
+  const spokenReply = speech("spoken", "assistant", "Identical reply");
+  const entries = [
+    { type: "realtime", item: { type: "realtimeSessionStarted", realtimeSessionId: "call" } },
+    boundary("turnStarted"),
+  ];
+  const request = host.request.bind(host);
+  let materialized = false;
+  let legacy = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === "thread/timeline/list") {
+      if (legacy) throw new RpcError("host/method-unavailable", "Timeline requires a newer Host.");
+      if (!materialized)
+        throw new RpcError("host/rejected", "thread/timeline/list is not supported yet", {
+          hostCode: -32601,
+        });
+      return {
+        data: structuredClone(entries),
+        nextCursor: null,
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const live = new ChThreadHistory(host, row, "codex", () => {});
+  const read = (view: ChThreadHistory) =>
+    view.log.projections[WEB_REALTIME_TRANSCRIPT_PROJECTION] as WebRealtimeTranscriptProjection;
+  const users = (view: ChThreadHistory) =>
+    view.log.events.filter((event) => event.type === "user/message");
+  await live.refresh();
+  assert.equal(read(live), undefined);
+  assert.deepEqual(users(live), []);
+  materialized = true;
+  entries.push(spokenRequest);
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  assert.deepEqual(
+    read(live).messages.map(({ id }) => id),
+    ["call:heard"],
+  );
+  assert.deepEqual(users(live), []);
+
+  // Rerouted handoffs arrive in the normal Turn read before the timeline indexes them.
+  turn.items = raw;
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  assert.deepEqual(
+    read(live).messages.map(({ id }) => id),
+    ["call:heard"],
+  );
+  assert.equal(users(live).length, 1);
+  entries.push(
+    item(delegated),
+    item(assistant),
+    spokenReply,
+    item(duplicate),
+    item(raw[3]!),
+    item(copied),
+  );
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  assert.deepEqual(
+    read(live).messages.map(({ role, text }) => [role, text]),
+    [
+      ["user", "Current <request> & reply."],
+      ["assistant", "Identical reply"],
+    ],
+  );
+  assert.equal(users(live).length, 1);
+  assert.match(JSON.stringify(users(live)[0]?.data), /realtime_delegation/u);
+  assert.deepEqual(defined(live.thread.turns[0]).items[0]?.content, delegated.content);
+  turn.status = "completed";
+  row.status = { type: "idle" };
+  // The second identical utterance has a different identity. Replaying either
+  // transcript ID must not add a third speech bubble.
+  entries.push(
+    speech("heard-again", "user", "Current <request> & reply."),
+    spokenReply,
+    boundary("turnCompleted"),
+  );
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  const reopened = new ChThreadHistory(host, row, "codex", () => {});
+  await reopened.refresh();
+  assert.deepEqual(read(reopened), read(live));
+  assert.deepEqual(
+    read(reopened).messages.map(({ id }) => id),
+    ["call:heard", "call:spoken", "call:heard-again"],
+  );
+  const written = defined(
+    reopened.log.events.find(
+      (event) =>
+        event.type === "assistant/message" && JSON.stringify(event.data).includes(assistant.text),
+    ),
+  );
+  assert.ok(read(reopened).messages[0]!.afterSeq < written.seq);
+  assert.equal(read(reopened).messages[1]!.afterSeq, written.seq);
+  assert.deepEqual(defined(reopened.thread.turns[0]).items[0]?.content, delegated.content);
+
+  // Some saved calls contain only handoffs. If both call boundaries are present,
+  // keep that historical input even when the timeline API itself is supported.
+  entries.splice(
+    0,
+    entries.length,
+    { type: "realtime", item: { type: "realtimeSessionStarted", realtimeSessionId: "call" } },
+    boundary("turnStarted"),
+    item(delegated),
+    item(assistant),
+    item(duplicate),
+    item(copied),
+    boundary("turnCompleted"),
+    { type: "realtime", item: { type: "realtimeSessionClosed", realtimeSessionId: "call" } },
+  );
+  const olderHistory = new ChThreadHistory(host, row, "codex", () => {});
+  await olderHistory.refresh();
+  assert.deepEqual(
+    read(olderHistory).messages.map(({ id }) => id),
+    ["handoff:turn-voice:delegated", "handoff:turn-voice:delegated-again"],
+  );
+
+  legacy = true;
+  const olderHost = new ChThreadHistory(host, row, "codex", () => {});
+  await olderHost.refresh();
+  assert.deepEqual(
+    read(olderHost).messages.map(({ text }) => text),
+    ["Current <request> & reply.", "Current <request> & reply."],
+  );
+  assert.equal(users(olderHost).length, 1);
+});
+
+for (const load of ["loadOlder", "prefetchOlder"] as const) {
+  it(`preserves published speech when ${load} cannot yet read the older timeline window`, async () => {
+    const host = new FakeChChannel();
+    const row = host.add("voice-pagination", "/project");
+    row.modelProvider = "openai";
+    row.turns = turns(6);
+    const speech = (id: string) => ({
+      type: "realtime",
+      item: { id, type: "transcriptSegment", realtimeSessionId: "call", role: "user", text: id },
+    });
+    const entries = row.turns.flatMap(({ id }) => [
+      { type: "turnStarted", turnId: id },
+      speech(id),
+      { type: "turnCompleted", turnId: id },
+    ]);
+    const request = host.request.bind(host);
+    let window: "tail" | "fault" | "complete" = "tail";
+    let failedRead = false;
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method !== "thread/timeline/list") return request<T>(method, params);
+      if (window === "fault") {
+        failedRead = true;
+        if (load === "loadOlder") throw new RpcError("host/rejected", "Timeline timed out.");
+      }
+      return { data: window === "complete" ? entries : entries.slice(3), nextCursor: null } as T;
+    };
+    const view = new ChThreadHistory(host, row, "codex", () => {});
+    const read = () =>
+      view.log.projections[WEB_REALTIME_TRANSCRIPT_PROJECTION] as WebRealtimeTranscriptProjection;
+    await view.refresh();
+    const before = structuredClone(read());
+    assert.equal(before.messages.length, 5);
+    window = "fault";
+    await view[load]();
+    assert.equal(failedRead, true);
+    assert.equal(view.thread.turns[0]?.id, "turn-0");
+    assert.ok(view.log.events.some((event) => JSON.stringify(event.data).includes("Question 0")));
+    assert.deepEqual(read(), before);
+    window = "complete";
+    await view.refresh();
+    assert.deepEqual(
+      read().messages.map(({ text }) => text),
+      row.turns.map(({ id }) => id),
+    );
+    assert.deepEqual(read().messages.slice(1), before.messages);
+  });
 }
 
 it("opens only the latest five full Turns, then pages backwards without renumbering the tail", async () => {
@@ -744,6 +1049,19 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
   assert.equal(diffs.length, 1);
   assert.equal(diffs[0]?.newText.split("\n").length, 1200);
 
+  // If loadTurn itself still returns a truncated item (with codexhostTruncated intact),
+  // readToolOutput must reject as stale rather than returning preview text stripped of [exit code: N].
+  const originalRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/turns/list") {
+      const snap = await host.snapshot(row.id, { truncateToolOutput: true });
+      return { data: snap.turnsPage.data, nextCursor: null } as T;
+    }
+    return originalRequest<T>(method, params);
+  };
+  await assert.rejects(view.readToolOutput(cmdRef), { code: "session/tool-output-stale" });
+  host.request = originalRequest;
+
   // Mutating the underlying Host output invalidates the Host-truncated version check.
   defined(defined(row.turns[0]).items.find((item) => item.id === "cmd-0")).aggregatedOutput =
     "MUTATED-" + "A".repeat(75_000);
@@ -782,4 +1100,80 @@ it("rejects history as rewritten when native split inserts a Turn before the new
   ];
   single.row.updatedAt++;
   await assert.rejects(single.view.refresh(), { code: "host/history-changed" });
+});
+
+function firstHistoryFixture(start: "new" | "turnSeen") {
+  const host = new FakeChChannel();
+  const row = host.add("first-history", "/project");
+  row.turns = [];
+  const hint = { value: start as "new" | "turnSeen" | undefined };
+  const view = new ChThreadHistory(host, row, "codex", () => {}, undefined, undefined, undefined, {
+    firstHistory: () => hint.value,
+  });
+  return { host, row, view, hint };
+}
+
+it("sends the first-history hint and treats an empty page before any send as a loaded, empty Thread", async () => {
+  const { host, view } = firstHistoryFixture("new");
+  await view.refresh();
+  assert.equal(view.isLoaded, true);
+  assert.deepEqual(view.thread.turns, []);
+  assert.equal(host.snapshotOptions[0]?.nativeFirstHistory, "new");
+});
+
+it("does not publish an empty or shell-only first page once a Turn is known", async () => {
+  for (const turnSeen of [true, false]) {
+    const { row, view, hint } = firstHistoryFixture(turnSeen ? "turnSeen" : "new");
+    if (!turnSeen) row.turns = [{ id: "shell", status: "inProgress", items: [] }];
+    await assert.rejects(view.refresh(), { code: "host/initial-history-unavailable" });
+    assert.equal(view.isLoaded, false);
+    assert.equal(view.ownerSnapshot, undefined);
+    assert.equal(view.log.events.length, 0);
+    assert.equal(hint.value, turnSeen ? "turnSeen" : "new");
+  }
+});
+
+it("rereads once as turnSeen when a Turn appears during an empty first read", async () => {
+  const { host, row, view, hint } = firstHistoryFixture("new");
+  host.delaySnapshot = async () => {
+    host.delaySnapshot = undefined;
+    hint.value = "turnSeen";
+    row.turns = turns(1);
+  };
+  await view.refresh();
+  assert.deepEqual(
+    host.snapshotOptions.map((options) => options.nativeFirstHistory),
+    ["new", "turnSeen"],
+  );
+  assert.deepEqual(
+    view.thread.turns.map((turn) => turn.id),
+    ["turn-0"],
+  );
+});
+
+it("maps a Host rejection of the hinted read to a final error but keeps connectivity errors retryable", async () => {
+  const { host, view } = firstHistoryFixture("turnSeen");
+  const reject = (hostCode: number) =>
+    Object.assign(host.realtime, {
+      snapshot: async () => {
+        throw new RpcError("host/rejected", "failed to read C:\secret\rollout.jsonl", { hostCode });
+      },
+    });
+  reject(-32603);
+  await assert.rejects(view.refresh(), (error: RpcError) => {
+    assert.equal(error.code, "host/initial-history-unavailable");
+    assert.deepEqual(error.details, { hostCode: -32603 });
+    assert.doesNotMatch(error.message, /secret/);
+    return true;
+  });
+  reject(-32093);
+  await assert.rejects(view.refresh(), { code: "host/rejected" });
+});
+
+it("sends no hint after the first-turn scope ended", async () => {
+  const { host, view, hint } = firstHistoryFixture("new");
+  hint.value = undefined;
+  host.add("other", "/project");
+  await view.refresh();
+  assert.equal("nativeFirstHistory" in (host.snapshotOptions[0] ?? {}), false);
 });

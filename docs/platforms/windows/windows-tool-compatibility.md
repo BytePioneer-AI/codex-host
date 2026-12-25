@@ -62,6 +62,50 @@ exactly by portable `NO_PROXY`; it is omitted, while localhost and loopback
 addresses are retained. Existing bypass entries and domain suffixes are carried
 forward using the existing proxy-environment normalization.
 
+## Desktop browser and app-tools MCP bridge
+
+While a Codex Desktop attached to CodexHost is running, its first-party
+`cua_repl` browser MCP and `codex_app` app-tools MCP are bridged inside the
+Desktop process tree. Their processes inherit Desktop's browser credentials,
+while the shared Host's official backend reaches them through the same
+authenticated loopback MCP transport used on macOS. Definitions are read from
+`codex mcp list --json` and explicit `thread/start`, `thread/resume`, and
+`thread/fork` overrides; unknown servers remain on their native transport.
+
+The bridge trusts only these Windows `cua_repl` executables:
+
+- `node_repl.exe` next to the selected Host Node (`process.execPath`).
+- `codexhost-node-repl.exe` next to the Launcher, or in the installation's
+  `libexec` directory beside the selected Host Runtime.
+- The official `cua_node/<hash>/bin/node_repl.exe` referenced by the
+  definition's `NODE_REPL_NODE_PATH` under
+  `%LOCALAPPDATA%\OpenAI\Codex\runtimes\cua_node`. `NODE_REPL_NODE_PATH` must
+  name `node.exe`, and its sibling `node_repl.exe` must itself resolve inside
+  that official installation.
+
+A browser definition is recognized when its trusted services include `browser`
+or when it inherits all three Browser Access variables. Windows paths are
+compared through `realpathSync`; extended-length `\\?\` prefixes and
+case-only differences do not change the result.
+
+The Windows `codex_app` form `cmd.exe /d /s /c call
+./scripts/launch_codex_app_tools_mcp.cmd ./server.mjs` is recognized only while
+`CODEX_APP_TOOLS_PIPE_PATH` is inherited. The resolved `.cmd` launcher and
+`server.mjs` must remain inside
+`<CODEX_HOME>/plugins/cache/openai-bundled/codex-app-tools/<version>`. The
+bridge launches the system `cmd.exe` with the validated absolute launcher and
+entrypoint, not a caller-supplied shell path.
+
+These browser credentials and MCP argument overrides live only in the memory
+of the currently attached Desktop connection. An idle official backend is
+replaced when a Desktop attaches or disconnects so the next native request uses
+the current connection; an active Turn keeps its process, and the last
+disconnect removes the browser variables and overrides on the next idle
+refresh. Without an attached official Desktop, native browser tools still
+report the official unavailable-host error; CodexHost's Web and standalone
+desktop projections add a hint pointing to Settings → General → Open official
+Codex Desktop.
+
 ## Verification
 
 Use a fresh candidate and preserve the current installation for rollback.

@@ -139,9 +139,24 @@ interface CatalogScopeState {
   catalogGeneration: number;
   cacheWrittenGeneration: number;
   diskCatalogWriteQueue: Promise<void>;
+  released?: boolean;
 }
 
 const catalogScopes = new Map<string, CatalogScopeState>();
+
+/** After the last user of this directory closes, drain writes before removing it. */
+export async function releaseHostExtensionCatalog(dataDir: string): Promise<void> {
+  const prefix = `${path.resolve(dataDir)}\0`;
+  const writes: Promise<void>[] = [];
+  for (const [key, scope] of catalogScopes) {
+    if (!key.startsWith(prefix)) continue;
+    // A late primary response or stats backfill can outlive the foreground fetch.
+    scope.released = true;
+    catalogScopes.delete(key);
+    writes.push(scope.diskCatalogWriteQueue);
+  }
+  await Promise.all(writes);
+}
 
 function resolveCatalogScope(
   dataDir: string | undefined,
@@ -408,7 +423,7 @@ function enqueueDiskCatalogWrite(
   result: HostExtensionsCatalogResult,
   allowedCatalogUrls: readonly string[],
 ): void {
-  if (!dataDir) return;
+  if (!dataDir || scope.released) return;
   const run = scope.diskCatalogWriteQueue.then(() =>
     writeDiskCatalogCache(dataDir, result, allowedCatalogUrls),
   );

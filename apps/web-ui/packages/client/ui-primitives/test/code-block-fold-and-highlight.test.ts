@@ -2,6 +2,7 @@
 
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  HIGHLIGHT_HTML_CACHE_MAX_BYTES,
   HIGHLIGHT_HTML_CACHE_MAX_ENTRIES,
   HIGHLIGHT_LINES_CACHE_MAX_BYTES,
   HIGHLIGHT_LINES_CACHE_MAX_ENTRIES,
@@ -10,19 +11,28 @@ import {
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINES,
   StreamingHighlightSession,
+  clearHighlightResultCaches,
   getHighlightHtmlCacheStats,
   getHighlightLinesCacheStats,
   highlightLines,
   highlightToHtml,
+  isHighlighterReady,
   preloadGrammar,
   resetHighlightHtmlCache,
 } from "../src/markdown/highlight.ts";
 import {
+  KATEX_CACHE_MAX_BYTES,
   KATEX_CACHE_MAX_ENTRIES,
+  KatexCache,
+  getKatexCacheBytes,
   getKatexCacheSize,
   renderTexToReact,
   resetKatexCache,
 } from "../src/markdown/katex.tsx";
+import {
+  HIGHLIGHTS_PER_FRAME,
+  HighlightActivationQueue,
+} from "../src/markdown/useViewportHighlighting.ts";
 
 describe("highlight budget guard and bounded HTML LRU", () => {
   beforeAll(async () => {
@@ -101,8 +111,11 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     expect(byBytes.get("huge")).toBeUndefined();
     expect(byBytes.size).toBe(2);
 
-    // HighlightLinesCache enforces both LRU order and byte budget.
-    expect(HIGHLIGHT_LINES_CACHE_MAX_BYTES).toBe(16 * 1024 * 1024);
+    // Tightened cache budgets and clearHighlightResultCaches() preserve the Shiki singleton.
+    expect(HIGHLIGHT_HTML_CACHE_MAX_ENTRIES).toBe(120);
+    expect(HIGHLIGHT_HTML_CACHE_MAX_BYTES).toBe(6 * 1024 * 1024);
+    expect(HIGHLIGHT_LINES_CACHE_MAX_ENTRIES).toBe(100);
+    expect(HIGHLIGHT_LINES_CACHE_MAX_BYTES).toBe(4 * 1024 * 1024);
     const sampleLine = [[{ text: "const x = 1;", style: { color: "var(--shiki-token-keyword)" } }]];
     const probeLines = new HighlightLinesCache(10, 1024 * 1024);
     probeLines.set("l1", sampleLine);
@@ -144,8 +157,186 @@ describe("highlight budget guard and bounded HTML LRU", () => {
         renderTexToReact(`x_${i}`, false);
       }
       expect(getKatexCacheSize()).toBe(KATEX_CACHE_MAX_ENTRIES);
+      expect(getKatexCacheBytes()).toBeGreaterThan(0);
+
+      // clearHighlightResultCaches empties both highlight caches without disposing Shiki.
+      clearHighlightResultCaches();
+      expect(getHighlightHtmlCacheStats()).toEqual({ entries: 0, bytes: 0 });
+      expect(getHighlightLinesCacheStats()).toEqual({ entries: 0, bytes: 0 });
+      expect(isHighlighterReady()).toBe(true);
+      expect(highlightToHtml("const kept = 1;", "ts")).toContain("shiki");
+
+      // resetKatexCache clears entries and zeroes tracked bytes.
+      resetKatexCache();
+      expect(getKatexCacheSize()).toBe(0);
+      expect(getKatexCacheBytes()).toBe(0);
+
+      // Sustained window-hidden event also clears the KaTeX cache.
+      renderTexToReact("a^2 + b^2 = c^2", false);
+      expect(getKatexCacheSize()).toBe(1);
+      window.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+      expect(getKatexCacheSize()).toBe(0);
+      expect(getKatexCacheBytes()).toBe(0);
     } finally {
       resetKatexCache();
     }
+  });
+
+  it("enforces KaTeX 2 MiB byte cap, LRU eviction, and oversized-entry skip in KatexCache", () => {
+    expect(KATEX_CACHE_MAX_ENTRIES).toBe(200);
+    expect(KATEX_CACHE_MAX_BYTES).toBe(2 * 1024 * 1024);
+
+    const cache = new KatexCache(10, 1000);
+    cache.set("k1", "node-1", 400);
+    cache.set("k2", "node-2", 400);
+    expect(cache.size).toBe(2);
+    expect(cache.bytes).toBe(800);
+
+    // Promote k1 so k2 is evicted when k3 pushes total bytes over 1000.
+    expect(cache.get("k1")).toBe("node-1");
+    cache.set("k3", "node-3", 400);
+    expect(cache.size).toBe(2);
+    expect(cache.bytes).toBe(800);
+    expect(cache.get("k1")).toBe("node-1");
+    expect(cache.get("k2")).toBeUndefined();
+    expect(cache.get("k3")).toBe("node-3");
+
+    // Single entry exceeding maxBytes is skipped without disturbing cached entries.
+    cache.set("huge", "node-huge", 1500);
+    expect(cache.get("huge")).toBeUndefined();
+    expect(cache.size).toBe(2);
+    expect(cache.bytes).toBe(800);
+
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.bytes).toBe(0);
+  });
+});
+
+function createFakeFrames() {
+  let nextId = 0;
+  const scheduled = new Map<number, FrameRequestCallback>();
+  const cancelled: number[] = [];
+  return {
+    scheduled,
+    cancelled,
+    requestFrame: (cb: FrameRequestCallback) => {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    },
+    cancelFrame: (id: number) => {
+      cancelled.push(id);
+      scheduled.delete(id);
+    },
+    flushNext: () => {
+      const first = scheduled.entries().next().value;
+      if (first === undefined) return false;
+      const [id, cb] = first;
+      scheduled.delete(id);
+      cb(0);
+      return true;
+    },
+  };
+}
+
+describe("HighlightActivationQueue per-frame throttling", () => {
+  it("activates at most HIGHLIGHTS_PER_FRAME callbacks per frame and stops once drained", () => {
+    expect(HIGHLIGHTS_PER_FRAME).toBe(2);
+    const frames = createFakeFrames();
+    const queue = new HighlightActivationQueue({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+    const order: number[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      queue.enqueue(() => {
+        order.push(i);
+      });
+    }
+
+    // Only one frame is scheduled regardless of batch size.
+    expect(frames.scheduled.size).toBe(1);
+    expect(order).toEqual([]);
+
+    expect(frames.flushNext()).toBe(true);
+    expect(order).toEqual([1, 2]);
+    expect(frames.scheduled.size).toBe(1);
+
+    expect(frames.flushNext()).toBe(true);
+    expect(order).toEqual([1, 2, 3, 4]);
+    expect(frames.scheduled.size).toBe(1);
+
+    expect(frames.flushNext()).toBe(true);
+    expect(order).toEqual([1, 2, 3, 4, 5]);
+    expect(frames.scheduled.size).toBe(0);
+    expect(frames.flushNext()).toBe(false);
+  });
+
+  it("skips cancelled tasks, cancels the pending frame when empty, and deduplicates callbacks", () => {
+    const frames = createFakeFrames();
+    const queue = new HighlightActivationQueue({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+    const called: string[] = [];
+    const a = () => {
+      called.push("a");
+    };
+    const b = () => {
+      called.push("b");
+    };
+
+    // Enqueue and cancel the only task (frame id 0 exercises non-truthy handles).
+    queue.enqueue(a);
+    expect(frames.scheduled.size).toBe(1);
+    queue.cancel(a);
+    expect(frames.cancelled).toEqual([0]);
+    expect(frames.scheduled.size).toBe(0);
+
+    // Deduplicate repeated enqueue and skip cancelled middle callback.
+    queue.enqueue(a);
+    queue.enqueue(a);
+    queue.enqueue(b);
+    queue.cancel(a);
+    expect(frames.flushNext()).toBe(true);
+    expect(called).toEqual(["b"]);
+    expect(frames.scheduled.size).toBe(0);
+  });
+
+  it("continues draining remaining tasks on the next frame if one throws", () => {
+    const frames = createFakeFrames();
+    const queue = new HighlightActivationQueue({
+      perFrame: 1,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+    const called: string[] = [];
+    queue.enqueue(() => {
+      throw new Error("boom");
+    });
+    queue.enqueue(() => {
+      called.push("after");
+    });
+
+    expect(() => frames.flushNext()).toThrow("boom");
+    expect(frames.scheduled.size).toBe(1);
+    expect(frames.flushNext()).toBe(true);
+    expect(called).toEqual(["after"]);
+    expect(frames.scheduled.size).toBe(0);
+  });
+
+  it("falls back to immediate execution when requestAnimationFrame is unavailable", () => {
+    const queue = new HighlightActivationQueue({
+      requestFrame: undefined,
+      cancelFrame: undefined,
+    });
+    let ran = 0;
+    const task = () => {
+      ran += 1;
+    };
+    queue.enqueue(task);
+    queue.cancel(task);
+    expect(ran).toBe(1);
   });
 });

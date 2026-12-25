@@ -182,7 +182,7 @@ export function setNotice(record: PersistedWatchSet) {
     })),
   };
 }
-function commandArg(text: string) {
+export function commandArg(text: string) {
   return /^[a-zA-Z0-9._:-]+$/u.test(text) ? text : "'" + text.replaceAll("'", "'\\''") + "'";
 }
 export function formatSetNotice(record: PersistedWatchSet) {
@@ -190,9 +190,10 @@ export function formatSetNotice(record: PersistedWatchSet) {
   return formatThreadWatchNotice(
     members.map((m) => {
       const target = commandArg(m.threadId) + (m.hostId ? ` --host ${m.hostId}` : "");
+      const watchCommand = `codexhost thread watch ${target}`;
       const note =
         m.state === "needsInput"
-          ? `Read the question with \`codexhost thread read ${target}\` and answer with \`codexhost thread answer ${target} --interaction ${commandArg(m.interactionId!)} --answers-file <file>\`.`
+          ? `Read the question with \`codexhost thread read ${target}\`. Answer it yourself with \`codexhost thread answer ${target} --interaction ${commandArg(m.interactionId!)} --answers-file <file>\` and run \`${watchCommand}\` again whenever the task, context, or reasonable technical judgment is enough to proceed. Only when it genuinely requires the user's own decision or additional authorization, do not ask the user the same Question again in a message or with a tool (they can already see and answer it in that Thread); briefly tell the user it is waiting there and run \`${watchCommand} --skip-question ${commandArg(m.interactionId!)}\`. Add \`--skip-question <id>\` for each other Question that \`thread read\` shows the user still needs to answer.`
           : m.note;
       return { ...m, outcome: m.state, note };
     }),

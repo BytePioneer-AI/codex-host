@@ -1,0 +1,15 @@
+{
+  "browser.cancel": "Cancelar",
+  "browser.create": "Crear",
+  "browser.createIn": "Nueva carpeta en \"{name}\"",
+  "browser.editPath": "Editar ruta",
+  "browser.folderName": "Nombre de carpeta",
+  "browser.home": "Inicio",
+  "browser.loading": "Cargando…",
+  "browser.newFolder": "Nueva carpeta",
+  "browser.open": "Abrir",
+  "browser.showHidden": "Mostrar archivos ocultos",
+  "browser.title": "Seleccionar directorio del espacio de trabajo",
+  "browser.truncated": "Hay demasiadas carpetas para listar; solo se muestran las primeras.",
+  "browser.untitledFolder": "Carpeta sin título"
+}

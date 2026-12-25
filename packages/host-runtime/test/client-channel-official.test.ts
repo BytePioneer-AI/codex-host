@@ -1,9 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { hostThreadIdSchema, NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
+import {
+  hostThreadIdSchema,
+  NATIVE_CODEX_GOAL_METHOD,
+  PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE,
+  PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX,
+} from "@codexhost/shared-contracts";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
@@ -260,6 +265,28 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     serviceTier: null,
     cwd: expect.stringContaining(path.join(home, "Documents", "Codex")),
   });
+  // A failed allocation happens before Codex creates a Thread, so it carries the retryable code.
+  const projectlessRoot = path.join(home, "Documents", "Codex");
+  rmSync(projectlessRoot, { recursive: true, force: true });
+  writeFileSync(projectlessRoot, "");
+  const startsBeforeFailure = request.mock.calls.length;
+  expect(
+    await host.handleClientRequest("thread/start", { projectlessWorkspace: { prompt: "blocked" } }),
+  ).toEqual({
+    error: {
+      code: PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE,
+      message: expect.stringMatching(
+        new RegExp(`^${PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX}: `),
+      ),
+    },
+  });
+  expect(
+    await host.handleClientRequest("thread/start", {
+      projectlessWorkspace: { prompt: "blocked" },
+      cwd: "/workspace",
+    }),
+  ).toEqual({ error: { code: -32602, message: "Invalid projectless workspace choice" } });
+  expect(request).toHaveBeenCalledTimes(startsBeforeFailure);
   await host.handleClientRequest("thread/start", {
     model: { id: "gpt/test", serviceTier: "priority" },
     cwd: "/workspace",
@@ -1019,6 +1046,13 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
     error: { code: -32078 },
   });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: thread.id,
+      voiceSessionId: "voice-unconfirmed-mode",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
   expect(await channel.snapshot(thread.id, {})).toMatchObject({
     thread: { id: thread.id },
     turnsPage: { data: [] },
@@ -1069,6 +1103,13 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
     error: { message: expect.stringContaining("confirm plan mode") },
   });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: thread.id,
+      voiceSessionId: "voice-changing-mode",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("plan mode") } });
   expect(settled).toBe(false);
   mode = "plan";
   effort = "low";
@@ -1365,6 +1406,100 @@ it("routes thread/revert for official Codex threads through ClientChannelHost", 
   expect(submit).toHaveBeenLastCalledWith(
     "thread/revert",
     { threadId: external, beforeTurnId: "turn-last" },
+    undefined,
+  );
+});
+
+it("routes codexhost/thread/rewind for official Codex and external threads through ClientChannelHost", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  const external = await startPiThread(fixture);
+  const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(external));
+  if (!record) throw new Error("Missing fixture Thread");
+  const home = mkdtempSync(path.join(tmpdir(), "official-rewind-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const calls: Array<{ method: string; params: JsonObject }> = [];
+  const nativeReply: NativeClientReply = {
+    result: {
+      thread: { id: "official", cwd: "/workspace", turns: [] },
+      turnsBackwardsCursor: null,
+      itemsBackwardsCursor: null,
+    },
+  };
+  const request = vi.fn(async (method: string, params: JsonObject): Promise<NativeClientReply> => {
+    calls.push({ method, params });
+    if (method === "thread/resume")
+      return { result: { thread: { id: "official", cwd: "/workspace" } } };
+    if (method === "thread/read")
+      return {
+        result: { thread: { id: "official", cwd: "/workspace", status: { type: "idle" } } },
+      };
+    if (method === "thread/queue/list") return { result: { data: [], nextCursor: null } };
+    if (method === "thread/turns/list")
+      return {
+        result: {
+          data: [
+            { id: "turn-2", status: "completed", items: [] },
+            { id: "turn-1", status: "completed", items: [] },
+          ],
+          nextCursor: null,
+        },
+      };
+    if (method === "thread/revert") return nativeReply;
+    return { result: {} };
+  });
+  const submit = vi.fn(async () => ({ result: { thread: { id: external, turns: [] } } }));
+  const events = new ClientChannelEvents();
+  const changed = vi.spyOn(events, "changed");
+  const host = new ClientChannelHost({
+    events,
+    environment: () => ({ HOME: home, USERPROFILE: home }),
+    waitForPlugins: async () => {},
+    listRecords: async () => [],
+    listSectionPlacements: async () => [],
+    locateExternalThread: async (id) =>
+      id === external ? { kind: "external", record, thread: null } : { kind: "official" },
+    loadedThread: () => undefined,
+    clientHistoryTurns: () => [],
+    queueSnapshot: () => ({ items: [], pausedReason: null }),
+    interactions: {
+      approvals: new Map(),
+      questions: () => new Map(),
+      isApprovalRequestId: (value): value is number => typeof value === "number",
+      isQuestionRequestId: (value): value is number => typeof value === "number",
+      respondApproval: async () => false,
+      respondQuestion: async () => false,
+    },
+    native: { events, request, respond: async () => {} },
+    submit,
+  });
+
+  const missingThreadId = await host.handleClientRequest("codexhost/thread/rewind", {
+    beforeTurnId: "turn-1",
+  });
+  expect(missingThreadId).toEqual({
+    error: { code: -32602, message: "threadId is required" },
+  });
+
+  const reply = await host.handleClientRequest("codexhost/thread/rewind", {
+    threadId: "official",
+    beforeTurnId: "turn-1",
+  });
+  expect(reply).toEqual(nativeReply);
+  expect(submit).not.toHaveBeenCalled();
+  expect(calls).toContainEqual({
+    method: "thread/revert",
+    params: { threadId: "official", beforeTurnId: "turn-1" },
+  });
+  expect(changed).toHaveBeenCalledWith("official", "thread/reverted");
+
+  await host.handleClientRequest("codexhost/thread/rewind", {
+    threadId: external,
+    beforeTurnId: "turn-1",
+  });
+  expect(submit).toHaveBeenLastCalledWith(
+    "codexhost/thread/rewind",
+    { threadId: external, beforeTurnId: "turn-1" },
     undefined,
   );
 });

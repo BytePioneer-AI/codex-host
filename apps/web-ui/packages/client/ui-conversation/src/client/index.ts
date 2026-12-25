@@ -4,6 +4,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     /** Confirmed native Codex mode, or the selection for an unstarted draft. */
     codexPlanMode: boolean | null;
     codexhostResumableTurnId: string | null;
+    compacting: boolean;
   }
 }
 
@@ -101,7 +102,21 @@ export type {
 } from "./contract/request-inspection.ts";
 export { inspectRequestPrompt } from "./contract/request-inspection.ts";
 export type { SystemPromptState, SystemPromptInspector } from "./contract/system-prompt.ts";
-export type { ConversationStoreState, ConversationViewRequest, ViewTab } from "./contract/views.ts";
+export type {
+  ConversationMessageRevealRequest,
+  ConversationStoreState,
+  ConversationViewRequest,
+  ViewTab,
+} from "./contract/views.ts";
+export {
+  forwardConversationWheel,
+  resolveConversationScrollport,
+  useConversationScrollHost,
+} from "./skeleton/conversation-scrollport.ts";
+export type {
+  ConversationHostGeometry,
+  ConversationScrollHostHandle,
+} from "./skeleton/conversation-scrollport.ts";
 
 export { ConversationNodeAssembler } from "./conversation/assembler.ts";
 export type {
@@ -152,9 +167,9 @@ export type {
   ConvViewProps,
   EmptyWorkspaceOwnerProps,
   HeroAgentPresetOwnerProps,
-  HeroBrandMarkOwnerProps,
   InputControlOwnerProps,
   InputZone,
+  HistoricalImageLease,
   MessageImageLoader,
   MessageImageSource,
   MessageImagesOwnerProps,
@@ -202,5 +217,12 @@ declare module "@deepseek-ai/cordis" {
     conversation: import("./service.ts").IConversation;
     /** Target-neutral Conversation registries and per-Session assembly. */
     uiConversation: import("./conversation/assembly.ts").UiConversation;
+    /** Restore a rewound prompt back into the session's main composer and focus it. */
+    chatComposerRestore: {
+      restoreRewoundPrompt(
+        sessionId: import("@deepseek-ai/dsh-session/types").SessionId,
+        input: { readonly text: string; readonly rpcId?: string },
+      ): void;
+    };
   }
 }

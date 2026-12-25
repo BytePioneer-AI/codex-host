@@ -632,6 +632,8 @@
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .mobileIndexClose::after,
@@ -809,7 +811,7 @@
     grid-column: 3;
     justify-self: end;
     margin-left: 0;
-    padding-right: 40px;
+    padding-right: 48px;
   }
 
   .close {

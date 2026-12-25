@@ -1564,6 +1564,9 @@ extension SessionWebViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if self.webView === webView {
+            clearPendingRelayEvents()
+        }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
             return

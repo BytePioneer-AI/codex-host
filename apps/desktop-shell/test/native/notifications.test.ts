@@ -4,9 +4,11 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type {
-  NotificationClickPayload,
-  NotificationPermissionState,
+import {
+  BUILTIN_NOTIFICATION_SOUNDS,
+  type NotificationClickPayload,
+  type NotificationPermissionState,
+  type NotificationSoundConfig,
 } from "../../src/shared/contracts.js";
 import {
   createMacosBridge,
@@ -16,6 +18,13 @@ import {
   normalizeNativePermission,
   type MacosBridgeBinding,
 } from "../../src/main/native/macos-bridge.js";
+import {
+  buildSoundPlaybackCommands,
+  ensureBuiltinSoundFile,
+  synthesizeBuiltinSoundWav,
+  validateCustomSoundFile,
+  type NotificationSoundPlayer,
+} from "../../src/main/native/notification-sound.js";
 import {
   NOTIFICATIONS_FILE,
   NotificationState,
@@ -93,18 +102,57 @@ describe("notification persistence", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it("persists atomically with 0600 and tolerates legacy or corrupt records", async () => {
-    expect(loadNotificationRecord(dir)).toEqual({ enabled: false, mode: "banner" });
-    const saved = await persistNotificationRecord(dir, { enabled: true, mode: "both" });
+    expect(loadNotificationRecord(dir)).toEqual({
+      enabled: false,
+      mode: "banner",
+      sound: "system",
+      soundVolume: 70,
+      customSoundPath: null,
+    });
+    const saved = await persistNotificationRecord(dir, {
+      enabled: true,
+      mode: "both",
+      sound: "chime",
+      soundVolume: 45,
+      customSoundPath: "/tmp/alert.wav",
+    });
     expect(saved).toBe(path.join(dir, NOTIFICATIONS_FILE));
     if (process.platform !== "win32") expect(statSync(saved).mode & 0o777).toBe(0o600);
-    expect(loadNotificationRecord(dir)).toEqual({ enabled: true, mode: "both" });
+    expect(loadNotificationRecord(dir)).toEqual({
+      enabled: true,
+      mode: "both",
+      sound: "chime",
+      soundVolume: 45,
+      customSoundPath: "/tmp/alert.wav",
+    });
 
     writeFileSync(saved, '{"enabled":true}');
-    expect(loadNotificationRecord(dir)).toEqual({ enabled: true, mode: "banner" });
-    writeFileSync(saved, '{"enabled":true,"mode":"future-mode"}');
-    expect(loadNotificationRecord(dir)).toEqual({ enabled: true, mode: "banner" });
+    expect(loadNotificationRecord(dir)).toEqual({
+      enabled: true,
+      mode: "banner",
+      sound: "system",
+      soundVolume: 70,
+      customSoundPath: null,
+    });
+    writeFileSync(
+      saved,
+      '{"enabled":true,"mode":"future-mode","sound":"unknown","soundVolume":999,"customSoundPath":"relative.wav"}',
+    );
+    expect(loadNotificationRecord(dir)).toEqual({
+      enabled: true,
+      mode: "banner",
+      sound: "system",
+      soundVolume: 100,
+      customSoundPath: null,
+    });
     writeFileSync(saved, "{corrupt");
-    expect(loadNotificationRecord(dir)).toEqual({ enabled: false, mode: "banner" });
+    expect(loadNotificationRecord(dir)).toEqual({
+      enabled: false,
+      mode: "banner",
+      sound: "system",
+      soundVolume: 70,
+      customSoundPath: null,
+    });
   });
 });
 
@@ -144,12 +192,24 @@ describe("notification controller", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const create = (permission: NotificationPermissionState = "granted") => {
+  const create = (
+    permission: NotificationPermissionState = "granted",
+    options: { soundSupported?: boolean; pickedFile?: string | null } = {},
+  ) => {
     const fake = fakePlatform(permission);
     const badges: number[] = [];
     const activations: unknown[] = [];
     const emitted: unknown[] = [];
     const opened: string[] = [];
+    const played: Array<{ config: NotificationSoundConfig; interrupt?: boolean }> = [];
+    const soundPlayer: NotificationSoundPlayer = {
+      supported: options.soundSupported ?? true,
+      play: vi.fn(async (config, opts) => {
+        played.push({ config, ...(opts?.interrupt ? { interrupt: true } : {}) });
+        return config.sound !== "system" && config.sound !== "none" && config.soundVolume > 0;
+      }),
+      dispose: vi.fn(),
+    };
     let clock = 10_000;
     const controller = createNotificationController(
       {
@@ -163,35 +223,95 @@ describe("notification controller", () => {
         openExternal: async (url) => {
           opened.push(url);
         },
+        soundPlayer,
+        pickSoundFile: async () => options.pickedFile ?? null,
         now: () => (clock += 2_000),
       },
     );
     controllers.push(controller);
-    return { controller, fake, badges, activations, emitted, opened };
+    return { controller, fake, badges, activations, emitted, opened, played, soundPlayer };
   };
 
-  it("reports real permission and persists enabled/mode across restarts", async () => {
+  it("reports real permission and persists enabled/mode/sound across restarts", async () => {
     const { controller } = create("prompt");
     expect(await controller.getState()).toEqual({
       enabled: false,
       permission: "prompt",
       mode: "banner",
       badgeSupported: true,
+      soundSupported: true,
+      sound: "system",
+      soundVolume: 70,
+      customSoundPath: null,
     });
     await controller.setEnabled(true);
     expect(await controller.setMode("bogus" as never)).toBe("banner");
     expect(await controller.setMode("both")).toBe("both");
+    expect(await controller.setSound({ sound: "chime", soundVolume: 40 })).toEqual({
+      sound: "chime",
+      soundVolume: 40,
+      customSoundPath: null,
+    });
     await controller.whenPersisted();
     expect(JSON.parse(readFileSync(path.join(dir, NOTIFICATIONS_FILE), "utf8"))).toEqual({
       enabled: true,
       mode: "both",
+      sound: "chime",
+      soundVolume: 40,
+      customSoundPath: null,
     });
     const restarted = create("denied").controller;
     expect(await restarted.getState()).toMatchObject({
       enabled: true,
       mode: "both",
       permission: "denied",
+      sound: "chime",
+      soundVolume: 40,
+      customSoundPath: null,
     });
+  });
+
+  it("silences the OS banner and plays media audio for built-in or silent sound settings", async () => {
+    const { controller, fake, played } = create("granted", {
+      pickedFile: "/tmp/custom-chime.wav",
+    });
+    await controller.setEnabled(true);
+
+    // Default "system": OS plays default sound, no media playback.
+    expect(await controller.send({ title: "A", body: "1" })).toBe(true);
+    expect(fake.shown.at(-1)?.silent).toBeUndefined();
+    expect(played).toHaveLength(0);
+
+    // "none": OS banner is silent, no media playback.
+    await controller.setSound({ sound: "none" });
+    expect(await controller.send({ title: "B", body: "2" })).toBe(true);
+    expect(fake.shown.at(-1)?.silent).toBe(true);
+    expect(played).toHaveLength(0);
+
+    // Built-in media sound: OS banner is silent and media player runs at configured volume.
+    await controller.setSound({ sound: "bell", soundVolume: 55 });
+    expect(await controller.send({ title: "C", body: "3" })).toBe(true);
+    expect(fake.shown.at(-1)?.silent).toBe(true);
+    expect(played.at(-1)).toEqual({
+      config: { sound: "bell", soundVolume: 55, customSoundPath: null },
+    });
+
+    // Preview interrupts previous playback and honors overrides.
+    expect(await controller.previewSound({ sound: "ping", soundVolume: 80 })).toBe(true);
+    expect(played.at(-1)).toEqual({
+      config: { sound: "ping", soundVolume: 80, customSoundPath: null },
+      interrupt: true,
+    });
+
+    // Volume 0 keeps banner silent without playing media audio.
+    const beforeZero = played.length;
+    await controller.setSound({ soundVolume: 0 });
+    expect(await controller.send({ title: "D", body: "4" })).toBe(true);
+    expect(fake.shown.at(-1)?.silent).toBe(true);
+    expect(played).toHaveLength(beforeZero);
+
+    // File picker returns sanitized absolute path.
+    expect(await controller.pickSoundFile()).toBe("/tmp/custom-chime.wav");
   });
 
   it("falls back to unsupported when the permission query fails", async () => {
@@ -365,7 +485,58 @@ describe("macOS bridge loader", () => {
       body: "B",
       sessionId: "s",
     });
+    await platform.show({
+      title: "T2",
+      body: "B2",
+      tag: null,
+      sessionId: null,
+      roomId: null,
+      silent: true,
+    });
+    expect(binding.showNotification).toHaveBeenLastCalledWith({
+      title: "T2",
+      body: "B2",
+      silent: true,
+    });
     expect(createOcclusionBridge(bridge).isOccluded(Buffer.alloc(8))).toBe(true);
+  });
+
+  it("synthesizes cached built-in WAV files and builds safe cross-platform playback commands", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "codexhost-sound-"));
+    try {
+      for (const preset of BUILTIN_NOTIFICATION_SOUNDS) {
+        const wav = synthesizeBuiltinSoundWav(preset);
+        expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
+        expect(wav.subarray(8, 12).toString("ascii")).toBe("WAVE");
+        expect(wav.length).toBeGreaterThan(10_000);
+        const cached = ensureBuiltinSoundFile(tmpDir, preset);
+        expect(existsSync(cached)).toBe(true);
+        expect(statSync(cached).size).toBe(wav.length);
+      }
+
+      const customWav = path.join(tmpDir, "ping.wav");
+      writeFileSync(customWav, synthesizeBuiltinSoundWav("ping"));
+      expect(validateCustomSoundFile(customWav, "darwin")).toBe(customWav);
+      expect(validateCustomSoundFile(path.join(tmpDir, "notes.txt"), "darwin")).toBeNull();
+      expect(validateCustomSoundFile("relative/ping.wav", "darwin")).toBeNull();
+
+      expect(buildSoundPlaybackCommands("darwin", "/tmp/a.wav", 40)).toEqual([
+        { file: "/usr/bin/afplay", args: ["-v", "0.400", "/tmp/a.wav"] },
+      ]);
+      const winCmds = buildSoundPlaybackCommands("win32", "C:\\tmp\\a's.wav", 65);
+      expect(winCmds[0]?.file).toBe("powershell.exe");
+      expect(winCmds[0]?.env?.CODEXHOST_SOUND_FILE).toBe("C:\\tmp\\a's.wav");
+      expect(winCmds[0]?.env?.CODEXHOST_SOUND_VOLUME).toBe("0.650");
+      expect(winCmds[0]?.args.join(" ")).not.toContain("a's.wav");
+      expect(buildSoundPlaybackCommands("linux", "/tmp/a.wav", 50).map((c) => c.file)).toEqual([
+        "paplay",
+        "pw-play",
+        "ffplay",
+        "aplay",
+      ]);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   const builtAddon = path.resolve(__dirname, "../../dist/native/codexhost_macos_bridge.node");

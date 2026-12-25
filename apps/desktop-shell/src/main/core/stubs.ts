@@ -1,14 +1,20 @@
-import type {
-  ExtensionWindowManager,
-  NativeDownloadController,
-  NativeNotificationController,
-  NativeOcclusionBridge,
-  NativeSidebarController,
-  NativeSidebarCookieImportController,
-  NativeTrayAndMenuController,
-  NotificationMode,
-  NotificationPermissionState,
-  NotificationStatePayload,
+import {
+  DEFAULT_NOTIFICATION_SOUND,
+  DEFAULT_NOTIFICATION_SOUND_VOLUME,
+  NOTIFICATION_SOUND_PRESETS,
+  type ExtensionWindowManager,
+  type NativeDownloadController,
+  type NativeNotificationController,
+  type NativeOcclusionBridge,
+  type NativeSidebarController,
+  type NativeSidebarCookieImportController,
+  type NativeTrayAndMenuController,
+  type NotificationMode,
+  type NotificationPermissionState,
+  type NotificationSoundConfig,
+  type NotificationSoundPatch,
+  type NotificationSoundPreset,
+  type NotificationStatePayload,
 } from "../../shared/contracts.js";
 
 /**
@@ -93,6 +99,10 @@ export function createFallbackDownloadController(): NativeDownloadController {
 export function createFallbackNotificationController(): NativeNotificationController {
   let enabled = false;
   let mode: NotificationMode = "banner";
+  let sound: NotificationSoundPreset = DEFAULT_NOTIFICATION_SOUND;
+  let soundVolume = DEFAULT_NOTIFICATION_SOUND_VOLUME;
+  let customSoundPath: string | null = null;
+  const presets = new Set<string>(NOTIFICATION_SOUND_PRESETS);
 
   return {
     async getState(): Promise<NotificationStatePayload> {
@@ -101,6 +111,10 @@ export function createFallbackNotificationController(): NativeNotificationContro
         permission: "unsupported",
         mode,
         badgeSupported: false,
+        soundSupported: false,
+        sound,
+        soundVolume,
+        customSoundPath,
       };
     },
     async requestPermission(): Promise<NotificationPermissionState> {
@@ -113,6 +127,20 @@ export function createFallbackNotificationController(): NativeNotificationContro
     async setMode(next: NotificationMode): Promise<NotificationMode> {
       mode = next === "badge" || next === "both" ? next : "banner";
       return mode;
+    },
+    async setSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig> {
+      if (patch.sound !== undefined && presets.has(patch.sound)) sound = patch.sound;
+      if (typeof patch.soundVolume === "number" && Number.isFinite(patch.soundVolume)) {
+        soundVolume = Math.max(0, Math.min(100, Math.round(patch.soundVolume)));
+      }
+      if (patch.customSoundPath !== undefined) customSoundPath = patch.customSoundPath;
+      return { sound, soundVolume, customSoundPath };
+    },
+    async previewSound(): Promise<boolean> {
+      return false;
+    },
+    async pickSoundFile(): Promise<string | null> {
+      return null;
     },
     async setBadgeCount(): Promise<boolean> {
       return false;

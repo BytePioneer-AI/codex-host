@@ -4,9 +4,13 @@ import {
   enableNotifications,
   ensureServiceWorker,
   isIosBrowserTab,
+  notificationSoundConfig,
   notificationState,
+  pickNotificationSoundFile,
+  previewNotificationSound,
   resubmitNotifications,
   sendTestNotification,
+  setNotificationSound,
   shouldDeliverShellNotification,
   vapidKeysMatch,
 } from "../src/client/notifications.ts";
@@ -32,6 +36,7 @@ function fakeBrowserWindow(overrides: Record<string, unknown> = {}): Window {
 
 function fakeShellBridge(initial: Partial<ShellNotificationState> = {}) {
   let state: ShellNotificationState = {
+    ...initial,
     enabled: initial.enabled ?? false,
     permission: initial.permission ?? "prompt",
   };
@@ -153,6 +158,45 @@ describe("native shell notification driver", () => {
 
     expect(await disableNotifications(win)).toBe("off");
     expect(bridge.setEnabled).toHaveBeenLastCalledWith(false);
+  });
+
+  it("reads and updates desktop notification sound settings and degrades cleanly on older shells", async () => {
+    const legacy = fakeShellBridge({ enabled: true, permission: "granted" });
+    const legacyWin = fakeBrowserWindow({ __codexhostNotifications: legacy.bridge });
+    expect(await notificationSoundConfig(legacyWin)).toBeUndefined();
+    expect(await previewNotificationSound(undefined, legacyWin)).toBe(false);
+    expect(await pickNotificationSoundFile(legacyWin)).toBeNull();
+
+    const modern = fakeShellBridge({
+      enabled: true,
+      permission: "granted",
+      soundSupported: true,
+      sound: "chime",
+      soundVolume: 55,
+      customSoundPath: "/tmp/ping.wav",
+    });
+    modern.bridge.setSound = vi.fn(async (patch) => ({
+      sound: patch.sound ?? "chime",
+      soundVolume: patch.soundVolume ?? 55,
+      customSoundPath:
+        patch.customSoundPath !== undefined ? patch.customSoundPath : "/tmp/ping.wav",
+    }));
+    modern.bridge.previewSound = vi.fn(async () => true);
+    modern.bridge.pickSoundFile = vi.fn(async () => "/tmp/custom.mp3");
+    const modernWin = fakeBrowserWindow({ __codexhostNotifications: modern.bridge });
+
+    expect(await notificationSoundConfig(modernWin)).toEqual({
+      sound: "chime",
+      soundVolume: 55,
+      customSoundPath: "/tmp/ping.wav",
+    });
+    expect(await setNotificationSound({ sound: "bell", soundVolume: 80 }, modernWin)).toEqual({
+      sound: "bell",
+      soundVolume: 80,
+      customSoundPath: "/tmp/ping.wav",
+    });
+    expect(await previewNotificationSound({ sound: "bell" }, modernWin)).toBe(true);
+    expect(await pickNotificationSoundFile(modernWin)).toBe("/tmp/custom.mp3");
   });
 
   it("suppresses native shell notifications only when focused on the same active session", () => {

@@ -11,6 +11,7 @@ import {
   type NativeTrayAndMenuController,
   type NotificationMode,
   type NotificationSendPayload,
+  type NotificationSoundPatch,
   type SidebarBrowserBounds,
   type SidebarBrowserNavAction,
   type ZoomStatePayload,
@@ -437,6 +438,11 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       );
       return result;
     },
+    notificationSetSound: async (patch: NotificationSoundPatch) =>
+      ctx.notifications.setSound(patch),
+    notificationPreviewSound: async (override?: NotificationSoundPatch) =>
+      ctx.notifications.previewSound(override),
+    notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
     notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
     notificationOpenSettings: () => ctx.notifications.openSettings(),

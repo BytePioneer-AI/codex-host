@@ -1,4 +1,5 @@
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
+import { installNotificationBridge } from "./notification-bridge.js";
 
 export interface MainWorldShellEvent {
   type: string;
@@ -37,6 +38,7 @@ export function installMainWorldBridge(
   doc: Document,
   transport: PreloadBridgeTransport,
   config: PreloadBootstrapConfig,
+  installNotifications: typeof installNotificationBridge = installNotificationBridge,
 ): void {
   if (win.top !== win) return;
 
@@ -525,103 +527,7 @@ export function installMainWorldBridge(
         }
       };
 
-      const notificationClickListeners = new Set<(payload: Record<string, string>) => void>();
-      let pendingNotificationClick: Record<string, string> | null = null;
-      const normalizePermission = (v: unknown) =>
-        v === "granted" || v === "denied" || v === "prompt" || v === "unsupported"
-          ? v
-          : "unsupported";
-      const normalizeMode = (v: unknown) => (v === "badge" || v === "both" ? v : "banner");
-
-      const dispatchNotificationClick = (payload: unknown) => {
-        const normalized: Record<string, string> = {};
-        if (payload && typeof payload === "object") {
-          const p = payload as { sessionId?: unknown; roomId?: unknown };
-          if (typeof p.sessionId === "string" && p.sessionId.length > 0)
-            normalized.sessionId = p.sessionId;
-          if (typeof p.roomId === "string" && p.roomId.length > 0) normalized.roomId = p.roomId;
-        }
-        try {
-          win.dispatchEvent(
-            new win.CustomEvent("codexhost://notification-click", { detail: normalized }),
-          );
-        } catch {}
-        if (notificationClickListeners.size === 0) {
-          pendingNotificationClick = normalized;
-          return;
-        }
-        for (const listener of [...notificationClickListeners]) {
-          try {
-            listener(normalized);
-          } catch {}
-        }
-      };
-
-      win.__codexhostDispatchNotificationClick = dispatchNotificationClick;
-      const takeNotificationClick = async () => {
-        if (notificationClickListeners.size === 0) return;
-        try {
-          const payload = await invoke("notification_take_click");
-          if (payload) dispatchNotificationClick(payload);
-        } catch {}
-      };
-      win.__codexhostTakeNotificationClick = takeNotificationClick;
-      win.__codexhostNotifications = Object.freeze({
-        getState: async () => {
-          const raw = (await invoke("notification_get_state")) as Record<string, unknown> | null;
-          return {
-            enabled: Boolean(raw?.enabled),
-            permission: normalizePermission(raw?.permission),
-            mode: normalizeMode(raw?.mode),
-            badgeSupported: raw?.badgeSupported === true,
-          };
-        },
-        requestPermission: async () =>
-          normalizePermission(await invoke("notification_request_permission")),
-        setEnabled: async (enabled: boolean) =>
-          Boolean(await invoke("notification_set_enabled", { enabled: Boolean(enabled) })),
-        setMode: async (mode: string) =>
-          normalizeMode(await invoke("notification_set_mode", { mode: normalizeMode(mode) })),
-        setBadgeCount: async (count: number) => {
-          const value = Math.floor(Number(count));
-          return Boolean(
-            await invoke("notification_set_badge_count", {
-              count: Number.isFinite(value) && value > 0 ? value : 0,
-            }),
-          );
-        },
-        send: async (payload: Record<string, unknown>) =>
-          Boolean(
-            await invoke("notification_send", {
-              payload: {
-                title: String(payload?.title ?? ""),
-                body: String(payload?.body ?? ""),
-                tag: typeof payload?.tag === "string" ? payload.tag : null,
-                sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
-                roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
-                kind: typeof payload?.kind === "string" ? payload.kind : null,
-              },
-            }),
-          ),
-        onClick: (listener: (payload: Record<string, string>) => void) => {
-          if (typeof listener !== "function") return () => {};
-          notificationClickListeners.add(listener);
-          void takeNotificationClick();
-          if (pendingNotificationClick !== null) {
-            const queued = pendingNotificationClick;
-            pendingNotificationClick = null;
-            try {
-              listener(queued);
-            } catch {}
-          }
-          return () => {
-            notificationClickListeners.delete(listener);
-          };
-        },
-        openSystemSettings: async () => {
-          await invoke("notification_open_settings");
-        },
-      });
+      installNotifications(win, invoke);
 
       win.__codexhostCodexDesktop = Object.freeze({
         isInstalled: async () => Boolean(await invoke("codex_desktop_installed")),
@@ -1493,7 +1399,8 @@ export function buildMainWorldBootstrapScript(
     if (!claimer || typeof claimer.claim !== "function") return;
     const transport = claimer.claim(${tokenJson});
     if (!transport) return;
+    const installNotifications = ${installNotificationBridge.toString()};
     const install = ${installMainWorldBridge.toString()};
-    install(window, document, transport, ${configJson});
+    install(window, document, transport, ${configJson}, installNotifications);
   })();`;
 }

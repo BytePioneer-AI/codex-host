@@ -1,11 +1,15 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 
 import {
+  NOTIFICATION_SOUND_PRESETS,
   SHELL_IPC_COMMANDS,
   type DownloadStartParams,
   type MenuBarIconStatePayload,
   type NotificationMode,
   type NotificationSendPayload,
+  type NotificationSoundConfig,
+  type NotificationSoundPatch,
+  type NotificationSoundPreset,
   type ShellIpcCommand,
   type SidebarBrowserBounds,
   type SidebarBrowserCookieOffer,
@@ -81,6 +85,9 @@ export interface ShellIpcHandlers {
   notificationRequestPermission(): Promise<unknown>;
   notificationSetEnabled(enabled: boolean): Promise<boolean>;
   notificationSetMode(mode: NotificationMode): Promise<NotificationMode>;
+  notificationSetSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig>;
+  notificationPreviewSound(override?: NotificationSoundPatch): Promise<boolean>;
+  notificationPickSoundFile(): Promise<string | null>;
   notificationSetBadgeCount(count: number): Promise<boolean>;
   notificationSend(payload: NotificationSendPayload): Promise<boolean>;
   notificationOpenSettings(): Promise<void>;
@@ -139,6 +146,32 @@ function parseNotificationMode(raw: unknown): NotificationMode {
     return raw;
   }
   throw new Error(`Unsupported notification mode: ${String(raw)}`);
+}
+
+const NOTIFICATION_SOUND_SET = new Set<string>(NOTIFICATION_SOUND_PRESETS);
+
+function parseNotificationSoundPatch(raw: unknown): NotificationSoundPatch {
+  const obj = asRecord(raw);
+  const patch: NotificationSoundPatch = {};
+  if (obj.sound !== undefined) {
+    if (typeof obj.sound !== "string" || !NOTIFICATION_SOUND_SET.has(obj.sound)) {
+      throw new Error(`Unsupported notification sound: ${String(obj.sound)}`);
+    }
+    patch.sound = obj.sound as NotificationSoundPreset;
+  }
+  if (obj.soundVolume !== undefined) {
+    if (typeof obj.soundVolume !== "number" || !Number.isFinite(obj.soundVolume)) {
+      throw new Error("Invalid notification sound volume");
+    }
+    patch.soundVolume = Math.max(0, Math.min(100, Math.round(obj.soundVolume)));
+  }
+  if (obj.customSoundPath !== undefined) {
+    if (obj.customSoundPath !== null && typeof obj.customSoundPath !== "string") {
+      throw new Error("Invalid custom notification sound path");
+    }
+    patch.customSoundPath = obj.customSoundPath;
+  }
+  return patch;
 }
 
 const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
@@ -353,6 +386,20 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.notificationSetEnabled(Boolean(args.enabled));
       case "notification_set_mode":
         return handlers.notificationSetMode(parseNotificationMode(args.mode));
+      case "notification_set_sound":
+        return handlers.notificationSetSound(parseNotificationSoundPatch(args.patch ?? args));
+      case "notification_preview_sound":
+        return handlers.notificationPreviewSound(
+          args.patch !== undefined
+            ? parseNotificationSoundPatch(args.patch)
+            : args.sound !== undefined ||
+                args.soundVolume !== undefined ||
+                args.customSoundPath !== undefined
+              ? parseNotificationSoundPatch(args)
+              : undefined,
+        );
+      case "notification_pick_sound_file":
+        return handlers.notificationPickSoundFile();
       case "notification_set_badge_count":
         return handlers.notificationSetBadgeCount(Number(args.count));
       case "notification_send":

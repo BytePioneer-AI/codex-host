@@ -95,6 +95,7 @@ export class InputHub implements SessionInputResolver {
   private readonly shells = new WeakMap<SessionBinding, SessionInputShell>();
   private readonly cancelledRecovery = new CancelledPromptRecovery();
   private readonly pendingCancelledRestores = new Map<SessionId, PendingCancelledRestore>();
+  private readonly replacementTargets = new Map<DraftAttachmentId, SessionId>();
 
   /**
    * @param ctx - client root context (services resolved lazily per call — boot order stays free).
@@ -207,22 +208,25 @@ export class InputHub implements SessionInputResolver {
    * Hand off any unsent composer draft (editor document, selection, inline
    * references, draft attachments, response annotations, or persisted storage)
    * when a temporary draft session binds to its canonical Host thread.
+   * @returns true when the handoff completed (or no source draft existed);
+   *   false when refused by a busy/non-empty target or failed persistence,
+   *   leaving the source draft untouched.
    */
-  handoffDraft(sourceId: SessionId, targetId: SessionId): void {
-    if (sourceId === targetId) return;
+  handoffDraft(sourceId: SessionId, targetId: SessionId): boolean {
+    if (sourceId === targetId) return false;
     const sessions = this.sessions();
     const sourceBinding = sessions.binding(sourceId);
     const sourceShell = sourceBinding === undefined ? undefined : this.shells.get(sourceBinding);
     if (sourceShell !== undefined && !sourceShell.isDisposed) {
       sourceShell.editor.flush();
       const phase = sourceShell.snapshot.phase;
-      if (phase === "adjudicating" || phase === "submitting") return;
+      if (phase === "adjudicating" || phase === "submitting") return false;
       const hasEditor = !sourceShell.isEmptyEditor();
       const attachmentIds = [...sourceShell.snapshot.attachmentIds];
       const annotations = [...sourceShell.snapshot.responseAnnotations];
       if (!hasEditor && attachmentIds.length === 0 && annotations.length === 0) {
         clearConversationDraft(sourceId);
-        return;
+        return true;
       }
       const targetBinding = sessions.binding(targetId);
       if (targetBinding !== undefined) {
@@ -233,9 +237,31 @@ export class InputHub implements SessionInputResolver {
           targetShell.snapshot.phase === "submitting" ||
           !targetShell.isEmptyDraft()
         ) {
-          return;
+          return false;
         }
-        if (attachmentIds.length > 0 && targetShell.addAttachments(attachmentIds)) {
+        if (hasEditor && !targetShell.adoptEditorFrom(sourceShell)) {
+          return false;
+        }
+        if (attachmentIds.length > 0) {
+          const replacingAttachmentIds = sourceShell.snapshot.replacingAttachmentIds;
+          const failedReplacementAttachments = sourceShell.snapshot.failedReplacementAttachments;
+          if (
+            !targetShell.addAttachments(attachmentIds, {
+              ...(replacingAttachmentIds === undefined
+                ? {}
+                : { replacing: replacingAttachmentIds }),
+              ...(failedReplacementAttachments === undefined
+                ? {}
+                : { failed: failedReplacementAttachments }),
+            })
+          ) {
+            return false;
+          }
+          if (replacingAttachmentIds !== undefined) {
+            for (const id of replacingAttachmentIds) {
+              this.replacementTargets.set(id, targetId);
+            }
+          }
           this.conversation().rebindDraftFiles(targetId, attachmentIds);
           for (const id of attachmentIds) sourceShell.removeAttachment(id);
         }
@@ -243,50 +269,82 @@ export class InputHub implements SessionInputResolver {
           targetShell.addResponseAnnotations(annotations);
           sourceShell.clearResponseAnnotations();
         }
-        if (hasEditor) {
-          targetShell.adoptEditorFrom(sourceShell);
-        }
         targetShell.persistCurrentDraft();
         sourceShell.clearTransferredDraft();
         clearConversationDraft(sourceId);
-        return;
+        return true;
       }
       const existingTarget = readConversationDraft(targetId);
-      if (existingTarget.text === "" && existingTarget.references.length === 0) {
-        const snapshot = sourceShell.draftSnapshot;
-        if (snapshot.text !== "" || snapshot.references.length > 0) {
-          writeConversationDraft(targetId, snapshot);
-        }
+      if (existingTarget.text !== "" || existingTarget.references.length > 0) {
+        return false;
+      }
+      const snapshot = sourceShell.draftSnapshot;
+      if (snapshot.text === "" && snapshot.references.length === 0) {
+        return false;
+      }
+      if (!writeConversationDraft(targetId, snapshot)) {
+        return false;
       }
       sourceShell.clearTransferredDraft();
       clearConversationDraft(sourceId);
-      return;
+      return true;
     }
 
     const stored = readConversationDraft(sourceId);
     if (stored.text === "" && stored.references.length === 0) {
       clearConversationDraft(sourceId);
-      return;
+      return true;
     }
     const targetBinding = sessions.binding(targetId);
     if (targetBinding !== undefined) {
       const targetShell = this.shellFor(targetBinding);
       if (
-        !targetShell.isDisposed &&
-        targetShell.snapshot.phase !== "adjudicating" &&
-        targetShell.snapshot.phase !== "submitting" &&
-        targetShell.isEmptyDraft()
+        targetShell.isDisposed ||
+        targetShell.snapshot.phase === "adjudicating" ||
+        targetShell.snapshot.phase === "submitting" ||
+        !targetShell.isEmptyDraft()
       ) {
-        targetShell.setDraft(stored);
-        targetShell.persistCurrentDraft();
+        return false;
       }
-    } else {
-      const existingTarget = readConversationDraft(targetId);
-      if (existingTarget.text === "" && existingTarget.references.length === 0) {
-        writeConversationDraft(targetId, stored);
-      }
+      targetShell.setDraft(stored);
+      targetShell.persistCurrentDraft();
+      clearConversationDraft(sourceId);
+      return true;
+    }
+    const existingTarget = readConversationDraft(targetId);
+    if (existingTarget.text !== "" || existingTarget.references.length > 0) {
+      return false;
+    }
+    if (!writeConversationDraft(targetId, stored)) {
+      return false;
     }
     clearConversationDraft(sourceId);
+    return true;
+  }
+
+  /**
+   * Resolve the live session and shell currently owning an in-flight attachment
+   * replacement, following any draft -> canonical handoff that occurred mid-upload.
+   */
+  resolveAttachmentReplacementTarget(
+    initialSessionId: SessionId,
+    initialShell: SessionInputShell,
+    attachmentId: DraftAttachmentId,
+  ): { readonly sessionId: SessionId; readonly shell: SessionInputShell | undefined } {
+    const redirectedId = this.replacementTargets.get(attachmentId);
+    if (redirectedId === undefined || redirectedId === initialSessionId) {
+      return { sessionId: initialSessionId, shell: initialShell };
+    }
+    const binding = this.sessions().binding(redirectedId);
+    return {
+      sessionId: redirectedId,
+      shell: binding === undefined ? undefined : this.shells.get(binding),
+    };
+  }
+
+  /** Release tracking for a settled in-flight attachment replacement. */
+  clearAttachmentReplacementTarget(attachmentId: DraftAttachmentId): void {
+    this.replacementTargets.delete(attachmentId);
   }
 
   /**
@@ -517,6 +575,7 @@ export class InputHub implements SessionInputResolver {
     for (const [sessionId] of [...this.pendingCancelledRestores.entries()]) {
       this.clearPendingCancelledRestore(sessionId);
     }
+    this.replacementTargets.clear();
     this.cancelledRecovery.dispose();
   }
 

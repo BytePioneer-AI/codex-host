@@ -228,6 +228,15 @@ export class SplitPaneController {
     this.focusPane(target.id);
   }
 
+  /** Whether `sessionId` currently occupies a pane in an active multi-pane split layout. */
+  hasSplitSession(sessionId: SessionId): boolean {
+    return (
+      !this.closed &&
+      this.state.panes.length > 1 &&
+      this.state.panes.some((pane) => pane.sessionId === sessionId)
+    );
+  }
+
   /** Replace a bound draft session id in any open split pane without losing pane layout. */
   replaceSession(sourceId: SessionId, targetId: SessionId): boolean {
     if (this.closed || sourceId === targetId || this.state.panes.length <= 1) return false;

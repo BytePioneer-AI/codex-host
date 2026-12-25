@@ -124,6 +124,7 @@ function setupHubHarness() {
   return {
     root,
     hub,
+    conversation,
     mountBinding,
     unmountBinding,
     setInputTriggers: (controller: InputTriggerController | undefined) => {
@@ -318,6 +319,7 @@ describe("InputHub.handoffDraft across draft session binding", () => {
 
       harness.hub.handoffDraft(DRAFT_ID, THREAD_ID);
       expect(targetShell.snapshot.draft).toBe("already typed on target");
+      expect(sourceShell.snapshot.draft).toBe("from draft");
 
       // Busy slash adjudication on source must not have its draft cleared out mid-flight.
       const pendingAdjudication = new Promise<undefined>(() => {});
@@ -336,9 +338,134 @@ describe("InputHub.handoffDraft across draft session binding", () => {
       sourceShell.submit("queue");
       expect(sourceShell.snapshot.phase).toBe("adjudicating");
 
-      harness.hub.handoffDraft(DRAFT_ID, THREAD_ID);
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
       expect(targetShell.snapshot.draft).toBe("");
       expect(sourceShell.snapshot.draft).toBe("/plan check");
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("preserves source draft when target rejects or localStorage write fails", async () => {
+    const store = initStorage();
+    const harness = setupHubHarness();
+    try {
+      // 1. Live source -> unmounted target that already has persisted text.
+      const draftEntry = harness.mountBinding(DRAFT_ID);
+      const sourceShell = harness.hub.shellFor(draftEntry.binding);
+      sourceShell.setDraft("live source draft");
+      sourceShell.persistCurrentDraft();
+      writeConversationDraft(THREAD_ID, { text: "existing target draft", references: [] });
+
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(sourceShell.snapshot.draft).toBe("live source draft");
+      expect(readConversationDraft(DRAFT_ID).text).toBe("live source draft");
+      expect(readConversationDraft(THREAD_ID).text).toBe("existing target draft");
+
+      // 2. Live source -> unmounted empty target when storage write fails (e.g., QuotaExceededError).
+      store.removeItem(`dsh.conversation.${THREAD_ID}`);
+      const failingStorage: Storage = {
+        ...store,
+        get length() {
+          return store.length;
+        },
+        key: (index) => store.key(index),
+        getItem: (key) => store.getItem(key),
+        removeItem: (key) => store.removeItem(key),
+        clear: () => store.clear(),
+        setItem: () => {
+          throw new Error("QuotaExceededError");
+        },
+      };
+      vi.stubGlobal("localStorage", failingStorage);
+
+      expect(writeConversationDraft(THREAD_ID, { text: "probe", references: [] })).toBe(false);
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(sourceShell.snapshot.draft).toBe("live source draft");
+      expect(store.getItem(`dsh.conversation.${DRAFT_ID}`)).not.toBeNull();
+
+      // 3. Stored-only source -> unmounted empty target when storage write fails.
+      await harness.unmountBinding(DRAFT_ID);
+      vi.stubGlobal("localStorage", store);
+      expect(
+        writeConversationDraft(DRAFT_ID, { text: "stored source draft", references: [] }),
+      ).toBe(true);
+      vi.stubGlobal("localStorage", failingStorage);
+
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(readConversationDraft(DRAFT_ID).text).toBe("stored source draft");
+
+      // 4. Stored-only source -> mounted target that already has content.
+      vi.stubGlobal("localStorage", store);
+      const threadEntry = harness.mountBinding(THREAD_ID);
+      const targetShell = harness.hub.shellFor(threadEntry.binding);
+      targetShell.setDraft("target already occupied");
+
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(readConversationDraft(DRAFT_ID).text).toBe("stored source draft");
+      expect(targetShell.snapshot.draft).toBe("target already occupied");
+
+      // 5. Live source holding only an attachment cannot persist to an unmounted target.
+      await harness.unmountBinding(THREAD_ID);
+      store.removeItem(`dsh.conversation.${THREAD_ID}`);
+      const attDraftEntry = harness.mountBinding(DRAFT_ID);
+      const attSourceShell = harness.hub.shellFor(attDraftEntry.binding);
+      const onlyAtt = "att-only-1" as DraftAttachmentId;
+      attSourceShell.setDraft("");
+      expect(attSourceShell.addAttachments([onlyAtt])).toBe(true);
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(attSourceShell.snapshot.attachmentIds).toEqual([onlyAtt]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("preserves in-flight and failed attachment replacement states across draft handoff", async () => {
+    initStorage();
+    const harness = setupHubHarness();
+    try {
+      const draftEntry = harness.mountBinding(DRAFT_ID);
+      const threadEntry = harness.mountBinding(THREAD_ID);
+      const sourceShell = harness.hub.shellFor(draftEntry.binding);
+      const targetShell = harness.hub.shellFor(threadEntry.binding);
+
+      const inFlightId = "att-img-replacing" as DraftAttachmentId;
+      const failedId = "att-img-failed" as DraftAttachmentId;
+      const replacedId = "att-img-replaced" as DraftAttachmentId;
+      expect(sourceShell.addAttachments([inFlightId, failedId])).toBe(true);
+      expect(sourceShell.beginAttachmentReplacement(inFlightId)).toBe(true);
+      expect(sourceShell.beginAttachmentReplacement(failedId)).toBe(true);
+      expect(sourceShell.finishAttachmentReplacement(failedId, null, "upload failed")).toBe(false);
+
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(true);
+
+      // Both in-flight and failed replacement guards must survive on targetShell.
+      expect(targetShell.snapshot.attachmentIds).toEqual([inFlightId, failedId]);
+      expect(targetShell.snapshot.replacingAttachmentIds).toEqual([inFlightId]);
+      expect(targetShell.snapshot.failedReplacementAttachments).toEqual({
+        [failedId]: "upload failed",
+      });
+
+      // Submitting must stay blocked while replacement is in-flight or failed.
+      targetShell.submit("queue");
+      expect(harness.conversation.sendSession).not.toHaveBeenCalled();
+
+      // In-flight replacement callback resolves to targetShell and commits cleanly.
+      const owner = harness.hub.resolveAttachmentReplacementTarget(
+        DRAFT_ID,
+        sourceShell,
+        inFlightId,
+      );
+      expect(owner.sessionId).toBe(THREAD_ID);
+      expect(owner.shell).toBe(targetShell);
+      expect(owner.shell?.finishAttachmentReplacement(inFlightId, replacedId)).toBe(true);
+      harness.hub.clearAttachmentReplacementTarget(inFlightId);
+
+      expect(targetShell.snapshot.attachmentIds).toEqual([replacedId, failedId]);
+      expect(targetShell.snapshot.replacingAttachmentIds).toBeUndefined();
+      // Failed replacement on failedId still blocks submission until removed/retried.
+      targetShell.submit("queue");
+      expect(harness.conversation.sendSession).not.toHaveBeenCalled();
     } finally {
       await harness.dispose();
     }

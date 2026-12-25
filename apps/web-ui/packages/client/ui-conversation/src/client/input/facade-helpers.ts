@@ -1,7 +1,53 @@
 /** Pure helpers shared by SessionInputShell without bloating the facade file. */
 import type { SessionEventLikeEntry } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
-import type { DraftResponseAnnotationInput } from "../contract/input.ts";
+import type { DraftAttachmentId, DraftResponseAnnotationInput } from "../contract/input.ts";
+
+/** Attachment replacement reservation and failure states transferred across draft binding. */
+export interface AttachmentReplacementTransfer {
+  readonly replacing?: readonly DraftAttachmentId[] | undefined;
+  readonly failed?: Readonly<Record<string, string>> | undefined;
+}
+
+/** Apply transferred replacement reservations and failure blocks scoped to newly added ids. */
+export function applyAttachmentReplacementState(
+  ids: readonly DraftAttachmentId[],
+  state: AttachmentReplacementTransfer | undefined,
+  replacing: Set<DraftAttachmentId>,
+  failed: Map<DraftAttachmentId, string>,
+): void {
+  if (state === undefined) return;
+  const added = new Set(ids);
+  for (const id of state.replacing ?? []) {
+    if (added.has(id)) replacing.add(id);
+  }
+  for (const [id, reason] of Object.entries(state.failed ?? {})) {
+    const attachmentId = id as DraftAttachmentId;
+    if (added.has(attachmentId)) failed.set(attachmentId, reason);
+  }
+}
+
+/** Drop replacement reservations and failure entries whose attachment ids are no longer live. */
+export function pruneAttachmentReplacementState(
+  keep: ReadonlySet<DraftAttachmentId>,
+  replacing: Set<DraftAttachmentId>,
+  failed: Map<DraftAttachmentId, string>,
+): boolean {
+  let changed = false;
+  for (const id of [...replacing]) {
+    if (!keep.has(id)) {
+      replacing.delete(id);
+      changed = true;
+    }
+  }
+  for (const id of [...failed.keys()]) {
+    if (!keep.has(id)) {
+      failed.delete(id);
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 /** Clone a response annotation input with trimmed quoted text and optional metadata preserved. */
 export function copyAnnotationInput(

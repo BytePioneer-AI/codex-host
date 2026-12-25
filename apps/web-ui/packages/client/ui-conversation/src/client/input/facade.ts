@@ -66,7 +66,14 @@ import {
   composeAnnotatedMessage,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
-import { copyAnnotationInput, loadedPrompts, type LoadedPrompt } from "./facade-helpers.ts";
+import {
+  applyAttachmentReplacementState,
+  copyAnnotationInput,
+  loadedPrompts,
+  pruneAttachmentReplacementState,
+  type AttachmentReplacementTransfer,
+  type LoadedPrompt,
+} from "./facade-helpers.ts";
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -621,7 +628,10 @@ export class SessionInputShell implements SessionInput {
   }
 
   /** Append ordered attachment ids unless the shell is disposed or an admission transaction is locked. */
-  addAttachments(ids: readonly DraftAttachmentId[]): boolean {
+  addAttachments(
+    ids: readonly DraftAttachmentId[],
+    replacementState?: AttachmentReplacementTransfer,
+  ): boolean {
     if (
       this.disposed ||
       this.snapshot.phase === "adjudicating" ||
@@ -630,6 +640,12 @@ export class SessionInputShell implements SessionInput {
       return false;
     if (ids.length === 0) return true;
     this.attachmentIds = [...this.attachmentIds, ...ids];
+    applyAttachmentReplacementState(
+      ids,
+      replacementState,
+      this.replacingAttachments,
+      this.failedReplacementAttachments,
+    );
     this.publish();
     return true;
   }
@@ -731,19 +747,11 @@ export class SessionInputShell implements SessionInput {
   pruneAttachments(available: readonly DraftAttachmentId[]): void {
     const keep = new Set(available);
     const next = this.attachmentIds.filter((id) => keep.has(id));
-    let replacingChanged = false;
-    for (const id of [...this.replacingAttachments]) {
-      if (!keep.has(id)) {
-        this.replacingAttachments.delete(id);
-        replacingChanged = true;
-      }
-    }
-    for (const id of [...this.failedReplacementAttachments.keys()]) {
-      if (!keep.has(id)) {
-        this.failedReplacementAttachments.delete(id);
-        replacingChanged = true;
-      }
-    }
+    const replacingChanged = pruneAttachmentReplacementState(
+      keep,
+      this.replacingAttachments,
+      this.failedReplacementAttachments,
+    );
     if (next.length === this.attachmentIds.length && !replacingChanged) return;
     this.attachmentIds = next;
     this.publish();

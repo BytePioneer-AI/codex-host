@@ -375,6 +375,7 @@ export async function customizeWindowsElectronBundle({
   iconPath,
   applyRcedit = true,
   rceditImpl,
+  root = repositoryRoot,
 }) {
   const targetDir = path.join(stageDir, "codexhost-shell");
   await rm(targetDir, { recursive: true, force: true });
@@ -413,7 +414,7 @@ export async function customizeWindowsElectronBundle({
   await pruneChromiumLocales(targetDir, { platform: "win32" });
 
   if (applyRcedit) {
-    const runner = rceditImpl ?? (await resolveOptionalRcedit());
+    const runner = rceditImpl ?? (await resolveOptionalRcedit(root));
     if (runner) {
       const numericVersion = runtimeVersion.split("-")[0];
       await runner(newExecutable, {
@@ -434,47 +435,43 @@ export async function customizeWindowsElectronBundle({
   return targetDir;
 }
 
-async function resolveOptionalRcedit() {
-  for (const candidate of [
-    path.join(repositoryRoot, "apps", "desktop-shell", "node_modules", "rcedit"),
-    path.join(repositoryRoot, "node_modules", "rcedit"),
-    "rcedit",
-  ]) {
+export async function resolveElectronHelperModule(specifier, root = repositoryRoot) {
+  const resolvers = [
+    createRequire(path.join(root, "apps", "desktop-shell", "package.json")),
+    createRequire(path.join(root, "package.json")),
+    require,
+  ];
+  for (const resolver of resolvers) {
     try {
-      const mod = await import(
-        candidate.startsWith("/") || /^[A-Za-z]:\\/u.test(candidate)
-          ? pathToFileURL(require.resolve(candidate)).href
-          : candidate
-      );
-      return mod.rcedit ?? mod.default ?? null;
+      const resolved = resolver.resolve(specifier);
+      return await import(pathToFileURL(resolved).href);
     } catch {
       continue;
     }
   }
-  return null;
+  try {
+    return await import(specifier);
+  } catch {
+    return null;
+  }
 }
 
-async function resolveElectronFusesModule() {
-  for (const candidate of [
-    path.join(repositoryRoot, "apps", "desktop-shell", "node_modules", "@electron", "fuses"),
-    path.join(repositoryRoot, "node_modules", "@electron", "fuses"),
-    "@electron/fuses",
-  ]) {
-    try {
-      const resolved = candidate === "@electron/fuses" ? candidate : require.resolve(candidate);
-      return require(resolved);
-    } catch {
-      continue;
-    }
-  }
-  return null;
+async function resolveOptionalRcedit(root = repositoryRoot) {
+  const mod = await resolveElectronHelperModule("rcedit", root);
+  return mod?.rcedit ?? mod?.default ?? null;
+}
+
+async function resolveElectronFusesModule(root = repositoryRoot) {
+  const mod = await resolveElectronHelperModule("@electron/fuses", root);
+  if (!mod) return null;
+  return typeof mod.flipFuses === "function" ? mod : (mod.default ?? mod);
 }
 
 export async function applyElectronFuses(
   targetBinaryOrApp,
-  { fusesModule, skipIfMissing = false } = {},
+  { fusesModule, skipIfMissing = false, root = repositoryRoot } = {},
 ) {
-  const mod = fusesModule ?? (await resolveElectronFusesModule());
+  const mod = fusesModule ?? (await resolveElectronFusesModule(root));
   if (!mod) {
     if (skipIfMissing) return { applied: false };
     throw new Error(
@@ -626,7 +623,7 @@ export async function buildElectronRuntime({
         nativeBridgePath: bridgeFile,
       });
       if (!skipFuses) {
-        await applyElectronFuses(bundlePath, { fusesModule });
+        await applyElectronFuses(bundlePath, { fusesModule, root });
       }
       if (sign) {
         signMacosShellBundle(bundlePath, { signIdentity, execFile });
@@ -640,9 +637,13 @@ export async function buildElectronRuntime({
         iconPath: path.join(root, "apps", "desktop-shell", "icons", "icon.ico"),
         applyRcedit: !skipRcedit,
         rceditImpl,
+        root,
       });
       if (!skipFuses) {
-        await applyElectronFuses(path.join(bundlePath, "codexhost-shell.exe"), { fusesModule });
+        await applyElectronFuses(path.join(bundlePath, "codexhost-shell.exe"), {
+          fusesModule,
+          root,
+        });
       }
     }
 

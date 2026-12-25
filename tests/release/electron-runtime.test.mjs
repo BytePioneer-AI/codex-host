@@ -23,6 +23,7 @@ import {
   buildElectronRuntime,
   parseBuildElectronRuntimeArguments,
   pruneChromiumLocales,
+  resolveElectronHelperModule,
 } from "../../scripts/release/build-electron-runtime.mjs";
 import {
   buildDesktopShellRuntimeManifest,
@@ -642,5 +643,52 @@ describe("Electron runtime skeleton config and builder", () => {
       size: result.manifest.size,
       sha256: result.manifest.sha256,
     });
+  });
+
+  it("resolves ESM-only exports packages (@electron/fuses, rcedit) installed under apps/desktop-shell", async () => {
+    const fakeRoot = await makeTempDir("codexhost-electron-esm-helpers-");
+    const desktopDir = path.join(fakeRoot, "apps", "desktop-shell");
+    await mkdir(path.join(desktopDir, "node_modules", "@electron", "fuses", "dist"), {
+      recursive: true,
+    });
+    await mkdir(path.join(desktopDir, "node_modules", "rcedit", "lib"), { recursive: true });
+    await writeFile(
+      path.join(fakeRoot, "package.json"),
+      JSON.stringify({ name: "fake-root", private: true }),
+    );
+    await writeFile(
+      path.join(desktopDir, "package.json"),
+      JSON.stringify({ name: "fake-desktop-shell", private: true }),
+    );
+    await writeFile(
+      path.join(desktopDir, "node_modules", "@electron", "fuses", "package.json"),
+      JSON.stringify({
+        name: "@electron/fuses",
+        type: "module",
+        exports: "./dist/index.js",
+      }),
+    );
+    await writeFile(
+      path.join(desktopDir, "node_modules", "@electron", "fuses", "dist", "index.js"),
+      "export const flipFuses = async () => {}; export const FuseVersion = { V1: 1 }; export const FuseV1Options = {};\n",
+    );
+    await writeFile(
+      path.join(desktopDir, "node_modules", "rcedit", "package.json"),
+      JSON.stringify({
+        name: "rcedit",
+        type: "module",
+        exports: "./lib/index.js",
+      }),
+    );
+    await writeFile(
+      path.join(desktopDir, "node_modules", "rcedit", "lib", "index.js"),
+      "export const rcedit = async () => 'ok';\n",
+    );
+
+    const fuses = await resolveElectronHelperModule("@electron/fuses", fakeRoot);
+    expect(typeof fuses?.flipFuses).toBe("function");
+    const rceditMod = await resolveElectronHelperModule("rcedit", fakeRoot);
+    expect(typeof rceditMod?.rcedit).toBe("function");
+    expect(await rceditMod.rcedit()).toBe("ok");
   });
 });

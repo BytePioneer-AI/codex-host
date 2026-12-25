@@ -30,7 +30,7 @@
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
-  padding: 20px 20px 14px 24px;
+  padding: 20px 20px 10px 24px;
 }
 
 .title {
@@ -79,7 +79,7 @@
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  padding: 0 24px;
+  padding: 4px 24px;
   overflow-y: auto;
 }
 
@@ -984,7 +984,7 @@
   justify-content: flex-end;
   gap: 10px;
   flex-shrink: 0;
-  padding: 18px 24px 22px;
+  padding: 14px 24px 22px;
 }
 
 .cancelBtn {

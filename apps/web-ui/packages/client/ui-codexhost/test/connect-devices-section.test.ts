@@ -867,9 +867,34 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     ).toBe("busy");
   });
 
-  it("hides multi-node UI for single-node catalogs and preserves self-hosted privacy isolation", () => {
-    const onProbeNodes = vi.fn().mockResolvedValue([]);
-    const fetchMock = vi.fn();
+  it("hides multi-node UI for single-node catalogs and self-hosted tab, while showcasing official nodes when viewing the Official tab", async () => {
+    const officialPreviewNodes = [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        label: "Hong Kong",
+        tier: "official" as const,
+        healthy: true,
+        status: "healthy" as const,
+        rttMs: 28,
+      },
+      {
+        id: "jp-1",
+        url: "https://jp-1.n.chost.dev",
+        label: "Tokyo",
+        tier: "official" as const,
+        healthy: true,
+        status: "healthy" as const,
+        rttMs: 56,
+      },
+    ];
+    const onProbeNodes = vi.fn().mockResolvedValue(officialPreviewNodes);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        nodes: { "hk-1": ["ok", "ok"], "jp-1": ["ok", "ok"] },
+      }),
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     container = document.createElement("div");
@@ -918,19 +943,19 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     expect(onProbeNodes).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Configured self-hosted relay must never auto-prefetch official nodes or health history.
+    // Viewing the Self-Hosted tab never mounts the official node showcase or queries official endpoints.
     act(() => {
       root!.render(
         createElement(RelayControl, {
-          kind: "official",
+          kind: "self-hosted",
           protocol: "v2",
           busy: false,
           onChange: () => {},
           onRefresh: () => {},
           onProbeNodes,
           relay: {
-            state: { status: "off" },
-            enabled: false,
+            state: { status: "connected", protocol: "v2", url: "https://relay.example.com" },
+            enabled: true,
             kind: "self-hosted",
             protocol: "v2",
             officialHost: "relay.chost.dev",
@@ -945,6 +970,36 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
     expect(onProbeNodes).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+
+    // Switching to the Official tab showcases official multi-node cards even while self-hosted is enabled.
+    await act(async () => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: { status: "connected", protocol: "v2", url: "https://relay.example.com" },
+            enabled: true,
+            kind: "self-hosted",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2CustomUrl: "https://relay.example.com",
+          },
+          t,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onProbeNodes).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-relay-v2-node-row="hk-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-relay-v2-node-row="jp-1"]')).not.toBeNull();
   });
 
   it("defaults both Official and Self-Hosted cards to Relay v2 when relay is disabled even with saved legacy v1 fields", () => {

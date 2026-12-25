@@ -11,7 +11,7 @@ import {
   ArchiveRestoreIcon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
-  ArrowLeftRightIcon,
+  ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   ArrowRightFromLineIcon,
   ArrowUp01Icon,
@@ -66,6 +66,7 @@ import {
   SlidersHorizontalIcon,
   SourceCodeIcon,
   SparklesIcon,
+  SplitIcon,
   StopIcon,
   Target02Icon,
   TextWrapIcon,
@@ -138,6 +139,11 @@ export const IconPinFillMedium = medium(PinIcon, { fill: "currentColor" });
 export const IconBranchOutlineRegular = regular(GitBranchIcon);
 export const IconBranchOutlineMedium = medium(GitBranchIcon);
 
+const HORIZONTAL_FORK_STYLE = { transform: "rotate(90deg)" } as const;
+
+export const IconForkOutlineRegular = regular(SplitIcon, { style: HORIZONTAL_FORK_STYLE });
+export const IconForkOutlineMedium = medium(SplitIcon, { style: HORIZONTAL_FORK_STYLE });
+
 export const IconQueueOutlineRegular = regular(Message01Icon, { size: 14 });
 export const IconQueueOutlineMedium = medium(Message01Icon, { size: 14 });
 
@@ -185,8 +191,8 @@ export const IconLinkOutlineMedium = medium(Link02Icon);
 export const IconCornerDownLeftOutlineRegular = regular(CornerDownLeftIcon);
 export const IconCornerDownLeftOutlineMedium = medium(CornerDownLeftIcon);
 
-export const IconSwapOutlineRegular = regular(ArrowLeftRightIcon);
-export const IconSwapOutlineMedium = medium(ArrowLeftRightIcon);
+export const IconSwapOutlineRegular = regular(ArrowReloadHorizontalIcon);
+export const IconSwapOutlineMedium = medium(ArrowReloadHorizontalIcon);
 
 export const IconCompareSplitOutlineRegular = regular(LayoutTwoColumnIcon);
 export const IconCompareSplitOutlineMedium = medium(LayoutTwoColumnIcon);

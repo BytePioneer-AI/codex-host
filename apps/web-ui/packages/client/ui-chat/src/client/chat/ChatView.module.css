@@ -37,7 +37,7 @@
   --dsh-composer-height: initial;
   --dsh-conversation-viewport-height: initial;
   --dsh-summary-island-reserve: initial;
-  padding: 16px var(--dsh-chat-scroll-pad-x);
+  padding: 16px var(--dsh-chat-scroll-pad-x) 36px;
 }
 
 .scroll[data-session-preview-scroll] {

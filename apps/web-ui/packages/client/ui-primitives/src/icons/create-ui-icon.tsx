@@ -1,4 +1,4 @@
-import type { SVGProps } from "react";
+import type { CSSProperties, SVGProps } from "react";
 import { DEFAULT_UI_ICON_STROKE_WIDTH, UiIcon, type UiIconData } from "../UiIcon.tsx";
 import type { IconProps } from "./props.ts";
 
@@ -13,6 +13,7 @@ export interface CreateUiIconDefaults {
   size?: number;
   strokeWidth?: number;
   fill?: string;
+  style?: CSSProperties;
 }
 
 /**
@@ -20,9 +21,20 @@ export interface CreateUiIconDefaults {
  * preserving {@link IconProps} defaults and forwarding standard SVG attributes.
  */
 export function createUiIcon(icon: UiIconData, defaults: CreateUiIconDefaults = {}) {
-  const { size: defaultSize = 16, strokeWidth = DEFAULT_UI_ICON_STROKE_WIDTH, fill } = defaults;
+  const {
+    size: defaultSize = 16,
+    strokeWidth = DEFAULT_UI_ICON_STROKE_WIDTH,
+    fill,
+    style: defaultStyle,
+  } = defaults;
 
-  return function ProductUiIcon({ size, className, ...rest }: ProductIconProps) {
+  return function ProductUiIcon({ size, className, style, ...rest }: ProductIconProps) {
+    const mergedStyle =
+      defaultStyle === undefined
+        ? style
+        : style === undefined
+          ? defaultStyle
+          : { ...defaultStyle, ...style };
     return (
       <UiIcon
         icon={icon}
@@ -30,6 +42,7 @@ export function createUiIcon(icon: UiIconData, defaults: CreateUiIconDefaults = 
         strokeWidth={strokeWidth}
         {...(fill !== undefined ? { fill } : {})}
         {...(className !== undefined ? { className } : {})}
+        {...(mergedStyle !== undefined ? { style: mergedStyle } : {})}
         {...rest}
       />
     );

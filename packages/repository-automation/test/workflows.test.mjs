@@ -241,7 +241,19 @@ describe("workflow and form contracts", () => {
     expect(runtimeWorkflow).not.toContain("allowUnpinned: true");
     expect(runtimeWorkflow).toContain("formatElectronRuntimeConfigPinSnippet");
 
-    // P1-8: Formal macOS skeleton release forbids ad-hoc fallback and skip_notarize, and runs full verification.
+    // P1-8: Formal macOS skeleton release forbids ad-hoc fallback and skip_notarize, requires default branch and valid runtime_version, and runs full verification.
+    expect(runtimeWorkflow).toContain('if [[ "$WORKFLOW_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]');
+    expect(runtimeWorkflow).toContain(
+      'if [[ "$DRY_RUN" != "true" && "$WORKFLOW_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]',
+    );
+    expect(runtimeWorkflow).toContain(
+      "if (!/^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z._-]+)?$/.test(runtimeVersion))",
+    );
+    expect(
+      runtimeWorkflow.match(
+        /if \[\[ ! "\$RUNTIME_VERSION" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\(-\[0-9A-Za-z\._-\]\+\)\?\$ \]\]; then/gu,
+      ),
+    ).toHaveLength(2);
     expect(runtimeWorkflow).toContain(
       'if [[ "$DRY_RUN" != "true" && "$SKIP_NOTARIZE" == "true" ]]',
     );
@@ -251,7 +263,9 @@ describe("workflow and form contracts", () => {
     expect(runtimeWorkflow).toContain(
       "CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID: ${{ !inputs.dry_run && runner.os == 'macOS' && '1' || '0' }}",
     );
-    expect(runtimeWorkflow).toContain("if: ${{ !inputs.dry_run && !inputs.skip_notarize }}");
+    expect(runtimeWorkflow).toContain(
+      "if: ${{ !inputs.dry_run && !inputs.skip_notarize && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}",
+    );
     expect(runtimeWorkflow).toContain("xcrun notarytool submit");
     expect(runtimeWorkflow).toContain('"$NOTARY_STATUS" != "Accepted"');
     expect(runtimeWorkflow).toContain('xcrun stapler staple "$APP_BUNDLE"');

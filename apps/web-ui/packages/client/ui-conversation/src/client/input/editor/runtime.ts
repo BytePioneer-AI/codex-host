@@ -12,6 +12,7 @@ import {
 import { keymap } from "prosemirror-keymap";
 import { Fragment, Slice, type Mark, type Node } from "prosemirror-model";
 import {
+  AllSelection,
   EditorState,
   NodeSelection,
   Selection,
@@ -315,6 +316,18 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     if (handled) return true;
     if (
       !composing &&
+      event.key === "ArrowDown" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      this.exitBlockBelow(view)
+    ) {
+      event.preventDefault();
+      return true;
+    }
+    if (
+      !composing &&
       event.key === "Enter" &&
       event.shiftKey &&
       !event.ctrlKey &&
@@ -327,6 +340,20 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       return true;
     }
     return false;
+  }
+
+  /** ArrowDown at the end of a trailing non-paragraph block continues in a new paragraph below. */
+  private exitBlockBelow(view: EditorView): boolean {
+    const { state } = view;
+    const last = state.doc.lastChild;
+    if (!last || last.type.name === "paragraph") return false;
+    const end = Selection.atEnd(state.doc);
+    if (state.selection.from !== end.from || state.selection.to !== end.to) return false;
+    const at = state.doc.content.size;
+    const tr = state.tr.insert(at, schema.node("paragraph"));
+    tr.setSelection(TextSelection.create(tr.doc, at + 1));
+    view.dispatch(tr.scrollIntoView());
+    return true;
   }
 
   handleThreadDrag(event: DragEvent): boolean {
@@ -459,9 +486,14 @@ export class DraftEditorRuntime implements DraftEditorHandle {
         parsed.firstChild?.type.name !== "paragraph" &&
         this.state.selection.$from.parent.content.size > 0;
       if (!isSingleLineBlock && hasRichMarkdown(parsed)) {
+        const trailingParagraph = parsed.lastChild?.type.name !== "paragraph";
+        const content = trailingParagraph
+          ? parsed.content.append(Fragment.from(schema.node("paragraph")))
+          : parsed.content;
         const openStart = parsed.firstChild?.type.name === "paragraph" ? 1 : 0;
-        const openEnd = parsed.lastChild?.type.name === "paragraph" ? 1 : 0;
-        const slice = new Slice(parsed.content, openStart, openEnd);
+        // Leave the caret in a normal paragraph: an open end lands in the
+        // appended paragraph, or in the existing trailing paragraph.
+        const slice = new Slice(content, openStart, 1);
         this.apply(this.state.tr.replaceSelection(slice).scrollIntoView(), false, true);
         return;
       }
@@ -485,6 +517,18 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   insertAsyncText(span: EditSelection, text: string): boolean {
     const sel = this.state.selection;
     const caret = this.projection.selection;
+    if (
+      sel instanceof AllSelection &&
+      caret !== null &&
+      span.start === caret.start &&
+      span.end === caret.end
+    ) {
+      const block = schema.node("paragraph", null, inlineText(cleanText(text)));
+      const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, [block]);
+      const pos = Math.min(1 + block.content.size, tr.doc.content.size);
+      tr.setSelection(TextSelection.create(tr.doc, pos));
+      return this.apply(tr, false, true);
+    }
     if (
       sel instanceof NodeSelection &&
       sel.node.isBlock &&

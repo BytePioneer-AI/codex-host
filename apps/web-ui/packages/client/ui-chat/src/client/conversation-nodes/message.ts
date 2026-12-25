@@ -10,6 +10,7 @@ import {
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
 import type { InboxState } from "./inbox.ts";
 import { chatNode } from "./common.ts";
 import { contextForm, contextProducer } from "./event-projection.ts";
@@ -21,6 +22,8 @@ interface ReferencedUserMessageNode extends UserMessageNode {
   readonly skillNames?: readonly string[];
   /** Selected passages this message carried, in attachment order. */
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  /** Selected passages carried inside a `<codexhost_group>` wake envelope. */
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 }
 
 interface ReferencedSteeringMessageNode extends SteeringMessageNode {
@@ -30,6 +33,8 @@ interface ReferencedSteeringMessageNode extends SteeringMessageNode {
   readonly skillNames?: readonly string[];
   /** Selected passages this message carried, in attachment order. */
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  /** Selected passages carried inside a `<codexhost_group>` wake envelope. */
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 }
 
 type MessageNode =
@@ -159,12 +164,25 @@ export const messageDefinition: ConversationNodeDefinition<MessageNode> = {
 /** Attach the message's annotation block when it carries one; absent otherwise. */
 function annotationsOf(state: ReferencedUserMessageNode | ReferencedSteeringMessageNode): {
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 } {
   const text = state.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("\n");
   const responseAnnotations = responseAnnotationsOf(text);
-  return responseAnnotations.length === 0 ? {} : { responseAnnotations };
+  if (responseAnnotations.length > 0) return { responseAnnotations };
+  const groupContext = parseGroupContextMessage(text);
+  if (groupContext !== null) {
+    for (let i = groupContext.messages.length - 1; i >= 0; i -= 1) {
+      const entry = groupContext.messages[i]!;
+      if (entry.senderType !== "user") continue;
+      const entryAnnotations = responseAnnotationsOf(entry.content);
+      if (entryAnnotations.length > 0) {
+        return { groupResponseAnnotations: entryAnnotations };
+      }
+    }
+  }
+  return {};
 }
 
 /** Developer history uses the input-message lifecycle and context presentation. */

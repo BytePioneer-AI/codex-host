@@ -39,6 +39,11 @@
   gap: 6px;
 }
 
+.structuredEnvelope {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .bubble {
   --dsh-chat-content-width: initial;
   --dsh-chat-viewport-width: initial;

@@ -13,6 +13,7 @@ import type { ChatNodeStore } from "../contract/snapshot.ts";
 /** Message data read from the Turn's user source. */
 interface AnnotatedMessage {
   readonly responseAnnotations?: readonly ResponseAnnotation[];
+  readonly groupResponseAnnotations?: readonly ResponseAnnotation[];
 }
 
 const NOTHING: readonly ResponseAnnotation[] = [];
@@ -29,7 +30,11 @@ function sourceOf(
   let cached: readonly ResponseAnnotation[] = NOTHING;
   return {
     getSnapshot: () => {
-      const next = users.getSnapshot().flatMap((message) => message.responseAnnotations ?? []);
+      const next = users
+        .getSnapshot()
+        .flatMap(
+          (message) => message.responseAnnotations ?? message.groupResponseAnnotations ?? [],
+        );
       if (next.length === cached.length && next.every((entry, at) => entry === cached[at]))
         return cached;
       cached = next.length === 0 ? NOTHING : next;

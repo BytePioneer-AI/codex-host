@@ -135,26 +135,23 @@ function AttachmentUploadProgress({
 }
 
 function contentParts(content: readonly unknown[]): {
-  text: string;
+  rawTexts: string[];
   attachments: PresentedAttachment[];
   rest: unknown[];
 } {
-  const texts: string[] = [];
+  const rawTexts: string[] = [];
   const attachments: PresentedAttachment[] = [];
   const rest: unknown[] = [];
   for (const block of content) {
     const b = block as { type?: string; text?: string; attachment?: unknown };
-    // The annotation block is context for the model, shown as chips beside
-    // the bubble instead of raw JSON inside it.
-    if (b.type === "text" && typeof b.text === "string")
-      texts.push(parseAnnotatedMessage(b.text).body);
+    if (b.type === "text" && typeof b.text === "string") rawTexts.push(b.text);
     else if (b.type === "image" && b.attachment !== undefined) {
       attachments.push({ type: "image", image: { attachment: (b as UserImage).attachment } });
     } else if (b.type === "file" && b.attachment !== undefined) {
       attachments.push({ type: "file", file: (b as UserFile).attachment });
     } else rest.push(block);
   }
-  return { text: texts.join(""), attachments, rest };
+  return { rawTexts, attachments, rest };
 }
 
 function retrySeconds(milliseconds: number): number {
@@ -322,16 +319,25 @@ function UserStyleBubble({
   onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }): ReactNode {
-  const { text, attachments: contentAttachments, rest } = contentParts(content);
+  const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
+  const rawText = rawTexts.join("");
+  const notice = parseThreadWatchNoticeSections(rawText);
+  const groupContext = notice ? null : parseGroupContextMessage(rawText);
+  const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(rawText);
+  // The annotation block is context for the model, shown as chips beside
+  // ordinary bubbles instead of raw JSON inside them. Structured envelopes
+  // (group wakes, watch notices, schedule deliveries) parse their own inner
+  // payloads so nested `## My request:` lines do not truncate the outer envelope.
+  const text =
+    notice || groupContext || scheduleDelivery
+      ? rawText
+      : rawTexts.map((part) => parseAnnotatedMessage(part).body).join("");
   const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
-  const notice = parseThreadWatchNoticeSections(text);
-  const groupContext = notice ? null : parseGroupContextMessage(text);
-  const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(text);
   const canCollapse = !notice && !groupContext && !scheduleDelivery && !editor && showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
@@ -400,6 +406,7 @@ function UserStyleBubble({
               </div>
             ) : groupContext ? (
               <div
+                className={css.structuredEnvelope}
                 onClick={(event) => {
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}
@@ -416,6 +423,7 @@ function UserStyleBubble({
               </div>
             ) : scheduleDelivery ? (
               <div
+                className={css.structuredEnvelope}
                 onClick={(event) => {
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}

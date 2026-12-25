@@ -66,6 +66,7 @@ final class SessionWebViewController: UIViewController {
     private var fallbackPillTask: Task<Void, Never>?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var pendingRelayEvents: [String] = []
+    private var pendingRelayEventsBytes = 0
     private weak var pendingRelayEventsWebView: WKWebView?
     private var relayEventFlushScheduled = false
 
@@ -657,10 +658,14 @@ final class SessionWebViewController: UIViewController {
                 stagedAttemptId: activeStaged?.attemptId
             )
             if enableRelayTransport {
+                // GCD keeps the transport's serial order on the way to the main queue (separate
+                // Tasks do not promise FIFO), so a close can never overtake its last message.
                 self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
-                    Task { @MainActor [weak self, weak webView] in
-                        guard let self, let webView, self.webView === webView else { return }
-                        self.enqueueRelayEvent(payloadJSON, for: webView)
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self, let webView, self.webView === webView else { return }
+                            self.enqueueRelayEvent(payloadJSON, for: webView)
+                        }
                     }
                 }
             }
@@ -751,6 +756,7 @@ final class SessionWebViewController: UIViewController {
     private func teardownWebView() {
         voiceRecorder.cancelImmediately()
         hideHeaderChromeImmediately()
+        clearPendingRelayEvents()
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
@@ -880,12 +886,25 @@ final class SessionWebViewController: UIViewController {
 
     /// Coalesces relay events that land in the same main-queue turn into one `evaluateJavaScript`;
     /// streaming replies arrive as many small frames, and each call is a WebContent round trip.
+    /// Large frames (snapshots, file reads) still go one per call, so a single evaluation never
+    /// has to carry several of them; the caps only bound how much small traffic is merged.
+    private static let relayBatchMaxBytes = 256 * 1024
+    private static let relayBatchMaxEvents = 64
+
     private func enqueueRelayEvent(_ payloadJSON: String, for webView: WKWebView) {
         if pendingRelayEventsWebView !== webView {
-            pendingRelayEvents.removeAll()
+            clearPendingRelayEvents()
+            pendingRelayEventsWebView = webView
+        }
+        let size = payloadJSON.utf8.count
+        if !pendingRelayEvents.isEmpty,
+           pendingRelayEventsBytes + size > Self.relayBatchMaxBytes
+            || pendingRelayEvents.count >= Self.relayBatchMaxEvents {
+            flushRelayEvents()
             pendingRelayEventsWebView = webView
         }
         pendingRelayEvents.append(payloadJSON)
+        pendingRelayEventsBytes += size
         guard !relayEventFlushScheduled else { return }
         relayEventFlushScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -893,12 +912,17 @@ final class SessionWebViewController: UIViewController {
         }
     }
 
+    private func clearPendingRelayEvents() {
+        pendingRelayEvents.removeAll()
+        pendingRelayEventsBytes = 0
+        pendingRelayEventsWebView = nil
+    }
+
     private func flushRelayEvents() {
         relayEventFlushScheduled = false
         let events = pendingRelayEvents
         let target = pendingRelayEventsWebView
-        pendingRelayEvents.removeAll()
-        pendingRelayEventsWebView = nil
+        clearPendingRelayEvents()
         guard !events.isEmpty, let target, webView === target else { return }
         let script = events.count == 1
             ? NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: events[0])

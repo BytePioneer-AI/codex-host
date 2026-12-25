@@ -102,13 +102,8 @@ function innerScrollerCanConsumeVertical(
       const overflowY = getComputedStyle(node).overflowY;
       if (overflowY === "auto" || overflowY === "scroll") {
         const metrics = normalizedScrollMetrics(node);
-        if (metrics.floor > 0.5) {
-          if (
-            direction === "up" ? metrics.distanceFromTop > 0.5 : metrics.distanceFromBottom > 0.5
-          ) {
-            return true;
-          }
-        }
+        const remaining = direction === "up" ? metrics.distanceFromTop : metrics.distanceFromBottom;
+        if (metrics.floor > 0.5 && remaining > 0.5) return true;
       }
     }
     node = node.parentElement;

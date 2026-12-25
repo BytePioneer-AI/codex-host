@@ -16,7 +16,7 @@ const IP_RATE_PER_SEC = 120 / 60;
 const TOKEN_BURST = 10;
 const TOKEN_RATE_PER_SEC = 30 / 60;
 
-const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,256}$/;
+const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,512}$/;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 

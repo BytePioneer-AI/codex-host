@@ -145,6 +145,10 @@ struct NotificationSettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+
+                    if shouldShowDiagnostics {
+                        diagnosticsView
+                    }
                 }
             }
             .navigationTitle(L10n.Notifications.title)
@@ -164,6 +168,47 @@ struct NotificationSettingsView: View {
                 pushManager.resetTestState()
             }
         }
+    }
+
+    private var shouldShowDiagnostics: Bool {
+        pushManager.preferences.enabled
+            && (pushManager.lastRegistrationError != nil
+                || pushManager.lastSyncError != nil
+                || pushManager.alertToken == nil)
+    }
+
+    @ViewBuilder
+    private var diagnosticsView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let apnsError = pushManager.lastRegistrationError {
+                Label(
+                    L10n.Notifications.statusApnsError(apnsError),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.footnote)
+                .foregroundStyle(.red)
+            } else if let syncError = pushManager.lastSyncError {
+                Label(
+                    L10n.Notifications.statusSyncError(syncError),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.footnote)
+                .foregroundStyle(.orange)
+            } else if pushManager.alertToken == nil {
+                Label(
+                    L10n.Notifications.statusAwaitingToken,
+                    systemImage: "clock"
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+
+            Text(L10n.Notifications.statusDiagnostics(pushManager.diagnosticSummary))
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder

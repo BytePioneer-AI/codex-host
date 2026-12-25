@@ -142,6 +142,29 @@ test("maps Apple 410 Unregistered to gone:true and rejects invalid inputs", asyn
   assert.equal(badToken.status, 400);
   assert.deepEqual(await badToken.json(), { ok: false, reason: "invalid_device_token" });
 
+  const longLiveActivityToken = await handler(
+    makeRequest({
+      deviceToken: "c".repeat(320),
+      environment: "production",
+      pushType: "liveactivity",
+      payload: { aps: { event: "start" } },
+    }),
+    makeEnv(),
+  );
+  assert.equal(longLiveActivityToken.status, 410);
+
+  const oversizedToken = await handler(
+    makeRequest({
+      deviceToken: "c".repeat(514),
+      environment: "production",
+      pushType: "liveactivity",
+      payload: { aps: { event: "start" } },
+    }),
+    makeEnv(),
+  );
+  assert.equal(oversizedToken.status, 400);
+  assert.deepEqual(await oversizedToken.json(), { ok: false, reason: "invalid_device_token" });
+
   const unconfigured = await handler(
     makeRequest({
       deviceToken: VALID_TOKEN,

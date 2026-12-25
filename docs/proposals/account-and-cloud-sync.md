@@ -164,3 +164,66 @@ export interface SyncStorageBackend {
 | **WS3: Web Server 账号与同步引擎** | `feat/web-server-account-sync` | `packages/shared-contracts/src/account*.ts`, `packages/web-server/src/account*.ts`, `packages/web-server/src/sync*.ts` 及接线 | `pi`（本地账号客户端 + `SyncStorageBackend` + Official R2 同步） |
 | **WS4: Web UI 账号与同步界面** | `feat/web-ui-account-sync` | `apps/web-ui/packages/client/ui-codexhost/**`（新设置页 + 侧边栏入口 + `en.json`/`zh.json`） | `antigravity`（前端 UI 与视觉） |
 | **WS5: 真实浏览器全链路模拟实测** | 集成验收分支 | 启动本地 `account-worker` + Go `relay-v2` + 隔离 `web-server`/`web-ui`，使用 `ego-browser` 真实点击验证 | `antigravity`（真实浏览器点击 + 双端同步 + 截图验收） |
+
+---
+
+## 九、Phase 3：同账号设备发现与一键双向互联（零信任 E2EE）
+
+### 1. 目标与边界
+
+- **同账号可见**：登录同一 CodexHost 账号的电脑自动在 `account.chost.dev` 注册非敏感在线状态（`deviceId = localNodeId`、电脑名、OS、版本、`shareable`），在「远程访问 › 远程电脑」和「设置 › 账号与同步」中直接展示同一账号下的其他设备与在线状态。
+- **零信任端到端双向互联**：点击在线设备「一键互联」后，发起端（A）与目标端（B）在内存中各自生成一次性 **ECDH P-256** 临时密钥对，经 `account.chost.dev` 仅交换公钥并各自派生相同的 **6 位核对码（SAS）** 与双向 **AES-256-GCM** 会话密钥。
+- **服务器全程盲文**：`account.chost.dev` 的 D1 数据库**绝不存储**明文 `origin`、`token`、`PSK` 或 `relay_key`；两端仅在用户在目标端核对 6 位码并点击同意后，才用临时会话密钥加密各自的 `PeerShare` 完成双向 `PeerHostManager.introducePeer` 互联，完成后立即删除密文记录。
+- **零闲置轮询开销**：`web-server` 仅在有活跃浏览器/客户端连接（`EventHub.clientCount > 0`）或存在进行中的配对请求时才每 3 秒检查入站配对请求；无前端连接时仅随 60 秒低频心跳顺带拉取。
+- **现有能力 100% 保留**：官方永久固定链接 / 扫码、手动添加远程电脑、自建 Relay 与 SSH 互联完全不受影响。
+
+### 2. D1 数据模型（`services/account-worker/migrations/0002_device_pairing.sql`）
+
+- `account_devices(user_id, device_id, name, platform, app_version, relay_host_id, shareable, last_seen_at, updated_at)`：主键 `(user_id, device_id)`，`user_id` 外键 `ON DELETE CASCADE`；`online = nowMs - last_seen_at <= 150_000`。
+- `device_pair_requests(id, user_id, from_device_id, from_name, from_platform, to_device_id, status, initiator_pub_key, responder_pub_key, responder_ciphertext, initiator_ciphertext, initiator_share_unavailable, created_at, updated_at, expires_at)`：`user_id` 外键 `ON DELETE CASCADE`；状态流转 `pending -> verifying -> approved -> completed`（或 `rejected` / 180 秒后过期）。
+
+### 3. `account.chost.dev` 设备发现与配对接口（均需 `Bearer <accessToken>`）
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `PUT /v1/devices/heartbeat` | 上报本机非敏感在线状态，顺带返回当前发往本机的活跃 `incomingRequests` |
+| `GET /v1/devices` | 列出当前账号下设备及 `online` 状态（忽略 30 天未活跃设备） |
+| `DELETE /v1/devices/:deviceId` | 退出登录或下线时移除本机记录并取消其未完成配对请求 |
+| `POST /v1/devices/pair-requests` | 发起配对（同账号校验、禁止自连、提交 `initiatorPubKey`，TTL 180 秒） |
+| `GET /v1/devices/pair-requests/incoming?deviceId=...` | 拉取发往指定 `deviceId` 的活跃配对请求 |
+| `GET /v1/devices/pair-requests/:id` | 查询单条配对请求状态（仅限同账号访问） |
+| `POST /v1/devices/pair-requests/:id/hello` | 目标端提交 `responderPubKey`，状态 `pending -> verifying`，两端即可算得相同 6 位核对码 |
+| `POST /v1/devices/pair-requests/:id/approve` | 用户在目标端点击同意后，上传用 `keyBtoA` 加密的 B 端 `PeerShare`（`verifying -> approved`） |
+| `POST /v1/devices/pair-requests/:id/finalize` | 发起端解密并连上 B 端后，上传用 `keyAtoB` 加密的 A 端 `PeerShare`（或标记 `initiatorShareUnavailable`），同时服务端清空 `responder_ciphertext`（`approved -> completed`） |
+| `POST /v1/devices/pair-requests/:id/reject` | 任一端取消或拒绝配对并立即清空密文 |
+| `DELETE /v1/devices/pair-requests/:id` | 目标端完成反向连接后立即删除整条配对记录（彻底清除密文） |
+
+### 4. 临时 ECDH + SAS + AES-256-GCM 密文规范
+
+- 密钥协商：Web Crypto `ECDH` (`P-256`)，导出 65 字节原始未压缩公钥（base64url）。
+- 派生（`HKDF-SHA256`，`salt = utf8(requestId)`）：
+  - **6 位核对码**：`info = utf8("codexhost-device-pair-sas-v1:" + fromDeviceId + ":" + toDeviceId)`，取 4 字节大端无符号整数 `% 1_000_000`，格式化为 `XXX-XXX`。
+  - **B→A 密钥**：`info = utf8("codexhost-device-pair-b2a-v1:" + fromDeviceId + ":" + toDeviceId)`（256-bit AES-GCM）。
+  - **A→B 密钥**：`info = utf8("codexhost-device-pair-a2b-v1:" + fromDeviceId + ":" + toDeviceId)`（256-bit AES-GCM）。
+- 密文信封：`base64url(iv12 || aesGcmCiphertextAndTag)`，AAD 严格绑定 `utf8(requestId + ":" + fromDeviceId + ":" + toDeviceId + ":" + ("b2a" | "a2b"))`。
+- 明文载荷：`{ v: 1, origin, token, name, relayV2? }`，两端解密后直接调用 `PeerHostManager.introducePeer({ origin, token, name, relayV2, expectedNodeId })` 完成连通性验证、节点身份校验与持久化。
+
+### 5. Web Server RPC 与前端实时事件
+
+- `ACCOUNT_DEVICE_RPC`（定义在 `packages/shared-contracts/src/account.ts`）：
+  - `codexhost/account/devices/list`
+  - `codexhost/account/devices/pair-status`
+  - `codexhost/account/devices/pair-start`
+  - `codexhost/account/devices/pair-cancel`
+  - `codexhost/account/devices/pair-approve`
+  - `codexhost/account/devices/pair-reject`
+- 实时推送事件：`ACCOUNT_DEVICE_PAIR_CHANGED_EVENT = "codexhost/account/device-pair-changed"`，用于在目标端全局 `shell.overlay` 立即弹出 6 位核对码确认框，无需停留在设置页。
+
+### 6. Phase 3 并行工作流拆分
+
+| 工作流 | 负责目录 | 核心产出 |
+| --- | --- | --- |
+| **WS6: Account Worker 设备发现与配对中继** | `services/account-worker/**` | `0002_device_pairing.sql`、`src/devices.mjs`、全部 `/v1/devices/*` 接口、`local-dev-server.mjs` 迁移加载与跨账号隔离/级联清理单测 |
+| **WS7: Shared Contracts + Web Server 双向配对引擎** | `packages/shared-contracts/src/account.ts`、`packages/web-server/src/{device-pair-crypto,account-device-pairing,account-rpc,main}.ts` | 契约 Schema、ECDH+SAS+AES-GCM 模块、自适应心跳与双向配对编排、`PeerHostManager.introducePeer` 集成与双机单测 |
+| **WS8: Web UI 同账号设备列表与全局核对码弹窗** | `apps/web-ui/packages/client/ui-codexhost/**` | `AccountDevicesCard`（接入远程电脑页与账号设置页）、全局 `shell.overlay` 入站核对码确认弹窗、双语文案与单测 |
+| **WS9: 双机真实浏览器 E2E 实测** | `feat/account-and-cloud-sync` 集成后 | 双隔离实例 + 本地 Worker + `ego-browser` 真实点击：同账号发现 → 一键互联 → 双端一致 6 位核对码 → 同意后双向连通 + 零明文留存验证 |

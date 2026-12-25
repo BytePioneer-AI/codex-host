@@ -60,6 +60,19 @@ const permissionEffects = {
   reject_always: "deny",
 } satisfies Record<RequestPermissionRequest["options"][number]["kind"], HostApprovalEffect>;
 
+function compilePattern(pattern: string): RegExp | undefined {
+  try {
+    return new RegExp(pattern, "u");
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return undefined;
+    try {
+      return new RegExp(pattern);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 function formField(
   id: string,
   property: ElicitationPropertySchema,
@@ -141,6 +154,8 @@ function formField(
     };
   }
   if (!ElicitationPropertySchema.isString(property)) return;
+  const pattern = property.pattern == null ? undefined : compilePattern(property.pattern);
+  if (property.pattern != null && !pattern) return;
   const options = property.oneOf
     ? fromTitled(property.oneOf)
     : property.enum
@@ -162,7 +177,7 @@ function formField(
       if (
         length < (property.minLength ?? 0) ||
         length > (property.maxLength ?? Infinity) ||
-        (property.pattern != null && !new RegExp(property.pattern, "u").test(answer))
+        (pattern !== undefined && !pattern.test(answer))
       )
         throw new Error("Invalid text form answer");
       return answer;

@@ -39,6 +39,11 @@
   gap: 6px;
 }
 
+.structuredEnvelope {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .bubble {
   --dsh-chat-content-width: initial;
   --dsh-chat-viewport-width: initial;
@@ -611,8 +616,8 @@ button.fileCard:active {
 
 .editAction svg {
   display: block;
-  width: calc(16px + var(--dsh-content-font-delta, 0px));
-  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
   transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 

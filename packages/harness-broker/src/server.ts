@@ -1347,7 +1347,11 @@ export async function startHarnessBrokerServer(input: {
                 kind: "response",
                 id: randomUUID(),
                 ok: true,
-                value: { ready: true, supportsRestoreSelection: true },
+                value: {
+                  ready: true,
+                  supportsRestoreSelection: true,
+                  supportsCreatePrewarm: true,
+                },
               });
             })
             .finally(release)

@@ -34,18 +34,33 @@ function writeExecutable(filePath) {
 
 function materializeAppArtifacts(root, platform, nodePath, { packedWeb = true } = {}) {
   const executableSuffix = platform === "win32" ? ".exe" : "";
+  const shellPath =
+    platform === "darwin"
+      ? path.join(
+          root,
+          "apps",
+          "desktop-shell",
+          "node_modules",
+          "electron",
+          "dist",
+          "Electron.app",
+          "Contents",
+          "MacOS",
+          "Electron",
+        )
+      : path.join(
+          root,
+          "apps",
+          "desktop-shell",
+          "node_modules",
+          "electron",
+          "dist",
+          `electron${executableSuffix}`,
+        );
   const files = [
     path.join(root, "target", "debug", `codexhost${executableSuffix}`),
     path.join(root, "target", "debug", `codexhost-shim${executableSuffix}`),
-    path.join(
-      root,
-      "apps",
-      "desktop-shell",
-      "src-tauri",
-      "target",
-      "debug",
-      `codexhost-shell${executableSuffix}`,
-    ),
+    shellPath,
     nodePath,
     path.join(root, "packages", "host-runtime", "dist", "main.js"),
     path.join(root, "packages", "desktop-control", "dist", "release-main.js"),
@@ -423,7 +438,8 @@ describe("development desktop shell start (app)", () => {
         pid: 10,
         parentPid: 1,
         created: "t",
-        command: "/repo/apps/desktop-shell/src-tauri/target/debug/codexhost-shell --onboarding",
+        command:
+          "/repo/apps/desktop-shell/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron /repo/apps/desktop-shell --onboarding",
       },
       {
         pid: 11,
@@ -489,7 +505,8 @@ describe("development desktop shell start (app)", () => {
       launcher: "/repo/target/debug/codexhost",
       node: "/usr/local/bin/node",
       hostRuntime: "/repo/packages/host-runtime/dist/main.js",
-      shell: "/repo/apps/desktop-shell/src-tauri/target/debug/codexhost-shell",
+      shell:
+        "/repo/apps/desktop-shell/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
     };
     expect(appLauncherInvocation(artifacts, true)).toEqual({
       command: artifacts.launcher,

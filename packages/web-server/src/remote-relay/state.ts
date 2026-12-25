@@ -49,8 +49,9 @@ import {
   type RelayV2DirectoryNode,
   type RelayV2RankedNode,
 } from "../remote-relay-v2/nodes.ts";
-import { OfficialV2CatalogCache } from "./v2-catalog-cache.ts";
+import { OfficialV2CatalogCache, previewOfficialV2Nodes } from "./v2-catalog-cache.ts";
 import {
+  buildOfficialConnectedV2State,
   normalizeNodeUrlKey,
   OfficialV2PinnedChannel,
   pickOfficialV2FallbackNode,
@@ -157,6 +158,7 @@ export class RemoteRelay {
       getPeerId: () => this.v2Options?.peerId,
       resolveLocalPort: this.resolveLocalPort,
       resolvePskCandidates: this.resolvePskCandidates,
+      getRelayToken: this.resolveOfficialRelayToken,
       isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
       getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
     };
@@ -270,31 +272,40 @@ export class RemoteRelay {
     return secret ? [secret] : [];
   };
 
-  private clearV2OptimizeTimer(): void {
-    if (this.v2OptimizeTimer !== undefined) {
-      clearTimeout(this.v2OptimizeTimer);
-      this.v2OptimizeTimer = undefined;
+  private resolveOfficialRelayToken = (): string | undefined =>
+    relayKind(readServiceOptions(this.data)) === "official"
+      ? this.v2Options?.getRelayToken?.()
+      : undefined;
+
+  refreshRelayAuth(relayToken: string): void {
+    const saved = readServiceOptions(this.data);
+    if (relayKind(saved) === "official" && relayProtocol(saved) === "v2") {
+      this.v2Handle?.refreshAuth?.(relayToken);
+      this.v2PinnedChannel.refreshAuth(relayToken);
+      this.v2AuxiliaryPool.refreshAuth(relayToken);
     }
+    if (this.pendingV2Migration?.kind === "official")
+      this.pendingV2Migration.handle?.refreshAuth?.(relayToken);
+  }
+
+  private clearV2OptimizeTimer(): void {
+    clearTimeout(this.v2OptimizeTimer);
+    this.v2OptimizeTimer = undefined;
     this.v2OptimizeCandidateStreak = undefined;
   }
 
   private clearV2FailoverTimers(): void {
-    if (this.v2DeferredFailoverTimer !== undefined) {
-      clearTimeout(this.v2DeferredFailoverTimer);
-      this.v2DeferredFailoverTimer = undefined;
-    }
-    if (this.v2AllDrainingRetryTimer !== undefined) {
-      clearTimeout(this.v2AllDrainingRetryTimer);
-      this.v2AllDrainingRetryTimer = undefined;
-    }
+    clearTimeout(this.v2DeferredFailoverTimer);
+    this.v2DeferredFailoverTimer = undefined;
+    clearTimeout(this.v2AllDrainingRetryTimer);
+    this.v2AllDrainingRetryTimer = undefined;
     this.clearV2OptimizeTimer();
   }
 
   private isV2SlotIdle(slot: ActiveV2Slot): boolean {
-    if (slot.handle.hasActiveTunnels) {
-      return !slot.handle.hasActiveTunnels();
-    }
-    return (slot.handle.activeBridgeCount?.() ?? 0) === 0;
+    return slot.handle.hasActiveTunnels
+      ? !slot.handle.hasActiveTunnels()
+      : (slot.handle.activeBridgeCount?.() ?? 0) === 0;
   }
 
   private scheduleOfficialV2Optimize(session: number): void {
@@ -547,7 +558,7 @@ export class RemoteRelay {
    * best usable node discovered by the probe.
    */
   async probeV2Nodes(): Promise<WebRelayV2Node[]> {
-    if (!this.isOfficialV2DirectoryAllowed()) return [];
+    if (!this.isOfficialV2DirectoryAllowed()) return previewOfficialV2Nodes(this.v2Options);
     const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
     const healthyNodes = catalog.filter((node) => isRelayV2NodePrimaryEligible(node));
@@ -737,6 +748,7 @@ export class RemoteRelay {
         relayUrl: OFFICIAL_RELAY_V2_URL,
         webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
         node: DEFAULT_OFFICIAL_NODE,
+        isOfficial: true,
       });
       return;
     }
@@ -764,37 +776,16 @@ export class RemoteRelay {
     this.v2AllDrainingRetryTimer.unref();
   }
 
-  private buildOfficialConnectedV2State(params: {
-    relayUrl: string;
-    hostId: string;
-    nodeId?: string | undefined;
-    nodeLabel?: string | undefined;
-  }): WebRelayState {
-    return {
-      status: "connected",
-      protocol: "v2",
-      url: formatRelayV2AccessUrl({
-        webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
-        relayUrl: params.relayUrl,
-        hostId: params.hostId,
-        officialNodeUrls: this.v2CatalogCache.urls(),
-      }),
-      hostId: params.hostId,
-      relayUrl: params.relayUrl,
-      ...(params.nodeId && params.nodeId !== "default" ? { nodeId: params.nodeId } : {}),
-      ...(params.nodeLabel ? { nodeLabel: params.nodeLabel } : {}),
-    };
-  }
-
   private reconcileOfficialV2StateFromAux(): void {
     if (!this.isOfficialV2DirectoryAllowed()) return;
     if (this.state.status === "off" || this.state.status === "stopped") return;
     if (this.v2PrimaryConnected) return;
     const aux = this.v2AuxiliaryPool.firstConnectedSlot();
     if (aux) {
-      this.state = this.buildOfficialConnectedV2State({
+      this.state = buildOfficialConnectedV2State({
         relayUrl: aux.relayUrl,
         hostId: relayIdentity(this.data).id,
+        officialNodeUrls: this.v2CatalogCache.urls(),
         nodeId: aux.nodeId,
         nodeLabel: aux.nodeLabel,
       });
@@ -869,6 +860,7 @@ export class RemoteRelay {
       relayUrl: target.url,
       webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
       node: target,
+      isOfficial: true,
       transport,
       initialProbeScore,
       onRegisteredConnected: () => {
@@ -1082,6 +1074,7 @@ export class RemoteRelay {
         ...(transport !== undefined ? { transport } : {}),
         localPort: this.resolveLocalPort,
         getPskCandidates: this.resolvePskCandidates,
+        getRelayToken: this.resolveOfficialRelayToken,
         onDrained: () => {
           if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
         },
@@ -1160,9 +1153,10 @@ export class RemoteRelay {
             return;
           }
           const buildConnectedState = (): WebRelayState =>
-            this.buildOfficialConnectedV2State({
+            buildOfficialConnectedV2State({
               relayUrl: candidate.url,
               hostId,
+              officialNodeUrls: this.v2CatalogCache.urls(),
               nodeId: candidate.id,
               nodeLabel: candidate.label,
             });
@@ -1244,6 +1238,7 @@ export class RemoteRelay {
     dialUrl?: string | undefined;
     webEntryUrl: string;
     node?: RelayV2DirectoryNode | undefined;
+    isOfficial?: boolean | undefined;
     transport?: RelayV2TransportMode | undefined;
     initialProbeScore?: number | undefined;
     accessKey?: string | undefined;
@@ -1262,6 +1257,7 @@ export class RemoteRelay {
       dialUrl,
       webEntryUrl,
       node,
+      isOfficial,
       transport,
       initialProbeScore,
       accessKey,
@@ -1302,6 +1298,7 @@ export class RemoteRelay {
       ...(transport !== undefined ? { transport } : {}),
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
+      ...(isOfficial ? { getRelayToken: this.resolveOfficialRelayToken } : {}),
       onDrained: () => {
         this.drainingV2Handles.delete(handle);
       },
@@ -1578,6 +1575,7 @@ export class RemoteRelay {
       ...(selectedOfficialTransport !== undefined ? { transport: selectedOfficialTransport } : {}),
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
+      ...(kind === "official" ? { getRelayToken: this.resolveOfficialRelayToken } : {}),
       onDrained: () => {
         if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
       },

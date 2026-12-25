@@ -83,6 +83,16 @@ export function isRemoteFallbackWorkspace(workspace: {
   return dir === undefined || dir.trim() === "";
 }
 
+/** Use Host membership before scope filtering, linked-root projection and sidebar folding. */
+export function assignedSessionIds(workspaces: readonly WorkspaceView[]): ReadonlySet<SessionId> {
+  const assigned = new Set<SessionId>();
+  for (const workspace of workspaces) {
+    if (isRemoteFallbackWorkspace(workspace)) continue;
+    for (const id of workspace.sessionIds) assigned.add(id);
+  }
+  return assigned;
+}
+
 /** Whether any workspace belongs to a peer-hub remote host (`remote-peer:*`). */
 export function hasRemotePeerWorkspaces(workspaces: readonly WorkspaceView[]): boolean {
   return workspaces.some(
@@ -356,15 +366,20 @@ export function hostScopeHasMoreSessions(
   options?: {
     readonly archivedSessionIds?: ReadonlySet<string> | undefined;
     readonly archivedFilter?: "default" | "show" | "only" | undefined;
+    readonly unassignedOnly?: boolean;
   },
 ): boolean {
   if (list.hasMore !== true) return false;
-  if (hostScopeIncludesLocalSessions(state, workspaces, visibleWorkspaces)) return true;
+  const includesLocal = options?.unassignedOnly
+    ? hostScopeIncludesUngroupedLocal(state, workspaces)
+    : hostScopeIncludesLocalSessions(state, workspaces, visibleWorkspaces);
+  if (includesLocal) return true;
   const archived = options?.archivedSessionIds;
   const filter = options?.archivedFilter ?? "default";
   return visibleWorkspaces.some(
     (workspace) =>
       workspace.remote !== undefined &&
+      (!options?.unassignedOnly || isRemoteFallbackWorkspace(workspace)) &&
       workspace.sessionIds.some((id) => {
         if (list.byId[id] !== undefined) return false;
         const isArchived = archived?.has(id) === true;

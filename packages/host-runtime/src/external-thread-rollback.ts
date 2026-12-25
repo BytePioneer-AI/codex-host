@@ -294,7 +294,6 @@ async function executeCurrentMultiTurnRollback(input: {
             environment: env,
             sourceRef: currentNativeRef as NativeSessionRef,
             checkpoint: firstCheckpoint as NativeCheckpointRef,
-            ...configHints,
           });
         } catch {
           return { ok: false, error: { code: -32076, message: "External Thread rewind failed" } };
@@ -342,7 +341,6 @@ async function executeCurrentMultiTurnRollback(input: {
         environment: env,
         sourceRef: currentNativeRef as NativeSessionRef,
         checkpoint: boundary.nativeCheckpointRef as NativeCheckpointRef,
-        ...configHints,
       });
     } catch {
       return { ok: false, error: { code: -32076, message: "External Thread rewind failed" } };

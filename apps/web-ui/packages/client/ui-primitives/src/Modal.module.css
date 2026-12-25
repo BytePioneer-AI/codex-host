@@ -126,18 +126,19 @@
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
+  padding: 4px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-/* Header row: 24px inset with 8px spacing to description/body. */
+/* Header row: 24px inset with 8px spacing to description/body (4px header + 4px content). */
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
   gap: 8px;
-  padding: 24px 20px 8px 24px;
+  padding: 24px 20px 4px 24px;
 }
 
 .title {
@@ -209,7 +210,7 @@
   justify-content: flex-end;
   flex-shrink: 0;
   gap: 8px;
-  padding: 20px 24px 0;
+  padding: 16px 24px 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -252,7 +253,7 @@
   }
 
   .header {
-    padding: 18px 12px 8px 20px;
+    padding: 18px 12px 4px 20px;
   }
 
   .title {
@@ -269,7 +270,7 @@
   }
 
   .content {
-    padding: 0 0 4px;
+    padding: 4px 0;
   }
 
   .description {

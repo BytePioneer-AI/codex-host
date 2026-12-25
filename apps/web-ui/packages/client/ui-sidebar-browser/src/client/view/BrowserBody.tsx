@@ -1,6 +1,7 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { Globe02Icon, Key01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -11,6 +12,7 @@ import {
   IconRightUpOutlineRegular,
   SHIELD_OUTLINE_PATH,
   ICON_REGULAR_STROKE,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   InjectFace,
@@ -22,6 +24,10 @@ import type { BrowserInjected } from "../browser/BrowserController.ts";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
+import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
+import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
+import { CookieImportModal } from "./CookieImportModal.tsx";
+import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
 
 const EMPTY_FRAME = emptyBrowserFrame();
@@ -89,6 +95,11 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const initialUrl = useRef(tab.navigation.params?.url);
   const viewportId = useId();
   const [mountEpoch, setMountEpoch] = useState(0);
+  const [cookieImportOpen, setCookieImportOpen] = useState(false);
+  const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
+  const [cookieModalView, setCookieModalView] = useState<"wizard" | "imported">("wizard");
+  const [cookieRefreshVersion, setCookieRefreshVersion] = useState(0);
+  const cookieImportBridge = getSidebarCookieImportBridge();
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
@@ -120,6 +131,19 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
+  };
+  const handleOpenBatchImport = (initialView: "wizard" | "imported" = "wizard"): void => {
+    setCookieModalOffer(null);
+    setCookieModalView(initialView);
+    setCookieImportOpen(true);
+  };
+  const handleOpenSingleOffer = (offer: SidebarBrowserCookieOffer): void => {
+    setCookieModalOffer(offer);
+    setCookieModalView("wizard");
+    setCookieImportOpen(true);
+  };
+  const handleCookieChanged = (): void => {
+    setCookieRefreshVersion((value) => value + 1);
   };
 
   return (
@@ -180,6 +204,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
           />
           {unknown && <span className={css.addressChanged}>{t("address.changed")}</span>}
+          <AddressBarSignInChip
+            bridge={cookieImportBridge}
+            url={externalUrl}
+            unknown={unknown}
+            refreshVersion={cookieRefreshVersion}
+            onOpenOffer={handleOpenSingleOffer}
+            t={t}
+          />
           <button
             type="submit"
             className={[css.tool, css.addressGo].join(" ")}
@@ -205,6 +237,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         >
           <IconRightUpOutlineRegular size={14} />
         </button>
+        {cookieImportBridge !== undefined && (
+          <Tooltip label={t("cookieImport.action")} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={t("cookieImport.action")}
+              onClick={() => {
+                handleOpenBatchImport("wizard");
+              }}
+            >
+              <UiIcon icon={Key01Icon} size={14} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         {sandboxed !== undefined && (
           <button
             type="button"
@@ -296,11 +342,56 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           (target === undefined || frame.loading) &&
           error === undefined && (
             <div className={css.placeholder}>
-              <div className={css.start}>{t(target === undefined ? "start" : "loading")}</div>
+              <div className={css.start}>
+                {target === undefined ? (
+                  <>
+                    <UiIcon
+                      icon={Globe02Icon}
+                      size={28}
+                      strokeWidth={1.5}
+                      className={css.startHeroIcon}
+                      aria-hidden="true"
+                    />
+                    <div className={css.startHeroText}>
+                      <h3 className={css.startTitle}>{t("start.title")}</h3>
+                      <p className={css.startHint}>{t("start.hint")}</p>
+                    </div>
+                  </>
+                ) : (
+                  <p className={css.startText}>{t("loading")}</p>
+                )}
+                {target === undefined && cookieImportBridge !== undefined && (
+                  <BrowserEmptySignInOffer
+                    bridge={cookieImportBridge}
+                    refreshVersion={cookieRefreshVersion}
+                    onOpenModal={handleOpenBatchImport}
+                    t={t}
+                  />
+                )}
+              </div>
             </div>
           )}
       </div>
       {unknown && <p className={css.limit}>{t("address.unknown")}</p>}
+      {cookieImportBridge !== undefined && (
+        <CookieImportModal
+          open={cookieImportOpen}
+          onClose={() => {
+            setCookieImportOpen(false);
+          }}
+          bridge={cookieImportBridge}
+          currentUrl={externalUrl}
+          initialOffer={cookieModalOffer}
+          initialView={cookieModalView}
+          onImported={(importedSites) => {
+            if (extractSiteFromUrl(externalUrl, importedSites) !== undefined) {
+              reload(tab.id);
+            }
+          }}
+          onChanged={handleCookieChanged}
+          t={t}
+        />
+      )}
     </div>
   );
 }

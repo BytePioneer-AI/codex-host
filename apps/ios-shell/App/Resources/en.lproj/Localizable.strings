@@ -28,6 +28,31 @@
 "host_list.rename.placeholder" = "Computer name";
 "host_list.rename.title" = "Rename Computer";
 
+/* First launch */
+"onboarding.back" = "Back";
+"onboarding.skip" = "Skip";
+"onboarding.step" = "Step %d of 2";
+"onboarding.welcome" = "Welcome to CodexHost";
+"onboarding.summary" = "Stay connected to Codex, Claude Code, and your local agents anywhere.";
+"onboarding.agents" = "Codex, Claude Code, Antigravity, Cursor, OpenCode, Pi";
+"onboarding.no_account" = "No sign-up";
+"onboarding.relay" = "Encrypted";
+"onboarding.local" = "Code stays local";
+"onboarding.start" = "Connect Your Computer";
+"onboarding.connect" = "Connect Your Computer";
+"onboarding.qr_title" = "Open QR on Your Computer";
+"onboarding.qr_detail" = "Open Remote Access in CodexHost on your computer. LAN and encrypted relay work automatically.";
+"onboarding.alerts_title" = "Alerts & Dynamic Island";
+"onboarding.alerts_detail" = "Instant alerts when tasks finish or need approval — no account needed.";
+"onboarding.enable" = "Enable";
+"onboarding.enabled" = "Enabled";
+"onboarding.settings" = "Settings";
+"onboarding.permissions_title" = "Local Network & Camera";
+"onboarding.permissions_detail" = "Local direct access requires Local Network permission (iOS prompts once); QR pairing uses camera.";
+"onboarding.scan" = "Scan QR Code";
+"onboarding.manual" = "Enter Link Manually";
+"onboarding.guide" = "View Guide";
+
 /* Pair Host */
 "pair.action.save_connect" = "Verify & Connect";
 "pair.error.invalid_link" = "Enter a valid HTTP(S) connection link and access token.";
@@ -79,6 +104,10 @@
 "notifications.section.live_activities" = "Live Activities";
 "notifications.section.privacy" = "Privacy";
 "notifications.section.system_and_test" = "System & Test";
+"notifications.status.apns_error" = "APNs registration failed: %@";
+"notifications.status.awaiting_token" = "Waiting for Apple push token…";
+"notifications.status.diagnostics" = "Diagnostics: %@";
+"notifications.status.sync_error" = "Computer sync failed: %@";
 "notifications.test.awaiting_token" = "Request accepted, awaiting device token sync.";
 "notifications.test.error.disabled" = "Enable task notifications first.";
 "notifications.test.error.generic" = "Test notification failed.";

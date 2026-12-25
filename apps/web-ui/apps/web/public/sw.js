@@ -163,6 +163,12 @@ function isImmutableBundle(url, scope) {
   );
 }
 
+function isScriptOrStyleAsset(url, scope) {
+  if (url.origin !== scope.origin) return false;
+  const assetsPrefix = new URL("assets/", scope).pathname;
+  return url.pathname.startsWith(assetsPrefix) && /\.(?:[cm]?js|css)$/iu.test(url.pathname);
+}
+
 function isCacheableShellNavigation(request, url, scope) {
   if ((request.method ?? "GET") !== "GET") return false;
   if (url.searchParams.has("token") || url.searchParams.has("extensions")) return false;
@@ -318,8 +324,16 @@ async function writeAssetToCache(store, assetUrl, responseCopy) {
 
 function clearShellCacheIfAssetRequired(store, assetUrl, scope) {
   return enqueueShellCache(async () => {
-    const activeUrls = await getActiveShellAssetUrls(store, scope);
-    if (!activeUrls.has(assetUrl)) return;
+    let evict = false;
+    try {
+      evict = isScriptOrStyleAsset(new URL(assetUrl, scope), scope);
+    } catch {
+      evict = false;
+    }
+    if (!evict) {
+      const activeUrls = await getActiveShellAssetUrls(store, scope);
+      if (!activeUrls.has(assetUrl)) return;
+    }
     if (await areAssetsCached(store, [assetUrl])) return;
     invalidateShellInFlight();
     await store.delete(SHELL_CACHE).catch(() => false);

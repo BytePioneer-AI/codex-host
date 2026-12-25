@@ -30,14 +30,19 @@ struct PairHostView: View {
     @State private var autoSeededName: String = ""
     @State private var errorMessage: String?
 
-    init(appState: AppState, initialAddress: String = "", initialName: String = "") {
+    init(
+        appState: AppState,
+        initialAddress: String = "",
+        initialName: String = "",
+        initialMode: Mode? = nil
+    ) {
         self.appState = appState
         self.initialAddress = initialAddress
         self.initialName = initialName
         _addressText = State(initialValue: initialAddress)
         _nameText = State(initialValue: initialName)
         _autoSeededName = State(initialValue: initialName)
-        _mode = State(initialValue: initialAddress.isEmpty ? .scan : .manual)
+        _mode = State(initialValue: initialMode ?? (initialAddress.isEmpty ? .scan : .manual))
     }
 
     private var parsedLink: PairingLink? {

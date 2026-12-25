@@ -39,6 +39,7 @@ const createSchema = z
   .object({
     kind: z.literal("create"),
     cwd: cwdSchema,
+    prewarm: z.literal(true).optional(),
     executionPolicy: z.enum(["default", "unattended-full-access"]).optional(),
     environment: brokerEnvironmentSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -394,9 +395,8 @@ const subagentStateSchema = z.strictObject({
   resultSummary: z.string().optional(),
 });
 const itemBase = { itemId: hostItemIdSchema };
-const toolFields = {
+const toolInvocationFields = {
   ...itemBase,
-  toolName: z.string(),
   arguments: jsonValueSchema,
   output: toolOutputSchema.optional(),
   durationMs: z.number().nonnegative().optional(),
@@ -426,12 +426,23 @@ const snapshotItemSchema = z.discriminatedUnion("type", [
     durationMs: z.number().nonnegative().optional(),
   }),
   z.strictObject({
-    ...toolFields,
+    ...toolInvocationFields,
     type: z.literal("toolExecution"),
+    toolName: z.string(),
     namespace: z.string().optional(),
   }),
-  z.strictObject({ ...toolFields, type: z.literal("mcpToolCall"), server: z.string() }),
-  z.strictObject({ ...itemBase, type: z.literal("webSearch"), query: z.string() }),
+  z.strictObject({
+    ...toolInvocationFields,
+    type: z.literal("mcpToolCall"),
+    server: z.string(),
+    tool: z.string(),
+  }),
+  z.strictObject({
+    ...itemBase,
+    type: z.literal("webSearch"),
+    query: z.string(),
+    output: toolOutputSchema.optional(),
+  }),
   z.strictObject({
     ...itemBase,
     type: z.literal("fileChange"),

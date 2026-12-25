@@ -28,6 +28,31 @@
 "host_list.rename.placeholder" = "电脑名称";
 "host_list.rename.title" = "重命名电脑";
 
+/* 首次引导 */
+"onboarding.back" = "返回";
+"onboarding.skip" = "跳过";
+"onboarding.step" = "第 %d 步，共 2 步";
+"onboarding.welcome" = "欢迎使用 CodexHost";
+"onboarding.summary" = "电脑上的 Codex、Claude Code 等智能体，离开电脑也能随时接管。";
+"onboarding.agents" = "Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi";
+"onboarding.no_account" = "免注册";
+"onboarding.relay" = "端到端加密中继";
+"onboarding.local" = "代码留在本机";
+"onboarding.start" = "开始连接电脑";
+"onboarding.connect" = "连接你的电脑";
+"onboarding.qr_title" = "电脑端打开二维码";
+"onboarding.qr_detail" = "在电脑版 CodexHost 打开「远程访问」显示二维码，局域网与加密中继自动识别。";
+"onboarding.alerts_title" = "锁屏通知与灵动岛";
+"onboarding.alerts_detail" = "任务完成或待审批时第一时间提醒，无需账号。";
+"onboarding.enable" = "开启";
+"onboarding.enabled" = "已开启";
+"onboarding.settings" = "去设置";
+"onboarding.permissions_title" = "本地网络与相机权限";
+"onboarding.permissions_detail" = "局域网直连需要允许“本地网络”（iOS 只问一次），扫码需要相机权限。";
+"onboarding.scan" = "扫码连接电脑";
+"onboarding.manual" = "手动输入连接链接";
+"onboarding.guide" = "重看引导";
+
 /* 添加电脑 */
 "pair.action.save_connect" = "验证并连接";
 "pair.error.invalid_link" = "请输入有效的 HTTP(S) 连接链接和访问令牌。";
@@ -79,6 +104,10 @@
 "notifications.section.live_activities" = "灵动岛";
 "notifications.section.privacy" = "隐私";
 "notifications.section.system_and_test" = "系统与测试";
+"notifications.status.apns_error" = "APNs 注册失败：%@";
+"notifications.status.awaiting_token" = "正在等待苹果推送令牌…";
+"notifications.status.diagnostics" = "诊断信息：%@";
+"notifications.status.sync_error" = "同步到电脑失败：%@";
 "notifications.test.awaiting_token" = "请求已受理，等待设备令牌同步。";
 "notifications.test.error.disabled" = "请先开启任务通知。";
 "notifications.test.error.generic" = "测试通知发送失败。";

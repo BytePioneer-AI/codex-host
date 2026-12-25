@@ -31,7 +31,8 @@ final class CodexHostAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: Error
     ) {
-        let message = error.localizedDescription
+        let nsError = error as NSError
+        let message = "\(error.localizedDescription) (\(nsError.domain) \(nsError.code))"
         Task { @MainActor in
             PushNotificationManager.shared.didFailToRegisterForRemoteNotifications(message: message)
         }
@@ -95,12 +96,14 @@ final class PushNotificationManager: ObservableObject {
 
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     @Published private(set) var areLiveActivitiesEnabled: Bool = true
+    @Published private(set) var isRegisteredForRemoteNotifications: Bool = false
     @Published private(set) var alertToken: String?
     @Published private(set) var pushToStartToken: String?
     @Published private(set) var activityTokensByHostId: [String: String] = [:]
     @Published private(set) var registrationRevision: Int = 0
     @Published private(set) var registrationPayloadJSON: String = ""
     @Published private(set) var lastRegistrationError: String?
+    @Published private(set) var lastSyncError: String?
     @Published private(set) var testState: TestNotificationState = .idle
 
     var activityToken: String? {
@@ -108,6 +111,7 @@ final class PushNotificationManager: ObservableObject {
     }
 
     var onSendTestRequest: ((String) -> Bool)?
+    var onSyncRegistrationNow: (() -> Void)?
 
     private var deepLinkHandler: ((NotificationDeepLink) -> Void)?
     private var bufferedDeepLink: NotificationDeepLink?
@@ -198,11 +202,16 @@ final class PushNotificationManager: ObservableObject {
 
     func refreshSystemPermissions() {
         liveActivityManager.refreshAuthorizationStatus()
+        isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
+        if preferences.enabled || preferences.liveActivityEnabled {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
         Task { @MainActor [weak self] in
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             guard let self else { return }
             self.authorizationStatus = settings.authorizationStatus
-            if self.preferences.enabled && Self.isAuthorized(settings.authorizationStatus) {
+            self.isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
+            if self.preferences.enabled || self.preferences.liveActivityEnabled {
                 UIApplication.shared.registerForRemoteNotifications()
             }
         }
@@ -300,15 +309,40 @@ final class PushNotificationManager: ObservableObject {
 
     func didRegisterForRemoteNotifications(hexToken: String) {
         lastRegistrationError = nil
+        isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
         guard let normalized = ApnsTokenFormatting.normalizeHexToken(hexToken) else { return }
-        if alertToken != normalized {
-            alertToken = normalized
-            bumpRegistrationRevision()
-        }
+        alertToken = normalized
+        bumpRegistrationRevision()
     }
 
     func didFailToRegisterForRemoteNotifications(message: String) {
         lastRegistrationError = message
+        isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
+    }
+
+    func handleRegistrationSyncResult(ok: Bool, reason: String?) {
+        if ok {
+            lastSyncError = nil
+        } else {
+            let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            lastSyncError = trimmed.isEmpty ? "sync_failed" : trimmed
+        }
+    }
+
+    var diagnosticSummary: String {
+        let authLabel: String
+        switch authorizationStatus {
+        case .notDetermined: authLabel = "notDetermined"
+        case .denied: authLabel = "denied"
+        case .authorized: authLabel = "authorized"
+        case .provisional: authLabel = "provisional"
+        case .ephemeral: authLabel = "ephemeral"
+        @unknown default: authLabel = "unknown(\(authorizationStatus.rawValue))"
+        }
+        let alertLabel = alertToken.map { "ok(\($0.count))" } ?? "nil"
+        let liveLabel = pushToStartToken.map { "ok(\($0.count))" } ?? "nil"
+        let osRegLabel = isRegisteredForRemoteNotifications ? "yes" : "no"
+        return "auth=\(authLabel) · osReg=\(osRegLabel) · alert=\(alertLabel) · live=\(liveLabel)"
     }
 
     func setActiveHost(_ profile: HostProfile?) {
@@ -398,6 +432,12 @@ final class PushNotificationManager: ObservableObject {
             testState = .failed(reason: "notifications_disabled")
             return
         }
+        isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
+        if alertToken == nil {
+            UIApplication.shared.registerForRemoteNotifications()
+        } else {
+            onSyncRegistrationNow?()
+        }
         guard let dispatch = onSendTestRequest, dispatch(deviceId) else {
             testState = .failed(reason: "no_active_host")
             return
@@ -417,7 +457,18 @@ final class PushNotificationManager: ObservableObject {
         if ok {
             testState = .succeeded(sent: sent)
         } else {
-            testState = .failed(reason: reason?.isEmpty == false ? reason! : "unknown")
+            let baseReason = reason?.isEmpty == false ? reason! : "unknown"
+            if baseReason == "missing_alert_token" {
+                if let apnsError = lastRegistrationError, !apnsError.isEmpty {
+                    testState = .failed(reason: "missing_alert_token (\(apnsError))")
+                    return
+                }
+                if let syncError = lastSyncError, !syncError.isEmpty {
+                    testState = .failed(reason: "missing_alert_token (\(syncError))")
+                    return
+                }
+            }
+            testState = .failed(reason: baseReason)
         }
     }
 
@@ -444,6 +495,9 @@ final class PushNotificationManager: ObservableObject {
     // MARK: - Private
 
     private func markInitialPermissionPrompted() {
+        #if DEBUG
+        if LaunchPreview.current != nil { return }
+        #endif
         guard !hasPromptedInitialPermission else { return }
         hasPromptedInitialPermission = true
         UserDefaults.standard.set(true, forKey: Self.promptedInitialPermissionKey)
@@ -486,6 +540,10 @@ final class PushNotificationManager: ObservableObject {
         return payload.toJSONString() ?? #"{"action":"unregister","deviceId":""}"#
     }
 
+    var notificationsEnabled: Bool {
+        preferences.enabled && Self.isAuthorized(authorizationStatus)
+    }
+
     private static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
         status == .authorized || status == .provisional || status == .ephemeral
     }
@@ -499,12 +557,18 @@ final class PushNotificationManager: ObservableObject {
     }
 
     private func persistPreferences(_ prefs: MobileNotificationPreferences) {
+        #if DEBUG
+        if LaunchPreview.current != nil { return }
+        #endif
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.preferencesDefaultsKey)
         }
     }
 
     private static func loadOrCreateStableDeviceId() -> String {
+        #if DEBUG
+        if LaunchPreview.current != nil { return UUID().uuidString.lowercased() }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: deviceIdKeychainService,

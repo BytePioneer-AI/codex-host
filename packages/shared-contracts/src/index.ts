@@ -787,10 +787,14 @@ export {
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerRelayV2TrustDomainSchema,
   remotePeerRelayV2ConfigSchema,
   remotePeerSshAuthModeSchema,
   remotePeerSshConfigSchema,
   remotePeerSshSummarySchema,
+  remotePeerEditableSshSchema,
+  remotePeerEditableResultSchema,
+  remotePeerSshUpdateSchema,
   remotePeerColorSchema,
   remotePeerStateSchema,
   remotePeerShareOriginKindSchema,
@@ -894,10 +898,14 @@ export {
   type RemotePeerCapabilities,
   type RemotePeerHostId,
   type RemotePeerTransportKind,
+  type RemotePeerRelayV2TrustDomain,
   type RemotePeerRelayV2Config,
   type RemotePeerSshAuthMode,
   type RemotePeerSshConfig,
   type RemotePeerSshSummary,
+  type RemotePeerEditableSsh,
+  type RemotePeerEditableResult,
+  type RemotePeerSshUpdate,
   type RemotePeerState,
   type RemotePeerShareOriginKind,
   type RemotePeerShareOrigin,
@@ -970,3 +978,4 @@ export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-proj
 
 export * from "./harness-enablement.js";
 export * from "./worktree.js";
+export * from "./account.js";

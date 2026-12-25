@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+const refreshAuthMaxPerSecond = 4
 
 type hostSession struct {
 	hostID     string
@@ -24,8 +27,64 @@ type hostSession struct {
 	done       chan struct{}
 	closeDone  sync.Once
 
+	nowFn       func() time.Time
+	accountAuth *atomic.Pointer[AccountClaims]
+
+	// Owned exclusively by handleHost's control read loop.
+	refreshWindowStart time.Time
+	refreshWindowCount int
+
 	reasonMu         sync.Mutex
 	disconnectReason string
+}
+
+func (h *hostSession) now() time.Time {
+	if h != nil && h.nowFn != nil {
+		return h.nowFn()
+	}
+	return time.Now()
+}
+
+func (h *hostSession) allowRefreshAuth(now time.Time) bool {
+	if h == nil {
+		return false
+	}
+	if h.refreshWindowStart.IsZero() || now.Sub(h.refreshWindowStart) >= time.Second {
+		h.refreshWindowStart = now
+		h.refreshWindowCount = 1
+		return true
+	}
+	if h.refreshWindowCount >= refreshAuthMaxPerSecond {
+		return false
+	}
+	h.refreshWindowCount++
+	return true
+}
+
+func (h *hostSession) setAccountAuth(claims *AccountClaims) {
+	if h == nil || h.accountAuth == nil {
+		return
+	}
+	if claims == nil || claims.UserID == "" {
+		h.accountAuth.Store(nil)
+		return
+	}
+	cp := *claims
+	h.accountAuth.Store(&cp)
+}
+
+func (h *hostSession) getAccountAuth() (AccountClaims, bool) {
+	if h == nil || h.accountAuth == nil {
+		return AccountClaims{}, false
+	}
+	p := h.accountAuth.Load()
+	if p == nil || p.UserID == "" {
+		return AccountClaims{}, false
+	}
+	if p.isExpiredAt(h.now().UTC().Unix()) {
+		return AccountClaims{}, false
+	}
+	return *p, true
 }
 
 func (h *hostSession) setDisconnectReason(reason string) {
@@ -125,6 +184,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var nowFn func() time.Time
+	if s.accountVerifier != nil {
+		nowFn = s.accountVerifier.nowFn
+	}
 	session := &hostSession{
 		hostID:     reg.HostID,
 		publicKey:  ed25519.PublicKey(append([]byte(nil), pubKey...)),
@@ -132,6 +195,12 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		region:     reg.Region,
 		conn:       conn,
 		done:       make(chan struct{}),
+		nowFn:      nowFn,
+	}
+	var initialClaims *AccountClaims
+	if claims, ok := s.verifyHostRelayToken(reg.RelayToken); ok {
+		cp := claims
+		initialClaims = &cp
 	}
 
 	var replaced *hostSession
@@ -150,11 +219,16 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if prev, exists := s.hosts[reg.HostID]; exists {
+		// Reuse the shared atomic auth box so existing activePairs observe auth updates across reconnects.
+		session.accountAuth = prev.accountAuth
 		prev.setDisconnectReason("replaced")
 		replaced = prev
 		replacedStandby = prev.standby
 		prev.standby = nil
+	} else {
+		session.accountAuth = &atomic.Pointer[AccountClaims]{}
 	}
+	session.setAccountAuth(initialClaims)
 	s.hosts[reg.HostID] = session
 	onlineCount = len(s.hosts)
 	s.mu.Unlock()
@@ -251,9 +325,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Drain incoming frames so gorilla invokes PongHandler and detects disconnect.
+	// Process control frames (e.g. refresh_auth) while gorilla invokes PongHandler and detects disconnect.
 	for {
-		if _, _, err := rawConn.ReadMessage(); err != nil {
+		mt, payload, err := rawConn.ReadMessage()
+		if err != nil {
 			var ce *websocket.CloseError
 			if errors.As(err, &ce) {
 				if ce.Text != "" {
@@ -266,10 +341,56 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		if mt == websocket.TextMessage {
+			s.handleHostControlFrame(session, payload)
+		}
 	}
 
 	session.markDone()
 	<-hbDone
+}
+
+func (s *Server) verifyHostRelayToken(rawToken string) (AccountClaims, bool) {
+	tok := strings.TrimSpace(rawToken)
+	if tok == "" {
+		return AccountClaims{}, false
+	}
+	return s.accountVerifier.Verify(tok)
+}
+
+func (s *Server) handleHostControlFrame(session *hostSession, payload []byte) {
+	var msg RefreshAuthMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return
+	}
+	if msg.Type != "refresh_auth" {
+		return
+	}
+	if !session.allowRefreshAuth(session.now()) {
+		return
+	}
+
+	nextClaims, hasNext := s.verifyHostRelayToken(msg.RelayToken)
+
+	s.mu.Lock()
+	if s.hosts[session.hostID] != session {
+		s.mu.Unlock()
+		return
+	}
+	prevClaims, hadPrev := session.getAccountAuth()
+	if hasNext {
+		session.setAccountAuth(&nextClaims)
+	} else {
+		session.setAccountAuth(nil)
+	}
+	s.mu.Unlock()
+
+	subjectOrQuotaChanged := hadPrev != hasNext ||
+		prevClaims.UserID != nextClaims.UserID ||
+		prevClaims.DailyQuotaBytes != nextClaims.DailyQuotaBytes
+	if subjectOrQuotaChanged {
+		s.enforceHostActiveQuotas(session.hostID)
+	}
 }
 
 func isTimeoutError(err error) bool {

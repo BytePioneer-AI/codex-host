@@ -29,6 +29,10 @@ import {
   renderTexToReact,
   resetKatexCache,
 } from "../src/markdown/katex.tsx";
+import {
+  HIGHLIGHTS_PER_FRAME,
+  HighlightActivationQueue,
+} from "../src/markdown/useViewportHighlighting.ts";
 
 describe("highlight budget guard and bounded HTML LRU", () => {
   beforeAll(async () => {
@@ -206,5 +210,133 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     cache.clear();
     expect(cache.size).toBe(0);
     expect(cache.bytes).toBe(0);
+  });
+});
+
+function createFakeFrames() {
+  let nextId = 0;
+  const scheduled = new Map<number, FrameRequestCallback>();
+  const cancelled: number[] = [];
+  return {
+    scheduled,
+    cancelled,
+    requestFrame: (cb: FrameRequestCallback) => {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    },
+    cancelFrame: (id: number) => {
+      cancelled.push(id);
+      scheduled.delete(id);
+    },
+    flushNext: () => {
+      const first = scheduled.entries().next().value;
+      if (first === undefined) return false;
+      const [id, cb] = first;
+      scheduled.delete(id);
+      cb(0);
+      return true;
+    },
+  };
+}
+
+describe("HighlightActivationQueue per-frame throttling", () => {
+  it("activates at most HIGHLIGHTS_PER_FRAME callbacks per frame and stops once drained", () => {
+    expect(HIGHLIGHTS_PER_FRAME).toBe(2);
+    const frames = createFakeFrames();
+    const queue = new HighlightActivationQueue({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+    const order: number[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      queue.enqueue(() => {
+        order.push(i);
+      });
+    }
+
+    // Only one frame is scheduled regardless of batch size.
+    expect(frames.scheduled.size).toBe(1);
+    expect(order).toEqual([]);
+
+    expect(frames.flushNext()).toBe(true);
+    expect(order).toEqual([1, 2]);
+    expect(frames.scheduled.size).toBe(1);
+
+    expect(frames.flushNext()).toBe(true);
+    expect(order).toEqual([1, 2, 3, 4]);
+    expect(frames.scheduled.size).toBe(1);
+
+    expect(frames.flushNext()).toBe(true);
+    expect(order).toEqual([1, 2, 3, 4, 5]);
+    expect(frames.scheduled.size).toBe(0);
+    expect(frames.flushNext()).toBe(false);
+  });
+
+  it("skips cancelled tasks, cancels the pending frame when empty, and deduplicates callbacks", () => {
+    const frames = createFakeFrames();
+    const queue = new HighlightActivationQueue({
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+    const called: string[] = [];
+    const a = () => {
+      called.push("a");
+    };
+    const b = () => {
+      called.push("b");
+    };
+
+    // Enqueue and cancel the only task (frame id 0 exercises non-truthy handles).
+    queue.enqueue(a);
+    expect(frames.scheduled.size).toBe(1);
+    queue.cancel(a);
+    expect(frames.cancelled).toEqual([0]);
+    expect(frames.scheduled.size).toBe(0);
+
+    // Deduplicate repeated enqueue and skip cancelled middle callback.
+    queue.enqueue(a);
+    queue.enqueue(a);
+    queue.enqueue(b);
+    queue.cancel(a);
+    expect(frames.flushNext()).toBe(true);
+    expect(called).toEqual(["b"]);
+    expect(frames.scheduled.size).toBe(0);
+  });
+
+  it("continues draining remaining tasks on the next frame if one throws", () => {
+    const frames = createFakeFrames();
+    const queue = new HighlightActivationQueue({
+      perFrame: 1,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+    const called: string[] = [];
+    queue.enqueue(() => {
+      throw new Error("boom");
+    });
+    queue.enqueue(() => {
+      called.push("after");
+    });
+
+    expect(() => frames.flushNext()).toThrow("boom");
+    expect(frames.scheduled.size).toBe(1);
+    expect(frames.flushNext()).toBe(true);
+    expect(called).toEqual(["after"]);
+    expect(frames.scheduled.size).toBe(0);
+  });
+
+  it("falls back to immediate execution when requestAnimationFrame is unavailable", () => {
+    const queue = new HighlightActivationQueue({
+      requestFrame: undefined,
+      cancelFrame: undefined,
+    });
+    let ran = 0;
+    const task = () => {
+      ran += 1;
+    };
+    queue.enqueue(task);
+    queue.cancel(task);
+    expect(ran).toBe(1);
   });
 });

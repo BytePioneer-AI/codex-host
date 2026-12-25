@@ -22,7 +22,7 @@
 
 .chip {
   display: inline-flex;
-  max-width: 22rem;
+  max-width: min(22rem, 100%);
   align-items: center;
   gap: 2px;
   padding: 2px 4px 2px 8px;

@@ -236,3 +236,51 @@ test("reprojects permission as a question and cancels all outstanding card types
     })),
   );
 });
+
+test("falls back for non-unicode form patterns and cancels forms with invalid patterns", async () => {
+  const { interactions, cards, nextCard, respond } = setup();
+  const nonUnicodeRequest: CreateElicitationRequest = {
+    sessionId: "session",
+    mode: "form",
+    message: "Branch name",
+    requestedSchema: {
+      type: "object",
+      required: ["branch"],
+      properties: {
+        branch: { type: "string", pattern: "^[a-z\\-]+$" },
+      },
+    },
+  };
+  const ready = nextCard();
+  const pending = interactions.requestElicitation(nonUnicodeRequest, context);
+  const card = await ready;
+  expect(respond(card, { type: "question", answers: { branch: ["BAD_NAME"] } })).toMatchObject({
+    ok: false,
+    error: { code: "invalidRequest" },
+  });
+  expect(respond(card, { type: "question", answers: { branch: ["feature-ok"] } })).toMatchObject({
+    ok: true,
+  });
+  await expect(pending).resolves.toEqual({
+    action: "accept",
+    content: { branch: "feature-ok" },
+  });
+
+  const invalidPatternRequest: CreateElicitationRequest = {
+    sessionId: "session",
+    mode: "form",
+    message: "Broken pattern",
+    requestedSchema: {
+      type: "object",
+      required: ["value"],
+      properties: {
+        value: { type: "string", pattern: "[unclosed" },
+      },
+    },
+  };
+  const cardCountBefore = cards.length;
+  await expect(interactions.requestElicitation(invalidPatternRequest, context)).resolves.toEqual({
+    action: "cancel",
+  });
+  expect(cards).toHaveLength(cardCountBefore);
+});

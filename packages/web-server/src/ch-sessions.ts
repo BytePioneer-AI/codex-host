@@ -4537,11 +4537,17 @@ export class ChSessions {
       ["session/unarchive", false],
     ] as const)
       rpc.register(method, async (args) => {
-        const { sessionId, scope } = requestOf<{ sessionId: string; scope?: "single" }>(args);
+        const { sessionId, scope } = requestOf<{
+          sessionId: string;
+          scope?: "single" | "tree";
+        }>(args);
         const id = this.id(sessionId);
-        if (scope !== undefined && scope !== "single")
+        if (scope !== undefined && scope !== "single" && scope !== "tree")
           throw new RpcError("session/archive-invalid", "Invalid archive scope.");
         this.archiveOperations.delete(id);
+        // A Workspace archive reports failed descendants in the response; other calls keep the error.
+        const reportsFailures = archived && method.startsWith("workspace/");
+        let failedSessionIds: readonly string[] = [];
         try {
           if (scope === "single") {
             const outcome = await this.setArchived(id, archived);
@@ -4554,20 +4560,51 @@ export class ChSessions {
                 "The requested archive state was not confirmed.",
               );
           } else {
-            await this.tree.archive(
-              id,
-              archived,
-              new Set(this.workspaces.localArchivedSessionIds()),
-              async (member) => {
-                await this.setArchived(member, archived);
-              },
-            );
+            // Fork children the catalog has discovered join the delegation tree.
+            const extraParents: Record<string, string> = {};
+            for (const row of this.rows.values()) {
+              const parent = this.archiveForkParent(row);
+              if (parent && parent !== row.id) extraParents[row.id] = parent;
+            }
+            try {
+              await this.tree.archive(
+                id,
+                archived,
+                new Set(this.workspaces.localArchivedSessionIds()),
+                async (member) => {
+                  // A running descendant stays, loaded or not: stopping it is a separate decision.
+                  if (archived && member !== id) {
+                    const loaded = this.rows.get(this.id(member));
+                    const running =
+                      loaded !== undefined
+                        ? loaded.status.type === "active"
+                        : (await this.readThread(member)).thread.status.type === "active";
+                    if (running)
+                      throw new RpcError("workspace/session-active", "Session is still running.");
+                  }
+                  await this.setArchived(member, archived);
+                },
+                extraParents,
+              );
+            } catch (error) {
+              if (
+                !reportsFailures ||
+                !(error instanceof RpcError) ||
+                error.code !== "session/archive-partial"
+              )
+                throw error;
+              const failed = (error.details as { failedSessionIds?: unknown }).failedSessionIds;
+              failedSessionIds = Array.isArray(failed) ? (failed as string[]) : [];
+            }
           }
         } finally {
           await this.refresh().catch(() => undefined);
         }
         return method.startsWith("workspace/")
-          ? { archivedSessionIds: this.workspaces.archivedSessionIds() }
+          ? {
+              archivedSessionIds: this.workspaces.archivedSessionIds(),
+              ...(failedSessionIds.length ? { failedSessionIds } : {}),
+            }
           : {};
       });
     registerSessionDeletion(

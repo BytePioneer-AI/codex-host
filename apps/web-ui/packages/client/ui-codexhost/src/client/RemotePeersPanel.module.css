@@ -960,92 +960,6 @@
   min-width: 0;
 }
 
-.sshAdvancedSection {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sshAdvancedToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  max-width: 100%;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 18px;
-  cursor: pointer;
-}
-
-.sshAdvancedToggle:hover:not(:disabled) {
-  color: var(--dsw-alias-label-primary);
-}
-
-.sshAdvancedToggle:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.sshAdvancedChevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 140ms ease;
-}
-
-.sshAdvancedChevron[data-expanded="true"] {
-  transform: rotate(90deg);
-}
-
-.sshAdvancedSummary {
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.sshAdvancedCollapse {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
-    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
-}
-
-.sshAdvancedCollapse[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-
-.sshAdvancedCollapseInner {
-  min-height: 0;
-  overflow: hidden;
-  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
-  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
-}
-
-.sshAdvancedCollapse[data-open="true"] .sshAdvancedCollapseInner {
-  transform: translateY(0);
-}
-
-.sshAdvancedPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px 0 2px;
-  min-width: 0;
-}
-
 .sshCheckboxRow {
   display: flex;
   align-items: flex-start;
@@ -1493,8 +1407,13 @@
 .raisedSelect > button:focus-visible {
   border: 0;
   box-shadow:
-    0 0 0 1px var(--dsw-alias-state-business-primary),
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+    inset 0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(
+        in srgb,
+        var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 16%,
+        transparent
+      );
 }
 
 .input {
@@ -1796,6 +1715,65 @@
   gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--dsw-alias-border-l2);
+  min-width: 0;
+}
+
+.linkInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.linkInputRow > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.linkCopyButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  white-space: nowrap;
+}
+
+.fieldHeadActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.managedKeyBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.editableLoading {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* Mutual & mesh pairing sections */
@@ -3694,8 +3672,6 @@
   .syncEdgeRail,
   .syncEdgeChevron,
   .syncResultChevron,
-  .sshAdvancedCollapse,
-  .sshAdvancedCollapseInner,
   .pairingDetailsCollapse,
   .pairingDetailsCollapseInner,
   .projectsCollapse,
@@ -3710,7 +3686,8 @@
 }
 
 @media (pointer: coarse) {
-  .inlineAction {
+  .inlineAction,
+  .linkCopyButton {
     min-height: 44px;
     height: 44px;
   }

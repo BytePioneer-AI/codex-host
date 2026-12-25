@@ -1,10 +1,12 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { accessSync, constants, readlinkSync, statSync, type Stats } from "node:fs";
 import type * as filesystem from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   deepSeekEnvironment,
+  deepSeekNpxVersionFile,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
   resolveDeepSeekCommand,
@@ -587,5 +589,24 @@ describe("DeepSeek executable helpers", () => {
     const error = new Error("taskkill could not start");
     vi.mocked(spawnSync).mockReturnValue({ error } as ReturnType<typeof spawnSync>);
     expect(() => killDeepSeekProcessTree(child, "win32", 50)).toThrow(error);
+  });
+
+  it("trims CODEXHOST_DATA_DIR and falls back for blank env values in deepSeekNpxVersionFile", () => {
+    expect(deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: "", HOME: "/home/alice" })).toBe(
+      path.join("/home/alice", ".codexhost", "deepseek-npx-version"),
+    );
+    expect(deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: "   ", HOME: "/home/alice" })).toBe(
+      path.join("/home/alice", ".codexhost", "deepseek-npx-version"),
+    );
+    expect(
+      deepSeekNpxVersionFile({
+        CODEXHOST_DATA_DIR: "   ",
+        HOME: "   ",
+        USERPROFILE: " C:\\Users\\alice ",
+      }),
+    ).toBe(path.join("C:\\Users\\alice", ".codexhost", "deepseek-npx-version"));
+    expect(
+      deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: " /custom/data ", HOME: "/home/alice" }),
+    ).toBe(path.join("/custom/data", "deepseek-npx-version"));
   });
 });

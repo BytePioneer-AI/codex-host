@@ -882,6 +882,7 @@ function CatalogDropdown({
           <div
             ref={menuRef}
             className={css.menu}
+            data-menu-popup=""
             style={menuPosition}
             onMouseEnter={cancelHoverClose}
             onMouseLeave={scheduleHoverClose}

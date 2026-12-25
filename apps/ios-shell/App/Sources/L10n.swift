@@ -46,6 +46,35 @@ enum L10n {
         }
     }
 
+    enum Onboarding {
+        static var back: String { L10n.string("onboarding.back") }
+        static var skip: String { L10n.string("onboarding.skip") }
+        static var welcome: String { L10n.string("onboarding.welcome") }
+        static var summary: String { L10n.string("onboarding.summary") }
+        static var agents: String { L10n.string("onboarding.agents") }
+        static var noAccount: String { L10n.string("onboarding.no_account") }
+        static var relay: String { L10n.string("onboarding.relay") }
+        static var local: String { L10n.string("onboarding.local") }
+        static var start: String { L10n.string("onboarding.start") }
+        static var connect: String { L10n.string("onboarding.connect") }
+        static var qrTitle: String { L10n.string("onboarding.qr_title") }
+        static var qrDetail: String { L10n.string("onboarding.qr_detail") }
+        static var alertsTitle: String { L10n.string("onboarding.alerts_title") }
+        static var alertsDetail: String { L10n.string("onboarding.alerts_detail") }
+        static var enable: String { L10n.string("onboarding.enable") }
+        static var enabled: String { L10n.string("onboarding.enabled") }
+        static var settings: String { L10n.string("onboarding.settings") }
+        static var permissionsTitle: String { L10n.string("onboarding.permissions_title") }
+        static var permissionsDetail: String { L10n.string("onboarding.permissions_detail") }
+        static var scan: String { L10n.string("onboarding.scan") }
+        static var manual: String { L10n.string("onboarding.manual") }
+        static var guide: String { L10n.string("onboarding.guide") }
+
+        static func step(_ number: Int) -> String {
+            L10n.format("onboarding.step", number)
+        }
+    }
+
     enum Pair {
         static var title: String { L10n.string("pair.title") }
         static var modePickerLabel: String { L10n.string("pair.mode.picker_label") }
@@ -103,6 +132,7 @@ enum L10n {
         static var toggleLiveActivities: String { L10n.string("notifications.toggle.live_activities") }
         static var liveActivitiesDisabled: String { L10n.string("notifications.live_activities_disabled") }
         static var sectionSystemAndTest: String { L10n.string("notifications.section.system_and_test") }
+        static var statusAwaitingToken: String { L10n.string("notifications.status.awaiting_token") }
         static var rowBannersSoundsBadges: String { L10n.string("notifications.row.banners_sounds_badges") }
         static var actionSendTest: String { L10n.string("notifications.action.send_test") }
         static var openSessionHint: String { L10n.string("notifications.test.open_session_hint") }
@@ -112,6 +142,18 @@ enum L10n {
         static var testErrorDisabled: String { L10n.string("notifications.test.error.disabled") }
         static var testErrorTimeout: String { L10n.string("notifications.test.error.timeout") }
         static var testErrorGeneric: String { L10n.string("notifications.test.error.generic") }
+
+        static func statusApnsError(_ reason: String) -> String {
+            L10n.format("notifications.status.apns_error", reason)
+        }
+
+        static func statusSyncError(_ reason: String) -> String {
+            L10n.format("notifications.status.sync_error", reason)
+        }
+
+        static func statusDiagnostics(_ details: String) -> String {
+            L10n.format("notifications.status.diagnostics", details)
+        }
 
         static func testErrorWithReason(_ reason: String) -> String {
             L10n.format("notifications.test.error.with_reason", reason)

@@ -1,6 +1,6 @@
 /**
  * Derives the workspace browser tree from caller-projected Workspace and
- * Session order. Recents includes Sessions from every Workspace; blank Sessions
+ * Session order. Recents includes every Workspace by default. Blank Sessions
  * stay in the composer and do not enter navigation until the first prompt.
  */
 import {
@@ -157,6 +157,8 @@ export interface SearchResultSet {
 /** Viewing state consumed by the derivation. */
 export interface TreeView {
   expandedGroups: readonly string[];
+  /** Workspace-owned roots to omit only from Recents, before counting and windowing. */
+  excludedFromRecents?: ReadonlySet<SessionId> | undefined;
   /**
    * Omit active pins from Workspace groups and sectioned rows everywhere when
    * dedicated sections render them; Recents keeps pinned rows in recency order.
@@ -419,6 +421,7 @@ function groupByWorkspace(
   workspaces: readonly WorkspaceView[],
   archived: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
+  excludedFromRecents?: ReadonlySet<SessionId>,
 ): Group[] {
   const workspaceOnly = new Set(list.workspaceOnlyIds);
   const workspaceHistoryMembers = new Set<SessionId>();
@@ -448,7 +451,7 @@ function groupByWorkspace(
     );
   }
   const recent = orderByRecency(
-    list.ids.filter((id) => !workspaceHistoryMembers.has(id)),
+    list.ids.filter((id) => !workspaceHistoryMembers.has(id) && !excludedFromRecents?.has(id)),
     list.byId,
   )
     .map((id) => list.byId[id])
@@ -865,7 +868,13 @@ export function deriveGroups(
         )
       : roots;
   const groups: GroupNode[] = [];
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter)) {
+  for (const g of groupByWorkspace(
+    list,
+    workspaces,
+    archived,
+    rowState.archivedFilter,
+    view.excludedFromRecents,
+  )) {
     const expanded = expandedGroups.has(g.key);
     const isRecent = g.key === UNGROUPED_KEY;
     const groupRoots = isRecent ? roots : workspaceRoots;

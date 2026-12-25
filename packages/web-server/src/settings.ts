@@ -90,6 +90,22 @@ export class Settings {
     this.data.writeJson(FILE, out);
   }
 
+  reloadFromDisk(onlyNamespaces?: readonly string[]): void {
+    const filter = onlyNamespaces ? new Set(onlyNamespaces) : undefined;
+    const stored = this.data.readJson<
+      Record<string, { user: Record<string, unknown>; revision: number }>
+    >(FILE, {});
+    for (const ns of this.namespaces.values()) {
+      if (filter && !filter.has(ns.ns)) continue;
+      const saved = stored[ns.ns];
+      if (!saved) continue;
+      ns.user = saved.user ?? {};
+      ns.revision = saved.revision ?? ns.revision + 1;
+      ns.value = merge(ns.base, ns.user);
+      this.events.emit("settings/document-updated", ns.ns, ns.revision);
+    }
+  }
+
   register(rpc: RpcRegistry): void {
     rpc.register("settings/describe", () => ({
       writable: true,

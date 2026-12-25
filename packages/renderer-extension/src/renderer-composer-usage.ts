@@ -1,4 +1,10 @@
-import type { HostThreadId, ThreadUsageInspection } from "@codexhost/shared-contracts";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
+  HostThreadId,
+  ThreadUsageInspection,
+  ThreadUsageSnapshot,
+} from "@codexhost/shared-contracts";
 import type { RendererModelClient } from "./renderer-model-client.js";
 import { threadIdFromComposerModelTarget } from "./versioned-renderer-adapter.js";
 
@@ -11,9 +17,32 @@ interface ComposerTarget {
 type UsageSnapshot = ThreadUsageInspection["usage" | "accountCredits" | "accountBalance"];
 
 // RPC snapshots are schema-parsed JSON. Include nested quota windows, balances and indicators.
-export function sameUsageSnapshot(previous: UsageSnapshot, next: UsageSnapshot): boolean {
+function sameUsageSnapshot(previous: UsageSnapshot, next: UsageSnapshot): boolean {
   if (previous === next) return true;
   return previous != null && next != null && JSON.stringify(previous) === JSON.stringify(next);
+}
+
+export interface ComposerUsage {
+  usage: ThreadUsageSnapshot | null;
+  accountCredits: AccountCreditsSnapshot | null;
+  accountBalance: AccountBalanceSnapshot | null;
+}
+
+export function updateComposerUsage(
+  current: ComposerUsage,
+  result: ThreadUsageInspection,
+): boolean {
+  const { usage, accountCredits = null, accountBalance = null } = result;
+  if (
+    sameUsageSnapshot(current.usage, usage) &&
+    sameUsageSnapshot(current.accountCredits, accountCredits) &&
+    sameUsageSnapshot(current.accountBalance, accountBalance)
+  )
+    return false;
+  current.usage = usage;
+  current.accountCredits = accountCredits;
+  current.accountBalance = accountBalance;
+  return true;
 }
 
 export function createComposerUsageSubscriptions<T extends ComposerTarget>(

@@ -118,7 +118,11 @@ import {
   type RendererAdapterStatus,
 } from "./versioned-renderer-adapter.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
-import { createComposerUsageSubscriptions, sameUsageSnapshot } from "./renderer-composer-usage.js";
+import {
+  createComposerUsageSubscriptions,
+  updateComposerUsage,
+  type ComposerUsage,
+} from "./renderer-composer-usage.js";
 import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
 import { thinkingOptionsForModel } from "./renderer-model-picker.js";
 import { readClaudePermissionModePreference } from "./renderer-permission-mode-preference.js";
@@ -740,7 +744,7 @@ export function isOwnershipSubmissionBlocked(status: ComposerOwnershipStatus): b
   return status === "loading" || status === "error";
 }
 
-interface MountedComposer {
+interface MountedComposer extends ComposerUsage {
   composer: Element;
   composerId: string;
   control: ComposerAgentControl;
@@ -754,9 +758,6 @@ interface MountedComposer {
   threadConfiguration: HarnessModelSelectionState | undefined;
   /** Catalog from the live Session. It can name a Model the Adapter inspection does not list. */
   sessionCatalog: HarnessModelCatalog | undefined;
-  usage: ThreadUsageSnapshot | null;
-  accountCredits: AccountCreditsSnapshot | null;
-  accountBalance: AccountBalanceSnapshot | null;
   accountCreditsSupported: boolean;
   hostId: string | null;
   usageRequestGeneration: number;
@@ -1997,17 +1998,8 @@ export function installRendererBindingProbe(
   };
 
   const renderThreadUsage = (mounted: MountedComposer, result: ThreadUsageInspection): void => {
-    const { usage, accountCredits = null, accountBalance = null } = result;
-    if (
-      sameUsageSnapshot(mounted.usage, usage) &&
-      sameUsageSnapshot(mounted.accountCredits, accountCredits) &&
-      sameUsageSnapshot(mounted.accountBalance, accountBalance)
-    )
-      return;
-    mounted.usage = usage;
-    mounted.accountCredits = accountCredits;
-    mounted.accountBalance = accountBalance;
-    renderMounted(mounted);
+    if (updateComposerUsage(mounted, result)) renderMounted(mounted);
+    else mounted.control.credits.refreshCountdown();
   };
 
   const usageSubscriptions = createComposerUsageSubscriptions(
@@ -2270,7 +2262,10 @@ export function installRendererBindingProbe(
     });
   };
 
-  const loadThreadOwnership = async (mounted: MountedComposer): Promise<void> => {
+  const loadThreadOwnership = async (
+    mounted: MountedComposer,
+    fromRoleDraft = false,
+  ): Promise<void> => {
     if (!isMountedComposer(mounted.composer)) return;
     ownershipRecovery.delete(mounted);
     modelRecovery.delete(mounted);
@@ -2356,9 +2351,9 @@ export function installRendererBindingProbe(
         renderMounted(mounted);
         if (mounted.ownershipStatus !== "error") void refreshCommands(mounted);
         sidebarAgentIcons.refresh();
-        // Ownership can already contain Usage, but only usage inspection tells
-        // us whether this (possibly unknown) plugin also supplies account quota.
-        if (mounted.ownershipStatus !== "error") void refreshThreadUsage(mounted);
+        // A Role draft may have missed a quota notification before the new Thread was bound.
+        // Its usage can be read independently even if restoring the owner failed.
+        if (mounted.ownershipStatus !== "error" || fromRoleDraft) void refreshThreadUsage(mounted);
       } else if (
         isRetainedComposer(mounted) &&
         controller.isCurrentOwnershipRequest(mounted.composer, generation) &&
@@ -2398,7 +2393,7 @@ export function installRendererBindingProbe(
       threadIdFromComposerModelTarget(currentTarget) && clearDraftRole(previousTarget, false);
     if (resolution === "transfer") {
       if (roleCreated) {
-        void loadThreadOwnership(mounted);
+        void loadThreadOwnership(mounted, roleCreated);
         return true;
       }
       mounted.ownershipStatus = "ready";
@@ -4798,7 +4793,7 @@ export function installRendererBindingProbe(
     renderMounted(mounted);
     sidebarAgentIcons.refresh();
     if (threadIdFromComposerModelTarget(modelTarget) && !inherited) {
-      void loadThreadOwnership(mounted);
+      void loadThreadOwnership(mounted, Boolean(roleCreated));
     } else if (
       threadIdFromComposerModelTarget(modelTarget) &&
       inherited &&

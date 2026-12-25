@@ -1,5 +1,6 @@
-/** Direct-member rows nested under each Group Chat in the sidebar. */
+/** Member display preferences and direct-member rows in the Group Chat sidebar. */
 import type { GroupRoom } from "@codexhost/shared-contracts";
+import { createSnapshotStore, scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type {
   SessionListState,
   SessionSummary,
@@ -15,6 +16,34 @@ import {
   memberRemoteHostIdOf,
   visibleRoomMembers,
 } from "./derive.ts";
+
+export function createMemberOrder(roomId: string | null) {
+  const order = createSnapshotStore<readonly string[]>([], {
+    persist:
+      roomId === null
+        ? undefined
+        : {
+            name: scopeRelayV2StorageKey(
+              `codexhost.groups.memberOrder.v1.${encodeURIComponent(roomId)}`,
+            ),
+          },
+  });
+  return {
+    subscribe: order.subscribe,
+    getSnapshot: order.getSnapshot,
+    move(ids: readonly string[], active: string, over: string) {
+      const from = ids.indexOf(active);
+      const to = ids.indexOf(over);
+      if (from < 0 || to < 0 || from === to) return;
+      const next = [...ids];
+      next.splice(from, 1);
+      next.splice(to, 0, active);
+      order.set(next);
+    },
+  };
+}
+
+export type MemberOrder = ReturnType<typeof createMemberOrder>;
 
 function isRemoteSession(summary: SessionSummary): boolean {
   const values = summary.projectionValues;

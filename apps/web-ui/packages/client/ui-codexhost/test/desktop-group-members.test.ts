@@ -2,8 +2,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIdSchema, hostThreadIdSchema, type GroupRoom } from "@codexhost/shared-contracts";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
+import { visibleRoomMembers } from "../src/client/groups/derive.ts";
 import {
   buildDelegatedBranchTree,
+  createMemberOrder,
   deriveActiveMemberRoomId,
   deriveHideableMemberThreadIds,
   deriveSidebarGroupMembers,
@@ -99,6 +101,38 @@ function makeSessionList(parents: Record<string, string | null>): SessionListSta
     hasMore: false,
   } as unknown as SessionListState;
 }
+
+describe("group member display order", () => {
+  it("restores completed moves per room and ignores missing or unchanged targets", () => {
+    const order = createMemberOrder("room-a");
+    const ids = ["a", "b", "c"];
+    order.move(ids, "c", "a");
+    expect(order.getSnapshot()).toEqual(["c", "a", "b"]);
+    order.move(ids, "a", "a");
+    order.move(ids, "gone", "a");
+    order.move(ids, "c", "gone");
+    expect(createMemberOrder("room-b").getSnapshot()).toEqual([]);
+    expect(createMemberOrder("room-a").getSnapshot()).toEqual(["c", "a", "b"]);
+  });
+
+  it("matches saved seats once, skips removals and appends new members without changing the room", () => {
+    const room = makeRoom(
+      "room-a",
+      [
+        { memberId: "lead", threadId: "t-lead" },
+        { memberId: "gone", threadId: "t-gone", status: "removed" },
+        { memberId: "dev", threadId: "t-rebound", status: "muted" },
+        { memberId: "new", threadId: "t-gone" },
+      ],
+      { leaderMemberId: "lead", unmentionedMemberId: "lead" },
+    );
+    const original = structuredClone(room);
+    const ordered = visibleRoomMembers(room, ["gone", "dev", "unknown", "dev", "lead"]);
+    expect(ordered.map((member) => member.memberId)).toEqual(["dev", "lead", "new"]);
+    expect(ordered[0]).toBe(room.members[2]);
+    expect(room).toEqual(original);
+  });
+});
 
 describe("desktop sidebar group member tree", () => {
   afterEach(() => vi.unstubAllGlobals());

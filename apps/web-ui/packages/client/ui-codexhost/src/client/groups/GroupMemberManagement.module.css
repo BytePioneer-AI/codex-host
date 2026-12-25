@@ -105,6 +105,16 @@
   position: relative;
   flex: none;
   margin-top: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: grab;
+}
+
+.avatarWrap:focus-visible {
+  outline: var(--dsw-hairline-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-pill);
 }
 
 .avatarStatusDot {

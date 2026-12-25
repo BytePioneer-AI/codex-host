@@ -4,6 +4,64 @@ import {
   type GroupRoom,
   type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
+import { DelegationControlError } from "./delegation-types.js";
+
+/** Apply leader-mode changes on `groups.update` while keeping `group-room-host.ts` within its size budget. */
+export function applyGroupLeaderUpdate(
+  room: GroupRoom,
+  leaderMemberId: GroupsUpdateParams["leaderMemberId"],
+  previousLeaderId: string | undefined,
+  explicitUnmentionedChange: boolean,
+): void {
+  if (leaderMemberId === undefined) return;
+  if (leaderMemberId === null) {
+    if (room.leaderMemberId !== undefined) {
+      if (
+        !explicitUnmentionedChange &&
+        room.leaderSyncedDefaultMember === true &&
+        room.unmentionedMemberId === room.leaderMemberId
+      ) {
+        delete room.unmentionedMemberId;
+      }
+      delete room.leaderSyncedDefaultMember;
+      delete room.leaderMemberId;
+      room.rosterVersion++;
+      room.leaderClearedRosterVersion = room.rosterVersion;
+    }
+    return;
+  }
+  const leaderCandidate = room.members.find(
+    (m) => m.memberId === leaderMemberId && m.status !== "removed",
+  );
+  if (!leaderCandidate) {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "The group leader must be a non-removed room member",
+    );
+  }
+  if (leaderCandidate.status === "muted") {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "A muted member cannot be assigned as the group leader",
+    );
+  }
+  if (room.leaderMemberId !== leaderMemberId) {
+    room.leaderMemberId = leaderMemberId;
+    delete room.leaderClearedRosterVersion;
+    room.rosterVersion++;
+  } else {
+    delete room.leaderClearedRosterVersion;
+  }
+  if (!explicitUnmentionedChange && room.unmentionedPolicy === "none") {
+    const canAutoSyncDefault =
+      (previousLeaderId === undefined && room.unmentionedMemberId === undefined) ||
+      (room.leaderSyncedDefaultMember === true && room.unmentionedMemberId === previousLeaderId);
+    if (canAutoSyncDefault) {
+      room.unmentionedMemberId = leaderMemberId;
+      room.leaderSyncedDefaultMember = true;
+    }
+  }
+}
 
 /** Apply optional room-level settings patches without growing `group-room-host.ts`. */
 export function applyGroupRoomOptionalSettings(

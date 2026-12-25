@@ -11743,3 +11743,153 @@ it("retains a muted peer explicitly @mentioned by a non-leader member in lightwe
   expect(inputB).toContain("peer context while muted");
   expect(inputB).toContain("please resume");
 });
+
+it("preserves skipped public messages when lightweight mode turns off mid-wake and repacks before claimWake on leader handoff", async () => {
+  const { fixture } = await setup();
+  let seqCounter = 0;
+  let turnCounter = 0;
+  const activeTurns = new Map<string, string>();
+  const deliveredContexts: Array<{ threadId: string; context: string }> = [];
+  let releaseWorkerStart: (() => void) | undefined;
+  let workerStartEntered: (() => void) | undefined;
+  let interceptWorkerStart = false;
+  let releaseOldLeaderPreflight: (() => void) | undefined;
+  let oldLeaderPreflightEntered: (() => void) | undefined;
+  let interceptOldLeaderBeforeClaim = false;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => ({
+      threadId: hostThreadIdSchema.parse(`lw-race-thread-${++seqCounter}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (interceptOldLeaderBeforeClaim && threadId === "lw-race-thread-1") {
+        interceptOldLeaderBeforeClaim = false;
+        oldLeaderPreflightEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseOldLeaderPreflight = resolve;
+        });
+      }
+      if (!claimWake()) throw new GroupWakeSuperseded();
+      if (interceptWorkerStart && threadId === "lw-race-thread-2") {
+        interceptWorkerStart = false;
+        workerStartEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseWorkerStart = resolve;
+        });
+      }
+      deliveredContexts.push({ threadId, context });
+      const turnId = `turn-${++turnCounter}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  // 1. Disabling lightweightMode while a non-leader's pruned wake is in flight must not advance
+  //    lastDeliveredSeq past skipped public messages, nor duplicate already-delivered ones.
+  const { room } = await host.create({
+    title: "Lightweight Toggle Race",
+    defaultCwd: fixture.mappingStoreDirectory,
+    leaderMemberIndex: 0,
+    lightweightMode: true,
+    members: [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
+    ],
+  });
+  const [lead, worker] = room.members;
+  // Post seq 1 (public to Lead only, filtered out for Worker) while Lead finishes its turn.
+  await host.post({
+    roomId: room.roomId,
+    content: "lead-only public message seq1",
+  });
+  await vi.waitFor(() => expect(activeTurns.has(lead!.threadId)).toBe(true));
+  activeTurns.delete(lead!.threadId);
+  host.turnCompleted(lead!.threadId, "turn-1", "[[NO_REPLY]]");
+
+  // Wake Worker with seq 2 while holding Worker's startTurn AFTER claimWake() and BEFORE return.
+  const workerEntered = new Promise<void>((resolve) => {
+    workerStartEntered = resolve;
+  });
+  interceptWorkerStart = true;
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} routed task seq2`,
+  });
+  await workerEntered;
+
+  // Turn off lightweight mode before Worker's pruned wake writes back its delivery cursor.
+  await host.update({ roomId: room.roomId, lightweightMode: false });
+  releaseWorkerStart?.();
+  await vi.waitFor(() =>
+    expect(deliveredContexts.some((d) => d.threadId === worker!.threadId)).toBe(true),
+  );
+  const workerFirstContext = deliveredContexts.find(
+    (d) => d.threadId === worker!.threadId,
+  )!.context;
+  expect(workerFirstContext).toContain("routed task seq2");
+  expect(workerFirstContext).not.toContain("lead-only public message seq1");
+
+  const turn2 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn2, "[[NO_REPLY]]");
+
+  // Next normal-mode wake for Worker must deliver previously skipped seq 1 without duplicating seq 2.
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} normal mode seq3`,
+  });
+  await vi.waitFor(() =>
+    expect(deliveredContexts.filter((d) => d.threadId === worker!.threadId)).toHaveLength(2),
+  );
+  const workerSecondContext = deliveredContexts.filter((d) => d.threadId === worker!.threadId)[1]!
+    .context;
+  expect(workerSecondContext).toContain("lead-only public message seq1");
+  expect(workerSecondContext).toContain("normal mode seq3");
+  expect(workerSecondContext).not.toContain("routed task seq2");
+  const turn3 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn3, "[[NO_REPLY]]");
+
+  // 2. Re-enable lightweight mode and transfer leadership before old Lead crosses claimWake():
+  //    the stale full-history wake must be rejected and repacked under the new non-leader rules.
+  await host.update({ roomId: room.roomId, lightweightMode: true });
+  // Post seq 4 routed only to Worker (not Lead), then wake Lead on seq 5 while holding before claimWake.
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} worker-only seq4`,
+  });
+  await vi.waitFor(() => expect(activeTurns.has(worker!.threadId)).toBe(true));
+  const turn4 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn4, "[[NO_REPLY]]");
+
+  const preflightEntered = new Promise<void>((resolve) => {
+    oldLeaderPreflightEntered = resolve;
+  });
+  interceptOldLeaderBeforeClaim = true;
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} targeted to former lead seq5`,
+  });
+  await preflightEntered;
+
+  // Hand leadership to Worker BEFORE old Lead calls claimWake().
+  await host.update({ roomId: room.roomId, leaderMemberId: worker!.memberId });
+  releaseOldLeaderPreflight?.();
+
+  await vi.waitFor(() =>
+    expect(deliveredContexts.filter((d) => d.threadId === lead!.threadId)).toHaveLength(2),
+  );
+  const formerLeadContext = deliveredContexts.filter((d) => d.threadId === lead!.threadId)[1]!
+    .context;
+  expect(formerLeadContext).toContain("targeted to former lead seq5");
+  expect(formerLeadContext).not.toContain("worker-only seq4");
+
+  host.close();
+});

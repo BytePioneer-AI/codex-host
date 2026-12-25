@@ -94,6 +94,7 @@ interface ProjectedItem extends ProjectedTextItem {
   /** Native text is authoritative for validation and failure recovery. */
   item: HostItem;
   outcome: HostItemOutcome | null;
+  readonly startOrder: number;
   /** Holds its place in the Turn's Item order before its wire Item starts. */
   orderReserved?: boolean;
   startedAtMs?: number;
@@ -327,6 +328,12 @@ export interface TodoPlan {
 function isTodoTool(toolName: string): boolean {
   const compact = compactToolName(toolName);
   return compact.includes("todo") || ["updateplan", "updatetodolist"].includes(compact);
+}
+
+function completedTodoPlan({ item, outcome }: HostItemSnapshot): TodoPlan | null {
+  if (item.type !== "toolExecution" || !isTodoTool(item.toolName)) return null;
+  const plan = planFromTodoValue(item.arguments) ?? planFromTodoValue(item.output);
+  return plan && (plan.plan.length > 0 || outcome.status === "succeeded") ? plan : null;
 }
 
 export function todoPlanFromTool(
@@ -819,13 +826,7 @@ export function projectHistoricalTurn(
   const entries = snapshot.items.map((entry) => ({ entry, projected: projectEntry(entry) }));
   // Codex history has no Todo Item; collect the last plan separately from the wire Turn.
   if (plansByTurnId) {
-    const latestPlan = snapshot.items
-      .map(({ item, outcome }) => {
-        if (item.type !== "toolExecution" || !isTodoTool(item.toolName)) return null;
-        const plan = planFromTodoValue(item.arguments) ?? planFromTodoValue(item.output);
-        return plan && (plan.plan.length > 0 || outcome.status === "succeeded") ? plan : null;
-      })
-      .findLast((plan) => plan !== null);
+    const latestPlan = snapshot.items.map(completedTodoPlan).findLast((plan) => plan !== null);
     if (latestPlan) plansByTurnId.set(turnId, latestPlan);
   }
   const lastVisible = entries.findLast(({ projected }) => projected.length > 0)?.entry;
@@ -909,6 +910,7 @@ export class CodexTurnProjector {
   readonly #interactions = new Map<HostInteractionId, ProjectedInteraction>();
   readonly #items = new Map<HostItemId, ProjectedItem>();
   readonly #wireItemOrder: HostItemId[] = [];
+  #lastPlanOrder = -1;
   readonly #userMessageClientIds = new Map<HostItemId, string>();
   readonly #startedAt: number;
   readonly #startedAtMs: number;
@@ -1368,6 +1370,7 @@ export class CodexTurnProjector {
         : undefined;
     const projected: ProjectedItem = {
       item: { ...event.item },
+      startOrder: this.#items.size,
       ...(event.item.type === "agentMessage"
         ? { media: createAgentMedia(event.item.text, this.#cwd) }
         : {}),
@@ -1391,7 +1394,7 @@ export class CodexTurnProjector {
     if (event.item.type === "toolExecution") {
       if (isTodoTool(event.item.toolName)) {
         const plan = planFromTodoValue(event.item.arguments);
-        return { messages: plan?.plan.length ? [this.#planUpdated(plan)] : [] };
+        return { messages: plan?.plan.length ? this.#planUpdated(projected, plan) : [] };
       }
       const changes = fileChangeFromTool(event.item.toolName, event.item.arguments);
       if (changes) {
@@ -1603,25 +1606,30 @@ export class CodexTurnProjector {
       },
     });
     if (!projected.wireStarted) {
-      if (event.snapshot.item.type === "webSearch") {
+      if (projected.item.type === "toolExecution" && isTodoTool(projected.item.toolName)) {
+        const plan = completedTodoPlan({ item: projected.item, outcome: projected.outcome });
+        return { messages: plan ? this.#planUpdated(projected, plan, emittedAtMs) : [] };
+      }
+      if (previous.type === "toolExecution" && isTodoTool(previous.toolName)) {
+        // A pending plan resolved to a regular tool. Restore its position only now,
+        // so successful plans never enter the visible Item order.
+        const after = this.#wireItemOrder.findIndex(
+          (id) => (this.#items.get(id)?.startOrder ?? -1) > projected.startOrder,
+        );
+        this.#wireItemOrder.splice(
+          after < 0 ? this.#wireItemOrder.length : after,
+          0,
+          previous.itemId,
+        );
+        projected.orderReserved = true;
+      }
+      if (projected.orderReserved) {
         return {
           messages: [
             this.#startWireItem(projected, projected.item, startedAtMs),
             completedItem(this.#projectItem(projected.item, projected.outcome)),
           ],
         };
-      }
-      if (projected.item.type === "toolExecution") {
-        if (isTodoTool(projected.item.toolName)) {
-          const plan =
-            planFromTodoValue(projected.item.arguments) ?? planFromTodoValue(projected.item.output);
-          return {
-            messages:
-              plan && (plan.plan.length > 0 || projected.outcome.status === "succeeded")
-                ? [this.#planUpdated(plan, emittedAtMs)]
-                : [],
-          };
-        }
       }
       return { messages: [] };
     }
@@ -1964,22 +1972,20 @@ export class CodexTurnProjector {
   }
 
   #planUpdated(
-    plan: {
-      explanation: string | null;
-      plan: { step: string; status: "pending" | "inProgress" | "completed" }[];
-    },
+    projected: ProjectedItem,
+    plan: TodoPlan,
     emittedAtMs = this.#startedAtMs,
-  ): JsonObject {
-    return {
-      method: "turn/plan/updated",
-      emittedAtMs,
-      params: {
-        threadId: this.#threadId,
-        turnId: this.#turnId,
-        explanation: plan.explanation,
-        plan: plan.plan,
+  ): JsonObject[] {
+    // Replay selects the last accepted plan in call order, including explicit clears.
+    if (projected.startOrder < this.#lastPlanOrder) return [];
+    this.#lastPlanOrder = projected.startOrder;
+    return [
+      {
+        method: "turn/plan/updated",
+        emittedAtMs,
+        params: { threadId: this.#threadId, turnId: this.#turnId, ...plan },
       },
-    };
+    ];
   }
 
   #fileSummary(): Extract<HostItem, { type: "fileChange" }> {

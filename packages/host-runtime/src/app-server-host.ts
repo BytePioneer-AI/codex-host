@@ -15607,12 +15607,13 @@ export class AppServerHost {
     return thread.usageMeter.observeTurn(event);
   }
 
-  /**
-   * Desktop restores a plan only from turn/plan/updated, never from Thread history. Only a
-   * Harness whose plan outlives its Turn gets it replayed; other plans stay with their Turn.
-   */
+  /** On reconnect Desktop needs the active plan again. Only persistent plans outlive a Turn. */
   async #replayExternalPlan(thread: ExternalThread): Promise<void> {
-    if (thread.session.capabilities.persistentPlan !== true) return;
+    if (
+      thread.session.capabilities.persistentPlan !== true &&
+      (!thread.activeTurnId || thread.livePlan?.turnId !== thread.activeTurnId)
+    )
+      return;
     const update = thread.livePlan
       ? { method: "turn/plan/updated", params: thread.livePlan }
       : historicalPlanUpdate(

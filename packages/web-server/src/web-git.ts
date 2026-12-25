@@ -693,6 +693,9 @@ export class WebGit {
             "core.fsmonitor=false",
             "-c",
             "core.quotepath=false",
+            // Otherwise `log` and `show` print the signature check in front of each record.
+            "-c",
+            "log.showSignature=false",
             "-C",
             repoRoot,
           ]

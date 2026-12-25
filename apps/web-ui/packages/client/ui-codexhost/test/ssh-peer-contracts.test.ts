@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  remotePeerEditableResultSchema,
   remotePeerListResultSchema,
   remotePeerListSshConfigHostsResultSchema,
   remotePeerSshAuthPromptSchema,
@@ -13,6 +14,7 @@ import {
   DEFAULT_SSH_USER,
   formatPeerEndpointDisplay,
   isSshCodexhostInstallRequired,
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshAuthPromptEvent,
@@ -603,5 +605,88 @@ describe("formatPeerEndpointDisplay", () => {
     expect(
       formatPeerEndpointDisplay(selfHostedPeer, { officialRelayLabel: "Official relay" }),
     ).toBe("relay.example.com:18443");
+  });
+});
+
+describe("parseRemotePeerEditableResult", () => {
+  it("parses standard, Relay v2, and SSH editable payloads in parity with Zod", () => {
+    const payloads = [
+      {
+        peerId: "peer-http",
+        transportKind: "lan",
+        connectionUrl: "http://192.168.1.42:4400/#token=tok-abc",
+        origin: "http://192.168.1.42:4400",
+        token: "tok-abc",
+        extraIgnored: true,
+      },
+      {
+        peerId: "peer-v2",
+        transportKind: "relay-v2",
+        connectionUrl: `https://relay.example.com/#v=2&relay=https%3A%2F%2Frelay.example.com&host=${VALID_RELAY_V2_HOST_ID}&key=tok-v2&pin=${VALID_RELAY_V2_PIN}`,
+        origin: `relay-v2://${VALID_RELAY_V2_HOST_ID}@relay.example.com`,
+        token: "tok-v2",
+        relayV2: {
+          relayUrl: "https://relay.example.com",
+          hostId: VALID_RELAY_V2_HOST_ID,
+          pin: VALID_RELAY_V2_PIN,
+          trustDomain: "self-hosted",
+        },
+      },
+      {
+        peerId: "peer-ssh-custom",
+        transportKind: "ssh",
+        ssh: {
+          host: "gpu.example.com",
+          port: 2222,
+          user: "ubuntu",
+          identityFile: "~/.ssh/id_ed25519",
+          authMode: "key",
+          remoteDataDir: "/var/lib/codexhost",
+        },
+      },
+      {
+        peerId: "peer-ssh-managed",
+        transportKind: "ssh",
+        ssh: {
+          host: "gpu-managed.example.com",
+          authMode: "auto",
+          keyInstalled: true,
+          managedIdentityFile: "/Users/alice/.codexhost/ssh-keys/peer-ssh-managed",
+          sshIntroduced: true,
+        },
+      },
+    ];
+
+    for (const payload of payloads) {
+      expect(parseRemotePeerEditableResult(payload)).toEqual(
+        remotePeerEditableResultSchema.parse(payload),
+      );
+    }
+  });
+
+  it.each([
+    ["null", null],
+    ["invalid peerId", { peerId: "bad id!", transportKind: "lan" }],
+    ["unknown transportKind", { peerId: "p1", transportKind: "carrier" }],
+    ["empty token", { peerId: "p1", transportKind: "lan", token: "" }],
+    [
+      "invalid ssh port",
+      { peerId: "p1", transportKind: "ssh", ssh: { host: "h", port: 0, authMode: "auto" } },
+    ],
+    [
+      "invalid relayV2 trustDomain",
+      {
+        peerId: "p1",
+        transportKind: "relay-v2",
+        relayV2: {
+          relayUrl: "https://ws.chost.dev",
+          hostId: VALID_RELAY_V2_HOST_ID,
+          trustDomain: "third-party",
+        },
+      },
+    ],
+  ])("rejects malformed editable payloads (%s)", (_label, candidate) => {
+    expect(remotePeerEditableResultSchema.safeParse(candidate).success).toBe(false);
+    expect(() => parseRemotePeerEditableResult(candidate)).toThrow(TypeError);
   });
 });

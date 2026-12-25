@@ -101,6 +101,55 @@ describe("standalone panel header close button", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("shows a Settings entry left of the RolesPage close button only when onOpenSettings is provided", () => {
+    const onOpenSettings = vi.fn();
+    const onClose = vi.fn();
+    const props = {
+      rolesStore: createSnapshotStore<RolesPageStoreState>({
+        roles: [],
+        status: "ready",
+        error: null,
+      }),
+      loadRoles: async () => [],
+      refreshRoles: async () => [],
+      loadRoleCatalog: async () => ({ roles: [], likes: {}, myLikes: {}, stale: false }),
+      likeRoleCatalog: async () => ({ slug: "", likes: 0, myLikes: 0 }),
+      saveRole: async () => {
+        throw new Error("unused");
+      },
+      deleteRole: async () => undefined,
+      harnessCatalog: createSnapshotStore({
+        value: null,
+        status: "ready" as const,
+        error: null,
+      }),
+      locale: { get: () => "en", subscribe: () => () => {} },
+      startChatWithRole: async () => undefined,
+      onClose,
+      t: tRoles,
+    };
+
+    const host = mount(createElement(RolesPage, { ...props, onOpenSettings }));
+    const settingsBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open CodexHost settings"]',
+    );
+    const closeBtn = host.querySelector<HTMLButtonElement>("[data-panel-close]");
+    expect(settingsBtn?.parentElement).toBe(closeBtn?.parentElement);
+    expect(settingsBtn?.parentElement?.firstElementChild).toBe(settingsBtn);
+    act(() => {
+      settingsBtn?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Web passes no settings opener and keeps its header unchanged.
+    act(() => {
+      activeRoot?.render(createElement(RolesPage, props));
+    });
+    expect(host.querySelector('button[aria-label="Open CodexHost settings"]')).toBeNull();
+    expect(host.querySelector("[data-panel-close]")).not.toBeNull();
+  });
+
   it("renders the close button on ImportPage on Web and omits it when onClose is omitted", async () => {
     const adapter = {
       host: "web",

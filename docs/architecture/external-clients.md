@@ -9,7 +9,7 @@
 - Host 成功开启本机监听后，原子写入 `<数据目录>/cli-credentials.json`（默认 `~/.codexhost/cli-credentials.json`），包含端点、短期令牌和进程信息。文件以 0600 创建；CLI 在 POSIX 上检查当前用户所有权和私有权限，并拒绝符号链接、非回环地址及已退出进程的凭据。Windows 依赖用户数据目录的 ACL，不能把数据目录设为其他用户可读写的共享目录。
 - 该令牌只存在于当前监听的内存及私有凭据文件，不写入命名客户端注册表。Host 重启会更换令牌；正常关闭仅删除自己发布的凭据。原有 `external-client-endpoint.json` 仍不包含令牌。
 - 自动认证的 CLI 共用 `client:local-cli` 来源及事件日志，可用 `thread list --client local-cli` 查找任务；`local-cli` 是保留名称。需要独立应用身份时，仍可显式登记命名客户端。
-- 连接优先级：完整的 Host 注入参数 → 显式客户端令牌／令牌文件 → 本机私有凭据。部分缺失的 Host 参数仍报错，不自动改变内部会话身份；显式令牌无效时不会回退到本机凭据。
+- 连接优先级：完整的 Host 注入参数 → 显式客户端令牌／令牌文件 → 本机私有凭据。部分缺失的 Host 参数仍报错，不自动改变内部会话身份；显式令牌无效时不会回退到本机凭据。托管会话保留了 `CODEXHOST_THREAD_ID` 却缺少 `CODEXHOST_RUNTIME_ENDPOINT`／`CODEXHOST_RUNTIME_TOKEN` 时也按缺失 Host 参数报错，不再回退本机凭据。`CODEXHOST_CLI_PATH`／`CODEXHOST_CLI_NODE_PATH` 只表示 CLI 与 Node 的执行路径，不是会话身份标记：npm 与原生启动器转发 CLI 命令时都会自动注入 `CODEXHOST_CLI_PATH`，这类本机命令仍正常使用本机凭据；`local-cli` 的 `group post`（含 `--notice`）一律被拒绝并返回 `FORBIDDEN`，不提供 CLI 选项；人类请通过 UI 发帖，脚本或集成使用显式注册的 `dispatch` 客户端，托管成员会话仍以绑定 Thread 身份发帖。
 - HTTP／MCP 不免认证，仍须显式提供 Bearer 令牌。
 
 ### 委派时选择 Model 与速度

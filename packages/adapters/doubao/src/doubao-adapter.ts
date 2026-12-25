@@ -20,6 +20,7 @@ import { DoubaoAuthCapability } from "./auth.js";
 import {
   doubaoCliFailure,
   doubaoEnvironment,
+  doubaoHelperEnvironment,
   resolveDoubaoExecutable,
   runDoubaoCli,
   spawnDoubaoProcess,
@@ -89,7 +90,7 @@ export class DoubaoAdapter implements HarnessAdapter {
   constructor(readonly options: DoubaoAdapterOptions = {}) {
     this.#spawn = options.spawn ?? spawnDoubaoProcess(this.#baseEnvironment, options.command);
     this.auth = new DoubaoAuthCapability({
-      environment: () => this.#baseEnvironment,
+      environment: () => doubaoHelperEnvironment(this.#baseEnvironment),
       ...(options.command ? { command: options.command } : {}),
       ...(options.allowedQrRoots ? { allowedQrRoots: options.allowedQrRoots } : {}),
       ...(options.loginTimeoutMs ? { loginTimeoutMs: options.loginTimeoutMs } : {}),
@@ -117,6 +118,10 @@ export class DoubaoAdapter implements HarnessAdapter {
 
   #environment(overrides?: Record<string, string | undefined>): NodeJS.ProcessEnv {
     return doubaoEnvironment({ ...this.#baseEnvironment, ...overrides });
+  }
+
+  #helperEnvironment(): NodeJS.ProcessEnv {
+    return doubaoHelperEnvironment(this.#baseEnvironment);
   }
 
   #track<T>(task: Promise<T>): Promise<T> {
@@ -149,7 +154,7 @@ export class DoubaoAdapter implements HarnessAdapter {
   async #inspect(cwd: string, availability: boolean): Promise<HarnessInspection> {
     try {
       const executable = resolveDoubaoExecutable(this.#baseEnvironment, this.options.command);
-      const environment = this.#baseEnvironment;
+      const environment = this.#helperEnvironment();
       const versionTask = this.#track(
         runDoubaoCli(executable, ["--version"], environment, { cwd }),
       );
@@ -307,7 +312,7 @@ export class DoubaoAdapter implements HarnessAdapter {
   async #withListing<T>(action: (connection: DoubaoConnection) => Promise<T>): Promise<T> {
     const connection = new DoubaoConnection({
       cwd: homedir(),
-      environment: this.#environment(),
+      environment: this.#helperEnvironment(),
       arguments: ["acp", "serve"],
       spawn: this.#spawn,
       ...(this.options.timeoutMs ? { timeoutMs: this.options.timeoutMs } : {}),

@@ -332,8 +332,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const prevPaddingStartRef = useRef(paddingStart);
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
 
-  // Detect in-place session swap BEFORE overwriting refs so the outgoing session's
-  // reading position and measured row heights are persisted before incoming state takes over.
+  // Save the outgoing session's reading position and row heights before replacing its refs.
   const prevSessionIdRef = useRef(sessionId);
   const swappingSession = prevSessionIdRef.current !== sessionId;
   if (swappingSession) {
@@ -596,8 +595,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     scrollMargin: topChromeHeight,
     scrollPaddingStart: restorePaddingStart ?? 24 + headerInset,
     scrollPaddingEnd: CHAT_BOTTOM_CLEARANCE_PX + composerHeight,
-    // Switch `anchorTo` to "start" during swaps so an in-place session swap
-    // never tries to end-anchor an outgoing session's row inside the incoming session.
+    // Start anchoring prevents an outgoing row from anchoring the new session to the end.
     anchorTo: swappingSession ? "start" : "end",
     followOnAppend: false,
     scrollEndThreshold: -1,

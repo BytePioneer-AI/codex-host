@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 const PATH_OVERRIDES: [&str; 5] = [
@@ -14,12 +14,25 @@ const OPT_IN_SETTINGS: [&str; 2] = [
     "CODEXHOST_BACKGROUND_UPDATE",
 ];
 
-pub(crate) fn forwarded_opt_in_settings(
+fn canonical_opt_in_name(name: &OsStr) -> Option<&'static str> {
+    OPT_IN_SETTINGS.iter().copied().find(|expected| {
+        if cfg!(windows) {
+            name.to_string_lossy().eq_ignore_ascii_case(expected)
+        } else {
+            name == *expected
+        }
+    })
+}
+
+pub(crate) fn opt_in_settings(
     variables: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
     variables
         .into_iter()
-        .filter(|(name, _)| OPT_IN_SETTINGS.iter().any(|expected| name == *expected))
+        .filter_map(|(name, value)| {
+            let canonical = canonical_opt_in_name(&name)?;
+            Some((OsString::from(canonical), value))
+        })
         .collect()
 }
 
@@ -103,7 +116,7 @@ fn append_linux_wayland_arguments(
 
 #[cfg(test)]
 mod tests {
-    use super::{forwarded, launch_arguments};
+    use super::{forwarded, launch_arguments, opt_in_settings};
     use std::ffi::OsString;
 
     #[test]
@@ -216,5 +229,24 @@ mod tests {
             ),
         ];
         assert_eq!(launch_arguments(&base, &environment), base);
+    }
+
+    #[test]
+    fn forwards_opt_in_settings_with_platform_case_matching() {
+        let pair = |k: &str, v: &str| (OsString::from(k), OsString::from(v));
+        let result = opt_in_settings([
+            pair("codexhost_claude_code_entrypoint", "cli"),
+            pair("CodexHost_Background_Update", "0"),
+            pair("OPENAI_API_KEY", "secret"),
+        ]);
+        if cfg!(windows) {
+            let expected = [
+                pair("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli"),
+                pair("CODEXHOST_BACKGROUND_UPDATE", "0"),
+            ];
+            assert_eq!(result, expected);
+        } else {
+            assert!(result.is_empty());
+        }
     }
 }

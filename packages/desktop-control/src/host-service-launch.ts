@@ -142,7 +142,7 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
   }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
-  const source = { ...process.env, ...options.environment };
+  const source = mergeHostServiceEnvironment(process.env, options.environment);
   const env = Object.fromEntries(
     Object.entries(source).filter(([key, value]) => {
       // Let the service launcher rediscover system settings instead of inheriting
@@ -172,6 +172,36 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });
+}
+
+/** Merge explicit overrides onto inherited env without leaving Windows case-variant duplicates. */
+export function mergeHostServiceEnvironment(
+  base: NodeJS.ProcessEnv,
+  overrides?: NodeJS.ProcessEnv,
+  caseInsensitive = process.platform === "win32",
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  if (!overrides) return merged;
+  if (!caseInsensitive) return { ...merged, ...overrides };
+  const keyByUpper = new Map<string, string>();
+  for (const key of Object.keys(merged)) {
+    keyByUpper.set(key.toUpperCase(), key);
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    const upper = key.toUpperCase();
+    const existing = keyByUpper.get(upper);
+    if (existing && existing !== key) {
+      delete merged[existing];
+    }
+    if (value === undefined) {
+      delete merged[key];
+      keyByUpper.delete(upper);
+    } else {
+      merged[key] = value;
+      keyByUpper.set(upper, key);
+    }
+  }
+  return merged;
 }
 
 /** Match launcher metadata and unchanged Windows proxy fallbacks, never explicit overrides. */

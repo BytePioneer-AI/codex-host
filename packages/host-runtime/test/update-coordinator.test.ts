@@ -17,6 +17,7 @@ import {
 import {
   BACKGROUND_UPDATE_ENV,
   BACKGROUND_UPDATE_PREFERENCES_FILE,
+  isBackgroundUpdateDisabledByEnvironment,
 } from "../src/background-update-config.js";
 import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
 
@@ -1430,5 +1431,14 @@ describe("Host update coordinator", () => {
     } finally {
       coordinator.dispose?.();
     }
+  });
+
+  it("matches background update env variable names case-insensitively on Windows only", () => {
+    expect(
+      isBackgroundUpdateDisabledByEnvironment({ codexhost_background_update: "0" }, "win32"),
+    ).toBe(true);
+    expect(
+      isBackgroundUpdateDisabledByEnvironment({ codexhost_background_update: "0" }, "darwin"),
+    ).toBe(false);
   });
 });

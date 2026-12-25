@@ -15,6 +15,7 @@ vi.mock("node:child_process", async (original) => ({
 import {
   ensureHostService,
   isHostClientChannelOnline,
+  mergeHostServiceEnvironment,
   restartExistingHostService,
 } from "../src/host-service-launch.js";
 import { HostClientChannel } from "../src/host-client-channel.js";
@@ -291,4 +292,21 @@ it("adds the caller's npm entrypoint when it has left this process's environment
   await ensureHostService({ ...f.launch, environment: { CODEXHOST_NPM_NODE_PATH: node } });
   const options = native.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
   expect(options.env.CODEXHOST_NPM_NODE_PATH).toBe(node);
+});
+
+it("lets explicit mixed-case Windows overrides replace inherited uppercase environment keys", () => {
+  expect(
+    mergeHostServiceEnvironment(
+      { CODEXHOST_BACKGROUND_UPDATE: "1" },
+      { codexhost_background_update: "0" },
+      true,
+    ),
+  ).toEqual({ codexhost_background_update: "0" });
+  expect(
+    mergeHostServiceEnvironment(
+      { CODEXHOST_BACKGROUND_UPDATE: "1" },
+      { codexhost_background_update: "0" },
+      false,
+    ),
+  ).toEqual({ CODEXHOST_BACKGROUND_UPDATE: "1", codexhost_background_update: "0" });
 });

@@ -8,28 +8,48 @@ export const BACKGROUND_UPDATE_PREFERENCES_FILE = "background-update-v1.json";
 const DISABLED_ENV_VALUES = /^(?:0|false|off|no|none)$/iu;
 const MAX_PREFERENCES_FILE_BYTES = 16 * 1024;
 
-function resolveBackgroundUpdateDataDirectory(environment: NodeJS.ProcessEnv): string {
-  const explicit = environment.CODEXHOST_DATA_DIR?.trim();
+function readEnvironmentValue(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const direct = environment[name];
+  if (direct !== undefined || platform !== "win32") return direct;
+  const target = name.toUpperCase();
+  for (const [key, value] of Object.entries(environment)) {
+    if (key.toUpperCase() === target) return value;
+  }
+  return undefined;
+}
+
+function resolveBackgroundUpdateDataDirectory(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const explicit = readEnvironmentValue(environment, "CODEXHOST_DATA_DIR", platform)?.trim();
   if (explicit) return path.resolve(explicit);
   const envHome =
-    process.platform === "win32"
-      ? environment.USERPROFILE?.trim() || environment.HOME?.trim()
+    platform === "win32"
+      ? readEnvironmentValue(environment, "USERPROFILE", platform)?.trim() ||
+        readEnvironmentValue(environment, "HOME", platform)?.trim()
       : environment.HOME?.trim();
   return path.join(envHome || os.homedir(), ".codexhost");
 }
 
 export function isBackgroundUpdateDisabledByEnvironment(
   environment: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const explicit = environment[BACKGROUND_UPDATE_ENV];
+  const explicit = readEnvironmentValue(environment, BACKGROUND_UPDATE_ENV, platform);
   return explicit !== undefined && DISABLED_ENV_VALUES.test(explicit.trim());
 }
 
 export function isBackgroundUpdateDisabledByFile(
   environment: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   const filePath = path.join(
-    resolveBackgroundUpdateDataDirectory(environment),
+    resolveBackgroundUpdateDataDirectory(environment, platform),
     BACKGROUND_UPDATE_PREFERENCES_FILE,
   );
   try {
@@ -51,9 +71,12 @@ export function isBackgroundUpdateDisabledByFile(
   }
 }
 
-export function isBackgroundUpdateDisabled(environment: NodeJS.ProcessEnv = process.env): boolean {
+export function isBackgroundUpdateDisabled(
+  environment: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   return (
-    isBackgroundUpdateDisabledByEnvironment(environment) ||
-    isBackgroundUpdateDisabledByFile(environment)
+    isBackgroundUpdateDisabledByEnvironment(environment, platform) ||
+    isBackgroundUpdateDisabledByFile(environment, platform)
   );
 }

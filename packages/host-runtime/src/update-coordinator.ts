@@ -153,7 +153,8 @@ export function createHostUpdateCoordinator(
   );
   const backgroundConfig = {
     enabled:
-      (options.background?.enabled ?? false) && !isBackgroundUpdateDisabled(options.environment),
+      (options.background?.enabled ?? false) &&
+      !isBackgroundUpdateDisabled(options.environment, platform),
     initialDelayMs: options.background?.initialDelayMs ?? DEFAULT_BACKGROUND_INITIAL_DELAY_MS,
     intervalMs: options.background?.intervalMs ?? DEFAULT_BACKGROUND_INTERVAL_MS,
     jitterMs: options.background?.jitterMs ?? DEFAULT_BACKGROUND_JITTER_MS,

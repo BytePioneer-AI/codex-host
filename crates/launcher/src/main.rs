@@ -1414,7 +1414,7 @@ fn desktop_environment(
         ));
     }
     environment.extend(desktop_path_overrides::forwarded(env::vars_os()));
-    environment.extend(desktop_path_overrides::forwarded_opt_in_settings(env::vars_os()));
+    environment.extend(desktop_path_overrides::opt_in_settings(env::vars_os()));
     #[cfg(target_os = "linux")]
     environment.extend(linux_wayland_runtime_environment(env::vars_os()));
     #[cfg(target_os = "macos")]

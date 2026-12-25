@@ -8,6 +8,7 @@ import {
   sidebarBrowserCloseParamsSchema,
   sidebarBrowserConsoleParamsSchema,
   sidebarBrowserDevicePresetSchema,
+  sidebarBrowserDialogParamsSchema,
   sidebarBrowserInlineFileSchema,
   sidebarBrowserNetworkParamsSchema,
   sidebarBrowserOpenParamsSchema,
@@ -45,7 +46,12 @@ const BROWSER_BOOLEAN_SWITCHES: ReadonlySet<string> = new Set([
   "--force",
 ]);
 
-const BROWSER_FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set(["--steps", "--code", "--grep"]);
+const BROWSER_FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
+  "--steps",
+  "--code",
+  "--grep",
+  "--text",
+]);
 
 const BROWSER_COMMAND_HELP: Readonly<Record<SidebarBrowserBridgeCommand, string>> = {
   tabs: `usage: codexhost browser tabs [--format compact|json]
@@ -55,7 +61,19 @@ Open or reuse a collaborative sidebar browser tab, navigate to <url>, and return
   snapshot: `usage: codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
 Capture the current page accessibility snapshot (default: interactive and modal-scoped).`,
   run: `usage: codexhost browser run [--tab <key>] (--steps '<json>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--stop-on-http-error] [--format compact|json]
-Execute a batch of browser action steps with bounded network settle, incremental snapshot diff, and error surfacing.`,
+Execute a batch of browser action steps with bounded network settle, incremental snapshot diff, and error surfacing.
+
+Step formats:
+  click | fill | type | press | hover | select | check | scroll  (target via ref | selector | role+name)
+  drag:   {"action":"drag","fromRef":"e1","toRef":"e2"} (or fromSelector/toSelector, fromRole/toRole)
+  dialog: {"action":"dialog","decision":"accept"|"dismiss","promptText":"..."} (or "accept":true|false)
+  wait:   {"action":"wait","for":"text","text":"...","state":"visible"|"hidden"}
+          {"action":"wait","for":"selector","selector":"...","state":"visible"|"hidden"|"attached"|"detached"}
+          {"action":"wait","for":"response","urlIncludes":"/api/","status":200}
+          {"action":"wait","for":"timeout","ms":500}
+          {"action":"wait","for":"load","state":"load"|"domcontentloaded"|"networkidle"}`,
+  dialog: `usage: codexhost browser dialog <accept [text] | dismiss> [--tab <key>] [--text <str>] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
+Accept or dismiss a pending native JavaScript dialog (alert/confirm/prompt/beforeunload). For prompt dialogs, pass input text positionally as [text] or via --text <str>.`,
   console: `usage: codexhost browser console [--tab <key>] [--level error|warn|all] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
 Inspect console messages and uncaught page errors (default: --since-open current navigation window).`,
   network: `usage: codexhost browser network [--tab <key>] [--status 4xx|5xx|failed|all] [--type <csv>] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
@@ -63,11 +81,15 @@ Inspect network requests and HTTP/network failures (default: --since-open curren
   screenshot: `usage: codexhost browser screenshot [--tab <key>] [--full-page] [--out <path>] [--format compact|json]
 Capture a screenshot of the sidebar browser tab and return a local readable absolute file path.`,
   "run-code": `usage: codexhost browser run-code [--tab <key>] (--code '<js>' | --file <path|->) [--timeout-ms <n>] [--format compact|json]
-Escape hatch executing standard Playwright code with (page, signal) on the bound collaborative tab.`,
+Escape hatch executing allowlisted Playwright code with (page, signal) on the bound collaborative tab.
+
+Common allowlisted methods:
+  page:    goto, reload, goBack, goForward, url, title, content, evaluate, locator, getByRole/Text/Label/Placeholder/TestId/Ref, frameLocator, mouse, keyboard, waitForSelector, waitForTimeout, waitForLoadState, waitForURL
+  locator: click, dblclick, dragTo(target, opts?), fill, type, pressSequentially, press, hover, check, uncheck, setChecked, selectOption, waitFor, count, innerText, textContent, inputValue, getAttribute, isVisible, boundingBox, evaluate`,
   close: `usage: codexhost browser close [--tab <key>] [--force] [--format compact|json]
 Close the bound collaborative sidebar browser tab (pass --force to close an unbound user tab).`,
   status: `usage: codexhost browser status [--tab <key>] [--format compact|json]
-Read the tab's controlMode (idle|agent_driving|user_control), snapshot revision, actionSeq, and error counts.`,
+Read the tab's controlMode (idle|agent_driving|user_control), snapshot revision, actionSeq, pending dialog, and error counts.`,
 };
 
 export const SIDEBAR_BROWSER_HELP = `usage:
@@ -75,6 +97,7 @@ export const SIDEBAR_BROWSER_HELP = `usage:
   codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
   codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
   codexhost browser run [--tab <key>] (--steps '<json>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--stop-on-http-error] [--format compact|json]
+  codexhost browser dialog <accept [text] | dismiss> [--tab <key>] [--text <str>] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
   codexhost browser console [--tab <key>] [--level error|warn|all] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
   codexhost browser network [--tab <key>] [--status 4xx|5xx|failed|all] [--type <csv>] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
   codexhost browser screenshot [--tab <key>] [--full-page] [--out <path>] [--format compact|json]
@@ -485,6 +508,43 @@ export async function parseSidebarBrowserCommand(input: {
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       };
     }
+    case "dialog": {
+      rejectUnknownOptions(parsed, ["--tab", "--text", "--settle-ms", "--timeout-ms"]);
+      const action = parsed.positionals[0];
+      if (action !== "accept" && action !== "dismiss") {
+        throw invalidArg("browser dialog requires 'accept [text]' or 'dismiss'");
+      }
+      const positionalText = parsed.positionals[1];
+      const optionText = parsed.options.get("--text");
+      if (action === "dismiss") {
+        if (parsed.positionals.length > 1 || optionText !== undefined) {
+          throw invalidArg("browser dialog dismiss does not accept prompt text");
+        }
+      } else {
+        if (parsed.positionals.length > 2) {
+          throw invalidArg("browser dialog accept accepts at most one positional [text] argument");
+        }
+        if (positionalText !== undefined && optionText !== undefined) {
+          throw invalidArg("Pass prompt text either positionally or via --text, not both");
+        }
+      }
+      const promptText = action === "accept" ? (optionText ?? positionalText) : undefined;
+      const settleMs = parseIntOption(parsed, "--settle-ms", 0, 30_000);
+      const timeoutMs = parseIntOption(parsed, "--timeout-ms", 1, 120_000);
+      const params = validateSchema(sidebarBrowserDialogParamsSchema, {
+        ...(tabKey !== undefined ? { tabKey } : {}),
+        action,
+        ...(promptText !== undefined ? { promptText } : {}),
+        ...(settleMs !== undefined ? { settleMs } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
+      return {
+        command,
+        params: params as JsonObject,
+        format,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      };
+    }
     case "console": {
       rejectUnknownOptions(parsed, [
         "--tab",
@@ -755,6 +815,18 @@ function extractTabKeyFromResult(value: unknown, fallback?: string): string | un
   return fallback;
 }
 
+function formatPendingDialogLine(pendingDialog: unknown): string | undefined {
+  if (!isRecord(pendingDialog) || typeof pendingDialog.type !== "string") return undefined;
+  const message = typeof pendingDialog.message === "string" ? clip(pendingDialog.message, 160) : "";
+  const defaultValue =
+    pendingDialog.type === "prompt" &&
+    typeof pendingDialog.defaultValue === "string" &&
+    pendingDialog.defaultValue.length > 0
+      ? ` default=${JSON.stringify(clip(pendingDialog.defaultValue, 80))}`
+      : "";
+  return `[PENDING DIALOG] ${pendingDialog.type}: ${JSON.stringify(message)}${defaultValue} — run 'codexhost browser dialog accept [text]' or 'codexhost browser dialog dismiss'`;
+}
+
 function formatObservationLines(
   observation: Record<string, unknown>,
   materializedPaths: readonly MaterializedInlineFile[],
@@ -877,7 +949,7 @@ export function formatSidebarBrowserCompactOutput(
     return `${lines.join("\n")}\n`;
   }
 
-  if (command === "open" || command === "run" || command === "run-code") {
+  if (command === "open" || command === "run" || command === "run-code" || command === "dialog") {
     const observation = isRecord(data.observation)
       ? data.observation
       : isRecord(data.snapshot) && typeof data.hasErrors === "boolean"
@@ -898,9 +970,19 @@ export function formatSidebarBrowserCompactOutput(
       restObsLines.push(...obsLines);
     }
     lines.push(...errorLines);
+    const pendingDialogLine = formatPendingDialogLine(
+      data.pendingDialog ?? observation?.pendingDialog,
+    );
+    if (pendingDialogLine) lines.push(pendingDialogLine);
 
     const headerParts: string[] = [];
     if (typeof data.tabKey === "string") headerParts.push(`tab=${data.tabKey}`);
+    if (command === "dialog" && typeof data.action === "string") {
+      headerParts.push(`dialog=${data.action}`);
+      if (isRecord(data.handledDialog) && typeof data.handledDialog.type === "string") {
+        headerParts.push(`handled=${data.handledDialog.type}`);
+      }
+    }
     const url =
       typeof data.url === "string"
         ? data.url
@@ -940,6 +1022,8 @@ export function formatSidebarBrowserCompactOutput(
   }
 
   if (command === "snapshot") {
+    const pendingDialogLine = formatPendingDialogLine(data.pendingDialog);
+    if (pendingDialogLine) lines.push(pendingDialogLine);
     const headerParts: string[] = [];
     if (typeof data.tabKey === "string") headerParts.push(`tab=${data.tabKey}`);
     if (typeof data.rev === "string") headerParts.push(`rev=${data.rev}`);
@@ -1040,6 +1124,17 @@ export function formatSidebarBrowserCompactOutput(
   }
 
   if (command === "screenshot") {
+    const pendingDialogLine = formatPendingDialogLine(data.pendingDialog);
+    if (data.blockedByDialog === true || (pendingDialogLine && !data.file && !data.path)) {
+      if (pendingDialogLine) lines.push(pendingDialogLine);
+      const tabPart = typeof data.tabKey === "string" ? `tab=${data.tabKey} ` : "";
+      const note =
+        typeof data.message === "string" && data.message
+          ? data.message
+          : "Screenshot deferred while native dialog is open.";
+      lines.push(`${tabPart}${note}`.trim());
+      return `${lines.join("\n")}\n`;
+    }
     const file =
       materializedFiles[0]?.path ??
       (typeof data.path === "string" ? data.path : typeof data.file === "string" ? data.file : "");
@@ -1092,6 +1187,10 @@ export function formatSidebarBrowserCompactOutput(
           ? data.url
           : undefined;
     if (url) parts.push(`url=${url}`);
+    const pendingDialogLine = formatPendingDialogLine(data.pendingDialog);
+    if (pendingDialogLine) {
+      return `${pendingDialogLine}\n${parts.join(" ") || JSON.stringify(value)}\n`;
+    }
     return `${parts.join(" ") || JSON.stringify(value)}\n`;
   }
 

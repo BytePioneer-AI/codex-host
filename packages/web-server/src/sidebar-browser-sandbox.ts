@@ -173,11 +173,55 @@ function buildObject(entries: Record<string, unknown>): Record<string, unknown> 
   return Object.freeze(obj);
 }
 
+function sanitizePointOption(value: unknown): { x: number; y: number } | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as { x?: unknown; y?: unknown };
+  if (
+    typeof record.x === "number" &&
+    Number.isFinite(record.x) &&
+    typeof record.y === "number" &&
+    Number.isFinite(record.y)
+  ) {
+    return { x: record.x, y: record.y };
+  }
+  return undefined;
+}
+
+function sanitizeDragToOptions(
+  raw: unknown,
+  maxTimeoutMs: number,
+  signal: AbortSignal,
+): Parameters<Locator["dragTo"]>[1] {
+  const out: NonNullable<Parameters<Locator["dragTo"]>[1]> = {
+    timeout: Math.max(1, maxTimeoutMs),
+    signal,
+  };
+  if (typeof raw !== "object" || raw === null) return out;
+  const opts = raw as Record<string, unknown>;
+  if (typeof opts.force === "boolean") out.force = opts.force;
+  if (typeof opts.noWaitAfter === "boolean") out.noWaitAfter = opts.noWaitAfter;
+  if (typeof opts.trial === "boolean") out.trial = opts.trial;
+  if (opts.scroll === "auto" || opts.scroll === "none") out.scroll = opts.scroll;
+  if (typeof opts.steps === "number" && Number.isInteger(opts.steps) && opts.steps >= 1) {
+    out.steps = Math.min(200, opts.steps);
+  }
+  if (typeof opts.timeout === "number" && Number.isFinite(opts.timeout) && opts.timeout > 0) {
+    out.timeout = Math.min(Math.max(1, maxTimeoutMs), Math.floor(opts.timeout));
+  }
+  const sourcePosition = sanitizePointOption(opts.sourcePosition);
+  if (sourcePosition !== undefined) out.sourcePosition = sourcePosition;
+  const targetPosition = sanitizePointOption(opts.targetPosition);
+  if (targetPosition !== undefined) out.targetPosition = targetPosition;
+  return out;
+}
+
 function createWhitelistedLocator(
   locator: Locator,
   signal: AbortSignal,
+  timeoutMs: number,
   assertActive: () => void,
   realm: RealmHelpers,
+  locatorRegistry: WeakMap<object, Locator>,
 ): Record<string, unknown> {
   const asyncAction = (
     method: string,
@@ -207,10 +251,17 @@ function createWhitelistedLocator(
         throw new Error(`Unsupported locator method: ${method}`);
       }
       const next = (fn as (...a: unknown[]) => Locator).apply(locator, args);
-      return createWhitelistedLocator(next, signal, assertActive, realm);
+      return createWhitelistedLocator(
+        next,
+        signal,
+        timeoutMs,
+        assertActive,
+        realm,
+        locatorRegistry,
+      );
     });
 
-  return buildObject({
+  const proxy = buildObject({
     // Chained locators (allowlisted only — never exposes `.page()`, `.context()`, or raw handles)
     locator: chainLocator("locator"),
     getByRole: chainLocator("getByRole"),
@@ -229,13 +280,30 @@ function createWhitelistedLocator(
       return createWhitelistedFrameLocator(
         locator.frameLocator(String(selector)),
         signal,
+        timeoutMs,
         assertActive,
         realm,
+        locatorRegistry,
       );
     }),
     // Actions with AbortSignal propagation
     click: asyncAction("click", 0, false),
     dblclick: asyncAction("dblclick", 0, false),
+    dragTo: realm.wrapHostFn((target: unknown, opts?: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        const targetLocator =
+          typeof target === "object" && target !== null ? locatorRegistry.get(target) : undefined;
+        if (targetLocator === undefined) {
+          throw new Error(
+            "locator.dragTo(target) requires a target locator created from the same sandbox page",
+          );
+        }
+        const safeOpts = sanitizeDragToOptions(opts, timeoutMs, signal);
+        await racePromiseWithAbort(locator.dragTo(targetLocator, safeOpts), signal, assertActive);
+        assertActive();
+      }),
+    ),
     fill: asyncAction("fill", 1, false),
     type: asyncAction("type", 1, false),
     pressSequentially: asyncAction("pressSequentially", 1, false),
@@ -272,13 +340,17 @@ function createWhitelistedLocator(
     evaluate: asyncAction("evaluate", undefined, true),
     evaluateAll: asyncAction("evaluateAll", undefined, true),
   });
+  locatorRegistry.set(proxy, locator);
+  return proxy;
 }
 
 function createWhitelistedFrameLocator(
   frameLocator: FrameLocator,
   signal: AbortSignal,
+  timeoutMs: number,
   assertActive: () => void,
   realm: RealmHelpers,
+  locatorRegistry: WeakMap<object, Locator>,
 ): Record<string, unknown> {
   const chainLocator = (method: string): unknown =>
     realm.wrapHostFn((...args: unknown[]) => {
@@ -288,7 +360,14 @@ function createWhitelistedFrameLocator(
         throw new Error(`Unsupported frameLocator method: ${method}`);
       }
       const next = (fn as (...a: unknown[]) => Locator).apply(frameLocator, args);
-      return createWhitelistedLocator(next, signal, assertActive, realm);
+      return createWhitelistedLocator(
+        next,
+        signal,
+        timeoutMs,
+        assertActive,
+        realm,
+        locatorRegistry,
+      );
     });
 
   return buildObject({
@@ -305,8 +384,10 @@ function createWhitelistedFrameLocator(
       return createWhitelistedFrameLocator(
         frameLocator.frameLocator(String(selector)),
         signal,
+        timeoutMs,
         assertActive,
         realm,
+        locatorRegistry,
       );
     }),
   });
@@ -402,9 +483,11 @@ function createWhitelistedMouse(
 function createWhitelistedPage(
   page: Page,
   signal: AbortSignal,
+  timeoutMs: number,
   assertActive: () => void,
   realm: RealmHelpers,
 ): Record<string, unknown> {
+  const locatorRegistry = new WeakMap<object, Locator>();
   const asyncAction = (
     method: string,
     signalOptIdx: number | undefined,
@@ -433,7 +516,14 @@ function createWhitelistedPage(
         throw new Error(`Unsupported page locator factory: ${method}`);
       }
       const next = (fn as (...a: unknown[]) => Locator).apply(page, args);
-      return createWhitelistedLocator(next, signal, assertActive, realm);
+      return createWhitelistedLocator(
+        next,
+        signal,
+        timeoutMs,
+        assertActive,
+        realm,
+        locatorRegistry,
+      );
     });
 
   return buildObject({
@@ -467,8 +557,10 @@ function createWhitelistedPage(
       return createWhitelistedFrameLocator(
         page.frameLocator(String(selector)),
         signal,
+        timeoutMs,
         assertActive,
         realm,
+        locatorRegistry,
       );
     }),
     // Input devices
@@ -626,7 +718,13 @@ export async function executeInBrowserSandbox(
     configurable: false,
   });
 
-  sandbox.page = createWhitelistedPage(options.page, options.signal, options.assertActive, realm);
+  sandbox.page = createWhitelistedPage(
+    options.page,
+    options.signal,
+    options.timeoutMs,
+    options.assertActive,
+    realm,
+  );
   sandbox.console = safeConsole;
   sandbox.URL = realm.wrapHostFn((input: unknown, base?: unknown) => {
     const parsed =

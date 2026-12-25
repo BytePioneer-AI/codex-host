@@ -23,6 +23,7 @@ export const SIDEBAR_BROWSER_BRIDGE_COMMANDS = [
   "open",
   "snapshot",
   "run",
+  "dialog",
   "console",
   "network",
   "screenshot",
@@ -33,6 +34,18 @@ export const SIDEBAR_BROWSER_BRIDGE_COMMANDS = [
 
 export const sidebarBrowserBridgeCommandSchema = z.enum(SIDEBAR_BROWSER_BRIDGE_COMMANDS);
 export type SidebarBrowserBridgeCommand = z.infer<typeof sidebarBrowserBridgeCommandSchema>;
+
+export const SIDEBAR_BROWSER_DIALOG_TYPES = ["alert", "confirm", "prompt", "beforeunload"] as const;
+export const sidebarBrowserDialogTypeSchema = z.enum(SIDEBAR_BROWSER_DIALOG_TYPES);
+export type SidebarBrowserDialogType = z.infer<typeof sidebarBrowserDialogTypeSchema>;
+
+export const sidebarBrowserPendingDialogSchema = z.strictObject({
+  type: sidebarBrowserDialogTypeSchema,
+  message: z.string().max(4096),
+  defaultValue: z.string().max(4096),
+  openedAt: z.number().int().nonnegative(),
+});
+export type SidebarBrowserPendingDialog = z.infer<typeof sidebarBrowserPendingDialogSchema>;
 
 export const SIDEBAR_BROWSER_DEVICE_PRESETS = ["desktop", "phone"] as const;
 export const sidebarBrowserDevicePresetSchema = z.enum(SIDEBAR_BROWSER_DEVICE_PRESETS);
@@ -131,6 +144,59 @@ export const sidebarBrowserActionStepSchema = z.union([
       force: z.boolean().optional(),
     })
     .refine(hasStepTarget, targetedStepRefinement),
+  z
+    .strictObject({
+      action: z.literal("drag"),
+      fromRef: z.string().min(1).max(128).optional(),
+      fromSelector: z.string().min(1).max(2048).optional(),
+      fromRole: z.string().min(1).max(128).optional(),
+      fromName: z.string().max(1024).optional(),
+      fromExact: z.boolean().optional(),
+      fromNth: z.number().int().nonnegative().optional(),
+      toRef: z.string().min(1).max(128).optional(),
+      toSelector: z.string().min(1).max(2048).optional(),
+      toRole: z.string().min(1).max(128).optional(),
+      toName: z.string().max(1024).optional(),
+      toExact: z.boolean().optional(),
+      toNth: z.number().int().nonnegative().optional(),
+      force: z.boolean().optional(),
+      ...stepCommonFields,
+    })
+    .refine(
+      (step) =>
+        (step.fromRef !== undefined ||
+          step.fromSelector !== undefined ||
+          step.fromRole !== undefined) &&
+        (step.toRef !== undefined || step.toSelector !== undefined || step.toRole !== undefined),
+      {
+        message:
+          "Drag step requires both source (fromRef/fromSelector/fromRole) and target (toRef/toSelector/toRole)",
+      },
+    ),
+  z
+    .strictObject({
+      action: z.literal("dialog"),
+      ...stepCommonFields,
+      decision: z.enum(["accept", "dismiss"]).optional(),
+      accept: z.boolean().optional(),
+      promptText: z
+        .string()
+        .max(64 * 1024)
+        .optional(),
+    })
+    .refine(
+      (step) =>
+        (step.decision !== undefined || step.accept !== undefined) &&
+        !(
+          step.decision !== undefined &&
+          step.accept !== undefined &&
+          (step.decision === "accept") !== step.accept
+        ),
+      {
+        message:
+          "Dialog step requires decision ('accept' | 'dismiss') or accept (boolean) without conflicting values",
+      },
+    ),
   z.strictObject({
     action: z.literal("scroll"),
     ...stepLocatorFields,
@@ -222,6 +288,7 @@ export const sidebarBrowserActionObservationSchema = z.strictObject({
   settled: z.boolean(),
   hasErrors: z.boolean(),
   modalScoped: z.boolean().optional(),
+  pendingDialog: sidebarBrowserPendingDialogSchema.optional(),
   failedRequests: z.array(sidebarBrowserNetworkSummaryItemSchema),
   pendingRequests: z.array(sidebarBrowserNetworkSummaryItemSchema),
   pageErrors: z.array(z.string()),
@@ -292,6 +359,18 @@ export const sidebarBrowserRunParamsSchema = z.strictObject({
   stopOnHttpError: z.boolean().optional(),
 });
 export type SidebarBrowserRunParams = z.infer<typeof sidebarBrowserRunParamsSchema>;
+
+export const sidebarBrowserDialogParamsSchema = z.strictObject({
+  tabKey: z.string().min(1).max(256).optional(),
+  action: z.enum(["accept", "dismiss"]),
+  promptText: z
+    .string()
+    .max(64 * 1024)
+    .optional(),
+  settleMs: z.number().int().min(0).max(30_000).optional(),
+  timeoutMs: z.number().int().min(1).max(120_000).optional(),
+});
+export type SidebarBrowserDialogParams = z.infer<typeof sidebarBrowserDialogParamsSchema>;
 
 export const sidebarBrowserConsoleParamsSchema = z.strictObject({
   tabKey: z.string().min(1).max(256).optional(),

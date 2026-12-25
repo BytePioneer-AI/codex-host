@@ -13,6 +13,7 @@ import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import type { WebSocket } from "ws";
 import type {
   SidebarBrowserDevicePreset,
+  SidebarBrowserPendingDialog,
   SidebarBrowserViewportMode,
 } from "@codexhost/shared-contracts";
 import {
@@ -45,6 +46,7 @@ import {
   BrowserDiagnosticsLog,
   resolveTabArtifactsDirectory,
 } from "./sidebar-browser-diagnostics.ts";
+import { SidebarBrowserDialogManager } from "./sidebar-browser-dialog.ts";
 import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
 import {
   SidebarBrowserTabControlState,
@@ -134,6 +136,7 @@ export class SidebarBrowserTab {
   private mainFrame: string | undefined;
   private pageInstanceIdValue: string | undefined;
   private diagnosticsLog: BrowserDiagnosticsLog | undefined;
+  private dialogManagerValue: SidebarBrowserDialogManager | undefined;
   private lastSnapshotValue: SnapshotMemory | undefined;
   private readonly viewers = new Set<Viewer>();
   private primaryViewer: Viewer | undefined;
@@ -247,6 +250,14 @@ export class SidebarBrowserTab {
 
   get diagnostics(): BrowserDiagnosticsLog | undefined {
     return this.diagnosticsLog;
+  }
+
+  get dialogManager(): SidebarBrowserDialogManager | undefined {
+    return this.dialogManagerValue;
+  }
+
+  get pendingDialog(): SidebarBrowserPendingDialog | undefined {
+    return this.dialogManagerValue?.pendingDialog;
   }
 
   get artifactsDirectory(): string {
@@ -440,7 +451,14 @@ export class SidebarBrowserTab {
   /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
   async waitForStableFrame(signal?: AbortSignal): Promise<void> {
     const page = this.page;
-    if (page === undefined || page.isClosed() || signal?.aborted) return;
+    if (
+      page === undefined ||
+      page.isClosed() ||
+      signal?.aborted ||
+      this.dialogManagerValue?.hasPendingDialog
+    ) {
+      return;
+    }
     const waitRaf = page
       .evaluate(
         () =>
@@ -480,6 +498,7 @@ export class SidebarBrowserTab {
   }
 
   takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
+    void this.dialogManagerValue?.clear("user_takeover");
     return this.control.takeover(reason, this.state.url);
   }
 
@@ -584,6 +603,9 @@ export class SidebarBrowserTab {
     this.primaryViewer = undefined;
     this.diagnosticsLog?.dispose();
     this.diagnosticsLog = undefined;
+    const dialogManager = this.dialogManagerValue;
+    this.dialogManagerValue = undefined;
+    await dialogManager?.dispose("tab_closed");
     const page = this.page ?? (await this.opening?.catch(() => undefined));
     this.page = undefined;
     this.pageInstanceIdValue = undefined;
@@ -805,12 +827,14 @@ export class SidebarBrowserTab {
         await page.close();
         throw new Error("The browser tab was closed.");
       }
-      // Attach diagnostics immediately after Page creation and before any navigation.
+      // Attach diagnostics and native dialog management immediately after Page creation.
       this.diagnosticsLog?.dispose();
       this.diagnosticsLog = new BrowserDiagnosticsLog(page, {
         artifactsDirectory: this.artifactsDir,
         rewriteUrl: (rawUrl) => this.toDisplayUrl(rawUrl),
       });
+      void this.dialogManagerValue?.dispose("page_replaced");
+      this.dialogManagerValue = new SidebarBrowserDialogManager(page, { now: this.nowFn });
       this.pageInstanceIdValue = randomUUID();
       this.lastSnapshotValue = undefined;
       const cdp = await page.context().newCDPSession(page);
@@ -850,6 +874,8 @@ export class SidebarBrowserTab {
         this.lastSnapshotValue = undefined;
         this.diagnosticsLog?.dispose();
         this.diagnosticsLog = undefined;
+        void this.dialogManagerValue?.dispose("page_closed");
+        this.dialogManagerValue = undefined;
         this.casting = undefined;
         this.resetPictureQuality();
         clearInterval(this.titlePoll);
@@ -859,6 +885,9 @@ export class SidebarBrowserTab {
         this.tabOptions.onCollabChange?.();
       });
       page.on("crash", () => {
+        if (this.page === page) {
+          void this.dialogManagerValue?.clear("page_crashed");
+        }
         this.publish({ ...this.state, loading: false, error: "The page crashed; reload it." });
       });
       // Untrusted page content can only request a refresh; it never supplies the hit areas.
@@ -879,7 +908,9 @@ export class SidebarBrowserTab {
   private async observe(): Promise<void> {
     const page = this.page;
     const cdp = this.cdp;
-    if (page === undefined || cdp === undefined) return;
+    if (page === undefined || cdp === undefined || this.dialogManagerValue?.hasPendingDialog) {
+      return;
+    }
     try {
       const url = page.url();
       const history = await cdp.send("Page.getNavigationHistory");

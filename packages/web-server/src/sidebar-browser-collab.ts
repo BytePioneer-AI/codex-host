@@ -10,12 +10,13 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { imageSize } from "image-size";
-import type { Locator, Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import {
   REMOTE_PEER_HOST_ID_PREFIX,
   sidebarBrowserBridgeRequestSchema,
   sidebarBrowserCloseParamsSchema,
   sidebarBrowserConsoleParamsSchema,
+  sidebarBrowserDialogParamsSchema,
   sidebarBrowserNetworkParamsSchema,
   sidebarBrowserOpenParamsSchema,
   sidebarBrowserRunCodeParamsSchema,
@@ -26,25 +27,30 @@ import {
   type JsonObject,
   type JsonValue,
   type SidebarBrowserActionObservation,
-  type SidebarBrowserActionStep,
   type SidebarBrowserBridgeRequest,
   type SidebarBrowserBridgeResponse,
   type SidebarBrowserErrorCode,
   type SidebarBrowserInlineFile,
+  type SidebarBrowserPendingDialog,
 } from "@codexhost/shared-contracts";
-import {
-  isSidebarBrowserTabKey,
-  type SidebarBrowserActionKind,
-  type SidebarBrowserTargetRect,
-} from "@codexhost/shared-contracts/sidebar-browser";
+import { isSidebarBrowserTabKey } from "@codexhost/shared-contracts/sidebar-browser";
 
 import type { PeerPortForwardClient, PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
 import {
-  executeTolerantCheck,
-  tryHandleHiddenCheckableClick,
-} from "./sidebar-browser-checkable.ts";
+  buildPendingDialogObservation,
+  formatPendingDialogSnapshotText,
+} from "./sidebar-browser-dialog.ts";
+import type {
+  ActionDiagnosticsWindow,
+  SettledActionDiagnostics,
+} from "./sidebar-browser-diagnostics.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
 import { classifyRemotePeerUrl, executeInBrowserSandbox } from "./sidebar-browser-sandbox.ts";
+import {
+  executeSidebarBrowserStep,
+  raceActionWithDialog,
+  raceWithSignal,
+} from "./sidebar-browser-steps.ts";
 import {
   UserTakeoverError,
   type AgentRunSession,
@@ -56,7 +62,6 @@ const DEFAULT_SETTLE_MS = 1500;
 const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 const DEFAULT_RUN_CODE_TIMEOUT_MS = 15_000;
-const BOUNDING_BOX_PROBE_MS = 400;
 
 export class SidebarBrowserCollabError extends Error {
   constructor(
@@ -112,6 +117,8 @@ export class SidebarBrowserCollabController {
           return await this.handleSnapshot(req, params, externalSignal);
         case "run":
           return await this.handleRun(req, params, externalSignal);
+        case "dialog":
+          return await this.handleDialog(req, params, externalSignal);
         case "console":
           return this.handleConsole(req, params);
         case "network":
@@ -422,67 +429,48 @@ export class SidebarBrowserCollabController {
 
       const navTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS;
       this.assertSessionActive(tab, session, pageInstanceId);
-      await page.goto(resolvedUrl.actualUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: navTimeout,
-        signal: session.signal,
-      });
+      if (tab.pendingDialog !== undefined) {
+        await tab.dialogManager?.clear("navigation_replace");
+      }
+      await raceActionWithDialog(
+        tab,
+        () =>
+          page.goto(resolvedUrl.actualUrl, {
+            waitUntil: "domcontentloaded",
+            timeout: navTimeout,
+            signal: session.signal,
+          }),
+        session.signal,
+      );
       this.assertSessionActive(tab, session, pageInstanceId);
 
-      const settled = actionWindow
-        ? await diagnostics!.waitForSettle(
-            actionWindow,
-            params.settleMs ?? DEFAULT_SETTLE_MS,
-            session.signal,
-          )
-        : emptySettled();
-      this.assertSessionActive(tab, session, pageInstanceId);
-
-      await tab.refreshState();
-      this.assertSessionActive(tab, session, pageInstanceId);
-      const displayUrl = tab.currentDisplayUrl() ?? resolvedUrl.displayUrl;
-      const snap = await captureSidebarBrowserSnapshot({
-        page,
-        displayUrl,
-        artifactsDirectory: tab.artifactsDirectory,
-        previous: tab.lastSnapshot,
-        interactive: true,
-        full: false,
-        preferDelta: false,
-        signal: session.signal,
-      });
-      tab.lastSnapshot = snap.memory;
-      tab.markFreshSnapshotCaptured();
       this.rememberBinding(req.callerThreadId, tab.key, pageInstanceId);
-
-      const observation: SidebarBrowserActionObservation = {
-        rev: snap.rev,
-        ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
-        settled: settled.settled,
-        hasErrors:
-          settled.failedRequests.length > 0 ||
-          settled.pageErrors.length > 0 ||
-          settled.consoleErrors.length > 0,
-        ...(snap.modalScoped ? { modalScoped: true } : {}),
-        failedRequests: settled.failedRequests,
-        pendingRequests: settled.pendingRequests,
-        pageErrors: settled.pageErrors,
-        consoleErrors: settled.consoleErrors,
-        snapshot: snap.snapshot,
-      };
+      const finished = await this.finishWithObservation({
+        tab,
+        page,
+        pageInstanceId,
+        session,
+        actionWindow,
+        settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
+        preferDelta: false,
+        fallbackDisplayUrl: resolvedUrl.displayUrl,
+      });
 
       const viewport = tab.currentViewport();
       return okResponse({
         tabKey: tab.key,
         pageInstanceId,
-        url: displayUrl,
+        url: finished.displayUrl,
         actualUrl: page.url(),
-        title: await page.title().catch(() => tab.currentTitle()),
+        title: finished.title,
         forwardScope: resolvedUrl.forwardScope,
         device: tab.devicePreset,
         viewportMode: tab.viewportMode,
         viewport: { width: viewport.width, height: viewport.height },
-        observation: observation as unknown as JsonValue,
+        ...(finished.pendingDialog === undefined
+          ? {}
+          : { pendingDialog: finished.pendingDialog as unknown as JsonValue }),
+        observation: finished.observation as unknown as JsonValue,
       });
     } catch (error) {
       return this.mapRunError(error, tab, session.epoch, 0, 1);
@@ -505,21 +493,55 @@ export class SidebarBrowserCollabController {
     }
     const params = parsed.data;
     const { tab, page, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
+    const buildDialogSnapshotResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
+      const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
+      return okResponse({
+        tabKey: tab.key,
+        pageInstanceId,
+        rev: tab.lastSnapshot?.rev ?? "r0",
+        url: displayUrl,
+        title: tab.currentTitle(),
+        modalScoped: true,
+        pendingDialog: pendingDialog as unknown as JsonValue,
+        snapshot: {
+          mode: "full",
+          text: formatPendingDialogSnapshotText(pendingDialog),
+          truncated: false,
+          modalScoped: true,
+        },
+      });
+    };
     const captureSnapshot = async (signal?: AbortSignal) => {
       tab.touchLease();
-      await tab.refreshState();
-      const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
-      const snap = await captureSidebarBrowserSnapshot({
-        page,
-        displayUrl,
-        artifactsDirectory: tab.artifactsDirectory,
-        previous: tab.lastSnapshot,
-        interactive: params.interactive ?? true,
-        full: params.full ?? false,
-        ...(params.maxDepth === undefined ? {} : { maxDepth: params.maxDepth }),
-        preferDelta: false,
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const existingDialog = tab.pendingDialog;
+      if (existingDialog !== undefined) {
+        return buildDialogSnapshotResponse(existingDialog);
+      }
+      const outcome = await raceActionWithDialog(
+        tab,
+        async () => {
+          await tab.refreshState();
+          const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
+          const snap = await captureSidebarBrowserSnapshot({
+            page,
+            displayUrl,
+            artifactsDirectory: tab.artifactsDirectory,
+            previous: tab.lastSnapshot,
+            interactive: params.interactive ?? true,
+            full: params.full ?? false,
+            ...(params.maxDepth === undefined ? {} : { maxDepth: params.maxDepth }),
+            preferDelta: false,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          const title = await page.title().catch(() => tab.currentTitle());
+          return { displayUrl, snap, title };
+        },
+        signal,
+      );
+      if (outcome.kind === "dialog") {
+        return buildDialogSnapshotResponse(outcome.dialog);
+      }
+      const { displayUrl, snap, title } = outcome.value;
       tab.lastSnapshot = snap.memory;
       tab.markFreshSnapshotCaptured();
       return okResponse({
@@ -528,13 +550,13 @@ export class SidebarBrowserCollabController {
         rev: snap.rev,
         ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
         url: displayUrl,
-        title: await page.title().catch(() => tab.currentTitle()),
+        title,
         modalScoped: snap.modalScoped,
         snapshot: snap.snapshot as unknown as JsonValue,
       });
     };
 
-    if (tab.controlMode === "user_control") {
+    if (tab.controlMode === "user_control" || tab.pendingDialog !== undefined) {
       return await captureSnapshot(externalSignal);
     }
 
@@ -577,12 +599,28 @@ export class SidebarBrowserCollabController {
       });
     }
 
-    const usesRef = params.steps.some((step) => "ref" in step && step.ref !== undefined);
+    const usesRef = params.steps.some(
+      (step) =>
+        ("ref" in step && step.ref !== undefined) ||
+        ("fromRef" in step && step.fromRef !== undefined) ||
+        ("toRef" in step && step.toRef !== undefined),
+    );
     if (tab.needsFreshSnapshot && usesRef) {
       return errorResponse(
         "STALE_AFTER_HANDOFF",
         "Control was handed back after human intervention; capture a fresh `snapshot` before using element refs.",
         { tabKey: tab.key },
+      );
+    }
+
+    if (tab.pendingDialog !== undefined && params.steps[0]?.action !== "dialog") {
+      return errorResponse(
+        "ACTION_FAILED",
+        `A native ${tab.pendingDialog.type} dialog is blocking the page; handle it first with a 'dialog' step or 'codexhost browser dialog accept|dismiss'.`,
+        {
+          tabKey: tab.key,
+          pendingDialog: tab.pendingDialog as unknown as JsonValue,
+        },
       );
     }
 
@@ -599,13 +637,27 @@ export class SidebarBrowserCollabController {
 
     try {
       const defaultTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
-      for (const step of params.steps) {
+      for (let i = 0; i < params.steps.length; i += 1) {
+        const step = params.steps[i]!;
         this.assertSessionActive(tab, session, pageInstanceId);
 
         const stepTimeout = step.timeoutMs ?? defaultTimeout;
-        await this.executeStep(tab, page, pageInstanceId, step, session, stepTimeout);
+        const stepResult = await executeSidebarBrowserStep({
+          tab,
+          page,
+          step,
+          session,
+          timeoutMs: stepTimeout,
+          assertActive: () => this.assertSessionActive(tab, session, pageInstanceId),
+          createActionError: (message) => new SidebarBrowserCollabError("ACTION_FAILED", message),
+        });
         this.assertSessionActive(tab, session, pageInstanceId);
         completedSteps += 1;
+
+        if (stepResult.dialogOpened || tab.pendingDialog !== undefined) {
+          if (params.steps[i + 1]?.action !== "dialog") break;
+          continue;
+        }
 
         if (params.stopOnHttpError && batchWindow && diagnostics) {
           const mid = diagnostics.peekWindowErrors(batchWindow);
@@ -613,45 +665,15 @@ export class SidebarBrowserCollabController {
         }
       }
 
-      const settled = batchWindow
-        ? await diagnostics!.waitForSettle(
-            batchWindow,
-            params.settleMs ?? DEFAULT_SETTLE_MS,
-            session.signal,
-          )
-        : emptySettled();
-
-      this.assertSessionActive(tab, session, pageInstanceId);
-
-      await tab.refreshState();
-      const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
-      const snap = await captureSidebarBrowserSnapshot({
+      const finished = await this.finishWithObservation({
+        tab,
         page,
-        displayUrl,
-        artifactsDirectory: tab.artifactsDirectory,
-        previous: tab.lastSnapshot,
-        interactive: true,
-        full: false,
+        pageInstanceId,
+        session,
+        actionWindow: batchWindow,
+        settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
         preferDelta: true,
-        signal: session.signal,
       });
-      tab.lastSnapshot = snap.memory;
-
-      const observation: SidebarBrowserActionObservation = {
-        rev: snap.rev,
-        ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
-        settled: settled.settled,
-        hasErrors:
-          settled.failedRequests.length > 0 ||
-          settled.pageErrors.length > 0 ||
-          settled.consoleErrors.length > 0,
-        ...(snap.modalScoped ? { modalScoped: true } : {}),
-        failedRequests: settled.failedRequests,
-        pendingRequests: settled.pendingRequests,
-        pageErrors: settled.pageErrors,
-        consoleErrors: settled.consoleErrors,
-        snapshot: snap.snapshot,
-      };
 
       return okResponse({
         tabKey: tab.key,
@@ -659,9 +681,12 @@ export class SidebarBrowserCollabController {
         actionExecuted: true,
         completedSteps,
         totalSteps: params.steps.length,
-        url: displayUrl,
-        title: await page.title().catch(() => tab.currentTitle()),
-        observation: observation as unknown as JsonValue,
+        url: finished.displayUrl,
+        title: finished.title,
+        ...(finished.pendingDialog === undefined
+          ? {}
+          : { pendingDialog: finished.pendingDialog as unknown as JsonValue }),
+        observation: finished.observation as unknown as JsonValue,
       });
     } catch (error) {
       if (batchWindow) diagnostics?.endActionWindow(batchWindow);
@@ -669,6 +694,191 @@ export class SidebarBrowserCollabController {
     } finally {
       session.finish();
     }
+  }
+
+  private async handleDialog(
+    req: SidebarBrowserBridgeRequest,
+    rawParams: JsonObject,
+    externalSignal?: AbortSignal,
+  ): Promise<SidebarBrowserBridgeResponse> {
+    const parsed = sidebarBrowserDialogParamsSchema.safeParse(rawParams);
+    if (!parsed.success) {
+      return errorResponse(
+        "INVALID_ARGUMENT",
+        parsed.error.issues[0]?.message ?? "Invalid dialog parameters",
+      );
+    }
+    const params = parsed.data;
+    const { tab, page, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
+
+    if (tab.controlMode === "user_control") {
+      return errorResponse("USER_IN_CONTROL", "User currently controls this browser tab.", {
+        tabKey: tab.key,
+      });
+    }
+
+    const manager = tab.dialogManager;
+    if (manager === undefined || manager.pendingDialog === undefined) {
+      return errorResponse("ACTION_FAILED", "No pending native browser dialog on this tab.", {
+        tabKey: tab.key,
+      });
+    }
+
+    const session = await tab.beginAgentRun({
+      threadId: req.callerThreadId,
+      agentLabel: req.agentLabel ?? "Agent",
+      ...(externalSignal === undefined ? {} : { externalSignal }),
+    });
+    const diagnostics = tab.diagnostics;
+    const actionLabel =
+      params.action === "accept" ? "Accepting browser dialog" : "Dismissing browser dialog";
+    const actionSeq = session.reportAction("dialog", actionLabel);
+    const actionWindow = diagnostics?.beginActionWindow(actionSeq);
+
+    try {
+      this.assertSessionActive(tab, session, pageInstanceId);
+      const handledDialog = await manager.respond({
+        decision: params.action,
+        promptText: params.promptText,
+        signal: session.signal,
+      });
+      if (handledDialog === undefined) {
+        if (actionWindow) diagnostics?.endActionWindow(actionWindow);
+        return errorResponse("ACTION_FAILED", "No pending native browser dialog on this tab.", {
+          tabKey: tab.key,
+        });
+      }
+      this.assertSessionActive(tab, session, pageInstanceId);
+
+      const finished = await this.finishWithObservation({
+        tab,
+        page,
+        pageInstanceId,
+        session,
+        actionWindow,
+        settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
+        preferDelta: true,
+      });
+
+      return okResponse({
+        tabKey: tab.key,
+        pageInstanceId,
+        action: params.action,
+        handledDialog: handledDialog as unknown as JsonValue,
+        ...(finished.pendingDialog === undefined
+          ? {}
+          : { pendingDialog: finished.pendingDialog as unknown as JsonValue }),
+        url: finished.displayUrl,
+        title: finished.title,
+        observation: finished.observation as unknown as JsonValue,
+      });
+    } catch (error) {
+      if (actionWindow) diagnostics?.endActionWindow(actionWindow);
+      return this.mapRunError(error, tab, session.epoch, 0, 1);
+    } finally {
+      session.finish();
+    }
+  }
+
+  private async finishWithObservation(params: {
+    readonly tab: SidebarBrowserTab;
+    readonly page: Page;
+    readonly pageInstanceId: string;
+    readonly session: AgentRunSession;
+    readonly actionWindow?: ActionDiagnosticsWindow | undefined;
+    readonly settleMs: number;
+    readonly preferDelta: boolean;
+    readonly fallbackDisplayUrl?: string | undefined;
+  }): Promise<{
+    readonly displayUrl: string;
+    readonly title: string;
+    readonly observation: SidebarBrowserActionObservation;
+    readonly pendingDialog?: SidebarBrowserPendingDialog | undefined;
+  }> {
+    const { tab, page, pageInstanceId, session, actionWindow } = params;
+    const diagnostics = tab.diagnostics;
+    const makeDialogResult = (dialog: SidebarBrowserPendingDialog) => ({
+      displayUrl:
+        tab.currentDisplayUrl() ?? params.fallbackDisplayUrl ?? tab.toDisplayUrl(page.url()),
+      title: tab.currentTitle(),
+      pendingDialog: dialog,
+      observation: buildPendingDialogObservation({
+        dialog,
+        rev: tab.lastSnapshot?.rev ?? "r0",
+        previousRev: tab.lastSnapshot?.rev,
+        diagnostics,
+        actionWindow,
+      }),
+    });
+
+    const immediateDialog = tab.pendingDialog;
+    if (immediateDialog !== undefined) {
+      return makeDialogResult(immediateDialog);
+    }
+
+    let settled = emptySettled();
+    if (actionWindow && diagnostics) {
+      const settleOutcome = await raceActionWithDialog(
+        tab,
+        () => diagnostics.waitForSettle(actionWindow, params.settleMs, session.signal),
+        session.signal,
+      );
+      if (settleOutcome.kind === "dialog") {
+        return makeDialogResult(settleOutcome.dialog);
+      }
+      settled = settleOutcome.value;
+    }
+    this.assertSessionActive(tab, session, pageInstanceId);
+
+    const observeOutcome = await raceActionWithDialog(
+      tab,
+      async () => {
+        await tab.refreshState();
+        this.assertSessionActive(tab, session, pageInstanceId);
+        const displayUrl =
+          tab.currentDisplayUrl() ?? params.fallbackDisplayUrl ?? tab.toDisplayUrl(page.url());
+        const snap = await captureSidebarBrowserSnapshot({
+          page,
+          displayUrl,
+          artifactsDirectory: tab.artifactsDirectory,
+          previous: tab.lastSnapshot,
+          interactive: true,
+          full: false,
+          preferDelta: params.preferDelta,
+          signal: session.signal,
+        });
+        const title = await page.title().catch(() => tab.currentTitle());
+        return { displayUrl, snap, title };
+      },
+      session.signal,
+    );
+    if (observeOutcome.kind === "dialog") {
+      return makeDialogResult(observeOutcome.dialog);
+    }
+
+    const { displayUrl, snap, title } = observeOutcome.value;
+    tab.lastSnapshot = snap.memory;
+    if (!params.preferDelta) {
+      tab.markFreshSnapshotCaptured();
+    }
+
+    const observation: SidebarBrowserActionObservation = {
+      rev: snap.rev,
+      ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
+      settled: settled.settled,
+      hasErrors:
+        settled.failedRequests.length > 0 ||
+        settled.pageErrors.length > 0 ||
+        settled.consoleErrors.length > 0,
+      ...(snap.modalScoped ? { modalScoped: true } : {}),
+      failedRequests: settled.failedRequests,
+      pendingRequests: settled.pendingRequests,
+      pageErrors: settled.pageErrors,
+      consoleErrors: settled.consoleErrors,
+      snapshot: snap.snapshot,
+    };
+
+    return { displayUrl, title, observation };
   }
 
   private assertSessionActive(
@@ -689,158 +899,6 @@ export class SidebarBrowserCollabController {
         tabKey: tab.key,
         aliveTabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
       });
-    }
-  }
-
-  private async executeStep(
-    tab: SidebarBrowserTab,
-    page: Page,
-    pageInstanceId: string,
-    step: SidebarBrowserActionStep,
-    session: AgentRunSession,
-    timeoutMs: number,
-  ): Promise<void> {
-    const signal = session.signal;
-    const locator = resolveStepLocator(page, step);
-    const label = step.label ?? describeStep(step);
-    this.assertSessionActive(tab, session, pageInstanceId);
-
-    if (step.action === "check" && locator !== undefined) {
-      await executeTolerantCheck({
-        page,
-        locator,
-        desired: step.checked !== false,
-        force: step.force,
-        label,
-        timeoutMs,
-        signal,
-        toTargetRect: (box) => toTargetRect(box, tab.currentViewport()),
-        reportAction: (text, rect) => {
-          session.reportAction("check", text, rect);
-        },
-        assertActive: () => this.assertSessionActive(tab, session, pageInstanceId),
-      });
-      return;
-    }
-
-    if (step.action === "click" && locator !== undefined) {
-      const handled = await tryHandleHiddenCheckableClick({
-        page,
-        locator,
-        force: step.force,
-        label,
-        timeoutMs,
-        signal,
-        toTargetRect: (box) => toTargetRect(box, tab.currentViewport()),
-        reportAction: (text, rect) => {
-          session.reportAction("click", text, rect);
-        },
-        assertActive: () => this.assertSessionActive(tab, session, pageInstanceId),
-        createActionError: (message) => new SidebarBrowserCollabError("ACTION_FAILED", message),
-      });
-      if (handled) return;
-    }
-
-    const box = locator ? await probeBoundingBox(locator) : undefined;
-    this.assertSessionActive(tab, session, pageInstanceId);
-    const targetRect = box ? toTargetRect(box, tab.currentViewport()) : undefined;
-    session.reportAction(step.action as SidebarBrowserActionKind, label, targetRect);
-    this.assertSessionActive(tab, session, pageInstanceId);
-
-    switch (step.action) {
-      case "click":
-        await locator!.click({
-          ...(step.button === undefined ? {} : { button: step.button }),
-          ...(step.clickCount === undefined ? {} : { clickCount: step.clickCount }),
-          ...(step.force === undefined ? {} : { force: step.force }),
-          timeout: timeoutMs,
-          signal,
-        });
-        return;
-      case "fill":
-        await locator!.fill(step.value, { timeout: timeoutMs, signal });
-        return;
-      case "type":
-        if (locator) {
-          await locator.pressSequentially(step.text, {
-            ...(step.delayMs === undefined ? {} : { delay: step.delayMs }),
-            timeout: timeoutMs,
-            signal,
-          });
-        } else {
-          // Type one character at a time so takeover aborts immediately without residual keystrokes.
-          for (const char of Array.from(step.text)) {
-            this.assertSessionActive(tab, session, pageInstanceId);
-            await page.keyboard.type(char);
-            if (step.delayMs !== undefined && step.delayMs > 0) {
-              await sleepWithSignal(step.delayMs, signal);
-            }
-          }
-        }
-        if (step.submit) {
-          this.assertSessionActive(tab, session, pageInstanceId);
-          await page.keyboard.press("Enter");
-        }
-        return;
-      case "press":
-        if (locator) {
-          await locator.press(step.key, { timeout: timeoutMs, signal });
-        } else {
-          this.assertSessionActive(tab, session, pageInstanceId);
-          await page.keyboard.press(step.key);
-        }
-        return;
-      case "hover":
-        await locator!.hover({ timeout: timeoutMs, signal });
-        return;
-      case "select":
-        await locator!.selectOption(step.values, { timeout: timeoutMs, signal });
-        return;
-      case "scroll": {
-        const dx = step.deltaX ?? 0;
-        const dy = step.deltaY ?? 0;
-        if (locator && box) {
-          this.assertSessionActive(tab, session, pageInstanceId);
-          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-          this.assertSessionActive(tab, session, pageInstanceId);
-          await page.mouse.wheel(dx, dy);
-        } else {
-          this.assertSessionActive(tab, session, pageInstanceId);
-          await raceWithSignal(
-            page.evaluate(({ x, y }) => window.scrollBy(x, y), { x: dx, y: dy }),
-            signal,
-          );
-        }
-        return;
-      }
-      case "wait":
-        if (step.for === "text") {
-          await page
-            .getByText(step.text)
-            .first()
-            .waitFor({ state: step.state ?? "visible", timeout: timeoutMs, signal });
-          return;
-        }
-        if (step.for === "selector") {
-          await locator!.waitFor({ state: step.state ?? "visible", timeout: timeoutMs, signal });
-          return;
-        }
-        if (step.for === "response") {
-          await page.waitForResponse(
-            (res) =>
-              res.url().includes(step.urlIncludes) &&
-              (step.status === undefined || res.status() === step.status),
-            { timeout: timeoutMs, signal },
-          );
-          return;
-        }
-        if (step.for === "timeout") {
-          await sleepWithSignal(step.ms, signal);
-          return;
-        }
-        if (step.for === "load") {
-          await page.waitForLoadState(step.state ?? "load", { timeout: timeoutMs, signal });
-        }
     }
   }
 
@@ -916,13 +974,40 @@ export class SidebarBrowserCollabController {
     const { tab, page, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
     tab.touchLease();
 
-    // Ensure at least two animation frames and layout stabilization before grabbing pixels.
-    await tab.waitForStableFrame(externalSignal);
+    const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
+      const viewport = tab.currentViewport();
+      return okResponse({
+        tabKey: tab.key,
+        pageInstanceId,
+        blockedByDialog: true,
+        pendingDialog: pendingDialog as unknown as JsonValue,
+        message: `Page is paused by a native ${pendingDialog.type} dialog; handle it with 'codexhost browser dialog accept|dismiss' before capturing a screenshot.`,
+        viewport: { width: viewport.width, height: viewport.height },
+        device: tab.devicePreset,
+      });
+    };
 
-    const png = await raceWithSignal(
-      page.screenshot({ type: "png", fullPage: params.fullPage === true }),
+    const existingDialog = tab.pendingDialog;
+    if (existingDialog !== undefined) {
+      return makeDialogBlockedResponse(existingDialog);
+    }
+
+    // Ensure at least two animation frames and layout stabilization before grabbing pixels.
+    const shotOutcome = await raceActionWithDialog(
+      tab,
+      async () => {
+        await tab.waitForStableFrame(externalSignal);
+        return await raceWithSignal(
+          page.screenshot({ type: "png", fullPage: params.fullPage === true }),
+          externalSignal,
+        );
+      },
       externalSignal,
     );
+    if (shotOutcome.kind === "dialog") {
+      return makeDialogBlockedResponse(shotOutcome.dialog);
+    }
+    const png = shotOutcome.value;
 
     const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
     const outPath =
@@ -1050,50 +1135,27 @@ export class SidebarBrowserCollabController {
       }
       assertActive();
 
-      const settled = actionWindow
-        ? await diagnostics!.waitForSettle(actionWindow, DEFAULT_SETTLE_MS, session.signal)
-        : emptySettled();
-      assertActive();
-
-      await tab.refreshState();
-      assertActive();
-      const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
-      const snap = await captureSidebarBrowserSnapshot({
+      const finished = await this.finishWithObservation({
+        tab,
         page,
-        displayUrl,
-        artifactsDirectory: tab.artifactsDirectory,
-        previous: tab.lastSnapshot,
-        interactive: true,
-        full: false,
+        pageInstanceId,
+        session,
+        actionWindow,
+        settleMs: DEFAULT_SETTLE_MS,
         preferDelta: true,
-        signal: session.signal,
       });
-      tab.lastSnapshot = snap.memory;
-
-      const observation: SidebarBrowserActionObservation = {
-        rev: snap.rev,
-        ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
-        settled: settled.settled,
-        hasErrors:
-          settled.failedRequests.length > 0 ||
-          settled.pageErrors.length > 0 ||
-          settled.consoleErrors.length > 0,
-        ...(snap.modalScoped ? { modalScoped: true } : {}),
-        failedRequests: settled.failedRequests,
-        pendingRequests: settled.pendingRequests,
-        pageErrors: settled.pageErrors,
-        consoleErrors: settled.consoleErrors,
-        snapshot: snap.snapshot,
-      };
 
       return okResponse({
         tabKey: tab.key,
         pageInstanceId,
         result: toJsonValue(sandboxOutcome.value),
         ...(sandboxOutcome.logs.length > 0 ? { logs: [...sandboxOutcome.logs] } : {}),
-        url: displayUrl,
-        title: await page.title().catch(() => tab.currentTitle()),
-        observation: observation as unknown as JsonValue,
+        url: finished.displayUrl,
+        title: finished.title,
+        ...(finished.pendingDialog === undefined
+          ? {}
+          : { pendingDialog: finished.pendingDialog as unknown as JsonValue }),
+        observation: finished.observation as unknown as JsonValue,
       });
     } catch (error) {
       revokeRun("Script execution failed");
@@ -1170,6 +1232,9 @@ export class SidebarBrowserCollabController {
       device: tab.devicePreset,
       viewportMode: tab.viewportMode,
       viewport: { width: viewport.width, height: viewport.height },
+      ...(tab.pendingDialog === undefined
+        ? {}
+        : { pendingDialog: tab.pendingDialog as unknown as JsonValue }),
       errorCounts: tab.diagnostics?.errorCounts(true) ?? {
         consoleErrors: 0,
         pageErrors: 0,
@@ -1250,7 +1315,7 @@ function errorResponse(
   };
 }
 
-function emptySettled() {
+function emptySettled(): SettledActionDiagnostics {
   return {
     settled: true,
     failedRequests: [],
@@ -1258,93 +1323,6 @@ function emptySettled() {
     pageErrors: [],
     consoleErrors: [],
   };
-}
-
-function resolveStepLocator(page: Page, step: SidebarBrowserActionStep): Locator | undefined {
-  if (!("ref" in step || "selector" in step || "role" in step)) return undefined;
-  const s = step as {
-    ref?: string;
-    selector?: string;
-    role?: string;
-    name?: string;
-    exact?: boolean;
-    nth?: number;
-  };
-  let loc: Locator | undefined;
-  if (s.ref !== undefined) {
-    loc = page.getByRef(s.ref);
-  } else if (s.selector !== undefined) {
-    loc = page.locator(s.selector);
-  } else if (s.role !== undefined) {
-    loc = page.getByRole(s.role as Parameters<Page["getByRole"]>[0], {
-      ...(s.name === undefined ? {} : { name: s.name }),
-      ...(s.exact === undefined ? {} : { exact: s.exact }),
-    });
-  }
-  if (loc !== undefined && s.nth !== undefined) {
-    loc = loc.nth(s.nth);
-  }
-  return loc;
-}
-
-function describeStep(step: SidebarBrowserActionStep): string {
-  const target =
-    "ref" in step && step.ref
-      ? step.ref
-      : "name" in step && step.name
-        ? step.name
-        : "selector" in step && step.selector
-          ? step.selector.slice(0, 40)
-          : "";
-  return target ? `${step.action} ${target}` : step.action;
-}
-
-async function probeBoundingBox(
-  locator: Locator,
-): Promise<{ x: number; y: number; width: number; height: number } | undefined> {
-  try {
-    const box = await locator.boundingBox({ timeout: BOUNDING_BOX_PROBE_MS });
-    return box ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function toTargetRect(
-  box: { x: number; y: number; width: number; height: number },
-  viewport: { width: number; height: number },
-): SidebarBrowserTargetRect {
-  return {
-    x: box.x,
-    y: box.y,
-    width: box.width,
-    height: box.height,
-    viewportWidth: viewport.width,
-    viewportHeight: viewport.height,
-  };
-}
-
-async function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (signal === undefined) return promise;
-  if (signal.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");
-  }
-  return await new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
 }
 
 async function raceWithTimeoutAndSignal<T>(
@@ -1379,24 +1357,6 @@ async function raceWithTimeoutAndSignal<T>(
         reject(error);
       },
     );
-  });
-}
-
-async function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0) return;
-  if (signal.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");
-  }
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 

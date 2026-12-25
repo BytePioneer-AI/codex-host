@@ -17,7 +17,9 @@ import {
   sidebarBrowserBridgeResponseSchema,
   sidebarBrowserControlParamsSchema,
   sidebarBrowserControlResultSchema,
+  sidebarBrowserDialogParamsSchema,
   sidebarBrowserOpenParamsSchema,
+  sidebarBrowserPendingDialogSchema,
 } from "@codexhost/shared-contracts";
 
 describe("sidebar browser bridge and client-channel contracts", () => {
@@ -74,6 +76,7 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       "open",
       "snapshot",
       "run",
+      "dialog",
       "console",
       "network",
       "screenshot",
@@ -141,12 +144,87 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       }).success,
     ).toBe(false);
 
+    // Drag and dialog step contracts
+    expect(
+      sidebarBrowserActionStepSchema.parse({
+        action: "drag",
+        fromRef: "e1",
+        toRef: "e2",
+      }),
+    ).toMatchObject({ action: "drag", fromRef: "e1", toRef: "e2" });
+    expect(
+      sidebarBrowserActionStepSchema.parse({
+        action: "drag",
+        fromSelector: "#card-1",
+        toSelector: "#done-col",
+        force: true,
+      }),
+    ).toMatchObject({ action: "drag", fromSelector: "#card-1", toSelector: "#done-col" });
+    expect(
+      sidebarBrowserActionStepSchema.safeParse({
+        action: "drag",
+        fromRef: "e1",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      sidebarBrowserActionStepSchema.parse({
+        action: "dialog",
+        decision: "accept",
+        promptText: "confirmed",
+      }),
+    ).toMatchObject({ action: "dialog", decision: "accept", promptText: "confirmed" });
+    expect(
+      sidebarBrowserActionStepSchema.parse({
+        action: "dialog",
+        accept: false,
+      }),
+    ).toMatchObject({ action: "dialog", accept: false });
+    expect(
+      sidebarBrowserActionStepSchema.safeParse({
+        action: "dialog",
+      }).success,
+    ).toBe(false);
+    expect(
+      sidebarBrowserActionStepSchema.safeParse({
+        action: "dialog",
+        decision: "accept",
+        accept: false,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      sidebarBrowserDialogParamsSchema.parse({
+        tabKey: "collab:tab-1",
+        action: "accept",
+        promptText: "hello",
+      }),
+    ).toEqual({
+      tabKey: "collab:tab-1",
+      action: "accept",
+      promptText: "hello",
+    });
+    expect(
+      sidebarBrowserPendingDialogSchema.parse({
+        type: "prompt",
+        message: "Enter name",
+        defaultValue: "Ada",
+        openedAt: 1735130000500,
+      }),
+    ).toMatchObject({ type: "prompt", defaultValue: "Ada" });
+
     const observation = {
       rev: "r4",
       previousRev: "r3",
       settled: true,
       hasErrors: true,
       modalScoped: true,
+      pendingDialog: {
+        type: "confirm",
+        message: "Save anyway?",
+        defaultValue: "",
+        openedAt: 1735130001000,
+      },
       failedRequests: [
         {
           seq: 12,

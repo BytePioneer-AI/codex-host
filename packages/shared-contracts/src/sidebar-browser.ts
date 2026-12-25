@@ -138,6 +138,8 @@ export type SidebarBrowserActionKind =
   | "hover"
   | "select"
   | "check"
+  | "drag"
+  | "dialog"
   | "scroll"
   | "wait"
   | "snapshot"
@@ -605,6 +607,8 @@ const SIDEBAR_BROWSER_ACTION_KINDS: readonly SidebarBrowserActionKind[] = [
   "hover",
   "select",
   "check",
+  "drag",
+  "dialog",
   "scroll",
   "wait",
   "snapshot",

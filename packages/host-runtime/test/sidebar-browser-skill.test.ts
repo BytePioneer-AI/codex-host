@@ -99,6 +99,10 @@ describe("sidebar-browser-skill", () => {
     expect(CODEXHOST_BROWSER_SKILL).toContain("--since-open");
     expect(CODEXHOST_BROWSER_SKILL).toContain("--device phone");
     expect(CODEXHOST_BROWSER_SKILL).toContain("--viewport auto");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("browser dialog accept");
+    expect(CODEXHOST_BROWSER_SKILL).toContain('"action":"drag"');
+    expect(CODEXHOST_BROWSER_SKILL).toContain('"urlIncludes"');
+    expect(CODEXHOST_BROWSER_SKILL).toContain("dragTo(target, opts?)");
     expect(CODEXHOST_BROWSER_SKILL).toContain("run-code");
     expect(CODEXHOST_BROWSER_SKILL).toContain("USER_TOOK_OVER");
     expect(CODEXHOST_BROWSER_SKILL).toContain("USER_IN_CONTROL");

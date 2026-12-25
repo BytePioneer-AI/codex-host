@@ -227,6 +227,61 @@ function startTestFixtureServer(): Promise<{
       return;
     }
 
+    if (pathname === "/dialogs") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Native Dialogs Lab</title></head><body>
+  <h1>Dialogs</h1>
+  <button id="alert-btn" onclick="alert('Hello alert'); document.getElementById('result').textContent = 'alert:done';">Trigger Alert</button>
+  <button id="confirm-btn" onclick="const ok = confirm('Proceed action?'); document.getElementById('result').textContent = ok ? 'confirm:accepted' : 'confirm:dismissed';">Trigger Confirm</button>
+  <button id="prompt-btn" onclick="const val = prompt('Enter token', 'default-token'); document.getElementById('result').textContent = val === null ? 'prompt:null' : 'prompt:' + val;">Trigger Prompt</button>
+  <button id="chained-btn" onclick="if (confirm('First confirm?')) { alert('Second alert!'); document.getElementById('result').textContent = 'chained:done'; }">Trigger Chained</button>
+  <div id="result">idle</div>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/drag-drop") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Drag Drop Lab</title><style>
+  body { display: flex; gap: 32px; padding: 24px; font-family: sans-serif; }
+  .col { width: 220px; min-height: 180px; border: 2px dashed #64748b; padding: 12px; }
+  .card { padding: 12px; margin-bottom: 10px; background: #e2e8f0; border: 1px solid #475569; cursor: grab; }
+</style></head><body>
+  <div id="col-todo" class="col" aria-label="Todo Column">
+    <div id="card-a" class="card" draggable="true" role="button" tabindex="0">Card Alpha</div>
+    <div id="card-b" class="card" draggable="true" role="button" tabindex="0">Card Beta</div>
+  </div>
+  <div id="col-done" class="col" aria-label="Done Column" role="region">
+    <div id="drop-zone" style="min-height:140px;">Drop Here</div>
+  </div>
+  <div id="drag-log"></div>
+  <script>
+    let draggedId = null;
+    for (const card of document.querySelectorAll('.card')) {
+      card.addEventListener('dragstart', (e) => {
+        draggedId = card.id;
+        e.dataTransfer.setData('text/plain', card.id);
+      });
+    }
+    const zone = document.getElementById('drop-zone');
+    zone.addEventListener('dragover', (e) => e.preventDefault());
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const id = e.dataTransfer.getData('text/plain') || draggedId;
+      const el = id ? document.getElementById(id) : null;
+      if (el) {
+        zone.appendChild(el);
+        const log = document.getElementById('drag-log');
+        log.textContent = (log.textContent ? log.textContent + ',' : '') + id;
+      }
+    });
+  </script>
+</body></html>`);
+      return;
+    }
+
     res.writeHead(404).end("not found");
   });
 
@@ -1428,6 +1483,327 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
 
     await controller.execute({
       callerThreadId: "thread-check-toggle",
+      command: "close",
+      params: { tabKey },
+    });
+  });
+
+  it("dialog: controls alert/confirm/prompt without hanging, keeps snapshot/screenshot/status deadlock-free, and cleans up on takeover and close", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-dialog",
+      agentLabel: "DialogAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/dialogs`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+    const tab = browser.getTab(tabKey)!;
+    const page = tab.currentPage!;
+
+    // 1. Triggering `alert` via click returns promptly with pendingDialog instead of hanging 30s.
+    const alertClickStart = Date.now();
+    const alertClick = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: {
+        tabKey,
+        timeoutMs: 15_000,
+        steps: [{ action: "click", selector: "#alert-btn" }],
+      },
+    });
+    assert.equal(alertClick.ok, true);
+    assert.ok(Date.now() - alertClickStart < 4_000, "Dialog-triggering click must not hang");
+    const alertVal = asRecord(alertClick.value);
+    const alertPending = asRecord(alertVal.pendingDialog);
+    assert.equal(alertPending.type, "alert");
+    assert.equal(alertPending.message, "Hello alert");
+    assert.equal(alertPending.defaultValue, "");
+
+    // 2. While alert is open, status / snapshot / screenshot must return promptly without deadlocking.
+    const deadlockCheckStart = Date.now();
+    const statusDuringDialog = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "status",
+      params: { tabKey },
+    });
+    assert.equal(statusDuringDialog.ok, true);
+    assert.equal(asRecord(asRecord(statusDuringDialog.value).pendingDialog).type, "alert");
+
+    const snapDuringDialog = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(snapDuringDialog.ok, true);
+    assert.equal(asRecord(asRecord(snapDuringDialog.value).pendingDialog).type, "alert");
+    assert.ok(
+      String(asRecord(asRecord(snapDuringDialog.value).snapshot).text).includes("Hello alert"),
+    );
+
+    const shotDuringDialog = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "screenshot",
+      params: { tabKey },
+    });
+    assert.equal(shotDuringDialog.ok, true);
+    assert.equal(asRecord(shotDuringDialog.value).blockedByDialog, true);
+    assert.equal(asRecord(asRecord(shotDuringDialog.value).pendingDialog).type, "alert");
+    assert.ok(
+      Date.now() - deadlockCheckStart < 3_000,
+      "status/snapshot/screenshot must stay deadlock-free while a native dialog is open",
+    );
+
+    // Non-dialog `run` while a dialog is pending fails fast instead of timing out.
+    const blockedRun = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#confirm-btn" }] },
+    });
+    assert.equal(blockedRun.ok, false);
+    assert.equal(blockedRun.error.code, "ACTION_FAILED");
+
+    // 3. Accept the alert via first-class `dialog` command and verify page resumes.
+    const acceptAlert = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "dialog",
+      params: { tabKey, action: "accept" },
+    });
+    assert.equal(acceptAlert.ok, true);
+    assert.equal(asRecord(asRecord(acceptAlert.value).handledDialog).type, "alert");
+    assert.equal(asRecord(acceptAlert.value).pendingDialog, undefined);
+    assert.equal(await page.locator("#result").textContent(), "alert:done");
+
+    // 4. Confirm: test both accept and dismiss.
+    const clickConfirm1 = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#confirm-btn" }] },
+    });
+    assert.equal(clickConfirm1.ok, true);
+    assert.equal(asRecord(asRecord(clickConfirm1.value).pendingDialog).type, "confirm");
+
+    const acceptConfirm = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "dialog",
+      params: { tabKey, action: "accept" },
+    });
+    assert.equal(acceptConfirm.ok, true);
+    assert.equal(await page.locator("#result").textContent(), "confirm:accepted");
+
+    const dismissConfirm = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [
+          { action: "click", selector: "#confirm-btn" },
+          { action: "dialog", decision: "dismiss" },
+        ],
+      },
+    });
+    assert.equal(dismissConfirm.ok, true);
+    assert.equal(asRecord(dismissConfirm.value).completedSteps, 2);
+    assert.equal(await page.locator("#result").textContent(), "confirm:dismissed");
+
+    // 5. Prompt: verify non-null entered text via both inline `run` dialog step and `dialog` command.
+    const promptBatch = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [
+          { action: "click", selector: "#prompt-btn" },
+          { action: "dialog", decision: "accept", promptText: "token-inline-7" },
+        ],
+      },
+    });
+    assert.equal(promptBatch.ok, true);
+    assert.equal(await page.locator("#result").textContent(), "prompt:token-inline-7");
+
+    const promptClick = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#prompt-btn" }] },
+    });
+    assert.equal(promptClick.ok, true);
+    const promptPending = asRecord(asRecord(promptClick.value).pendingDialog);
+    assert.equal(promptPending.type, "prompt");
+    assert.equal(promptPending.defaultValue, "default-token");
+
+    const promptAccept = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "dialog",
+      params: { tabKey, action: "accept", promptText: "token-cmd-99" },
+    });
+    assert.equal(promptAccept.ok, true);
+    assert.equal(await page.locator("#result").textContent(), "prompt:token-cmd-99");
+
+    // 6. Chained confirm -> alert: accepting confirm surfaces the follow-up alert without hanging.
+    const chainedClick = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#chained-btn" }] },
+    });
+    assert.equal(chainedClick.ok, true);
+    assert.equal(asRecord(asRecord(chainedClick.value).pendingDialog).type, "confirm");
+
+    const acceptFirst = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "dialog",
+      params: { tabKey, action: "accept" },
+    });
+    assert.equal(acceptFirst.ok, true);
+    assert.equal(asRecord(asRecord(acceptFirst.value).pendingDialog).type, "alert");
+    assert.equal(asRecord(asRecord(acceptFirst.value).pendingDialog).message, "Second alert!");
+
+    const acceptSecond = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "dialog",
+      params: { tabKey, action: "accept" },
+    });
+    assert.equal(acceptSecond.ok, true);
+    assert.equal(await page.locator("#result").textContent(), "chained:done");
+
+    // 7. Human takeover safely clears/dismisses any residual pending dialog so page unblocks.
+    const alertForTakeover = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#alert-btn" }] },
+    });
+    assert.equal(alertForTakeover.ok, true);
+    assert.ok(tab.pendingDialog !== undefined);
+
+    tab.takeover("manual_button");
+    assert.equal(tab.pendingDialog, undefined);
+    tab.handback();
+
+    const snapAfterTakeover = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(snapAfterTakeover.ok, true);
+    assert.equal(asRecord(snapAfterTakeover.value).pendingDialog, undefined);
+
+    // 8. Closing a tab while a native dialog is pending cleans up promptly without hanging.
+    const alertForClose = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#alert-btn" }] },
+    });
+    assert.equal(alertForClose.ok, true);
+    assert.ok(tab.pendingDialog !== undefined);
+
+    const closeStart = Date.now();
+    const closed = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "close",
+      params: { tabKey },
+    });
+    assert.equal(closed.ok, true);
+    assert.ok(Date.now() - closeStart < 4_000, "Closing a tab with pending dialog must not hang");
+  });
+
+  it("drag: executes native run drag step with virtual cursor rects and allows sandboxed locator.dragTo", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-drag",
+      agentLabel: "DragAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/drag-drop`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+    const page = browser.getTab(tabKey)!.currentPage!;
+
+    const snap = await controller.execute({
+      callerThreadId: "thread-drag",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(snap.ok, true);
+    const snapText = String(asRecord(asRecord(snap.value).snapshot).text);
+    const cardAlphaRef = extractRef(snapText, /Card Alpha/u);
+
+    // Attach a WS viewer to observe start & end virtual cursor targetRect updates during drag.
+    const controlStates: SidebarBrowserControlState[] = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${wsPort}${SIDEBAR_BROWSER_PATH}?${SIDEBAR_BROWSER_TAB_PARAM}=${encodeURIComponent(tabKey)}`,
+      { origin: `http://127.0.0.1:${wsPort}` },
+    );
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) return;
+      const msg = JSON.parse(String(data)) as SidebarBrowserServerMessage;
+      if (msg.type === "control-state") controlStates.push(msg);
+    });
+
+    try {
+      await waitForCondition(() => controlStates.length >= 1);
+
+      // 1. Native `run` drag step using fromRef + toSelector.
+      const dragRes = await controller.execute({
+        callerThreadId: "thread-drag",
+        agentLabel: "DragAgent",
+        command: "run",
+        params: {
+          tabKey,
+          steps: [{ action: "drag", fromRef: cardAlphaRef, toSelector: "#drop-zone" }],
+        },
+      });
+      assert.equal(dragRes.ok, true);
+      assert.equal(await page.locator("#drag-log").textContent(), "card-a");
+      assert.equal(await page.locator("#drop-zone #card-a").count(), 1);
+
+      const dragRects = controlStates.filter(
+        (s): s is Extract<SidebarBrowserControlState, { mode: "agent_driving" }> =>
+          s.mode === "agent_driving" && s.actionKind === "drag" && s.targetRect !== undefined,
+      );
+      assert.ok(
+        dragRects.length >= 2,
+        `Expected start & end drag targetRects, got ${dragRects.length}`,
+      );
+      assert.notEqual(dragRects[0]!.targetRect!.x, dragRects.at(-1)!.targetRect!.x);
+
+      // 2. Sandboxed `run-code` locator.dragTo succeeds for same-page locator proxies.
+      const codeDragRes = await controller.execute({
+        callerThreadId: "thread-drag",
+        agentLabel: "DragAgent",
+        command: "run-code",
+        params: {
+          tabKey,
+          code: `
+            const src = page.locator('#card-b');
+            const dst = page.locator('#drop-zone');
+            await src.dragTo(dst, { timeout: 5000 });
+            return await page.locator('#drag-log').textContent();
+          `,
+        },
+      });
+      assert.equal(codeDragRes.ok, true);
+      assert.equal(asRecord(codeDragRes.value).result, "card-a,card-b");
+      assert.equal(await page.locator("#drop-zone #card-b").count(), 1);
+
+      // 3. Sandboxed `locator.dragTo` rejects forged/non-locator targets cleanly.
+      const forgedDrag = await controller.execute({
+        callerThreadId: "thread-drag",
+        agentLabel: "DragAgent",
+        command: "run-code",
+        params: {
+          tabKey,
+          code: `await page.locator('#card-b').dragTo({ click: () => {} });`,
+        },
+      });
+      assert.equal(forgedDrag.ok, false);
+      assert.equal(forgedDrag.error.code, "ACTION_FAILED");
+    } finally {
+      ws.close();
+    }
+
+    await controller.execute({
+      callerThreadId: "thread-drag",
       command: "close",
       params: { tabKey },
     });

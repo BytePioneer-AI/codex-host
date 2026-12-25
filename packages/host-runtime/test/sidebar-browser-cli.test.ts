@@ -11,6 +11,7 @@ import {
   materializeSidebarBrowserInlineFiles,
   parseSidebarBrowserCommand,
   runSidebarBrowserCli,
+  sidebarBrowserCliHelp,
 } from "../src/sidebar-browser-cli.js";
 
 const tempDirs: string[] = [];
@@ -113,6 +114,8 @@ describe("sidebar-browser-cli", () => {
         JSON.stringify([
           { action: "fill", ref: "e1", value: "hello" },
           { action: "check", selector: ".toggle", force: true },
+          { action: "drag", fromRef: "e2", toRef: "e3" },
+          { action: "dialog", decision: "accept", promptText: "ok" },
           { action: "click", ref: "e2" },
         ]),
         "--stop-on-http-error",
@@ -124,6 +127,65 @@ describe("sidebar-browser-cli", () => {
       stopOnHttpError: true,
       settleMs: 1500,
     });
+
+    // Dialog command parsing (accept positional text, --text, empty --text, dismiss, validation)
+    const dialogAcceptPositional = await parseSidebarBrowserCommand({
+      command: "dialog",
+      arguments: ["accept", "my answer", "--tab", "collab:1"],
+    });
+    expect(dialogAcceptPositional).toEqual({
+      command: "dialog",
+      params: { tabKey: "collab:1", action: "accept", promptText: "my answer" },
+      format: "compact",
+    });
+
+    const dialogAcceptFlag = await parseSidebarBrowserCommand({
+      command: "dialog",
+      arguments: ["accept", "--text", "flag text", "--settle-ms", "200", "--timeout-ms", "5000"],
+    });
+    expect(dialogAcceptFlag).toEqual({
+      command: "dialog",
+      params: { action: "accept", promptText: "flag text", settleMs: 200, timeoutMs: 5000 },
+      format: "compact",
+      timeoutMs: 5000,
+    });
+
+    const dialogAcceptEmptyText = await parseSidebarBrowserCommand({
+      command: "dialog",
+      arguments: ["accept", "--text", ""],
+    });
+    expect(dialogAcceptEmptyText.params).toEqual({ action: "accept", promptText: "" });
+
+    const dialogDismiss = await parseSidebarBrowserCommand({
+      command: "dialog",
+      arguments: ["dismiss", "--tab", "collab:1"],
+    });
+    expect(dialogDismiss.params).toEqual({ tabKey: "collab:1", action: "dismiss" });
+
+    await expect(
+      parseSidebarBrowserCommand({
+        command: "dialog",
+        arguments: ["accept", "pos", "--text", "opt"],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      parseSidebarBrowserCommand({
+        command: "dialog",
+        arguments: ["dismiss", "unexpected"],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      parseSidebarBrowserCommand({
+        command: "dialog",
+        arguments: ["dismiss", "--text", "unexpected"],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      parseSidebarBrowserCommand({
+        command: "dialog",
+        arguments: [],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 
     const runFromFile = await parseSidebarBrowserCommand({
       command: "run",
@@ -276,6 +338,51 @@ describe("sidebar-browser-cli", () => {
       errorCounts: { console: 0, page: 0, network: 0 },
     });
     expect(statusClean).toContain("errors=0");
+
+    // Pending dialog banners across run / dialog / snapshot / screenshot / status and help text
+    const pendingDialog = {
+      type: "prompt",
+      message: "Enter code",
+      defaultValue: "1234",
+      openedAt: 1000,
+    };
+    const runWithDialog = formatSidebarBrowserCompactOutput("run", {
+      tabKey: "collab:1",
+      completedSteps: 1,
+      totalSteps: 1,
+      pendingDialog,
+    });
+    expect(runWithDialog).toContain('[PENDING DIALOG] prompt: "Enter code" default="1234"');
+
+    const dialogHandled = formatSidebarBrowserCompactOutput("dialog", {
+      tabKey: "collab:1",
+      action: "accept",
+      handledDialog: { type: "confirm", message: "Continue?", defaultValue: "", openedAt: 1000 },
+      url: "http://localhost:3000/",
+    });
+    expect(dialogHandled).toContain("dialog=accept");
+    expect(dialogHandled).toContain("handled=confirm");
+
+    const shotBlocked = formatSidebarBrowserCompactOutput("screenshot", {
+      tabKey: "collab:1",
+      blockedByDialog: true,
+      pendingDialog,
+      message: "Page is paused by a native prompt dialog",
+    });
+    expect(shotBlocked).toContain("[PENDING DIALOG] prompt:");
+    expect(shotBlocked).toContain("Page is paused");
+
+    const statusWithDialog = formatSidebarBrowserCompactOutput("status", {
+      tabKey: "collab:1",
+      controlMode: "idle",
+      pendingDialog,
+    });
+    expect(statusWithDialog).toContain("[PENDING DIALOG] prompt:");
+
+    expect(sidebarBrowserCliHelp("dialog", ["--help"])).toContain("accept [text] | dismiss");
+    expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"action":"drag"');
+    expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"for":"response"');
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("dragTo(target, opts?)");
   });
 
   it("materializes cross-host inlineFile artifacts safely and blocks path traversal", async () => {

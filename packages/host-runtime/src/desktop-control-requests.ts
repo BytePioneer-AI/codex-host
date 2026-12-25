@@ -91,7 +91,6 @@ import {
   storageSummaryParamsSchema,
   isNetworkProxyMethod,
   isStorageRpcMethod,
-  isWorkspaceFilesRpcMethod,
   WORKTREE_STORAGE_CLEAN_METHOD,
   worktreeStorageCleanParamsSchema,
   WORKTREE_STORAGE_LIST_METHOD,
@@ -180,6 +179,7 @@ import {
   openStorageFolder,
   setWorktreeStorageSettings,
 } from "./worktree-storage.js";
+import { dispatchDesktopWorkspaceFilesControlRequest } from "./workspace-files-requests.js";
 
 async function readRunningSharedHostBuildDirs(
   environment: NodeJS.ProcessEnv,
@@ -368,18 +368,7 @@ export class DesktopControlRequests {
       this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request, origin));
       return true;
     }
-    if (isWorkspaceFilesRpcMethod(request.method)) {
-      this.#host.dispatchReply(request, async () => {
-        if (!this.#host.handleWorkspaceFilesRequest) {
-          await this.#host.writeJson(
-            rpcError(request, -32601, "Workspace file RPCs are unavailable on this Host"),
-          );
-          return;
-        }
-        await this.#host.handleWorkspaceFilesRequest(request);
-      });
-      return true;
-    }
+    if (dispatchDesktopWorkspaceFilesControlRequest(request, this.#host)) return true;
     if (isScheduleMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleScheduleRequest(request));
       return true;

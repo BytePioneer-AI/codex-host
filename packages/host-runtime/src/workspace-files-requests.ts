@@ -17,8 +17,11 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
 import type { ExternalThreadLocation } from "./external-thread-runtime.js";
+import type { GroupRoomRpc } from "./group-room-requests.js";
+import type { ScheduleEngine } from "./schedule-engine.js";
 import { dispatchProxiedOrLocalControlRequest } from "./schedule-host-bridge.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { createHostControlDispatchers, type UiCardsService } from "./ui-cards-host-bridge.js";
 import {
   listWorkspaceDirectory,
   readWorkspaceFile,
@@ -270,4 +273,66 @@ export async function dispatchAppServerWorkspaceFilesRequest(
     (req) => handleWorkspaceFilesRequest(req, { resolver, fsOps: options.fsOps }),
     options.writeJson,
   );
+}
+
+function defaultRequestParams(request: JsonRpcRequest): JsonObject {
+  const params = request.params;
+  if (typeof params !== "object" || params === null || Array.isArray(params)) {
+    throw new Error(`${request.method} params must be an object`);
+  }
+  return params as JsonObject;
+}
+
+export function dispatchDesktopWorkspaceFilesControlRequest(
+  request: JsonRpcRequest,
+  host: {
+    readonly handleWorkspaceFilesRequest?: ((request: JsonRpcRequest) => Promise<void>) | undefined;
+    dispatchReply(request: JsonRpcRequest, run: () => Promise<void>): void;
+    writeJson(value: JsonObject): Promise<void>;
+  },
+): boolean {
+  if (!isWorkspaceFilesRpcMethod(request.method)) return false;
+  host.dispatchReply(request, async () => {
+    if (!host.handleWorkspaceFilesRequest) {
+      await host.writeJson(
+        rpcError(request, -32601, "Workspace file RPCs are unavailable on this Host"),
+      );
+      return;
+    }
+    await host.handleWorkspaceFilesRequest(request);
+  });
+  return true;
+}
+
+/**
+ * Bundles AppServerHost's group, schedule, UI-card, and workspace-file control dispatchers so
+ * shared `proxy`, `requestParams`, `writeJson`, and `diagnose` wiring stays in one place.
+ */
+export function createAppServerControlDispatchers(input: {
+  readonly proxy: SharedThreadBridge | undefined;
+  readonly requestParams?: (request: JsonRpcRequest) => JsonObject;
+  readonly groups: GroupRoomRpc;
+  readonly schedules: ScheduleEngine;
+  readonly uiCards: UiCardsService;
+  readonly artifacts: Parameters<typeof createHostControlDispatchers>[0]["artifacts"];
+  readonly options: {
+    readonly externalOnly?: boolean | undefined;
+    readonly environment?: NodeJS.ProcessEnv | undefined;
+  };
+  readonly getGroupRoom: (roomId: string) => Promise<GroupRoom | null>;
+  readonly locateExternalThread: (threadId: string) => Promise<ExternalThreadLocation>;
+  readonly readLocalNativeThread: (threadId: string) => Promise<Record<string, unknown> | null>;
+  readonly writeJson: (value: JsonObject) => Promise<void>;
+  readonly diagnose: (error: unknown) => void;
+}) {
+  const requestParams = input.requestParams ?? defaultRequestParams;
+  const externalOnly = input.options.externalOnly === true;
+  return {
+    ...createHostControlDispatchers({ ...input, requestParams }),
+    handleWorkspaceFilesRequest: (request: JsonRpcRequest) =>
+      dispatchAppServerWorkspaceFilesRequest(request, { ...input, requestParams, externalOnly }),
+    writeJson: input.writeJson,
+    diagnose: input.diagnose,
+    environment: input.options.environment ?? process.env,
+  };
 }

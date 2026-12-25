@@ -566,17 +566,6 @@ export function normalizeDevicePairStatus(raw: unknown): DevicePairStatus {
   };
 }
 
-/** Format a 6-digit SAS verification code as `XXX XXX` (e.g. `482 917`). */
-export function formatSasCode(sasCode: string | null | undefined): string {
-  const trimmed = sasCode?.trim() ?? "";
-  if (trimmed === "") return "";
-  const compact = trimmed.replace(/[\s-]+/gu, "");
-  if (/^\d{6}$/u.test(compact)) {
-    return `${compact.slice(0, 3)} ${compact.slice(3)}`;
-  }
-  return trimmed;
-}
-
 /** Broadcast a `codexhost/account/device-pair-changed` update across mounted UI listeners. */
 export function dispatchDevicePairChangedEvent(status: DevicePairStatus): void {
   if (typeof window === "undefined") return;

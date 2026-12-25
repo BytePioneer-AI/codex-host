@@ -94,6 +94,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import {
+  applyGroupLeaderUpdate,
   applyGroupRoomOptionalSettings,
   initialGroupRoomOptionalSettings,
   resolveGroupPostTargetsAndRecipients,
@@ -512,6 +513,7 @@ export class GroupRoomHost {
   readonly #stoppingRooms = new Set<string>();
   readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
+  readonly #routingGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
   readonly #roomCurrentEpochs = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
@@ -560,6 +562,7 @@ export class GroupRoomHost {
     this.#stoppingRooms.clear();
     this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
+    this.#routingGenerations.clear();
     this.#stopGenerations.clear();
     this.#roomCurrentEpochs.clear();
     this.#relayBudgets.clear();
@@ -1871,6 +1874,7 @@ export class GroupRoomHost {
     return this.#locks.run(roomId, interruptsRelays ? "pause" : "normal", async () => {
       const room = await this.#room(roomId);
       const previousLeaderId = room.leaderMemberId;
+      const previousLightweight = room.lightweightMode === true;
       const explicitUnmentionedChange =
         patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
       if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
@@ -1901,50 +1905,12 @@ export class GroupRoomHost {
         if (patch.avatar === null) delete room.avatar;
         else room.avatar = patch.avatar;
       }
-      if (patch.leaderMemberId !== undefined) {
-        if (patch.leaderMemberId === null) {
-          if (room.leaderMemberId !== undefined) {
-            if (
-              !explicitUnmentionedChange &&
-              room.leaderSyncedDefaultMember === true &&
-              room.unmentionedMemberId === room.leaderMemberId
-            ) {
-              delete room.unmentionedMemberId;
-            }
-            delete room.leaderSyncedDefaultMember;
-            delete room.leaderMemberId;
-            room.rosterVersion++;
-            room.leaderClearedRosterVersion = room.rosterVersion;
-          }
-        } else {
-          const leaderCandidate = room.members.find(
-            (m) => m.memberId === patch.leaderMemberId && m.status !== "removed",
-          );
-          if (!leaderCandidate) {
-            throw invalid("The group leader must be a non-removed room member");
-          }
-          if (leaderCandidate.status === "muted") {
-            throw invalid("A muted member cannot be assigned as the group leader");
-          }
-          if (room.leaderMemberId !== patch.leaderMemberId) {
-            room.leaderMemberId = patch.leaderMemberId;
-            delete room.leaderClearedRosterVersion;
-            room.rosterVersion++;
-          } else {
-            delete room.leaderClearedRosterVersion;
-          }
-          if (!explicitUnmentionedChange && room.unmentionedPolicy === "none") {
-            const canAutoSyncDefault =
-              (previousLeaderId === undefined && room.unmentionedMemberId === undefined) ||
-              (room.leaderSyncedDefaultMember === true &&
-                room.unmentionedMemberId === previousLeaderId);
-            if (canAutoSyncDefault) {
-              room.unmentionedMemberId = patch.leaderMemberId;
-              room.leaderSyncedDefaultMember = true;
-            }
-          }
-        }
-      }
+      applyGroupLeaderUpdate(
+        room,
+        patch.leaderMemberId,
+        previousLeaderId,
+        explicitUnmentionedChange,
+      );
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
       if (patch.maxAgentHops !== undefined) {
@@ -1965,6 +1931,12 @@ export class GroupRoomHost {
           this.#wakeRoomPendingThreads(roomId);
         }
         throw error;
+      }
+      if (
+        saved.leaderMemberId !== previousLeaderId ||
+        (saved.lightweightMode === true) !== previousLightweight
+      ) {
+        this.#routingGenerations.set(roomId, (this.#routingGenerations.get(roomId) ?? 0) + 1);
       }
       const maxAgentHops = resolveGroupMaxAgentHops(saved);
       if (interruptsRelays) {
@@ -2182,6 +2154,7 @@ export class GroupRoomHost {
     this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
     this.#clearPending(roomId, () => true);
     this.#relayGenerations.delete(roomId);
+    this.#routingGenerations.delete(roomId);
     this.#stopGenerations.delete(roomId);
     this.#roomCurrentEpochs.delete(roomId);
     this.#invalidateStickyForRoom(roomId);
@@ -2332,6 +2305,9 @@ export class GroupRoomHost {
     }
     validateGroupRoster(room);
     const saved = await this.#save(room);
+    if (clearedLeader) {
+      this.#routingGenerations.set(roomId, (this.#routingGenerations.get(roomId) ?? 0) + 1);
+    }
     if (!wasRemoved && member.status === "removed") {
       const key = memberThreadKey(member);
       this.#bumpMemberBindingGeneration(roomId, memberId);
@@ -4306,7 +4282,7 @@ export class GroupRoomHost {
         const { messages: unread } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });
-        const { messages, supersededBySelfSeq } = wakeMessages(
+        const { messages, supersededBySelfSeq, partialDelivery } = wakeMessages(
           room,
           unread,
           member,
@@ -4367,6 +4343,8 @@ export class GroupRoomHost {
           context: packed.context,
           imagePaths: packed.imagePaths,
           bindingGeneration,
+          routingGeneration: this.#routingGenerations.get(wake.roomId) ?? 0,
+          partialDelivery,
           compactedToken,
           memoryDelivered,
           isPrivate: Boolean(wake.private || packed.hasPrivateMessages),
@@ -4380,6 +4358,7 @@ export class GroupRoomHost {
       if (this.#handoffPausedThreads.has(threadId)) return;
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
+      let routingStale = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const startedWallMs = this.#nowMs();
       const wakeIsScheduleOriginated =
@@ -4407,6 +4386,10 @@ export class GroupRoomHost {
           (wake.hop > 0 && this.#pausingRelayRooms.has(wake.roomId)) ||
           !stillFirst()
         ) {
+          return false;
+        }
+        if ((this.#routingGenerations.get(wake.roomId) ?? 0) !== prepared.routingGeneration) {
+          routingStale = true;
           return false;
         }
         if (!wake.priority && wake.hop > 0 && this.options.isBlocked?.(threadId)) {
@@ -4508,7 +4491,10 @@ export class GroupRoomHost {
               m.status !== "removed",
           );
           if (!room || !member) return;
-          recordWakeDelivery(member, wake, prepared.room.lastSeq);
+          recordWakeDelivery(member, wake, prepared.room.lastSeq, {
+            room,
+            partialDelivery: prepared.partialDelivery,
+          });
           member.lastDeliveredPrivate = prepared.isPrivate;
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
@@ -4552,6 +4538,7 @@ export class GroupRoomHost {
           return;
         }
         if (error instanceof GroupWakeSuperseded) {
+          if (routingStale) continue;
           if (!flight.turnId && stillFirst()) {
             wakes.delete(key);
             this.#clearTransientRetryForWake(threadId, key);

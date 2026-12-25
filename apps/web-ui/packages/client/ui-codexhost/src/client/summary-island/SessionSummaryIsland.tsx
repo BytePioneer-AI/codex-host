@@ -33,9 +33,14 @@ import type {
   ParentCatalogSnapshot,
   RelatedThreadsStore,
 } from "../related-threads/related-threads-store.ts";
-import type { FloatingSummaryIslandLabels } from "./FloatingSummaryIsland.tsx";
 import { LazyFloatingSummaryIsland } from "./LazyFloatingSummaryIsland.tsx";
 import { SummaryIslandToggleButton } from "./SummaryIslandToggleButton.tsx";
+import { SummaryIslandUiCardPreviewModal } from "./SummaryIslandUiCardPreviewModal.tsx";
+import {
+  createSummaryIslandLabels,
+  resolveThreadUiCardsHostId,
+  useThreadSummaryUiCards,
+} from "./ui-cards-section.ts";
 import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
@@ -148,7 +153,7 @@ export interface SessionSummaryIslandInjected {
   readonly openSession: (sessionId: SessionId) => void;
 }
 
-const SESSION_SECTION_ORDER = ["subagents", "changes", "subsessions"] as const;
+const SESSION_SECTION_ORDER = ["subagents", "ui-cards", "changes", "subsessions"] as const;
 const EMPTY_RELATED_CATALOG: ParentCatalogSnapshot = Object.freeze({
   headRevision: 0,
   status: "idle" as const,
@@ -437,6 +442,7 @@ function useSessionSummarySlice(
 ): {
   readonly summaryCwd: string | undefined;
   readonly isRemote: boolean;
+  readonly uiCardsHostId: string | undefined;
   readonly activeSubsessions: readonly SummaryIslandSubsessionItem[];
 } {
   const summaryCwd = useSessions((s) =>
@@ -459,7 +465,8 @@ function useSessionSummarySlice(
   );
   const isRemote =
     sessionId === undefined ? false : isRemoteSessionSummary(sessionId, remoteHostId);
-  return { summaryCwd, isRemote, activeSubsessions };
+  const uiCardsHostId = resolveThreadUiCardsHostId(sessionId, remoteHostId);
+  return { summaryCwd, isRemote, uiCardsHostId, activeSubsessions };
 }
 
 type SessionToggleProps = PropsRuntime<"conversation.session.header.utilities"> &
@@ -479,7 +486,7 @@ export function SessionSummaryIslandToggle({
 }: SessionToggleProps): ReactNode {
   const sessionBlank = useSession((s) => s.blank);
   const running = useSession((s) => s.running);
-  const { summaryCwd, isRemote, activeSubsessions } = useSessionSummarySlice(
+  const { summaryCwd, isRemote, uiCardsHostId, activeSubsessions } = useSessionSummarySlice(
     sessionId,
     useSessions,
     useSessionStatus,
@@ -520,6 +527,10 @@ export function SessionSummaryIslandToggle({
 
   const eligible = !sessionBlank && paneLayout.visible && !isRightExpanded;
   const relatedSubagents = useRelatedSubagentsSummary(sessionId, relatedStore, isRemote, false);
+  const { section: uiCardsSection } = useThreadSummaryUiCards(
+    eligible ? sessionId : undefined,
+    eligible ? uiCardsHostId : undefined,
+  );
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: !isRemote ? sessionId : undefined,
@@ -533,10 +544,20 @@ export function SessionSummaryIslandToggle({
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
       subagents: relatedSubagents,
+      uiCards: uiCardsSection,
       changes,
       subsessions: activeSubsessions,
     });
-  }, [eligible, relatedSubagents, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
+  }, [
+    eligible,
+    relatedSubagents,
+    uiCardsSection,
+    activeSubsessions,
+    isRemote,
+    gitState,
+    changeCount,
+    summaryCwd,
+  ]);
 
   const handleToggle = useCallback(() => {
     if (paneLayout.mode === "overlay") {
@@ -582,7 +603,7 @@ export function SessionFloatingSummaryIsland({
 }: SessionOverlayProps): ReactNode {
   const probeRef = useRef<HTMLSpanElement | null>(null);
   const running = useSession((s) => s.running) ?? false;
-  const { summaryCwd, isRemote, activeSubsessions } = useSessionSummarySlice(
+  const { summaryCwd, isRemote, uiCardsHostId, activeSubsessions } = useSessionSummarySlice(
     sessionId,
     useSessions,
     useSessionStatus,
@@ -688,6 +709,10 @@ export function SessionFloatingSummaryIsland({
     isRemote,
     sessionId !== undefined && phase === "active",
   );
+  const uiCards = useThreadSummaryUiCards(
+    phase === "active" ? sessionId : undefined,
+    phase === "active" ? uiCardsHostId : undefined,
+  );
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
@@ -701,6 +726,7 @@ export function SessionFloatingSummaryIsland({
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
       subagents: relatedSubagents,
+      uiCards: uiCards.section,
       changes,
       subsessions: activeSubsessions,
     });
@@ -708,6 +734,7 @@ export function SessionFloatingSummaryIsland({
     eligible,
     sessionId,
     relatedSubagents,
+    uiCards.section,
     activeSubsessions,
     isRemote,
     gitState,
@@ -744,30 +771,7 @@ export function SessionFloatingSummaryIsland({
     controller.setOverlayOpen(sessionId, false);
   }, [controller, sessionId]);
 
-  const labels = useMemo<FloatingSummaryIslandLabels>(
-    () => ({
-      regionLabel: t("summaryIsland.regionLabel"),
-      memoryTitle: t("summaryIsland.memoryTitle"),
-      memoryEmpty: t("summaryIsland.memoryEmpty"),
-      subagentsTitle: t("summaryIsland.subagentsTitle"),
-      formatSubagentsWorking: (count) =>
-        t("summaryIsland.subagentsWorking", { count: String(count) }),
-      formatSubagentsDone: (count) => t("summaryIsland.subagentsDone", { count: String(count) }),
-      formatSubagentsSidechats: (count) =>
-        t(count === 1 ? "summaryIsland.subagentsSidechatOne" : "summaryIsland.subagentsSidechats", {
-          count: String(count),
-        }),
-      subsessionsTitle: t("summaryIsland.subsessionsTitle"),
-      subsessionRunning: t("summaryIsland.subsessionRunning"),
-      subsessionNeedsYou: t("summaryIsland.subsessionNeedsYou"),
-      changesTitle: t("summaryIsland.changesTitle"),
-      formatChangesCount: (count) =>
-        t(count === 1 ? "summaryIsland.changesCountOne" : "summaryIsland.changesCount", {
-          count: String(count),
-        }),
-    }),
-    [t],
-  );
+  const labels = useMemo(() => createSummaryIslandLabels(t), [t]);
 
   const handleOpenChanges = useMemo(
     () => (sessionId === undefined ? undefined : () => openGitChanges(sessionId)),
@@ -800,12 +804,19 @@ export function SessionFloatingSummaryIsland({
           layout={paneLayout}
           onOpenSubagents={handleOpenSubagents}
           onOpenSideChat={handleOpenSideChat}
+          onSelectUiCard={uiCards.onSelectUiCard}
           onOpenSubsession={openSession}
           onOpenChanges={handleOpenChanges}
           onRequestClose={handleCloseOverlay}
           surface="session"
         />
       )}
+      <SummaryIslandUiCardPreviewModal
+        uiCards={uiCards}
+        threadId={sessionId}
+        hostId={uiCardsHostId}
+        t={t}
+      />
     </>
   );
 }

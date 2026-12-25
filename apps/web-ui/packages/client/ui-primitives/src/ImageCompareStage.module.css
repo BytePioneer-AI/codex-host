@@ -1,0 +1,928 @@
+/*
+ * Optical comparison stage primitive for side-by-side, swipe, and flip/blink inspection.
+ * Styled exclusively with CodexHost `--dsw-*` design tokens for Light & Dark parity.
+ */
+
+.root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  -webkit-font-smoothing: antialiased;
+}
+
+.root,
+.root *,
+.root *::before,
+.root *::after {
+  box-sizing: border-box;
+}
+
+/* ==================== Shared Media & Floating Controls ==================== */
+
+.mediaSlot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.mediaSlot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  vertical-align: top;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.mediaSlot iframe {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.floatingChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(44%, 220px);
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px 0 6px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-static-neutral-900) 74%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
+  color: var(--dsw-static-neutral-00);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-static-neutral-00) 14%, transparent),
+    var(--dsw-control-shadow);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+  pointer-events: none;
+  user-select: none;
+}
+
+.floatingChipBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent);
+  color: var(--dsw-static-neutral-00);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.floatingChipText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zoomButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);
+  backdrop-filter: blur(10px) saturate(140%);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-stroke), var(--dsw-control-shadow);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.zoomButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.zoomButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .zoomButton:hover {
+    background: var(--dsw-alias-button-floating-hover);
+  }
+}
+
+/* ==================== Swipe Mode (Framed Proofing Stage) ==================== */
+
+.swipeStage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.swipeToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pairMenuTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-stroke);
+  font: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pairMenuTrigger:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pairMenuTrigger:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.pairMenuLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pairMenuList {
+  min-width: 180px;
+}
+
+.swipeViewportWrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
+  overflow: hidden;
+}
+
+/* Crisp inset hairline above media so light previews never melt into light cards. */
+.swipeViewportWrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
+  pointer-events: none;
+}
+
+.swipeTrack {
+  position: relative;
+  width: 100%;
+  max-height: var(--dsh-compare-swipe-max-height, 560px);
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.swipeTrack:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.swipeLayerBase {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+}
+
+.swipeLayerTop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  clip-path: inset(0 calc(100% - var(--compare-pos, 50%)) 0 0);
+  will-change: clip-path;
+}
+
+/* Transparent pointer capture shield mounted above iframes while dragging. */
+.dragShield {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.dividerRail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--compare-pos, 50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+
+.dividerLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: var(--dsw-static-neutral-00);
+  box-shadow:
+    0 0 0 var(--dsw-hairline-width) var(--dsw-alias-bg-mask-3),
+    var(--dsw-shadow-lv1);
+  pointer-events: none;
+}
+
+.dividerHandle {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 40px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent);
+  pointer-events: none;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.swipeTrack[data-dragging="true"] .dividerHandle {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.swipeCaptionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.swipeCaptionLabels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 12px;
+}
+
+.swipeCaptionChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 48%;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+}
+
+.swipeCaptionChipLeft .floatingChipBadge {
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.swipeCaptionChipRight {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.swipeCaptionChipRight .floatingChipBadge {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+/* ==================== Side Mode (Gallery Proofing Grid) ==================== */
+
+.sideStage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.sideGrid {
+  display: grid;
+  grid-template-columns: repeat(var(--compare-cols, 2), minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.sideCell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 8px 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
+  overflow: hidden;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.sideCell[data-interactive="true"] {
+  cursor: pointer;
+}
+
+.sideCell[data-interactive="true"][data-hovered="true"]:not([data-selected="true"]) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-interactive-bg-hover) 65%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3);
+}
+
+.sideCell[data-selected="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, var(--dsw-alias-bg-layer-1));
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-brand-primary);
+}
+
+.sideMedia {
+  position: relative;
+  width: 100%;
+  max-height: var(--dsh-compare-side-max-height, 360px);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  overflow: hidden;
+}
+
+.sideMedia::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
+  pointer-events: none;
+}
+
+.sideCellZoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--dsw-radius-sm);
+  opacity: 0.72;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sideCellZoom {
+    opacity: 0;
+  }
+
+  .sideCell:hover .sideCellZoom,
+  .sideCell:focus-within .sideCellZoom,
+  .sideCellZoom:focus-visible {
+    opacity: 1;
+  }
+}
+
+.sideCaptionButton {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sideCaptionButton:disabled {
+  cursor: default;
+}
+
+.sideCaptionButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.sideCaptionHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sideCellBadge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.sideCellBadge[data-selected="true"] {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.sideBadgeLetter,
+.sideBadgeCheck {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.sideBadgeLetter {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.sideBadgeCheck {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.sideCellBadge[data-selected="true"] .sideBadgeLetter {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.sideCellBadge[data-selected="true"] .sideBadgeCheck {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.sideCellTitleWrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sideCellLabel {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sideCellTag {
+  flex: none;
+}
+
+.sideCellSummary {
+  padding-left: 28px;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sideMobileSwitcher {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.sideMobileNavButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-stroke);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.sideMobileNavButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.sideMobileDots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+
+.sideMobileDot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sideMobileDot[data-active="true"] {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.sideMobileDot:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+/* ==================== Flip + Blink Compare Mode ==================== */
+
+.flipStage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
+  overflow: hidden;
+  outline: none;
+}
+
+.flipStage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
+  pointer-events: none;
+}
+
+.flipStage:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.flipCanvas {
+  position: relative;
+  display: grid;
+  width: 100%;
+  min-height: 200px;
+  max-height: var(--dsh-compare-swipe-max-height, 560px);
+  overflow: hidden;
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+/* Stack both layers in the same grid cell for zero-transition instant blink swaps. */
+.flipLayer {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-width: 0;
+  transition: none;
+}
+
+.flipLayer[data-visible="true"] {
+  visibility: visible;
+  z-index: 2;
+  pointer-events: auto;
+}
+
+.flipLayer[data-visible="false"] {
+  visibility: hidden;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.flipTopBar {
+  position: absolute;
+  inset: 12px 12px auto 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.flipTopBar > * {
+  pointer-events: auto;
+}
+
+.flipStatusChip {
+  pointer-events: none;
+  max-width: min(72%, 320px);
+}
+
+.flipStatusChip[data-blinking="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 92%, transparent);
+  color: var(--dsw-alias-label-primary-foreground);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.flipStatusChip[data-blinking="true"] .floatingChipBadge {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 22%, transparent);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.flipBottomControls {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.blinkButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 90%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-stroke), var(--dsw-elevation-panel);
+  font: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.blinkButton[data-active="true"] {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.blinkButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .blinkButton:not([data-active="true"]):hover {
+    background: var(--dsw-alias-button-floating-hover);
+  }
+}
+
+.blinkKeyHint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+}
+
+/* ==================== Responsive (<= 640px Mobile) ==================== */
+
+@media (max-width: 640px) {
+  .swipeTrack {
+    min-height: 180px;
+    max-height: 380px;
+  }
+
+  .swipeLayerBase {
+    min-height: 180px;
+  }
+
+  .swipeCaptionChip {
+    font-size: var(--dsw-font-xxxs-11-font-size);
+    line-height: var(--dsw-font-xxxs-11-line-height);
+  }
+
+  .sideGrid {
+    display: block;
+  }
+
+  .sideCell[data-mobile-active="false"] {
+    display: none;
+  }
+
+  .sideMedia {
+    max-height: 360px;
+  }
+
+  .sideCellSummary {
+    display: none;
+  }
+
+  .sideMobileSwitcher {
+    display: flex;
+  }
+
+  .flipCanvas {
+    min-height: 180px;
+    max-height: 380px;
+  }
+
+  .blinkKeyHint {
+    display: none;
+  }
+}
+
+/* ==================== Touch Target Floor (DESIGN.md §2 / §5) ==================== */
+
+@media (pointer: coarse) {
+  .dividerRail {
+    width: 48px;
+  }
+
+  .dividerHandle {
+    width: 30px;
+    height: 46px;
+  }
+
+  .zoomButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sideCellZoom {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+
+  .sideCaptionButton {
+    min-height: 44px;
+  }
+
+  .pairMenuTrigger {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .blinkButton {
+    min-height: 44px;
+    padding: 0 16px;
+  }
+
+  .sideMobileNavButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sideMobileDot {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .blinkKeyHint {
+    display: none;
+  }
+}
+
+/* ==================== Reduced Motion ==================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .root *,
+  .root *::before,
+  .root *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

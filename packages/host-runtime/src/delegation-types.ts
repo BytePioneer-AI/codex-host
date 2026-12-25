@@ -3,6 +3,7 @@ import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
 import type { ScheduleCliApi } from "./schedule-cli.js";
+import type { UiCardsCliApi } from "./ui-cards-control-routes.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type {
   HarnessAccountInspectResult,
@@ -584,6 +585,7 @@ export interface HarnessAccountCliListResult {
 export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
   schedules?: ScheduleCliApi | undefined;
+  uiCards?: UiCardsCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;

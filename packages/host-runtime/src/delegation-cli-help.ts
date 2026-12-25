@@ -237,6 +237,7 @@ export const DELEGATION_HELP = `usage:
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
+  codexhost ui decide|render|withdraw ...
   codexhost role list [--format text|json|compact]
   codexhost role check [<slug-or-file>] [--format text|json|compact]
   codexhost client add|list|set|remove

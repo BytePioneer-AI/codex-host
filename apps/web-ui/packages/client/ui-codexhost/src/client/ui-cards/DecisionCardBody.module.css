@@ -1,0 +1,569 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.root[data-in-stage="true"] {
+  --dsh-compare-swipe-max-height: min(72dvh, 760px);
+  --dsh-compare-side-max-height: min(56dvh, 520px);
+}
+
+.root[data-in-stage="true"] .previewImage {
+  max-height: min(72dvh, 760px);
+}
+
+/* ==================== Stage Inspection Toolbar ==================== */
+
+.stageToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 0 20px 12px;
+  min-width: 0;
+}
+
+.toolbarLeft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.modeTabs {
+  font: var(--dsw-font-xxs-12);
+  --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
+}
+
+.pairMenuTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pairMenuTrigger:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pairMenuTrigger:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.pairMenuLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pairMenuList {
+  min-width: 190px;
+}
+
+.toolbarZoomButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.toolbarZoomButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.toolbarZoomButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .toolbarZoomButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+/* ==================== Framed Stage Wrapper ==================== */
+
+.stageWrap {
+  width: 100%;
+  min-width: 0;
+  padding: 0 20px;
+}
+
+.previewImage {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 460px;
+  object-fit: contain;
+  object-position: center;
+  user-select: none;
+}
+
+.imageFallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  min-height: 140px;
+  padding: 16px;
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  text-align: center;
+}
+
+/* ==================== Option List (Swipe / Flip / Mobile) ==================== */
+
+.optionsSection {
+  padding: 12px 20px 2px;
+}
+
+.optionList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.optionRow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.optionRow:disabled {
+  cursor: default;
+}
+
+.optionRowSelected {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, var(--dsw-alias-bg-layer-1));
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+}
+
+.optionRow[data-hovered="true"]:not(.optionRowSelected):not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.optionRow:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: -2px;
+}
+
+/* 20x20 badge-to-check morph (replaces separate radio circle) */
+.badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.badge[data-selected="true"] {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.badgeLetter,
+.badgeCheck {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.badgeLetter {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.badgeCheck {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.badge[data-selected="true"] .badgeLetter {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.badge[data-selected="true"] .badgeCheck {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.optionText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.optionTitleLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.optionLabel {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.optionSummary {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ==================== Soft-Well Note & Commit Bar ==================== */
+
+.footerSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 20px 18px;
+}
+
+.noteInput {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  min-height: 36px;
+  max-height: 88px;
+  padding: 8px 12px;
+  resize: none;
+  border: var(--dsw-hairline-width) solid transparent;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  line-height: 1.45;
+  overflow-y: auto;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.noteInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .noteInput:not(:focus):not(:read-only):hover {
+    border-color: var(--dsw-alias-border-l2);
+  }
+}
+
+.noteInput:focus {
+  outline: none;
+  background: var(--dsw-alias-bg-base);
+  border-color: var(--dsw-alias-brand-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+}
+
+.noteInput:read-only {
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.commitBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  min-width: 0;
+}
+
+.liveOutcome {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+}
+
+.outcomePrefix {
+  color: var(--dsw-alias-brand-primary);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.outcomeText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.outcomeHint {
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commitActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dismissButton {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.primaryButton {
+  gap: 7px;
+  max-width: 280px;
+  padding-inline: 14px;
+  border-radius: var(--dsw-radius-md);
+}
+
+.primaryButtonLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.primaryButton .submitShortcut {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 90%, transparent);
+  opacity: 1;
+}
+
+/* HTML preview fullscreen zoom modal / bottom sheet */
+.htmlZoomModal {
+  width: min(960px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+}
+
+.htmlZoomModalContent {
+  padding: 0;
+}
+
+.htmlZoomModalStage {
+  display: flex;
+  width: 100%;
+  height: min(72vh, 680px);
+  min-height: 360px;
+}
+
+.htmlZoomSheet {
+  height: 82dvh;
+  max-height: 82dvh;
+}
+
+.htmlZoomSheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.htmlZoomTitle {
+  font: var(--dsw-font-s-14);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.htmlZoomClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.htmlZoomSheetBody {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+@media (pointer: coarse) {
+  .pairMenuTrigger {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .toolbarZoomButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .optionRow {
+    min-height: 48px;
+    padding: 10px 12px;
+  }
+
+  .submitShortcut {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .stageToolbar {
+    padding: 0 14px 10px;
+  }
+
+  .stageWrap {
+    padding: 0 14px;
+  }
+
+  .optionsSection {
+    padding: 10px 14px 2px;
+  }
+
+  .footerSection {
+    padding: 12px 14px 14px;
+    gap: 10px;
+  }
+
+  .noteInput {
+    height: 42px;
+    min-height: 42px;
+    font-size: var(--dsw-font-base-16-font-size);
+  }
+
+  .commitBar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .outcomeText,
+  .outcomeHint {
+    white-space: normal;
+  }
+
+  .commitActions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .primaryButton {
+    width: 100%;
+    max-width: none;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .dismissButton {
+    width: 100%;
+    min-height: 40px;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pairMenuTrigger,
+  .toolbarZoomButton,
+  .optionRow,
+  .badge,
+  .badgeLetter,
+  .badgeCheck,
+  .noteInput {
+    transition: none;
+  }
+}

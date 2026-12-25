@@ -57,6 +57,31 @@ export { ScheduleEngine } from "./schedule-engine.js";
 export type { ScheduleEngineOptions, ScheduleEngineStore } from "./schedule-engine.js";
 export { handleScheduleRequest, isScheduleMethod } from "./schedule-requests.js";
 export type { ScheduleRpc } from "./schedule-requests.js";
+export { UiCardsService } from "./ui-cards-service.js";
+export type {
+  CreateDecideCardInput,
+  CreateHtmlCardInput,
+  CreateSpecCardInput,
+  UiCardsChangedPayload,
+  UiCardsServiceOptions,
+  UiCardsStoreLike,
+  WaitForUiCardResult,
+} from "./ui-cards-service.js";
+export { handleUiCardsRequest, isUiCardsMethod } from "./ui-cards-requests.js";
+export type { UiCardsRpc } from "./ui-cards-requests.js";
+export {
+  CODEXHOST_UI_SKILL,
+  UI_CARDS_SKILL_NAME,
+  ensureUiCardsSkill,
+  uiCardsSkillPath,
+} from "./ui-cards-skill.js";
+export {
+  appendUiCardsDeveloperInstructions,
+  formatGroupUiCardsRule,
+  formatUiCardsFirstTurnPrompt,
+  isManagedOfficialDeveloperInstructions,
+  withFirstTurnUiCardsInjectedText,
+} from "./ui-cards-prompt.js";
 export type {
   RemoteGroupHostStatus,
   RemoteGroupMemberBridge,

@@ -141,6 +141,7 @@ import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
+import { serveUiCardAsset, UI_CARD_ASSETS_PREFIX } from "./ui-card-assets-http.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -1254,6 +1255,13 @@ const server = createWebServer((request, response) => {
         authenticated: requestAuth !== undefined,
         safeMode: values["safe-mode"],
         localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
+        resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
+      });
+      return;
+    }
+    if (pathname.startsWith(UI_CARD_ASSETS_PREFIX)) {
+      await serveUiCardAsset(chHost, request, response, {
+        resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
       });
       return;
     }

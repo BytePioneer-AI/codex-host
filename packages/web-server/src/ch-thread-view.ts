@@ -12,6 +12,7 @@ import {
   type ClientChannelEvent,
   type ClientItemTruncation,
   type ClientTruncatedDiffStats,
+  type UiCardRecord,
   type WebFileDiff,
   type WebToolOutputPreview,
   type WebToolOutputReference,
@@ -26,6 +27,7 @@ import {
 } from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
+import { isUiCardWireEvent, syncLogWithUiCards, type UiCardTurnAnchor } from "./ch-ui-cards.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
@@ -792,7 +794,7 @@ export class ChThreadView {
     let currentTurn: number | undefined;
     for (const event of this.log.events) {
       if (event.type === "turn/start") currentTurn = (event.data as { turn: number }).turn;
-      if (currentTurn === view.turn && event.type === "user/message")
+      if (currentTurn === view.turn && event.type === "user/message" && !isUiCardWireEvent(event))
         return { seq: event.seq, turnId: turn.id, input: messages[0].content };
     }
   }
@@ -825,6 +827,7 @@ export class ChThreadView {
       if (
         currentRenderTurn !== undefined &&
         event.type === "user/message" &&
+        !isUiCardWireEvent(event) &&
         !firstUserSeqByRenderTurn.has(currentRenderTurn)
       ) {
         firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
@@ -898,6 +901,30 @@ export class ChThreadView {
   ): number | undefined {
     const turn = this.turns.get(turnId);
     return type === "turnStarted" ? turn?.startSeq : turn?.endSeq;
+  }
+
+  /** Synchronize Thread-scoped UI Card nodes into this view's `SessionLog`. */
+  syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
+    this.ensureCurrent();
+    const turnById = new Map<string, UiCardTurnAnchor>();
+    for (const [turnId, view] of this.turns) {
+      turnById.set(turnId, {
+        renderTurn: view.turn,
+        startSeq: view.startSeq,
+        endSeq: view.endSeq,
+        itemEndSeqs: view.itemSeqs,
+      });
+    }
+    return syncLogWithUiCards(this.log, cards, { turnById, deferUnmatchedTurns }, (seqMap) => {
+      for (const view of this.turns.values()) {
+        view.startSeq = seqMap.get(view.startSeq) ?? view.startSeq;
+        if (view.endSeq !== undefined) view.endSeq = seqMap.get(view.endSeq) ?? view.endSeq;
+        for (const [itemId, seq] of view.itemSeqs) {
+          const mapped = seqMap.get(seq);
+          if (mapped !== undefined) view.itemSeqs.set(itemId, mapped);
+        }
+      }
+    }).changed;
   }
 
   /** Older native pages are projected separately, without changing the visible tail. */

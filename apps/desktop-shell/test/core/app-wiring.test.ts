@@ -32,6 +32,7 @@ interface FakeWebContents extends EventEmitter {
   isDestroyed(): boolean;
   setUserAgent: ReturnType<typeof vi.fn>;
   setZoomFactor: ReturnType<typeof vi.fn>;
+  setZoomMode: ReturnType<typeof vi.fn>;
   setWindowOpenHandler: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   reload: ReturnType<typeof vi.fn>;
@@ -132,6 +133,7 @@ const mockEnv = vi.hoisted(() => {
         isDestroyed: () => wc.destroyed,
         setUserAgent: vi.fn(),
         setZoomFactor: vi.fn(),
+        setZoomMode: vi.fn(),
         setWindowOpenHandler: vi.fn(),
         send: vi.fn(),
         reload: vi.fn(),
@@ -1018,4 +1020,101 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     (application as unknown as { cleanupSync(): void }).cleanupSync();
     expect(mockEnv.cookieImportCancelSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("queues early activateMainWindow calls before setupComplete and replays them after initialization", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir, "--tray"];
+
+    let resolveNotifications!: (value: {
+      enabled: boolean;
+      permission: "granted";
+      mode: NotificationMode;
+      badgeSupported: boolean;
+    }) => void;
+    mockEnv.notificationGetStateSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveNotifications = resolve;
+        }),
+    );
+
+    const startPromise = startDesktopShell({ version: "0.57.0" });
+    await vi.waitFor(() => {
+      expect(mockEnv.getCapturedNativeHost()).not.toBeNull();
+    });
+
+    // Simulate cold-start notification click arriving before mainWindow is constructed
+    expect(() => mockEnv.getCapturedNativeHost()!.activateMainWindow("show")).not.toThrow();
+    expect(mockEnv.windows.length).toBe(0);
+
+    resolveNotifications({
+      enabled: true,
+      permission: "granted",
+      mode: "banner",
+      badgeSupported: true,
+    });
+
+    const application = await startPromise;
+    startedApps.push(application as unknown as { cleanupSync(): void });
+
+    expect(mockEnv.windows.length).toBe(1);
+    expect(mockEnv.windows[0]!.show).toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "executes LauncherBridge stop immediately without waiting behind queued long-running tasks",
+    async () => {
+      vi.mocked(LauncherBridge.prototype.run).mockRestore();
+      const dir = makeTempDir();
+      const startedFile = path.join(dir, "launch-started");
+      const releaseFile = path.join(dir, "launch-release");
+      const fakeLauncher = path.join(dir, "codexhost");
+      fs.writeFileSync(
+        fakeLauncher,
+        `#!/bin/sh
+if [ "$1" = "stop" ]; then
+  exit 0
+fi
+if [ "$1" = "launch" ]; then
+  : > "${startedFile}"
+  while [ ! -f "${releaseFile}" ]; do
+    sleep 0.02
+  done
+  echo "ready"
+  exit 0
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+
+      const bridge = new LauncherBridge({
+        shellExecutable: path.join(dir, "codexhost-shell"),
+        dataDir: dir,
+        explicitDataDir: true,
+        launcherOverride: fakeLauncher,
+      });
+
+      let launchSettled = false;
+      const launchPromise = bridge.launchCodexDesktop().finally(() => {
+        launchSettled = true;
+      });
+
+      try {
+        await vi.waitFor(() => {
+          expect(fs.existsSync(startedFile)).toBe(true);
+        });
+
+        bridge.beginStop();
+        await bridge.run(["stop"]);
+        expect(launchSettled).toBe(false);
+      } finally {
+        fs.writeFileSync(releaseFile, "ok\n");
+        await launchPromise;
+      }
+    },
+  );
 });

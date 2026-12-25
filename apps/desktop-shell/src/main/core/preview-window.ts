@@ -293,6 +293,9 @@ export class PreviewWindowManager {
 
     const wc = win.webContents;
     wc.setUserAgent(this.options.userAgent);
+    // Isolate zoom per webContents so zooming a same-origin image preview (e.g. /api/file)
+    // does not propagate to the main window or other windows sharing that origin.
+    wc.setZoomMode("isolated");
 
     const entry: ManagedPreviewWindow = {
       label,

@@ -204,8 +204,12 @@ export class LauncherBridge {
     return env;
   }
 
+  private isStopCommand(args: readonly string[]): boolean {
+    return args.length === 1 && args[0] === "stop";
+  }
+
   private requireExecutable(args: readonly string[]): string {
-    if (this.stopping && !(args.length === 1 && args[0] === "stop")) {
+    if (this.stopping && !this.isStopCommand(args)) {
       throw new Error("CodexHost is shutting down");
     }
     if (!this.executable) {
@@ -255,6 +259,10 @@ export class LauncherBridge {
   }
 
   async run(args: readonly string[]): Promise<void> {
+    if (this.isStopCommand(args)) {
+      await this.execute(args);
+      return;
+    }
     await this.enqueue(() => this.execute(args));
   }
 

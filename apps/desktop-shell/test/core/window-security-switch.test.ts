@@ -33,6 +33,7 @@ interface FakeWebContents extends EventEmitter {
   isDestroyed(): boolean;
   setUserAgent: ReturnType<typeof vi.fn>;
   setZoomFactor: ReturnType<typeof vi.fn>;
+  setZoomMode: ReturnType<typeof vi.fn>;
   setWindowOpenHandler: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   reload: ReturnType<typeof vi.fn>;
@@ -127,6 +128,7 @@ const electronMockState = vi.hoisted(() => {
         isDestroyed: () => wc.destroyed,
         setUserAgent: vi.fn(),
         setZoomFactor: vi.fn(),
+        setZoomMode: vi.fn(),
         setWindowOpenHandler: vi.fn(),
         send: vi.fn((channel: string, payload: unknown) => {
           wc.sentEvents.push({ channel, payload });
@@ -1302,6 +1304,33 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
     });
     expect(zoomEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(win.webContents.setZoomFactor).toHaveBeenCalledWith(1.1);
+  });
+
+  it("isolates preview window zoom mode per webContents so main window on the same origin is unaffected", () => {
+    const h = createHarness();
+    const preview = new PreviewWindowManager({
+      userAgent: "CodexHostShell/0.57.0",
+      getLocale: () => "zh-CN",
+    });
+    const mediaUrl = "http://127.0.0.1:4400/api/file?path=/tmp/shot.png";
+    expect(preview.open(mediaUrl, HOME_LOGIN)).toBe(true);
+
+    const previewWin = electronMockState.windows.at(-1)!;
+    expect(previewWin.webContents.setZoomMode).toHaveBeenCalledWith("isolated");
+    expect(h.win.webContents.setZoomMode).not.toHaveBeenCalled();
+
+    h.win.webContents.setZoomFactor.mockClear();
+    const zoomEvent = { preventDefault: vi.fn() };
+    previewWin.webContents.emit("before-input-event", zoomEvent, {
+      type: "keyDown",
+      key: "+",
+      code: "Equal",
+      meta: process.platform === "darwin",
+      control: process.platform !== "darwin",
+      alt: false,
+    });
+    expect(previewWin.webContents.setZoomFactor).toHaveBeenCalledWith(1.1);
+    expect(h.win.webContents.setZoomFactor).not.toHaveBeenCalled();
   });
 
   it("updates nativeTheme from session windows, checks macOS occlusion for session visibility, and captures fullscreen/maximize state", () => {

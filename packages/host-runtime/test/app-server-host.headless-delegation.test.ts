@@ -311,11 +311,9 @@ it("supports native and saved defaults for headless Codex delegations and export
     });
     const { harnessId: _harness, ...roleInput } = input;
     const roleChild = await api.start({ ...roleInput, roleSlug: role.slug });
-    const developerInstructions = appendUiCardsDeveloperInstructions(
-      `<codexhost_role slug="reviewer" name="Reviewer">\n${role.instructions}\n</codexhost_role>`,
-      { dataDirectory: directory },
-    );
-    expect(threadStarts.at(-1)).toMatchObject({ developerInstructions });
+    const roleEnvelope = `<codexhost_role slug="reviewer" name="Reviewer">\n${role.instructions}\n</codexhost_role>`;
+    // Delegated official Codex subagents must never receive `<codexhost_ui>`.
+    expect(threadStarts.at(-1)).toMatchObject({ developerInstructions: roleEnvelope });
     expect(turnStarts.at(-1)).toMatchObject({
       threadId: roleChild.threadId,
       input: [{ type: "text", text: input.task }],
@@ -334,7 +332,13 @@ it("supports native and saved defaults for headless Codex delegations and export
     expect(standalone).toMatchObject({
       result: { thread: { roleSnapshot: { slug: role.slug, avatar: role.avatar } } },
     });
-    expect(threadStarts.at(-1)).toMatchObject({ developerInstructions });
+    // Standalone ClientChannel threads (`origin === "client"`) receive `<codexhost_ui>`.
+    const clientDeveloperInstructions = appendUiCardsDeveloperInstructions(roleEnvelope, {
+      dataDirectory: directory,
+    });
+    expect(threadStarts.at(-1)).toMatchObject({
+      developerInstructions: clientDeveloperInstructions,
+    });
   } finally {
     await preferences.close();
     host.close();

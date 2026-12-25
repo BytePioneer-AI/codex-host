@@ -54,6 +54,8 @@ describe("ui-cards private Skill", () => {
     expect(content).toBe(CODEXHOST_UI_SKILL);
     expect(content).toContain("--mode spec");
     expect(content).toContain("plain Markdown table suffices");
+    expect(content).toContain("@' ... '@ | & $env:CODEXHOST_CLI_PATH ui ... --file -");
+    expect(content).not.toContain("~/.codexhost/");
     expect(content).toContain("window.codexhostUi.submit");
     expect(content).toContain("window.codexhostUi.dismiss");
     expect(content).toContain("window.codexhostUi.getInitialState");
@@ -92,10 +94,21 @@ describe("ui-cards first-turn prompts", () => {
     expect(injected.through).toBe(0);
     expect(injected.prefix).toBeDefined();
     expect(injected.text).toContain("<codexhost_ui>");
-    expect(injected.text).toContain("native interactive forms/calculators/tables/charts");
-    expect(injected.text).toContain("/tmp/ch-data/skills/codexhost-ui/SKILL.md");
+    expect(injected.text).toContain(
+      "Session host: CodexHost. Read the SKILL.md below before using this host-only skill:",
+    );
+    expect(injected.text).toContain("codexhost-ui (/tmp/ch-data/skills/codexhost-ui/SKILL.md)");
+    expect(injected.text).not.toContain("ui --help");
     expect(injected.text).toContain(userText);
     expect(stored.pendingInjectedText).toBeUndefined();
+
+    // Official Codex Desktop (`origin === "desktop"`) explicitly disables `<codexhost_ui>` injection.
+    const desktopSkipped = withFirstTurnUiCardsInjectedText(stored, userText, {
+      dataDirectory: "/tmp/ch-data",
+      injectUiCards: false,
+    });
+    expect(desktopSkipped.text).toBe(userText);
+    expect(desktopSkipped.prefix).toBeUndefined();
 
     // Replay stripping via withoutInjectedText removes the injected hint 100%.
     const replayed = withoutInjectedText([{ type: "text", text: injected.text }], {
@@ -196,8 +209,10 @@ describe("ui-cards first-turn prompts", () => {
     ];
 
     const firstWake = packGroupContext(room, room.members[0]!, messages);
-    expect(firstWake).toContain("UI cards:");
-    expect(firstWake).toContain('"$CODEXHOST_CLI_PATH" ui --help');
+    expect(firstWake).toContain("UI cards: read ");
+    expect(firstWake).toContain(path.join("skills", "codexhost-ui", "SKILL.md"));
+    expect(firstWake).not.toContain("~/.codexhost");
+    expect(firstWake).not.toContain("ui --help");
 
     const secondWake = packGroupContext(
       room,

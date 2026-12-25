@@ -4849,12 +4849,6 @@ export class AppServerHost {
           normalizedParams = normalizeDesktopMcp(request.method, request.params, configuredServers);
         }
       }
-      normalizedParams = uiCardsBridge.applyOfficialThreadStartUiCards(
-        request.method,
-        normalizedParams,
-        request.params,
-        this.#options.environment,
-      );
       if (options || normalizedParams) {
         const original = parseJsonFrame(frame);
         if (isRecord(original))
@@ -6942,14 +6936,18 @@ export class AppServerHost {
     origin: HostRequestOrigin,
   ): Promise<void> {
     const { roleSlug: _slug, developerInstructions, ...params } = requestObject(request);
+    const roleDevInstructions =
+      typeof developerInstructions === "string" && developerInstructions
+        ? `${developerInstructions}\n\n${roleInstructions(role)}`
+        : roleInstructions(role);
     const nativeParams = {
       ...params,
-      developerInstructions: uiCardsBridge.appendUiCardsDeveloperInstructions(
-        typeof developerInstructions === "string" && developerInstructions
-          ? `${developerInstructions}\n\n${roleInstructions(role)}`
-          : roleInstructions(role),
-        { environment: this.#options.environment },
-      ),
+      developerInstructions:
+        origin === "client" || this.#options.externalOnly === true
+          ? uiCardsBridge.appendUiCardsDeveloperInstructions(roleDevInstructions, {
+              environment: this.#options.environment,
+            })
+          : roleDevInstructions,
     };
     let started: JsonObject;
     if (origin === "client") {
@@ -7146,10 +7144,7 @@ export class AppServerHost {
       ...officialDelegationPermissionSettings(input.permissionModeId),
       ephemeral: false,
       historyMode: "paginated",
-      developerInstructions: uiCardsBridge.appendUiCardsDeveloperInstructions(
-        role ? roleInstructions(role) : undefined,
-        { environment: this.#options.environment },
-      ),
+      ...(role ? { developerInstructions: roleInstructions(role) } : {}),
     });
     const startedResult = isRecord(started.result) ? started.result : null;
     const thread = startedResult && isRecord(startedResult.thread) ? startedResult.thread : null;
@@ -12984,7 +12979,10 @@ export class AppServerHost {
         : uiCardsBridge.withFirstTurnUiCardsInjectedText(
             stored,
             await this.#rewriteExternalDelegationMentions(text),
-            { environment: this.#options.environment },
+            {
+              injectUiCards: this.#options.externalOnly === true ? undefined : false,
+              environment: this.#options.environment,
+            },
           );
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
@@ -14033,10 +14031,15 @@ export class AppServerHost {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
       const stored = await this.#repository.find(thread.id);
+      const allowUiCardsPrompt = publishInput === true || this.#options.externalOnly === true;
       const injected = uiCardsBridge.withFirstTurnUiCardsInjectedText(
         stored,
         await this.#rewriteExternalDelegationMentions(text),
-        { hideInput, environment: this.#options.environment },
+        {
+          hideInput,
+          injectUiCards: allowUiCardsPrompt ? undefined : false,
+          environment: this.#options.environment,
+        },
       );
       await this.#drainPendingAutonomousOutputs(thread);
       if (

@@ -76,35 +76,6 @@ export function wrapGroupCliApiForUiCards(
   };
 }
 
-export function applyOfficialThreadStartUiCards(
-  method: string,
-  normalizedParams: JsonObject | null | undefined,
-  rawParams: unknown,
-  environment: NodeJS.ProcessEnv | undefined,
-): JsonObject | undefined {
-  if (method !== "thread/start") return normalizedParams ?? undefined;
-  const base =
-    normalizedParams ??
-    (rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)
-      ? (rawParams as JsonObject)
-      : undefined);
-  if (
-    !base ||
-    base.ephemeral === true ||
-    base.threadSource === "thread_title" ||
-    typeof base.cwd !== "string" ||
-    !base.cwd.trim()
-  ) {
-    return normalizedParams ?? undefined;
-  }
-  return {
-    ...base,
-    developerInstructions: appendUiCardsDeveloperInstructions(base.developerInstructions, {
-      environment,
-    }),
-  };
-}
-
 export function isUiCardsStoreCapable(store: unknown): store is HostUiCardsStore {
   return (
     typeof store === "object" &&

@@ -12,21 +12,24 @@ function sha256(text: string): string {
 }
 
 /**
- * Single-sentence first-turn hint (~50 tokens) pointing to the private `codexhost-ui` Skill
- * and CLI help. Wrapped in `<codexhost_ui>...</codexhost_ui>` for managed tag recognition.
+ * First-turn `<codexhost_ui>` skill entry following the official skill-creator pattern:
+ * points dynamically to the native OS absolute path of the private `codexhost-ui` Skill
+ * (`SKILL.md` as the sole entry point) with natural trigger and exclusion boundaries.
  */
 export function formatUiCardsFirstTurnPrompt(options: UiCardsSkillLocationOptions = {}): string {
   const skillPath = uiCardsSkillPath(options);
-  return `${UI_CARDS_PROMPT_OPEN}To show visual option comparison cards, native interactive forms/calculators/tables/charts, or offline interactive HTML cards in CodexHost, read ${skillPath} or run "$CODEXHOST_CLI_PATH" ui --help.${UI_CARDS_PROMPT_CLOSE}`;
+  return [
+    UI_CARDS_PROMPT_OPEN,
+    "Session host: CodexHost. Read the SKILL.md below before using this host-only skill:",
+    `- codexhost-ui (${skillPath}): Render native in-chat interactive UI cards in CodexHost — visual option comparisons (2-4 UI/design variants), interactive calculators, parameter sliders, forms, filterable tables, charts, and interactive offline SVG/HTML diagrams. Use this whenever the user wants to visually compare design options, tweak sliders/toggles to estimate numbers or explore data interactively, or click through an interactive mechanism diagram, even if they do not explicitly ask for a "card" or "UI". Not for routine code edits, plain text/Markdown comparisons, or simple text/choice confirmations (keep using native question tools).`,
+    UI_CARDS_PROMPT_CLOSE,
+  ].join("\n");
 }
 
-/** Single-sentence UI Cards hint appended inside a Group Chat room's first-wake `rulesBlock`. */
+/** Concise UI Cards rule appended inside a Group Chat room's first-wake `rulesBlock`. */
 export function formatGroupUiCardsRule(options: UiCardsSkillLocationOptions = {}): string {
-  const skillRef =
-    options.dataDirectory || options.environment?.CODEXHOST_DATA_DIR
-      ? uiCardsSkillPath(options)
-      : "~/.codexhost/skills/codexhost-ui/SKILL.md";
-  return `UI cards: read ${skillRef} or run "$CODEXHOST_CLI_PATH" ui --help.`;
+  const skillPath = uiCardsSkillPath(options);
+  return `UI cards: read ${skillPath} before using host-only skill \`codexhost-ui\` (visual option comparisons, interactive calculators/sliders/forms/tables/charts, or offline interactive SVG/HTML diagrams; not for routine edits, plain Markdown comparisons, or simple text/choice confirmations).`;
 }
 
 /** Append the managed `<codexhost_ui>` block to official Codex `developerInstructions` once. */

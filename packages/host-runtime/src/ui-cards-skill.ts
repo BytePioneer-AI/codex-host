@@ -32,7 +32,10 @@ Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`):
 ## Rules & Mode Selection
 
 1. **Prefer \`--mode spec\` for structured UI**: calculators, parameter tuners, config forms, toggles, date pickers, searchable/sortable tables, and bar/line charts should use \`render --mode spec\` (zero iframe, native light/dark theme & mobile layout, instant local evaluation). Use \`--mode html\` only for freeform Canvas, custom interactive SVG diagrams, or complex micro-apps that spec blocks cannot express.
-2. **Single-step stdin heredoc; never pollute the workspace**: pipe JSON/HTML directly with \`"$CODEXHOST_CLI_PATH" ui ... --file - <<'EOF'\`. Never write temporary \`.json\`/\`.html\` files into the user's repository, and never run extra \`node -e\` pre-checks (the CLI validates immediately).
+2. **Single-step stdin pipe; never pollute the workspace**: pipe JSON/HTML directly to stdin (\`--file -\`):
+   - macOS / Linux (bash/zsh): \`"$CODEXHOST_CLI_PATH" ui ... --file - <<'EOF' ... EOF\`
+   - Windows (PowerShell): \`@' ... '@ | & $env:CODEXHOST_CLI_PATH ui ... --file -\`
+   Never write temporary \`.json\`/\`.html\` files into the user's repository, and never run extra \`node -e\` pre-checks (the CLI validates immediately).
 3. **Size naturally to the task**: build only what the user asked for without over-engineering; for \`--mode html\`, keep simple visualizations concise while complex micro-apps may freely use up to the 512 KiB safety ceiling (no artificial line or byte cap).
 4. **Respect scope boundaries**: \`codexhost-ui\` is strictly a presentation and decision container—do not force multi-option comparisons for routine small edits, never use \`spec\` to replace a Harness's native question tool for plain text single/multi-select or yes/no confirmations, and **do not emit a card for static conceptual comparisons or tech-stack pros/cons where a plain Markdown table suffices**. Use cards only when visual option comparison, live parameter tuning/calculation, interactive filtering/sorting, or interactive diagrams add real value.
 5. **Natural narrative pacing**: emit at most one focused card per turn unless the user explicitly asks for multiple; lead with 1 short framing sentence before the card and close with at most 1 concise next-step sentence after—never stack back-to-back forms or repeat the card's contents in prose.

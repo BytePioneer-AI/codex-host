@@ -18,10 +18,6 @@ import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { roleThreadParams } from "../src/role-threads.js";
-import {
-  appendUiCardsDeveloperInstructions,
-  formatUiCardsFirstTurnPrompt,
-} from "../src/ui-cards-prompt.js";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import {
   createFixture,
@@ -132,9 +128,9 @@ it("serves Role CRUD and injects the creation-time Role only on an external Thre
     }
     const native = await fixture.adapter.sessions[0]!.readSnapshot();
     if (!native.ok) throw new Error(native.error.message);
-    const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
+    // Official Codex Desktop (`origin === "desktop"`) must never inject `<codexhost_ui>`.
     expect(native.value.turns.map(({ input }) => input[0]?.text)).toEqual([
-      `${envelope.replace('slug="reviewer"', `slug="${created.slug}"`)}\n\n${uiHint}\n\nfirst task`,
+      `${envelope.replace('slug="reviewer"', `slug="${created.slug}"`)}\n\nfirst task`,
       "second task",
     ]);
     const history = await call("thread/turns/list", { threadId, limit: 20, itemsView: "full" });
@@ -299,15 +295,13 @@ it("creates a native Codex Role Thread from a Desktop draft with hidden instruct
       },
     });
     const start = await readJsonLine(fixture.official.stdin);
-    const expectedDevInstructions = appendUiCardsDeveloperInstructions(envelope, {
-      dataDirectory: fixture.mappingStoreDirectory,
-    });
+    // Official Codex Desktop (`origin === "desktop"`) must never inject `<codexhost_ui>`.
     expect(start).toMatchObject({
       method: "thread/start",
       params: {
         model: "override-model",
         config: { model_reasoning_effort: "low" },
-        developerInstructions: expectedDevInstructions,
+        developerInstructions: envelope,
       },
     });
     expect(start.params).not.toHaveProperty("roleSlug");
@@ -330,7 +324,7 @@ it("creates a native Codex Role Thread from a Desktop draft with hidden instruct
         cwd: "/synthetic",
         ...selection,
         config: {},
-        developerInstructions: expectedDevInstructions,
+        developerInstructions: envelope,
       });
       writeRequest(fixture.official.stdout, {
         id: requiredMessageId(request),
@@ -685,9 +679,9 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
       );
       const native = await session.readSnapshot();
       if (!native.ok) throw new Error(native.error.message);
-      const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
+      // Desktop-hosted delegated turns must never inject `<codexhost_ui>`.
       expect(native.value.turns[0]?.input[0]?.text).toBe(
-        `${envelope.replace('slug="reviewer"', `slug="${choice.slug}"`)}\n\n${uiHint}\n\n${task}`,
+        `${envelope.replace('slug="reviewer"', `slug="${choice.slug}"`)}\n\n${task}`,
       );
     }
   } finally {

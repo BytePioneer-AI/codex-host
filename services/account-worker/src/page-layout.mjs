@@ -68,6 +68,9 @@ export const COPY = {
     oauth_state_invalid_title: "Session Verification Failed",
     oauth_state_invalid_body:
       "The OAuth state check failed or expired. Please start sign-in again.",
+    account_disabled_title: "Account Disabled",
+    account_disabled_body:
+      "This account has been disabled by an administrator and can no longer sign in.",
     backToLogin: "Back to Sign in",
     backToAccount: "Back to Account",
     footerHome: "chost.dev",
@@ -133,6 +136,8 @@ export const COPY = {
     oauth_failed_body: "无法完成第三方身份验证，请返回重试。",
     oauth_state_invalid_title: "安全校验未通过",
     oauth_state_invalid_body: "登录状态校验失败或已过期，请重新发起登录。",
+    account_disabled_title: "账号已被停用",
+    account_disabled_body: "该账号已被管理员停用，暂时无法登录或授权设备。",
     backToLogin: "返回登录页",
     backToAccount: "返回账号页",
     footerHome: "chost.dev",

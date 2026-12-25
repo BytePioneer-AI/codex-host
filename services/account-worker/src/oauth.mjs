@@ -7,7 +7,7 @@ import {
   signEd25519Jwt,
   verifyEd25519Jwt,
 } from "./crypto.mjs";
-import { getUserWithProviders, upsertOAuthUser } from "./db.mjs";
+import { getUserWithProviders, isUserDisabled, toPublicUser, upsertOAuthUser } from "./db.mjs";
 import {
   jsonResponse,
   parseCookies,
@@ -65,7 +65,7 @@ export function clearSessionCookieHeader(isHttps) {
   });
 }
 
-export async function readWebSession(request, { env, db, keyInfo, nowMs }) {
+export async function readWebSessionState(request, { env, db, keyInfo, nowMs }) {
   const cookies = parseCookies(request);
   const raw = cookies.get(SESSION_COOKIE_NAME);
   if (!raw || !keyInfo) return null;
@@ -82,7 +82,16 @@ export async function readWebSession(request, { env, db, keyInfo, nowMs }) {
   if (!user) return null;
 
   const csrfToken = (await sha256Hex(`csrf:${raw}`)).slice(0, 32);
-  return { user, csrfToken };
+  if (isUserDisabled(user)) {
+    return { user, csrfToken, rawToken: raw, disabled: true };
+  }
+  return { user, csrfToken, rawToken: raw, disabled: false };
+}
+
+export async function readWebSession(request, { env, db, keyInfo, nowMs }) {
+  const state = await readWebSessionState(request, { env, db, keyInfo, nowMs });
+  if (!state || state.disabled) return null;
+  return state;
 }
 
 export async function handleOAuthStart(provider, ctx) {
@@ -286,6 +295,22 @@ export async function handleOAuthCallback(provider, ctx) {
     secure: isHttps,
     sameSite: provider === "apple" && isHttps ? "None" : "Lax",
   });
+
+  const user = await getUserWithProviders(db, userId);
+  if (isUserDisabled(user)) {
+    const resp = renderErrorPage({
+      status: 403,
+      url,
+      lang,
+      titleKey: "account_disabled_title",
+      messageKey: "account_disabled_body",
+      backHref: `/login?lang=${lang}`,
+    });
+    resp.headers.append("set-cookie", clearStateCookie);
+    resp.headers.append("set-cookie", clearSessionCookieHeader(isHttps));
+    return resp;
+  }
+
   const sessionCookie = await createSessionCookieHeader(userId, { env, keyInfo, nowMs, isHttps });
   const nextPath = sanitizeNextPath(stateClaims.next, "/account");
 
@@ -349,11 +374,36 @@ export async function handleDevLogin(ctx) {
   });
 
   const isHttps = url.protocol === "https:";
+  const user = await getUserWithProviders(db, userId);
+  if (isUserDisabled(user)) {
+    if (wantsJson) {
+      return jsonResponse(
+        403,
+        { ok: false, error: "account_disabled" },
+        { "set-cookie": clearSessionCookieHeader(isHttps) },
+      );
+    }
+    const lang = resolveLang(request, url);
+    const resp = renderErrorPage({
+      status: 403,
+      url,
+      lang,
+      titleKey: "account_disabled_title",
+      messageKey: "account_disabled_body",
+      backHref: `/login?lang=${lang}`,
+    });
+    resp.headers.append("set-cookie", clearSessionCookieHeader(isHttps));
+    return resp;
+  }
+
   const sessionCookie = await createSessionCookieHeader(userId, { env, keyInfo, nowMs, isHttps });
 
   if (wantsJson) {
-    const user = await getUserWithProviders(db, userId);
-    return jsonResponse(200, { ok: true, user }, { "set-cookie": sessionCookie });
+    return jsonResponse(
+      200,
+      { ok: true, user: toPublicUser(user) },
+      { "set-cookie": sessionCookie },
+    );
   }
 
   return redirectResponse(sanitizeNextPath(next, "/account"), [["set-cookie", sessionCookie]]);

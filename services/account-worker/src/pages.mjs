@@ -1,35 +1,6 @@
 import { htmlResponse } from "./http.mjs";
 import { buildLangSwitchHref, COPY, escapeHtml, ICONS, layoutHtml } from "./page-layout.mjs";
 
-const PROVIDER_META = {
-  github: { label: "GitHub", icon: ICONS.github },
-  apple: { label: "Apple", icon: ICONS.apple },
-  google: { label: "Google", icon: ICONS.google },
-};
-
-function computeInitials(displayName, email) {
-  const src = String(displayName || email || "C").trim();
-  const parts = src.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return src.slice(0, 2).toUpperCase();
-}
-
-function renderProviderPills(providers) {
-  if (!Array.isArray(providers) || providers.length === 0) return "";
-  const items = providers
-    .map((p) => {
-      const key = String(p).toLowerCase();
-      const meta = PROVIDER_META[key];
-      const icon = meta ? meta.icon : "";
-      const label = meta ? meta.label : escapeHtml(p);
-      return `<span class="pill">${icon}<span>${escapeHtml(label)}</span></span>`;
-    })
-    .join("");
-  return `<div class="provider-pills">${items}</div>`;
-}
-
 function renderOAuthButton({ href, icon, label, primary = false }) {
   return `<a class="btn${primary ? " btn-primary" : ""}" href="${escapeHtml(href)}">
     <span class="btn-icon">${icon}</span>
@@ -189,64 +160,6 @@ export function renderDeviceResultPage({ url, lang, approved }) {
         <h1 class="work-title">${escapeHtml(title)}</h1>
         <p class="work-sub">${escapeHtml(body)}</p>
         <a class="btn btn-primary" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.backToAccount)}</a>
-      `,
-    }),
-  );
-}
-
-export function renderAccountPage({ url, lang, session, confirmDelete }) {
-  const t = COPY[lang] || COPY.en;
-  const { user, csrfToken } = session;
-  const initials = computeInitials(user.displayName, user.email);
-  const safeAvatarUrl =
-    typeof user.avatarUrl === "string" && /^https?:\/\//i.test(user.avatarUrl)
-      ? user.avatarUrl
-      : "";
-  const avatarInner = safeAvatarUrl
-    ? `<img src="${escapeHtml(safeAvatarUrl)}" alt="" referrerpolicy="no-referrer">`
-    : escapeHtml(initials);
-
-  const dangerBlock = confirmDelete
-    ? `<div class="alert alert-danger">${escapeHtml(t.deleteConfirmPrompt)}</div>
-       <form method="post" action="/account/delete" class="stack">
-         <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
-         <input type="hidden" name="lang" value="${escapeHtml(lang)}">
-         <button class="btn btn-danger" type="submit">${escapeHtml(t.deleteConfirmBtn)}</button>
-         <a class="btn btn-ghost" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.deleteCancelBtn)}</a>
-       </form>`
-    : `<a class="btn btn-danger-outline" href="/account?confirm_delete=1&lang=${escapeHtml(lang)}">${escapeHtml(t.deleteStartBtn)}</a>`;
-
-  return htmlResponse(
-    200,
-    layoutHtml({
-      lang,
-      title: t.accountTitle,
-      switchHref: buildLangSwitchHref(url, t.langTarget),
-      bodyHtml: `
-        <h1 class="work-title">${escapeHtml(t.accountTitle)}</h1>
-        <p class="work-sub" style="margin-bottom:20px;">${escapeHtml(t.accountSubtitle)}</p>
-        <div class="profile-head">
-          <div class="avatar">${avatarInner}</div>
-          <div class="profile-info">
-            <p class="profile-name">${escapeHtml(user.displayName)}</p>
-            ${user.email ? `<p class="profile-email">${escapeHtml(user.email)}</p>` : ""}
-            ${renderProviderPills(user.providers)}
-          </div>
-        </div>
-        <div class="stack">
-          <a class="btn btn-primary" href="/device?lang=${escapeHtml(lang)}">${escapeHtml(t.deviceLinkBtn)}</a>
-          <form method="post" action="/account/logout">
-            <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
-            <input type="hidden" name="lang" value="${escapeHtml(lang)}">
-            <button class="btn" type="submit">${escapeHtml(t.signOutBtn)}</button>
-          </form>
-        </div>
-        <div class="divider"></div>
-        <div class="danger-zone">
-          <h2 class="section-title">${escapeHtml(t.dangerTitle)}</h2>
-          <p class="work-sub">${escapeHtml(t.dangerDesc)}</p>
-          ${dangerBlock}
-        </div>
       `,
     }),
   );

@@ -1,3 +1,4 @@
+import { handleAdminRoute } from "./admin-routes.mjs";
 import { createSigningKeyCache, sha256Hex, signEd25519Jwt, verifyEd25519Jwt } from "./crypto.mjs";
 import {
   consumeApprovedDeviceCode,
@@ -7,9 +8,11 @@ import {
   getDeviceCodeByHash,
   getUserSyncUsage,
   getUserWithProviders,
+  isUserDisabled,
   revokeAllUserSessions,
   revokeRefreshSessionByToken,
   rotateRefreshSession,
+  toPublicUser,
   updateDeviceCodeInterval,
 } from "./db.mjs";
 import { handleDevicesRoute } from "./devices.mjs";
@@ -104,6 +107,12 @@ async function authenticateBearer(request, { env, db, keyInfo, nowMs }) {
   });
   if (!claims || typeof claims.sub !== "string") return null;
 
+  const user = await getUserWithProviders(db, claims.sub);
+  if (!user) return null;
+  if (isUserDisabled(user)) {
+    return { errorStatus: 403, error: "account_disabled" };
+  }
+
   const sessionId = typeof claims.sid === "string" && claims.sid.length > 0 ? claims.sid : null;
   if (sessionId) {
     const sessionRow = await db
@@ -115,10 +124,8 @@ async function authenticateBearer(request, { env, db, keyInfo, nowMs }) {
     }
   }
 
-  const user = await getUserWithProviders(db, claims.sub);
-  if (!user) return null;
   return {
-    user,
+    user: toPublicUser(user),
     userId: user.id,
     tier: user.tier || "free",
     sessionId,
@@ -225,6 +232,18 @@ export function createAccountWorkerHandler(options = {}) {
       return handleDevLogin({ request, url, env, db, keyInfo, nowMs });
     }
 
+    const adminResponse = await handleAdminRoute({
+      request,
+      url,
+      pathname,
+      env,
+      db,
+      bucket,
+      keyInfo,
+      nowMs,
+    });
+    if (adminResponse) return adminResponse;
+
     const hostedResponse = await handleHostedPageRoute({
       request,
       url,
@@ -305,8 +324,12 @@ export function createAccountWorkerHandler(options = {}) {
         if (!keyInfo) {
           return jsonResponse(503, { ok: false, error: "signing_key_not_configured" });
         }
+        const preUser = row.user_id ? await getUserWithProviders(db, row.user_id) : null;
+        if (isUserDisabled(preUser)) {
+          return jsonResponse(403, { ok: false, error: "account_disabled" });
+        }
         const claimed = await consumeApprovedDeviceCode(db, deviceCodeHash);
-        const user = claimed ? await getUserWithProviders(db, row.user_id) : null;
+        const user = claimed ? preUser : null;
         if (!user) {
           return jsonResponse(200, { status: "expired" });
         }
@@ -328,7 +351,7 @@ export function createAccountWorkerHandler(options = {}) {
           accessToken: tokens.accessToken,
           refreshToken: session.refreshToken,
           relayToken: tokens.relayToken,
-          user,
+          user: toPublicUser(user),
         });
       }
       return jsonResponse(200, { status: "expired" });
@@ -357,6 +380,9 @@ export function createAccountWorkerHandler(options = {}) {
       if (!user) {
         return jsonResponse(401, { ok: false, error: "user_not_found" });
       }
+      if (isUserDisabled(user)) {
+        return jsonResponse(403, { ok: false, error: "account_disabled" });
+      }
       const tokens = await issueUserTokens({
         user,
         sessionId: rotated.sessionId,
@@ -368,7 +394,7 @@ export function createAccountWorkerHandler(options = {}) {
         accessToken: tokens.accessToken,
         refreshToken: rotated.refreshToken,
         relayToken: tokens.relayToken,
-        user,
+        user: toPublicUser(user),
       });
     }
 
@@ -385,7 +411,7 @@ export function createAccountWorkerHandler(options = {}) {
         await revokeRefreshSessionByToken(db, refreshToken);
       } else {
         const auth = await authenticateBearer(request, { env, db, keyInfo, nowMs });
-        if (auth && !auth.errorStatus) await revokeAllUserSessions(db, auth.userId);
+        if (auth && !auth.errorStatus) await revokeAllUserSessions(db, auth.userId, nowMs);
       }
       return jsonResponse(
         200,

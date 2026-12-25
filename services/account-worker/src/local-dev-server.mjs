@@ -232,6 +232,9 @@ export async function startLocalDevServer({
   dataDir = null,
   allowDevAuth = true,
   syncQuotaBytes = 100 * 1024 * 1024,
+  adminUserIds = "",
+  adminEmails = "",
+  adminToken = "",
 } = {}) {
   const signingKeyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
@@ -279,6 +282,9 @@ export async function startLocalDevServer({
         SYNC_QUOTA_BYTES: String(syncQuotaBytes),
         ALLOW_DEV_AUTH: allowDevAuth ? "true" : "false",
         JWT_KEY_ID: kid,
+        ...(adminUserIds ? { ADMIN_USER_IDS: adminUserIds } : {}),
+        ...(adminEmails ? { ADMIN_EMAILS: adminEmails } : {}),
+        ...(adminToken ? { ADMIN_TOKEN: adminToken } : {}),
       };
 
       const webRes = await handler(webReq, workerEnv);
@@ -318,6 +324,9 @@ export async function startLocalDevServer({
     origin: resolvedOrigin,
     port: actualPort,
     kid,
+    db: localEnv.DB,
+    bucket: localEnv.SYNC_BUCKET,
+    sqlite: localEnv.sqlite,
     publicJwk: {
       kty: "OKP",
       crv: "Ed25519",
@@ -339,6 +348,9 @@ function parseCliArgs(argv) {
     port: Number.parseInt(process.env.PORT || "8787", 10),
     dataDir: process.env.ACCOUNT_DEV_DATA_DIR || null,
     allowDevAuth: process.env.ALLOW_DEV_AUTH !== "false",
+    adminUserIds: process.env.ADMIN_USER_IDS || "",
+    adminEmails: process.env.ADMIN_EMAILS || "",
+    adminToken: process.env.ADMIN_TOKEN || "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];

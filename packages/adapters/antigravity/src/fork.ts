@@ -80,6 +80,17 @@ class ForkBoundaryError extends Error {}
 class ActiveForkUnavailable extends Error {}
 class NoRollbackTurn extends Error {}
 
+function isSqliteLock(error: unknown): boolean {
+  const value = error as { code?: unknown; errcode?: unknown; message?: unknown };
+  return (
+    (typeof value.errcode === "number" &&
+      ((value.errcode & 0xff) === 5 || (value.errcode & 0xff) === 6)) ||
+    (typeof value.code === "string" && /SQLITE_(?:BUSY|LOCKED)/u.test(value.code)) ||
+    (typeof value.message === "string" &&
+      /database is locked|database table is locked/u.test(value.message))
+  );
+}
+
 type DerivationBoundary = { checkpointId: string } | { rollbackLastTurn: true };
 
 /** SQLite backup includes committed WAL pages; byte-copying the main file does not. */
@@ -97,6 +108,7 @@ export async function cloneNativeConversationDb(
     }) => void;
   },
   appDataDir: AntigravityAppDataDir = "antigravity-cli",
+  registerSummary = true,
 ): Promise<boolean> {
   if (![sourceId, derivedId].every((id) => /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(id)))
     throw new Error("Invalid native conversation ID");
@@ -269,13 +281,15 @@ export async function cloneNativeConversationDb(
     } finally {
       target.close();
     }
-    await registerDerivedSummary(
-      sourceId,
-      derivedId,
-      home,
-      activeTurnIndex !== undefined,
-      appDataDir,
-    );
+    if (registerSummary) {
+      await registerDerivedSummary(
+        sourceId,
+        derivedId,
+        home,
+        activeTurnIndex !== undefined,
+        appDataDir,
+      );
+    }
     return true;
   } catch (error) {
     if (owned) await removeDerivedDb(derivedId, home, appDataDir);
@@ -358,6 +372,53 @@ async function registerDerivedSummary(
         `INSERT INTO conversation_summaries (${columns.map((name) => `\"${name.replaceAll('"', '""')}\"`).join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
       )
       .run(...columns.map((name) => (row as Record<string, SQLInputValue>)[name] ?? null));
+  } finally {
+    summaries.close();
+  }
+}
+
+async function assertDerivedSummaryAvailable(
+  sourceId: string,
+  home: string,
+  liveFork: boolean,
+  appDataDir: AntigravityAppDataDir,
+): Promise<void> {
+  if (!liveFork) return;
+  const summaryPath = nativeConversationSummariesDbPath(home, appDataDir);
+  try {
+    await access(summaryPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  const summaries = new DatabaseSync(summaryPath);
+  try {
+    summaries.exec("BEGIN IMMEDIATE");
+    const template = summaries
+      .prepare(
+        "SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+      )
+      .get(sourceId);
+    if (
+      template &&
+      summaries
+        .prepare(
+          `SELECT 1 FROM conversation_summaries
+           WHERE parent_conversation_id = ? AND status IS NOT 'CASCADE_RUN_STATUS_IDLE' LIMIT 1`,
+        )
+        .get(sourceId)
+    ) {
+      throw new ActiveForkUnavailable("A native Subagent is not idle; retry after it settles");
+    }
+    summaries.exec("ROLLBACK");
+  } catch (error) {
+    try {
+      summaries.exec("ROLLBACK");
+    } catch {
+      // The transaction may not have started when SQLite rejected the open.
+    }
+    throw error;
   } finally {
     summaries.close();
   }
@@ -450,6 +511,12 @@ export async function openDerivedAntigravitySession(
   const derivedId = randomUUID();
   let cloned = false;
   try {
+    await assertDerivedSummaryAvailable(
+      sourceRef.nativeSessionId,
+      home,
+      fork?.activeTurnIndex !== undefined,
+      appDataDir,
+    );
     const persistedPromptWindows = await readPromptWindows(
       sourceRef.nativeSessionId,
       environment,
@@ -479,6 +546,7 @@ export async function openDerivedAntigravitySession(
         },
       },
       appDataDir,
+      false,
     );
     cloned = true;
     const inheritedWindows = filterRetainedPromptWindows(
@@ -500,7 +568,21 @@ export async function openDerivedAntigravitySession(
       environment,
       nativeRef: { ...sourceRef, nativeSessionId: derivedId },
     });
-    if (result.ok) return result;
+    if (result.ok) {
+      try {
+        await registerDerivedSummary(
+          sourceRef.nativeSessionId,
+          derivedId,
+          home,
+          fork?.activeTurnIndex !== undefined,
+          appDataDir,
+        );
+        return result;
+      } catch (error) {
+        await result.value.close().catch(() => undefined);
+        throw error;
+      }
+    }
     const cleanupFailure = await cleanup().then(
       () => undefined,
       () => "Derived native history cleanup failed",
@@ -511,6 +593,8 @@ export async function openDerivedAntigravitySession(
   } catch (error) {
     if (error instanceof ForkBoundaryError) return checkpointError(error.message || undefined);
     if (error instanceof ActiveForkUnavailable) return activeForkError(error.message);
+    if (isSqliteLock(error))
+      return activeForkError("Antigravity conversation summaries are locked; retry shortly");
     if (error instanceof NoRollbackTurn)
       return {
         ok: false,

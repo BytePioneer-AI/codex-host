@@ -2189,7 +2189,11 @@ export class AntigravitySession implements HarnessSession {
           formatVersion: 1,
           nativeTurnKey: key,
         };
-        const { formatVersion: _formatVersion, ...checkpointBase } = ref;
+        const checkpointBase = {
+          harnessId: ref.harnessId,
+          nativeSessionId: ref.nativeSessionId,
+          ...(ref.locator === undefined ? {} : { locator: ref.locator }),
+        };
         outcome = {
           ...outcome,
           checkpoint: { ...checkpointBase, checkpointId: key, formatVersion: 1 },

@@ -616,7 +616,12 @@ export class UsageStatistics {
           if ("entries" in result) {
             stageHarnessSource(cache, id, fingerprint, result.entries);
           } else if ("error" in result) failed ??= message(result.error);
-          else present.delete(id);
+          else {
+            present.delete(id);
+            // An explicit source removal is authoritative. Incomplete listings still
+            // preserve sources that were absent from the listing altogether.
+            removeHarnessSource(cache, id);
+          }
           this.#progress.read += 1;
           if (cache.dirty && this.#now() - checkpointFromMs >= PERSIST_INTERVAL_MS) {
             await this.#persist(harness, cache);

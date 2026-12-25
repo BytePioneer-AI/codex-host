@@ -979,10 +979,15 @@ describe("Renderer fixed Model request client", () => {
       harnessId: harnessIdSchema.parse("deepseek-harness"),
       nativeSessionId: "native-1",
     });
-    expect(sendRequest).toHaveBeenCalledTimes(2);
+    const otherSource = client.importHarnessSession({
+      harnessId: piHarnessId,
+      nativeSessionId: "native-1",
+      sourceKey: "antigravity-desktop",
+    });
+    expect(sendRequest).toHaveBeenCalledTimes(3);
     response.resolve({ threadId: "thread-1" });
-    await expect(Promise.all([first, remounted, other])).resolves.toEqual(
-      Array(3).fill({ threadId: "thread-1" }),
+    await expect(Promise.all([first, remounted, other, otherSource])).resolves.toEqual(
+      Array(4).fill({ threadId: "thread-1" }),
     );
   });
 

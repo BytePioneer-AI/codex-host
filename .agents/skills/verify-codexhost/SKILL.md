@@ -14,7 +14,7 @@ For package behavior, install dependencies once in this checkout and run the foc
 ```powershell
 npm.cmd install --ignore-scripts --no-audit --no-fund
 npx.cmd tsc -b packages/adapters/antigravity
-npx.cmd vitest run --config tests/vitest.config.js packages/adapters/antigravity/test/session-import.test.ts packages/adapters/antigravity/test/acp-transport.test.ts packages/adapters/antigravity/test/native-request-timing.test.ts
+npx.cmd vitest run --config tests/vitest.config.js packages/adapters/antigravity/test/session-import.test.ts packages/adapters/antigravity/test/acp-transport.test.ts packages/adapters/antigravity/test/native-request-timing.test.ts packages/adapters/antigravity/test/prompt-windows.test.ts packages/adapters/antigravity/test/usage-statistics.test.ts packages/adapters/antigravity/test/native-clone.test.ts
 ```
 
 The real ACP probe starts its own short-lived `agy acp` child. It does not start CodexHost, Antigravity Desktop, or a second shared Host instance. This keeps the verification isolated from active user conversations.

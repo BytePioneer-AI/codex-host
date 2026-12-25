@@ -6,6 +6,7 @@ import { PiAdapter } from "@codexhost/adapter-pi";
 import type { HarnessAdapter, HarnessSessionImportSource } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
+import { transportModelIdForHarness } from "@codexhost/protocol-core";
 import {
   harnessIdSchema,
   jsonRpcRequestSchema,
@@ -13,7 +14,10 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ExternalThreadRepository } from "../src/external-thread-repository.js";
+import {
+  createExternalThreadRecordInput,
+  ExternalThreadRepository,
+} from "../src/external-thread-repository.js";
 import { HarnessSessionImporter } from "../src/harness-session-import.js";
 import { SessionImportRequests } from "../src/session-import-requests.js";
 
@@ -151,6 +155,56 @@ describe("Generic native Session import", () => {
       harnessId === "omp" ? new Set(["same-native-id"]) : new Set(),
     );
     expect(await f.importer.import("same-native-id")).toMatchObject({ ok: true });
+  });
+
+  it("recognizes a legacy V1 Antigravity mapping for the CLI source", async () => {
+    const f = await fixture();
+    const antigravity = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+    const source: HarnessSessionImportSource = {
+      candidate: {
+        nativeSessionId: "same-native-id",
+        title: "Antigravity session",
+        cwd: f.cwd,
+        running: false,
+        updatedAt: 1,
+        sourceKey: "antigravity-cli",
+      },
+      nativeRef: {
+        harnessId: antigravity.harnessId,
+        nativeSessionId: "same-native-id",
+        formatVersion: 2,
+        sourceKey: "antigravity-cli",
+      },
+    };
+    const legacy = await f.repository.createProvisional(
+      createExternalThreadRecordInput({
+        harnessId: antigravity.harnessId,
+        cwd: f.cwd,
+        transportModelId: transportModelIdForHarness(antigravity.harnessId),
+        ephemeral: false,
+        historyMode: "paginated",
+      }),
+    );
+    await f.repository.commitNative(legacy.hostThreadId, {
+      harnessId: antigravity.harnessId,
+      nativeSessionId: "same-native-id",
+      formatVersion: 1,
+    });
+    const adapter = Object.assign(antigravity, {
+      sessionImport: {
+        listCandidates: vi.fn(async () => ({ ok: true as const, value: [source.candidate] })),
+        resolveCandidate: vi.fn(async () => ({ ok: true as const, value: source })),
+      },
+    });
+    const importer = new HarnessSessionImporter({
+      harnessId: adapter.harnessId,
+      adapter,
+      repository: f.repository,
+    });
+    expect(await importer.import("same-native-id", "antigravity-cli")).toMatchObject({
+      ok: true,
+      threadId: legacy.hostThreadId,
+    });
   });
 
   it("separates same native IDs across Harnesses and shares DSH legacy RPC aliases with the generic transaction", async () => {

@@ -651,8 +651,25 @@ describe("macOS Aqua Harness broker", () => {
         ok: true,
         value: { candidate, nativeRef },
       });
+      await expect(
+        imports.resolveCandidate(nativeRef.nativeSessionId, undefined, "antigravity-desktop"),
+      ).resolves.toEqual({
+        ok: true,
+        value: { candidate, nativeRef },
+      });
       expect(listCandidates).toHaveBeenCalledOnce();
-      expect(resolveCandidate).toHaveBeenCalledWith(nativeRef.nativeSessionId);
+      expect(resolveCandidate).toHaveBeenNthCalledWith(
+        1,
+        nativeRef.nativeSessionId,
+        undefined,
+        undefined,
+      );
+      expect(resolveCandidate).toHaveBeenNthCalledWith(
+        2,
+        nativeRef.nativeSessionId,
+        undefined,
+        "antigravity-desktop",
+      );
 
       const opened = await adapter.open({ kind: "resume", cwd: root, nativeRef });
       expect(opened.ok).toBe(true);

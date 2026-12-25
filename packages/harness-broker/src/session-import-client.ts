@@ -73,10 +73,13 @@ export function createBrokerSessionImportCapability(input: {
       });
       return listing;
     },
-    async resolveCandidate(nativeSessionId) {
+    async resolveCandidate(nativeSessionId, _options, sourceKey) {
       if (input.isClosed()) return closed();
       try {
-        const result = await input.request("adapter.sessionImport.resolve", { nativeSessionId });
+        const result = await input.request("adapter.sessionImport.resolve", {
+          nativeSessionId,
+          ...(sourceKey === undefined ? {} : { sourceKey }),
+        });
         if (input.isClosed()) return closed();
         if (!result.ok) return result;
         const source = brokerSessionImportSourceSchema.safeParse(result.value);

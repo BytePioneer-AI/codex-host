@@ -336,6 +336,7 @@ export {
   harnessSessionImportCandidateSchema,
   HARNESS_SESSION_IMPORT_DEFAULT_PAGE_SIZE,
   harnessSessionImportIdSchema,
+  harnessSessionImportSourceKeySchema,
   harnessSessionImportSourcesParamsSchema,
   harnessSessionImportSourcesResultSchema,
   harnessSessionListParamsSchema,

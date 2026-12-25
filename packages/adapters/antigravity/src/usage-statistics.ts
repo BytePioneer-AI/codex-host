@@ -277,15 +277,16 @@ interface ListedTranscript {
 async function listTranscripts(
   brainRoot: string,
   signal: AbortSignal,
-): Promise<ListedTranscript[]> {
+): Promise<{ transcripts: ListedTranscript[]; complete: boolean }> {
   signal.throwIfAborted();
   const entries = await readdir(brainRoot, { withFileTypes: true }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   });
-  if (!entries) return [];
+  if (!entries) return { transcripts: [], complete: true };
   const directories = entries.filter((entry) => entry.isDirectory());
   const sources: ListedTranscript[] = [];
+  let complete = true;
   for (let offset = 0; offset < directories.length; offset += LIST_CONCURRENCY) {
     signal.throwIfAborted();
     const batch = directories.slice(offset, offset + LIST_CONCURRENCY);
@@ -296,7 +297,9 @@ async function listTranscripts(
           const fileFingerprint = await transcriptFingerprint(file);
           return fileFingerprint ? { id: file, conversationId: entry.name, fileFingerprint } : null;
         } catch {
-          // One unreadable Conversation must not hide other stores or Conversations.
+          // Keep healthy Conversations visible, while preventing the Host from
+          // deleting a cached source that could not be inspected this round.
+          complete = false;
           return null;
         }
       }),
@@ -306,7 +309,7 @@ async function listTranscripts(
     }
   }
   signal.throwIfAborted();
-  return sources;
+  return { transcripts: sources, complete };
 }
 
 export interface ReadAntigravityUsageOptions {
@@ -450,7 +453,7 @@ export function createAntigravityUsageStatistics(
       const listedStores = await Promise.allSettled(
         stores.map(async (store) => ({
           store,
-          transcripts: await listTranscripts(store.brainRoot, signal),
+          listing: await listTranscripts(store.brainRoot, signal),
         })),
       );
       signal.throwIfAborted();
@@ -468,7 +471,11 @@ export function createAntigravityUsageStatistics(
           continue;
         }
         successfulStoreCount += 1;
-        const { store, transcripts } = result.value;
+        const { store, listing } = result.value;
+        const { transcripts } = listing;
+        if (!listing.complete) {
+          failedStores.push({ store });
+        }
         const summaries =
           transcripts.length > 0
             ? await loadSummaries(store.summaryDbPath, signal)

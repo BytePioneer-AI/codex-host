@@ -49,6 +49,16 @@ function fixedError(code: number, message: string): ExternalThreadRpcError {
   return { code, message };
 }
 
+function nativeRefMatchesSource(
+  ref: StoredThreadSummaryV1["nativeSessionRef"],
+  sourceKey: string,
+): boolean {
+  if (ref === undefined) return false;
+  if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
+  // V1 Antigravity refs predate source identity and referred to the CLI store.
+  return sourceKey === "antigravity-cli" && ref.harnessId === "antigravity";
+}
+
 function importedThread(
   record: StoredThreadSummaryV1,
 ): Extract<HarnessSessionImportOutcome, { ok: true }> {
@@ -100,9 +110,10 @@ export class HarnessSessionImporter {
         !record.subagent &&
         [record.nativeSessionRef, record.importSourceRef].some(
           (ref) =>
-            ref?.harnessId === this.#harnessId &&
+            ref !== undefined &&
+            ref.harnessId === this.#harnessId &&
             ref.nativeSessionId === nativeSessionId &&
-            (sourceKey === undefined || ("sourceKey" in ref && ref.sourceKey === sourceKey)),
+            (sourceKey === undefined || nativeRefMatchesSource(ref, sourceKey)),
         ),
     );
   }

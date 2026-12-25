@@ -291,9 +291,15 @@ describe("createDesktopSessionImportHostAdapter", () => {
       hostId: "remote-1",
       harnessId: harnessIdSchema.parse("pi"),
       nativeSessionId: "s-1",
+      sourceKey: "antigravity-desktop",
       signal,
     });
     expect(primaryClient.importHarnessSession).toHaveBeenCalledOnce();
+    expect(primaryClient.importHarnessSession).toHaveBeenCalledWith({
+      harnessId: harnessIdSchema.parse("pi"),
+      nativeSessionId: "s-1",
+      sourceKey: "antigravity-desktop",
+    });
     expect(otherClient.importHarnessSession).not.toHaveBeenCalled();
 
     // Open (and retry open) must target the original committed Host ("remote-1").

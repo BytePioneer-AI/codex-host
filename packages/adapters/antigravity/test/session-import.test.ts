@@ -360,4 +360,18 @@ describe("Antigravity read-only Session import", () => {
       error: { code: "invalidState" },
     });
   });
+
+  it("keeps an explicitly selected store error visible when the duplicate store is readable", async () => {
+    const id = await desktopConversation();
+    await conversation({ conversation_id: id });
+    await writeFile(summaries, "not a SQLite database");
+    expect(await discovery.resolveCandidate(id, undefined, "antigravity-cli")).toMatchObject({
+      ok: false,
+      error: { code: "unavailable", retryable: true },
+    });
+    expect(await discovery.resolveCandidate(id, undefined, "antigravity-desktop")).toMatchObject({
+      ok: true,
+      value: { nativeRef: { sourceKey: "antigravity-desktop" } },
+    });
+  });
 });

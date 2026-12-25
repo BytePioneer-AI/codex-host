@@ -55,7 +55,11 @@ export function createRendererSessionImportClient(
     },
     async importHarnessSession(input) {
       const params = harnessSessionImportParamsSchema.parse(input);
-      const key = JSON.stringify([params.harnessId, params.nativeSessionId]);
+      const key = JSON.stringify([
+        params.harnessId,
+        params.nativeSessionId,
+        params.sourceKey ?? "",
+      ]);
       const existing = pending.get(key);
       if (existing) return existing;
       const operation = request("codexhost/harness/session-import/import", params)

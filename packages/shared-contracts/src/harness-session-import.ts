@@ -20,12 +20,15 @@ const nonBlankTextSchema = z
 export const harnessSessionImportIdSchema = nonBlankTextSchema.max(
   HARNESS_SESSION_IMPORT_ID_MAX_LENGTH,
 );
+export const harnessSessionImportSourceKeySchema = nonBlankTextSchema.max(
+  HARNESS_SESSION_IMPORT_SOURCE_KEY_MAX_LENGTH,
+);
 
 /** Browser-safe metadata required to map an existing Native Session into codexhost. */
 export const harnessSessionImportCandidateSchema = z
   .object({
     nativeSessionId: harnessSessionImportIdSchema,
-    sourceKey: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_SOURCE_KEY_MAX_LENGTH).optional(),
+    sourceKey: harnessSessionImportSourceKeySchema.optional(),
     title: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_TITLE_MAX_LENGTH).nullable(),
     updatedAt: z.number().int().nonnegative().max(HARNESS_SESSION_IMPORT_UPDATED_AT_MAX),
     cwd: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_CWD_MAX_LENGTH),
@@ -76,7 +79,7 @@ export const harnessSessionImportParamsSchema = z
   .object({
     harnessId: harnessPluginIdSchema,
     nativeSessionId: harnessSessionImportIdSchema,
-    sourceKey: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_SOURCE_KEY_MAX_LENGTH).optional(),
+    sourceKey: harnessSessionImportSourceKeySchema.optional(),
   })
   .strict();
 export const harnessSessionImportResultSchema = z

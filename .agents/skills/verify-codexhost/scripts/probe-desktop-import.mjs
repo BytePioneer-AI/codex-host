@@ -22,7 +22,7 @@ const conversationPath = conversationId
 const agy =
   process.env.AGY_BIN ?? path.join(process.env.LOCALAPPDATA ?? "", "agy", "bin", "agy.exe");
 
-const report = { status: "failed", conversationId: conversationId ?? null };
+const report = { status: "failed", conversationId: conversationId ?? null, stage: "startup" };
 await mkdir(outputRoot, { recursive: true });
 
 async function sha256IfPresent(file) {
@@ -123,19 +123,25 @@ function selectedSummarySnapshot() {
 }
 
 async function terminate(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return true;
   child.kill();
-  await Promise.race([once(child, "exit"), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  const exited = await Promise.race([
+    once(child, "exit").then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 5_000)),
+  ]);
+  return exited === true;
 }
 
 let child;
 let readline;
 let output = "";
 const pending = new Map();
+let failureStage;
 try {
   if (!conversationId || !/^[0-9a-f-]{36}$/iu.test(conversationId))
     throw new Error("--conversation must be a UUID");
   if (!conversationPath) throw new Error("Conversation path unavailable");
+  report.stage = "before-snapshot";
   const preferredCwd = (() => {
     try {
       return summaryConversationCwd();
@@ -152,6 +158,7 @@ try {
     logicalConversation: logicalSnapshot(conversationPath),
     selectedSummary: selectedSummarySnapshot(),
   };
+  report.stage = "spawn-acp";
   child = spawn(agy, ["acp", "--app-data-dir", "antigravity"], {
     cwd: preferredCwd,
     env: process.env,
@@ -162,6 +169,13 @@ try {
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
     output += chunk;
+  });
+  child.on("error", (error) => {
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    pending.clear();
   });
   readline = createInterface({ input: child.stdout, crlfDelay: Infinity });
   readline.on("line", (line) => {
@@ -196,12 +210,14 @@ try {
       }, timeoutMs);
       pending.set(id, { resolve, reject, timer });
     });
+  report.stage = "initialize";
   const initializeId = send("initialize", {
     protocolVersion: 1,
     clientInfo: { name: "codexhost-light-verifier", version: "1.0.0" },
     capabilities: {},
   });
   await waitFor(initializeId);
+  report.stage = "list";
   const listId = send("session/list", {});
   const listedResult = await waitFor(listId);
   const listed =
@@ -215,18 +231,34 @@ try {
       ? selected.cwd
       : preferredCwd;
   report.cwd = cwd;
+  report.stage = "resume";
   const resumeId = send("session/resume", { sessionId: conversationId, cwd });
   await waitFor(resumeId);
   report.resumed = true;
   report.status = "passed";
 } catch (error) {
+  failureStage = report.stage;
   report.error = error instanceof Error ? error.message : String(error);
   report.outputTail = output.slice(-4000);
 } finally {
-  await terminate(child);
+  report.stage = "cleanup.terminate";
+  let terminated = true;
+  try {
+    terminated = await terminate(child);
+    report.cleanup = { terminated };
+    if (!terminated) {
+      report.status = "failed";
+      report.cleanupError = "ACP child did not exit within 5 seconds";
+    }
+  } catch (error) {
+    report.status = "failed";
+    report.cleanupError = error instanceof Error ? error.message : String(error);
+    report.cleanup = { terminated: false };
+  }
   readline?.close();
-  if (summaryPath && conversationPath) {
+  if (summaryPath && conversationPath && report.before) {
     try {
+      report.stage = "after-snapshot";
       report.after = {
         summary: await nativeFingerprints(summaryPath),
         conversation: await nativeFingerprints(conversationPath),
@@ -258,8 +290,10 @@ try {
       report.status = "failed";
       report.error = report.error ?? (error instanceof Error ? error.message : String(error));
       report.cleanupError = "Post-probe snapshot failed";
+      report.cleanup ??= { terminated };
     }
   }
+  report.stage = report.status === "passed" ? "complete" : (failureStage ?? report.stage);
   try {
     await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   } catch (error) {

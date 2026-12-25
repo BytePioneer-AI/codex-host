@@ -1543,6 +1543,31 @@
   padding-bottom: 20px;
 }
 
+.collaborationFold {
+  min-width: 0;
+}
+
+.collaborationFoldRow {
+  min-width: 0;
+}
+
+.collaborationFoldOpen {
+  margin-bottom: 12px;
+}
+
+@media (pointer: coarse) {
+  .collaborationFoldRow {
+    min-height: 44px;
+  }
+}
+
+.trailingDelegationStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 16px;
+}
+
 .emptyTimeline,
 .centerState {
   flex: 1 1 auto;

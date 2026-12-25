@@ -1,0 +1,231 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: 8px;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  overflow: hidden;
+  transition: border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.cardAttention {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 42%,
+    var(--dsw-alias-border-l1)
+  );
+}
+
+.cardError {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 42%,
+    var(--dsw-alias-border-l1)
+  );
+}
+
+.headerRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 6px 2px 4px;
+}
+
+/* Shared ghost Button laid out as the full-width card header row. */
+.headerToggle {
+  display: flex;
+  justify-content: flex-start;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: 32px;
+  gap: 8px;
+  padding: 4px 6px 4px 8px;
+  border-radius: var(--dsw-radius-md);
+  text-align: left;
+}
+
+.headerToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.headerToggle:focus-visible,
+.itemMain:focus-visible,
+.quickAction:focus-visible,
+.openAction:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.leadDot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-13);
+  font-weight: var(--dsw-font-ui-weight);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+
+.duration {
+  flex: none;
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.chevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+/* Shared outline Button tinted with the warning state. */
+.quickAction {
+  --dsh-button-outline-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 36%,
+    var(--dsw-alias-border-l1)
+  );
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  font: var(--dsw-font-xxs-12);
+  font-weight: var(--dsw-font-ui-weight);
+  white-space: nowrap;
+}
+
+.quickAction:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 18%, transparent);
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  padding: 4px;
+  gap: 2px;
+}
+
+.itemRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: var(--dsw-radius-md);
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.itemRow[data-active="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+}
+
+/* Shared ghost Button laid out as a full-width task row. */
+.itemMain {
+  display: flex;
+  justify-content: flex-start;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: 30px;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--dsw-radius-md);
+  text-align: left;
+}
+
+.itemMain:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.itemDot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.itemAvatar {
+  flex: none;
+}
+
+.itemTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-primary);
+}
+
+.itemTag {
+  flex: none;
+}
+
+/* Shared ghost Button sized as a square icon action. */
+.openAction {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.openAction:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (max-width: 640px) {
+  .headerRow {
+    padding: 2px 4px;
+  }
+
+  .itemMain {
+    gap: 6px;
+    padding: 6px;
+  }
+
+  .duration {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .headerToggle,
+  .itemMain {
+    min-height: 44px;
+  }
+
+  .quickAction {
+    min-height: 44px;
+    height: auto;
+    padding: 0 12px;
+  }
+
+  .openAction {
+    width: 44px;
+    height: 44px;
+  }
+}

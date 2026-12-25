@@ -239,6 +239,7 @@ export const groupRoomRemoteHostSchema = z.object({
   memberSidebarVisibility: z.boolean().optional(),
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
+  lightweightMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
   roomAvatar: z.boolean().optional(),
 });
@@ -259,6 +260,7 @@ const groupRoomObjectSchema = z
     leaderMemberId: groupMemberIdSchema.optional(),
     leaderSyncedDefaultMember: z.boolean().optional(),
     leaderClearedRosterVersion: positiveInteger.optional(),
+    lightweightMode: z.boolean().optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     relayHopLimit: maxAgentHopsSchema.optional(),
@@ -368,6 +370,8 @@ export const groupMessageSchema = z.object({
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
   visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
+  /** Members this message was routed to when posted; recorded only in lightweight rooms. */
+  recipientMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   source: z.literal("direct_turn").optional(),
   durationMs: nonnegativeInteger.optional(),
@@ -424,6 +428,7 @@ const roomEdits = {
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
   memoryMaxBytes: memoryMaxBytesSchema.optional(),
+  lightweightMode: z.boolean().optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({

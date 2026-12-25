@@ -346,7 +346,7 @@ fn current_status(data_dir: &Path) -> Result<ShortcutStatus, Box<dyn Error>> {
         let candidates = windows_shortcut_paths()?;
         let existing: Vec<PathBuf> = candidates
             .into_iter()
-            .filter(|path| path.is_file())
+            .filter(|path| windows_shortcut_has_target(path))
             .collect();
         Ok(ShortcutStatus {
             supported: true,
@@ -653,25 +653,96 @@ fn powershell_single_quote(value: &str) -> String {
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn normalize_windows_shortcut_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix[..3].eq_ignore_ascii_case(b"unc") && prefix[3] == b'\\')
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return rest.to_string();
+        }
+    }
+    text.into_owned()
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn build_windows_shortcut_script(
     shortcut_path: &Path,
     target_exe: &Path,
     working_dir: &Path,
 ) -> String {
+    let shortcut_path = normalize_windows_shortcut_path(shortcut_path);
+    let target_exe = normalize_windows_shortcut_path(target_exe);
+    let working_dir = normalize_windows_shortcut_path(working_dir);
+    let icon_location = format!("{target_exe},0");
     format!(
-        "$shell = New-Object -ComObject WScript.Shell; \
-         $shortcut = $shell.CreateShortcut({path}); \
-         $shortcut.TargetPath = {target}; \
-         $shortcut.Arguments = '--start-menu'; \
-         $shortcut.WorkingDirectory = {workdir}; \
-         $shortcut.IconLocation = {icon}; \
-         $shortcut.Description = 'CodexHost'; \
-         $shortcut.Save()",
-        path = powershell_single_quote(&shortcut_path.to_string_lossy()),
-        target = powershell_single_quote(&target_exe.to_string_lossy()),
-        workdir = powershell_single_quote(&working_dir.to_string_lossy()),
-        icon = powershell_single_quote(&format!("{},0", target_exe.to_string_lossy())),
+        "$ErrorActionPreference = 'Stop'; \
+         try {{ \
+             $shell = New-Object -ComObject WScript.Shell; \
+             $shortcut = $shell.CreateShortcut({path}); \
+             $shortcut.TargetPath = {target}; \
+             $shortcut.Arguments = '--start-menu'; \
+             $shortcut.WorkingDirectory = {workdir}; \
+             $shortcut.IconLocation = {icon}; \
+             $shortcut.Description = 'CodexHost'; \
+             if ([string]::IsNullOrWhiteSpace($shortcut.TargetPath)) {{ throw 'Shortcut TargetPath is empty' }}; \
+             $shortcut.Save() \
+         }} catch {{ \
+             [Console]::Error.WriteLine($_); \
+             exit 1 \
+         }}",
+        path = powershell_single_quote(&shortcut_path),
+        target = powershell_single_quote(&target_exe),
+        workdir = powershell_single_quote(&working_dir),
+        icon = powershell_single_quote(&icon_location),
     )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_shortcut_read_target_script(shortcut_path: &Path) -> String {
+    let shortcut_path = normalize_windows_shortcut_path(shortcut_path);
+    format!(
+        "$ErrorActionPreference = 'Stop'; \
+         try {{ \
+             [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+             $shell = New-Object -ComObject WScript.Shell; \
+             $shortcut = $shell.CreateShortcut({path}); \
+             [Console]::Out.Write($shortcut.TargetPath) \
+         }} catch {{ \
+             [Console]::Error.WriteLine($_); \
+             exit 1 \
+         }}",
+        path = powershell_single_quote(&shortcut_path),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn windows_shortcut_has_target(shortcut: &Path) -> bool {
+    if !shortcut.is_file() {
+        return false;
+    }
+    let script = build_windows_shortcut_read_target_script(shortcut);
+    let Ok(output) = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+        ])
+        .arg(&script)
+        .output()
+    else {
+        return false;
+    };
+    output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
 }
 
 #[cfg(target_os = "windows")]
@@ -700,7 +771,7 @@ pub(crate) fn leave_npm_platform_working_directory() {
 
 #[cfg(target_os = "windows")]
 fn install_shortcuts() -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let executable = env::current_exe()?.canonicalize()?;
+    let executable = codexhost_platform::node_entrypoint_path(&env::current_exe()?.canonicalize()?);
     let install_root = executable
         .parent()
         .and_then(Path::parent)
@@ -951,5 +1022,88 @@ mod tests {
         );
         assert!(script.contains(r"'C:\Users\O''Brien\Desktop\codexhost.lnk'"));
         assert!(script.contains("$shortcut.Arguments = '--start-menu'"));
+    }
+
+    #[test]
+    fn normalizes_windows_verbatim_shortcut_paths() {
+        for (input, expected) in [
+            (
+                r"\\?\C:\Users\alice\codexhost.exe",
+                r"C:\Users\alice\codexhost.exe",
+            ),
+            (
+                r"\\?\c:\Users\alice\codexhost.exe",
+                r"c:\Users\alice\codexhost.exe",
+            ),
+            (
+                r"\\?\UNC\server\share\codexhost.exe",
+                r"\\server\share\codexhost.exe",
+            ),
+            (
+                r"\\?\unc\server\share\codexhost.exe",
+                r"\\server\share\codexhost.exe",
+            ),
+            (
+                r"C:\Users\alice\codexhost.exe",
+                r"C:\Users\alice\codexhost.exe",
+            ),
+            (
+                r"\\server\share\codexhost.exe",
+                r"\\server\share\codexhost.exe",
+            ),
+            (
+                r"\\?\Volume{01234567}\codexhost.exe",
+                r"\\?\Volume{01234567}\codexhost.exe",
+            ),
+            (r"\\?\包", r"\\?\包"),
+        ] {
+            assert_eq!(normalize_windows_shortcut_path(Path::new(input)), expected);
+        }
+    }
+
+    #[test]
+    fn windows_shortcut_script_normalizes_verbatim_paths_and_fails_fast() {
+        let script = build_windows_shortcut_script(
+            Path::new(r"\\?\C:\Users\alice\Desktop\codexhost.lnk"),
+            Path::new(r"\\?\UNC\server\share\npm\codexhost.exe"),
+            Path::new(r"\\?\C:\Users\alice\AppData\Local\codexhost"),
+        );
+        assert!(script.starts_with("$ErrorActionPreference = 'Stop';"));
+        assert!(script.contains("try {"));
+        assert!(script.contains("catch { [Console]::Error.WriteLine($_); exit 1 }"));
+        assert!(script.contains(r"$shell.CreateShortcut('C:\Users\alice\Desktop\codexhost.lnk')"));
+        assert!(script.contains(r"$shortcut.TargetPath = '\\server\share\npm\codexhost.exe'"));
+        assert!(
+            script
+                .contains(r"$shortcut.WorkingDirectory = 'C:\Users\alice\AppData\Local\codexhost'")
+        );
+        assert!(script.contains(r"$shortcut.IconLocation = '\\server\share\npm\codexhost.exe,0'"));
+        assert!(!script.contains(r"\\?\"));
+        let check_pos = script
+            .find("if ([string]::IsNullOrWhiteSpace($shortcut.TargetPath))")
+            .expect("script must reject empty TargetPath");
+        let save_pos = script
+            .find("$shortcut.Save()")
+            .expect("script must save shortcut");
+        assert!(check_pos < save_pos);
+    }
+
+    #[test]
+    fn windows_shortcut_read_target_script_normalizes_path_and_fails_fast() {
+        let script = build_windows_shortcut_read_target_script(Path::new(
+            r"\\?\UNC\server\share\O'Brien\Desktop\codexhost.lnk",
+        ));
+        assert!(script.starts_with("$ErrorActionPreference = 'Stop';"));
+        assert!(
+            script.contains("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);")
+        );
+        assert!(
+            script.contains(
+                r"$shell.CreateShortcut('\\server\share\O''Brien\Desktop\codexhost.lnk')"
+            )
+        );
+        assert!(script.contains("[Console]::Out.Write($shortcut.TargetPath)"));
+        assert!(script.contains("catch { [Console]::Error.WriteLine($_); exit 1 }"));
+        assert!(!script.contains(r"\\?\"));
     }
 }

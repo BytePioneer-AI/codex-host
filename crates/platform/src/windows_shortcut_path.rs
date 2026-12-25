@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// Returns true when `path` is or sits inside an `@codexhost/cli-*` npm platform package directory.
@@ -45,8 +46,27 @@ pub fn windows_shortcut_working_directory(
     }
 }
 
+fn strip_windows_verbatim_prefix(path: &str) -> Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix[..3].eq_ignore_ascii_case(b"unc") && prefix[3] == b'\\')
+        {
+            return Cow::Owned(format!(r"\\{}", &rest[4..]));
+        }
+        if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return Cow::Borrowed(rest);
+        }
+    }
+    Cow::Borrowed(path)
+}
+
 fn normalize_windows_dir(path: &Path) -> String {
     let normalized = path.to_string_lossy().replace('/', "\\");
+    let normalized = strip_windows_verbatim_prefix(&normalized);
     let trimmed = normalized.trim_end_matches('\\');
     if trimmed.is_empty() && !normalized.is_empty() {
         "\\".to_owned()
@@ -143,6 +163,22 @@ mod tests {
         assert!(windows_working_directory_matches(
             Path::new(r"c:/users/alice/appdata/local/codexhost\"),
             stable
+        ));
+        assert!(windows_working_directory_matches(
+            Path::new(r"\\?\C:\Users\alice\AppData\Local\codexhost\"),
+            stable
+        ));
+        assert!(windows_working_directory_matches(
+            Path::new(r"\\?\UNC\Server\Share\codexhost\"),
+            Path::new(r"\\server\share\codexhost")
+        ));
+        assert!(windows_working_directory_matches(
+            Path::new(r"\\?\unc\server\share\codexhost"),
+            Path::new(r"\\server\share\codexhost\")
+        ));
+        assert!(windows_working_directory_matches(
+            Path::new(r"\\?\C:\"),
+            Path::new(r"c:/")
         ));
         assert!(windows_working_directory_matches(
             Path::new(r"C:\"),

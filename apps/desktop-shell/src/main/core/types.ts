@@ -81,6 +81,7 @@ export interface PreloadBootstrapConfig {
   loading: string;
   isWindows: boolean;
   isMacos: boolean;
+  isMainWindow?: boolean;
   supportsNativeDownloads: boolean;
   supportsSidebarBrowser: boolean;
   sidebarBrowserVersion: number;

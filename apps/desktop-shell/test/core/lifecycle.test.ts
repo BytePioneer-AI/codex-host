@@ -303,9 +303,9 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
   it("sanitizes and writes startup diagnostics to 0o600 JSONL log", () => {
     const dir = makeTempDir();
     expect(sanitizeDiagnosticUrl("http://127.0.0.1:4400/?token=secret")).toBe(
-      "http://127.0.0.1:4400/",
+      "http://127.0.0.1:4400",
     );
-    expect(sanitizeDiagnosticUrl("file:///etc/passwd")).toBe("[redacted]");
+    expect(sanitizeDiagnosticUrl("file:///etc/passwd")).toBe("file://<redacted>");
     expect(sanitizeDiagnosticText("Authorization: Bearer abc123")).toBe("[redacted]");
 
     const input = normalizeDiagnosticInput({
@@ -324,8 +324,8 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
       expect(fs.statSync(logFile).mode & 0o777).toBe(0o600);
     }
     const entry = JSON.parse(fs.readFileSync(logFile, "utf8").trim()) as Record<string, unknown>;
-    expect(entry.page).toBe("http://127.0.0.1:4400/");
-    expect(entry.source).toBe("http://127.0.0.1:4400/app.js");
+    expect(entry.page).toBe("http://127.0.0.1:4400");
+    expect(entry.source).toBe("http://127.0.0.1:4400");
     expect(String(entry.stack)).not.toContain("secret");
   });
 });

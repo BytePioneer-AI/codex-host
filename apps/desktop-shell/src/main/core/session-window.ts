@@ -3,13 +3,28 @@ import { BrowserWindow, app, shell } from "electron";
 import { MACOS_TRAFFIC_LIGHT_POSITION, MAX_SESSION_WINDOWS } from "../../shared/contracts.js";
 import { attachNativeContextMenu } from "./context-menu.js";
 import {
+  CRASH_RETRY_SENTINEL_URL,
+  CrashCircuitBreaker,
+  buildCrashRecoveryHtmlDataUrl,
+  isAbortedLoadError,
+  normalizeRenderProcessGoneDetails,
+  safeGetOsProcessId,
+} from "./recovery.js";
+import {
   allowNavigation,
   applyHostRoute,
   classifyNewWindow,
+  isLiveWebDocument,
   isSameWebOrigin,
   registerManagedSessionPermissions,
   validHostRoute,
 } from "./security.js";
+import {
+  logRecoveryNavigationError,
+  sanitizeDiagnosticToken,
+  sanitizeDiagnosticUrl,
+  type RenderProcessGoneDiagnosticInput,
+} from "./startup-log.js";
 
 export const SESSION_WINDOW_PREFIX = "session-";
 
@@ -40,15 +55,51 @@ export function buildSessionWindowUrl(baseUrl: string, route: string): string {
   return applyHostRoute(baseUrl, route);
 }
 
+export function isValidSessionRecoveryUrl(
+  candidateUrl: string | null | undefined,
+  homeLogin: string | null,
+  originUrl: string,
+): boolean {
+  if (!candidateUrl) {
+    return false;
+  }
+  return (
+    allowNavigation({ kind: "web" }, homeLogin, originUrl, null, candidateUrl) === "web" &&
+    isLiveWebDocument(candidateUrl, originUrl)
+  );
+}
+
+function safeWebContentsUrl(wc: { getURL?: () => string; isDestroyed?: () => boolean }): string {
+  try {
+    if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) {
+      return "";
+    }
+    return typeof wc.getURL === "function" ? wc.getURL() || "" : "";
+  } catch {
+    return "";
+  }
+}
+
 export interface ManagedSessionWindow {
   readonly label: string;
   readonly window: BrowserWindow;
   readonly originUrl: string;
 }
 
+interface InternalManagedSessionWindow extends ManagedSessionWindow {
+  readonly targetUrl: string;
+  readonly breaker: CrashCircuitBreaker;
+  lastSafeUrl: string;
+  lastKnownPid: number | null;
+  lastCrashReason: string;
+  closing: boolean;
+  trippedErrorPageActive: boolean;
+  navigationGeneration: number;
+}
+
 export class SessionWindowManager {
-  private readonly byLabel = new Map<string, ManagedSessionWindow>();
-  private readonly byWebContentsId = new Map<number, ManagedSessionWindow>();
+  private readonly byLabel = new Map<string, InternalManagedSessionWindow>();
+  private readonly byWebContentsId = new Map<number, InternalManagedSessionWindow>();
   private nextId = 1;
 
   constructor(
@@ -63,6 +114,8 @@ export class SessionWindowManager {
       onShortcutRelease: (label: string) => void;
       onWindowOpened?: (label: string) => void;
       onWindowClosed?: (label: string) => void;
+      onRenderProcessGone?: (event: RenderProcessGoneDiagnosticInput) => void;
+      now?: () => number;
     },
   ) {}
 
@@ -77,6 +130,21 @@ export class SessionWindowManager {
       }
     }
     return false;
+  }
+
+  getRendererPids(): number[] {
+    const pids = new Set<number>();
+    for (const entry of this.byLabel.values()) {
+      if (entry.closing || entry.window.isDestroyed()) {
+        continue;
+      }
+      const pid = safeGetOsProcessId(entry.window.webContents);
+      if (pid !== null) {
+        entry.lastKnownPid = pid;
+        pids.add(pid);
+      }
+    }
+    return [...pids];
   }
 
   getByWebContentsId(webContentsId: number): ManagedSessionWindow | null {
@@ -140,13 +208,113 @@ export class SessionWindowManager {
     wc.setUserAgent(this.options.userAgent);
     wc.setZoomFactor(this.options.getZoomFactor());
 
-    const entry: ManagedSessionWindow = {
+    const entry: InternalManagedSessionWindow = {
       label,
       window: win,
       originUrl: baseUrl,
+      targetUrl,
+      breaker: new CrashCircuitBreaker(),
+      lastSafeUrl: targetUrl,
+      lastKnownPid: safeGetOsProcessId(wc),
+      lastCrashReason: "crashed",
+      closing: false,
+      trippedErrorPageActive: false,
+      navigationGeneration: 0,
     };
     this.byLabel.set(label, entry);
     this.byWebContentsId.set(wc.id, entry);
+
+    const resolveRecoveryUrl = (): string | null => {
+      const homeLogin = this.options.getHomeLogin();
+      if (isValidSessionRecoveryUrl(entry.lastSafeUrl, homeLogin, entry.originUrl)) {
+        return entry.lastSafeUrl;
+      }
+      if (isValidSessionRecoveryUrl(entry.targetUrl, homeLogin, entry.originUrl)) {
+        return entry.targetUrl;
+      }
+      return null;
+    };
+
+    const loadErrorPage = (reason: string, locale: string, allowRetry: boolean): void => {
+      if (entry.closing || win.isDestroyed()) {
+        return;
+      }
+      const generation = ++entry.navigationGeneration;
+      entry.lastCrashReason = reason;
+      entry.trippedErrorPageActive = true;
+      const errorUrl = buildCrashRecoveryHtmlDataUrl({
+        windowKind: "session",
+        reason,
+        locale,
+        allowRetry,
+      });
+      void win.loadURL(errorUrl).catch((error) => {
+        if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+          return;
+        }
+        if (generation !== entry.navigationGeneration) {
+          return;
+        }
+        logRecoveryNavigationError({
+          windowType: "session",
+          action: "load-error-page",
+          error,
+          url: errorUrl,
+        });
+      });
+    };
+
+    const navigateRecoveryTarget = (
+      recoveryUrl: string,
+      action: "initial-load" | "auto-recover" | "retry",
+      reason: string,
+    ): void => {
+      if (entry.closing || win.isDestroyed()) {
+        return;
+      }
+      const generation = ++entry.navigationGeneration;
+      const locale = this.options.getLocale?.() ?? app.getLocale() ?? "en";
+      void win.loadURL(recoveryUrl).catch((error) => {
+        if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+          return;
+        }
+        logRecoveryNavigationError({
+          windowType: "session",
+          action,
+          error,
+          url: recoveryUrl,
+        });
+        if (generation !== entry.navigationGeneration) {
+          return;
+        }
+        loadErrorPage(reason, locale, resolveRecoveryUrl() !== null);
+      });
+    };
+
+    const reportCrashDiagnostic = (
+      reason: string,
+      exitCode: number,
+      pid: number | null,
+      rawUrl: string,
+      action: string,
+    ): void => {
+      const diagnostic: RenderProcessGoneDiagnosticInput = {
+        windowKind: "session",
+        windowLabel: label,
+        reason,
+        exitCode,
+        pid,
+        url: rawUrl,
+        action,
+      };
+      if (this.options.onRenderProcessGone) {
+        this.options.onRenderProcessGone(diagnostic);
+      } else {
+        console.error(
+          `CodexHost: session window ${sanitizeDiagnosticToken(label)} render-process-gone (reason=${sanitizeDiagnosticToken(reason)}, exitCode=${exitCode}, pid=${pid ?? "unknown"}, action=${sanitizeDiagnosticToken(action)}, url=${sanitizeDiagnosticUrl(rawUrl)})`,
+        );
+      }
+    };
 
     const disposePermissions = registerManagedSessionPermissions(wc.session, wc.id, () => ({
       page: { kind: "web" },
@@ -160,6 +328,24 @@ export class SessionWindowManager {
     });
 
     wc.on("will-navigate", (event, navUrl) => {
+      if (
+        entry.trippedErrorPageActive &&
+        navUrl === CRASH_RETRY_SENTINEL_URL &&
+        safeWebContentsUrl(wc).startsWith("data:text/html")
+      ) {
+        event.preventDefault();
+        if (entry.closing || win.isDestroyed()) {
+          return;
+        }
+        const recoveryUrl = resolveRecoveryUrl();
+        if (recoveryUrl) {
+          entry.breaker.reset();
+          entry.trippedErrorPageActive = false;
+          navigateRecoveryTarget(recoveryUrl, "retry", entry.lastCrashReason);
+        }
+        return;
+      }
+
       const decision = allowNavigation(
         { kind: "web" },
         this.options.getHomeLogin(),
@@ -168,6 +354,7 @@ export class SessionWindowManager {
         navUrl,
       );
       if (decision === "web" || decision === "web_preview_resource") {
+        entry.navigationGeneration += 1;
         this.options.onShortcutRelease(label);
         return;
       }
@@ -211,24 +398,111 @@ export class SessionWindowManager {
       }
       if (action === "main_web") {
         if (!win.isDestroyed()) {
-          void win.loadURL(url);
+          entry.navigationGeneration += 1;
+          void win.loadURL(url).catch((error) => {
+            if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+              return;
+            }
+            logRecoveryNavigationError({
+              windowType: "session",
+              action: "window-open-navigate",
+              error,
+              url,
+            });
+          });
         }
         return { action: "deny" };
       }
       return { action: "deny" };
     });
 
+    wc.on("did-start-navigation", () => {
+      entry.lastKnownPid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+    });
+
+    wc.on("did-navigate", (_event, navUrl) => {
+      entry.lastKnownPid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+      if (isValidSessionRecoveryUrl(navUrl, this.options.getHomeLogin(), entry.originUrl)) {
+        entry.lastSafeUrl = navUrl;
+        entry.trippedErrorPageActive = false;
+        entry.navigationGeneration += 1;
+      }
+    });
+
     wc.on("did-finish-load", () => {
+      entry.lastKnownPid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
       if (!win.isDestroyed()) {
         wc.setZoomFactor(this.options.getZoomFactor());
       }
+    });
+
+    wc.on("render-process-gone", (_event, details) => {
+      const pid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+      const info = normalizeRenderProcessGoneDetails(details, pid);
+      const currentUrl = safeWebContentsUrl(wc);
+      const diagUrl = currentUrl || entry.lastSafeUrl;
+
+      if (entry.closing || win.isDestroyed() || this.byLabel.get(label) !== entry) {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "ignored-closed");
+        return;
+      }
+      if (info.reason === "clean-exit") {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "ignored-clean-exit");
+        return;
+      }
+
+      const locale = this.options.getLocale?.() ?? app.getLocale() ?? "en";
+      entry.lastCrashReason = info.reason;
+      const decision = entry.breaker.recordCrash((this.options.now ?? Date.now)(), {
+        reason: info.reason,
+        locale,
+      });
+
+      if (decision.type === "ignore") {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "ignored-tripped");
+        return;
+      }
+
+      const recoveryUrl = resolveRecoveryUrl();
+      if (decision.type === "trip") {
+        reportCrashDiagnostic(
+          info.reason,
+          info.exitCode,
+          info.pid,
+          diagUrl,
+          "trip-circuit-breaker",
+        );
+        loadErrorPage(info.reason, locale, recoveryUrl !== null);
+        return;
+      }
+
+      const homeLogin = this.options.getHomeLogin();
+      if (currentUrl && isValidSessionRecoveryUrl(currentUrl, homeLogin, entry.originUrl)) {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "reload");
+        navigateRecoveryTarget(currentUrl, "auto-recover", info.reason);
+        return;
+      }
+
+      if (recoveryUrl) {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "navigate-recovery");
+        navigateRecoveryTarget(recoveryUrl, "auto-recover", info.reason);
+        return;
+      }
+
+      reportCrashDiagnostic(info.reason, info.exitCode, info.pid, diagUrl, "blocked-invalid-url");
+      loadErrorPage(info.reason, locale, false);
     });
 
     win.on("blur", () => {
       this.options.onShortcutRelease(label);
     });
 
+    win.on("close", () => {
+      entry.closing = true;
+    });
+
     win.on("closed", () => {
+      entry.closing = true;
       disposePermissions();
       disposeContextMenu();
       this.byLabel.delete(label);
@@ -238,14 +512,13 @@ export class SessionWindowManager {
     });
 
     this.options.onWindowOpened?.(label);
-    void win.loadURL(targetUrl).catch((error) => {
-      console.error("CodexHost: could not load session window URL:", error);
-    });
+    navigateRecoveryTarget(targetUrl, "initial-load", "load-failed");
     return label;
   }
 
   closeAll(): void {
     for (const entry of [...this.byLabel.values()]) {
+      entry.closing = true;
       if (!entry.window.isDestroyed()) {
         entry.window.destroy();
       }

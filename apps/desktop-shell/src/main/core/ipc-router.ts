@@ -63,6 +63,7 @@ export interface ShellIpcHandlers {
   ): void;
   hostSwitchReturnHome(): void;
   startupDiagnosticReport(diagnostic: unknown): void;
+  memoryDiagnosticReport(caller: IpcCallerInfo, sample: unknown): void;
   windowSetMemoryDraft(active: boolean): void;
   notificationTakeClick(): unknown;
   notificationGetState(): Promise<unknown>;
@@ -207,6 +208,8 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.hostSwitchReturnHome();
       case "startup_diagnostic_report":
         return handlers.startupDiagnosticReport(args.diagnostic);
+      case "memory_diagnostic_report":
+        return handlers.memoryDiagnosticReport(caller, args.sample);
       case "window_set_memory_draft":
         return handlers.windowSetMemoryDraft(Boolean(args.active));
       case "notification_take_click":

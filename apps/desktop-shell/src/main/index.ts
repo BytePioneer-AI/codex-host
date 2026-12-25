@@ -1,3 +1,5 @@
+import { app } from "electron";
+
 import { ShellApplication } from "./core/app.js";
 import type {
   ExtensionWindowManagerFactory,
@@ -66,7 +68,12 @@ export async function startDesktopShell(
     ...options,
     nativeCapabilities: options.nativeCapabilities ?? createDefaultNativeCapabilities(),
     extensionWindowManager:
-      options.extensionWindowManager ?? (() => createExtensionWindowManager()),
+      options.extensionWindowManager ??
+      ((host) =>
+        createExtensionWindowManager({
+          dataDir: host.dataDir,
+          getLocale: () => app.getLocale?.() || "en",
+        })),
   });
   await application.start();
   return application;

@@ -1,4 +1,9 @@
-import { SHELL_IPC_COMMANDS, type ShellIpcCommand } from "../shared/contracts.js";
+import {
+  IPC_MEMORY_DIAG_REQUEST,
+  MEMORY_DIAG_SAMPLE_INTERVAL_MS,
+  SHELL_IPC_COMMANDS,
+  type ShellIpcCommand,
+} from "../shared/contracts.js";
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
 import {
   buildMainWorldBootstrapScript,
@@ -13,9 +18,19 @@ const MAX_DROPPED_FOLDER_PATH_UNITS = 4096;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
-const ALLOWED_COMMANDS = new Set<string>(SHELL_IPC_COMMANDS);
+/** Commands restricted strictly to the isolated preload context (never exposed to Main World). */
+const PRELOAD_ONLY_COMMANDS = new Set<string>(["memory_diagnostic_report"]);
+const ALLOWED_COMMANDS = new Set<string>(
+  SHELL_IPC_COMMANDS.filter((command) => !PRELOAD_ONLY_COMMANDS.has(command)),
+);
 
 export type PreloadPageKind = "embedded" | "main-web" | null;
+
+export interface ProcessMemoryInfoLike {
+  readonly private?: unknown;
+  readonly residentSet?: unknown;
+  readonly shared?: unknown;
+}
 
 export interface MainPreloadElectronDeps {
   contextBridge: {
@@ -32,6 +47,9 @@ export interface MainPreloadElectronDeps {
   webUtils: {
     getPathForFile(file: File): string;
   };
+  getProcessMemoryInfo?: () => Promise<ProcessMemoryInfoLike>;
+  now?: () => number;
+  memorySampleMinIntervalMs?: number;
 }
 
 export interface MainPreloadLocationLike {
@@ -168,6 +186,110 @@ function createEmbeddedShellBridge(invoke: PreloadBridgeTransport["invoke"]) {
   });
 }
 
+function normalizeOriginStrict(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username !== "" ||
+      parsed.password !== ""
+    ) {
+      return null;
+    }
+    return parsed.origin && parsed.origin !== "null" ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function registerTrustedRendererMemorySampler(
+  deps: MainPreloadElectronDeps,
+  targetWindow: MainPreloadWindowLike,
+  config: PreloadBootstrapConfig,
+): void {
+  if (!config.isMacos || config.isMainWindow === false) {
+    return;
+  }
+  const getProcessMemoryInfo = deps.getProcessMemoryInfo;
+  if (typeof getProcessMemoryInfo !== "function") {
+    return;
+  }
+
+  const currentOrigin = normalizeOriginStrict(
+    `${targetWindow.location.protocol}//${targetWindow.location.host}`,
+  );
+  let trustedHomeOrigin = normalizeOriginStrict(config.homeOrigin);
+  const now = deps.now ?? Date.now;
+  const minIntervalMs =
+    typeof deps.memorySampleMinIntervalMs === "number" &&
+    Number.isFinite(deps.memorySampleMinIntervalMs) &&
+    deps.memorySampleMinIntervalMs > 0
+      ? deps.memorySampleMinIntervalMs
+      : MEMORY_DIAG_SAMPLE_INTERVAL_MS;
+  const minReportGapMs = Math.max(1, Math.floor(minIntervalMs * 0.8));
+  let lastReportedMs: number | null = null;
+  let inFlight = false;
+
+  deps.ipcRenderer.on(SHELL_EVENT_CHANNEL, (_event, payload: unknown) => {
+    if (
+      payload &&
+      typeof payload === "object" &&
+      (payload as { type?: unknown }).type === "home-origin"
+    ) {
+      trustedHomeOrigin = normalizeOriginStrict(
+        typeof (payload as { origin?: unknown }).origin === "string"
+          ? (payload as { origin: string }).origin
+          : null,
+      );
+    }
+  });
+
+  deps.ipcRenderer.on(IPC_MEMORY_DIAG_REQUEST, () => {
+    if (inFlight || currentOrigin === null || trustedHomeOrigin !== currentOrigin) {
+      return;
+    }
+    const nowMs = now();
+    if (lastReportedMs !== null && nowMs - lastReportedMs < minReportGapMs) {
+      return;
+    }
+    inFlight = true;
+    void (async () => {
+      try {
+        const info = await getProcessMemoryInfo();
+        if (!info || typeof info !== "object") {
+          return;
+        }
+        const privateKiB = info.private;
+        if (typeof privateKiB !== "number" || !Number.isFinite(privateKiB) || privateKiB < 0) {
+          return;
+        }
+        const sample: Record<string, number> = {
+          private: Math.round(privateKiB),
+        };
+        if (
+          typeof info.residentSet === "number" &&
+          Number.isFinite(info.residentSet) &&
+          info.residentSet >= 0
+        ) {
+          sample.residentSet = Math.round(info.residentSet);
+        }
+        if (typeof info.shared === "number" && Number.isFinite(info.shared) && info.shared >= 0) {
+          sample.shared = Math.round(info.shared);
+        }
+        lastReportedMs = now();
+        await deps.ipcRenderer.invoke(`${IPC_CMD_PREFIX}memory_diagnostic_report`, { sample });
+      } catch {
+        // Strictly read-only best-effort diagnostic sampling; never disturb the renderer.
+      } finally {
+        inFlight = false;
+      }
+    })();
+  });
+}
+
 export function bootstrapPreload(
   deps: MainPreloadElectronDeps,
   targetWindow: MainPreloadWindowLike,
@@ -187,6 +309,10 @@ export function bootstrapPreload(
   }
 
   const transport = createIsolatedTransport(deps);
+
+  if (pageKind === "main-web") {
+    registerTrustedRendererMemorySampler(deps, targetWindow, config);
+  }
 
   // Embedded pages (`loading.html` / `onboarding.html`) read `window.__codexhostShell`
   // synchronously from their `<script>` tags before `webFrame.executeJavaScript` settles.
@@ -229,12 +355,19 @@ if (typeof window !== "undefined" && typeof require === "function") {
       electron?.webFrame &&
       electron?.webUtils
     ) {
+      const proc =
+        typeof process !== "undefined"
+          ? (process as { getProcessMemoryInfo?: () => Promise<ProcessMemoryInfoLike> })
+          : null;
       bootstrapPreload(
         {
           contextBridge: electron.contextBridge,
           ipcRenderer: electron.ipcRenderer,
           webFrame: electron.webFrame,
           webUtils: electron.webUtils,
+          ...(typeof proc?.getProcessMemoryInfo === "function"
+            ? { getProcessMemoryInfo: () => proc.getProcessMemoryInfo!() }
+            : {}),
         },
         window,
       );

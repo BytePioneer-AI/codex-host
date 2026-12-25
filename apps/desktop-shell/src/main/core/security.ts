@@ -88,6 +88,7 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   window_set_memory_draft: HOME_WEB_MAIN_ONLY,
   resolve_host_route_dispatch: HOME_WEB_MAIN_ONLY,
   startup_diagnostic_report: HOME_WEB_MAIN_ONLY,
+  memory_diagnostic_report: HOME_WEB_MAIN_ONLY,
   notification_take_click: HOME_WEB_MAIN_ONLY,
   notification_get_state: HOME_WEB_MAIN_ONLY,
   notification_request_permission: HOME_WEB_MAIN_ONLY,

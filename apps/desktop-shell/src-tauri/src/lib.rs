@@ -21,6 +21,7 @@ mod sidebar_webview;
 mod startup_log;
 mod system_fonts;
 mod tray;
+mod user_agent;
 mod visibility;
 mod web_content_recovery;
 mod window_state;
@@ -59,6 +60,8 @@ use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden_
 use web_content_recovery::RecoveryAction;
 use web_content_recovery::WebContentRecovery;
 use zoom::{ZoomController, ZoomState, percent_to_scale};
+
+pub(crate) use user_agent::desktop_shell_user_agent;
 
 pub(crate) const MAIN: &str = "main";
 
@@ -779,30 +782,6 @@ pub(crate) fn return_to_home(app: &AppHandle) {
         begin_web(app, true);
     }
     set_visible(app, true);
-}
-
-pub(crate) fn desktop_shell_user_agent() -> String {
-    let base = if cfg!(target_os = "macos") {
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
-    } else if cfg!(target_os = "windows") {
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)"
-    } else {
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"
-    };
-    // ProseMirror detects Chromium from the UA to handle IME composition in WebView2.
-    #[cfg(target_os = "windows")]
-    let base = {
-        let mut ua = base.to_owned();
-        match tauri::webview_version() {
-            Ok(version) => {
-                let major = version.split('.').next().unwrap_or_default();
-                ua.push_str(&format!(" Chrome/{major}.0.0.0 Safari/537.36"));
-            }
-            Err(error) => eprintln!("CodexHost: could not read WebView2 version: {error}"),
-        }
-        ua
-    };
-    format!("{base} CodexHostShell/{}", env!("CARGO_PKG_VERSION"))
 }
 
 fn random_home_origin_nonce() -> String {
@@ -3114,8 +3093,8 @@ mod tests {
 
     use super::{
         Navigation, ONBOARDING, Page, Status, allow_navigation, authorize_active_web_command,
-        authorize_web_command, authorize_window_chrome_command, desktop_shell_user_agent, embedded,
-        main_page_recovery_url, parse_window_theme, permission_response,
+        authorize_web_command, authorize_window_chrome_command, embedded, main_page_recovery_url,
+        parse_window_theme, permission_response,
     };
     use crate::navigation::LOADING;
 
@@ -3340,23 +3319,6 @@ mod tests {
             include_str!("../build.rs").contains("\"resolve_host_route_dispatch\""),
             "resolve_host_route_dispatch must be listed for the generated permission"
         );
-    }
-
-    #[test]
-    fn desktop_shell_user_agent_keeps_platform_and_shell_token() {
-        let ua = desktop_shell_user_agent();
-        assert!(ua.contains(&format!("CodexHostShell/{}", env!("CARGO_PKG_VERSION"))));
-        #[cfg(target_os = "macos")]
-        assert!(ua.contains("Macintosh"));
-        #[cfg(target_os = "windows")]
-        {
-            assert!(ua.contains("Windows NT"));
-            let version = tauri::webview_version().expect("WebView2 runtime");
-            let major = version.split('.').next().unwrap().parse::<u32>().unwrap();
-            assert!(ua.contains(&format!(" Chrome/{major}.0.0.0 Safari/537.36 ")));
-        }
-        #[cfg(target_os = "linux")]
-        assert!(ua.contains("Linux"));
     }
 
     #[test]

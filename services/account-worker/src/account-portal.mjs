@@ -538,20 +538,20 @@ export function renderAccountPortalPage({
   <style>
     :root {
       color-scheme: light dark;
-      --canvas-bg: #f6f8f9;
+      --canvas-bg: #f7f7f5;
       --surface: #ffffff;
-      --surface-subtle: #f3f6f8;
-      --topbar-bg: rgba(255, 255, 255, 0.82);
-      --topbar-border: rgba(17, 24, 39, 0.08);
-      --ink-primary: #11161c;
-      --ink-secondary: #525e6d;
-      --ink-muted: #7a8696;
-      --line: #e4e9ee;
-      --line-strong: rgba(17, 22, 28, 0.14);
-      --accent: #1f5c63;
-      --accent-soft: rgba(31, 92, 99, 0.09);
-      --btn-primary-bg: #14191f;
-      --btn-primary-hover: #252d37;
+      --surface-subtle: #f1f0ec;
+      --topbar-bg: rgba(255, 255, 255, 0.9);
+      --topbar-border: #e6e5e0;
+      --ink-primary: #141413;
+      --ink-secondary: #595853;
+      --ink-muted: #8a8881;
+      --line: #e6e5e0;
+      --line-strong: rgba(20, 20, 19, 0.14);
+      --accent: #1d6b5c;
+      --accent-soft: rgba(29, 107, 92, 0.09);
+      --btn-primary-bg: #141413;
+      --btn-primary-hover: #2c2c2a;
       --btn-primary-ink: #ffffff;
       --success: #16794c;
       --success-soft: rgba(22, 121, 76, 0.1);
@@ -560,28 +560,26 @@ export function renderAccountPortalPage({
       --danger-hover: #ae2b37;
       --danger-soft: rgba(198, 54, 67, 0.08);
       --danger-border: rgba(198, 54, 67, 0.24);
-      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035), 0 6px 20px -14px rgba(15, 23, 42, 0.08);
-      --sky-img: url("${ASSETS.artDay}");
-      --sky-fade: linear-gradient(180deg, rgba(246, 248, 249, 0.08) 0%, rgba(246, 248, 249, 0.56) 54%, #f6f8f9 100%);
+      --shadow-card: 0 1px 2px rgba(20, 20, 19, 0.03);
     }
 
     @media (prefers-color-scheme: dark) {
       :root {
-        --canvas-bg: #0c1015;
-        --surface: #131921;
-        --surface-subtle: #19212c;
-        --topbar-bg: rgba(12, 16, 21, 0.78);
-        --topbar-border: rgba(255, 255, 255, 0.08);
-        --ink-primary: #eef2f6;
-        --ink-secondary: #929fae;
-        --ink-muted: #687586;
-        --line: #1f2834;
-        --line-strong: rgba(255, 255, 255, 0.14);
-        --accent: #5ac4b4;
-        --accent-soft: rgba(90, 196, 180, 0.12);
-        --btn-primary-bg: #eef2f6;
-        --btn-primary-hover: #dce3ec;
-        --btn-primary-ink: #0c1015;
+        --canvas-bg: #0a0a0b;
+        --surface: #121214;
+        --surface-subtle: #1a1a1d;
+        --topbar-bg: rgba(10, 10, 11, 0.88);
+        --topbar-border: #202024;
+        --ink-primary: #f2f2f3;
+        --ink-secondary: #9898a0;
+        --ink-muted: #686870;
+        --line: #222226;
+        --line-strong: rgba(255, 255, 255, 0.13);
+        --accent: #4ec4a8;
+        --accent-soft: rgba(78, 196, 168, 0.12);
+        --btn-primary-bg: #f2f2f3;
+        --btn-primary-hover: #dcdce0;
+        --btn-primary-ink: #0a0a0b;
         --success: #46c486;
         --success-soft: rgba(70, 196, 134, 0.13);
         --success-border: rgba(70, 196, 134, 0.28);
@@ -589,9 +587,7 @@ export function renderAccountPortalPage({
         --danger-hover: #dc5863;
         --danger-soft: rgba(240, 109, 119, 0.12);
         --danger-border: rgba(240, 109, 119, 0.28);
-        --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.26);
-        --sky-img: url("${ASSETS.artNight}");
-        --sky-fade: linear-gradient(180deg, rgba(12, 16, 21, 0.12) 0%, rgba(12, 16, 21, 0.62) 56%, #0c1015 100%);
+        --shadow-card: none;
       }
     }
 
@@ -606,24 +602,6 @@ export function renderAccountPortalPage({
       -webkit-font-smoothing: antialiased;
       line-height: 1.5;
       overflow-x: hidden;
-    }
-
-    /* Atmospheric skyline strip matching /login Nordic Cove painting */
-    .skyline {
-      position: relative;
-      height: 192px;
-      width: 100%;
-      background-image: var(--sky-img);
-      background-size: cover;
-      background-position: 78% 46%;
-      background-repeat: no-repeat;
-    }
-    .skyline::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background: var(--sky-fade);
-      pointer-events: none;
     }
 
     /* Minimal translucent topbar */
@@ -711,44 +689,44 @@ export function renderAccountPortalPage({
     .shell {
       position: relative;
       z-index: 2;
-      max-width: 1120px;
-      margin: -110px auto 0;
-      padding: 0 24px 64px;
+      max-width: 1080px;
+      margin: 36px auto 0;
+      padding: 0 24px 72px;
       display: grid;
-      grid-template-columns: 232px minmax(0, 1fr);
-      gap: 28px;
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 36px;
       align-items: start;
     }
 
-    /* Left sidebar */
+    /* Frameless left navigation rail */
     .sidebar {
       position: sticky;
-      top: 74px;
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 18px 14px 14px;
-      box-shadow: var(--shadow-card);
+      top: 84px;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      padding: 4px 0;
+      box-shadow: none;
     }
     .identity {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      padding: 4px 6px 16px;
+      padding: 0 8px 18px;
       border-bottom: 1px solid var(--line);
-      margin-bottom: 10px;
+      margin-bottom: 12px;
     }
     .avatar {
-      width: 48px;
-      height: 48px;
-      border-radius: 999px;
+      width: 44px;
+      height: 44px;
+      border-radius: 11px;
       overflow: hidden;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      background: linear-gradient(135deg, #245d63, #173d42);
-      color: #ffffff;
-      font-size: 16px;
+      background: var(--surface-subtle);
+      color: var(--ink-primary);
+      font-size: 15px;
       font-weight: 650;
       margin-bottom: 12px;
       border: 1px solid var(--line);
@@ -890,15 +868,23 @@ export function renderAccountPortalPage({
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-    }
-    .kpi-card {
+      gap: 0;
       background: var(--surface);
       border: 1px solid var(--line);
-      border-radius: 13px;
-      padding: 18px 20px;
+      border-radius: 12px;
       box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+    .kpi-card {
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      padding: 18px 22px;
+      box-shadow: none;
       min-width: 0;
+    }
+    .kpi-card + .kpi-card {
+      border-left: 1px solid var(--line);
     }
     .kpi-label {
       font-size: 12.5px;
@@ -1262,18 +1248,18 @@ export function renderAccountPortalPage({
     }
 
     @media (max-width: 860px) {
-      .skyline { height: 120px; }
       .topbar-inner { padding: 0 14px; }
       .top-link-ext { display: none; }
       .shell {
         grid-template-columns: 1fr;
-        margin-top: -64px;
+        margin-top: 20px;
         padding: 0 14px 44px;
-        gap: 16px;
+        gap: 18px;
       }
       .sidebar {
         position: static;
-        padding: 14px;
+        padding: 0 0 14px;
+        border-bottom: 1px solid var(--line);
       }
       .identity {
         flex-direction: row;
@@ -1291,7 +1277,8 @@ export function renderAccountPortalPage({
       }
       .side-link { white-space: nowrap; padding: 7px 10px; font-size: 13px; }
       .nav-divider, .side-foot { display: none; }
-      .kpi-grid { grid-template-columns: 1fr; gap: 10px; }
+      .kpi-grid { grid-template-columns: 1fr; }
+      .kpi-card + .kpi-card { border-left: 0; border-top: 1px solid var(--line); }
       .card { padding: 18px 16px; }
       .card-head { flex-direction: column; gap: 10px; }
       .sec-row { flex-direction: column; align-items: flex-start; gap: 12px; }
@@ -1320,8 +1307,6 @@ export function renderAccountPortalPage({
       </nav>
     </div>
   </header>
-
-  <div class="skyline" aria-hidden="true"></div>
 
   <div class="shell">
     <aside class="sidebar">

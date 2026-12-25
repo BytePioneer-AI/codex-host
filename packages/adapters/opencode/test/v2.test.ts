@@ -286,6 +286,44 @@ describe("OpenCode v2 native history", () => {
       projectHistory(info, [user(), assistant("stop is not idle")], 100).turns[0]?.outcome.status,
     ).toBe("unknown");
   });
+  it("preserves idle failure error.message and falls back when missing or blank", () => {
+    const failedIdle = (id: string, extra: Record<string, unknown> = {}): SessionMessageInfo =>
+      ({ ...idle("failed", id), ...extra }) as SessionMessageInfo;
+    const snapshot = projectHistory(
+      info,
+      [
+        user("u1", "turn-1"),
+        failedIdle("idle-1", { error: { type: "provider", message: "quota exceeded" } }),
+        user("u2", "turn-2"),
+        failedIdle("idle-2"),
+        user("u3", "turn-3"),
+        failedIdle("idle-3", { error: { type: "provider", message: "   " } }),
+      ],
+      100,
+    );
+    expect(snapshot.turns.map((turn) => turn.outcome)).toEqual([
+      {
+        status: "failed",
+        error: { code: "nativeFailure", message: "quota exceeded", retryable: true },
+      },
+      {
+        status: "failed",
+        error: {
+          code: "nativeFailure",
+          message: "OpenCode v2 execution failed",
+          retryable: true,
+        },
+      },
+      {
+        status: "failed",
+        error: {
+          code: "nativeFailure",
+          message: "OpenCode v2 execution failed",
+          retryable: true,
+        },
+      },
+    ]);
+  });
   it("preserves a failed tool even when the execution succeeds and bounds its output", () => {
     const message = assistant("done");
     message.content.push({

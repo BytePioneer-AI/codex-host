@@ -423,40 +423,18 @@ function runTabDisposerSafely(
   }
 }
 
-function formatRenderErrorMessage(error: unknown, locale: string): string {
-  const fallback = locale.startsWith("zh")
-    ? "未知错误"
-    : locale.startsWith("es")
-      ? "Error desconocido"
-      : "Unknown error";
+function renderErrorDetail(error: unknown): string {
   try {
-    if (error instanceof Error) {
-      return error.message.trim() || fallback;
-    }
-    if (typeof error === "string") {
-      return error.trim() || fallback;
-    }
-    if (
-      typeof error === "number" ||
-      typeof error === "boolean" ||
-      typeof error === "bigint" ||
-      typeof error === "symbol"
-    ) {
-      return String(error);
-    }
-    if (error === null || error === undefined) {
-      return fallback;
-    }
-    const text = String(error);
-    return text.trim() || fallback;
+    return (error instanceof Error ? error.message : String(error ?? "")).trim();
   } catch {
-    return fallback;
+    return "";
   }
 }
 
-function renderTabErrorState(container: HTMLElement, locale: string, error: unknown): void {
+function renderTabErrorState(container: HTMLElement, locale: string, message: string): void {
   const doc = container.ownerDocument;
-  const isZh = locale.toLowerCase().startsWith("zh");
+  const language = locale.trim().toLowerCase().split(/[-_]/u)[0];
+  const lang = language === "zh" ? "zh-CN" : language === "es" ? "es" : "en";
   const box = doc.createElement("div");
   box.className = css.errorBox;
   box.setAttribute("role", "alert");
@@ -464,19 +442,22 @@ function renderTabErrorState(container: HTMLElement, locale: string, error: unkn
 
   const heading = doc.createElement("p");
   heading.className = css.errorTitle;
-  heading.textContent = isZh
-    ? "扩展面板渲染失败"
-    : locale.startsWith("es")
-      ? "No se pudo mostrar el panel de la extensión"
-      : "Extension panel failed to render";
+  heading.lang = lang;
+  heading.textContent =
+    lang === "zh-CN"
+      ? "扩展面板渲染失败"
+      : lang === "es"
+        ? "No se pudo mostrar el panel de la extensión"
+        : "Extension panel failed to render";
   box.append(heading);
 
-  const message = formatRenderErrorMessage(error, locale);
   const detail = doc.createElement("p");
   detail.className = css.errorDetail;
-  detail.textContent = message;
+  detail.lang = message ? "" : lang;
+  detail.textContent =
+    message ||
+    (lang === "zh-CN" ? "未知错误" : lang === "es" ? "Error desconocido" : "Unknown error");
   box.append(detail);
-
   container.replaceChildren(box);
 }
 
@@ -636,6 +617,7 @@ export class ExtensionRightSidebarRegistry {
       const containerRef = useRef<HTMLDivElement | null>(null);
       const activeMountControllerRef = useRef<AbortController | null>(null);
       const activeMountElRef = useRef<HTMLDivElement | null>(null);
+      const errorRef = useRef<{ element: HTMLDivElement; message: string } | null>(null);
       const localeRef = useRef(locale);
       localeRef.current = locale;
 
@@ -654,6 +636,8 @@ export class ExtensionRightSidebarRegistry {
         if (activeMountElRef.current !== null) {
           activeMountElRef.current.lang = toExtensionLocale(locale);
         }
+        const failure = errorRef.current;
+        if (failure) renderTabErrorState(failure.element, locale, failure.message);
       }, [locale]);
 
       useEffect(() => {
@@ -711,7 +695,6 @@ export class ExtensionRightSidebarRegistry {
         const unsubscribers = new Set<() => void>();
         let cleaned = false;
         let mountReleased = false;
-        let errorEl: HTMLDivElement | null = null;
         let disposeFn: WebExtensionDispose | undefined;
 
         const isMountStale = (): boolean =>
@@ -764,11 +747,8 @@ export class ExtensionRightSidebarRegistry {
           recordController.signal.removeEventListener("abort", onAbort);
           tabRecord.signal.removeEventListener("abort", onAbort);
           releaseMount();
-          if (errorEl !== null) {
-            errorEl.replaceChildren();
-            errorEl.remove();
-            errorEl = null;
-          }
+          errorRef.current?.element.remove();
+          errorRef.current = null;
         };
 
         const handleRenderFailure = (error: unknown): void => {
@@ -790,11 +770,9 @@ export class ExtensionRightSidebarRegistry {
           }
           const nextErrorEl = host.ownerDocument.createElement("div");
           nextErrorEl.className = css.mount;
-          nextErrorEl.lang = localeRef.current.startsWith("es")
-            ? "es"
-            : toExtensionLocale(localeRef.current);
-          renderTabErrorState(nextErrorEl, localeRef.current, error);
-          errorEl = nextErrorEl;
+          const message = renderErrorDetail(error);
+          renderTabErrorState(nextErrorEl, localeRef.current, message);
+          errorRef.current = { element: nextErrorEl, message };
           host.replaceChildren(nextErrorEl);
         };
 

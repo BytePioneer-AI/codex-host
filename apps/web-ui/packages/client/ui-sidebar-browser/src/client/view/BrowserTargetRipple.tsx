@@ -1,4 +1,4 @@
-/** Normalized-coordinate action target feedback (click ripple, fill focus ring, hover frame). */
+/** Normalized-coordinate action target feedback (dual-ring click ripple, fill focus ring, hover frame). */
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type {
   SidebarBrowserActionKind,
@@ -21,7 +21,8 @@ interface ActiveRipple {
   readonly rect: SidebarBrowserTargetRect;
 }
 
-const CLICK_DURATION_MS = 420;
+// Primary ring (460ms) + staggered echo ring (70ms delay + 520ms) completes within 600ms.
+const CLICK_DURATION_MS = 600;
 const FILL_DURATION_MS = 1200;
 
 function resolveRippleVariant(
@@ -116,7 +117,8 @@ export function BrowserTargetRipple({
           style={{ left: `${centerX.toFixed(3)}%`, top: `${centerY.toFixed(3)}%` }}
         >
           <span className={css.clickDot} />
-          <span className={css.clickRing} />
+          <span className={css.clickRingPrimary} />
+          <span className={css.clickRingEcho} />
         </div>
       )}
     </div>

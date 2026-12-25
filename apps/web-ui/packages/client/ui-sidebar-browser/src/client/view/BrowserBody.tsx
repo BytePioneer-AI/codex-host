@@ -178,6 +178,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const failure = state?.addressFailure;
   const error = frame.error;
   const isStreamCarrier = frame.carrierKind === undefined || frame.carrierKind === "stream";
+  const scalePercent =
+    isStreamCarrier && frame.streamScale !== undefined && frame.streamScale < 0.96
+      ? Math.max(10, Math.round(frame.streamScale * 100))
+      : undefined;
   const canOpenInCollabStream =
     frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
   const submit = (event: FormEvent): void => {
@@ -274,6 +278,19 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
           />
           {unknown && <span className={css.addressChanged}>{t("address.changed")}</span>}
+          {scalePercent !== undefined && !unknown && (
+            <Tooltip
+              label={t("collab.scaleTooltip", { percent: String(scalePercent) })}
+              side="bottom"
+            >
+              <span
+                className={css.addressScaleBadge}
+                aria-label={t("collab.scaleTooltip", { percent: String(scalePercent) })}
+              >
+                {`${String(scalePercent)}%`}
+              </span>
+            </Tooltip>
+          )}
           <AddressBarSignInChip
             bridge={cookieImportBridge}
             url={externalUrl}
@@ -418,7 +435,6 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         {isStreamCarrier && (
           <BrowserAgentOverlay
             control={frame.agentControl}
-            streamScale={frame.streamScale}
             streamMetrics={frame.streamMetrics}
             onTakeover={() => {
               takeover(tab.id, "manual_button");

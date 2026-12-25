@@ -14,6 +14,11 @@ import {
 import type { DirectSession } from "../src/client/remote/DirectSession.ts";
 import { RemoteFrame } from "../src/client/remote/RemoteFrame.ts";
 import type { RemotePresentation } from "../src/client/remote/RemotePresentation.ts";
+import {
+  resolveHudDockPlacement,
+  resolveVirtualCursorPosition,
+  shouldHideControlDock,
+} from "../src/client/view/collab-layout.ts";
 
 class FakeSocket {
   static readonly OPEN = 1;
@@ -274,5 +279,178 @@ describe("SidebarBrowserCollabStore compound remote sessionId matching", () => {
     expect(store.getActiveTabsForSession("remote-control:box-1:t-colon")).toHaveLength(1);
     expect(store.getActiveTabsForSession("web-remote:draft-t-colon")).toHaveLength(0);
     expect(store.getActiveTabsForSession("remote-control:t-colon")).toHaveLength(0);
+  });
+});
+
+describe("resolveHudDockPlacement", () => {
+  function drivingControl(targetRect?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  }): SidebarBrowserControlState {
+    return {
+      type: "control-state",
+      mode: "agent_driving",
+      revision: 1,
+      collabTab: true,
+      threadId: "thread-1",
+      agentLabel: "Assistant",
+      actionText: "Clicking button",
+      actionKind: "click",
+      actionSeq: 1,
+      startedAt: 1000,
+      ...(targetRect === undefined ? {} : { targetRect }),
+    };
+  }
+
+  it("stays bottom-center when idle, without targetRect, or when target is above the bottom band", () => {
+    expect(resolveHudDockPlacement(undefined)).toBe("bottom-center");
+    expect(resolveHudDockPlacement(drivingControl())).toBe("bottom-center");
+    expect(
+      resolveHudDockPlacement(
+        drivingControl({
+          x: 260,
+          y: 300,
+          width: 100,
+          height: 36,
+          viewportWidth: 400,
+          viewportHeight: 800,
+        }),
+      ),
+    ).toBe("bottom-center");
+  });
+
+  it("sidesteps horizontally to bottom-left or bottom-right for bottom targets instead of jumping to the top header", () => {
+    expect(
+      resolveHudDockPlacement(
+        drivingControl({
+          x: 260,
+          y: 720,
+          width: 110,
+          height: 36,
+          viewportWidth: 400,
+          viewportHeight: 800,
+        }),
+      ),
+    ).toBe("bottom-left");
+
+    expect(
+      resolveHudDockPlacement(
+        drivingControl({
+          x: 24,
+          y: 720,
+          width: 110,
+          height: 36,
+          viewportWidth: 400,
+          viewportHeight: 800,
+        }),
+      ),
+    ).toBe("bottom-right");
+  });
+
+  it("falls back to compact top-right only when a wide bottom target spans more than 55% width", () => {
+    expect(
+      resolveHudDockPlacement(
+        drivingControl({
+          x: 60,
+          y: 730,
+          width: 280,
+          height: 40,
+          viewportWidth: 400,
+          viewportHeight: 800,
+        }),
+      ),
+    ).toBe("top-right");
+  });
+});
+
+describe("resolveVirtualCursorPosition", () => {
+  it("anchors large controls at (72%, 74%) and small controls at center", () => {
+    const large = resolveVirtualCursorPosition(
+      { x: 100, y: 200, width: 100, height: 40, viewportWidth: 1000, viewportHeight: 1000 },
+      "Assistant",
+    );
+    expect(large.xPct).toBeCloseTo(17.2, 3);
+    expect(large.yPct).toBeCloseTo(22.96, 3);
+    expect(large.placement).toBe("br");
+
+    const small = resolveVirtualCursorPosition(
+      { x: 100, y: 200, width: 20, height: 20, viewportWidth: 1000, viewportHeight: 1000 },
+      "Assistant",
+    );
+    expect(small.xPct).toBeCloseTo(11, 3);
+    expect(small.yPct).toBeCloseTo(21, 3);
+    expect(small.placement).toBe("br");
+  });
+
+  it("shifts bottom-right large buttons to (16%, 52%) and swings the pill left outside the button", () => {
+    const bottomRight = resolveVirtualCursorPosition(
+      { x: 260, y: 740, width: 120, height: 36, viewportWidth: 400, viewportHeight: 800 },
+      "Assistant",
+    );
+    expect(bottomRight.placement).toBe("left");
+    expect(bottomRight.xPct).toBeCloseTo(((260 + 120 * 0.16) / 400) * 100, 3);
+    expect(bottomRight.yPct).toBeCloseTo(((740 + 36 * 0.52) / 800) * 100, 3);
+  });
+
+  it("selects bl for right-edge targets and tr for bottom-left targets", () => {
+    const rightMid = resolveVirtualCursorPosition(
+      { x: 300, y: 300, width: 80, height: 32, viewportWidth: 400, viewportHeight: 800 },
+      "Assistant",
+    );
+    expect(rightMid.placement).toBe("bl");
+
+    const bottomLeft = resolveVirtualCursorPosition(
+      { x: 20, y: 740, width: 100, height: 36, viewportWidth: 400, viewportHeight: 800 },
+      "Assistant",
+    );
+    expect(bottomLeft.placement).toBe("tr");
+  });
+});
+
+describe("shouldHideControlDock", () => {
+  it("hides the left dock only when the right sidebar is expanded and focused on the bound collab tab", () => {
+    expect(
+      shouldHideControlDock({
+        isSidebarExpanded: true,
+        activeTabId: "tab-collab-1",
+        boundTabId: "tab-collab-1",
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldHideControlDock({
+        isSidebarExpanded: false,
+        activeTabId: "tab-collab-1",
+        boundTabId: "tab-collab-1",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHideControlDock({
+        isSidebarExpanded: true,
+        activeTabId: "tab-other",
+        boundTabId: "tab-collab-1",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHideControlDock({
+        isSidebarExpanded: true,
+        activeTabId: undefined,
+        boundTabId: "tab-collab-1",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHideControlDock({
+        isSidebarExpanded: true,
+        activeTabId: "tab-collab-1",
+        boundTabId: undefined,
+      }),
+    ).toBe(false);
   });
 });

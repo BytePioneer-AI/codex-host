@@ -134,6 +134,26 @@
   opacity: 0;
 }
 
+.addressScaleBadge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: var(--dsw-radius-xs);
+  user-select: none;
+}
+
+.addressBox:has(.address:focus, .addressGo:focus, .addressGo:active) .addressScaleBadge {
+  display: none;
+}
+
 .signInChipWrap {
   display: inline-flex;
   flex: 0 0 auto;
@@ -553,18 +573,24 @@
   min-width: 0;
   max-width: 100%;
   padding: 1px 6px 1px 4px;
+  border: 0;
   border-radius: var(--dsw-radius-xs);
-  border: var(--dsw-hairline-width) solid transparent;
 }
 
 .titleCollabChip[data-control-mode="agent_driving"] {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent),
+    color-mix(in oklch, var(--dsw-static-blue-300) 8%, transparent)
+  );
+  border: 0;
+  padding: 1px 6px 1px 4px;
 }
 
 .titleCollabChip[data-control-mode="user_control"] {
-  background: color-mix(in srgb, var(--dsw-alias-border-l2) 24%, transparent);
-  border-color: var(--dsw-alias-border-l2);
+  background: transparent;
+  border: 0;
+  padding: 1px 2px;
 }
 
 .titleIconWrap {
@@ -588,7 +614,15 @@
 
 .titleStatusDot[data-control-mode="agent_driving"] {
   background: var(--dsw-alias-brand-primary);
-  animation: titleStatusDotPulse 2s ease-in-out infinite;
+}
+
+.titleStatusDot[data-control-mode="agent_driving"]::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+  animation: titleStatusDotHalo 2.2s var(--dsw-ease-out) infinite;
 }
 
 .titleStatusDot[data-control-mode="user_control"] {
@@ -602,20 +636,21 @@
   white-space: nowrap;
 }
 
-@keyframes titleStatusDotPulse {
-  0%,
-  100% {
-    opacity: 0.72;
-    transform: scale(0.9);
+@keyframes titleStatusDotHalo {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
   }
-  50% {
-    opacity: 1;
-    transform: scale(1.1);
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.2);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .titleStatusDot[data-control-mode="agent_driving"] {
+  .titleStatusDot[data-control-mode="agent_driving"]::after {
     animation: none;
+    opacity: 0;
   }
 }

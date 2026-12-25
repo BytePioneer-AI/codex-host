@@ -1,4 +1,4 @@
-/** Optical edge aura, collaborative virtual cursor, action ripples, scale badge, and smart-dodge HUD. */
+/** Optical edge aura, collaborative virtual cursor, action ripples, and smart-sidestep HUD. */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
@@ -12,27 +12,20 @@ import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
 import type {} from "../locales.ts";
 import { BrowserTargetRipple } from "./BrowserTargetRipple.tsx";
 import { BrowserVirtualCursor } from "./BrowserVirtualCursor.tsx";
+import { resolveHudDockPlacement, type HudDockPlacement } from "./collab-layout.ts";
 import css from "./BrowserAgentOverlay.module.css";
 
-const USER_CONTROL_AUTO_COLLAPSE_MS = 10_000;
-const TAKEOVER_FLASH_MS = 200;
-const SMART_DODGE_BOTTOM_THRESHOLD = 0.78;
-const SCALE_BADGE_THRESHOLD = 0.96;
+export { resolveHudDockPlacement, type HudDockPlacement };
+
+const USER_CONTROL_AUTO_COLLAPSE_MS = 6_000;
+const TAKEOVER_FLASH_MS = 180;
 
 export interface BrowserAgentOverlayProps {
   readonly control?: SidebarBrowserControlState;
-  readonly streamScale?: number;
   readonly streamMetrics?: BrowserStreamMetrics;
   readonly onTakeover: () => void;
   readonly onHandback: () => void;
   readonly t: TranslateNS<"sidebarBrowser">;
-}
-
-function shouldDodgeToTop(control: SidebarBrowserControlState | undefined): boolean {
-  if (control?.mode !== "agent_driving" || control.targetRect === undefined) return false;
-  const { y, height, viewportHeight } = control.targetRect;
-  if (viewportHeight <= 0) return false;
-  return (y + height) / viewportHeight > SMART_DODGE_BOTTOM_THRESHOLD;
 }
 
 function stageStyleFor(metrics: BrowserStreamMetrics | undefined): CSSProperties | undefined {
@@ -52,7 +45,6 @@ function stageStyleFor(metrics: BrowserStreamMetrics | undefined): CSSProperties
 /** Full stream-canvas overlay for collaborative tabs (zero pointer blocking on the viewport). */
 export function BrowserAgentOverlay({
   control,
-  streamScale,
   streamMetrics,
   onTakeover,
   onHandback,
@@ -84,7 +76,7 @@ export function BrowserAgentOverlay({
     return undefined;
   }, [mode]);
 
-  // Collapse the user-control capsule into a quiet corner button after 10s so the page stays clear.
+  // Collapse the user-control capsule into a quiet corner button after 6s so the page stays clear.
   useEffect(() => {
     if (!isUserControl) {
       setCollapsedUserPill(false);
@@ -99,14 +91,11 @@ export function BrowserAgentOverlay({
     };
   }, [isUserControl, tookOverAt]);
 
-  const showScaleBadge = streamScale !== undefined && streamScale < SCALE_BADGE_THRESHOLD;
-  const scalePercent = showScaleBadge ? Math.max(10, Math.round(streamScale * 100)) : undefined;
-
-  if (!isDriving && !isUserControl && !takeoverFlash && !showScaleBadge) {
+  if (!isDriving && !isUserControl && !takeoverFlash) {
     return null;
   }
 
-  const dodgeTop = shouldDodgeToTop(control);
+  const hudPlacement = resolveHudDockPlacement(control);
   const agentLabel =
     control?.mode === "agent_driving" ? control.agentLabel : t("collab.defaultAgent");
   const actionText =
@@ -128,30 +117,26 @@ export function BrowserAgentOverlay({
           visible={isDriving}
           agentLabel={agentLabel}
           targetRect={control?.mode === "agent_driving" ? control.targetRect : undefined}
+          actionSeq={control?.mode === "agent_driving" ? control.actionSeq : undefined}
+          actionKind={control?.mode === "agent_driving" ? control.actionKind : undefined}
         />
       </div>
 
-      <div className={css.auraWash} data-active={isDriving ? "true" : "false"} aria-hidden="true" />
+      <div
+        className={css.auraBloom}
+        data-active={isDriving ? "true" : "false"}
+        aria-hidden="true"
+      />
       <div className={css.auraRim} data-active={isDriving ? "true" : "false"} aria-hidden="true" />
+      <div
+        className={css.auraTopSeam}
+        data-active={isDriving ? "true" : "false"}
+        aria-hidden="true"
+      />
       {takeoverFlash && <div className={css.takeoverFlash} aria-hidden="true" />}
 
-      {scalePercent !== undefined && (
-        <span
-          className={css.scaleBadge}
-          title={t("collab.scaleTooltip", { percent: String(scalePercent) })}
-          aria-label={t("collab.scaleTooltip", { percent: String(scalePercent) })}
-        >
-          {`${String(scalePercent)}%`}
-        </span>
-      )}
-
       {isDriving && (
-        <div
-          className={css.hudDock}
-          data-position={dodgeTop ? "top" : "bottom"}
-          role="status"
-          aria-live="polite"
-        >
+        <div className={css.hudDock} data-placement={hudPlacement} role="status" aria-live="polite">
           <div
             className={css.hudPill}
             data-mode="driving"
@@ -166,7 +151,10 @@ export function BrowserAgentOverlay({
                 <TextShimmer active>{actionText}</TextShimmer>
               </span>
             </span>
-            <Tooltip label={t("collab.takeoverTooltip")} side={dodgeTop ? "bottom" : "top"}>
+            <Tooltip
+              label={t("collab.takeoverTooltip")}
+              side={hudPlacement === "top-right" ? "bottom" : "top"}
+            >
               <Button
                 variant="tinted"
                 size="sm"
@@ -184,7 +172,12 @@ export function BrowserAgentOverlay({
       )}
 
       {isUserControl && !collapsedUserPill && (
-        <div className={css.hudDock} data-position="bottom" role="status" aria-live="polite">
+        <div
+          className={css.hudDock}
+          data-placement="bottom-center"
+          role="status"
+          aria-live="polite"
+        >
           <div
             className={css.hudPill}
             data-mode="user"

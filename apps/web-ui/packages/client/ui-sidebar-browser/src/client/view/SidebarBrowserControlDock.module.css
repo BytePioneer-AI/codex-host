@@ -1,14 +1,14 @@
-/* Compact takeover strip docked above the conversation composer. */
+/* Centered floating micro-pill above the conversation composer when the collab tab is off-screen. */
 
-@keyframes dockDotPulse {
-  0%,
-  100% {
-    opacity: 0.72;
-    transform: scale(0.92);
+@keyframes dockDotHalo {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
   }
-  50% {
-    opacity: 1;
-    transform: scale(1.08);
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
   }
 }
 
@@ -16,81 +16,64 @@
   box-sizing: border-box;
   flex: none;
   overflow: hidden;
+  width: fit-content;
+  max-width: min(380px, calc(100% - 24px));
   margin: 0 auto;
-  width: calc(
-    100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) -
-      var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
-      var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset)
-  );
-  max-width: calc(
-    var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) -
-      var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
-      var(--dsh-composer-dock-inset)
-  );
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-specific-menu);
+  min-height: 32px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-menu-surface-fill);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-panel);
 }
 
 .root[data-mode="agent_driving"] {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l1));
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, var(--dsw-alias-border-l2));
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  min-height: 34px;
-  padding: 4px 8px 4px 12px;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 3px 5px 3px 10px;
 }
 
 .drivingDot {
+  position: relative;
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: var(--dsw-radius-pill);
   background: var(--dsw-alias-brand-primary);
-  /* ui-style-allow: expressive sidebar browser agent aura */
-  box-shadow: 0 0 8px color-mix(in srgb, var(--dsw-alias-brand-primary) 65%, transparent);
-  animation: dockDotPulse 2s ease-in-out infinite;
+}
+
+.drivingDot::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+  animation: dockDotHalo 2.2s var(--dsw-ease-out) infinite;
 }
 
 .userDot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: var(--dsw-radius-pill);
   background: var(--dsw-alias-label-tertiary);
 }
 
-.copy {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
 .headline {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xs-strong-13);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
-  font: var(--dsw-font-xxs-12);
+  font: var(--dsw-font-xxs-strong-12);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -104,6 +87,11 @@
 
 .actionButton {
   flex: none;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 9px;
+  font: var(--dsw-font-xxs-strong-12);
+  border-radius: var(--dsw-radius-pill);
 }
 
 .dismissButton {
@@ -117,7 +105,7 @@
   color: var(--dsw-alias-label-tertiary);
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-pill);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
@@ -138,11 +126,7 @@
 @media (max-width: 480px) {
   .row {
     gap: 6px;
-    padding: 4px 6px 4px 10px;
-  }
-
-  .detail {
-    display: none;
+    padding: 3px 5px 3px 9px;
   }
 }
 
@@ -158,7 +142,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drivingDot {
+  .drivingDot::after {
     animation: none;
   }
 

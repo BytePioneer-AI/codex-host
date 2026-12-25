@@ -333,6 +333,8 @@ export function apply(ctx: Context): void {
             locale: namespace,
             inject: () => ({
               collabStore,
+              sidebarExpanded: ctx.sidebarRight.expanded,
+              sidebarActiveTab: ctx.sidebarRight.activeTab,
               onRevealTab: revealCollabTab,
             }),
           },

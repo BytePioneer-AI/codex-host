@@ -1,46 +1,50 @@
 /** Collaborative AI virtual cursor and identity pill gliding across the streamed viewport. */
-import { useEffect, useState, type ReactNode } from "react";
-import type { SidebarBrowserTargetRect } from "@codexhost/shared-contracts/sidebar-browser";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type {
+  SidebarBrowserActionKind,
+  SidebarBrowserTargetRect,
+} from "@codexhost/shared-contracts/sidebar-browser";
+import { IconCursorPointer } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  resolveVirtualCursorPosition,
+  type CursorPillPlacement,
+  type CursorPosition,
+} from "./collab-layout.ts";
 import css from "./BrowserAgentOverlay.module.css";
+
+export { resolveVirtualCursorPosition, type CursorPillPlacement, type CursorPosition };
 
 export interface BrowserVirtualCursorProps {
   readonly visible: boolean;
   readonly agentLabel?: string;
   readonly targetRect?: SidebarBrowserTargetRect;
-}
-
-interface CursorPosition {
-  readonly xPct: number;
-  readonly yPct: number;
-  readonly label: string;
+  readonly actionSeq?: number;
+  readonly actionKind?: SidebarBrowserActionKind;
 }
 
 const EXIT_CLEANUP_MS = 160;
+const PRESS_DURATION_MS = 180;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+function isPressAction(kind: SidebarBrowserActionKind | undefined): boolean {
+  return kind === "click" || kind === "check" || kind === "select";
 }
 
-function toCursorPosition(rect: SidebarBrowserTargetRect, label: string): CursorPosition {
-  const vw = Math.max(1, rect.viewportWidth);
-  const vh = Math.max(1, rect.viewportHeight);
-  const xPct = clamp(((rect.x + rect.width / 2) / vw) * 100, 1, 99);
-  const yPct = clamp(((rect.y + rect.height / 2) / vh) * 100, 1, 99);
-  return { xPct, yPct, label };
-}
-
-/** Pointer-transparent collaborative virtual cursor anchored to the normalized target center. */
+/** Pointer-transparent collaborative virtual cursor anchored to a text-avoiding target point. */
 export function BrowserVirtualCursor({
   visible,
   agentLabel,
   targetRect,
+  actionSeq,
+  actionKind,
 }: BrowserVirtualCursorProps): ReactNode {
   const [rendered, setRendered] = useState<CursorPosition | undefined>(undefined);
+  const [pressState, setPressState] = useState<{ readonly seq: number } | undefined>(undefined);
+  const lastPressedSeqRef = useRef(0);
   const active = visible && targetRect !== undefined;
 
   useEffect(() => {
     if (active && targetRect !== undefined) {
-      setRendered(toCursorPosition(targetRect, agentLabel?.trim() || "Agent"));
+      setRendered(resolveVirtualCursorPosition(targetRect, agentLabel?.trim() || "Agent"));
       return;
     }
     if (rendered === undefined) return;
@@ -52,10 +56,22 @@ export function BrowserVirtualCursor({
     };
   }, [active, targetRect, agentLabel, rendered !== undefined]);
 
-  if (rendered === undefined) return null;
+  useEffect(() => {
+    if (!active || actionSeq === undefined || actionSeq <= 0 || !isPressAction(actionKind)) {
+      return;
+    }
+    if (actionSeq === lastPressedSeqRef.current) return;
+    lastPressedSeqRef.current = actionSeq;
+    setPressState({ seq: actionSeq });
+    const timer = setTimeout(() => {
+      setPressState((current) => (current?.seq === actionSeq ? undefined : current));
+    }, PRESS_DURATION_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [active, actionSeq, actionKind]);
 
-  const flipX = rendered.xPct > 70;
-  const flipY = rendered.yPct > 82;
+  if (rendered === undefined) return null;
 
   return (
     <div
@@ -66,20 +82,14 @@ export function BrowserVirtualCursor({
       }}
       aria-hidden="true"
     >
-      <div
-        className={css.cursorHead}
-        data-flip-x={flipX || undefined}
-        data-flip-y={flipY || undefined}
-      >
-        {/* ui-style-allow: expressive collaborative AI virtual cursor pointer glyph */}
-        <svg className={css.cursorPointer} width="18" height="20" viewBox="0 0 18 20" fill="none">
-          <path
-            d="M2.2 1.8L15.4 9.7L9.3 11.4L6.4 17.5L2.2 1.8Z"
-            className={css.cursorPointerPath}
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-        </svg>
+      <div className={css.cursorHead} data-placement={rendered.placement}>
+        <span
+          key={pressState?.seq ?? 0}
+          className={css.cursorPointerWrap}
+          data-pressing={pressState !== undefined ? "true" : undefined}
+        >
+          <IconCursorPointer className={css.cursorPointer} />
+        </span>
         <span className={css.cursorPill}>{rendered.label}</span>
       </div>
     </div>

@@ -5,29 +5,22 @@
   min-width: 0;
 }
 
-.outgoingBanner {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  background: var(--dsw-alias-settings-subpanel-fill);
-  min-width: 0;
-}
-
-.outgoingBanner:not(:last-child) {
-  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-}
-
-.outgoingHeader {
+.noticeBanner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px 12px;
   flex-wrap: wrap;
+  padding: 12px 16px;
+  background: var(--dsw-alias-settings-subpanel-fill);
   min-width: 0;
 }
 
-.outgoingStatus {
+.noticeBanner:not(:last-child) {
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.noticeContent {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -35,47 +28,15 @@
   min-width: 0;
 }
 
-.outgoingTitle {
+.noticeText {
   margin: 0;
   color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xs-strong-13);
+  font: var(--dsw-font-xs-13);
   overflow-wrap: anywhere;
 }
 
-.outgoingHint {
-  margin: 0;
-  color: var(--dsw-alias-label-secondary);
-  font: var(--dsw-font-xxs-12);
-  overflow-wrap: anywhere;
-}
-
-.sasBox {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-  padding: 12px 14px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-2);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-}
-
-.sasLabel {
-  color: var(--dsw-alias-label-tertiary);
-  font: var(--dsw-font-xxs-12);
-}
-
-.sasCode {
-  font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xl-24-font-size);
-  line-height: var(--dsw-font-xl-24-line-height);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  font-variant-ligatures: none;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-primary);
-  user-select: all;
+.noticeBanner[data-tone="error"] .noticeText {
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .deviceTitleCore {
@@ -115,6 +76,28 @@
   overflow-wrap: anywhere;
 }
 
+.pairingStatus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pairingBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+.pairingText {
+  white-space: nowrap;
+}
+
 .actionButton {
   height: 30px;
   padding: 0 12px;
@@ -123,7 +106,15 @@
   white-space: nowrap;
 }
 
-.offlineText {
+.cancelButton {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+.mutedStatus {
   color: var(--dsw-alias-label-tertiary);
   font: var(--dsw-font-xxs-12);
   white-space: nowrap;
@@ -137,24 +128,9 @@
   overflow-wrap: anywhere;
 }
 
-.errorBanner {
-  margin: 0;
-  padding: 10px 16px;
-  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  color: var(--dsw-alias-state-error-primary);
-  font: var(--dsw-font-xxs-12);
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 480px) {
-  .sasBox {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}
-
 @media (pointer: coarse) {
-  .actionButton {
+  .actionButton,
+  .cancelButton {
     min-height: 44px;
     padding: 0 14px;
   }

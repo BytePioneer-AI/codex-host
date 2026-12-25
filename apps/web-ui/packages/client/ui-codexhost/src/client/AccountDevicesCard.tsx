@@ -1,4 +1,4 @@
-/** Same-account devices list and one-click bidirectional pairing status card. */
+/** Same-account devices list and automatic zero-confirmation bidirectional pairing card. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
@@ -12,10 +12,10 @@ import {
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   accountApi,
-  formatSasCode,
   subscribeAccountAuthUpdatedEvent,
   subscribeDevicePairChangedEvent,
   type AccountDeviceView,
+  type IncomingDevicePairView,
   type OutgoingDevicePairView,
 } from "./account-api.ts";
 import { PlatformOsIcon, hostPlatformLabel, normalizeHostPlatform } from "./RemoteHostIcon.tsx";
@@ -28,6 +28,14 @@ import css from "./AccountDevicesCard.module.css";
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 
+const COMPLETED_NOTICE_AUTO_DISMISS_MS = 6_000;
+
+interface CompletionNotice {
+  readonly requestId: string;
+  readonly name: string;
+  readonly bidirectional?: boolean | undefined;
+}
+
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -36,14 +44,15 @@ function isOutgoingActive(status: OutgoingDevicePairView["status"]): boolean {
   return status === "pending" || status === "verifying" || status === "approved";
 }
 
+function isIncomingActive(status: IncomingDevicePairView["status"]): boolean {
+  return status === "verifying" || status === "approved";
+}
+
 function formatDeviceDescription(device: AccountDeviceView, t: Translate): string {
   const rel = device.lastSeenAt > 0 ? relativeTime(device.lastSeenAt, Date.now()) : null;
   const relText = rel !== null ? t(`accountSync.relative.${rel.unit}`, { n: rel.n }) : null;
 
   if (device.online) {
-    if (!device.paired && !device.shareable) {
-      return t("account.devices.statusOnlineNotShareable");
-    }
     if (relText !== null) {
       return t("account.devices.statusOnlineWithTime", { time: relText });
     }
@@ -56,153 +65,22 @@ function formatDeviceDescription(device: AccountDeviceView, t: Translate): strin
   return t("account.devices.offline");
 }
 
-function OutgoingPairBanner({
-  outgoing,
-  cancelling,
-  onCancel,
-  onDismiss,
-  t,
-}: {
-  readonly outgoing: OutgoingDevicePairView;
-  readonly cancelling: boolean;
-  readonly onCancel: (requestId: string) => void;
-  readonly onDismiss: (requestId: string) => void;
-  readonly t: Translate;
-}): ReactNode {
-  const { status } = outgoing;
-
-  if (status === "pending") {
-    return (
-      <div className={css.outgoingBanner} data-account-pair-outgoing="pending" role="status">
-        <div className={css.outgoingHeader}>
-          <div className={css.outgoingStatus}>
-            <StateDot state="ongoing" />
-            <p className={css.outgoingTitle}>
-              {t("account.devices.outgoing.pending", { name: outgoing.targetName })}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className={css.actionButton}
-            disabled={cancelling}
-            aria-busy={cancelling}
-            onClick={() => onCancel(outgoing.requestId)}
-          >
-            {t("account.devices.cancel")}
-          </Button>
-        </div>
-      </div>
-    );
+function formatOutgoingFailure(outgoing: OutgoingDevicePairView, t: Translate): string {
+  if (outgoing.status === "rejected") {
+    return t("account.devices.outgoing.rejected", { name: outgoing.targetName });
   }
-
-  if (status === "verifying") {
-    const formattedCode = formatSasCode(outgoing.sasCode);
-    return (
-      <div className={css.outgoingBanner} data-account-pair-outgoing="verifying" role="status">
-        <div className={css.outgoingHeader}>
-          <div className={css.outgoingStatus}>
-            <StateDot state="warning" />
-            <p className={css.outgoingTitle}>
-              {t("account.devices.outgoing.verifyingTitle", { name: outgoing.targetName })}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className={css.actionButton}
-            disabled={cancelling}
-            aria-busy={cancelling}
-            onClick={() => onCancel(outgoing.requestId)}
-          >
-            {t("account.devices.cancel")}
-          </Button>
-        </div>
-        {formattedCode !== "" && (
-          <div className={css.sasBox}>
-            <span className={css.sasLabel}>{t("account.devices.sasLabel")}</span>
-            <code className={css.sasCode} data-account-pair-sas="">
-              {formattedCode}
-            </code>
-          </div>
-        )}
-        <p className={css.outgoingHint}>
-          {t("account.devices.outgoing.verifyingHint", { name: outgoing.targetName })}
-        </p>
-      </div>
-    );
+  if (outgoing.status === "expired") {
+    return t("account.devices.outgoing.expired");
   }
-
-  if (status === "approved") {
-    return (
-      <div className={css.outgoingBanner} data-account-pair-outgoing="approved" role="status">
-        <div className={css.outgoingHeader}>
-          <div className={css.outgoingStatus}>
-            <StateDot state="ongoing" />
-            <p className={css.outgoingTitle}>{t("account.devices.outgoing.approved")}</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (status === "completed") {
-    const messageKey =
-      outgoing.bidirectional === false
-        ? "account.devices.outgoing.completedOneWay"
-        : "account.devices.outgoing.completed";
-    return (
-      <div className={css.outgoingBanner} data-account-pair-outgoing="completed" role="status">
-        <div className={css.outgoingHeader}>
-          <div className={css.outgoingStatus}>
-            <StateDot state="done" />
-            <p className={css.outgoingTitle}>{t(messageKey, { name: outgoing.targetName })}</p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className={css.actionButton}
-            onClick={() => onDismiss(outgoing.requestId)}
-          >
-            {t("account.devices.close")}
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
-  const failureText =
-    status === "rejected"
-      ? t("account.devices.outgoing.rejected", { name: outgoing.targetName })
-      : status === "expired"
-        ? t("account.devices.outgoing.expired")
-        : outgoing.error
-          ? t("account.devices.outgoing.failedWithReason", { message: outgoing.error })
-          : t("account.devices.outgoing.failed");
-
-  return (
-    <div className={css.outgoingBanner} data-account-pair-outgoing={status} role="alert">
-      <div className={css.outgoingHeader}>
-        <div className={css.outgoingStatus}>
-          <StateDot state="error" />
-          <p className={css.outgoingTitle}>{failureText}</p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className={css.actionButton}
-          onClick={() => onDismiss(outgoing.requestId)}
-        >
-          {t("account.devices.close")}
-        </Button>
-      </div>
-    </div>
-  );
+  return outgoing.error
+    ? t("account.devices.outgoing.failedWithReason", { message: outgoing.error })
+    : t("account.devices.outgoing.failed");
 }
 
 /**
- * Displays other computers signed into the same CodexHost account and supports
- * one-click E2EE pairing. Quietly renders nothing when signed out or on older servers.
+ * Displays other computers signed into the same CodexHost account and reflects
+ * automatic zero-confirmation E2EE pairing (plus one-click manual connect).
+ * Quietly renders nothing when signed out or on older servers.
  */
 export function AccountDevicesCard({
   t,
@@ -214,6 +92,8 @@ export function AccountDevicesCard({
   const [supported, setSupported] = useState<boolean | null>(null);
   const [devices, setDevices] = useState<readonly AccountDeviceView[]>([]);
   const [outgoing, setOutgoing] = useState<OutgoingDevicePairView | null>(null);
+  const [incoming, setIncoming] = useState<readonly IncomingDevicePairView[]>([]);
+  const [completionNotice, setCompletionNotice] = useState<CompletionNotice | null>(null);
   const [dismissedRequestId, setDismissedRequestId] = useState<string | null>(null);
   const [startingDeviceId, setStartingDeviceId] = useState<string | null>(null);
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
@@ -221,6 +101,7 @@ export function AccountDevicesCard({
 
   const mountedRef = useRef(true);
   const completedNotifiedRef = useRef<Set<string>>(new Set());
+  const activeIncomingIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -228,6 +109,18 @@ export function AccountDevicesCard({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (completionNotice === null) return;
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCompletionNotice((prev) =>
+          prev?.requestId === completionNotice.requestId ? null : prev,
+        );
+      }
+    }, COMPLETED_NOTICE_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [completionNotice]);
 
   const reloadDevicesOnly = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -245,12 +138,24 @@ export function AccountDevicesCard({
     }
   }, []);
 
+  const notifyPairCompleted = useCallback(
+    (notice: CompletionNotice) => {
+      if (completedNotifiedRef.current.has(notice.requestId)) return;
+      completedNotifiedRef.current.add(notice.requestId);
+      setCompletionNotice(notice);
+      void reloadDevicesOnly();
+      dispatchRemotePeersUpdated();
+    },
+    [reloadDevicesOnly],
+  );
+
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
       if (signedIn === false) {
         setSupported(false);
         setDevices([]);
         setOutgoing(null);
+        setIncoming([]);
         return;
       }
       try {
@@ -261,6 +166,7 @@ export function AccountDevicesCard({
             setSupported(false);
             setDevices([]);
             setOutgoing(null);
+            setIncoming([]);
             return;
           }
         }
@@ -273,14 +179,25 @@ export function AccountDevicesCard({
           setSupported(false);
           setDevices([]);
           setOutgoing(null);
+          setIncoming([]);
           return;
         }
         setSupported(true);
         setDevices(devicesRes.devices);
         setOutgoing(pairRes.outgoing);
+        setIncoming(pairRes.incoming);
         if (pairRes.outgoing?.status === "completed") {
           completedNotifiedRef.current.add(pairRes.outgoing.requestId);
         }
+        const nextActiveIncoming = new Set<string>();
+        for (const item of pairRes.incoming) {
+          if (item.status === "completed") {
+            completedNotifiedRef.current.add(item.requestId);
+          } else if (isIncomingActive(item.status)) {
+            nextActiveIncoming.add(item.requestId);
+          }
+        }
+        activeIncomingIdsRef.current = nextActiveIncoming;
       } catch {
         if (!signal?.aborted && mountedRef.current) {
           setSupported((prev) => (prev === true ? true : false));
@@ -300,15 +217,49 @@ export function AccountDevicesCard({
     const unsubscribePair = subscribeDevicePairChangedEvent((pairStatus) => {
       if (!mountedRef.current) return;
       const nextOutgoing = pairStatus.outgoing;
+      const nextIncoming = pairStatus.incoming;
       setOutgoing(nextOutgoing);
+      setIncoming(nextIncoming);
+
       if (nextOutgoing !== null && isOutgoingActive(nextOutgoing.status)) {
         setDismissedRequestId((prev) => (prev === nextOutgoing.requestId ? null : prev));
       }
-      if (
-        nextOutgoing?.status === "completed" &&
-        !completedNotifiedRef.current.has(nextOutgoing.requestId)
-      ) {
-        completedNotifiedRef.current.add(nextOutgoing.requestId);
+
+      if (nextOutgoing?.status === "completed") {
+        notifyPairCompleted({
+          requestId: nextOutgoing.requestId,
+          name: nextOutgoing.targetName,
+          bidirectional: nextOutgoing.bidirectional,
+        });
+      }
+
+      let anyCompletedIncoming = false;
+      const nextActiveIncoming = new Set<string>();
+      const currentIncomingIds = new Set<string>();
+      for (const item of nextIncoming) {
+        currentIncomingIds.add(item.requestId);
+        if (item.status === "completed") {
+          anyCompletedIncoming = true;
+          notifyPairCompleted({
+            requestId: item.requestId,
+            name: item.fromName,
+            bidirectional: item.bidirectional,
+          });
+        } else if (isIncomingActive(item.status)) {
+          nextActiveIncoming.add(item.requestId);
+        }
+      }
+
+      // If an active incoming auto-pair disappeared immediately on completion, refresh lists.
+      let disappearedActiveIncoming = false;
+      for (const prevId of activeIncomingIdsRef.current) {
+        if (!currentIncomingIds.has(prevId)) {
+          disappearedActiveIncoming = true;
+          break;
+        }
+      }
+      activeIncomingIdsRef.current = nextActiveIncoming;
+      if (disappearedActiveIncoming && !anyCompletedIncoming) {
         void reloadDevicesOnly();
         dispatchRemotePeersUpdated();
       }
@@ -338,7 +289,7 @@ export function AccountDevicesCard({
       window.removeEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onPeersChanged);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadAll, reloadDevicesOnly]);
+  }, [loadAll, notifyPairCompleted, reloadDevicesOnly]);
 
   const otherDevices = useMemo(() => {
     return devices
@@ -351,9 +302,14 @@ export function AccountDevicesCard({
       });
   }, [devices]);
 
-  const visibleOutgoing =
-    outgoing !== null && outgoing.requestId !== dismissedRequestId ? outgoing : null;
   const hasActiveOutgoing = outgoing !== null && isOutgoingActive(outgoing.status);
+  const failedOutgoing =
+    outgoing !== null &&
+    !isOutgoingActive(outgoing.status) &&
+    outgoing.status !== "completed" &&
+    outgoing.requestId !== dismissedRequestId
+      ? outgoing
+      : null;
 
   const handleStartPair = useCallback(
     async (device: AccountDeviceView) => {
@@ -365,13 +321,12 @@ export function AccountDevicesCard({
         if (!mountedRef.current) return;
         setDismissedRequestId(null);
         setOutgoing(started);
-        if (
-          started.status === "completed" &&
-          !completedNotifiedRef.current.has(started.requestId)
-        ) {
-          completedNotifiedRef.current.add(started.requestId);
-          void reloadDevicesOnly();
-          dispatchRemotePeersUpdated();
+        if (started.status === "completed") {
+          notifyPairCompleted({
+            requestId: started.requestId,
+            name: started.targetName,
+            bidirectional: started.bidirectional,
+          });
         }
       } catch (cause) {
         if (mountedRef.current) {
@@ -381,7 +336,7 @@ export function AccountDevicesCard({
         if (mountedRef.current) setStartingDeviceId(null);
       }
     },
-    [hasActiveOutgoing, reloadDevicesOnly, startingDeviceId, t],
+    [hasActiveOutgoing, notifyPairCompleted, startingDeviceId, t],
   );
 
   const handleCancelPair = useCallback(
@@ -410,22 +365,78 @@ export function AccountDevicesCard({
   }
 
   return (
-    <SettingsGroup title={t("account.devices.title")} className={css.cardGroup}>
+    <SettingsGroup
+      title={t("account.devices.title")}
+      description={t("account.devices.description")}
+      className={css.cardGroup}
+    >
       <div data-account-devices-card="">
         {actionError !== null && (
-          <p className={css.errorBanner} role="alert">
-            {actionError}
-          </p>
+          <div className={css.noticeBanner} data-tone="error" role="alert">
+            <div className={css.noticeContent}>
+              <StateDot state="error" />
+              <p className={css.noticeText}>{actionError}</p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.actionButton}
+              onClick={() => setActionError(null)}
+            >
+              {t("account.devices.close")}
+            </Button>
+          </div>
         )}
 
-        {visibleOutgoing !== null && (
-          <OutgoingPairBanner
-            outgoing={visibleOutgoing}
-            cancelling={cancellingRequestId === visibleOutgoing.requestId}
-            onCancel={(requestId) => void handleCancelPair(requestId)}
-            onDismiss={(requestId) => setDismissedRequestId(requestId)}
-            t={t}
-          />
+        {failedOutgoing !== null && (
+          <div
+            className={css.noticeBanner}
+            data-tone="error"
+            data-account-pair-outgoing={failedOutgoing.status}
+            role="alert"
+          >
+            <div className={css.noticeContent}>
+              <StateDot state="error" />
+              <p className={css.noticeText}>{formatOutgoingFailure(failedOutgoing, t)}</p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.actionButton}
+              onClick={() => setDismissedRequestId(failedOutgoing.requestId)}
+            >
+              {t("account.devices.close")}
+            </Button>
+          </div>
+        )}
+
+        {completionNotice !== null && (
+          <div
+            className={css.noticeBanner}
+            data-tone="success"
+            data-account-pair-completed={completionNotice.requestId}
+            role="status"
+          >
+            <div className={css.noticeContent}>
+              <StateDot state="done" />
+              <p className={css.noticeText}>
+                {t(
+                  completionNotice.bidirectional === false
+                    ? "account.devices.outgoing.completedOneWay"
+                    : "account.devices.outgoing.completed",
+                  { name: completionNotice.name },
+                )}
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.actionButton}
+              onClick={() => setCompletionNotice(null)}
+            >
+              {t("account.devices.close")}
+            </Button>
+          </div>
         )}
 
         {otherDevices.length === 0 ? (
@@ -437,8 +448,12 @@ export function AccountDevicesCard({
             const osKind = normalizeHostPlatform(device.platform);
             const osLabel = hostPlatformLabel(device.platform);
             const isStarting = startingDeviceId === device.deviceId;
-            const isPairingThisDevice =
+            const isOutgoingForDevice =
               hasActiveOutgoing && outgoing?.targetDeviceId === device.deviceId;
+            const isIncomingForDevice = incoming.some(
+              (item) => isIncomingActive(item.status) && item.fromDeviceId === device.deviceId,
+            );
+            const isPairingThisDevice = isStarting || isOutgoingForDevice || isIncomingForDevice;
 
             return (
               <SettingsRow
@@ -474,23 +489,43 @@ export function AccountDevicesCard({
                 control={
                   device.paired ? (
                     <Tag tone="success">{t("account.devices.pairedTag")}</Tag>
-                  ) : device.online ? (
-                    <Button
-                      variant="tinted"
-                      size="sm"
-                      className={`${settingsControlStyles.tintedAction} ${css.actionButton}`.trim()}
-                      disabled={!device.shareable || startingDeviceId !== null || hasActiveOutgoing}
-                      aria-busy={isStarting || isPairingThisDevice}
-                      onClick={() => void handleStartPair(device)}
-                    >
-                      {t(
-                        isStarting || isPairingThisDevice
-                          ? "account.devices.connecting"
-                          : "account.devices.connect",
+                  ) : isPairingThisDevice ? (
+                    <div className={css.pairingStatus} role="status" aria-live="polite">
+                      <span className={css.pairingBadge}>
+                        <StateDot state="ongoing" />
+                        <span className={css.pairingText}>{t("account.devices.connecting")}</span>
+                      </span>
+                      {isOutgoingForDevice && outgoing !== null && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className={css.cancelButton}
+                          disabled={cancellingRequestId === outgoing.requestId}
+                          aria-busy={cancellingRequestId === outgoing.requestId}
+                          onClick={() => void handleCancelPair(outgoing.requestId)}
+                        >
+                          {t("account.devices.cancel")}
+                        </Button>
                       )}
-                    </Button>
+                    </div>
+                  ) : device.online ? (
+                    device.shareable ? (
+                      <Button
+                        variant="tinted"
+                        size="sm"
+                        className={`${settingsControlStyles.tintedAction} ${css.actionButton}`.trim()}
+                        disabled={startingDeviceId !== null || hasActiveOutgoing}
+                        onClick={() => void handleStartPair(device)}
+                      >
+                        {t("account.devices.connect")}
+                      </Button>
+                    ) : (
+                      <span className={css.mutedStatus}>
+                        {t("account.devices.remoteAccessOff")}
+                      </span>
+                    )
                   ) : (
-                    <span className={css.offlineText}>{t("account.devices.offline")}</span>
+                    <span className={css.mutedStatus}>{t("account.devices.offline")}</span>
                   )
                 }
               />

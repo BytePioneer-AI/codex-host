@@ -190,7 +190,6 @@ import {
   dispatchDevicePairChangedEvent,
   normalizeDevicePairStatus,
 } from "./account-api.ts";
-import { IncomingDevicePairOverlay } from "./IncomingDevicePairOverlay.tsx";
 import {
   createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
@@ -212,6 +211,7 @@ import {
 } from "./RemoteSessionBanner.tsx";
 import {
   dispatchRemotePeersServerChanged,
+  dispatchRemotePeersUpdated,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
   type OpenAddRemoteWorkspaceDetail,
@@ -2049,20 +2049,16 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(
     () =>
       ctx.remote.$on(ACCOUNT_DEVICE_PAIR_CHANGED_EVENT, (payload) => {
-        dispatchDevicePairChangedEvent(normalizeDevicePairStatus(payload));
+        const status = normalizeDevicePairStatus(payload);
+        dispatchDevicePairChangedEvent(status);
+        if (
+          status.outgoing?.status === "completed" ||
+          status.incoming.some((item) => item.status === "completed")
+        ) {
+          dispatchRemotePeersUpdated();
+        }
       }),
     "ui-codexhost: account device pair changed",
-  );
-  ctx.slots.inject("shell.overlay", () =>
-    ctx.slots.register(
-      {
-        name: "shell.overlay",
-        id: "codexhost.incoming-device-pair",
-        locale: NS,
-        inject: () => ({}),
-      },
-      IncomingDevicePairOverlay,
-    ),
   );
   ctx.effect(
     () =>

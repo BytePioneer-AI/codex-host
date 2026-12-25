@@ -19,7 +19,6 @@ import {
   accountApi,
   accountInitials,
   dispatchDevicePairChangedEvent,
-  formatSasCode,
   formatSyncBytes,
   formatSyncUsage,
   isAccountRpcUnsupportedError,
@@ -374,12 +373,7 @@ describe("account-api", () => {
       });
     });
 
-    it("normalizes outgoing and incoming device pairing payloads and formats 6-digit SAS codes", () => {
-      expect(formatSasCode("482-917")).toBe("482 917");
-      expect(formatSasCode("482917")).toBe("482 917");
-      expect(formatSasCode(" 482 917 ")).toBe("482 917");
-      expect(formatSasCode(null)).toBe("");
-
+    it("normalizes outgoing and incoming device pairing payloads", () => {
       const pairStatus = normalizeDevicePairStatus({
         outgoing: {
           requestId: "req_out",

@@ -303,6 +303,7 @@ describe("Generic native Session import", () => {
       adapter,
       repository: f.repository,
     });
+    expect(await importer.list()).toMatchObject({ ok: true, candidates: [] });
     expect(await importer.import("same-native-id", "antigravity-desktop")).toEqual({
       ok: false,
       error: { code: -32085, message: "Native Session is already mapped to another source" },

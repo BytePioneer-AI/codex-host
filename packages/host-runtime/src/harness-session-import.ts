@@ -156,10 +156,12 @@ export class HarnessSessionImporter {
       }
       const summaries = await this.#repository.listSummaries();
       const mapped = new Map<string, StoredThreadSummaryV1>();
+      const mappedNativeIds = new Set<string>();
       for (const record of summaries) {
         if (record.subagent || record.state !== "ready") continue;
         for (const ref of [record.nativeSessionRef, record.importSourceRef]) {
           if (ref?.harnessId === this.#harnessId) {
+            mappedNativeIds.add(ref.nativeSessionId);
             const sourceKey =
               "sourceKey" in ref
                 ? ref.sourceKey
@@ -188,6 +190,7 @@ export class HarnessSessionImporter {
       const candidates = parsed.data
         .filter(
           (candidate) =>
+            !mappedNativeIds.has(candidate.nativeSessionId) &&
             !mapped.has(`${candidate.nativeSessionId}\u0000${candidate.sourceKey ?? ""}`) &&
             !superseded(candidate.sourceKey).has(candidate.nativeSessionId) &&
             (!query ||

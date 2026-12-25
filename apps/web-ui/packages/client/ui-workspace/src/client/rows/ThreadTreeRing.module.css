@@ -48,6 +48,7 @@
   position: absolute;
   inset: -1px;
   border-radius: 50%;
+  corner-shape: round;
   border: 1.25px solid currentColor;
   opacity: 0;
   pointer-events: none;

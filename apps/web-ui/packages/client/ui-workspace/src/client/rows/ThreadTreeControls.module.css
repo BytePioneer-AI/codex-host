@@ -2,7 +2,7 @@
   --dsh-thread-row-height: 30px;
   --dsh-thread-icon-size: 22px;
   --dsh-thread-icon-center-y: calc(var(--dsh-thread-row-height) / 2);
-  --dsh-thread-row-gap: 1px;
+  --dsh-thread-row-gap: 3px;
   position: relative;
   min-width: 0;
 }

@@ -58,6 +58,16 @@ xcodebuild build \
   CODE_SIGNING_ALLOWED=NO
 ```
 
+## First-launch previews
+
+Debug builds accept `--preview-onboarding-step 1` for the welcome screen, `--preview-onboarding-step 2` for connection instructions, or `--preview-empty-host-list` for the empty computer list. These launches ignore stored computers, skip Keychain access for the push device ID, and leave the onboarding completion flag unchanged. Saving a pairing is disabled in preview mode. Notification permissions still reflect the simulator's system settings.
+
+This command opens the second step in Simplified Chinese on a booted simulator with a Debug build installed.
+
+```sh
+xcrun simctl launch --terminate-running-process booted ai.bytepioneer.codexhost.ios -AppleLanguages '(zh-Hans)' --preview-onboarding-step 2
+```
+
 ## TestFlight automation
 
 TestFlight building, signing, distribution, and 90-day build renewal are automated by `.github/workflows/ios-testflight.yml` and `scripts/release/ios-testflight.mjs` using the App Store Connect API (dynamically resolved by bundle ID `ai.bytepioneer.codexhost.ios`):

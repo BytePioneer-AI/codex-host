@@ -429,7 +429,8 @@
 
 .waitDotRunning {
   background: var(--dsw-alias-state-business-primary);
-  animation: group-queue-pulse 1.5s ease-in-out infinite;
+  animation: group-queue-pulse 1.5s steps(6, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .waitDotNeedsYou {

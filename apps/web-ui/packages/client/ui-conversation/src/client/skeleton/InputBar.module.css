@@ -303,7 +303,8 @@
   border-radius: 50%;
   corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
-  animation: input-pending 1s ease-in-out infinite alternate;
+  animation: input-pending 1s steps(6, end) infinite alternate;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes input-pending {

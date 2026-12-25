@@ -75,7 +75,7 @@ function createFakeTransport() {
         return { visible: Boolean(args?.visible), revision: 1 };
       }
       if (command === "window_visibility_get") {
-        return { hidden: false, revision: 0 };
+        return { hidden: false, focused: true, revision: 0 };
       }
       if (command === "window_chrome_state") {
         return { maximized: false, fullscreen: false };
@@ -154,6 +154,16 @@ describe("preload main-world bridge contract", () => {
     expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
     expect(win.__CODEXHOST_ELECTRON_SHELL__).toBe(true);
     expect(win.__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
+    // Embedded pages do not claim shell focus authority or inject unfocused pause styles.
+    expect(win.__codexhostShellFocusAuthority).toBe(false);
+    expect(
+      dom.window.document.documentElement.hasAttribute("data-codexhost-window-unfocused"),
+    ).toBe(false);
+    const embeddedHiddenGateStyle = dom.window.document.getElementById(
+      "codexhost-hidden-animation-gate",
+    );
+    expect(embeddedHiddenGateStyle?.textContent).toContain("html[data-codexhost-window-hidden]");
+    expect(embeddedHiddenGateStyle?.textContent).not.toContain("data-codexhost-window-unfocused");
     expect(typeof (win.__codexhostShell as Record<string, unknown>)?.chooseSurface).toBe(
       "function",
     );
@@ -180,6 +190,7 @@ describe("preload main-world bridge contract", () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
       url: "http://127.0.0.1:4400/?session=s1",
     });
+    Object.defineProperty(dom.window.document, "hidden", { value: false, configurable: true });
     const win = dom.window as unknown as MainWorldWindow;
     const fake = createFakeTransport();
 
@@ -584,6 +595,7 @@ describe("preload main-world bridge contract", () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
       url: "http://127.0.0.1:4400/?session=s1",
     });
+    Object.defineProperty(dom.window.document, "hidden", { value: false, configurable: true });
     const win = dom.window as unknown as MainWorldWindow;
     const fake = createFakeTransport();
 
@@ -665,5 +677,95 @@ describe("preload main-world bridge contract", () => {
     expect(win.__codexhostNotifications).toBeDefined();
     // Subsequent claim attempts always return null even with the right token
     expect(claimer.claim(claimToken)).toBeNull();
+  });
+
+  it("synchronizes authoritative shell focus/hidden states with revision anti-reordering on main windows and keeps session windows on browser fallback", async () => {
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/?session=s1",
+    });
+    Object.defineProperty(dom.window.document, "hidden", { value: false, configurable: true });
+    const win = dom.window as unknown as MainWorldWindow;
+    const root = dom.window.document.documentElement;
+    let initialVisibility = { hidden: false, focused: false, revision: 2 };
+    const listeners = new Set<(event: MainWorldShellEvent) => void>();
+    const transport: PreloadBridgeTransport = {
+      invoke: vi.fn(async (command: string) => {
+        if (command === "window_visibility_get") return initialVisibility;
+        if (command === "window_zoom_get")
+          return { percent: 100, ladder: ZOOM_LADDER, revision: 0 };
+        if (command === "menu_bar_icon_get") return { visible: true, revision: 0 };
+        if (command === "window_chrome_state") return { maximized: false, fullscreen: false };
+        return undefined;
+      }),
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getFolderPath: () => "",
+    };
+    const emit = (event: MainWorldShellEvent) => {
+      for (const listener of [...listeners]) listener(event);
+    };
+
+    const hiddenEvents: Array<{ hidden: boolean }> = [];
+    const focusEvents: Array<{ focused: boolean }> = [];
+    win.addEventListener("codexhost:window-hidden-change", (event) => {
+      hiddenEvents.push((event as CustomEvent<{ hidden: boolean }>).detail);
+    });
+    win.addEventListener("codexhost:window-focus-change", (event) => {
+      focusEvents.push((event as CustomEvent<{ focused: boolean }>).detail);
+    });
+
+    installMainWorldBridge(win, dom.window.document, transport, createConfig());
+    expect(win.__codexhostShellFocusAuthority).toBe(true);
+
+    // Initial reload sync pulls unfocused visible state from shell.
+    await vi.waitFor(() => expect(win.__codexhostWindowFocused).toBe(false));
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(true);
+    expect(root.hasAttribute("data-codexhost-window-hidden")).toBe(false);
+    expect(hiddenEvents).toEqual([]);
+    expect(focusEvents).toEqual([{ focused: false }]);
+
+    // Stale lower revision is ignored.
+    emit({ type: "window-hidden", hidden: false, focused: true, revision: 1 });
+    expect(win.__codexhostWindowFocused).toBe(false);
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(true);
+
+    // Transitioning unfocused -> hidden clears unfocused and sets hidden.
+    emit({ type: "window-hidden", hidden: true, focused: false, revision: 3 });
+    expect(win.__codexhostWindowHidden).toBe(true);
+    expect(win.__codexhostWindowFocused).toBe(false);
+    expect(root.hasAttribute("data-codexhost-window-hidden")).toBe(true);
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(false);
+    expect(hiddenEvents).toEqual([{ hidden: true }]);
+    expect(focusEvents).toEqual([{ focused: false }]);
+
+    // Restoring to focused clears both attributes and dispatches both events.
+    emit({ type: "window-hidden", hidden: false, focused: true, revision: 4 });
+    expect(win.__codexhostWindowHidden).toBe(false);
+    expect(win.__codexhostWindowFocused).toBe(true);
+    expect(root.hasAttribute("data-codexhost-window-hidden")).toBe(false);
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(false);
+    expect(hiddenEvents).toEqual([{ hidden: true }, { hidden: false }]);
+    expect(focusEvents).toEqual([{ focused: false }, { focused: true }]);
+
+    // Session windows do not receive live focus IPC, so they disable shell focus authority.
+    initialVisibility = { hidden: false, focused: false, revision: 0 };
+    const sessionDom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/?session=s2",
+    });
+    const sessionWin = sessionDom.window as unknown as MainWorldWindow;
+    installMainWorldBridge(
+      sessionWin,
+      sessionDom.window.document,
+      transport,
+      createConfig({ isMainWindow: false }),
+    );
+    expect(sessionWin.__codexhostShellFocusAuthority).toBe(false);
+    expect(sessionWin.__codexhostWindowFocused).toBeUndefined();
+    await Promise.resolve();
+    expect(
+      sessionDom.window.document.documentElement.hasAttribute("data-codexhost-window-unfocused"),
+    ).toBe(false);
   });
 });

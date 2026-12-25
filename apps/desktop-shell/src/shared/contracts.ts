@@ -189,6 +189,7 @@ export interface MenuBarIconStatePayload {
 
 export interface WindowVisibilityPayload {
   hidden: boolean;
+  focused: boolean;
   revision: number;
 }
 

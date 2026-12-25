@@ -20,6 +20,7 @@ import {
   type SidebarBrowserImportedSiteRecord,
   type SidebarBrowserNavAction,
   type SidebarCookieBrowserId,
+  type WindowVisibilityPayload,
 } from "../../shared/contracts.js";
 import { authorizeIpcCommand, type OriginCheckContext } from "./security.js";
 import type { LaunchSurface, PreloadBootstrapConfig, WindowThemeSource } from "./types.js";
@@ -54,7 +55,7 @@ export interface ShellIpcHandlers {
   windowSetTheme(caller: IpcCallerInfo, theme: WindowThemeSource): void;
   windowChromeState(caller: IpcCallerInfo): { maximized: boolean; fullscreen: boolean };
   showPageMenu(caller: IpcCallerInfo, x?: number, y?: number): void;
-  windowVisibilityGet(caller: IpcCallerInfo): { hidden: boolean; revision: number };
+  windowVisibilityGet(caller: IpcCallerInfo): WindowVisibilityPayload;
   windowZoomGet(): { percent: number; ladder: readonly number[]; revision: number };
   windowZoomStep(
     caller: IpcCallerInfo,

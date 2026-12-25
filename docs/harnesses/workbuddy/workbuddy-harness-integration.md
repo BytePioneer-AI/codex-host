@@ -145,6 +145,7 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | --- | --- |
 | Inspect、Create、多个 Turn、可写 Resume | 已实现。创建和恢复使用 WorkBuddy ACP Session；恢复校验 Harness 身份、cwd 与原生 Session 身份。 |
 | 流式文本、Reasoning 与工具 | 按 ACP 事件投影为公共 Item；工具调用、结果和原生权限请求保持同一调用身份。 |
+| 原生自动标题 | 共享 Session 把原生 `session_info_update` 标题发布为 `session.title.changed`，适配器声明 `nativeAutoTitle`。内置 CLI 只在 TTY 或 `CODEBUDDY_INCLUDE_TOPIC_MESSAGE` 下生成标题，插件为应用内置 CLI 传入该变量，见下节。 |
 | Cancel | 使用原生取消；取消后的连接恢复沿用 ACP Session 的进程重建与状态恢复约束，不能把仅收到取消回执当作新 Turn 已可用。 |
 | Model、Thinking、Permission Mode | 三个平台均保留 ACP 原生目录和自定义项。国际版仅有四档时按上文条件补入安装包候选，Windows 另合并产品配置明列的 CLI 模型。若 ACP 回显省略 `custom-local:` 前缀，切换时按所选 ID 区分同名自定义项和安装包模型。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
 | Question | 使用原生 interruption/question 流程映射到 Host Question；只调用公开会话支持的扩展。 |
@@ -160,6 +161,12 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | Images | 当前公共 Turn 输入仍为文本；CLI 声明图像能力不等于 Host 已提供图片输入。 |
 
 上述“已实现”表示 Adapter 的协议和公共契约路径已接线，不表示本轮完成了认证后的付费在线验收。尤其是 Model 目录、权限名称、历史格式和子 Agent 事件仍须在已登录的目标账号与实际 WorkBuddy 版本上复核；运行时以原生响应为准，不把 2.137.1 的观察结果硬编码为永久产品能力。
+
+### 原生自动标题
+
+共享 CodeBuddy Session 收到带 `title` 的 `session_info_update` 时发布 `session.title.changed`，WorkBuddy 适配器随之声明 `nativeAutoTitle`，Web 等调用方据此跳过额外的 Codex 标题请求。内置 CLI 的 `SessionTitleService` 只在 `process.stdout.isTTY` 为真或设置了 `CODEBUDDY_INCLUDE_TOPIC_MESSAGE` 时才生成 `ai-title`；ACP 运行在管道上，所以插件为应用内置 CLI 传入 WorkBuddy Desktop 启动同一 CLI 时使用的 `CODEBUDDY_INCLUDE_TOPIC_MESSAGE=1`。显式覆盖的独立 CLI 不自动追加该变量。缺少该变量时 CLI 仍通过 `session_info_update` 上报标题，但内容只是首条用户 Prompt 原文，原生 jsonl 也没有 `ai-title` 记录。
+
+该变量在本版本同时启用 `TerminalTitleUpdater`；它在非 TTY 下不写入终端转义序列，精简包中也没有 `topic` 分析的调用点。旧版内置 CLI 未逐一复核；WorkBuddy 升级后若改变变量语义，需按“验证状态”中的方法复测。
 
 ### 原生自主 Turn
 
@@ -265,3 +272,5 @@ codexhost broker status --harness workbuddy
 2026-11-16，在 `0a673d3e8` 上通过真实插件工厂复现两版导入列表/解析、统计枚举/直接读取的外版根泄漏，以及持久化统计 source ID 越出所选根，共 10 条失败；FIFO 快照在有界子进程中超时。回归位于国内版 `test/data-consumers.test.ts` 与共用 WorkBuddy `test/nonregular-snapshot.test.ts`。修订将这些能力接到同一根校验，并在快照读取前确认普通文件；启动矩阵扩展到两版共 54 种，含 ephemeral、原生管理参数、独立 CLI 链接和同版不转发对照。上述均为受控文件验证，没有启动真实 CLI。
 
 2026-11-16，在 `3acf888f7` 上预热同一 observer 的父/子缓存，保持父历史不变，把根快照改为外版并追加子消息，两版的 `read` / `locate` 共 4 条拒绝断言失败。回归位于 `packages/adapters/codebuddy/test/workbuddy-root-cache.test.ts`；修订让缓存命中继续调用现有公共根解析，不增加身份规则、监听或缓存失效机制。该验证没有启动 CLI 或 Host。
+
+2026-12-25 在 Windows WorkBuddy AI 5.13.4（内置 CLI 2.185.0，lite-wb 单包，国际版）上通过真实 Adapter 启动路径验证原生自动标题：以 `hy4.1-flash` 创建 ACP Session 并发送只要求两字回复的 Prompt，CLI 日志依次出现 `[SessionTitleService] generating title`、`addHistory ... types=[ai-title]` 和 `AcpBroadcastService.broadcastSessionTitle`（connections=1），适配器收到 `session.title.changed`（`Request two-character acknowledgment`），原生 jsonl 新增对应 `ai-title` 记录，Turn 正常成功。同版本经 CodexHost 启动、未带该变量的会话没有 `ai-title` 记录，`session_info_update` 在 Turn 完成时上报的是首条 Prompt 原文。本次测试只使用免费模型、未使用工具或修改项目文件；旧版内置 CLI 与其他平台未复核。

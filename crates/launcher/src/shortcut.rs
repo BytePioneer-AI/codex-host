@@ -664,18 +664,52 @@ fn build_windows_shortcut_script(
 }
 
 #[cfg(target_os = "windows")]
+fn windows_stable_working_directory() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("codexhost"))
+        .or_else(startup_record::data_directory)
+        .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn leave_npm_platform_working_directory() {
+    let Ok(cwd) = env::current_dir() else {
+        return;
+    };
+    if !codexhost_platform::is_npm_platform_package_path(&cwd) {
+        return;
+    }
+    if let Some(dir) = windows_stable_working_directory() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = env::set_current_dir(&dir);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn install_shortcuts() -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let executable = env::current_exe()?.canonicalize()?;
-    let working_dir = executable
+    let install_root = executable
         .parent()
         .and_then(Path::parent)
         .unwrap_or_else(|| executable.parent().unwrap_or(Path::new(".")));
+    let stable_dir =
+        windows_stable_working_directory().unwrap_or_else(|| install_root.to_path_buf());
+    let working_dir = codexhost_platform::windows_shortcut_working_directory(
+        install_root,
+        is_npm_installation(),
+        &stable_dir,
+    );
+    if working_dir.as_path() != install_root {
+        let _ = fs::create_dir_all(&working_dir);
+    }
     let paths = windows_shortcut_paths()?;
     for shortcut in &paths {
         if let Some(parent) = shortcut.parent() {
             fs::create_dir_all(parent)?;
         }
-        let script = build_windows_shortcut_script(shortcut, &executable, working_dir);
+        let script = build_windows_shortcut_script(shortcut, &executable, &working_dir);
         let status = Command::new("powershell.exe")
             .args([
                 "-NoProfile",

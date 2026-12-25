@@ -2511,6 +2511,9 @@ fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     if start_menu_launch || appx_resume {
         hide_console_window();
+        if start_menu_launch {
+            shortcut::leave_npm_platform_working_directory();
+        }
     }
     let launching = is_launch_command(&arguments);
     if launching {

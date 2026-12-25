@@ -68,7 +68,7 @@
 | `minimax-code` | `single-slot` | `secret-form`（CN / Global env 注入）、`browser-oauth` | 密钥仅走环境变量，不拼入 CLI `argv` |
 | `codebuddy` | `single-slot` | `secret-form`（`CODEBUDDY_API_KEY` + 可选 Base URL） | 仅挂 `codebuddy` profile，不污染 `WorkBuddyAdapter`；Broker `auth: true` |
 | `devin` | `single-slot` | `secret-form`（`DEVIN_API_KEY` 槽位） | 兼容 Windows `%APPDATA%\devin\credentials.toml`；无 key 时不触发 `devin-browser` |
-| `deepseek-harness` | `single-slot` | `secret-form`（`DEEPSEEK_API_KEY` 槽位） | 锁内原子更新 `~/.dsh/.credentials.yaml` 并保留其他 `refs.*`；失效余额缓存 |
+| `deepseek-harness` | `single-slot` | `secret-form`（`DEEPSEEK_API_KEY` 槽位） | 切换 API Key 时在锁内原子更新 `$DSH_HOME/.credentials.yaml`，保留其他 `refs.*` 和 `records`，并清除余额缓存。没有活动槽位或 API Key 时，只读识别 DSH 保存在 `records["deepseek-account-platform/default"]` 的官方账号登录凭据，不用它查询 API 余额。 |
 | `copilot` | `single-slot` | `device-code`（含 `gh auth switch`）、`secret-form`（Fine-grained PAT） | 拒绝 classic `ghp_`；清空账号与额度缓存 |
 | `cursor-cli` | `single-slot` | `browser-oauth`（`NO_OPEN_BROWSER=1`）、`secret-form`（`CURSOR_API_KEY`） | 槽位原子快照 `auth.json` 与 `CURSOR_API_KEY` 互斥 |
 | `kiro-cli` | `single-slot` | `device-code`（Builder ID / Pro SSO）、`secret-form` | 活跃 Turn 与 WAL 保护下切槽；严格校验 `startUrl` 与 `region` |

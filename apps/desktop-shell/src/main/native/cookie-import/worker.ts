@@ -22,7 +22,7 @@ import {
 } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
 
-export type CookieImportWorkerTask =
+export type CookieImportWorkerTask = (
   | {
       readonly kind: "listSources";
       readonly nowMs?: number;
@@ -47,7 +47,10 @@ export type CookieImportWorkerTask =
       readonly sites: readonly string[];
       readonly nowMs?: number;
       readonly env?: Partial<SourceDiscoveryEnv>;
-    };
+    }
+) & {
+  readonly tempDir?: string;
+};
 
 export interface SiteIndexEntry extends SidebarBrowserCookieOffer {
   readonly lastUsedAt: number;
@@ -87,6 +90,7 @@ export type CookieImportWorkerResponse<T = unknown> =
 
 export interface WorkerExecutionDeps {
   readonly readKeychainPassword?: (serviceName: string, signal: AbortSignal) => Promise<string>;
+  readonly onKeychainPid?: (pid: number | null) => void;
 }
 
 export async function executeCookieImportTask(
@@ -118,8 +122,8 @@ export async function executeCookieImportTask(
             try {
               const scan =
                 profile.engine === "chromium"
-                  ? scanChromiumSites(profile.cookieDbPath, nowMs)
-                  : scanFirefoxSites(profile.cookieDbPath, nowMs);
+                  ? scanChromiumSites(profile.cookieDbPath, nowMs, undefined, task.tempDir)
+                  : scanFirefoxSites(profile.cookieDbPath, nowMs, undefined, task.tempDir);
               siteCount = scan.sites.length;
             } catch {
               siteCount = 0;
@@ -167,8 +171,8 @@ export async function executeCookieImportTask(
           try {
             const scan =
               profile.engine === "chromium"
-                ? scanChromiumSites(profile.cookieDbPath, nowMs)
-                : scanFirefoxSites(profile.cookieDbPath, nowMs);
+                ? scanChromiumSites(profile.cookieDbPath, nowMs, undefined, task.tempDir)
+                : scanFirefoxSites(profile.cookieDbPath, nowMs, undefined, task.tempDir);
             for (const summary of scan.sites) {
               const existing = bestBySite.get(summary.site);
               if (!existing || summary.lastUsedAt > existing.lastUsedAt) {
@@ -212,8 +216,8 @@ export async function executeCookieImportTask(
     if (task.kind === "listSites") {
       const scan =
         profile.engine === "chromium"
-          ? scanChromiumSites(profile.cookieDbPath, nowMs)
-          : scanFirefoxSites(profile.cookieDbPath, nowMs);
+          ? scanChromiumSites(profile.cookieDbPath, nowMs, undefined, task.tempDir)
+          : scanFirefoxSites(profile.cookieDbPath, nowMs, undefined, task.tempDir);
       const result: SidebarBrowserImportSitesResult = {
         browserId: task.browserId,
         profileId: task.profileId,
@@ -231,7 +235,7 @@ export async function executeCookieImportTask(
           message: "Chromium decryption is not supported on this platform",
         };
       }
-      if (!hasMatchingChromiumCookies(profile.cookieDbPath, task.sites, nowMs)) {
+      if (!hasMatchingChromiumCookies(profile.cookieDbPath, task.sites, nowMs, task.tempDir)) {
         const data: ExtractCookiesTaskData = {
           browserLabel: source.label,
           profileName: profile.name,
@@ -242,7 +246,11 @@ export async function executeCookieImportTask(
       }
       const readPassword =
         deps.readKeychainPassword ??
-        ((service, abortSignal) => readMacosSafeStoragePassword(service, { signal: abortSignal }));
+        ((service, abortSignal) =>
+          readMacosSafeStoragePassword(service, {
+            signal: abortSignal,
+            onChildPid: deps.onKeychainPid,
+          }));
       const password = await readPassword(profile.keychainService, signal);
       if (signal.aborted) {
         return { ok: false, code: "cancelled", message: "Operation cancelled" };
@@ -252,6 +260,7 @@ export async function executeCookieImportTask(
         task.sites,
         password,
         nowMs,
+        task.tempDir,
       );
       const data: ExtractCookiesTaskData = {
         browserLabel: source.label,
@@ -262,7 +271,12 @@ export async function executeCookieImportTask(
       return { ok: true, data };
     }
 
-    const extracted = readFirefoxCookiesForSites(profile.cookieDbPath, task.sites, nowMs);
+    const extracted = readFirefoxCookiesForSites(
+      profile.cookieDbPath,
+      task.sites,
+      nowMs,
+      task.tempDir,
+    );
     const data: ExtractCookiesTaskData = {
       browserLabel: source.label,
       profileName: profile.name,
@@ -291,14 +305,20 @@ if (!isMainThread && parentPort && workerData && typeof workerData === "object")
     }
   });
 
-  void executeCookieImportTask(workerData as CookieImportWorkerTask, abortController.signal).then(
-    (response) => {
+  void executeCookieImportTask(workerData as CookieImportWorkerTask, abortController.signal, {
+    onKeychainPid(pid) {
       try {
-        port.postMessage(response);
+        port.postMessage({ type: "keychain-pid", pid });
       } catch {
         // Parent may already have terminated this worker.
       }
-      port.close();
     },
-  );
+  }).then((response) => {
+    try {
+      port.postMessage(response);
+    } catch {
+      // Parent may already have terminated this worker.
+    }
+    port.close();
+  });
 }

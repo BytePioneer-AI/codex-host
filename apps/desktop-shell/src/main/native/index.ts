@@ -345,6 +345,7 @@ export function createNativeCapabilities(
     listSystemFonts,
     dispose() {
       sidebar.closeAll();
+      cookieImport.cleanupSync?.();
       void cookieImport.cancel();
       downloads.cancelAll();
       notifications.dispose();

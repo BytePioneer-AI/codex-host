@@ -85,133 +85,139 @@ export function scanFirefoxSites(
   dbPath: string,
   nowMs: number = Date.now(),
   alreadyImportedSites?: ReadonlySet<string>,
+  tempRootDir?: string,
 ): SiteScanResult {
   const nowSec = Math.floor(nowMs / 1000);
 
-  return withTempSqliteCopy(dbPath, (copiedPath) => {
-    const db = new DatabaseSync(copiedPath);
-    try {
-      const cols = getMozCookiesColumns(db);
-      if (!cols.has("host")) {
-        return { sites: [], skippedGoogleCount: 0 };
-      }
-
-      const selectParts = [
-        "host",
-        cols.has("expiry") ? "expiry" : "0 AS expiry",
-        cols.has("isHttpOnly") ? "isHttpOnly" : "0 AS isHttpOnly",
-        cols.has("sameSite") ? "sameSite" : "-1 AS sameSite",
-        cols.has("lastAccessed") ? "lastAccessed" : "0 AS lastAccessed",
-        cols.has("creationTime") ? "creationTime" : "0 AS creationTime",
-        cols.has("originAttributes") ? "originAttributes" : "'' AS originAttributes",
-      ];
-
-      const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM moz_cookies`);
-      stmt.setReadBigInts(true);
-      const rows = stmt.all() as Array<Record<string, unknown>>;
-
-      const skippedGoogleSites = new Set<string>();
-      const stats = new Map<
-        string,
-        {
-          cookieCount: number;
-          lastUsedAt: number;
-          hasHttpOnly: boolean;
-          hasRecentHttpOnly: boolean;
-        }
-      >();
-
-      for (const row of rows) {
-        if (typeof row.originAttributes === "string" && row.originAttributes.length > 0) {
-          continue;
-        }
-        const expirySec = normalizeFirefoxExpirySec(row.expiry);
-        if (expirySec > 0 && expirySec <= nowSec) {
-          continue;
+  return withTempSqliteCopy(
+    dbPath,
+    (copiedPath) => {
+      const db = new DatabaseSync(copiedPath);
+      try {
+        const cols = getMozCookiesColumns(db);
+        if (!cols.has("host")) {
+          return { sites: [], skippedGoogleCount: 0 };
         }
 
-        const host = typeof row.host === "string" ? row.host : "";
-        const site = registrableSite(host);
-        if (!site) {
-          continue;
-        }
-        if (isBlockedGoogleSite(site)) {
-          skippedGoogleSites.add(site);
-          continue;
-        }
+        const selectParts = [
+          "host",
+          cols.has("expiry") ? "expiry" : "0 AS expiry",
+          cols.has("isHttpOnly") ? "isHttpOnly" : "0 AS isHttpOnly",
+          cols.has("sameSite") ? "sameSite" : "-1 AS sameSite",
+          cols.has("lastAccessed") ? "lastAccessed" : "0 AS lastAccessed",
+          cols.has("creationTime") ? "creationTime" : "0 AS creationTime",
+          cols.has("originAttributes") ? "originAttributes" : "'' AS originAttributes",
+        ];
 
-        const isHttpOnly = Number(row.isHttpOnly ?? 0) === 1;
-        const sameSite = Number(row.sameSite ?? -1);
-        const lastUsedAt =
-          normalizeFirefoxTimeMs(row.lastAccessed) || normalizeFirefoxTimeMs(row.creationTime);
+        const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM moz_cookies`);
+        stmt.setReadBigInts(true);
+        const rows = stmt.all() as Array<Record<string, unknown>>;
 
-        let entry = stats.get(site);
-        if (!entry) {
-          entry = {
-            cookieCount: 0,
-            lastUsedAt: 0,
-            hasHttpOnly: false,
-            hasRecentHttpOnly: false,
-          };
-          stats.set(site, entry);
-        }
-        entry.cookieCount += 1;
-        if (lastUsedAt > entry.lastUsedAt) {
-          entry.lastUsedAt = lastUsedAt;
-        }
-        if (isHttpOnly) {
-          entry.hasHttpOnly = true;
-          if (sameSite !== 0) {
-            entry.hasRecentHttpOnly = true;
+        const skippedGoogleSites = new Set<string>();
+        const stats = new Map<
+          string,
+          {
+            cookieCount: number;
+            lastUsedAt: number;
+            hasHttpOnly: boolean;
+            hasRecentHttpOnly: boolean;
+          }
+        >();
+
+        for (const row of rows) {
+          if (typeof row.originAttributes === "string" && row.originAttributes.length > 0) {
+            continue;
+          }
+          const expirySec = normalizeFirefoxExpirySec(row.expiry);
+          if (expirySec > 0 && expirySec <= nowSec) {
+            continue;
+          }
+
+          const host = typeof row.host === "string" ? row.host : "";
+          const site = registrableSite(host);
+          if (!site) {
+            continue;
+          }
+          if (isBlockedGoogleSite(site)) {
+            skippedGoogleSites.add(site);
+            continue;
+          }
+
+          const isHttpOnly = Number(row.isHttpOnly ?? 0) === 1;
+          const sameSite = Number(row.sameSite ?? -1);
+          const lastUsedAt =
+            normalizeFirefoxTimeMs(row.lastAccessed) || normalizeFirefoxTimeMs(row.creationTime);
+
+          let entry = stats.get(site);
+          if (!entry) {
+            entry = {
+              cookieCount: 0,
+              lastUsedAt: 0,
+              hasHttpOnly: false,
+              hasRecentHttpOnly: false,
+            };
+            stats.set(site, entry);
+          }
+          entry.cookieCount += 1;
+          if (lastUsedAt > entry.lastUsedAt) {
+            entry.lastUsedAt = lastUsedAt;
+          }
+          if (isHttpOnly) {
+            entry.hasHttpOnly = true;
+            if (sameSite !== 0) {
+              entry.hasRecentHttpOnly = true;
+            }
           }
         }
-      }
 
-      const sites: SidebarCookieSiteSummary[] = [];
-      for (const [site, entry] of stats.entries()) {
-        if (!entry.hasHttpOnly) {
-          continue;
+        const sites: SidebarCookieSiteSummary[] = [];
+        for (const [site, entry] of stats.entries()) {
+          if (!entry.hasHttpOnly) {
+            continue;
+          }
+          const sensitiveKind = sensitiveSiteKind(site);
+          const group = sensitiveKind
+            ? "sensitive"
+            : entry.lastUsedAt > 0 &&
+                nowMs - entry.lastUsedAt <= RECENT_WINDOW_MS &&
+                entry.hasRecentHttpOnly
+              ? "recent"
+              : "older";
+
+          sites.push({
+            site,
+            group,
+            ...(sensitiveKind ? { sensitiveKind } : {}),
+            cookieCount: entry.cookieCount,
+            lastUsedAt: entry.lastUsedAt,
+            alreadyImported: alreadyImportedSites?.has(site) ?? false,
+          });
         }
-        const sensitiveKind = sensitiveSiteKind(site);
-        const group = sensitiveKind
-          ? "sensitive"
-          : entry.lastUsedAt > 0 &&
-              nowMs - entry.lastUsedAt <= RECENT_WINDOW_MS &&
-              entry.hasRecentHttpOnly
-            ? "recent"
-            : "older";
 
-        sites.push({
-          site,
-          group,
-          ...(sensitiveKind ? { sensitiveKind } : {}),
-          cookieCount: entry.cookieCount,
-          lastUsedAt: entry.lastUsedAt,
-          alreadyImported: alreadyImportedSites?.has(site) ?? false,
+        sites.sort((a, b) => {
+          if (b.lastUsedAt !== a.lastUsedAt) {
+            return b.lastUsedAt - a.lastUsedAt;
+          }
+          return a.site.localeCompare(b.site);
         });
+
+        return {
+          sites,
+          skippedGoogleCount: skippedGoogleSites.size,
+        };
+      } finally {
+        db.close();
       }
-
-      sites.sort((a, b) => {
-        if (b.lastUsedAt !== a.lastUsedAt) {
-          return b.lastUsedAt - a.lastUsedAt;
-        }
-        return a.site.localeCompare(b.site);
-      });
-
-      return {
-        sites,
-        skippedGoogleCount: skippedGoogleSites.size,
-      };
-    } finally {
-      db.close();
-    }
-  });
+    },
+    tempRootDir,
+  );
 }
 
 export function readFirefoxCookiesForSites(
   dbPath: string,
   targetSites: readonly string[],
   nowMs: number = Date.now(),
+  tempRootDir?: string,
 ): CookieExtractionResult {
   const targetSet = new Set<string>();
   for (const raw of targetSites) {
@@ -226,77 +232,81 @@ export function readFirefoxCookiesForSites(
 
   const nowSec = Math.floor(nowMs / 1000);
 
-  return withTempSqliteCopy(dbPath, (copiedPath) => {
-    const db = new DatabaseSync(copiedPath);
-    try {
-      const cols = getMozCookiesColumns(db);
-      if (!cols.has("host") || !cols.has("name")) {
-        return { cookies: [], skippedCookieCount: 0 };
+  return withTempSqliteCopy(
+    dbPath,
+    (copiedPath) => {
+      const db = new DatabaseSync(copiedPath);
+      try {
+        const cols = getMozCookiesColumns(db);
+        if (!cols.has("host") || !cols.has("name")) {
+          return { cookies: [], skippedCookieCount: 0 };
+        }
+
+        const selectParts = [
+          "host",
+          "name",
+          cols.has("value") ? "value" : "'' AS value",
+          cols.has("path") ? "path" : "'/' AS path",
+          cols.has("expiry") ? "expiry" : "0 AS expiry",
+          cols.has("isSecure") ? "isSecure" : "0 AS isSecure",
+          cols.has("isHttpOnly") ? "isHttpOnly" : "0 AS isHttpOnly",
+          cols.has("sameSite") ? "sameSite" : "-1 AS sameSite",
+          cols.has("originAttributes") ? "originAttributes" : "'' AS originAttributes",
+        ];
+
+        const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM moz_cookies`);
+        stmt.setReadBigInts(true);
+        const rows = stmt.all() as Array<Record<string, unknown>>;
+
+        const cookies: ExtractedCookie[] = [];
+        let skippedCookieCount = 0;
+
+        for (const row of rows) {
+          if (typeof row.originAttributes === "string" && row.originAttributes.length > 0) {
+            continue;
+          }
+          const expirySec = normalizeFirefoxExpirySec(row.expiry);
+          if (expirySec > 0 && expirySec <= nowSec) {
+            continue;
+          }
+
+          const host = typeof row.host === "string" ? row.host : "";
+          const site = registrableSite(host);
+          if (!site || !targetSet.has(site)) {
+            continue;
+          }
+
+          const name = typeof row.name === "string" ? row.name : "";
+          const value = typeof row.value === "string" ? row.value : "";
+          if (name.length === 0 || C0_CONTROL_RE.test(value)) {
+            skippedCookieCount += 1;
+            continue;
+          }
+
+          const secure = Number(row.isSecure ?? 0) === 1;
+          const httpOnly = Number(row.isHttpOnly ?? 0) === 1;
+          const cookiePath =
+            typeof row.path === "string" && row.path.startsWith("/") ? row.path : "/";
+          const sameSite = mapFirefoxSameSite(row.sameSite, secure);
+
+          cookies.push({
+            site,
+            hostKey: host,
+            name,
+            value,
+            path: cookiePath,
+            secure,
+            httpOnly,
+            sameSite,
+            ...(expirySec > 0 ? { expirationDate: expirySec } : {}),
+          });
+        }
+
+        return { cookies, skippedCookieCount };
+      } finally {
+        db.close();
       }
-
-      const selectParts = [
-        "host",
-        "name",
-        cols.has("value") ? "value" : "'' AS value",
-        cols.has("path") ? "path" : "'/' AS path",
-        cols.has("expiry") ? "expiry" : "0 AS expiry",
-        cols.has("isSecure") ? "isSecure" : "0 AS isSecure",
-        cols.has("isHttpOnly") ? "isHttpOnly" : "0 AS isHttpOnly",
-        cols.has("sameSite") ? "sameSite" : "-1 AS sameSite",
-        cols.has("originAttributes") ? "originAttributes" : "'' AS originAttributes",
-      ];
-
-      const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM moz_cookies`);
-      stmt.setReadBigInts(true);
-      const rows = stmt.all() as Array<Record<string, unknown>>;
-
-      const cookies: ExtractedCookie[] = [];
-      let skippedCookieCount = 0;
-
-      for (const row of rows) {
-        if (typeof row.originAttributes === "string" && row.originAttributes.length > 0) {
-          continue;
-        }
-        const expirySec = normalizeFirefoxExpirySec(row.expiry);
-        if (expirySec > 0 && expirySec <= nowSec) {
-          continue;
-        }
-
-        const host = typeof row.host === "string" ? row.host : "";
-        const site = registrableSite(host);
-        if (!site || !targetSet.has(site)) {
-          continue;
-        }
-
-        const name = typeof row.name === "string" ? row.name : "";
-        const value = typeof row.value === "string" ? row.value : "";
-        if (name.length === 0 || C0_CONTROL_RE.test(value)) {
-          skippedCookieCount += 1;
-          continue;
-        }
-
-        const secure = Number(row.isSecure ?? 0) === 1;
-        const httpOnly = Number(row.isHttpOnly ?? 0) === 1;
-        const cookiePath =
-          typeof row.path === "string" && row.path.startsWith("/") ? row.path : "/";
-        const sameSite = mapFirefoxSameSite(row.sameSite, secure);
-
-        cookies.push({
-          site,
-          hostKey: host,
-          name,
-          value,
-          path: cookiePath,
-          secure,
-          httpOnly,
-          sameSite,
-          ...(expirySec > 0 ? { expirationDate: expirySec } : {}),
-        });
-      }
-
-      return { cookies, skippedCookieCount };
-    } finally {
-      db.close();
-    }
-  });
+    },
+    tempRootDir,
+  );
 }

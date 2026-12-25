@@ -200,125 +200,130 @@ export function scanChromiumSites(
   dbPath: string,
   nowMs: number = Date.now(),
   alreadyImportedSites?: ReadonlySet<string>,
+  tempRootDir?: string,
 ): SiteScanResult {
   const nowSec = Math.floor(nowMs / 1000);
 
-  return withTempSqliteCopy(dbPath, (copiedPath) => {
-    const db = new DatabaseSync(copiedPath);
-    try {
-      const cols = getCookieTableColumns(db);
-      if (!cols.has("host_key")) {
-        return { sites: [], skippedGoogleCount: 0 };
-      }
-
-      const selectParts = [
-        "host_key",
-        cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
-        cols.has("is_httponly") ? "is_httponly" : "0 AS is_httponly",
-        cols.has("samesite") ? "samesite" : "-1 AS samesite",
-        cols.has("last_access_utc") ? "last_access_utc" : "0 AS last_access_utc",
-        cols.has("creation_utc") ? "creation_utc" : "0 AS creation_utc",
-        cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
-      ];
-
-      const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
-      stmt.setReadBigInts(true);
-      const rows = stmt.all() as Array<Record<string, unknown>>;
-
-      const skippedGoogleSites = new Set<string>();
-      const stats = new Map<
-        string,
-        {
-          cookieCount: number;
-          lastUsedAt: number;
-          hasHttpOnly: boolean;
-          hasRecentHttpOnly: boolean;
-        }
-      >();
-
-      for (const row of rows) {
-        if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
-          continue;
-        }
-        if (isExpiredChromiumCookie(row.expires_utc, nowSec).expired) {
-          continue;
-        }
-        const hostKey = typeof row.host_key === "string" ? row.host_key : "";
-        const site = registrableSite(hostKey);
-        if (!site) {
-          continue;
-        }
-        if (isBlockedGoogleSite(site)) {
-          skippedGoogleSites.add(site);
-          continue;
+  return withTempSqliteCopy(
+    dbPath,
+    (copiedPath) => {
+      const db = new DatabaseSync(copiedPath);
+      try {
+        const cols = getCookieTableColumns(db);
+        if (!cols.has("host_key")) {
+          return { sites: [], skippedGoogleCount: 0 };
         }
 
-        const isHttpOnly = Number(row.is_httponly ?? 0) === 1;
-        const sameSite = Number(row.samesite ?? -1);
-        const lastUsedAt =
-          chromiumUtcToUnixMs(row.last_access_utc) || chromiumUtcToUnixMs(row.creation_utc);
+        const selectParts = [
+          "host_key",
+          cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
+          cols.has("is_httponly") ? "is_httponly" : "0 AS is_httponly",
+          cols.has("samesite") ? "samesite" : "-1 AS samesite",
+          cols.has("last_access_utc") ? "last_access_utc" : "0 AS last_access_utc",
+          cols.has("creation_utc") ? "creation_utc" : "0 AS creation_utc",
+          cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
+        ];
 
-        let entry = stats.get(site);
-        if (!entry) {
-          entry = {
-            cookieCount: 0,
-            lastUsedAt: 0,
-            hasHttpOnly: false,
-            hasRecentHttpOnly: false,
-          };
-          stats.set(site, entry);
-        }
-        entry.cookieCount += 1;
-        if (lastUsedAt > entry.lastUsedAt) {
-          entry.lastUsedAt = lastUsedAt;
-        }
-        if (isHttpOnly) {
-          entry.hasHttpOnly = true;
-          if (sameSite !== 0) {
-            entry.hasRecentHttpOnly = true;
+        const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
+        stmt.setReadBigInts(true);
+        const rows = stmt.all() as Array<Record<string, unknown>>;
+
+        const skippedGoogleSites = new Set<string>();
+        const stats = new Map<
+          string,
+          {
+            cookieCount: number;
+            lastUsedAt: number;
+            hasHttpOnly: boolean;
+            hasRecentHttpOnly: boolean;
+          }
+        >();
+
+        for (const row of rows) {
+          if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
+            continue;
+          }
+          if (isExpiredChromiumCookie(row.expires_utc, nowSec).expired) {
+            continue;
+          }
+          const hostKey = typeof row.host_key === "string" ? row.host_key : "";
+          const site = registrableSite(hostKey);
+          if (!site) {
+            continue;
+          }
+          if (isBlockedGoogleSite(site)) {
+            skippedGoogleSites.add(site);
+            continue;
+          }
+
+          const isHttpOnly = Number(row.is_httponly ?? 0) === 1;
+          const sameSite = Number(row.samesite ?? -1);
+          const lastUsedAt =
+            chromiumUtcToUnixMs(row.last_access_utc) || chromiumUtcToUnixMs(row.creation_utc);
+
+          let entry = stats.get(site);
+          if (!entry) {
+            entry = {
+              cookieCount: 0,
+              lastUsedAt: 0,
+              hasHttpOnly: false,
+              hasRecentHttpOnly: false,
+            };
+            stats.set(site, entry);
+          }
+          entry.cookieCount += 1;
+          if (lastUsedAt > entry.lastUsedAt) {
+            entry.lastUsedAt = lastUsedAt;
+          }
+          if (isHttpOnly) {
+            entry.hasHttpOnly = true;
+            if (sameSite !== 0) {
+              entry.hasRecentHttpOnly = true;
+            }
           }
         }
-      }
 
-      const sites: SidebarCookieSiteSummary[] = [];
-      for (const [site, entry] of stats.entries()) {
-        if (!entry.hasHttpOnly) {
-          continue;
+        const sites: SidebarCookieSiteSummary[] = [];
+        for (const [site, entry] of stats.entries()) {
+          if (!entry.hasHttpOnly) {
+            continue;
+          }
+          const sensitiveKind = sensitiveSiteKind(site);
+          const group = sensitiveKind
+            ? "sensitive"
+            : entry.lastUsedAt > 0 &&
+                nowMs - entry.lastUsedAt <= RECENT_WINDOW_MS &&
+                entry.hasRecentHttpOnly
+              ? "recent"
+              : "older";
+
+          sites.push({
+            site,
+            group,
+            ...(sensitiveKind ? { sensitiveKind } : {}),
+            cookieCount: entry.cookieCount,
+            lastUsedAt: entry.lastUsedAt,
+            alreadyImported: alreadyImportedSites?.has(site) ?? false,
+          });
         }
-        const sensitiveKind = sensitiveSiteKind(site);
-        const group = sensitiveKind
-          ? "sensitive"
-          : entry.lastUsedAt > 0 &&
-              nowMs - entry.lastUsedAt <= RECENT_WINDOW_MS &&
-              entry.hasRecentHttpOnly
-            ? "recent"
-            : "older";
 
-        sites.push({
-          site,
-          group,
-          ...(sensitiveKind ? { sensitiveKind } : {}),
-          cookieCount: entry.cookieCount,
-          lastUsedAt: entry.lastUsedAt,
-          alreadyImported: alreadyImportedSites?.has(site) ?? false,
+        sites.sort((a, b) => {
+          if (b.lastUsedAt !== a.lastUsedAt) {
+            return b.lastUsedAt - a.lastUsedAt;
+          }
+          return a.site.localeCompare(b.site);
         });
+
+        return {
+          sites,
+          skippedGoogleCount: skippedGoogleSites.size,
+        };
+      } finally {
+        db.close();
       }
-
-      sites.sort((a, b) => {
-        if (b.lastUsedAt !== a.lastUsedAt) {
-          return b.lastUsedAt - a.lastUsedAt;
-        }
-        return a.site.localeCompare(b.site);
-      });
-
-      return {
-        sites,
-        skippedGoogleCount: skippedGoogleSites.size,
-      };
-    } finally {
-      db.close();
-    }
-  });
+    },
+    tempRootDir,
+  );
 }
 
 /**
@@ -330,6 +335,7 @@ export function hasMatchingChromiumCookies(
   dbPath: string,
   targetSites: readonly string[],
   nowMs: number = Date.now(),
+  tempRootDir?: string,
 ): boolean {
   const targetSet = new Set<string>();
   for (const raw of targetSites) {
@@ -343,41 +349,45 @@ export function hasMatchingChromiumCookies(
   }
 
   const nowSec = Math.floor(nowMs / 1000);
-  return withTempSqliteCopy(dbPath, (copiedPath) => {
-    const db = new DatabaseSync(copiedPath);
-    try {
-      const cols = getCookieTableColumns(db);
-      if (!cols.has("host_key") || !cols.has("name")) {
+  return withTempSqliteCopy(
+    dbPath,
+    (copiedPath) => {
+      const db = new DatabaseSync(copiedPath);
+      try {
+        const cols = getCookieTableColumns(db);
+        if (!cols.has("host_key") || !cols.has("name")) {
+          return false;
+        }
+        const selectParts = [
+          "host_key",
+          "name",
+          cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
+          cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
+        ];
+        const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
+        stmt.setReadBigInts(true);
+        const rows = stmt.all() as Array<Record<string, unknown>>;
+        for (const row of rows) {
+          if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
+            continue;
+          }
+          if (isExpiredChromiumCookie(row.expires_utc, nowSec).expired) {
+            continue;
+          }
+          const hostKey = typeof row.host_key === "string" ? row.host_key : "";
+          const name = typeof row.name === "string" ? row.name : "";
+          const site = registrableSite(hostKey);
+          if (name.length > 0 && site && targetSet.has(site)) {
+            return true;
+          }
+        }
         return false;
+      } finally {
+        db.close();
       }
-      const selectParts = [
-        "host_key",
-        "name",
-        cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
-        cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
-      ];
-      const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
-      stmt.setReadBigInts(true);
-      const rows = stmt.all() as Array<Record<string, unknown>>;
-      for (const row of rows) {
-        if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
-          continue;
-        }
-        if (isExpiredChromiumCookie(row.expires_utc, nowSec).expired) {
-          continue;
-        }
-        const hostKey = typeof row.host_key === "string" ? row.host_key : "";
-        const name = typeof row.name === "string" ? row.name : "";
-        const site = registrableSite(hostKey);
-        if (name.length > 0 && site && targetSet.has(site)) {
-          return true;
-        }
-      }
-      return false;
-    } finally {
-      db.close();
-    }
-  });
+    },
+    tempRootDir,
+  );
 }
 
 /**
@@ -388,6 +398,7 @@ export function readChromiumCookiesForSites(
   targetSites: readonly string[],
   safeStoragePassword: string,
   nowMs: number = Date.now(),
+  tempRootDir?: string,
 ): CookieExtractionResult {
   const targetSet = new Set<string>();
   for (const raw of targetSites) {
@@ -403,97 +414,101 @@ export function readChromiumCookiesForSites(
   const nowSec = Math.floor(nowMs / 1000);
   const key = deriveChromiumMacosKey(safeStoragePassword);
 
-  return withTempSqliteCopy(dbPath, (copiedPath) => {
-    const db = new DatabaseSync(copiedPath);
-    try {
-      const cols = getCookieTableColumns(db);
-      if (!cols.has("host_key") || !cols.has("name")) {
-        return { cookies: [], skippedCookieCount: 0 };
-      }
-
-      const dbVersion = readChromiumDbVersion(db);
-      const selectParts = [
-        "host_key",
-        "name",
-        cols.has("value") ? "value" : "'' AS value",
-        cols.has("encrypted_value") ? "encrypted_value" : "NULL AS encrypted_value",
-        cols.has("path") ? "path" : "'/' AS path",
-        cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
-        cols.has("is_secure") ? "is_secure" : "0 AS is_secure",
-        cols.has("is_httponly") ? "is_httponly" : "0 AS is_httponly",
-        cols.has("samesite") ? "samesite" : "-1 AS samesite",
-        cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
-      ];
-
-      const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
-      stmt.setReadBigInts(true);
-      const rows = stmt.all() as Array<Record<string, unknown>>;
-
-      const cookies: ExtractedCookie[] = [];
-      let skippedCookieCount = 0;
-
-      for (const row of rows) {
-        if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
-          continue;
-        }
-        const expiry = isExpiredChromiumCookie(row.expires_utc, nowSec);
-        if (expiry.expired) {
-          continue;
+  return withTempSqliteCopy(
+    dbPath,
+    (copiedPath) => {
+      const db = new DatabaseSync(copiedPath);
+      try {
+        const cols = getCookieTableColumns(db);
+        if (!cols.has("host_key") || !cols.has("name")) {
+          return { cookies: [], skippedCookieCount: 0 };
         }
 
-        const hostKey = typeof row.host_key === "string" ? row.host_key : "";
-        const site = registrableSite(hostKey);
-        if (!site || !targetSet.has(site)) {
-          continue;
-        }
+        const dbVersion = readChromiumDbVersion(db);
+        const selectParts = [
+          "host_key",
+          "name",
+          cols.has("value") ? "value" : "'' AS value",
+          cols.has("encrypted_value") ? "encrypted_value" : "NULL AS encrypted_value",
+          cols.has("path") ? "path" : "'/' AS path",
+          cols.has("expires_utc") ? "expires_utc" : "0 AS expires_utc",
+          cols.has("is_secure") ? "is_secure" : "0 AS is_secure",
+          cols.has("is_httponly") ? "is_httponly" : "0 AS is_httponly",
+          cols.has("samesite") ? "samesite" : "-1 AS samesite",
+          cols.has("top_frame_site_key") ? "top_frame_site_key" : "'' AS top_frame_site_key",
+        ];
 
-        const name = typeof row.name === "string" ? row.name : "";
-        if (name.length === 0) {
-          skippedCookieCount += 1;
-          continue;
-        }
+        const stmt = db.prepare(`SELECT ${selectParts.join(", ")} FROM cookies`);
+        stmt.setReadBigInts(true);
+        const rows = stmt.all() as Array<Record<string, unknown>>;
 
-        const encryptedBuf = toBuffer(row.encrypted_value);
-        let value: string | null = null;
-        if (encryptedBuf && encryptedBuf.length > 0) {
-          value = decryptChromiumValue(encryptedBuf, key, hostKey, dbVersion);
-          if (value === null) {
+        const cookies: ExtractedCookie[] = [];
+        let skippedCookieCount = 0;
+
+        for (const row of rows) {
+          if (typeof row.top_frame_site_key === "string" && row.top_frame_site_key.length > 0) {
+            continue;
+          }
+          const expiry = isExpiredChromiumCookie(row.expires_utc, nowSec);
+          if (expiry.expired) {
+            continue;
+          }
+
+          const hostKey = typeof row.host_key === "string" ? row.host_key : "";
+          const site = registrableSite(hostKey);
+          if (!site || !targetSet.has(site)) {
+            continue;
+          }
+
+          const name = typeof row.name === "string" ? row.name : "";
+          if (name.length === 0) {
             skippedCookieCount += 1;
             continue;
           }
-        } else if (typeof row.value === "string") {
-          if (C0_CONTROL_RE.test(row.value)) {
+
+          const encryptedBuf = toBuffer(row.encrypted_value);
+          let value: string | null = null;
+          if (encryptedBuf && encryptedBuf.length > 0) {
+            value = decryptChromiumValue(encryptedBuf, key, hostKey, dbVersion);
+            if (value === null) {
+              skippedCookieCount += 1;
+              continue;
+            }
+          } else if (typeof row.value === "string") {
+            if (C0_CONTROL_RE.test(row.value)) {
+              skippedCookieCount += 1;
+              continue;
+            }
+            value = row.value;
+          } else {
             skippedCookieCount += 1;
             continue;
           }
-          value = row.value;
-        } else {
-          skippedCookieCount += 1;
-          continue;
+
+          const secure = Number(row.is_secure ?? 0) === 1;
+          const httpOnly = Number(row.is_httponly ?? 0) === 1;
+          const cookiePath =
+            typeof row.path === "string" && row.path.startsWith("/") ? row.path : "/";
+          const sameSite = mapChromiumSameSite(row.samesite, secure);
+
+          cookies.push({
+            site,
+            hostKey,
+            name,
+            value,
+            path: cookiePath,
+            secure,
+            httpOnly,
+            sameSite,
+            ...(expiry.expirySec !== undefined ? { expirationDate: expiry.expirySec } : {}),
+          });
         }
 
-        const secure = Number(row.is_secure ?? 0) === 1;
-        const httpOnly = Number(row.is_httponly ?? 0) === 1;
-        const cookiePath =
-          typeof row.path === "string" && row.path.startsWith("/") ? row.path : "/";
-        const sameSite = mapChromiumSameSite(row.samesite, secure);
-
-        cookies.push({
-          site,
-          hostKey,
-          name,
-          value,
-          path: cookiePath,
-          secure,
-          httpOnly,
-          sameSite,
-          ...(expiry.expirySec !== undefined ? { expirationDate: expiry.expirySec } : {}),
-        });
+        return { cookies, skippedCookieCount };
+      } finally {
+        db.close();
       }
-
-      return { cookies, skippedCookieCount };
-    } finally {
-      db.close();
-    }
-  });
+    },
+    tempRootDir,
+  );
 }

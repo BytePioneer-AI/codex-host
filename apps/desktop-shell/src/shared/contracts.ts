@@ -372,6 +372,7 @@ export interface NativeSidebarCookieImportController {
     sites: readonly string[],
   ): Promise<SidebarBrowserImportRunResult>;
   cancel(): Promise<void>;
+  cleanupSync?(): void;
   listImported(): Promise<SidebarBrowserImportedSiteRecord[]>;
   removeImportedSite(site: string): Promise<SidebarBrowserImportedSiteRecord[]>;
   findOffer(url: string): Promise<SidebarBrowserCookieOffer | null>;

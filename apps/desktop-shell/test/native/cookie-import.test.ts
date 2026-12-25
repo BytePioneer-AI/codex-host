@@ -35,17 +35,26 @@ import {
   type SidebarCookieSessionLike,
 } from "../../src/main/native/cookie-import/index.js";
 import {
+  FORCE_KILL_DELAY_MS,
   KeychainError,
   readMacosSafeStoragePassword,
   type SecuritySpawnFn,
 } from "../../src/main/native/cookie-import/keychain.js";
 import {
+  COOKIE_DB_TEMP_PREFIX,
+  cleanupStaleCookieDbTempDirs,
+  createCookieDbTempDir,
+  withTempSqliteCopy,
+} from "../../src/main/native/cookie-import/sqlite-copy.js";
+import {
   discoverBrowserSources,
   discoverFirefoxProfiles,
 } from "../../src/main/native/cookie-import/sources.js";
 import {
+  GRACEFUL_CANCEL_TIMEOUT_MS,
   createCookieImportTaskRunner,
   runInlinedCookieImportWorker,
+  type ActiveCookieWorkerEntry,
 } from "../../src/main/native/cookie-import/worker-runner.js";
 import { executeCookieImportTask } from "../../src/main/native/cookie-import/worker.js";
 
@@ -151,7 +160,14 @@ describe("cookie-import domain classification", () => {
     expect(registrableSite("app.sub.example.co.uk")).toBe("example.co.uk");
     expect(registrableSite("news.sina.com.cn")).toBe("sina.com.cn");
     expect(registrableSite("docs.alice.github.io")).toBe("alice.github.io");
+    expect(registrableSite("foo.github.io")).toBe("foo.github.io");
+    expect(registrableSite("bar.github.io")).toBe("bar.github.io");
     expect(registrableSite("preview.my-app.vercel.app")).toBe("my-app.vercel.app");
+    expect(registrableSite("shop.co.id")).toBe("shop.co.id");
+    expect(registrableSite("bank.co.id")).toBe("bank.co.id");
+    expect(registrableSite("app.shop.co.id")).toBe("shop.co.id");
+    expect(registrableSite("foo.s3.amazonaws.com")).toBe("foo.s3.amazonaws.com");
+    expect(registrableSite("bar.s3.amazonaws.com")).toBe("bar.s3.amazonaws.com");
 
     expect(registrableSite("")).toBeNull();
     expect(registrableSite("localhost")).toBeNull();
@@ -160,6 +176,7 @@ describe("cookie-import domain classification", () => {
     expect(registrableSite("127.0.0.1")).toBeNull();
     expect(registrableSite("[::1]")).toBeNull();
     expect(registrableSite("co.uk")).toBeNull();
+    expect(registrableSite("co.id")).toBeNull();
     expect(registrableSite("github.io")).toBeNull();
   });
 
@@ -852,12 +869,14 @@ describe("cross-platform browser source discovery", () => {
 });
 
 describe("macOS Keychain helper classification and abort handling", () => {
-  function createFakeChildProcess() {
+  function createFakeChildProcess(pid?: number) {
     const child = new EventEmitter() as EventEmitter & {
+      pid?: number;
       stdout: EventEmitter;
       stderr: EventEmitter;
       kill: ReturnType<typeof vi.fn>;
     };
+    child.pid = pid;
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.kill = vi.fn(() => true);
@@ -907,18 +926,54 @@ describe("macOS Keychain helper classification and abort handling", () => {
       readMacosSafeStoragePassword("Chrome Safe Storage", { spawnImpl: notFoundSpawn }),
     ).rejects.toMatchObject({ code: "keychain_not_found" });
 
-    // AbortSignal must immediately SIGTERM child process
-    const abortController = new AbortController();
-    const hangingChild = createFakeChildProcess();
-    const hangingSpawn: SecuritySpawnFn = () =>
-      hangingChild as unknown as ReturnType<SecuritySpawnFn>;
-    const promise = readMacosSafeStoragePassword("Chrome Safe Storage", {
-      signal: abortController.signal,
-      spawnImpl: hangingSpawn,
-    });
-    abortController.abort();
-    await expect(promise).rejects.toMatchObject({ code: "cancelled" });
-    expect(hangingChild.kill).toHaveBeenCalledWith("SIGTERM");
+    // AbortSignal sends SIGTERM, keeps forceKillTimer alive until exit or SIGKILL fallback,
+    // reports child pid, and escalates to SIGKILL when the child stays alive.
+    vi.useFakeTimers();
+    try {
+      const pidEvents: Array<number | null> = [];
+      const abortController = new AbortController();
+      const hangingChild = createFakeChildProcess(4242);
+      const hangingSpawn: SecuritySpawnFn = () =>
+        hangingChild as unknown as ReturnType<SecuritySpawnFn>;
+      const promise = readMacosSafeStoragePassword("Chrome Safe Storage", {
+        signal: abortController.signal,
+        spawnImpl: hangingSpawn,
+        onChildPid: (pid) => pidEvents.push(pid),
+      });
+      const settledExpect = expect(promise).rejects.toMatchObject({ code: "cancelled" });
+      expect(pidEvents).toEqual([4242]);
+
+      abortController.abort();
+      expect(hangingChild.kill).toHaveBeenCalledWith("SIGTERM");
+      expect(hangingChild.kill).not.toHaveBeenCalledWith("SIGKILL");
+
+      await vi.advanceTimersByTimeAsync(FORCE_KILL_DELAY_MS - 1);
+      expect(hangingChild.kill).not.toHaveBeenCalledWith("SIGKILL");
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hangingChild.kill).toHaveBeenCalledWith("SIGKILL");
+      await settledExpect;
+
+      // Exiting after SIGTERM clears the force-kill timer and clears reported PID without SIGKILL.
+      const cleanPidEvents: Array<number | null> = [];
+      const cleanAbort = new AbortController();
+      const exitingChild = createFakeChildProcess(5151);
+      const cleanPromise = readMacosSafeStoragePassword("Chrome Safe Storage", {
+        signal: cleanAbort.signal,
+        spawnImpl: () => exitingChild as unknown as ReturnType<SecuritySpawnFn>,
+        onChildPid: (pid) => cleanPidEvents.push(pid),
+      });
+      const cleanExpect = expect(cleanPromise).rejects.toMatchObject({ code: "cancelled" });
+      cleanAbort.abort();
+      expect(exitingChild.kill).toHaveBeenCalledWith("SIGTERM");
+      exitingChild.emit("exit", null, "SIGTERM");
+      await cleanExpect;
+      await vi.advanceTimersByTimeAsync(FORCE_KILL_DELAY_MS + 100);
+      expect(exitingChild.kill).not.toHaveBeenCalledWith("SIGKILL");
+      expect(cleanPidEvents).toEqual([5151, null]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1168,6 +1223,81 @@ describe("createSidebarCookieImportController end-to-end", () => {
       expect(fs.existsSync(markerFile)).toBe(true);
       expect(fs.readFileSync(markerFile, "utf8")).toBe("received-cancel");
     });
+  });
+
+  it("ensures graceful cancel timeout exceeds keychain force-kill delay and cleans up main-managed 0700 temp dirs on worker exit and stale startup sweep", async () => {
+    expect(GRACEFUL_CANCEL_TIMEOUT_MS).toBeGreaterThan(FORCE_KILL_DELAY_MS);
+
+    // Main-managed workRootDir holds copies and is removed when worker exits even if worker crashes
+    const dbDir = makeTempDir();
+    const fakeDb = path.join(dbDir, "Cookies");
+    fs.writeFileSync(fakeDb, "sqlite-bytes");
+    const workRoot = createCookieDbTempDir();
+    tempDirs.push(workRoot);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(workRoot).mode & 0o777).toBe(0o700);
+    }
+    const observedCopyPath = withTempSqliteCopy(
+      fakeDb,
+      (copiedPath) => {
+        expect(path.dirname(path.dirname(copiedPath))).toBe(workRoot);
+        expect(fs.existsSync(copiedPath)).toBe(true);
+        return copiedPath;
+      },
+      workRoot,
+    );
+    expect(fs.existsSync(observedCopyPath)).toBe(false);
+    fs.rmSync(workRoot, { recursive: true, force: true });
+
+    let startedEntry: ActiveCookieWorkerEntry | null = null;
+    let exitedEntry: ActiveCookieWorkerEntry | null = null;
+    let leakedFile = "";
+    const workerCode = `
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const { parentPort, workerData } = require("node:worker_threads");
+      const copyPath = path.join(workerData.tempDir, "cookies.sqlite");
+      fs.writeFileSync(copyPath, "leaked-cookie-db");
+      parentPort.postMessage({ type: "keychain-pid", pid: 999999 });
+      parentPort.postMessage({ ok: true, data: { copyPath } });
+    `;
+
+    const res = await runInlinedCookieImportWorker(
+      workerCode,
+      { kind: "listSources" },
+      new AbortController().signal,
+      5000,
+      {
+        onWorkerStart(entry) {
+          startedEntry = entry;
+        },
+        onWorkerExit(entry) {
+          exitedEntry = entry;
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(startedEntry).not.toBeNull();
+    expect(exitedEntry).toBe(startedEntry);
+    if (res.ok) {
+      leakedFile = (res.data as { copyPath: string }).copyPath;
+    }
+    expect(fs.existsSync(startedEntry!.tempDir)).toBe(false);
+    expect(fs.existsSync(leakedFile)).toBe(false);
+
+    // Stale sweep removes legacy and dead-PID directories while sparing live-PID directories
+    const tmpRoot = makeTempDir();
+    const legacyDir = path.join(tmpRoot, `${COOKIE_DB_TEMP_PREFIX}legacy123`);
+    const deadPidDir = path.join(tmpRoot, `${COOKIE_DB_TEMP_PREFIX}99999999-dead`);
+    const livePidDir = path.join(tmpRoot, `${COOKIE_DB_TEMP_PREFIX}${process.pid}-live`);
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.mkdirSync(deadPidDir, { recursive: true });
+    fs.mkdirSync(livePidDir, { recursive: true });
+
+    cleanupStaleCookieDbTempDirs(tmpRoot);
+    expect(fs.existsSync(legacyDir)).toBe(false);
+    expect(fs.existsSync(deadPidDir)).toBe(false);
+    expect(fs.existsSync(livePidDir)).toBe(true);
   });
 
   it("findOffer picks the most recently used browser profile across browsers with zero Keychain, respects HttpOnly/URL filters, SWR cache, and import/remove transitions", async () => {

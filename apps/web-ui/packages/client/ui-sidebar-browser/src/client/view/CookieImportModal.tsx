@@ -233,6 +233,8 @@ export function CookieImportModal({
     if (!open) {
       sessionTokenRef.current += 1;
       cancelToStep2Ref.current = false;
+      setRemovingSite(null);
+      setSitesLoading(false);
       if (importingRef.current) {
         importingRef.current = false;
         setImporting(false);
@@ -247,9 +249,11 @@ export function CookieImportModal({
     setStep(1);
     setQuery("");
     setImportResult(null);
+    setRemovingSite(null);
     setRemoveError(false);
     setOlderOpen(false);
     setSitesResult(null);
+    setSitesLoading(false);
     setSitesError(false);
     setSelectedSites(new Set());
 

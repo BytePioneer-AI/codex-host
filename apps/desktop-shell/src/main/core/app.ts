@@ -579,6 +579,7 @@ export class ShellApplication {
     this.recovery.clearTripped();
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
+    void this.cookieImport.cancel();
     const hasWindow = this.mainWindow?.getWindow() !== null;
     if (!hasWindow || this.page.kind === "hibernated") {
       this.activeOrigin = null;
@@ -802,6 +803,7 @@ export class ShellApplication {
       this.page = result.nextPage;
       this.sidebar.closeAll();
       this.activeSidebarTab = false;
+      void this.cookieImport.cancel();
       this.mainWindow.destroy();
     });
   }
@@ -839,6 +841,7 @@ export class ShellApplication {
     if (replacePage) {
       this.sidebar.closeAll();
       this.activeSidebarTab = false;
+      void this.cookieImport.cancel();
       this.navigateLoading("starting");
     }
     this.watcher?.triggerEnsure();
@@ -943,6 +946,7 @@ export class ShellApplication {
     this.recovery.reset();
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
+    void this.cookieImport.cancel();
     if (!win)
       this.mainWindow.create(embeddedUrl(ONBOARDING_PATH, `zoom=${this.zoom.getPercent()}`));
     else this.navigateOnboarding();
@@ -955,6 +959,7 @@ export class ShellApplication {
     this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
+    void this.cookieImport.cancel();
     const next = applyMainNavigationCommit(
       {
         page: this.page,
@@ -1167,6 +1172,7 @@ export class ShellApplication {
     this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
+    void this.cookieImport.cancel();
     this.memoryDraft = false;
     this.pendingSwitch = null;
     this.memoryDiagnostics?.syncActiveState();
@@ -1203,6 +1209,7 @@ export class ShellApplication {
     this.disposeDownloadFallback = null;
     this.attachedDownloadSession = null;
     this.sidebar.closeAll();
+    this.cookieImport.cleanupSync?.();
     void this.cookieImport.cancel();
     this.downloads.cancelAll();
     this.extensionWindows.closeAll();

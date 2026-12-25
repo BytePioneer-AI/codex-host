@@ -21,10 +21,11 @@ export type SecuritySpawnFn = (
 export interface ReadMacosSafeStorageOptions {
   readonly signal?: AbortSignal;
   readonly spawnImpl?: SecuritySpawnFn;
+  readonly onChildPid?: (pid: number | null) => void;
 }
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
-const FORCE_KILL_DELAY_MS = 500;
+export const FORCE_KILL_DELAY_MS = 500;
 
 function classifySecurityFailure(exitCode: number | null, stderr: string): KeychainError {
   if (
@@ -51,7 +52,7 @@ export function readMacosSafeStoragePassword(
   serviceName: string,
   options: ReadMacosSafeStorageOptions = {},
 ): Promise<string> {
-  const { signal, spawnImpl } = options;
+  const { signal, spawnImpl, onChildPid } = options;
   if (signal?.aborted) {
     return Promise.reject(new KeychainError("cancelled", "Keychain lookup cancelled"));
   }
@@ -65,18 +66,26 @@ export function readMacosSafeStoragePassword(
       { stdio: ["ignore", "pipe", "pipe"], shell: false },
     );
 
+    if (typeof child.pid === "number" && child.pid > 0) {
+      onChildPid?.(child.pid);
+    }
+
     let settled = false;
+    let exited = false;
     let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
 
-    const cleanup = () => {
+    const clearForceKillTimer = () => {
       if (forceKillTimer) {
         clearTimeout(forceKillTimer);
         forceKillTimer = null;
       }
+    };
+
+    const cleanup = () => {
       signal?.removeEventListener("abort", onAbort);
     };
 
@@ -93,24 +102,52 @@ export function readMacosSafeStoragePassword(
       }
     };
 
+    const onChildExited = () => {
+      if (exited) {
+        return;
+      }
+      exited = true;
+      clearForceKillTimer();
+      onChildPid?.(null);
+      if (signal?.aborted) {
+        finish({ ok: false, error: new KeychainError("cancelled", "Keychain lookup cancelled") });
+      }
+    };
+
     const onAbort = () => {
+      if (settled) {
+        return;
+      }
+      if (exited) {
+        finish({ ok: false, error: new KeychainError("cancelled", "Keychain lookup cancelled") });
+        return;
+      }
       try {
         child.kill("SIGTERM");
       } catch {
-        // Ignore kill failures on already-exited processes.
+        onChildExited();
+        finish({ ok: false, error: new KeychainError("cancelled", "Keychain lookup cancelled") });
+        return;
       }
-      forceKillTimer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore kill failures.
-        }
-      }, FORCE_KILL_DELAY_MS);
-      forceKillTimer.unref?.();
-      finish({ ok: false, error: new KeychainError("cancelled", "Keychain lookup cancelled") });
+      if (!forceKillTimer) {
+        forceKillTimer = setTimeout(() => {
+          forceKillTimer = null;
+          if (!exited) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Ignore kill failures on already-exited processes.
+            }
+          }
+          finish({ ok: false, error: new KeychainError("cancelled", "Keychain lookup cancelled") });
+        }, FORCE_KILL_DELAY_MS);
+        forceKillTimer.unref?.();
+      }
     };
 
     signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("exit", onChildExited);
+    child.once("close", onChildExited);
 
     child.stdout?.on("data", (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
@@ -129,6 +166,7 @@ export function readMacosSafeStoragePassword(
     });
 
     child.on("error", (err) => {
+      onChildExited();
       finish({
         ok: false,
         error: new KeychainError("failed", err.message || "Failed to execute /usr/bin/security"),
@@ -136,6 +174,7 @@ export function readMacosSafeStoragePassword(
     });
 
     child.on("close", (code) => {
+      onChildExited();
       if (signal?.aborted) {
         finish({ ok: false, error: new KeychainError("cancelled", "Keychain lookup cancelled") });
         return;

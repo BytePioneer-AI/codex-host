@@ -17,7 +17,12 @@ import { createCachedBrowserIconResolver } from "./browser-icons.js";
 import { isBlockedGoogleSite, registrableSite } from "./domain.js";
 import type { SourceDiscoveryEnv } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
-import { createCookieImportTaskRunner, type CookieImportTaskRunner } from "./worker-runner.js";
+import { cleanupStaleCookieDbTempDirs, removeCookieDbTempDir } from "./sqlite-copy.js";
+import {
+  createCookieImportTaskRunner,
+  type ActiveCookieWorkerEntry,
+  type CookieImportTaskRunner,
+} from "./worker-runner.js";
 
 export const IMPORTED_SITES_METADATA_FILE = "sidebar-browser-imported-sites.json";
 export const SITE_INDEX_TTL_MS = 5 * 60 * 1000;
@@ -209,8 +214,21 @@ export function createSidebarCookieImportController(
   ctx: Pick<ShellCoreHostContext, "dataDir">,
   deps: SidebarCookieImportControllerDeps,
 ): SidebarCookieImportController {
+  cleanupStaleCookieDbTempDirs();
+
+  const activeWorkers = new Set<ActiveCookieWorkerEntry>();
+  const activeTaskControllers = new Set<AbortController>();
   const now = deps.now ?? (() => Date.now());
-  const runWorkerTask = deps.runWorkerTask ?? createCookieImportTaskRunner();
+  const runWorkerTask =
+    deps.runWorkerTask ??
+    createCookieImportTaskRunner(undefined, {
+      onWorkerStart(entry) {
+        activeWorkers.add(entry);
+      },
+      onWorkerExit(entry) {
+        activeWorkers.delete(entry);
+      },
+    });
   const resolveBrowserIcon: (browserId: SidebarCookieBrowserId) => Promise<string | undefined> =
     deps.resolveBrowserIcon ??
     (deps.discoveryEnv ? async () => undefined : createCachedBrowserIconResolver());
@@ -227,6 +245,7 @@ export function createSidebarCookieImportController(
       return inflightSiteIndex;
     }
     const controller = new AbortController();
+    activeTaskControllers.add(controller);
     const pending = (async () => {
       try {
         const response = await runWorkerTask(
@@ -260,6 +279,7 @@ export function createSidebarCookieImportController(
       }
       return siteIndex ?? new Map<string, SidebarBrowserCookieOffer>();
     })().finally(() => {
+      activeTaskControllers.delete(controller);
       if (inflightSiteIndex === pending) {
         inflightSiteIndex = null;
       }
@@ -293,17 +313,47 @@ export function createSidebarCookieImportController(
     }
   };
 
+  const cleanupSync = (): void => {
+    for (const controller of activeTaskControllers) {
+      controller.abort();
+    }
+    activeTaskControllers.clear();
+    for (const entry of activeWorkers) {
+      if (entry.keychainPid !== null) {
+        try {
+          process.kill(entry.keychainPid, "SIGTERM");
+        } catch {
+          // Process already exited or cannot be signalled.
+        }
+        entry.keychainPid = null;
+      }
+      try {
+        void entry.worker.terminate();
+      } catch {
+        // Worker already exited.
+      }
+      removeCookieDbTempDir(entry.tempDir);
+    }
+    activeWorkers.clear();
+  };
+
   return {
     async listSources(): Promise<SidebarBrowserImportSourcesResult> {
       const controller = new AbortController();
-      const response = await runWorkerTask(
-        {
-          kind: "listSources",
-          nowMs: now(),
-          ...(deps.discoveryEnv ? { env: deps.discoveryEnv } : {}),
-        },
-        controller.signal,
-      );
+      activeTaskControllers.add(controller);
+      let response;
+      try {
+        response = await runWorkerTask(
+          {
+            kind: "listSources",
+            nowMs: now(),
+            ...(deps.discoveryEnv ? { env: deps.discoveryEnv } : {}),
+          },
+          controller.signal,
+        );
+      } finally {
+        activeTaskControllers.delete(controller);
+      }
       if (!response.ok) {
         throw new Error(response.message);
       }
@@ -329,16 +379,22 @@ export function createSidebarCookieImportController(
       profileId: string,
     ): Promise<SidebarBrowserImportSitesResult> {
       const controller = new AbortController();
-      const response = await runWorkerTask(
-        {
-          kind: "listSites",
-          browserId,
-          profileId,
-          nowMs: now(),
-          ...(deps.discoveryEnv ? { env: deps.discoveryEnv } : {}),
-        },
-        controller.signal,
-      );
+      activeTaskControllers.add(controller);
+      let response;
+      try {
+        response = await runWorkerTask(
+          {
+            kind: "listSites",
+            browserId,
+            profileId,
+            nowMs: now(),
+            ...(deps.discoveryEnv ? { env: deps.discoveryEnv } : {}),
+          },
+          controller.signal,
+        );
+      } finally {
+        activeTaskControllers.delete(controller);
+      }
       if (!response.ok) {
         throw new Error(response.message);
       }
@@ -378,6 +434,7 @@ export function createSidebarCookieImportController(
 
       const abortController = new AbortController();
       activeImportController = abortController;
+      activeTaskControllers.add(abortController);
 
       let resolveDone!: () => void;
       const donePromise = new Promise<void>((resolve) => {
@@ -536,6 +593,7 @@ export function createSidebarCookieImportController(
           failedSites,
         };
       } finally {
+        activeTaskControllers.delete(abortController);
         if (activeImportController === abortController) {
           activeImportController = null;
         }
@@ -549,6 +607,8 @@ export function createSidebarCookieImportController(
     async cancel(): Promise<void> {
       await cancelActiveImport();
     },
+
+    cleanupSync,
 
     async listImported(): Promise<SidebarBrowserImportedSiteRecord[]> {
       const persisted = readImportedSitesStore(metadataPath);

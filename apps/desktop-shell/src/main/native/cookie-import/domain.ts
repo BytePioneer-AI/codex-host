@@ -1,91 +1,6 @@
-import type { SidebarCookieSensitiveKind } from "../../../shared/contracts.js";
+import { getDomain } from "tldts";
 
-const DOUBLE_SEGMENT_PUBLIC_SUFFIXES = new Set([
-  "co.uk",
-  "ac.uk",
-  "org.uk",
-  "gov.uk",
-  "me.uk",
-  "ltd.uk",
-  "plc.uk",
-  "com.cn",
-  "net.cn",
-  "org.cn",
-  "gov.cn",
-  "edu.cn",
-  "com.hk",
-  "org.hk",
-  "edu.hk",
-  "gov.hk",
-  "net.hk",
-  "com.tw",
-  "org.tw",
-  "edu.tw",
-  "gov.tw",
-  "net.tw",
-  "idv.tw",
-  "co.jp",
-  "ne.jp",
-  "or.jp",
-  "ac.jp",
-  "go.jp",
-  "ed.jp",
-  "co.kr",
-  "or.kr",
-  "go.kr",
-  "ac.kr",
-  "ne.kr",
-  "com.au",
-  "net.au",
-  "org.au",
-  "edu.au",
-  "gov.au",
-  "com.sg",
-  "org.sg",
-  "edu.sg",
-  "gov.sg",
-  "com.br",
-  "org.br",
-  "net.br",
-  "gov.br",
-  "co.in",
-  "org.in",
-  "net.in",
-  "gov.in",
-  "ac.in",
-  "com.mx",
-  "org.mx",
-  "gob.mx",
-  "co.nz",
-  "org.nz",
-  "net.nz",
-  "govt.nz",
-  "co.za",
-  "org.za",
-  "gov.za",
-  "co.il",
-  "org.il",
-  "ac.il",
-  "gov.il",
-  "github.io",
-  "gitlab.io",
-  "vercel.app",
-  "netlify.app",
-  "pages.dev",
-  "fly.dev",
-  "workers.dev",
-  "run.app",
-  "appspot.com",
-  "herokuapp.com",
-  "railway.app",
-  "supabase.co",
-  "azurewebsites.net",
-  "amazonaws.com",
-  "cloudfront.net",
-  "onrender.com",
-  "web.app",
-  "firebaseapp.com",
-]);
+import type { SidebarCookieSensitiveKind } from "../../../shared/contracts.js";
 
 const BLOCKED_GOOGLE_SITES = new Set([
   "google.com",
@@ -233,14 +148,12 @@ export function registrableSite(rawHost: string): string | null {
     }
   }
 
-  const lastTwo = `${labels[labels.length - 2]}.${tld}`;
-  if (DOUBLE_SEGMENT_PUBLIC_SUFFIXES.has(lastTwo)) {
-    if (labels.length < 3) {
-      return null;
-    }
-    return `${labels[labels.length - 3]}.${lastTwo}`;
-  }
-  return lastTwo;
+  return getDomain(normalized, {
+    allowPrivateDomains: true,
+    allowIcannDomains: true,
+    validHosts: [],
+    detectIp: true,
+  });
 }
 
 export function isBlockedGoogleSite(site: string): boolean {

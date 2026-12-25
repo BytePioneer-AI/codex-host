@@ -3810,6 +3810,10 @@
 
 /* ==================== Mobile Plan B Header (<= 720px) ==================== */
 
+.pageMain:has(> .headerMobilePlanB) {
+  --csp-top: 90px;
+}
+
 .headerMobilePlanB {
   gap: 4px;
   padding: calc(7px + env(safe-area-inset-top)) 10px 7px 8px;

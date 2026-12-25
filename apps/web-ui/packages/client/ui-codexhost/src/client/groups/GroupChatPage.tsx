@@ -46,6 +46,7 @@ import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
+  parseSummaryIslandChatWidthPx,
   resolveSummaryIslandState,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
@@ -809,27 +810,21 @@ export function GroupChatPage({
   useEffect(() => {
     if (pageMainEl === null) return;
     const measure = (): void => {
+      const hostWidth = pageMainEl.clientWidth;
       const userWidthRaw = pageMainEl.style.getPropertyValue("--dsh-chat-user-width").trim();
-      const parsedUserWidth = Number.parseFloat(userWidthRaw);
-      let chatWidth: number | undefined;
-      if (Number.isFinite(parsedUserWidth) && parsedUserWidth > 0) {
-        chatWidth = parsedUserWidth;
-      } else {
+      let chatWidth = parseSummaryIslandChatWidthPx(userWidthRaw, hostWidth);
+      if (chatWidth === undefined) {
         const columnRaw = pageMainEl.style
           .getPropertyValue("--dsh-conversation-column-width")
           .trim();
-        const column = Number.parseFloat(columnRaw);
-        if (Number.isFinite(column) && column > 0) {
+        if (parseSummaryIslandChatWidthPx(columnRaw, hostWidth) !== undefined) {
           const rawChatWidth = getComputedStyle(pageMainEl)
             .getPropertyValue("--dsh-chat-content-width")
             .trim();
-          const parsedChatWidth = Number.parseFloat(rawChatWidth);
-          if (Number.isFinite(parsedChatWidth) && parsedChatWidth > 0) {
-            chatWidth = parsedChatWidth;
-          }
+          chatWidth = parseSummaryIslandChatWidthPx(rawChatWidth, hostWidth);
         }
       }
-      const next = computeSummaryIslandLayout(pageMainEl.clientWidth, chatWidth);
+      const next = computeSummaryIslandLayout(hostWidth, chatWidth);
       setIslandLayout((prev) =>
         prev.visible === next.visible &&
         prev.mode === next.mode &&

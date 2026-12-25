@@ -42,6 +42,7 @@ import {
   deriveGitChangesSummary,
   deriveRelatedSubagentsSummary,
   extractDelegatedSubsessionIdentity,
+  parseSummaryIslandChatWidthPx,
   pendingKindFromActiveFlags,
   resolveSummaryIslandState,
   sameActiveFlags,
@@ -77,11 +78,10 @@ function sameLayout(a: SummaryIslandLayout | undefined, b: SummaryIslandLayout):
   );
 }
 
-function readChatContentWidthPx(host: HTMLElement): number | undefined {
+function readChatContentWidthPx(host: HTMLElement, hostWidth: number): number | undefined {
   const target = host.querySelector<HTMLElement>("[data-conversation-content]") ?? host;
   const raw = getComputedStyle(target).getPropertyValue("--dsh-chat-content-width").trim();
-  const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  return parseSummaryIslandChatWidthPx(raw, hostWidth);
 }
 
 export interface SessionSummaryIslandController {
@@ -596,9 +596,10 @@ export function SessionFloatingSummaryIsland({
     if (host == null) return;
     const contentEl = host.querySelector<HTMLElement>("[data-conversation-content]");
     const measure = (): void => {
+      const hostWidth = host.clientWidth;
       controller.setPaneLayout(
         sessionId,
-        computeSummaryIslandLayout(host.clientWidth, readChatContentWidthPx(host)),
+        computeSummaryIslandLayout(hostWidth, readChatContentWidthPx(host, hostWidth)),
       );
     };
     measure();

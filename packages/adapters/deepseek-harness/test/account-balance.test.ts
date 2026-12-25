@@ -1,16 +1,24 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import {
   DeepSeekBalanceCache,
+  DEEPSEEK_ACCOUNT_BALANCE_ENDPOINT,
+  DEEPSEEK_ACCOUNT_TOKEN_HEADER,
   DEEPSEEK_BALANCE_ENDPOINT,
   fetchDeepSeekBalances,
+  hasAccountPlatformPatch,
+  projectDeepSeekAccountBalances,
   projectDeepSeekBalances,
   readCredentialRef,
+  readDeepSeekAccountGrant,
+  readDeepSeekAccountGrantToken,
   readDeepSeekApiKey,
 } from "../src/account-balance.js";
+import { DSH_API_KEY_METHOD_ID } from "../src/auth.js";
 import { DeepSeekHarnessAdapter } from "../src/deepseek-harness-adapter.js";
 
 let home: string;
@@ -345,4 +353,341 @@ it("caches the Composer balance, dedupes requests and throttles refreshes", asyn
   cache.close();
   expect(cache.read()).toBeNull();
   expect(await cache.inspect()).toEqual([]);
+});
+
+const DSH_ACCOUNT_CREDENTIALS = [
+  "version: 1",
+  "refs: {}",
+  "records:",
+  "  deepseek-account-platform/default:",
+  "    kind: grant",
+  "    payload:",
+  "      version: 1",
+  "      token: test-platform-grant-token",
+  "      issuer: https://platform.deepseek.com",
+  "",
+].join("\n");
+
+function platformSummaryResponse(
+  normalWallets: Array<{ currency: string; balance: string }>,
+  bonusWallets: Array<{ currency: string; balance: string }> = [],
+  options: { code?: number; bizCode?: number } = {},
+) {
+  return {
+    code: options.code ?? 0,
+    msg: "",
+    data: {
+      biz_code: options.bizCode ?? 0,
+      biz_data: {
+        normal_wallets: normalWallets,
+        bonus_wallets: bonusWallets,
+      },
+    },
+  };
+}
+
+it("extracts only valid v1 official Platform grant tokens from .credentials.yaml", () => {
+  expect(readDeepSeekAccountGrantToken(DSH_ACCOUNT_CREDENTIALS)).toBe("test-platform-grant-token");
+  expect(
+    readDeepSeekAccountGrantToken(
+      DSH_ACCOUNT_CREDENTIALS.replace("platform.deepseek.com", "staging.example"),
+    ),
+  ).toBeUndefined();
+  expect(
+    readDeepSeekAccountGrantToken(
+      DSH_ACCOUNT_CREDENTIALS.replace("test-platform-grant-token", "''"),
+    ),
+  ).toBeUndefined();
+  expect(
+    readDeepSeekAccountGrantToken(
+      DSH_ACCOUNT_CREDENTIALS.replace("test-platform-grant-token", '"bad token with space"'),
+    ),
+  ).toBeUndefined();
+  expect(
+    readDeepSeekAccountGrantToken(DSH_ACCOUNT_CREDENTIALS.replace("/default:", "/device:")),
+  ).toBeUndefined();
+});
+
+it("projects DSH Platform normal and bonus wallets into per-currency account balances", () => {
+  expect(
+    projectDeepSeekAccountBalances(
+      platformSummaryResponse(
+        [{ currency: "CNY", balance: "22.4537238800000000" }],
+        [{ currency: "CNY", balance: "0" }],
+      ),
+    ),
+  ).toEqual([
+    {
+      label: "DeepSeek Account",
+      balance: { amount: 22.45372388, currency: "CNY", label: "DeepSeek Account" },
+    },
+  ]);
+
+  // Combines recharge + bonus wallets cleanly without IEEE-754 drift and supports bonus-only balance.
+  expect(
+    projectDeepSeekAccountBalances(
+      platformSummaryResponse(
+        [
+          { currency: "CNY", balance: "0.1" },
+          { currency: "USD", balance: "0" },
+        ],
+        [
+          { currency: "CNY", balance: "0.2" },
+          { currency: "USD", balance: "1e+1" },
+        ],
+      ),
+    ),
+  ).toEqual([
+    {
+      label: "DeepSeek Account (CNY)",
+      balance: { amount: 0.3, currency: "CNY", label: "DeepSeek Account" },
+    },
+    {
+      label: "DeepSeek Account (USD)",
+      balance: { amount: 10, currency: "USD", label: "DeepSeek Account" },
+    },
+  ]);
+
+  // Exhausted account (including scientific notation and -0.00) keeps first currency as +0.
+  const zeroRows = projectDeepSeekAccountBalances(
+    platformSummaryResponse(
+      [
+        { currency: "CNY", balance: "-0.00" },
+        { currency: "USD", balance: "0" },
+      ],
+      [{ currency: "CNY", balance: "0E-16" }],
+    ),
+  );
+  expect(zeroRows).toEqual([
+    {
+      label: "DeepSeek Account",
+      balance: { amount: 0, currency: "CNY", label: "DeepSeek Account" },
+    },
+  ]);
+  expect(Object.is(zeroRows[0]?.balance?.amount, 0)).toBe(true);
+
+  // Negative recharge balance disqualifies that currency rather than fabricating 0 from bonus=0.
+  expect(
+    projectDeepSeekAccountBalances(
+      platformSummaryResponse(
+        [{ currency: "CNY", balance: "-1.50" }],
+        [{ currency: "CNY", balance: "0" }],
+      ),
+    ),
+  ).toEqual([]);
+
+  // Rejects expired (40003), non-zero biz_code, and malformed envelopes.
+  expect(
+    projectDeepSeekAccountBalances(
+      platformSummaryResponse([{ currency: "CNY", balance: "10" }], [], { code: 40003 }),
+    ),
+  ).toEqual([]);
+  expect(
+    projectDeepSeekAccountBalances(
+      platformSummaryResponse([{ currency: "CNY", balance: "10" }], [], { bizCode: 17 }),
+    ),
+  ).toEqual([]);
+  expect(projectDeepSeekAccountBalances({ code: 0, data: { biz_code: 0, biz_data: {} } })).toEqual(
+    [],
+  );
+});
+
+it("queries DSH Platform balance with x-dsh-auth-token alongside normal DSH model patches and stays read-only", async () => {
+  const webProfile = path.join(home, "profiles", "web");
+  await mkdir(webProfile, { recursive: true });
+  const credPath = path.join(home, ".credentials.yaml");
+  await writeFile(credPath, DSH_ACCOUNT_CREDENTIALS);
+  // Real-world DSH patch file containing model overrides and default provider must NOT block account balance.
+  await writeFile(
+    path.join(webProfile, "cordis.patch.yml"),
+    [
+      "# Default DSH web patch (`!!js` allowed in comments)",
+      "- id: ui-settings-general",
+      '  name: "@deepseek-ai/dsh-client-ui-settings-general"',
+      "  config:",
+      "    welcomeNoticeVersion: 2026-09-28.1",
+      "- id: agent-default-model",
+      '  name: "@deepseek-ai/dsh-agent-default-model"',
+      "  config:",
+      "    provider: deepseek-account",
+      "    model: deepseek-flash",
+      "- id: llm-deepseek-account",
+      "  config:",
+      "    defaultContextWindow: 600000",
+      "- id: llm-deepseek",
+      "  config:",
+      "    defaultContextWindow: 600000",
+      "",
+    ].join("\n"),
+  );
+
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json(
+        platformSummaryResponse(
+          [{ currency: "CNY", balance: "22.45" }],
+          [{ currency: "CNY", balance: "5.00" }],
+        ),
+      ),
+    );
+  const rows = await fetchDeepSeekBalances({
+    environment: { DSH_HOME: home, LANG: "zh_CN.UTF-8" },
+    fetch: fetchMock,
+  });
+  expect(rows).toEqual([
+    {
+      label: "DeepSeek Account",
+      balance: { amount: 27.45, currency: "CNY", label: "DeepSeek Account" },
+    },
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe(DEEPSEEK_ACCOUNT_BALANCE_ENDPOINT);
+  expect(init.method).toBe("GET");
+  expect(init.redirect).toBe("error");
+  const headers = init.headers as Record<string, string>;
+  expect(headers[DEEPSEEK_ACCOUNT_TOKEN_HEADER]).toBe("test-platform-grant-token");
+  expect(headers.Authorization).toBeUndefined();
+  expect(headers["x-client-platform"]).toBe("web");
+  expect(headers["x-client-locale"]).toBe("zh_CN");
+  expect(headers["x-client-bundle-id"]).toBe("");
+
+  // HTTP 401 and code 40003 fail silently and never mutate .credentials.yaml.
+  fetchMock.mockResolvedValueOnce(new Response("{}", { status: 401 }));
+  expect(
+    await fetchDeepSeekBalances({ environment: { DSH_HOME: home }, fetch: fetchMock }),
+  ).toEqual([]);
+  fetchMock.mockResolvedValueOnce(Response.json({ code: 40003, data: null }));
+  expect(
+    await fetchDeepSeekBalances({ environment: { DSH_HOME: home }, fetch: fetchMock }),
+  ).toEqual([]);
+  // Responses exceeding the 64 KiB bound are rejected safely.
+  fetchMock.mockResolvedValueOnce(new Response("x".repeat(70_000), { status: 200 }));
+  expect(
+    await fetchDeepSeekBalances({ environment: { DSH_HOME: home }, fetch: fetchMock }),
+  ).toEqual([]);
+  expect(await readFile(credPath, "utf8")).toBe(DSH_ACCOUNT_CREDENTIALS);
+});
+
+it.each([
+  ["deepseek-account plugin patch", "- id: deepseek-account\n  disabled: true\n"],
+  [
+    "package name patch",
+    '- id: custom\n  name: "@deepseek-ai/dsh-deepseek-account"\n  config: {}\n',
+  ],
+  ["platformOrigin override", "- id: custom\n  config:\n    platformOrigin: https://x.test\n"],
+  ["!!js expression", "- id: custom\n  disabled: !!js/function '() => true'\n"],
+  ["!!js inline expression", '- id: custom\n  disabled: !!js "true"\n'],
+  ["non-sequence yaml", "platformOrigin: https://x.test\n"],
+])("skips DSH Platform balance query when cordis.patch.yml contains %s", async (_name, patch) => {
+  expect(hasAccountPlatformPatch(patch)).toBe(true);
+  await writeFile(path.join(home, ".credentials.yaml"), DSH_ACCOUNT_CREDENTIALS);
+  await writeFile(path.join(home, "cordis.patch.yml"), patch);
+  const fetchMock = vi.fn<typeof fetch>();
+  expect(await readDeepSeekAccountGrant(home)).toBeUndefined();
+  expect(
+    await fetchDeepSeekBalances({ environment: { DSH_HOME: home }, fetch: fetchMock }),
+  ).toEqual([]);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("keeps API key precedence and does not fall back to browser grant when API key is blocked", async () => {
+  const combinedCredentials = DSH_ACCOUNT_CREDENTIALS.replace(
+    "refs: {}",
+    'refs:\n  DEEPSEEK_API_KEY: "sk-priority"',
+  );
+  await writeFile(path.join(home, ".credentials.yaml"), combinedCredentials);
+
+  const fetchMock = vi.fn<typeof fetch>();
+  // With a non-official DEEPSEEK_BASE_URL, API key lookup is blocked and must NOT fall back to browser grant.
+  expect(
+    await fetchDeepSeekBalances({
+      environment: { DSH_HOME: home, DEEPSEEK_BASE_URL: "https://proxy.example/api" },
+      fetch: fetchMock,
+    }),
+  ).toEqual([]);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  // Without proxy override, API key takes precedence over browser grant.
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ balance_infos: [{ currency: "CNY", total_balance: "9.50" }] }),
+  );
+  expect(
+    await fetchDeepSeekBalances({ environment: { DSH_HOME: home }, fetch: fetchMock }),
+  ).toEqual([
+    { label: "DeepSeek API", balance: { amount: 9.5, currency: "CNY", label: "DeepSeek API" } },
+  ]);
+  expect(fetchMock).toHaveBeenCalledWith(DEEPSEEK_BALANCE_ENDPOINT, expect.anything());
+});
+
+it.skipIf(process.platform === "win32")(
+  "rejects symlinked .credentials.yaml when reading DSH Platform grant",
+  async () => {
+    const target = path.join(home, "real-credentials.yaml");
+    await writeFile(target, DSH_ACCOUNT_CREDENTIALS);
+    await symlink(target, path.join(home, ".credentials.yaml"));
+    const fetchMock = vi.fn<typeof fetch>();
+    expect(
+      await fetchDeepSeekBalances({ environment: { DSH_HOME: home }, fetch: fetchMock }),
+    ).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
+it("reports DSH Platform account balance via Adapter and transitions cleanly across API key slot login/logout", async () => {
+  const slotsDir = path.join(home, "auth-slots");
+  await writeFile(path.join(home, ".credentials.yaml"), DSH_ACCOUNT_CREDENTIALS);
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    if (String(input) === DEEPSEEK_ACCOUNT_BALANCE_ENDPOINT) {
+      return Response.json(platformSummaryResponse([{ currency: "CNY", balance: "22.45" }]));
+    }
+    return Response.json({ balance_infos: [{ currency: "CNY", total_balance: "50.00" }] });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const adapter = new DeepSeekHarnessAdapter({
+    authSlotsDir: slotsDir,
+    environment: { DSH_HOME: home },
+  });
+  try {
+    // 1. Browser-signed-in DSH account reports Platform balance to Settings, Orb, and Composer cache.
+    const accountRows = await adapter.inspectAccounts();
+    expect(accountRows).toEqual([
+      {
+        label: "DeepSeek Account",
+        balance: { amount: 22.45, currency: "CNY", label: "DeepSeek Account" },
+      },
+    ]);
+    expect(adapter.balance()).toEqual({
+      amount: 22.45,
+      currency: "CNY",
+      label: "DeepSeek Account",
+    });
+
+    // 2. Logging in an API key slot invalidates the cache and switches balance source to DeepSeek API.
+    const harnessId = harnessIdSchema.parse("deepseek-harness");
+    await adapter.auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: DSH_API_KEY_METHOD_ID,
+      secrets: { apiKey: "sk-slot-key" },
+    });
+    expect(adapter.balance()).toBeNull();
+    expect(await adapter.inspectAccounts()).toEqual([
+      { label: "DeepSeek API", balance: { amount: 50, currency: "CNY", label: "DeepSeek API" } },
+    ]);
+
+    // 3. Logging out removes refs.DEEPSEEK_API_KEY, preserves the browser grant, and resumes Platform balance.
+    const afterLogout = await adapter.auth.handle({ harnessId, action: "logout" });
+    expect(afterLogout.activeAccountId).toBe("dsh-account");
+    expect(adapter.balance()).toBeNull();
+    expect(await adapter.refreshBalance()).toEqual({
+      amount: 22.45,
+      currency: "CNY",
+      label: "DeepSeek Account",
+    });
+  } finally {
+    await adapter.close();
+    vi.unstubAllGlobals();
+  }
 });

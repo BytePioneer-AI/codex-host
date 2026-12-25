@@ -140,7 +140,7 @@ export class ChThreadRewind {
     seq: number;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
-    reconcile: (confirmedRewind: boolean) => Promise<void>;
+    reconcile: (confirmedRewind: boolean, historyMayHaveChanged?: boolean) => Promise<void>;
     interruptTimeoutMs?: number | undefined;
     interruptPollMs?: number | undefined;
     busyRetryTimeoutMs?: number | undefined;
@@ -375,7 +375,10 @@ export class ChThreadRewind {
       };
     } finally {
       this.busy.delete(threadId);
-      if (needsReconcile) await input.reconcile(confirmedRewind).catch(() => undefined);
+      if (needsReconcile)
+        await input
+          .reconcile(confirmedRewind, confirmedRewind || dispatched || interrupted)
+          .catch(() => undefined);
     }
   }
 }

@@ -3272,7 +3272,7 @@ export class ChSessions {
         seq: request.atSeq,
         displayed: this.threads.view(id),
         read: () => this.view(id),
-        reconcile: async (confirmedRewind) => {
+        reconcile: async (confirmedRewind, historyMayHaveChanged = confirmedRewind) => {
           // Reopen from Host even after a rejected/unknown write; never synthesize a truncated log.
           const old = this.threads.view(id);
           const previousTurnIds = old ? old.thread.turns.map((turn) => turn.id) : [];
@@ -3291,7 +3291,9 @@ export class ChSessions {
           try {
             reopened = await this.view(id);
           } catch (error) {
-            invalidateSearchIndex();
+            // Only purge on failed reopen when history may have changed; keep indexed older pages
+            // intact after explicit no-op rejections such as -32072.
+            if (historyMayHaveChanged) invalidateSearchIndex();
             throw error;
           }
           if (!confirmedRewind && reopened.hasMoreHistory) {

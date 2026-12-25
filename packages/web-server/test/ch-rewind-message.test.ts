@@ -401,6 +401,90 @@ it("invalidates message search index on confirmed rewind even when reopening his
   assert.deepEqual((afterPartialReopenSearch.value as { items: unknown[] }).items, []);
 });
 
+it("preserves indexed older history when an explicit -32072 rewind rejection fails to reopen, but purges on unconfirmed write reopen failure", async (t) => {
+  const { host, source, sessions, dispatch, page, userSeqs, rewind } = fixture(t, 12);
+  defined(source.turns[1]).items[0]!.content = [
+    { type: "text", text: "EarlyHistoryNeedle prompt 1" },
+  ];
+  await sessions.refresh();
+
+  const recent = await page();
+  const seqs = userSeqs(recent);
+  // Load older pages so turn 1 ("EarlyHistoryNeedle") is indexed in messageSearch.
+  const older = await page(defined(recent.records[0]).event.seq);
+  await page(defined(older.records[0]).event.seq);
+
+  const beforeSearch = await dispatch("session/search", { query: "EarlyHistoryNeedle" });
+  assert.ok(beforeSearch.ok);
+  assert.equal(
+    (beforeSearch.value as { items: Array<{ sessionId: string }> }).items.some(
+      (item) => item.sessionId === source.id,
+    ),
+    true,
+  );
+
+  // 1) Explicit -32072 rejection followed by connection drop during retry & reconcile:
+  // history was definitely not modified, so older indexed pages must remain searchable.
+  const origRequest = host.request.bind(host);
+  let disconnected = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (disconnected && (method === "thread/read" || method === "codexhost/thread/page")) {
+      throw new Error("Connection lost during retry");
+    }
+    if (method === "codexhost/thread/rewind") {
+      disconnected = true;
+      throw new RpcError("host/rejected", "External Thread has an active operation", {
+        hostCode: -32072,
+      });
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const rejected = await rewind(defined(seqs[2]));
+  assert.deepEqual(rejected, {
+    ok: true,
+    value: {
+      status: "rejected",
+      message: "Connection lost during retry",
+    },
+  });
+
+  const afterRejectedSearch = await dispatch("session/search", { query: "EarlyHistoryNeedle" });
+  assert.ok(afterRejectedSearch.ok);
+  assert.equal(
+    (afterRejectedSearch.value as { items: Array<{ sessionId: string }> }).items.some(
+      (item) => item.sessionId === source.id,
+    ),
+    true,
+  );
+
+  // 2) Unknown write outcome (non-busy error after rewind dispatch) followed by failed reopen:
+  // history may have changed, so the search index must be purged defensively.
+  disconnected = false;
+  host.request = origRequest;
+  const reopenedRecent = await page();
+  const reopenedSeqs = userSeqs(reopenedRecent);
+  let failAfterUnconfirmed = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (failAfterUnconfirmed && (method === "thread/read" || method === "codexhost/thread/page")) {
+      throw new Error("Connection lost after unconfirmed rewind");
+    }
+    if (method === "codexhost/thread/rewind") {
+      failAfterUnconfirmed = true;
+      throw new Error("Transport closed before rewind confirmation");
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const unconfirmed = await rewind(defined(reopenedSeqs[2]));
+  assert.equal(unconfirmed.ok, true);
+  assert.equal((unconfirmed.value as { status: string }).status, "unconfirmed");
+
+  const afterUnconfirmedSearch = await dispatch("session/search", { query: "EarlyHistoryNeedle" });
+  assert.ok(afterUnconfirmedSearch.ok);
+  assert.deepEqual((afterUnconfirmedSearch.value as { items: unknown[] }).items, []);
+});
+
 it("fails closed when interrupt times out, capabilities are unsupported, queue is non-empty, or another edit/rewind is busy", async (t) => {
   const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 2, {
     fork: false,

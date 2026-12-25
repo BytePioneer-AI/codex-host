@@ -459,7 +459,7 @@ export function createAntigravityUsageStatistics(
       signal.throwIfAborted();
       const nextListed = new Map<string, ListedSourceState>();
       const sources: HarnessUsageSource[] = [];
-      const seenConversationIds = new Set<string>();
+      const seenSourceIds = new Set<string>();
       let successfulStoreCount = 0;
       let firstStoreError: unknown;
       const failedStores: Array<{ store: (typeof stores)[number] }> = [];
@@ -481,10 +481,8 @@ export function createAntigravityUsageStatistics(
             ? await loadSummaries(store.summaryDbPath, signal)
             : new Map<string, ConversationSummaryMetadata>();
         for (const { id, conversationId, fileFingerprint } of transcripts) {
-          // The CLI store is ordered first and remains authoritative when Desktop
-          // contains a copied Conversation with the same native UUID.
-          if (seenConversationIds.has(conversationId)) continue;
-          seenConversationIds.add(conversationId);
+          if (seenSourceIds.has(id)) continue;
+          seenSourceIds.add(id);
           const summary = summaries.get(conversationId);
           const cwd = summary?.cwd;
           const title = summary?.title;
@@ -497,9 +495,8 @@ export function createAntigravityUsageStatistics(
       for (const { store } of failedStores) {
         for (const [id, state] of listed) {
           if (!id.startsWith(`${store.brainRoot}${path.sep}`)) continue;
-          const conversationId = conversationIdFromTranscript(id);
-          if (seenConversationIds.has(conversationId)) continue;
-          seenConversationIds.add(conversationId);
+          if (seenSourceIds.has(id)) continue;
+          seenSourceIds.add(id);
           nextListed.set(id, state);
           sources.push({
             id,

@@ -308,7 +308,7 @@ describe("Antigravity usage statistics", () => {
     ]);
   });
 
-  it("keeps the CLI transcript authoritative when a Desktop copy has the same UUID", async () => {
+  it("merges CLI and Desktop transcripts when a copied UUID has separate usage", async () => {
     const id = "shared-session";
     const cliFile = await transcript(id, [
       request(1, "2026-09-01T08:00:01Z", { input_tokens: 12, output_tokens: 3 }),
@@ -317,10 +317,23 @@ describe("Antigravity usage statistics", () => {
       request(1, "2026-09-01T08:00:01Z", { input_tokens: 99, output_tokens: 99 }),
     ]);
     const sources = await createAntigravityUsageStatistics(environment()).listSources(signal);
-    expect(sources.map(({ id: source }) => source)).toEqual([cliFile]);
-    expect(await createAntigravityUsageStatistics(environment()).readSource(cliFile, signal)).toMatchObject([
-      { inputTokens: 12, outputTokens: 3, sessionId: id },
-    ]);
+    const desktopFile = path.join(
+      home,
+      ".gemini",
+      "antigravity",
+      "brain",
+      id,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    expect(sources.map(({ id: source }) => source)).toEqual([cliFile, desktopFile]);
+    expect(
+      await createAntigravityUsageStatistics(environment()).readSource(cliFile, signal),
+    ).toMatchObject([{ inputTokens: 12, outputTokens: 3, sessionId: id }]);
+    expect(
+      await createAntigravityUsageStatistics(environment()).readSource(desktopFile, signal),
+    ).toMatchObject([{ inputTokens: 99, outputTokens: 99, sessionId: id }]);
   });
 
   it("keeps CLI usage available when the Desktop brain store cannot be listed", async () => {

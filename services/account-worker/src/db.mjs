@@ -349,6 +349,8 @@ export async function deleteUserCascade(db, bucket, userId) {
     db.prepare("DELETE FROM refresh_sessions WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM oauth_identities WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM device_codes WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM device_pair_requests WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM account_devices WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);
 }

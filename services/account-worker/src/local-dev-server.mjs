@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { sha256Hex } from "./crypto.mjs";
 import { createAccountWorkerHandler } from "./index.mjs";
 
-const MIGRATION_PATH = resolve(import.meta.dirname, "../migrations/0001_init.sql");
+const MIGRATIONS_DIR = resolve(import.meta.dirname, "../migrations");
 
 export function createLocalD1(sqliteDb) {
   function wrapStatement(sql, params = []) {
@@ -212,7 +212,12 @@ export function createLocalEnvironment({ dataDir = null } = {}) {
   const dbPath = dataDir ? resolve(dataDir, "account.sqlite") : ":memory:";
   const sqlite = new DatabaseSync(dbPath);
   sqlite.exec("PRAGMA foreign_keys = ON;");
-  sqlite.exec(readFileSync(MIGRATION_PATH, "utf8"));
+  const migrationFiles = readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  for (const file of migrationFiles) {
+    sqlite.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
+  }
 
   return {
     sqlite,

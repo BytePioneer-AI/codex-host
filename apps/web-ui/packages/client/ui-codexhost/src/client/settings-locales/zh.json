@@ -757,6 +757,7 @@
   "remotePeers.ssh.configHostPlaceholder": "选择已配置主机",
   "remotePeers.ssh.editSummaryHint": "可直接修改主机、端口、用户名、私钥或密码并保存生效。",
   "remotePeers.ssh.editSummaryTitle": "SSH 连接配置",
+  "remotePeers.ssh.editUpgradeRequired": "当前 Host 版本暂不支持修改 SSH 连接配置，需升级后使用；仍可修改名称、颜色和启用状态。",
   "remotePeers.ssh.encryptedTooltip": "通过 SSH 端到端加密连接。",
   "remotePeers.ssh.error.hostRequired": "请输入 SSH 主机地址、IP 或 ~/.ssh/config 别名。",
   "remotePeers.ssh.error.portInvalid": "端口必须为 1–65535 之间的整数。",

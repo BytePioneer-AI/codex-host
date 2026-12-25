@@ -11,7 +11,7 @@ import {
 } from "./peer-host-views.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
-import { buildEditablePeerResult, executeSshPeerUpdate } from "./peer-host-editable.ts";
+import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
 import {
   classifyPeerTransport,
@@ -1634,12 +1634,7 @@ export class PeerHostManager {
         }
         if (action === "getEditable") {
           const { peerId } = c.remotePeerIdParamsSchema.parse(input);
-          const target = this.clients.get(peerId);
-          if (!target) throw new RpcError("remote/not-found", "Remote peer not found");
-          return buildEditablePeerResult(target.record, {
-            officialNodes: this.relayV2NodesCache.nodes,
-            shareOrigins: target.manifest?.shareOrigins,
-          });
+          return getEditablePeer(this.clients.get(peerId), this.relayV2NodesCache.nodes);
         }
         if (action === "setLocalName") {
           if (!options.localNameStore) {

@@ -757,6 +757,7 @@
   "remotePeers.ssh.configHostPlaceholder": "Select a configured host",
   "remotePeers.ssh.editSummaryHint": "Update host, port, username, private key, or password below.",
   "remotePeers.ssh.editSummaryTitle": "SSH connection",
+  "remotePeers.ssh.editUpgradeRequired": "This host does not support editing SSH connection details yet. Upgrade the host to change them; you can still update the name, color, and enabled state.",
   "remotePeers.ssh.encryptedTooltip": "Encrypted end-to-end over SSH.",
   "remotePeers.ssh.error.hostRequired": "Enter an SSH host, IP address, or ~/.ssh/config alias.",
   "remotePeers.ssh.error.portInvalid": "Port must be an integer between 1 and 65535.",

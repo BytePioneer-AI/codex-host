@@ -116,10 +116,22 @@ export function buildEditablePeerResult(
   });
 }
 
+/** Look up a peer by ID and build its on-demand editable representation. */
+export function getEditablePeer(
+  target: Pick<PeerHostClient, "record" | "manifest"> | undefined,
+  officialNodes: readonly RelayV2DirectoryNode[] | undefined,
+): c.RemotePeerEditableResult {
+  if (!target) throw new RpcError("remote/not-found", "Remote peer not found");
+  return buildEditablePeerResult(target.record, {
+    officialNodes,
+    shareOrigins: target.manifest?.shareOrigins,
+  });
+}
+
 function sameSshConfig(a: c.RemotePeerSshConfig, b: c.RemotePeerSshConfig): boolean {
   return (
     a.host === b.host &&
-    (a.port ?? 22) === (b.port ?? 22) &&
+    a.port === b.port &&
     (a.user ?? undefined) === (b.user ?? undefined) &&
     (a.identityFile ?? undefined) === (b.identityFile ?? undefined) &&
     a.authMode === b.authMode &&
@@ -305,7 +317,13 @@ export async function executeSshPeerUpdate(
   deps.assertUniquePeer(resolved.origin, peerId);
 
   if (!nextEnabled) {
-    if (!deps.isCurrentClient(peerId, client)) {
+    if (resolved.wantsInstallKey || resolved.hasPassword) {
+      throw new RpcError(
+        "remote/ssh-invalid-config",
+        "Enable this SSH peer to update password authentication or install an authorized key",
+      );
+    }
+    if (!deps.isCurrentClient(peerId, client) || client.record !== old) {
       throw new RpcError("remote/offline", "Remote peer changed during SSH update");
     }
     deps.clearUpgrade(peerId);
@@ -370,6 +388,7 @@ export async function executeSshPeerUpdate(
         codexhostInstalled: outcome.codexhostInstalled,
       });
     }
+    deps.signal?.throwIfAborted();
     if (deps.localNodeId !== undefined && outcome.handshake.nodeId === deps.localNodeId) {
       throw new RpcError("remote/self-pair", "Cannot pair this server with itself");
     }
@@ -389,6 +408,7 @@ export async function executeSshPeerUpdate(
         sessionId: params.sessionId,
         signal: deps.signal,
       });
+      deps.signal?.throwIfAborted();
       newSshKeyPath = installedKey.keyPath;
       effectiveSshKeyPath = newSshKeyPath;
       effectiveSshConfig = {
@@ -428,10 +448,11 @@ export async function executeSshPeerUpdate(
     });
 
     candidateClient = deps.createClient(record, candidateTunnel);
-    await candidateClient.probe();
+    await candidateClient.probe(deps.signal);
+    deps.signal?.throwIfAborted();
     record.nodeId = candidateClient.manifest?.nodeId ?? record.nodeId;
 
-    if (!deps.isCurrentClient(peerId, client)) {
+    if (!deps.isCurrentClient(peerId, client) || client.record !== old) {
       throw new RpcError("remote/offline", "Remote peer changed during SSH update");
     }
     deps.assertUniquePeer(record.origin, peerId, record.nodeId, record.relayV2);

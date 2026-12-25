@@ -68,6 +68,7 @@ interface InitialSshSnapshot {
   readonly user: string | undefined;
   readonly port: number | undefined;
   readonly identityFile: string | undefined;
+  readonly remoteDataDir: string | undefined;
   readonly keyInstalled: boolean;
   readonly managedIdentityFile: string | undefined;
 }
@@ -143,9 +144,7 @@ export function EditPeerModal({
   const [sshSelectedConfigAlias, setSshSelectedConfigAlias] = useState("");
   const [sshHost, setSshHost] = useState(peer.ssh?.host ?? "");
   const [sshUser, setSshUser] = useState(peer.ssh?.user ?? "");
-  const [sshPort, setSshPort] = useState(
-    peer.ssh?.port !== undefined ? String(peer.ssh.port) : "22",
-  );
+  const [sshPort, setSshPort] = useState(peer.ssh?.port !== undefined ? String(peer.ssh.port) : "");
   const [sshIdentityFile, setSshIdentityFile] = useState("");
   const [sshManagedKeyInstalled, setSshManagedKeyInstalled] = useState(
     Boolean(peer.ssh?.keyInstalled),
@@ -174,6 +173,7 @@ export function EditPeerModal({
     user: peer.ssh?.user,
     port: peer.ssh?.port,
     identityFile: undefined,
+    remoteDataDir: undefined,
     keyInstalled: Boolean(peer.ssh?.keyInstalled),
     managedIdentityFile: undefined,
   });
@@ -216,13 +216,14 @@ export function EditPeerModal({
             user: editable.ssh.user,
             port: editable.ssh.port,
             identityFile: editable.ssh.identityFile,
+            remoteDataDir: editable.ssh.remoteDataDir,
             keyInstalled: Boolean(editable.ssh.keyInstalled),
             managedIdentityFile: editable.ssh.managedIdentityFile,
           };
           initialSshRef.current = initialSsh;
           setSshHost(editable.ssh.host);
           setSshUser(editable.ssh.user ?? "");
-          setSshPort(editable.ssh.port !== undefined ? String(editable.ssh.port) : "22");
+          setSshPort(editable.ssh.port !== undefined ? String(editable.ssh.port) : "");
           setSshIdentityFile(editable.ssh.identityFile ?? "");
           setSshManagedKeyInstalled(Boolean(editable.ssh.keyInstalled));
           setSshManagedIdentityFile(editable.ssh.managedIdentityFile);
@@ -255,6 +256,7 @@ export function EditPeerModal({
             user: peer.ssh?.user,
             port: peer.ssh?.port,
             identityFile: undefined,
+            remoteDataDir: undefined,
             keyInstalled: Boolean(peer.ssh?.keyInstalled),
             managedIdentityFile: undefined,
           };
@@ -314,6 +316,7 @@ export function EditPeerModal({
   const currentLinkIsRelayV2 = parseRelayV2AccessLink(connectionUrl) !== null;
   const isRelayV2LinkOnly =
     !sshPeer && (currentLinkIsRelayV2 || (initialIsRelayV2 && connectionUrl.trim().length === 0));
+  const sshEditUnsupported = sshPeer && editableFallback;
 
   useEffect(() => {
     if (isRelayV2LinkOnly && mode !== "link") {
@@ -369,7 +372,7 @@ export function EditPeerModal({
     if (!entry) return;
     setSshHost(entry.alias);
     setSshUser(entry.user ?? "");
-    setSshPort(entry.port !== undefined ? String(entry.port) : "22");
+    setSshPort(entry.port !== undefined ? String(entry.port) : "");
     setSshIdentityFile(entry.identityFile ?? "");
     if (entry.identityFile) {
       setSshClearManagedKey(false);
@@ -401,6 +404,27 @@ export function EditPeerModal({
     if (!trimmedName) {
       return { ok: false, message: t("remotePeers.error.nameRequired") };
     }
+    const basePayload: RemotePeerUpdateParams = {
+      peerId: peer.peerId,
+      name: trimmedName,
+      enabled,
+      ...(colorTouched ? { color } : {}),
+    };
+    const initial = initialSshRef.current;
+    if (sshEditUnsupported) {
+      return {
+        ok: true,
+        changed: false,
+        testParams: {
+          host: initial.host,
+          ...(initial.port !== undefined ? { port: initial.port } : {}),
+          ...(initial.user ? { user: initial.user } : {}),
+          authMode: "auto",
+          sessionId: sshSessionId,
+        },
+        updatePayload: basePayload,
+      };
+    }
     const parsed = parseSshHostInput(sshHost);
     const resolvedHost = parsed.host.trim();
     if (!resolvedHost) {
@@ -428,13 +452,12 @@ export function EditPeerModal({
 
     const hasPassword = sshPassword.length > 0;
     const trimmedIdentity = sshIdentityFile.trim();
-    const initial = initialSshRef.current;
     const managedKeyActive =
       sshManagedKeyInstalled && !sshClearManagedKey && !trimmedIdentity && !hasPassword;
 
     const hostChanged = resolvedHost !== initial.host;
     const userChanged = (resolvedUser ?? undefined) !== (initial.user ?? undefined);
-    const portChanged = (resolvedPort ?? 22) !== (initial.port ?? 22);
+    const portChanged = resolvedPort !== initial.port;
     const customIdentityChanged =
       (trimmedIdentity || undefined) !== (initial.identityFile ?? undefined);
     const managedKeyCleared = initial.keyInstalled && !managedKeyActive;
@@ -455,6 +478,7 @@ export function EditPeerModal({
       ...(resolvedPort !== undefined ? { port: resolvedPort } : {}),
       ...(resolvedUser ? { user: resolvedUser } : {}),
       ...(testIdentityFile ? { identityFile: testIdentityFile } : {}),
+      ...(initial.remoteDataDir !== undefined ? { remoteDataDir: initial.remoteDataDir } : {}),
       authMode: testAuthMode,
       ...(hasPassword
         ? {
@@ -463,13 +487,6 @@ export function EditPeerModal({
           }
         : {}),
       sessionId: sshSessionId,
-    };
-
-    const basePayload: RemotePeerUpdateParams = {
-      peerId: peer.peerId,
-      name: trimmedName,
-      enabled,
-      ...(colorTouched ? { color } : {}),
     };
 
     if (!changed) {
@@ -530,7 +547,7 @@ export function EditPeerModal({
   };
 
   const handleTest = async (): Promise<void> => {
-    if (loadingEditable || modalBusy) return;
+    if (loadingEditable || modalBusy || sshEditUnsupported) return;
     if (sshPeer) {
       const built = buildSshSubmission();
       if (!built.ok) {
@@ -922,7 +939,7 @@ export function EditPeerModal({
             <Button
               variant="outline"
               className={css.inlineAction}
-              disabled={modalBusy || loadingEditable || testing}
+              disabled={modalBusy || loadingEditable || testing || sshEditUnsupported}
               aria-busy={testing}
               onClick={() => void handleTest()}
             >
@@ -1001,55 +1018,66 @@ export function EditPeerModal({
                   {t("remotePeers.editLoading")}
                 </div>
               ) : (
-                <RemotePeerSshForm
-                  configHosts={sshConfigHosts}
-                  selectedConfigAlias={sshSelectedConfigAlias}
-                  onSelectConfigHost={handleSelectSshConfigHost}
-                  host={sshHost}
-                  onHostChange={(next) => {
-                    setSshHost(next);
-                    if (sshSelectedConfigAlias && next !== sshSelectedConfigAlias) {
-                      setSshSelectedConfigAlias("");
+                <>
+                  {editableFallback && (
+                    <p className={css.hint} role="status">
+                      {t("remotePeers.ssh.editUpgradeRequired")}
+                    </p>
+                  )}
+                  <RemotePeerSshForm
+                    configHosts={sshConfigHosts}
+                    selectedConfigAlias={sshSelectedConfigAlias}
+                    onSelectConfigHost={handleSelectSshConfigHost}
+                    host={sshHost}
+                    onHostChange={(next) => {
+                      setSshHost(next);
+                      if (sshSelectedConfigAlias && next !== sshSelectedConfigAlias) {
+                        setSshSelectedConfigAlias("");
+                      }
+                      resetSshTest();
+                    }}
+                    onHostBlur={handleSshHostBlur}
+                    user={sshUser}
+                    onUserChange={(next) => {
+                      setSshUser(next);
+                      resetSshTest();
+                    }}
+                    port={sshPort}
+                    onPortChange={(next) => {
+                      setSshPort(next);
+                      resetSshTest();
+                    }}
+                    identityFile={sshIdentityFile}
+                    onIdentityFileChange={(next) => {
+                      setSshIdentityFile(next);
+                      if (next.trim()) {
+                        setSshClearManagedKey(false);
+                      }
+                      resetSshTest();
+                    }}
+                    password={sshPassword}
+                    onPasswordChange={(next) => {
+                      setSshPassword(next);
+                      resetSshTest();
+                    }}
+                    installAuthorizedKey={sshInstallAuthorizedKey}
+                    onInstallAuthorizedKeyChange={setSshInstallAuthorizedKey}
+                    disabled={modalBusy || editableFallback}
+                    testResult={sshTestResult}
+                    autoFocusHost={false}
+                    managedKeyActive={sshManagedKeyInstalled && !sshClearManagedKey}
+                    onClearManagedKey={
+                      editableFallback
+                        ? undefined
+                        : () => {
+                            setSshClearManagedKey(true);
+                            resetSshTest();
+                          }
                     }
-                    resetSshTest();
-                  }}
-                  onHostBlur={handleSshHostBlur}
-                  user={sshUser}
-                  onUserChange={(next) => {
-                    setSshUser(next);
-                    resetSshTest();
-                  }}
-                  port={sshPort}
-                  onPortChange={(next) => {
-                    setSshPort(next);
-                    resetSshTest();
-                  }}
-                  identityFile={sshIdentityFile}
-                  onIdentityFileChange={(next) => {
-                    setSshIdentityFile(next);
-                    if (next.trim()) {
-                      setSshClearManagedKey(false);
-                    }
-                    resetSshTest();
-                  }}
-                  password={sshPassword}
-                  onPasswordChange={(next) => {
-                    setSshPassword(next);
-                    resetSshTest();
-                  }}
-                  installAuthorizedKey={sshInstallAuthorizedKey}
-                  onInstallAuthorizedKeyChange={setSshInstallAuthorizedKey}
-                  disabled={modalBusy}
-                  testResult={sshTestResult}
-                  autoFocusHost={false}
-                  managedKeyActive={sshManagedKeyInstalled && !sshClearManagedKey}
-                  onClearManagedKey={() => {
-                    setSshClearManagedKey(true);
-                    resetSshTest();
-                  }}
-                  passwordPlaceholder={t("remotePeers.ssh.passwordEditPlaceholder")}
-                  t={t}
-                />
+                    passwordPlaceholder={t("remotePeers.ssh.passwordEditPlaceholder")}
+                    t={t}
+                  />
+                </>
               )}
             </div>
           ) : (

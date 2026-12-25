@@ -21,6 +21,7 @@ import * as c from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
+import { executeSshPeerUpdate, resolveSshPeerUpdate } from "../src/peer-host-editable.ts";
 import { PeerHostPolicyError, PeerHostStore } from "../src/peer-host-store.ts";
 import { peerOutboundFetch } from "../src/peer-outbound-proxy.ts";
 import {
@@ -1473,4 +1474,238 @@ it("updates SSH peer metadata without reconnecting, edits SSH config preserving 
     identityFile: "~/.ssh/custom_ed25519",
     authMode: "key",
   });
+});
+
+it("rejects disabled SSH key install/password edits, stale concurrent metadata overwrites, and aborted probes while distinguishing omitted vs port 22", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-edit-guards-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const keysDir = join(root, "ssh-keys");
+  mkdirSync(keysDir, { recursive: true });
+  const oldKeyPath = join(keysDir, "old-managed");
+  writeFileSync(oldKeyPath, "old-private", "utf8");
+  writeFileSync(`${oldKeyPath}.pub`, "ssh-ed25519 old-pub", "utf8");
+
+  const baseRecord = {
+    peerId: "peer-guard",
+    name: "Initial Name",
+    origin: "ssh://dev@guard.internal:22",
+    token: "tok-guard",
+    enabled: true,
+    transportKind: "ssh" as const,
+    ssh: {
+      host: "guard.internal",
+      user: "dev",
+      identityFile: oldKeyPath,
+      authMode: "auto" as const,
+    },
+    sshKeyPath: oldKeyPath,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+
+  // Omitted port vs explicit port 22 must register as a connection change.
+  const portToggle = resolveSshPeerUpdate(baseRecord, {
+    peerId: "peer-guard",
+    ssh: { host: "guard.internal", port: 22 },
+  });
+  assert.equal(portToggle.hasConnectionChange, true);
+  assert.equal(portToggle.sshConfig.port, 22);
+
+  // Disabled update with installAuthorizedKey/password must fail before saving or deleting old key.
+  const saved: unknown[] = [];
+  const fakeClient = {
+    hostId: "remote-peer:peer-guard",
+    record: baseRecord,
+    manifest: { nodeId: "node-guard" },
+    close() {},
+    async probe() {},
+  } as unknown as Parameters<typeof executeSshPeerUpdate>[0]["client"];
+
+  const disabledAskpass = new SshAskpassBroker(new EventHub("guard-disabled"));
+  t.after(() => disabledAskpass.close());
+  const makeDeps = (overrides: Partial<Parameters<typeof executeSshPeerUpdate>[0]>) => ({
+    client: fakeClient,
+    params: { peerId: "peer-guard" },
+    signal: undefined,
+    localNodeId: "local-hub",
+    keysDir,
+    askpass: disabledAskpass,
+    sshRuntime: {
+      handshakeImpl: async () => ({
+        ok: true as const,
+        latencyMs: 5,
+        handshake: {
+          port: 4400,
+          token: "tok-next",
+          nodeId: "node-guard",
+          version: "0.45.0",
+          platform: "linux",
+          hostname: "guard",
+        },
+      }),
+      installKeyImpl: async (_cfg, opts) => {
+        const keyPath = join(opts.keysDir, opts.keyId ?? "new-key");
+        writeFileSync(keyPath, "new-private", "utf8");
+        writeFileSync(`${keyPath}.pub`, "ssh-ed25519 new-pub", "utf8");
+        return { keyPath };
+      },
+    },
+    peerNodeId: () => "node-guard",
+    isCurrentClient: () => true,
+    assertUniquePeer: () => {},
+    createTunnel: () =>
+      ({
+        open: async () => {},
+        close() {},
+      }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createTunnel"]>,
+    createClient: () =>
+      ({
+        manifest: { nodeId: "node-guard" },
+        probe: async () => {},
+        close() {},
+      }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createClient"]>,
+    saveRecord: (_id: string, record: unknown) => {
+      saved.push(record);
+    },
+    install: () => fakeClient,
+    bumpAndCancelReconnect: () => {},
+    clearUpgrade: () => {},
+    emitMetadataChanged: () => {},
+    changed: () => {},
+    summarize: () => ({}) as c.RemotePeerSummary,
+    ...overrides,
+  });
+
+  await assert.rejects(
+    () =>
+      executeSshPeerUpdate(
+        makeDeps({
+          askpass: disabledAskpass,
+          params: {
+            peerId: "peer-guard",
+            enabled: false,
+            password: "pw",
+            installAuthorizedKey: true,
+          },
+        }),
+      ),
+    (err: unknown) =>
+      err instanceof Error &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "remote/ssh-invalid-config",
+  );
+  assert.equal(saved.length, 0);
+  assert.equal(existsSync(oldKeyPath), true);
+
+  // Concurrent metadata update (client.record replaced in place) must abort commit without overwriting.
+  const staleAskpass = new SshAskpassBroker(new EventHub("guard-stale"));
+  t.after(() => staleAskpass.close());
+  let createdKeyInStale: string | undefined;
+  await assert.rejects(
+    () =>
+      executeSshPeerUpdate(
+        makeDeps({
+          askpass: staleAskpass,
+          params: {
+            peerId: "peer-guard",
+            ssh: { host: "guard-next.internal", port: 2222 },
+            password: "pw",
+            installAuthorizedKey: true,
+          },
+          sshRuntime: {
+            handshakeImpl: async () => ({
+              ok: true as const,
+              latencyMs: 5,
+              handshake: {
+                port: 4400,
+                token: "tok-next",
+                nodeId: "node-guard",
+                version: "0.45.0",
+                platform: "linux",
+                hostname: "guard",
+              },
+            }),
+            installKeyImpl: async (_cfg, opts) => {
+              const keyPath = join(opts.keysDir, opts.keyId ?? "stale-key");
+              writeFileSync(keyPath, "new-private", "utf8");
+              writeFileSync(`${keyPath}.pub`, "ssh-ed25519 new-pub", "utf8");
+              createdKeyInStale = keyPath;
+              return { keyPath };
+            },
+          },
+          createClient: () =>
+            ({
+              manifest: { nodeId: "node-guard" },
+              probe: async () => {
+                fakeClient.record = { ...baseRecord, name: "Concurrent Rename" };
+              },
+              close() {},
+            }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createClient"]>,
+        }),
+      ),
+    /changed during SSH update/u,
+  );
+  assert.equal(saved.length, 0);
+  assert.equal(fakeClient.record.name, "Concurrent Rename");
+  assert.equal(existsSync(oldKeyPath), true);
+  assert.ok(createdKeyInStale && !existsSync(createdKeyInStale));
+
+  // Abort signal must propagate to candidateClient.probe(signal) and prevent commit on abort.
+  fakeClient.record = baseRecord;
+  const abortAskpass = new SshAskpassBroker(new EventHub("guard-abort"));
+  t.after(() => abortAskpass.close());
+  const controller = new AbortController();
+  let probeReceivedSignal: AbortSignal | undefined;
+  let createdKeyInAbort: string | undefined;
+  await assert.rejects(
+    () =>
+      executeSshPeerUpdate(
+        makeDeps({
+          askpass: abortAskpass,
+          signal: controller.signal,
+          params: {
+            peerId: "peer-guard",
+            ssh: { host: "guard-abort.internal" },
+            password: "pw",
+            installAuthorizedKey: true,
+          },
+          sshRuntime: {
+            handshakeImpl: async () => ({
+              ok: true as const,
+              latencyMs: 5,
+              handshake: {
+                port: 4400,
+                token: "tok-next",
+                nodeId: "node-guard",
+                version: "0.45.0",
+                platform: "linux",
+                hostname: "guard",
+              },
+            }),
+            installKeyImpl: async (_cfg, opts) => {
+              const keyPath = join(opts.keysDir, opts.keyId ?? "abort-key");
+              writeFileSync(keyPath, "new-private", "utf8");
+              writeFileSync(`${keyPath}.pub`, "ssh-ed25519 new-pub", "utf8");
+              createdKeyInAbort = keyPath;
+              return { keyPath };
+            },
+          },
+          createClient: () =>
+            ({
+              manifest: { nodeId: "node-guard" },
+              probe: async (signal?: AbortSignal) => {
+                probeReceivedSignal = signal;
+                controller.abort(new Error("client disconnected"));
+              },
+              close() {},
+            }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createClient"]>,
+        }),
+      ),
+    /client disconnected/u,
+  );
+  assert.equal(probeReceivedSignal, controller.signal);
+  assert.equal(saved.length, 0);
+  assert.equal(existsSync(oldKeyPath), true);
+  assert.ok(createdKeyInAbort && !existsSync(createdKeyInAbort));
 });

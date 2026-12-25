@@ -1280,7 +1280,7 @@ describe("createSidebarCookieImportController end-to-end", () => {
     expect(startedEntry).not.toBeNull();
     expect(exitedEntry).toBe(startedEntry);
     if (res.ok) {
-      leakedFile = (res.data as { copyPath: string }).copyPath;
+      leakedFile = (res.data as unknown as { copyPath: string }).copyPath;
     }
     expect(fs.existsSync(startedEntry!.tempDir)).toBe(false);
     expect(fs.existsSync(leakedFile)).toBe(false);

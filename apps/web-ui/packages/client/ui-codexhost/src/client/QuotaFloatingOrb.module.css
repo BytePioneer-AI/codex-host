@@ -969,6 +969,7 @@
     :where(
       [data-phone]:has(
         [data-composer-card]:focus-within,
+        [data-composer-card] button[aria-expanded="true"],
         [data-composer-card] :is([role="listbox"], [role="menu"], [data-trigger-menu])
       )
     )
@@ -985,6 +986,7 @@
     :where(
       [data-phone]:has(
         [data-composer-card]:focus-within,
+        [data-composer-card] button[aria-expanded="true"],
         [data-composer-card] :is([role="listbox"], [role="menu"], [data-trigger-menu])
       )
     )

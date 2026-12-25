@@ -73,6 +73,9 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
     return result(req.id,{sessionId:'native',models:{currentModelId:'gemini-4-carbon',availableModels:[{modelId:'gemini-4-carbon',name:JSON.stringify(req.params)}]},modes:{currentModeId:'default',availableModes:[]},configOptions:[],_meta:{antigravity:{tier:{id:'pro',name:'Pro',upgradeUri:'https://example.com'}}}});
   }
   if (req.method === 'session/resume') {
+    if (scenario === 'slow-resume') {
+      return setTimeout(() => result(req.id,{configOptions:[],modes:{currentModeId:'plan',availableModes:[]}}), 180);
+    }
     if (scenario === 'initial-usage') update({sessionUpdate:'usage_update',used:40,size:1000},req.params.sessionId);
     return result(req.id,{configOptions:[],modes:{currentModeId:'plan',availableModes:[]}});
   }
@@ -595,6 +598,19 @@ describe("native ACP stdio transport", () => {
     await expect(value.setConfigOption("model", "normal")).rejects.toMatchObject({
       kind: "unavailable",
     });
+  });
+  it("gives openSession its own timeout budget independent of commandTimeoutMs", async () => {
+    const allowed = transport("slow-resume", { commandTimeoutMs: 80, openSessionTimeoutMs: 600 });
+    await expect(
+      allowed.openSession({ kind: "resume", sessionId: "saved", cwd: process.cwd() }),
+    ).resolves.toMatchObject({ opened: { sessionId: "saved" } });
+    await allowed.close();
+
+    const timedOut = transport("slow-resume", { commandTimeoutMs: 600, openSessionTimeoutMs: 60 });
+    await expect(
+      timedOut.openSession({ kind: "resume", sessionId: "saved", cwd: process.cwd() }),
+    ).rejects.toThrow("session/resume timed out after 60ms");
+    expect(timedOut.isClosed).toBe(true);
   });
   it("passes raw native permission and array-oneOf elicitation fields to callbacks", async () => {
     const value = transport("answer-callbacks");

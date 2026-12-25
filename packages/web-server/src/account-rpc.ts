@@ -32,12 +32,12 @@ export function createWebAccountServices(options: {
   settings: Settings;
   devicePairing?: Omit<AccountDevicePairingOptions, "accountClient" | "events"> | undefined;
 }): WebAccountServices {
-  let syncEngineRef: CloudSyncEngine | undefined;
+  const syncEngineRef: { current?: CloudSyncEngine } = {};
   const accountClient = new AccountClient({
     data: options.data,
     events: options.events,
     onAccountDeleted: () => {
-      syncEngineRef?.resetLocalSyncState();
+      syncEngineRef.current?.resetLocalSyncState();
     },
   });
   const syncEngine = new CloudSyncEngine({
@@ -57,9 +57,10 @@ export function createWebAccountServices(options: {
       }
     },
   });
-  syncEngineRef = syncEngine;
+  syncEngineRef.current = syncEngine;
   const devicePairing = options.devicePairing
     ? new AccountDevicePairingService({
+        data: options.data,
         ...options.devicePairing,
         accountClient,
         events: options.events,

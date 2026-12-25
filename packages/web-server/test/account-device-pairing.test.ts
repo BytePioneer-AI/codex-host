@@ -1535,6 +1535,7 @@ describe("AccountDevicePairingService", () => {
       outgoingPollIntervalMs: 25,
     });
 
+    const pairedOnB: PairedPeerEntry[] = [];
     const serviceB = new AccountDevicePairingService({
       accountClient: accountB,
       localDeviceId: "device-b",
@@ -1544,8 +1545,12 @@ describe("AccountDevicePairingService", () => {
         token: currentTokenB,
         name: "Machine B",
       }),
-      introducePeer: async () => undefined,
-      listPairedPeers: () => [],
+      introducePeer: async (input) => {
+        if (input.expectedNodeId && !pairedOnB.some((p) => p.nodeId === input.expectedNodeId)) {
+          pairedOnB.push({ peerId: "peer-a-1", nodeId: input.expectedNodeId, online: true });
+        }
+      },
+      listPairedPeers: () => pairedOnB,
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
@@ -1731,6 +1736,190 @@ describe("AccountDevicePairingService", () => {
     } finally {
       sinkB.close();
       serviceA.stop();
+      serviceB.stop();
+      accountA.close();
+      accountB.close();
+      await close();
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("persists suppressed removals across restart, blocks incoming auto-approve for suppressed devices, skips disabled peers, and self-heals offline paired peers missing fingerprints", async () => {
+    const dirA = mkdtempSync(join(tmpdir(), "codexhost-persist-pair-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "codexhost-persist-pair-b-"));
+    const worker = new InMemoryDeviceWorker();
+    const { url, close } = await worker.start();
+    const dataA = new DataDir(dirA);
+    const dataB = new DataDir(dirB);
+    const eventsA = new EventHub(dirA);
+    const eventsB = new EventHub(dirB);
+    const accountA = createSignedInAccountClient({ data: dataA, serviceUrl: url, events: eventsA });
+    const accountB = createSignedInAccountClient({ data: dataB, serviceUrl: url, events: eventsB });
+
+    const introducedOnA: Array<Record<string, unknown>> = [];
+    const pairedOnA: PairedPeerEntry[] = [{ peerId: "peer-b", nodeId: "device-b", online: true }];
+
+    const serviceA1 = new AccountDevicePairingService({
+      accountClient: accountA,
+      data: dataA,
+      localDeviceId: "device-a",
+      getLocalName: () => "Machine A",
+      resolveSelfShare: async () => ({
+        origin: "https://a.example.com",
+        token: "token-a",
+        name: "Machine A",
+      }),
+      introducePeer: async (input) => {
+        introducedOnA.push(input);
+      },
+      listPairedPeers: () => pairedOnA,
+      events: eventsA,
+      heartbeatIntervalMs: 60_000,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+    });
+
+    const serviceB = new AccountDevicePairingService({
+      accountClient: accountB,
+      data: dataB,
+      localDeviceId: "device-b",
+      getLocalName: () => "Machine B",
+      resolveSelfShare: async () => ({
+        origin: "https://b.example.com",
+        token: "token-b",
+        name: "Machine B",
+      }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [],
+      events: eventsB,
+      heartbeatIntervalMs: 60_000,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+    });
+
+    let serviceA2: AccountDevicePairingService | undefined;
+    let serviceA3: AccountDevicePairingService | undefined;
+    try {
+      accountA.start();
+      accountB.start();
+      serviceB.start();
+      serviceA1.start();
+      await waitFor(() => worker.devices.has("device-b"), 3_000, "device-b heartbeat");
+
+      // Observe paired peer removed -> persists suppression on A.
+      pairedOnA.length = 0;
+      serviceA1.syncPairedPeersState();
+      serviceA1.stop();
+
+      // Restart A with same DataDir: suppression must persist and block B's incoming request from auto-approving.
+      serviceA2 = new AccountDevicePairingService({
+        accountClient: accountA,
+        data: dataA,
+        localDeviceId: "device-a",
+        getLocalName: () => "Machine A",
+        resolveSelfShare: async () => ({
+          origin: "https://a.example.com",
+          token: "token-a",
+          name: "Machine A",
+        }),
+        introducePeer: async (input) => {
+          introducedOnA.push(input);
+        },
+        listPairedPeers: () => pairedOnA,
+        events: eventsA,
+        heartbeatIntervalMs: 60_000,
+        incomingPollIntervalMs: 25,
+        outgoingPollIntervalMs: 25,
+      });
+      serviceA2.start();
+      await serviceA2.sendHeartbeat();
+      assert.equal(worker.createdPairRequests.length, 0, "suppressed device must not auto-pair");
+
+      // Even if B actively sends a pairing request, A must NOT auto-approve it.
+      const incomingReq = await serviceB.pairStart("device-a");
+      await serviceA2.pollIncomingOnce();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(
+        serviceA2.pairStatus().incoming.find((i) => i.requestId === incomingReq.requestId)?.status,
+        "verifying",
+        "suppressed incoming request must stay verifying instead of auto-approving",
+      );
+      assert.equal(introducedOnA.length, 0);
+      await serviceB.pairCancel(incomingReq.requestId);
+      serviceA2.stop();
+
+      // Fresh DataDir with a disabled paired peer must NOT trigger auto-pair or reconnect.
+      const dirC = mkdtempSync(join(tmpdir(), "codexhost-disabled-pair-c-"));
+      try {
+        const dataC = new DataDir(dirC);
+        const disabledPairs: PairedPeerEntry[] = [
+          { peerId: "peer-b", nodeId: "device-b", online: false, enabled: false },
+        ];
+        serviceA3 = new AccountDevicePairingService({
+          accountClient: accountA,
+          data: dataC,
+          localDeviceId: "device-a",
+          getLocalName: () => "Machine A",
+          resolveSelfShare: async () => ({
+            origin: "https://a.example.com",
+            token: "token-a",
+            name: "Machine A",
+          }),
+          introducePeer: async (input) => {
+            introducedOnA.push(input);
+          },
+          listPairedPeers: () => disabledPairs,
+          events: eventsA,
+          heartbeatIntervalMs: 60_000,
+          incomingPollIntervalMs: 25,
+          outgoingPollIntervalMs: 25,
+        });
+        const requestsBeforeDisabled = worker.createdPairRequests.length;
+        serviceA3.start();
+        await serviceA3.sendHeartbeat();
+        assert.equal(
+          worker.createdPairRequests.length,
+          requestsBeforeDisabled,
+          "disabled paired peer must not be re-enabled by auto-pair",
+        );
+        serviceA3.stop();
+
+        // Enabled but offline paired peer with no recorded fingerprint yet must self-heal.
+        disabledPairs[0] = { peerId: "peer-b", nodeId: "device-b", online: false, enabled: true };
+        serviceA3 = new AccountDevicePairingService({
+          accountClient: accountA,
+          data: dataC,
+          localDeviceId: "device-a",
+          getLocalName: () => "Machine A",
+          resolveSelfShare: async () => ({
+            origin: "https://a.example.com",
+            token: "token-a",
+            name: "Machine A",
+          }),
+          introducePeer: async (input) => {
+            introducedOnA.push(input);
+          },
+          listPairedPeers: () => disabledPairs,
+          events: eventsA,
+          heartbeatIntervalMs: 60_000,
+          incomingPollIntervalMs: 25,
+          outgoingPollIntervalMs: 25,
+        });
+        serviceA3.start();
+        await waitFor(
+          () => worker.createdPairRequests.length > requestsBeforeDisabled,
+          3_000,
+          "offline enabled paired peer missing fingerprint must trigger silent self-heal",
+        );
+      } finally {
+        serviceA3?.stop();
+        rmSync(dirC, { recursive: true, force: true });
+      }
+    } finally {
+      serviceA1.stop();
+      serviceA2?.stop();
+      serviceA3?.stop();
       serviceB.stop();
       accountA.close();
       accountB.close();

@@ -1,4 +1,4 @@
-import { createHash, webcrypto } from "node:crypto";
+import { createHash, type webcrypto } from "node:crypto";
 import {
   DEVICE_PAIR_LAN_UNREACHABLE_ERROR,
   deviceReachabilitySchema,
@@ -15,7 +15,10 @@ import { z } from "zod";
 import type { AccountClient } from "./account-client.ts";
 import { encryptPeerShareEnvelope } from "./device-pair-crypto.ts";
 import { isLocalNetworkAddress } from "./network-urls.ts";
+import type { DataDir } from "./store.ts";
 import type { EventHub } from "./transport.ts";
+
+export const DEVICE_PAIRING_STATE_FILENAME = "device-pairing-state-v1.json";
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 60_000;
 export const DEFAULT_INCOMING_POLL_INTERVAL_MS = 2_500;
@@ -94,6 +97,7 @@ export interface PairedPeerEntry {
   readonly peerId: string;
   readonly nodeId?: string | undefined;
   readonly online?: boolean | undefined;
+  readonly enabled?: boolean | undefined;
 }
 
 export type ShareEndpoint = {
@@ -121,6 +125,7 @@ export interface AccountDevicePairingAccountClient extends Pick<
 
 export interface AccountDevicePairingOptions {
   readonly accountClient: AccountDevicePairingAccountClient;
+  readonly data?: DataDir | undefined;
   readonly localDeviceId: string;
   readonly getLocalName: () => string;
   readonly platform?: string | undefined;
@@ -436,12 +441,19 @@ export function selectNextAutoPairTarget(input: AutoPairCandidateInput): WorkerD
       continue;
     }
 
+    if (pairedPeer.enabled === false) {
+      continue;
+    }
+
     if (pairedPeer.online !== false && deviceFp && !input.syncedFingerprints.has(device.deviceId)) {
       input.syncedFingerprints.set(device.deviceId, deviceFp);
     }
     const knownFp = input.syncedFingerprints.get(device.deviceId);
     const fpChanged = Boolean(deviceFp && knownFp !== undefined && deviceFp !== knownFp);
-    const linkBroken = knownFp !== undefined && pairedPeer.online === false;
+    const missingFpWhileOffline =
+      pairedPeer.online === false && knownFp === undefined && Boolean(deviceFp);
+    const linkBroken =
+      pairedPeer.online === false && (knownFp !== undefined || missingFpWhileOffline);
     if (!fpChanged && !linkBroken) {
       continue;
     }

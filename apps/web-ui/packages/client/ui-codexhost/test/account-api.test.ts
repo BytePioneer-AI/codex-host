@@ -19,6 +19,8 @@ import {
   SYNC_STATUS_METHOD,
   accountApi,
   accountInitials,
+  applySyncedBrowserPreferences,
+  collectLocalBrowserPreferences,
   dispatchDevicePairChangedEvent,
   formatSyncBytes,
   formatSyncUsage,
@@ -593,6 +595,110 @@ describe("account-api", () => {
         expect(received).toEqual([payload]);
       } finally {
         vi.stubGlobal("window", origWindow);
+      }
+    });
+
+    it("uploads only changed browserPreferences namespaces and skips writeback when revision changed concurrently", async () => {
+      const backing = new Map<string, string>();
+      const fakeStorage: Storage = {
+        get length() {
+          return backing.size;
+        },
+        clear() {
+          backing.clear();
+        },
+        getItem(key) {
+          return backing.get(key) ?? null;
+        },
+        key(index) {
+          return [...backing.keys()][index] ?? null;
+        },
+        removeItem(key) {
+          backing.delete(key);
+        },
+        setItem(key, value) {
+          backing.set(key, value);
+        },
+      };
+      vi.stubGlobal("localStorage", fakeStorage);
+      try {
+        // Default revision=0 values must NOT be uploaded on first sync.
+        fakeStorage.setItem(
+          "codexhost.web.preferences.v1:ui-theme",
+          JSON.stringify({ user: { preference: "light" }, revision: 0 }),
+        );
+        expect(collectLocalBrowserPreferences(true)).toEqual({});
+
+        const calls: Array<Record<string, unknown>> = [];
+        setAccountRpcTransport(async <T>(_method: string, args: Record<string, unknown>) => {
+          calls.push(args);
+          return {
+            enabled: true,
+            backend: "official",
+            domains: { roles: true, preferences: true, skills: false },
+            syncing: false,
+            appliedBrowserPreferences: {
+              "ui-theme": { preference: "dark" },
+              locale: { preference: "en" },
+            },
+          } as T;
+        });
+
+        await accountApi.syncRunNow();
+        expect(calls[0]).toEqual({});
+        // Cloud preferences written back and snapshot recorded.
+        expect(JSON.parse(fakeStorage.getItem("codexhost.web.preferences.v1:ui-theme")!)).toEqual({
+          user: { preference: "dark" },
+          revision: 1,
+        });
+
+        // Second sync with no local edits uploads nothing.
+        await accountApi.syncRunNow();
+        expect(calls[1]).toEqual({});
+
+        // Edit only locale -> only locale is uploaded.
+        fakeStorage.setItem(
+          "codexhost.web.preferences.v1:locale",
+          JSON.stringify({ user: { preference: "zh-CN" }, revision: 2 }),
+        );
+        expect(collectLocalBrowserPreferences(true)).toEqual({
+          locale: { preference: "zh-CN" },
+        });
+
+        // Concurrent edit increments revision while sync is in flight -> apply must skip overwriting ui-theme.
+        setAccountRpcTransport(async <T>() => {
+          fakeStorage.setItem(
+            "codexhost.web.preferences.v1:ui-theme",
+            JSON.stringify({ user: { preference: "system" }, revision: 5 }),
+          );
+          return {
+            enabled: true,
+            backend: "official",
+            domains: { roles: true, preferences: true, skills: false },
+            syncing: false,
+            appliedBrowserPreferences: {
+              "ui-theme": { preference: "dark" },
+            },
+          } as T;
+        });
+        await accountApi.syncRunNow();
+        expect(JSON.parse(fakeStorage.getItem("codexhost.web.preferences.v1:ui-theme")!)).toEqual({
+          user: { preference: "system" },
+          revision: 5,
+        });
+
+        // Direct guard check: mismatched expected revision skips overwrite.
+        const applied = applySyncedBrowserPreferences(
+          { "ui-theme": { preference: "light" } },
+          { "ui-theme": 4 },
+        );
+        expect(applied).toBe(false);
+        expect(JSON.parse(fakeStorage.getItem("codexhost.web.preferences.v1:ui-theme")!)).toEqual({
+          user: { preference: "system" },
+          revision: 5,
+        });
+      } finally {
+        vi.unstubAllGlobals();
       }
     });
   });

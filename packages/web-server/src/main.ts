@@ -1595,13 +1595,14 @@ const accountServices = createWebAccountServices({
     introducePeer: (input, options) =>
       peerManager.introducePeer(input, undefined, undefined, options),
     listPairedPeers: () =>
-      peerManager.enabledPeerClients().map((client) => ({
+      peerManager.allPeerClients().map((client) => ({
         peerId: client.record.peerId,
         nodeId: client.manifest?.nodeId ?? client.record.nodeId,
-        online: client.isHttpReady,
+        online: client.record.enabled ? client.isHttpReady : false,
+        enabled: client.record.enabled,
       })),
     removePairedPeerByNodeId: (nodeId) => {
-      for (const client of peerManager.enabledPeerClients()) {
+      for (const client of peerManager.allPeerClients()) {
         if ((client.manifest?.nodeId ?? client.record.nodeId) === nodeId) {
           peerManager.remove(client.record.peerId);
         }

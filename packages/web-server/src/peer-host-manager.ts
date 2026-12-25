@@ -647,10 +647,7 @@ export class PeerHostManager {
     return peerId === undefined ? undefined : this.peerHosts.get(peerId);
   }
 
-  /**
-   * Live display metadata for a configured remote Peer — including offline, connecting,
-   * auth-error, or disabled states — used to annotate remote members inside local mixed rooms.
-   */
+  /** Live display metadata for a configured remote Peer (including offline/disabled states). */
   memberHostMeta(hostId: string): c.GroupMemberRemoteHost | undefined {
     const client = this.client(hostId);
     return client ? buildMemberHostMeta(client) : undefined;
@@ -668,6 +665,10 @@ export class PeerHostManager {
     return [...this.clients.values()].filter((client) => client.record.enabled);
   }
 
+  allPeerClients(): PeerHostClient[] {
+    return [...this.clients.values()];
+  }
+
   peerUpgradeState(peerId: string): c.RemotePeerUpgradeState | undefined {
     return this.upgrades.stateOf(peerId);
   }
@@ -679,10 +680,7 @@ export class PeerHostManager {
     return this.upgrades.upgrade(params, signal);
   }
 
-  /**
-   * Switch an existing enabled peer record to a live-verified Relay v2 tunnel in place, preserving
-   * `peerId`, display metadata, and saved configuration if the new Relay v2 probe fails.
-   */
+  /** Switch an enabled peer to a verified Relay v2 tunnel in place, keeping peerId/config on failure. */
   async switchPeerRecordToRelayV2(
     peerId: string,
     rawRelayV2: c.RemotePeerRelayV2Config,

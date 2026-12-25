@@ -18,6 +18,7 @@ import type { DataDir } from "./store.ts";
 import { RpcError, type EventHub } from "./transport.ts";
 
 const DEFAULT_REFRESH_LEAD_MS = 5 * 60_000;
+const MIN_REFRESH_DELAY_MS = 30_000;
 const REFRESH_RETRY_ON_TRANSIENT_ERROR_MS = 30_000;
 const DEFAULT_DEVICE_POLL_INTERVAL_SEC = 5;
 const SLOW_DOWN_INCREMENT_MS = 5_000;
@@ -136,9 +137,12 @@ export class AccountClient {
   private accessToken: string | undefined;
   private accessTokenExpiresAtMs: number | undefined;
   private accessTokenIssuedAtMs: number | undefined;
+  private accessTokenReceivedAtMs: number | undefined;
   private relayToken: string | undefined;
   private relayTokenExpiresAtMs: number | undefined;
   private relayTokenIssuedAtMs: number | undefined;
+  private relayTokenReceivedAtMs: number | undefined;
+  private lastRefreshSucceededAtMs: number | undefined;
   private lastError: string | undefined;
 
   private pendingLogin:
@@ -334,37 +338,57 @@ export class AccountClient {
     return this.refreshLeadMs;
   }
 
+  private tokenRemainingMs(
+    expMs: number | undefined,
+    iatMs: number | undefined,
+    receivedAtMs: number | undefined,
+  ): number | undefined {
+    if (expMs === undefined || !Number.isFinite(expMs)) return undefined;
+    const nowMs = this.now();
+    if (iatMs !== undefined && receivedAtMs !== undefined && expMs > iatMs) {
+      return receivedAtMs + (expMs - iatMs) - nowMs;
+    }
+    return expMs - nowMs;
+  }
+
   private scheduleRefresh(): void {
     this.clearRefreshTimer();
     if (this.closed || !this.session.refreshToken) return;
 
-    const nowMs = this.now();
-    const candidates: Array<{ expMs: number; iatMs?: number }> = [];
+    const candidates: Array<{ expMs: number; iatMs?: number; receivedAtMs?: number }> = [];
     if (this.accessTokenExpiresAtMs !== undefined && Number.isFinite(this.accessTokenExpiresAtMs)) {
       candidates.push({
         expMs: this.accessTokenExpiresAtMs,
         ...(this.accessTokenIssuedAtMs !== undefined ? { iatMs: this.accessTokenIssuedAtMs } : {}),
+        ...(this.accessTokenReceivedAtMs !== undefined
+          ? { receivedAtMs: this.accessTokenReceivedAtMs }
+          : {}),
       });
     }
     if (this.relayTokenExpiresAtMs !== undefined && Number.isFinite(this.relayTokenExpiresAtMs)) {
       candidates.push({
         expMs: this.relayTokenExpiresAtMs,
         ...(this.relayTokenIssuedAtMs !== undefined ? { iatMs: this.relayTokenIssuedAtMs } : {}),
+        ...(this.relayTokenReceivedAtMs !== undefined
+          ? { receivedAtMs: this.relayTokenReceivedAtMs }
+          : {}),
       });
     }
     if (candidates.length === 0) return;
 
-    let earliestTriggerMs = Number.POSITIVE_INFINITY;
+    let earliestRemainingToTrigger = Number.POSITIVE_INFINITY;
     for (const item of candidates) {
+      const remainingMs = this.tokenRemainingMs(item.expMs, item.iatMs, item.receivedAtMs);
+      if (remainingMs === undefined) continue;
       const leadMs = this.effectiveLeadMs(item.expMs, item.iatMs);
-      const triggerAt = item.expMs - leadMs;
-      if (triggerAt < earliestTriggerMs) earliestTriggerMs = triggerAt;
+      const remainingToTrigger = remainingMs - leadMs;
+      if (remainingToTrigger < earliestRemainingToTrigger) {
+        earliestRemainingToTrigger = remainingToTrigger;
+      }
     }
-    const remainingToTrigger = earliestTriggerMs - nowMs;
-    const delayMs =
-      remainingToTrigger > 50
-        ? remainingToTrigger
-        : Math.max(50, Math.min(...candidates.map((c) => c.expMs - nowMs)) * 0.5);
+    if (!Number.isFinite(earliestRemainingToTrigger)) return;
+
+    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, earliestRemainingToTrigger);
 
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
@@ -388,15 +412,19 @@ export class AccountClient {
       throw new RpcError("account/invalid-response", "Account user profile missing", {});
     }
 
+    const receivedAtMs = this.now();
     const accessTimes = parseJwtTimesMs(params.accessToken);
     this.accessToken = params.accessToken;
     this.accessTokenExpiresAtMs = accessTimes.expMs;
     this.accessTokenIssuedAtMs = accessTimes.iatMs;
+    this.accessTokenReceivedAtMs = receivedAtMs;
     this.relayToken =
       params.relayToken && params.relayToken.length > 0 ? params.relayToken : undefined;
     const relayTimes = parseJwtTimesMs(this.relayToken);
     this.relayTokenExpiresAtMs = relayTimes.expMs;
     this.relayTokenIssuedAtMs = relayTimes.iatMs;
+    this.relayTokenReceivedAtMs = this.relayToken ? receivedAtMs : undefined;
+    this.lastRefreshSucceededAtMs = receivedAtMs;
     this.lastError = undefined;
 
     this.session = this.store.update((current) => ({
@@ -421,9 +449,12 @@ export class AccountClient {
     this.accessToken = undefined;
     this.accessTokenExpiresAtMs = undefined;
     this.accessTokenIssuedAtMs = undefined;
+    this.accessTokenReceivedAtMs = undefined;
     this.relayToken = undefined;
     this.relayTokenExpiresAtMs = undefined;
     this.relayTokenIssuedAtMs = undefined;
+    this.relayTokenReceivedAtMs = undefined;
+    this.lastRefreshSucceededAtMs = undefined;
     this.lastError = errorMessage;
     this.session = this.store.clearAuth();
     // Notify listeners so any online official relay clears its relayToken even if in-memory token was empty.
@@ -711,21 +742,39 @@ export class AccountClient {
     this.refreshTimer.unref();
   }
 
-  private isTokenExpiringSoon(expiresAtMs: number | undefined, issuedAtMs?: number): boolean {
+  private isTokenExpiringSoon(
+    expiresAtMs: number | undefined,
+    issuedAtMs?: number,
+    receivedAtMs?: number,
+  ): boolean {
     if (expiresAtMs === undefined) return false;
-    return expiresAtMs - this.now() <= this.effectiveLeadMs(expiresAtMs, issuedAtMs);
+    const remainingMs = this.tokenRemainingMs(expiresAtMs, issuedAtMs, receivedAtMs);
+    if (remainingMs === undefined) return false;
+    return remainingMs <= this.effectiveLeadMs(expiresAtMs, issuedAtMs);
   }
 
   async ensureValidAccessToken(forceRefresh = false): Promise<string> {
     if (!this.session.refreshToken) {
       throw new RpcError("account/signed-out", "Not signed in to a CodexHost account.", {});
     }
+    const recentlyRefreshed =
+      this.lastRefreshSucceededAtMs !== undefined &&
+      this.now() - this.lastRefreshSucceededAtMs < MIN_REFRESH_DELAY_MS;
     const needsRefresh =
       forceRefresh ||
       !this.accessToken ||
-      this.isTokenExpiringSoon(this.accessTokenExpiresAtMs, this.accessTokenIssuedAtMs) ||
-      (this.relayToken !== undefined &&
-        this.isTokenExpiringSoon(this.relayTokenExpiresAtMs, this.relayTokenIssuedAtMs));
+      (!recentlyRefreshed &&
+        (this.isTokenExpiringSoon(
+          this.accessTokenExpiresAtMs,
+          this.accessTokenIssuedAtMs,
+          this.accessTokenReceivedAtMs,
+        ) ||
+          (this.relayToken !== undefined &&
+            this.isTokenExpiringSoon(
+              this.relayTokenExpiresAtMs,
+              this.relayTokenIssuedAtMs,
+              this.relayTokenReceivedAtMs,
+            ))));
 
     if (needsRefresh) {
       const ok = await this.refreshSession();
@@ -832,12 +881,17 @@ export class AccountClient {
     this.cancelPendingLoginInternal(false);
     this.clearRefreshTimer();
     this.accessToken = undefined;
-    this.accessTokenExpiresAtMs = 0;
+    this.accessTokenExpiresAtMs = undefined;
+    this.accessTokenIssuedAtMs = undefined;
+    this.accessTokenReceivedAtMs = undefined;
     this.relayToken = undefined;
-    this.relayTokenExpiresAtMs = 0;
+    this.relayTokenExpiresAtMs = undefined;
+    this.relayTokenIssuedAtMs = undefined;
+    this.relayTokenReceivedAtMs = undefined;
+    this.lastRefreshSucceededAtMs = undefined;
     this.lastError = undefined;
     this.session = this.store.resetAll();
-    this.options.onRelayTokenChanged?.("");
+    this.notifyRelayToken("");
     this.options.onAccountDeleted?.();
     this.notifySignedOut();
     this.emitAccountChanged();

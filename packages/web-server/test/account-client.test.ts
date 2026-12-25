@@ -206,13 +206,15 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       assert.equal(relayEvents.at(-1), "");
       assert.equal(client.currentRelayToken(), undefined);
 
-      // Sign in again and test deleteAccount
+      // Sign in again and test deleteAccount notifies onRelayTokenChange("") listeners
       pollStep = 1;
       await client.loginStart();
       await waitFor(() => client.status().state === "signed-in", 3_000, "second sign-in");
+      relayEvents.length = 0;
       const afterDelete = await client.deleteAccount();
       assert.equal(afterDelete.state, "signed-out");
       assert.equal(deleteCalled, 1);
+      assert.equal(relayEvents.at(-1), "");
       assert.ok(emitted.length >= 4);
     } finally {
       client.close();
@@ -469,6 +471,77 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       selfHostedRelay.close();
       selfHostedTmp.cleanup();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("uses relative JWT TTL and safe retry floor when local clock is ahead of server (no 50ms refresh storm)", async () => {
+    const tmp = makeTempDir("codexhost-clock-skew-");
+    let refreshCalls = 0;
+    const realNowSec = Math.floor(Date.now() / 1000);
+    // Simulate local clock running 2 hours ahead of server clock.
+    const skewedNowMs = (realNowSec + 2 * 3600) * 1000;
+
+    const server = createServer(async (req, res) => {
+      if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({
+            sub: "u-skew",
+            n: refreshCalls,
+            iat: realNowSec,
+            exp: realNowSec + 3600,
+          }),
+          refreshToken: `rt-skew-${refreshCalls}`,
+          relayToken: makeFakeJwt({
+            sub: "u-skew",
+            n: refreshCalls,
+            iat: realNowSec,
+            exp: realNowSec + 3600,
+          }),
+          user: { id: "u-skew", displayName: "Skew", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-skew-0",
+        user: { id: "u-skew", displayName: "Skew", tier: "free" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${port}`,
+      now: () => skewedNowMs,
+    });
+    const relayListenerEvents: string[] = [];
+    client.onRelayTokenChange((token) => relayListenerEvents.push(token));
+
+    try {
+      const ok = await client.refreshSession();
+      assert.equal(ok, true);
+      assert.equal(refreshCalls, 1);
+
+      // Even though expMs < skewedNowMs, relative TTL is 1h so neither timer nor ensureValidAccessToken spins.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.equal(refreshCalls, 1);
+      await client.ensureValidAccessToken();
+      await client.ensureValidAccessToken();
+      assert.equal(refreshCalls, 1);
+      assert.ok(relayListenerEvents.at(-1));
+    } finally {
+      client.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
     }
   });
 });

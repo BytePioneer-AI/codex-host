@@ -140,7 +140,7 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-state-warning-primary);
+  background: var(--dsw-alias-state-warn-primary);
 }
 
 @media (hover: none), (pointer: coarse) {

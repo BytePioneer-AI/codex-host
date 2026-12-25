@@ -294,7 +294,7 @@ export class CloudSyncEngine {
     this.clearAutoSyncTimer();
   }
 
-  private mergeIncomingBrowserPreferences(browserPreferences: BrowserPreferencesMap): void {
+  private mergeIncomingBrowserPreferences(browserPreferences: BrowserPreferencesMap): boolean {
     const wrapped: Record<string, { user: Record<string, unknown> }> = {};
     for (const [ns, userVal] of Object.entries(browserPreferences)) {
       if (userVal && typeof userVal === "object" && !Array.isArray(userVal)) {
@@ -302,7 +302,7 @@ export class CloudSyncEngine {
       }
     }
     const sanitized = sanitizeUiSettingsRecord(wrapped);
-    if (!sanitized || Object.keys(sanitized).length === 0) return;
+    if (!sanitized || Object.keys(sanitized).length === 0) return false;
 
     const settingsPath = this.options.data.path("settings.json");
     const existingRaw = existsSync(settingsPath) ? readJsonSafe(settingsPath) : undefined;
@@ -335,6 +335,7 @@ export class CloudSyncEngine {
       atomicWriteFileSync(settingsPath, `${JSON.stringify(settingsObj, null, 2)}\n`, 0o600);
       this.options.onPreferencesApplied?.(updatedNamespaces, false);
     }
+    return changed;
   }
 
   async runNow(signal?: AbortSignal, runOptions?: SyncRunNowParams): Promise<SyncStatusSnapshot> {
@@ -370,10 +371,10 @@ export class CloudSyncEngine {
         }
         let appliedBrowserPreferences: BrowserPreferencesMap | undefined;
         if (config.domains.preferences) {
-          if (runOptions?.browserPreferences) {
-            this.mergeIncomingBrowserPreferences(runOptions.browserPreferences);
-          }
-          await this.syncPreferencesDomain(remoteObjects, signal);
+          const browserPrefsChanged = runOptions?.browserPreferences
+            ? this.mergeIncomingBrowserPreferences(runOptions.browserPreferences)
+            : false;
+          await this.syncPreferencesDomain(remoteObjects, signal, browserPrefsChanged);
           const settingsPath = this.options.data.path("settings.json");
           const finalUiSettings = existsSync(settingsPath)
             ? sanitizeUiSettingsRecord(readJsonSafe(settingsPath))
@@ -460,13 +461,21 @@ export class CloudSyncEngine {
     }
   }
 
-  private readLocalRoles(): Map<
-    string,
-    { role: AgentRole; avatarBytes?: Uint8Array; avatarExt?: SyncAvatarExt; avatarSha256?: string }
-  > {
+  private readLocalRoles(): {
+    roles: Map<
+      string,
+      {
+        role: AgentRole;
+        avatarBytes?: Uint8Array;
+        avatarExt?: SyncAvatarExt;
+        avatarSha256?: string;
+      }
+    >;
+    unparseableSlugs: Set<string>;
+  } {
     const rolesDir = join(this.options.codexhostHome, "roles");
     const avatarsDir = join(this.options.codexhostHome, "role-avatars");
-    const result = new Map<
+    const roles = new Map<
       string,
       {
         role: AgentRole;
@@ -475,7 +484,8 @@ export class CloudSyncEngine {
         avatarSha256?: string;
       }
     >();
-    if (!existsSync(rolesDir)) return result;
+    const unparseableSlugs = new Set<string>();
+    if (!existsSync(rolesDir)) return { roles, unparseableSlugs };
 
     for (const entry of readdirSync(rolesDir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
@@ -489,7 +499,10 @@ export class CloudSyncEngine {
         if (!info.isFile()) continue;
         const text = readFileSync(filePath, "utf8");
         const role = parseRoleMarkdown(text, slug, info.mtime.toISOString());
-        if (!role) continue;
+        if (!role) {
+          unparseableSlugs.add(slug);
+          continue;
+        }
 
         let avatarBytes: Uint8Array | undefined;
         let avatarExt: SyncAvatarExt | undefined;
@@ -510,17 +523,19 @@ export class CloudSyncEngine {
           }
         }
 
-        result.set(slug, {
+        roles.set(slug, {
           role,
           ...(avatarBytes ? { avatarBytes } : {}),
           ...(avatarExt ? { avatarExt } : {}),
           ...(avatarSha256 ? { avatarSha256 } : {}),
         });
-      } catch {
-        // Skip unreadable individual role file.
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          unparseableSlugs.add(slug);
+        }
       }
     }
-    return result;
+    return { roles, unparseableSlugs };
   }
 
   private async fetchRemoteRoles(signal?: AbortSignal): Promise<{
@@ -548,9 +563,9 @@ export class CloudSyncEngine {
     signal?: AbortSignal,
   ): Promise<void> {
     const remoteMeta = remoteObjects.get(ROLES_OBJECT_KEY);
-    const localRoles = this.readLocalRoles();
+    const { roles: localRoles, unparseableSlugs } = this.readLocalRoles();
     const localHasDeletes = Object.keys(this.state.roles.syncedItems).some(
-      (slug) => !localRoles.has(slug),
+      (slug) => !localRoles.has(slug) && !unparseableSlugs.has(slug),
     );
     const localHasEdits = [...localRoles.entries()].some(
       ([slug, item]) => this.state.roles.syncedItems[slug] !== item.role.updatedAt,
@@ -585,7 +600,6 @@ export class CloudSyncEngine {
         return { doc: next.doc, etag: next.etag };
       },
       buildMerged: async (remoteDoc) => {
-        const nowIso = new Date(this.now()).toISOString();
         const nextRoles: Record<string, SyncedRoleEntry> = { ...remoteDoc.roles };
         const nextTombstones: Record<string, { deletedAt: string }> = {
           ...remoteDoc.tombstones,
@@ -602,6 +616,9 @@ export class CloudSyncEngine {
         ]);
 
         for (const slug of allSlugs) {
+          if (unparseableSlugs.has(slug)) {
+            continue;
+          }
           const local = localRoles.get(slug);
           const remote = remoteDoc.roles[slug];
           const remoteTomb = remoteDoc.tombstones[slug];
@@ -756,6 +773,12 @@ export class CloudSyncEngine {
             for (const [slug, entry] of Object.entries(nextRoles)) {
               syncedItems[slug] = entry.role.updatedAt;
             }
+            for (const slug of unparseableSlugs) {
+              const prev = this.state.roles.syncedItems[slug];
+              if (prev !== undefined && syncedItems[slug] === undefined) {
+                syncedItems[slug] = prev;
+              }
+            }
             this.state.roles = {
               ...(finalEtag !== undefined ? { etag: finalEtag } : {}),
               syncedItems,
@@ -775,10 +798,10 @@ export class CloudSyncEngine {
     });
   }
 
-  private readLocalPreferences(): {
-    doc: SyncedPreferencesPayload;
-    hash: string;
-    hasData: boolean;
+  private readLocalPreferencesContent(): {
+    preferences?: SyncedPreferencesPayload["preferences"];
+    uiSettings?: SyncedPreferencesPayload["uiSettings"];
+    harnessDisplayEntries?: SyncedPreferencesPayload["harnessDisplayEntries"];
   } {
     const prefsPath = this.options.data.path("preferences.json");
     const settingsPath = this.options.data.path("settings.json");
@@ -798,6 +821,24 @@ export class CloudSyncEngine {
       }
     }
 
+    return {
+      ...(preferences ? { preferences } : {}),
+      ...(uiSettings ? { uiSettings } : {}),
+      ...(harnessDisplayEntries ? { harnessDisplayEntries } : {}),
+    };
+  }
+
+  private readLocalPreferences(): {
+    doc: SyncedPreferencesPayload;
+    hash: string;
+    hasData: boolean;
+  } {
+    const prefsPath = this.options.data.path("preferences.json");
+    const settingsPath = this.options.data.path("settings.json");
+    const displayPath = join(this.options.codexhostHome, "harness-display-settings-v1.json");
+
+    const contentForHash = this.readLocalPreferencesContent();
+
     let latestMtimeMs = 0;
     for (const file of [prefsPath, settingsPath, displayPath]) {
       if (existsSync(file)) {
@@ -810,19 +851,14 @@ export class CloudSyncEngine {
       }
     }
 
-    const contentForHash = {
-      ...(preferences ? { preferences } : {}),
-      ...(uiSettings ? { uiSettings } : {}),
-      ...(harnessDisplayEntries ? { harnessDisplayEntries } : {}),
-    };
     const hasData = Object.keys(contentForHash).length > 0;
     const hash = hashCanonicalJson(contentForHash);
     const updatedAt =
       hash === this.state.preferences.lastHash && this.state.preferences.lastUpdatedAt
         ? this.state.preferences.lastUpdatedAt
         : latestMtimeMs > 0
-          ? new Date(Math.max(latestMtimeMs, this.now())).toISOString()
-          : new Date(this.now()).toISOString();
+          ? new Date(latestMtimeMs).toISOString()
+          : new Date(0).toISOString();
 
     return {
       doc: {
@@ -905,25 +941,24 @@ export class CloudSyncEngine {
       this.options.onPreferencesApplied?.(updatedNamespaces, displayOrderChanged);
     }
 
-    const contentForHash = {
-      ...(remoteDoc.preferences ? { preferences: remoteDoc.preferences } : {}),
-      ...(remoteDoc.uiSettings ? { uiSettings: remoteDoc.uiSettings } : {}),
-      ...(remoteDoc.harnessDisplayEntries
-        ? { harnessDisplayEntries: remoteDoc.harnessDisplayEntries }
-        : {}),
-    };
-    return hashCanonicalJson(contentForHash);
+    const mergedContentForHash = this.readLocalPreferencesContent();
+    return hashCanonicalJson(mergedContentForHash);
   }
 
   private async syncPreferencesDomain(
     remoteObjects: Map<string, SyncObjectMeta>,
     signal?: AbortSignal,
+    hasExplicitLocalBrowserChange = false,
   ): Promise<void> {
     const remoteMeta = remoteObjects.get(PREFERENCES_OBJECT_KEY);
     const local = this.readLocalPreferences();
     const localChanged = local.hash !== this.state.preferences.lastHash && local.hasData;
     const remoteChanged =
       remoteMeta !== undefined && remoteMeta.etag !== this.state.preferences.etag;
+    const hasSyncedBefore =
+      this.state.preferences.etag !== undefined ||
+      this.state.preferences.lastHash !== undefined ||
+      this.state.preferences.lastUpdatedAt !== undefined;
 
     if (!localChanged && !remoteChanged) return;
 
@@ -942,9 +977,16 @@ export class CloudSyncEngine {
         return { doc: next.doc, etag: next.etag };
       },
       buildMerged: async (remoteDoc) => {
+        const hasRemoteData =
+          remoteDoc !== undefined &&
+          (remoteDoc.preferences !== undefined ||
+            remoteDoc.uiSettings !== undefined ||
+            remoteDoc.harnessDisplayEntries !== undefined);
         let winner: "local" | "remote" = "local";
         if (!remoteDoc) {
           winner = local.hasData ? "local" : "remote";
+        } else if (!hasSyncedBefore && hasRemoteData && !hasExplicitLocalBrowserChange) {
+          winner = "remote";
         } else if (!localChanged) {
           winner = "remote";
         } else if (!remoteChanged) {
@@ -1073,7 +1115,6 @@ export class CloudSyncEngine {
         return { doc: next.doc, etag: next.etag };
       },
       buildMerged: async (remoteDoc) => {
-        const nowIso = new Date(this.now()).toISOString();
         const nextSkills: Record<string, SyncedSkillEntry> = { ...remoteDoc.skills };
         const nextTombstones: Record<string, { deletedAt: string }> = {
           ...remoteDoc.tombstones,

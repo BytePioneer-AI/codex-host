@@ -7,6 +7,7 @@ import {
   type AgentRole,
   type HarnessDisplayEntries,
 } from "@codexhost/shared-contracts";
+import { parse } from "yaml";
 import { z } from "zod";
 
 export const SYNC_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
@@ -76,23 +77,7 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function parseSingleYamlScalar(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (typeof parsed === "string") return parsed;
-    } catch {
-      return trimmed.slice(1, -1);
-    }
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1).replaceAll("''", "'");
-  }
-  return trimmed;
-}
-
-/** Parse simple YAML frontmatter used by `RoleStore` (`roles/*.md`). */
+/** Parse YAML frontmatter used by `RoleStore` (`roles/*.md`). */
 export function parseRoleMarkdown(
   text: string,
   slug: string,
@@ -100,38 +85,14 @@ export function parseRoleMarkdown(
 ): AgentRole | null {
   const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)(?:\r?\n)?/u.exec(text);
   if (!header) return null;
-  const lines = (header[1] ?? "").split(/\r?\n/u);
-  const metadata: Record<string, string> = {};
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (!line.trim() || line.trimStart().startsWith("#")) continue;
-    const match = /^([A-Za-z0-9_-]+):[ \t]*(.*)$/u.exec(line);
-    if (!match) continue;
-    const key = match[1]!;
-    const rest = match[2] ?? "";
-    if (rest === "|" || rest === "|-" || rest === ">" || rest === ">-") {
-      const folded = rest.startsWith(">");
-      const blockLines: string[] = [];
-      let indent: number | undefined;
-      while (i + 1 < lines.length) {
-        const nextLine = lines[i + 1]!;
-        if (nextLine.trim() === "") {
-          blockLines.push("");
-          i += 1;
-          continue;
-        }
-        const leadingSpaces = /^([ \t]+)/u.exec(nextLine)?.[1]?.length ?? 0;
-        if (leadingSpaces === 0) break;
-        indent ??= leadingSpaces;
-        blockLines.push(nextLine.slice(Math.min(indent, leadingSpaces)));
-        i += 1;
-      }
-      while (blockLines.length > 0 && blockLines.at(-1) === "") blockLines.pop();
-      metadata[key] = folded ? blockLines.join(" ") : blockLines.join("\n");
-    } else {
-      metadata[key] = parseSingleYamlScalar(rest);
-    }
+  let metadata: unknown;
+  try {
+    metadata = parse(header[1] ?? "");
+  } catch {
+    return null;
+  }
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return null;
   }
 
   const instructions = text.slice(header[0].length);

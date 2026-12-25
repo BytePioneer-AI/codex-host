@@ -289,22 +289,16 @@ export class RemoteRelay {
   }
 
   private clearV2OptimizeTimer(): void {
-    if (this.v2OptimizeTimer !== undefined) {
-      clearTimeout(this.v2OptimizeTimer);
-      this.v2OptimizeTimer = undefined;
-    }
+    clearTimeout(this.v2OptimizeTimer);
+    this.v2OptimizeTimer = undefined;
     this.v2OptimizeCandidateStreak = undefined;
   }
 
   private clearV2FailoverTimers(): void {
-    if (this.v2DeferredFailoverTimer !== undefined) {
-      clearTimeout(this.v2DeferredFailoverTimer);
-      this.v2DeferredFailoverTimer = undefined;
-    }
-    if (this.v2AllDrainingRetryTimer !== undefined) {
-      clearTimeout(this.v2AllDrainingRetryTimer);
-      this.v2AllDrainingRetryTimer = undefined;
-    }
+    clearTimeout(this.v2DeferredFailoverTimer);
+    this.v2DeferredFailoverTimer = undefined;
+    clearTimeout(this.v2AllDrainingRetryTimer);
+    this.v2AllDrainingRetryTimer = undefined;
     this.clearV2OptimizeTimer();
   }
 

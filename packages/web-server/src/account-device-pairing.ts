@@ -1,3 +1,4 @@
+import { existsSync, rmSync } from "node:fs";
 import {
   ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
   deviceRevokeResultSchema,
@@ -8,6 +9,7 @@ import {
   type DeviceRevokeResult,
   type OutgoingDevicePairView,
 } from "@codexhost/shared-contracts";
+import { z } from "zod";
 import {
   AUTO_PAIR_BACKOFF_MS,
   DEFAULT_APPROVE_FINALIZE_TIMEOUT_MS,
@@ -15,6 +17,7 @@ import {
   DEFAULT_INCOMING_POLL_INTERVAL_MS,
   DEFAULT_OUTGOING_POLL_INTERVAL_MS,
   DEFAULT_TERMINAL_INCOMING_GRACE_MS,
+  DEVICE_PAIRING_STATE_FILENAME,
   LAN_UNREACHABLE_ERROR_MESSAGE,
   LOGOUT_DEVICE_DELETE_TIMEOUT_MS,
   classifyShareReachability,
@@ -53,7 +56,14 @@ import {
   derivePairSessionKeys,
   generateEphemeralPairKeyPair,
 } from "./device-pair-crypto.ts";
+import { atomicWriteFileSync, readJsonSafe } from "./sync-domain-helpers.ts";
 import { RpcError } from "./transport.ts";
+
+const persistedDevicePairingStateSchema = z.object({
+  version: z.literal(1),
+  suppressedAutoPairDeviceIds: z.array(z.string().min(1)).default([]),
+  syncedFingerprints: z.record(z.string().min(1), z.string().min(1)).default({}),
+});
 
 export {
   classifyShareReachability,
@@ -133,6 +143,46 @@ export class AccountDevicePairingService {
       DEFAULT_TERMINAL_INCOMING_GRACE_MS,
       0,
     );
+    this.loadPersistedPairingState();
+  }
+
+  private loadPersistedPairingState(): void {
+    const data = this.options.data;
+    if (!data) return;
+    const target = data.path(DEVICE_PAIRING_STATE_FILENAME);
+    if (!existsSync(target)) return;
+    const parsed = persistedDevicePairingStateSchema.safeParse(readJsonSafe(target));
+    if (!parsed.success) return;
+    for (const id of parsed.data.suppressedAutoPairDeviceIds) {
+      this.suppressedAutoPairDeviceIds.add(id);
+    }
+    for (const [id, fp] of Object.entries(parsed.data.syncedFingerprints)) {
+      this.syncedFingerprints.set(id, fp);
+      this.knownPairedDeviceIds.add(id);
+    }
+  }
+
+  private persistPairingState(): void {
+    const data = this.options.data;
+    if (!data) return;
+    const payload = {
+      version: 1 as const,
+      suppressedAutoPairDeviceIds: [...this.suppressedAutoPairDeviceIds].sort(),
+      syncedFingerprints: Object.fromEntries(
+        [...this.syncedFingerprints.entries()].sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    };
+    atomicWriteFileSync(
+      data.path(DEVICE_PAIRING_STATE_FILENAME),
+      `${JSON.stringify(payload, null, 2)}\n`,
+      0o600,
+    );
+  }
+
+  private clearPersistedPairingState(): void {
+    const data = this.options.data;
+    if (!data) return;
+    rmSync(data.path(DEVICE_PAIRING_STATE_FILENAME), { force: true });
   }
 
   private beginOnlineSync(): void {
@@ -164,7 +214,7 @@ export class AccountDevicePairingService {
       this.cleanups.push(
         this.options.accountClient.onSignedOut(() => {
           this.stopAllTimers();
-          this.clearPairingState(true);
+          this.clearPairingState(true, true);
         }),
       );
     }
@@ -262,7 +312,7 @@ export class AccountDevicePairingService {
     session.keyAtoB = undefined;
   }
 
-  private clearPairingState(emitEvent: boolean): void {
+  private clearPairingState(emitEvent: boolean, clearPersisted = false): void {
     const hadState = this.outgoing !== undefined || this.incoming.size > 0;
     if (this.outgoing) {
       this.outgoing.pollTimer = clearTimer(this.outgoing.pollTimer);
@@ -283,6 +333,9 @@ export class AccountDevicePairingService {
     this.suppressedAutoPairDeviceIds.clear();
     this.autoPairBackoff.clear();
     this.syncedFingerprints.clear();
+    if (clearPersisted) {
+      this.clearPersistedPairingState();
+    }
     this.lastLocalReachability = undefined;
     if (emitEvent && hadState) {
       this.emitChanged();
@@ -295,20 +348,27 @@ export class AccountDevicePairingService {
     for (const peer of this.options.listPairedPeers()) {
       if (peer.nodeId) current.set(peer.nodeId, peer);
     }
+    let stateChanged = false;
     for (const prevId of [...this.knownPairedDeviceIds]) {
       if (!current.has(prevId)) {
         this.knownPairedDeviceIds.delete(prevId);
-        this.syncedFingerprints.delete(prevId);
-        this.suppressedAutoPairDeviceIds.add(prevId);
+        if (this.syncedFingerprints.delete(prevId)) stateChanged = true;
+        if (!this.suppressedAutoPairDeviceIds.has(prevId)) {
+          this.suppressedAutoPairDeviceIds.add(prevId);
+          stateChanged = true;
+        }
       }
     }
     for (const id of current.keys()) {
       const wasKnown = this.knownPairedDeviceIds.has(id);
       this.knownPairedDeviceIds.add(id);
-      this.suppressedAutoPairDeviceIds.delete(id);
+      if (this.suppressedAutoPairDeviceIds.delete(id)) stateChanged = true;
       if (!wasKnown) {
         this.autoPairBackoff.delete(id);
       }
+    }
+    if (stateChanged) {
+      this.persistPairingState();
     }
     return current;
   }
@@ -344,8 +404,11 @@ export class AccountDevicePairingService {
 
   private markDevicePaired(deviceId: string): void {
     this.knownPairedDeviceIds.add(deviceId);
-    this.suppressedAutoPairDeviceIds.delete(deviceId);
+    const unsuppressed = this.suppressedAutoPairDeviceIds.delete(deviceId);
     this.autoPairBackoff.delete(deviceId);
+    if (unsuppressed) {
+      this.persistPairingState();
+    }
   }
 
   private terminateOutgoing(
@@ -442,6 +505,7 @@ export class AccountDevicePairingService {
     const fingerprint = computeShareFingerprint(share);
     if (fingerprint) {
       this.syncedFingerprints.set(expectedNodeId, fingerprint);
+      this.persistPairingState();
     }
     this.markDevicePaired(expectedNodeId);
   }
@@ -719,7 +783,12 @@ export class AccountDevicePairingService {
       this.processingHelloIds.delete(req.requestId);
     }
 
-    if (createdEntry && this.autoPair && this.isActive()) {
+    if (
+      createdEntry &&
+      this.autoPair &&
+      this.isActive() &&
+      !this.suppressedAutoPairDeviceIds.has(req.fromDeviceId)
+    ) {
       await this.autoApproveIncomingRequest(req.requestId);
     }
   }
@@ -728,6 +797,7 @@ export class AccountDevicePairingService {
     if (!this.autoPair || !this.isActive() || this.processingApproveIds.has(requestId)) return;
     const entry = this.incoming.get(requestId);
     if (!entry || entry.status !== "verifying") return;
+    if (this.suppressedAutoPairDeviceIds.has(entry.fromDeviceId)) return;
 
     this.processingApproveIds.add(requestId);
     try {
@@ -752,6 +822,7 @@ export class AccountDevicePairingService {
       const pairedByNodeId = this.syncPairedPeersState();
       const workerDevices = preloadedDevices ?? (await this.fetchDevicesFromWorker());
       if (!this.autoPair || !this.isActive() || this.hasActiveOutgoing()) return;
+      const prevFingerprintCount = this.syncedFingerprints.size;
       const target = selectNextAutoPairTarget({
         localDeviceId: this.options.localDeviceId,
         workerDevices,
@@ -762,6 +833,9 @@ export class AccountDevicePairingService {
         hasActiveIncomingFrom: (id) => this.hasActiveIncomingFrom(id),
         nowMs: this.now(),
       });
+      if (this.syncedFingerprints.size !== prevFingerprintCount) {
+        this.persistPairingState();
+      }
       if (target) await this.startPairingInternal(target.deviceId, { automatic: true });
     } catch {
       // Transient discovery errors or backoff-recorded pairStart failures retry on subsequent ticks.
@@ -843,9 +917,12 @@ export class AccountDevicePairingService {
     this.options.removePairedPeerByNodeId?.(deviceId);
     this.deviceMetaCache.delete(deviceId);
     this.autoPairBackoff.delete(deviceId);
-    this.syncedFingerprints.delete(deviceId);
+    const removedFp = this.syncedFingerprints.delete(deviceId);
     this.knownPairedDeviceIds.delete(deviceId);
-    this.suppressedAutoPairDeviceIds.delete(deviceId);
+    const removedSuppressed = this.suppressedAutoPairDeviceIds.delete(deviceId);
+    if (removedFp || removedSuppressed) {
+      this.persistPairingState();
+    }
 
     let pairStateChanged = false;
     if (this.outgoing?.targetDeviceId === deviceId) {
@@ -871,7 +948,9 @@ export class AccountDevicePairingService {
   }
 
   async pairStart(targetDeviceId: string): Promise<OutgoingDevicePairView> {
-    this.suppressedAutoPairDeviceIds.delete(targetDeviceId);
+    if (this.suppressedAutoPairDeviceIds.delete(targetDeviceId)) {
+      this.persistPairingState();
+    }
     this.autoPairBackoff.delete(targetDeviceId);
     return this.startPairingInternal(targetDeviceId, { automatic: false });
   }

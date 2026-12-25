@@ -709,4 +709,153 @@ describe("CloudSyncEngine two-machine sync, conflict merge, whitelist filtering,
       machineB.cleanup();
     }
   });
+
+  it("prefers cloud preferences on a new device's first sync even when local default files are newer, and hashes merged state after pull", async () => {
+    const backend = new InMemorySyncStorage();
+    const machineA = makeSignedInMachine("codexhost-pref-cloud-a-");
+    const machineB = makeSignedInMachine("codexhost-pref-new-b-");
+    const putKeys: string[] = [];
+    const origPut = backend.put.bind(backend);
+    backend.put = async (key, body, contentType, ifMatch) => {
+      putKeys.push(key);
+      return origPut(key, body, contentType, ifMatch);
+    };
+
+    try {
+      const olderTime = Date.parse("2026-12-24T08:00:00.000Z");
+      machineA.data.writeJson("preferences.json", { language: "en", theme: "dark" });
+      machineA.data.writeJson("settings.json", {
+        "ui-theme": { user: { preference: "dark", fontSize: 16 }, revision: 2 },
+      });
+      const syncA = new CloudSyncEngine({
+        data: machineA.data,
+        codexhostHome: machineA.codexhostDir,
+        accountClient: machineA.accountClient,
+        backend,
+        now: () => olderTime,
+      });
+      await syncA.runNow();
+
+      // Machine B has freshly written default preferences (mtime newer than cloud) and extra whitelisted key.
+      const newerTime = Date.parse("2026-12-25T12:00:00.000Z");
+      machineB.data.writeJson("preferences.json", {
+        language: "zh-CN",
+        theme: "light",
+        compactMode: true,
+      });
+      machineB.data.writeJson("settings.json", {
+        "ui-theme": { user: { preference: "light", fontSize: 14 }, revision: 0 },
+      });
+      putKeys.length = 0;
+
+      const syncB = new CloudSyncEngine({
+        data: machineB.data,
+        codexhostHome: machineB.codexhostDir,
+        accountClient: machineB.accountClient,
+        backend,
+        now: () => newerTime,
+      });
+      await syncB.runNow();
+
+      // Cloud must win on first sync and must NOT be overwritten by B's defaults.
+      assert.equal(putKeys.includes("v1/preferences.json"), false);
+      const bPrefs = machineB.data.readJson<Record<string, unknown>>("preferences.json", {});
+      assert.equal(bPrefs.language, "en");
+      assert.equal(bPrefs.theme, "dark");
+      assert.equal(bPrefs.compactMode, true);
+      const bSettings = machineB.data.readJson<Record<string, { user: Record<string, unknown> }>>(
+        "settings.json",
+        {},
+      );
+      assert.deepEqual(bSettings["ui-theme"]?.user, { preference: "dark", fontSize: 16 });
+
+      // A second immediate sync on B must NOT re-upload because lastHash matches merged on-disk state.
+      putKeys.length = 0;
+      await syncB.runNow();
+      assert.equal(putKeys.includes("v1/preferences.json"), false);
+    } finally {
+      machineA.cleanup();
+      machineB.cleanup();
+    }
+  });
+
+  it("parses RoleStore YAML block chomping formats (|+ / |2-) and never emits tombstones for unparseable role files", async () => {
+    const backend = new InMemorySyncStorage();
+    const machineA = makeSignedInMachine("codexhost-yaml-a-");
+    const machineB = makeSignedInMachine("codexhost-yaml-b-");
+
+    try {
+      const rolesDirA = join(machineA.codexhostDir, "roles");
+      mkdirSync(rolesDirA, { recursive: true });
+      const rolePath = join(rolesDirA, "chomped.md");
+      writeFileSync(
+        rolePath,
+        [
+          "---",
+          "name: Chomped Role",
+          "description: |+",
+          "  Line one",
+          "  Line two",
+          "",
+          "avatar: builtin:pm-otter",
+          "accentColor: mist",
+          "harnessId: codex",
+          "model: |2-",
+          "    gpt-5.4",
+          "updatedAt: 2026-12-25T08:00:00.000Z",
+          "---",
+          "",
+          "Follow YAML faithfully.",
+        ].join("\n"),
+      );
+
+      const syncA = new CloudSyncEngine({
+        data: machineA.data,
+        codexhostHome: machineA.codexhostDir,
+        accountClient: machineA.accountClient,
+        backend,
+      });
+      await syncA.runNow();
+
+      const cloudAfterInitial = JSON.parse(
+        Buffer.from(backend.objects.get("v1/roles.json")!.body).toString("utf8"),
+      ) as {
+        roles: Record<string, { role: { description: string; model?: string } }>;
+        tombstones: Record<string, unknown>;
+      };
+      assert.equal(cloudAfterInitial.roles.chomped?.role.description, "Line one\nLine two\n\n");
+      assert.equal(cloudAfterInitial.roles.chomped?.role.model, "  gpt-5.4");
+      assert.deepEqual(cloudAfterInitial.tombstones, {});
+
+      // Corrupt local YAML frontmatter on A and sync -> must NOT delete cloud role or write tombstone.
+      writeFileSync(rolePath, "---\nname: [unterminated\n---\n\nbroken\n");
+      await syncA.runNow();
+
+      const cloudAfterCorrupt = JSON.parse(
+        Buffer.from(backend.objects.get("v1/roles.json")!.body).toString("utf8"),
+      ) as {
+        roles: Record<string, unknown>;
+        tombstones: Record<string, unknown>;
+      };
+      assert.ok(cloudAfterCorrupt.roles.chomped, "cloud role must survive unparseable local file");
+      assert.equal(
+        cloudAfterCorrupt.tombstones.chomped,
+        undefined,
+        "must not write tombstone for unparseable local file",
+      );
+
+      // Machine B still receives the healthy role from cloud.
+      const syncB = new CloudSyncEngine({
+        data: machineB.data,
+        codexhostHome: machineB.codexhostDir,
+        accountClient: machineB.accountClient,
+        backend,
+      });
+      await syncB.runNow();
+      assert.equal(existsSync(join(machineB.codexhostDir, "roles", "chomped.md")), true);
+    } finally {
+      machineA.cleanup();
+      machineB.cleanup();
+    }
+  });
 });

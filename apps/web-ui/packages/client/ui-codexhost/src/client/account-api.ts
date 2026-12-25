@@ -781,11 +781,61 @@ const SYNCED_BROWSER_PREF_NAMESPACES = [
 ] as const;
 
 const BROWSER_PREF_STORAGE_PREFIX = "codexhost.web.preferences.v1:";
+const BROWSER_PREF_SYNC_SNAPSHOT_KEY = "codexhost.web.sync.browserPreferencesSnapshot.v1";
 
-/** Collect whitelisted per-browser UI preferences from localStorage for cloud sync upload. */
-export function collectLocalBrowserPreferences(): Record<string, Record<string, unknown>> {
+function canonicalJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJsonValue);
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalJsonValue((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalJsonValue(value));
+}
+
+function readBrowserPrefSyncSnapshot(): Record<string, string> | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(BROWSER_PREF_SYNC_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = asRecord(JSON.parse(raw));
+    if (!parsed) return null;
+    const snapshot: Record<string, string> = {};
+    for (const ns of SYNCED_BROWSER_PREF_NAMESPACES) {
+      if (typeof parsed[ns] === "string") {
+        snapshot[ns] = parsed[ns];
+      }
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+function writeBrowserPrefSyncSnapshot(snapshot: Record<string, string>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(BROWSER_PREF_SYNC_SNAPSHOT_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
+interface LocalBrowserPrefEntry {
+  user: Record<string, unknown>;
+  userJson: string;
+  revision: number;
+}
+
+function readLocalBrowserPrefEntries(): Record<string, LocalBrowserPrefEntry> {
   if (typeof localStorage === "undefined") return {};
-  const result: Record<string, Record<string, unknown>> = {};
+  const entries: Record<string, LocalBrowserPrefEntry> = {};
   for (const ns of SYNCED_BROWSER_PREF_NAMESPACES) {
     try {
       const raw = localStorage.getItem(`${BROWSER_PREF_STORAGE_PREFIX}${ns}`);
@@ -793,22 +843,53 @@ export function collectLocalBrowserPreferences(): Record<string, Record<string, 
       const parsed: unknown = JSON.parse(raw);
       const rec = asRecord(parsed);
       const user = rec ? asRecord(rec.user) : null;
-      if (user && Object.keys(user).length > 0) {
-        result[ns] = { ...user };
-      }
+      if (!user || Object.keys(user).length === 0) continue;
+      const revision =
+        rec &&
+        typeof rec.revision === "number" &&
+        Number.isSafeInteger(rec.revision) &&
+        rec.revision >= 0
+          ? rec.revision
+          : 0;
+      entries[ns] = { user: { ...user }, userJson: canonicalJson(user), revision };
     } catch {
       // Ignore corrupt or unavailable localStorage entries.
     }
+  }
+  return entries;
+}
+
+/** Collect whitelisted per-browser UI preferences from localStorage for cloud sync upload. */
+export function collectLocalBrowserPreferences(
+  onlyChangedFromSnapshot = false,
+): Record<string, Record<string, unknown>> {
+  const entries = readLocalBrowserPrefEntries();
+  const prevSnapshot = onlyChangedFromSnapshot ? readBrowserPrefSyncSnapshot() : null;
+  const result: Record<string, Record<string, unknown>> = {};
+  for (const [ns, entry] of Object.entries(entries)) {
+    if (onlyChangedFromSnapshot) {
+      if (prevSnapshot !== null) {
+        if (prevSnapshot[ns] === entry.userJson) continue;
+      } else if (entry.revision === 0) {
+        continue;
+      }
+    }
+    result[ns] = entry.user;
   }
   return result;
 }
 
 /** Merge cloud-synced browser preferences back into localStorage so other machines reflect updates. */
-export function applySyncedBrowserPreferences(raw: unknown): boolean {
+export function applySyncedBrowserPreferences(
+  raw: unknown,
+  expectedRevisions?: Readonly<Record<string, number>>,
+): boolean {
   if (typeof localStorage === "undefined") return false;
   const incoming = asRecord(raw);
   if (!incoming) return false;
   let anyChanged = false;
+  const nextSnapshot = { ...(readBrowserPrefSyncSnapshot() ?? {}) };
+  let snapshotUpdated = false;
   for (const ns of SYNCED_BROWSER_PREF_NAMESPACES) {
     const incomingUser = asRecord(incoming[ns]);
     if (!incomingUser || Object.keys(incomingUser).length === 0) continue;
@@ -824,8 +905,15 @@ export function applySyncedBrowserPreferences(raw: unknown): boolean {
         existingRec.revision >= 0
           ? existingRec.revision
           : 0;
+      const expectedRev = expectedRevisions?.[ns];
+      if (expectedRev !== undefined && existingRev !== expectedRev) {
+        // Local preferences were edited concurrently while sync was in flight; do not overwrite.
+        continue;
+      }
       const mergedUser = { ...existingUser, ...incomingUser };
-      if (JSON.stringify(existingUser) === JSON.stringify(mergedUser)) continue;
+      nextSnapshot[ns] = canonicalJson(mergedUser);
+      snapshotUpdated = true;
+      if (canonicalJson(existingUser) === nextSnapshot[ns]) continue;
       const nextSerialized = JSON.stringify({ user: mergedUser, revision: existingRev + 1 });
       localStorage.setItem(key, nextSerialized);
       anyChanged = true;
@@ -841,6 +929,9 @@ export function applySyncedBrowserPreferences(raw: unknown): boolean {
     } catch {
       // Ignore unavailable storage.
     }
+  }
+  if (snapshotUpdated) {
+    writeBrowserPrefSyncSnapshot(nextSnapshot);
   }
   return anyChanged;
 }
@@ -898,13 +989,18 @@ export const accountApi = {
     return normalizeSyncStatus(raw);
   },
   syncRunNow: async (options?: AccountRpcCallOptions): Promise<SyncStatus> => {
-    const browserPreferences = collectLocalBrowserPreferences();
+    const entriesBefore = readLocalBrowserPrefEntries();
+    const expectedRevisions: Record<string, number> = {};
+    for (const [ns, entry] of Object.entries(entriesBefore)) {
+      expectedRevisions[ns] = entry.revision;
+    }
+    const browserPreferences = collectLocalBrowserPreferences(true);
     const args: Record<string, unknown> =
       Object.keys(browserPreferences).length > 0 ? { browserPreferences } : {};
     const raw = await activeTransport<unknown>(SYNC_RUN_NOW_METHOD, args, options);
     const rec = asRecord(raw);
     if (rec?.appliedBrowserPreferences !== undefined) {
-      applySyncedBrowserPreferences(rec.appliedBrowserPreferences);
+      applySyncedBrowserPreferences(rec.appliedBrowserPreferences, expectedRevisions);
     }
     return normalizeSyncStatus(raw);
   },

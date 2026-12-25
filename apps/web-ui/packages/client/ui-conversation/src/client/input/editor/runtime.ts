@@ -38,6 +38,7 @@ import {
 } from "../../thread-reference.ts";
 import { activateReference } from "./reference-activation.ts";
 import { registerCapsLockComposition } from "./ime-caps-lock.ts";
+import { registerCompositionRestart } from "./ime-restart.ts";
 import { ChipPortals } from "./chip-node.tsx";
 import { convertSkills } from "./skill-reference.ts";
 import { decorations, decorationsPlugin, type Lexicon } from "./decorations-plugin.ts";
@@ -228,6 +229,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       this.syncSurfaceAttrs();
       this.portals.publish();
       const releaseCapsLock = registerCapsLockComposition(root);
+      const releaseRestart = registerCompositionRestart(root);
       const start = () => {
         this.domComposing = true;
         root.setAttribute("data-composer-composing", "");
@@ -244,6 +246,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       root.addEventListener("compositionend", end);
       this.detach = () => {
         releaseCapsLock();
+        releaseRestart();
         root.removeEventListener("keydown", onKeyDown);
         root.removeEventListener("compositionstart", start);
         root.removeEventListener("compositionend", end);

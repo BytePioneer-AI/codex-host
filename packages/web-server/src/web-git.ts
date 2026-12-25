@@ -701,9 +701,9 @@ export class WebGit {
           ]
         : ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", repoRoot];
     // Git reads paths as patterns: `app/[slug]/page.tsx` would also select `app/u/page.tsx`.
-    const paths = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
-    const commandArgs = args.slice(0, args.length - paths.length);
-    const fullArgs = [...prefix, ...commandArgs, ...paths.map((path) => `:(literal)${path}`)];
+    // Only with paths: under this option `stash push -u` without paths leaves untracked files behind.
+    const literalPaths = args.includes("--") ? ["--literal-pathspecs"] : [];
+    const fullArgs = [...literalPaths, ...prefix, ...args];
     const timeoutMs = options.timeoutMs ?? this.readTimeoutMs;
     const maxBuffer = options.maxBuffer ?? DEFAULT_METADATA_MAX_BUFFER;
 

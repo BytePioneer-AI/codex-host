@@ -394,7 +394,9 @@ test("file actions and diffs treat brackets in a path literally", async () => {
       scope: "unstaged",
     });
     assert.equal(diffRes.ok, true);
-    assert.doesNotMatch(webGitDiffResultSchema.parse(diffRes.value).patch, /app\/u\/page/u);
+    const { patch } = webGitDiffResultSchema.parse(diffRes.value);
+    assert.match(patch, /app\/\[slug\]\/page\.tsx/u);
+    assert.doesNotMatch(patch, /app\/u\/page/u);
 
     await call(WEB_GIT_METHODS.stage, { sessionId: "s1", paths: [route] });
     assert.equal(await staged(), route);

@@ -13,18 +13,22 @@
 }
 
 .bar {
+  --dsw-elevation-stroke-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 24%,
+    var(--dsw-alias-border-l3)
+  );
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 32px;
-  padding: 0 12px;
-  border: var(--dsw-hairline-width) solid
-    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, var(--dsw-alias-border-l2));
-  border-radius: var(--dsw-radius-sm);
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-layer-1);
-  box-shadow: var(--dsw-elevation-stroke);
+  box-shadow: var(--dsw-elevation-soft);
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xxs-12);
   text-align: left;

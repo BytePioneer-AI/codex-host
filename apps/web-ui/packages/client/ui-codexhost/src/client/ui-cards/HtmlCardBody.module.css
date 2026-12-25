@@ -1,11 +1,50 @@
 .root {
   width: 100%;
   min-width: 0;
+  padding: 0 20px 18px;
+}
+
+.frameShell {
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  overflow: hidden;
+}
+
+.headerActionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .headerActionBtn {
   gap: 5px;
-  color: var(--dsw-alias-label-secondary);
+  min-width: 28px;
+  padding-inline: 6px;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.56;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.headerActionBtn[data-emphasized="true"] {
+  opacity: 1;
+}
+
+[data-ui-card-shell]:hover .headerActionBtn,
+[data-ui-card-shell]:focus-within .headerActionBtn,
+.headerActionBtn:hover,
+.headerActionBtn:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .headerActionBtn:not([data-emphasized="true"]):hover {
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 .headerActionText {
@@ -72,8 +111,26 @@
   min-height: 0;
 }
 
+@media (pointer: coarse) {
+  .headerActionBtn {
+    opacity: 1;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 640px) {
+  .root {
+    padding: 0 14px 14px;
+  }
+
   .headerActionText {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .headerActionBtn {
+    transition: none;
   }
 }

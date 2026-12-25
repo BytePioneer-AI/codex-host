@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon } from "@hugeicons/core-free-icons";
+import { ArrowExpand01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { focusWithoutRing } from "./focus.ts";
 import {
   IconChevronDownOutlineRegular,
@@ -25,6 +25,7 @@ import {
 } from "./icons/index.tsx";
 import { observeComposition } from "./keyboard-composition.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
+import { Tag } from "./Tag.tsx";
 import { UiIcon } from "./UiIcon.tsx";
 import css from "./ImageCompareStage.module.css";
 
@@ -35,6 +36,11 @@ export interface ImageCompareItem {
   readonly label: string;
   readonly badge?: string | undefined;
   readonly role?: "current" | undefined;
+  readonly summary?: string | undefined;
+  readonly recommended?: boolean | undefined;
+  readonly recommendedLabel?: string | undefined;
+  readonly currentLabel?: string | undefined;
+  readonly then?: string | undefined;
   /** Supports both <img> and <SandboxedHtmlFrame> */
   readonly content: ReactNode;
 }
@@ -62,6 +68,8 @@ export interface ImageCompareStageProps {
   readonly onSwipePairChange?: ((pair: readonly [string, string]) => void) | undefined;
   readonly initialPosition?: number | undefined;
   readonly onZoom?: ((itemId: string) => void) | undefined;
+  readonly hideSwipeToolbar?: boolean | undefined;
+  readonly hideStageZoom?: boolean | undefined;
   readonly labels?: ImageCompareStageLabels | undefined;
   readonly className?: string | undefined;
 }
@@ -110,6 +118,8 @@ export function ImageCompareStage({
   onSwipePairChange,
   initialPosition = 50,
   onZoom,
+  hideSwipeToolbar = false,
+  hideStageZoom = false,
   labels,
   className,
 }: ImageCompareStageProps) {
@@ -483,7 +493,7 @@ export function ImageCompareStage({
     return (
       <div className={clsx(css.root, className)} data-compare-mode="swipe">
         <div className={css.swipeStage}>
-          {items.length > 2 && (
+          {items.length > 2 && !hideSwipeToolbar && (
             <div className={css.swipeToolbar}>
               <Menu
                 open={pairMenuOpen}
@@ -555,19 +565,19 @@ export function ImageCompareStage({
               <div className={css.dividerRail} data-compare-divider="" aria-hidden="true">
                 <span className={css.dividerLine} />
                 <span className={css.dividerHandle}>
-                  <IconSwapOutlineRegular size={14} />
+                  <IconSwapOutlineRegular size={13} />
                 </span>
               </div>
             </div>
 
             <div className={css.swipeOverlayBadges} aria-hidden="true">
-              <span className={css.floatingChip}>
+              <span className={clsx(css.floatingChip, css.swipeChipLeft)}>
                 {leftItem.badge !== undefined && (
                   <span className={css.floatingChipBadge}>{leftItem.badge}</span>
                 )}
                 <span className={css.floatingChipText}>{leftItem.label}</span>
               </span>
-              <span className={css.floatingChip}>
+              <span className={clsx(css.floatingChip, css.swipeChipRight)}>
                 {rightItem.badge !== undefined && (
                   <span className={css.floatingChipBadge}>{rightItem.badge}</span>
                 )}
@@ -575,7 +585,7 @@ export function ImageCompareStage({
               </span>
             </div>
 
-            {onZoom !== undefined && (
+            {onZoom !== undefined && !hideStageZoom && (
               <button
                 type="button"
                 className={clsx(css.zoomButton, css.swipeZoomAction)}
@@ -590,20 +600,20 @@ export function ImageCompareStage({
 
           <div className={css.swipeMobileBar}>
             <div className={css.swipeMobileLabels}>
-              <span className={css.swipeMobileChip}>
+              <span className={clsx(css.swipeMobileChip, css.swipeMobileChipLeft)}>
                 {leftItem.badge !== undefined && (
                   <span className={css.floatingChipBadge}>{leftItem.badge}</span>
                 )}
                 <span className={css.floatingChipText}>{leftItem.label}</span>
               </span>
-              <span className={css.swipeMobileChip}>
+              <span className={clsx(css.swipeMobileChip, css.swipeMobileChipRight)}>
                 {rightItem.badge !== undefined && (
                   <span className={css.floatingChipBadge}>{rightItem.badge}</span>
                 )}
                 <span className={css.floatingChipText}>{rightItem.label}</span>
               </span>
             </div>
-            {onZoom !== undefined && (
+            {onZoom !== undefined && !hideStageZoom && (
               <button
                 type="button"
                 className={css.zoomButton}
@@ -626,6 +636,7 @@ export function ImageCompareStage({
       activeSelectedId !== undefined ? items.findIndex((item) => item.id === activeSelectedId) : 0,
     );
     const gridStyle = { "--compare-cols": String(items.length) } as CSSProperties;
+    const isInteractive = onSelect !== undefined;
 
     const stepMobileSide = (delta: -1 | 1): void => {
       const nextIndex = (mobileActiveIndex + delta + items.length) % items.length;
@@ -641,30 +652,23 @@ export function ImageCompareStage({
               const isSelected = item.id === activeSelectedId;
               const isHovered = item.id === activeHoveredId;
               const isMobileActive = index === mobileActiveIndex;
+              const hasSummary = Boolean(item.summary && item.summary.trim().length > 0);
               return (
                 <div
                   key={item.id}
                   className={css.sideCell}
                   data-selected={isSelected ? "true" : undefined}
                   data-hovered={isHovered ? "true" : undefined}
+                  data-interactive={isInteractive ? "true" : undefined}
                   data-mobile-active={isMobileActive ? "true" : "false"}
                   onMouseEnter={() => handleHoverChange(item.id)}
                   onMouseLeave={() => handleHoverChange(null)}
+                  onClick={() => {
+                    if (isInteractive) handleSelect(item.id);
+                  }}
                 >
-                  <div className={css.sideCellHeader}>
-                    <button
-                      type="button"
-                      className={css.sideCaptionButton}
-                      aria-pressed={isSelected}
-                      onFocus={() => handleHoverChange(item.id)}
-                      onBlur={() => handleHoverChange(null)}
-                      onClick={() => handleSelect(item.id)}
-                    >
-                      {item.badge !== undefined && (
-                        <span className={css.sideCellBadge}>{item.badge}</span>
-                      )}
-                      <span className={css.sideCellLabel}>{item.label}</span>
-                    </button>
+                  <div className={css.sideMedia}>
+                    <div className={css.mediaSlot}>{item.content}</div>
                     {onZoom !== undefined && (
                       <button
                         type="button"
@@ -680,9 +684,49 @@ export function ImageCompareStage({
                       </button>
                     )}
                   </div>
-                  <div className={css.sideMedia} onClick={() => handleSelect(item.id)}>
-                    <div className={css.mediaSlot}>{item.content}</div>
-                  </div>
+
+                  <button
+                    type="button"
+                    className={css.sideCaptionButton}
+                    aria-pressed={isSelected}
+                    disabled={!isInteractive}
+                    onFocus={() => handleHoverChange(item.id)}
+                    onBlur={() => handleHoverChange(null)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (isInteractive) handleSelect(item.id);
+                    }}
+                  >
+                    <span className={css.sideCaptionHead}>
+                      {item.badge !== undefined && (
+                        <span
+                          className={css.sideCellBadge}
+                          data-selected={isSelected ? "true" : undefined}
+                        >
+                          <span className={css.sideBadgeLetter} aria-hidden={isSelected}>
+                            {item.badge}
+                          </span>
+                          <span className={css.sideBadgeCheck} aria-hidden={!isSelected}>
+                            <UiIcon icon={Tick02Icon} size={12} strokeWidth={2.3} />
+                          </span>
+                        </span>
+                      )}
+                      <span className={css.sideCellTitleWrap}>
+                        <span className={css.sideCellLabel}>{item.label}</span>
+                        {item.recommended && item.recommendedLabel && (
+                          <Tag tone="info" className={css.sideCellTag}>
+                            {item.recommendedLabel}
+                          </Tag>
+                        )}
+                        {item.role === "current" && item.currentLabel && (
+                          <Tag tone="neutral" className={css.sideCellTag}>
+                            {item.currentLabel}
+                          </Tag>
+                        )}
+                      </span>
+                    </span>
+                    {hasSummary && <span className={css.sideCellSummary}>{item.summary}</span>}
+                  </button>
                 </div>
               );
             })}
@@ -787,7 +831,7 @@ export function ImageCompareStage({
             )}
           </span>
 
-          {onZoom !== undefined && (
+          {onZoom !== undefined && !hideStageZoom && (
             <button
               type="button"
               className={css.zoomButton}

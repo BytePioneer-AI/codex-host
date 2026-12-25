@@ -45,7 +45,7 @@ export function HtmlCardHeaderActions({
   labels,
 }: HtmlCardHeaderActionsProps): ReactNode {
   return (
-    <>
+    <div className={css.headerActionGroup}>
       {canReset && (
         <Button
           variant="ghost"
@@ -55,22 +55,22 @@ export function HtmlCardHeaderActions({
           aria-label={labels.reset}
           onClick={onReset}
         >
-          <UiIcon icon={RefreshIcon} size={13} />
-          <span className={css.headerActionText}>{labels.reset}</span>
+          <UiIcon icon={RefreshIcon} size={14} />
         </Button>
       )}
       <Button
         variant={overflowing ? "tinted" : "ghost"}
         size="sm"
         className={css.headerActionBtn}
+        data-emphasized={overflowing ? "true" : undefined}
         title={labels.fullscreen}
         aria-label={labels.fullscreen}
         onClick={onOpenFullscreen}
       >
-        <UiIcon icon={ArrowExpand01Icon} size={13} />
-        <span className={css.headerActionText}>{labels.fullscreen}</span>
+        <UiIcon icon={ArrowExpand01Icon} size={14} />
+        {overflowing && <span className={css.headerActionText}>{labels.fullscreen}</span>}
       </Button>
-    </>
+    </div>
   );
 }
 
@@ -164,19 +164,21 @@ export function HtmlCardBody({
   return (
     <div className={css.root}>
       {!fullscreenOpen && (
-        <SandboxedHtmlFrame
-          html={payload.html}
-          title={payload.title}
-          interactionMode={payload.interactionMode}
-          initialHeight={payload.initialHeight}
-          initialState={resolvedInitialState}
-          readonly={isReadonly}
-          resetKey={resetKey}
-          onStateChange={handleStateChange}
-          onOverflowChange={onOverflowChange}
-          onSubmit={handleFrameSubmit}
-          onDismiss={handleFrameDismiss}
-        />
+        <div className={css.frameShell}>
+          <SandboxedHtmlFrame
+            html={payload.html}
+            title={payload.title}
+            interactionMode={payload.interactionMode}
+            initialHeight={payload.initialHeight}
+            initialState={resolvedInitialState}
+            readonly={isReadonly}
+            resetKey={resetKey}
+            onStateChange={handleStateChange}
+            onOverflowChange={onOverflowChange}
+            onSubmit={handleFrameSubmit}
+            onDismiss={handleFrameDismiss}
+          />
+        </div>
       )}
 
       {fullscreenOpen &&

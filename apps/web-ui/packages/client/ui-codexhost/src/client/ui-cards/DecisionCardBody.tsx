@@ -1,8 +1,9 @@
 /**
  * Visual comparison decision card body (`kind: "decide"`).
- * Composes `ImageCompareStage` (Swipe / Side / Flip+Blink) with `SlidingListHighlight`
- * option rows, badge-to-check selection morph, live `then` outcome line, optional note,
- * and preview-kind-aware zoom routing (Image -> ImageLightbox, HTML -> Modal / BottomSheet).
+ * Composes an uncluttered stage toolbar + framed `ImageCompareStage` (Swipe / Side / Flip+Blink),
+ * gallery-direct selection in desktop Side mode (eliminating duplicate option rows),
+ * `SlidingListHighlight` option list for Swipe / Flip / mobile, soft-well optional note,
+ * live `then` outcome line, and preview-kind-aware zoom routing.
  */
 import {
   useCallback,
@@ -14,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { ArrowExpand01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type {
   UiCardCompareMode,
   UiCardDecideOption,
@@ -25,10 +26,12 @@ import type {
 import {
   BottomSheet,
   Button,
+  IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
   ImageCompareStage,
   ImageLightbox,
+  Menu,
   Modal,
   observeComposition,
   ShortcutKeys,
@@ -40,6 +43,7 @@ import {
   type ImageCompareItem,
   type ImageCompareMode,
   type ImageCompareStageLabels,
+  type MenuItem,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame.tsx";
@@ -79,6 +83,7 @@ export interface DecisionCardBodyProps {
   readonly submitting?: boolean | undefined;
   readonly hostId?: string | undefined;
   readonly mode: UiCardCompareMode;
+  readonly onModeChange?: ((next: UiCardCompareMode) => void) | undefined;
   readonly onSubmit: (submission: UiCardDecideSubmission) => void;
   readonly onDismiss: () => void;
   readonly labels: DecisionCardLabels;
@@ -185,6 +190,15 @@ function optionBadge(index: number): string {
   return OPTION_BADGES[index] ?? String(index + 1);
 }
 
+function formatPairLabel(
+  leftBadge: string,
+  leftLabel: string,
+  rightBadge: string,
+  rightLabel: string,
+): string {
+  return `${leftBadge} ${leftLabel} vs ${rightBadge} ${rightLabel}`;
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -199,6 +213,7 @@ export function DecisionCardBody({
   submitting = false,
   hostId,
   mode,
+  onModeChange,
   onSubmit,
   onDismiss,
   labels,
@@ -216,6 +231,8 @@ export function DecisionCardBody({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [note, setNote] = useState<string>(() => submission?.note ?? "");
   const [zoomedItemId, setZoomedItemId] = useState<string | null>(null);
+  const [swipePair, setSwipePair] = useState<readonly [string, string] | undefined>(undefined);
+  const [pairMenuOpen, setPairMenuOpen] = useState(false);
 
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const compositionGuardRef = useRef<{
@@ -231,6 +248,12 @@ export function DecisionCardBody({
       setNote(submission.note);
     }
   }, [submission?.note, submission?.selectedOptionId]);
+
+  useEffect(() => {
+    if (mode !== "swipe") {
+      setPairMenuOpen(false);
+    }
+  }, [mode]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -260,6 +283,19 @@ export function DecisionCardBody({
     el.style.height = `${Math.min(maxHeight, Math.max(minHeight, Math.ceil(el.scrollHeight + borderY)))}px`;
   }, [note]);
 
+  const optionMeta = useMemo(() => {
+    const map = new Map<string, { option: UiCardDecideOption; badge: string }>();
+    payload.options.forEach((option, index) => {
+      map.set(option.id, { option, badge: optionBadge(index) });
+    });
+    return map;
+  }, [payload.options]);
+
+  const baselineOption = useMemo<UiCardDecideOption | undefined>(
+    () => payload.options.find((opt) => opt.role === "current") ?? payload.options[0],
+    [payload.options],
+  );
+
   const selectedOption = useMemo<UiCardDecideOption | undefined>(
     () => payload.options.find((opt) => opt.id === selectedId),
     [payload.options, selectedId],
@@ -271,6 +307,80 @@ export function DecisionCardBody({
   );
 
   const activeOutcomeOption = hoveredOption ?? selectedOption;
+
+  const resolvedSwipePair = useMemo<
+    readonly [UiCardDecideOption, UiCardDecideOption] | null
+  >(() => {
+    if (payload.options.length === 0) return null;
+    if (payload.options.length === 1) return [payload.options[0]!, payload.options[0]!];
+
+    if (swipePair !== undefined) {
+      const left = optionMeta.get(swipePair[0])?.option;
+      const right = optionMeta.get(swipePair[1])?.option;
+      if (left !== undefined && right !== undefined && left.id !== right.id) {
+        return [left, right];
+      }
+    }
+
+    const left = baselineOption ?? payload.options[0]!;
+    const selectedTarget =
+      selectedId !== undefined && selectedId !== left.id
+        ? optionMeta.get(selectedId)?.option
+        : undefined;
+    const right =
+      selectedTarget ?? payload.options.find((opt) => opt.id !== left.id) ?? payload.options[1]!;
+    return [left, right];
+  }, [baselineOption, optionMeta, payload.options, selectedId, swipePair]);
+
+  const resolvedSwipePairIds = useMemo<readonly [string, string] | undefined>(
+    () =>
+      resolvedSwipePair !== null ? [resolvedSwipePair[0].id, resolvedSwipePair[1].id] : undefined,
+    [resolvedSwipePair],
+  );
+
+  const swipePairMenuItems = useMemo<readonly MenuItem[]>(() => {
+    if (payload.options.length <= 2) return [];
+    const ordered =
+      baselineOption !== undefined
+        ? [baselineOption, ...payload.options.filter((opt) => opt.id !== baselineOption.id)]
+        : [...payload.options];
+    const entries: MenuItem[] = [];
+    for (let i = 0; i < ordered.length; i += 1) {
+      for (let j = i + 1; j < ordered.length; j += 1) {
+        const left = ordered[i]!;
+        const right = ordered[j]!;
+        const leftBadge = optionMeta.get(left.id)?.badge ?? "";
+        const rightBadge = optionMeta.get(right.id)?.badge ?? "";
+        entries.push({
+          id: `${left.id}\u0000${right.id}`,
+          role: "menuitemradio",
+          label: formatPairLabel(leftBadge, left.label, rightBadge, right.label),
+        });
+      }
+    }
+    return entries;
+  }, [baselineOption, optionMeta, payload.options]);
+
+  const activePairKey = useMemo(() => {
+    if (resolvedSwipePair === null) return undefined;
+    const [left, right] = resolvedSwipePair;
+    const direct = `${left.id}\u0000${right.id}`;
+    if (swipePairMenuItems.some((entry) => entry.id === direct)) return direct;
+    return `${right.id}\u0000${left.id}`;
+  }, [resolvedSwipePair, swipePairMenuItems]);
+
+  const toolbarZoomTargetId = useMemo<string | undefined>(() => {
+    if (payload.options.length === 0) return undefined;
+    if (mode === "swipe" && resolvedSwipePair !== null) {
+      const [left, right] = resolvedSwipePair;
+      if (selectedId === left.id || selectedId === right.id) return selectedId;
+      return right.id;
+    }
+    if (selectedId !== undefined && optionMeta.has(selectedId)) return selectedId;
+    return (
+      payload.options.find((opt) => opt.id !== baselineOption?.id)?.id ?? payload.options[0]?.id
+    );
+  }, [baselineOption?.id, mode, optionMeta, payload.options, resolvedSwipePair, selectedId]);
 
   const stageItems = useMemo<readonly ImageCompareItem[]>(() => {
     return payload.options.map((option, index) => {
@@ -296,10 +406,15 @@ export function DecisionCardBody({
         label: option.label,
         badge,
         role: option.role,
+        summary: option.summary,
+        recommended: option.recommended,
+        recommendedLabel: labels.recommendedTag,
+        currentLabel: labels.currentTag,
+        then: option.then,
         content,
       };
     });
-  }, [hostId, labels.imageLoadFailed, payload.options]);
+  }, [hostId, labels.currentTag, labels.imageLoadFailed, labels.recommendedTag, payload.options]);
 
   const handleSelectOption = useCallback(
     (optionId: string): void => {
@@ -396,12 +511,74 @@ export function DecisionCardBody({
     };
   }, [imageOptions, labels.nextOption, labels.previousOption, zoomedImageIndex]);
 
+  const showOptionList = mode !== "side" || isNarrow;
+  const showPairSelector =
+    mode === "swipe" && payload.options.length > 2 && resolvedSwipePair !== null;
   const showNoteField =
     payload.allowNote !== false && (!isReadonly || (submission?.note?.trim().length ?? 0) > 0);
   const submitShortcutKeys = useMemo(() => (isMacPlatform() ? ["⌘", "↵"] : ["Ctrl", "↵"]), []);
 
   return (
     <div className={css.root} onKeyDown={handleRootKeyDown}>
+      <div className={css.stageToolbar}>
+        <div className={css.toolbarLeft}>
+          {onModeChange !== undefined && (
+            <DecisionModeTabs mode={mode} onChange={onModeChange} labels={labels} />
+          )}
+          {showPairSelector && resolvedSwipePair !== null && (
+            <Menu
+              open={pairMenuOpen}
+              onClose={() => setPairMenuOpen(false)}
+              items={swipePairMenuItems}
+              selectedId={activePairKey}
+              compact
+              portal
+              align="start"
+              listClassName={css.pairMenuList}
+              onSelect={(id) => {
+                const [nextLeft, nextRight] = id.split("\u0000");
+                if (nextLeft && nextRight) {
+                  setSwipePair([nextLeft, nextRight]);
+                }
+                setPairMenuOpen(false);
+              }}
+              anchor={
+                <button
+                  type="button"
+                  className={css.pairMenuTrigger}
+                  aria-label={labels.stage.comparePairLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={pairMenuOpen}
+                  onClick={() => setPairMenuOpen((open) => !open)}
+                >
+                  <span className={css.pairMenuLabel}>
+                    {formatPairLabel(
+                      optionMeta.get(resolvedSwipePair[0].id)?.badge ?? "",
+                      resolvedSwipePair[0].label,
+                      optionMeta.get(resolvedSwipePair[1].id)?.badge ?? "",
+                      resolvedSwipePair[1].label,
+                    )}
+                  </span>
+                  <IconChevronDownOutlineRegular size={12} />
+                </button>
+              }
+            />
+          )}
+        </div>
+
+        {toolbarZoomTargetId !== undefined && (
+          <button
+            type="button"
+            className={css.toolbarZoomButton}
+            aria-label={labels.stage.zoomAriaLabel}
+            title={labels.stage.zoomAriaLabel}
+            onClick={() => setZoomedItemId(toolbarZoomTargetId)}
+          >
+            <UiIcon icon={ArrowExpand01Icon} size={14} />
+          </button>
+        )}
+      </div>
+
       <div className={css.stageWrap}>
         <ImageCompareStage
           items={stageItems}
@@ -410,64 +587,70 @@ export function DecisionCardBody({
           onSelect={isReadonly ? undefined : handleSelectOption}
           hoveredId={hoveredId}
           onHoverChange={setHoveredId}
+          swipePair={resolvedSwipePairIds}
+          onSwipePairChange={setSwipePair}
           onZoom={(itemId) => setZoomedItemId(itemId)}
+          hideSwipeToolbar
+          hideStageZoom={mode !== "side"}
           labels={labels.stage}
         />
       </div>
 
-      <div className={css.optionsSection}>
-        <SlidingListHighlight
-          className={css.optionList}
-          itemSelector="[data-slide-item]"
-          disabled={isReadonly || submitting}
-          role="radiogroup"
-          aria-label={payload.title}
-        >
-          {payload.options.map((option, index) => {
-            const isSelected = option.id === selectedId;
-            const isHovered = option.id === hoveredId;
-            const badge = optionBadge(index);
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={isSelected}
-                disabled={isReadonly || submitting}
-                data-slide-item=""
-                data-selected={isSelected ? "true" : undefined}
-                data-hovered={isHovered ? "true" : undefined}
-                className={clsx(css.optionRow, isSelected && css.optionRowSelected)}
-                onClick={() => handleSelectOption(option.id)}
-                onMouseEnter={() => setHoveredId(option.id)}
-                onMouseLeave={() => setHoveredId(null)}
-                onFocus={() => setHoveredId(option.id)}
-                onBlur={() => setHoveredId(null)}
-              >
-                <span className={css.badge} data-selected={isSelected ? "true" : undefined}>
-                  <span className={css.badgeLetter} aria-hidden={isSelected}>
-                    {badge}
+      {showOptionList && (
+        <div className={css.optionsSection}>
+          <SlidingListHighlight
+            className={css.optionList}
+            itemSelector="[data-slide-item]"
+            disabled={isReadonly || submitting}
+            role="radiogroup"
+            aria-label={payload.title}
+          >
+            {payload.options.map((option, index) => {
+              const isSelected = option.id === selectedId;
+              const isHovered = option.id === hoveredId;
+              const badge = optionBadge(index);
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  disabled={isReadonly || submitting}
+                  data-slide-item=""
+                  data-selected={isSelected ? "true" : undefined}
+                  data-hovered={isHovered ? "true" : undefined}
+                  className={clsx(css.optionRow, isSelected && css.optionRowSelected)}
+                  onClick={() => handleSelectOption(option.id)}
+                  onMouseEnter={() => setHoveredId(option.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onFocus={() => setHoveredId(option.id)}
+                  onBlur={() => setHoveredId(null)}
+                >
+                  <span className={css.badge} data-selected={isSelected ? "true" : undefined}>
+                    <span className={css.badgeLetter} aria-hidden={isSelected}>
+                      {badge}
+                    </span>
+                    <span className={css.badgeCheck} aria-hidden={!isSelected}>
+                      <UiIcon icon={Tick02Icon} size={13} strokeWidth={2.2} />
+                    </span>
                   </span>
-                  <span className={css.badgeCheck} aria-hidden={!isSelected}>
-                    <UiIcon icon={Tick02Icon} size={13} strokeWidth={2.2} />
-                  </span>
-                </span>
 
-                <span className={css.optionText}>
-                  <span className={css.optionTitleLine}>
-                    <span className={css.optionLabel}>{option.label}</span>
-                    {option.recommended && <Tag tone="info">{labels.recommendedTag}</Tag>}
-                    {option.role === "current" && <Tag tone="neutral">{labels.currentTag}</Tag>}
+                  <span className={css.optionText}>
+                    <span className={css.optionTitleLine}>
+                      <span className={css.optionLabel}>{option.label}</span>
+                      {option.recommended && <Tag tone="info">{labels.recommendedTag}</Tag>}
+                      {option.role === "current" && <Tag tone="neutral">{labels.currentTag}</Tag>}
+                    </span>
+                    {option.summary.trim().length > 0 && (
+                      <span className={css.optionSummary}>{option.summary}</span>
+                    )}
                   </span>
-                  {option.summary.trim().length > 0 && (
-                    <span className={css.optionSummary}>{option.summary}</span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </SlidingListHighlight>
-      </div>
+                </button>
+              );
+            })}
+          </SlidingListHighlight>
+        </div>
+      )}
 
       {(showNoteField || !isReadonly) && (
         <div className={css.footerSection}>

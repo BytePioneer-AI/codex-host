@@ -18,7 +18,7 @@ import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled } from "./peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { resolvePeerSelfOrigin, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { createPeerUpdateController } from "./peer-update-http.ts";
 import { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { servePeerV1Request } from "./peer-v1-http.ts";
@@ -750,6 +750,30 @@ const peerLatestRelease = new PeerLatestReleaseCache({
     events.emit(REMOTE_PEERS_CHANGED_EVENT);
   },
 });
+const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const localComputerNameStore: LocalComputerNameStore = {
+  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
+  set: (name) =>
+    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+};
+const resolveSelfShare: ResolvePeerSelfShare = async (preferredOrigin) => {
+  if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
+  const { networkUrls } = await readNetworkAccess();
+  const self = resolvePeerSelfOrigin(
+    networkUrls,
+    preferredOrigin,
+    allowLoopbackPeers ? `http://127.0.0.1:${listeningPort}` : undefined,
+  );
+  if ("error" in self) return self;
+  const localName = localComputerNameStore.get().localHostname.trim().slice(0, 120);
+  return {
+    origin: self.origin,
+    token: accessTokens.current().secret,
+    name:
+      localName || hostname().trim().slice(0, 120) || new URL(self.origin).hostname.slice(0, 120),
+    ...(self.relayV2 !== undefined ? { relayV2: self.relayV2 } : {}),
+  };
+};
 const peerManager = new PeerHostManager(
   new PeerHostStore(data),
   async () => [
@@ -778,29 +802,9 @@ const peerManager = new PeerHostManager(
         peerWatchNudge.close();
       };
     },
-    resolveSelfShare: async (preferredOrigin) => {
-      if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
-      const { networkUrls } = await readNetworkAccess();
-      const self = resolvePeerSelfOrigin(
-        networkUrls,
-        preferredOrigin,
-        allowLoopbackPeers ? `http://127.0.0.1:${listeningPort}` : undefined,
-      );
-      if ("error" in self) return self;
-      return {
-        origin: self.origin,
-        token: accessTokens.current().secret,
-        name: hostname().trim().slice(0, 120) || new URL(self.origin).hostname.slice(0, 120),
-      };
-    },
+    resolveSelfShare,
   },
 );
-const defaultLocalComputerName = resolveDefaultLocalComputerName();
-const localComputerNameStore: LocalComputerNameStore = {
-  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
-  set: (name) =>
-    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
-};
 peerManager.register(rpc, {
   localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
@@ -1560,7 +1564,26 @@ const server = createWebServer((request, response) => {
   });
 });
 
-const accountServices = createWebAccountServices({ data, displayDirectory, events, settings });
+const accountServices = createWebAccountServices({
+  data,
+  displayDirectory,
+  events,
+  settings,
+  devicePairing: {
+    localDeviceId: localPeerNodeId,
+    getLocalName: () => localComputerNameStore.get().localHostname,
+    platform: process.platform,
+    appVersion: SERVER_VERSION,
+    getRelayHostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
+    resolveSelfShare: () => resolveSelfShare(),
+    introducePeer: (input) => peerManager.introducePeer(input),
+    listPairedPeers: () =>
+      peerManager.enabledPeerClients().map((client) => ({
+        peerId: client.record.peerId,
+        nodeId: client.manifest?.nodeId ?? client.record.nodeId,
+      })),
+  },
+});
 registerAccountAndSyncRpc(rpc, accountServices);
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
   localPort: () => listeningPort,
@@ -1714,6 +1737,7 @@ function shutdown(exitCode = 0): Promise<void> {
       peerPortForwardClient.close();
       peerPortForwardServer.close();
       peerManager.close();
+      accountServices.devicePairing?.stop();
       accountServices.accountClient.close();
       relay.close();
       shellReload?.close();
@@ -1787,6 +1811,7 @@ const { port, host } = bound;
 listeningPort = port;
 listenHost = host;
 values.host = host;
+accountServices.devicePairing?.start();
 const wildcard = isWildcardHost(host);
 // The local token works only on a local address, so a specific interface's link carries none.
 const local = wildcard || isLoopbackHost(host);

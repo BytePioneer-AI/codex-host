@@ -63,6 +63,9 @@ export interface AccountClientOptions {
   now?: (() => number) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
   onAccountDeleted?: (() => void) | undefined;
+  onSignedIn?: (() => void) | undefined;
+  onSignedOut?: (() => void) | undefined;
+  onBeforeLogout?: (() => Promise<void>) | undefined;
 }
 
 export function normalizeAccountServiceUrl(raw: string | undefined): string | undefined {
@@ -125,6 +128,9 @@ export class AccountClient {
   private readonly minPollIntervalMs: number;
   private readonly now: () => number;
   private readonly relayTokenListeners = new Set<(relayToken: string) => void>();
+  private readonly signedInListeners = new Set<() => void>();
+  private readonly signedOutListeners = new Set<() => void>();
+  private readonly beforeLogoutHooks = new Set<() => Promise<void>>();
 
   private session: PersistedAccountSession;
   private accessToken: string | undefined;
@@ -161,6 +167,15 @@ export class AccountClient {
     if (options.onRelayTokenChanged) {
       this.relayTokenListeners.add(options.onRelayTokenChanged);
     }
+    if (options.onSignedIn) {
+      this.signedInListeners.add(options.onSignedIn);
+    }
+    if (options.onSignedOut) {
+      this.signedOutListeners.add(options.onSignedOut);
+    }
+    if (options.onBeforeLogout) {
+      this.beforeLogoutHooks.add(options.onBeforeLogout);
+    }
 
     const envUrl = normalizeAccountServiceUrl((options.env ?? process.env).CODEXHOST_ACCOUNT_URL);
     const optUrl = normalizeAccountServiceUrl(options.serviceUrl);
@@ -187,6 +202,27 @@ export class AccountClient {
     this.relayTokenListeners.add(listener);
     return () => {
       this.relayTokenListeners.delete(listener);
+    };
+  }
+
+  onSignedIn(listener: () => void): () => void {
+    this.signedInListeners.add(listener);
+    return () => {
+      this.signedInListeners.delete(listener);
+    };
+  }
+
+  onSignedOut(listener: () => void): () => void {
+    this.signedOutListeners.add(listener);
+    return () => {
+      this.signedOutListeners.delete(listener);
+    };
+  }
+
+  onBeforeLogout(hook: () => Promise<void>): () => void {
+    this.beforeLogoutHooks.add(hook);
+    return () => {
+      this.beforeLogoutHooks.delete(hook);
     };
   }
 
@@ -264,6 +300,26 @@ export class AccountClient {
     }
   }
 
+  private notifySignedIn(): void {
+    for (const listener of [...this.signedInListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("[account-client] signedIn listener threw:", error);
+      }
+    }
+  }
+
+  private notifySignedOut(): void {
+    for (const listener of [...this.signedOutListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("[account-client] signedOut listener threw:", error);
+      }
+    }
+  }
+
   private clearRefreshTimer(): void {
     if (this.refreshTimer !== undefined) {
       clearTimeout(this.refreshTimer);
@@ -326,6 +382,7 @@ export class AccountClient {
     user?: AccountUserProfile | undefined;
   }): void {
     const previousRelayToken = this.relayToken;
+    const hadAccessToken = Boolean(this.accessToken);
     const nextUser = params.user ?? this.session.user;
     if (!nextUser) {
       throw new RpcError("account/invalid-response", "Account user profile missing", {});
@@ -353,6 +410,9 @@ export class AccountClient {
     } else if (!this.relayToken && previousRelayToken) {
       this.notifyRelayToken("");
     }
+    if (!hadAccessToken) {
+      this.notifySignedIn();
+    }
     this.scheduleRefresh();
   }
 
@@ -368,6 +428,7 @@ export class AccountClient {
     this.session = this.store.clearAuth();
     // Notify listeners so any online official relay clears its relayToken even if in-memory token was empty.
     this.notifyRelayToken("");
+    this.notifySignedOut();
   }
 
   private cancelPendingLoginInternal(emitEvent: boolean): void {
@@ -730,6 +791,11 @@ export class AccountClient {
 
   async logout(): Promise<AccountStatusSnapshot> {
     this.cancelPendingLoginInternal(false);
+    if (this.session.refreshToken || this.accessToken) {
+      await Promise.allSettled(
+        [...this.beforeLogoutHooks].map((hook) => hook().catch(() => undefined)),
+      );
+    }
     const refreshToken = this.session.refreshToken;
     const accessToken = this.accessToken;
     this.clearSignedInState(undefined);
@@ -773,6 +839,7 @@ export class AccountClient {
     this.session = this.store.resetAll();
     this.options.onRelayTokenChanged?.("");
     this.options.onAccountDeleted?.();
+    this.notifySignedOut();
     this.emitAccountChanged();
     return this.status();
   }

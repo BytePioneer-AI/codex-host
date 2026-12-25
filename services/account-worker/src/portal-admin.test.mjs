@@ -583,3 +583,172 @@ test("/v1/admin/* supports search/filter/patch, kick device, clear sync without 
     null,
   );
 });
+
+test("Bearer & Device Code API CORS allows HTTPS and dev localhost without credentials, keeping /v1/web/* and /admin isolated", async () => {
+  const prodHarness = await createHarness({ envOverrides: { ALLOW_DEV_AUTH: "false" } });
+  const bearerPaths = [
+    "/v1/device/start",
+    "/v1/device/poll",
+    "/v1/auth/refresh",
+    "/v1/auth/logout",
+    "/v1/me",
+    "/v1/devices",
+    "/v1/devices/pair-requests",
+    "/v1/devices/pair-requests/req_123/finalize",
+  ];
+
+  // Preflight succeeds for official app.chost.dev and self-hosted HTTPS origins without credentials
+  for (const path of bearerPaths) {
+    for (const origin of ["https://app.chost.dev", "https://relay.my-homelab.example:8443"]) {
+      const preflight = await prodHarness.req(path, {
+        method: "OPTIONS",
+        headers: { origin },
+      });
+      assert.equal(preflight.status, 204, `preflight ${path} for ${origin}`);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+      assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+      assert.equal(preflight.headers.get("vary"), "Origin");
+      assert.equal(
+        preflight.headers.get("access-control-allow-methods"),
+        "GET, POST, PUT, DELETE, OPTIONS",
+      );
+      assert.equal(
+        preflight.headers.get("access-control-allow-headers"),
+        "Authorization, Content-Type",
+      );
+    }
+
+    // Disallowed HTTP origins (including localhost when ALLOW_DEV_AUTH !== "true") are rejected
+    for (const badOrigin of [
+      "http://localhost:8080",
+      "http://127.0.0.1:4400",
+      "http://evil.test",
+    ]) {
+      const preflight = await prodHarness.req(path, {
+        method: "OPTIONS",
+        headers: { origin: badOrigin },
+      });
+      assert.equal(preflight.status, 403, `preflight rejected ${path} for ${badOrigin}`);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+      assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+      assert.equal(preflight.headers.get("vary"), "Origin");
+    }
+  }
+
+  // Admin routes must NEVER open CORS
+  for (const adminPath of ["/admin", "/v1/admin/overview", "/v1/admin/users"]) {
+    const preflight = await prodHarness.req(adminPath, {
+      method: "OPTIONS",
+      headers: { origin: "https://app.chost.dev" },
+    });
+    assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+
+    const getRes = await prodHarness.req(adminPath, {
+      headers: { origin: "https://app.chost.dev" },
+    });
+    assert.equal(getRes.headers.get("access-control-allow-origin"), null);
+  }
+
+  // /v1/web/* retains strict chost.dev Cookie CORS (does NOT allow arbitrary HTTPS origins)
+  const webReject = await prodHarness.req("/v1/web/session", {
+    method: "OPTIONS",
+    headers: { origin: "https://relay.my-homelab.example" },
+  });
+  assert.equal(webReject.status, 403);
+  assert.equal(webReject.headers.get("access-control-allow-origin"), null);
+
+  // Actual cross-origin requests on Bearer & Device Code endpoints echo Origin without credentials
+  const devHarness = await createHarness({ envOverrides: { ALLOW_DEV_AUTH: "true" } });
+  const alice = await devLogin(devHarness, {
+    email: "cors-alice@example.com",
+    displayName: "CORS Alice",
+    sub: "cors-alice-sub",
+  });
+  const tokens = await issueDeviceTokens(devHarness, alice.cookie, "Desk Mac");
+
+  for (const allowedOrigin of [
+    "https://app.chost.dev",
+    "https://self-hosted.example",
+    "http://localhost:5173",
+    "http://127.0.0.1:4400",
+  ]) {
+    const preflight = await devHarness.req("/v1/devices", {
+      method: "OPTIONS",
+      headers: { origin: allowedOrigin },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+
+    const meRes = await devHarness.req("/v1/me", {
+      headers: {
+        origin: allowedOrigin,
+        authorization: `Bearer ${tokens.accessToken}`,
+      },
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(meRes.headers.get("access-control-allow-credentials"), null);
+    assert.equal(meRes.headers.get("vary"), "Origin");
+
+    const devicesRes = await devHarness.req("/v1/devices", {
+      headers: {
+        origin: allowedOrigin,
+        authorization: `Bearer ${tokens.accessToken}`,
+      },
+    });
+    assert.equal(devicesRes.status, 200);
+    assert.equal(devicesRes.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(devicesRes.headers.get("access-control-allow-credentials"), null);
+  }
+
+  // Error responses (e.g. 401 unauthorized) also include CORS headers so browser JS can handle 401 refresh
+  const unauthRes = await devHarness.req("/v1/devices", {
+    headers: { origin: "https://app.chost.dev" },
+  });
+  assert.equal(unauthRes.status, 401);
+  assert.equal(unauthRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(unauthRes.headers.get("access-control-allow-credentials"), null);
+  assert.equal(unauthRes.headers.get("vary"), "Origin");
+
+  // Device start, refresh, and logout echo allowed origin and omit credentials
+  const startRes = await devHarness.req("/v1/device/start", {
+    method: "POST",
+    headers: { origin: "https://app.chost.dev" },
+    body: { clientKind: "web", clientName: "Mobile Safari" },
+  });
+  assert.equal(startRes.status, 200);
+  assert.equal(startRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(startRes.headers.get("access-control-allow-credentials"), null);
+
+  const refreshRes = await devHarness.req("/v1/auth/refresh", {
+    method: "POST",
+    headers: { origin: "https://app.chost.dev" },
+    body: { refreshToken: tokens.refreshToken },
+  });
+  assert.equal(refreshRes.status, 200);
+  assert.equal(refreshRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(refreshRes.headers.get("access-control-allow-credentials"), null);
+  const rotated = await refreshRes.json();
+
+  const logoutRes = await devHarness.req("/v1/auth/logout", {
+    method: "POST",
+    headers: { origin: "https://app.chost.dev" },
+    body: { refreshToken: rotated.refreshToken },
+  });
+  assert.equal(logoutRes.status, 200);
+  assert.equal(logoutRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(logoutRes.headers.get("access-control-allow-credentials"), null);
+
+  // Disallowed origin on actual request does not receive ACAO
+  const evilRes = await devHarness.req("/v1/device/start", {
+    method: "POST",
+    headers: { origin: "http://evil.example" },
+    body: { clientKind: "web", clientName: "Evil" },
+  });
+  assert.equal(evilRes.status, 200);
+  assert.equal(evilRes.headers.get("access-control-allow-origin"), null);
+  assert.equal(evilRes.headers.get("access-control-allow-credentials"), null);
+  assert.equal(evilRes.headers.get("vary"), "Origin");
+});

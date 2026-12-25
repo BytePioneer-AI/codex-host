@@ -48,6 +48,66 @@ const RELAY_TOKEN_TTL_SEC = 3600;
 const IP_BURST = 60;
 const IP_RATE_PER_SEC = 5;
 const MAX_DEVICE_POLL_ENTRIES = 8192;
+const BEARER_CORS_METHODS = "GET, POST, PUT, DELETE, OPTIONS";
+const BEARER_CORS_HEADERS = "Authorization, Content-Type";
+
+function isBearerCorsPath(pathname) {
+  return (
+    pathname === "/v1/device/start" ||
+    pathname === "/v1/device/poll" ||
+    pathname === "/v1/auth/refresh" ||
+    pathname === "/v1/auth/logout" ||
+    pathname === "/v1/me" ||
+    pathname === "/v1/devices" ||
+    pathname.startsWith("/v1/devices/")
+  );
+}
+
+function isAllowedBearerCorsOrigin(origin, env) {
+  if (typeof origin !== "string" || !origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.origin !== origin) return false;
+    if (parsed.protocol === "https:") return true;
+    if (
+      env?.ALLOW_DEV_AUTH === "true" &&
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function withBearerCorsHeaders(response, origin, env) {
+  const headers = new Headers(response.headers);
+  const existingVary = headers.get("vary");
+  if (!existingVary) {
+    headers.set("vary", "Origin");
+  } else if (
+    !existingVary
+      .toLowerCase()
+      .split(",")
+      .map((part) => part.trim())
+      .includes("origin")
+  ) {
+    headers.set("vary", `${existingVary}, Origin`);
+  }
+  headers.delete("access-control-allow-credentials");
+  if (origin && isAllowedBearerCorsOrigin(origin, env)) {
+    headers.set("access-control-allow-origin", origin);
+  } else {
+    headers.delete("access-control-allow-origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 function getIssuer(env) {
   return (
@@ -162,11 +222,7 @@ export function createAccountWorkerHandler(options = {}) {
     return true;
   }
 
-  return async function handleFetch(request, env = {}) {
-    const url = new URL(request.url);
-    const pathname = url.pathname;
-    const nowMs = now();
-
+  async function dispatchFetch(request, env, url, pathname, nowMs) {
     if (pathname === "/health") {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return jsonResponse(
@@ -527,6 +583,33 @@ export function createAccountWorkerHandler(options = {}) {
     }
 
     return jsonResponse(404, { ok: false, error: "not_found" });
+  }
+
+  return async function handleFetch(request, env = {}) {
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    const nowMs = now();
+    const bearerCors = isBearerCorsPath(pathname);
+    const origin = request.headers.get("origin") || "";
+
+    if (bearerCors && request.method === "OPTIONS") {
+      if (!isAllowedBearerCorsOrigin(origin, env)) {
+        return new Response(null, { status: 403, headers: { vary: "Origin" } });
+      }
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": origin,
+          vary: "Origin",
+          "access-control-allow-methods": BEARER_CORS_METHODS,
+          "access-control-allow-headers": BEARER_CORS_HEADERS,
+          "access-control-max-age": "600",
+        },
+      });
+    }
+
+    const response = await dispatchFetch(request, env, url, pathname, nowMs);
+    return bearerCors ? withBearerCorsHeaders(response, origin, env) : response;
   };
 }
 

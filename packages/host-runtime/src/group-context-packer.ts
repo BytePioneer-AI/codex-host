@@ -129,8 +129,8 @@ function leaderRuleSentence(
     const delegateHint =
       includeOptionalHints && self.hostId === undefined && isLightweight(room)
         ? ` Keep your own context light: hand off work that needs many file reads or tool calls instead of doing it yourself.` +
-          ` For independent subtasks whose process need not appear in the group, start each with "$CODEXHOST_CLI_PATH" delegate start --watch false (with --task and --harness or --role) and register them in one "$CODEXHOST_CLI_PATH" thread watch-all; send follow-up revisions to an existing child with "$CODEXHOST_CLI_PATH" thread send.` +
-          ` Check the watch-all receipt before ending your turn: if deliveryState is "settled", no wake will follow—use thread read to inspect results, handle any failure or input request now, and run watch-all again for subtasks still running; end your turn to wait only while watching.` +
+          ` For independent subtasks whose process need not appear in the group, start each with "$CODEXHOST_CLI_PATH" delegate start --watch false (with --task and --harness or --role) and register them in one "$CODEXHOST_CLI_PATH" thread watch-all with --turn threadId=turnId from each start receipt; send follow-up revisions to an existing child with "$CODEXHOST_CLI_PATH" thread send.` +
+          ` Check the watch-all receipt before ending your turn: if watch-all fails or deliveryState is "settled", no wake will follow—use thread read to inspect results, handle any failure or input request now, and run watch-all again (with --turn) for subtasks still running; end your turn to wait only while watching.` +
           ` In each task state the goal, scope, deliverable, checks, and allowed side effects, and ask for a short conclusion with long output saved to a file.` +
           ` A later wake reports status only and arrives early if a subtask fails or needs input: use thread read for results, and run watch-all again for those still running.`
         : "";

@@ -1188,9 +1188,9 @@ it("points only the local leader of a lightweight room to background delegation"
   const context = packGroupContext(room, lead, messages);
   // Without --watch false every child wakes the leader separately.
   expect(context).toContain('"$CODEXHOST_CLI_PATH" delegate start --watch false');
-  expect(context).toContain('"$CODEXHOST_CLI_PATH" thread watch-all');
+  expect(context).toContain('"$CODEXHOST_CLI_PATH" thread watch-all with --turn threadId=turnId');
   expect(context).toContain('"$CODEXHOST_CLI_PATH" thread send');
-  expect(context).toContain('deliveryState is "settled"');
+  expect(context).toContain('if watch-all fails or deliveryState is "settled"');
   expect(context).not.toMatch(/&quot;/u);
 
   const hint = "thread watch-all";

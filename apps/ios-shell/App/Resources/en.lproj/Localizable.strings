@@ -104,6 +104,10 @@
 "notifications.section.live_activities" = "Live Activities";
 "notifications.section.privacy" = "Privacy";
 "notifications.section.system_and_test" = "System & Test";
+"notifications.status.apns_error" = "APNs registration failed: %@";
+"notifications.status.awaiting_token" = "Waiting for Apple push token…";
+"notifications.status.diagnostics" = "Diagnostics: %@";
+"notifications.status.sync_error" = "Computer sync failed: %@";
 "notifications.test.awaiting_token" = "Request accepted, awaiting device token sync.";
 "notifications.test.error.disabled" = "Enable task notifications first.";
 "notifications.test.error.generic" = "Test notification failed.";

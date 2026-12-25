@@ -130,7 +130,8 @@
  * vibrancy. Body isolation keeps this backing above the native window and below
  * the page; CSS anchors limit it to this menu without a layout observer. */
 @supports (position-anchor: --dsh-menu) and (width: anchor-size(width)) {
-  :global(html[data-platform="darwin"]:not([data-tauri-shell])) .backing {
+  :global(html[data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
+    .backing {
     display: block;
     position: fixed;
     position-anchor: var(--dsh-menu-anchor);

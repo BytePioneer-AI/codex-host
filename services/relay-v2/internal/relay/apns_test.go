@@ -340,6 +340,16 @@ func TestAPNSValidationErrorsAndAppleStatusMapping(t *testing.T) {
 	if code, out := post(`{"deviceToken":"not-hex","environment":"production","pushType":"alert","payload":{"aps":{"alert":"x"}}}`); code != 400 || out.Reason != "invalid_device_token" {
 		t.Fatalf("invalid token: code=%d out=%+v", code, out)
 	}
+	// Oversized token (> 512 hex chars)
+	if code, out := post(`{"deviceToken":"` + strings.Repeat("c", 514) + `","environment":"production","pushType":"liveactivity","payload":{"aps":{"event":"start"}}}`); code != 400 || out.Reason != "invalid_device_token" {
+		t.Fatalf("oversized token: code=%d out=%+v", code, out)
+	}
+	// Long ActivityKit token (320 hex chars) is accepted
+	nextStatus = http.StatusOK
+	nextBody = `{}`
+	if code, _ := post(`{"deviceToken":"` + strings.Repeat("c", 320) + `","environment":"production","pushType":"liveactivity","payload":{"aps":{"event":"start"}}}`); code != 200 {
+		t.Fatalf("long liveactivity token: expected 200, got %d", code)
+	}
 	// Sandbox disabled
 	if code, out := post(`{"deviceToken":"` + validToken + `","environment":"sandbox","pushType":"alert","payload":{"aps":{"alert":"x"}}}`); code != 403 || out.Reason != "sandbox_disabled" {
 		t.Fatalf("sandbox disabled: code=%d out=%+v", code, out)

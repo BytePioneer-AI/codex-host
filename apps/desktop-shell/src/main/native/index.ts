@@ -1,0 +1,355 @@
+/**
+ * Track B native capabilities of the Electron desktop shell, wired through
+ * the frozen `ShellCoreHostContext` so shell core can mount them with one call.
+ */
+
+import { execFile } from "node:child_process";
+import path from "node:path";
+
+import type { BrowserWindow } from "electron";
+
+import {
+  ENV_DATA_DIR,
+  type NativeOcclusionBridge,
+  type ShellCoreHostContext,
+} from "../../shared/contracts.js";
+import { resolveIconsDir } from "../core/shell-paths.js";
+import {
+  createSidebarCookieImportController,
+  type SidebarCookieImportController,
+} from "./cookie-import/index.js";
+import {
+  createDownloadController,
+  defaultDownloadsDirResolver,
+  type DownloadController,
+  type NativeDownloadEvent,
+} from "./downloads.js";
+import { createSystemFontLister } from "./fonts.js";
+import { createOcclusionBridge, loadMacosBridge, type MacosBridge } from "./macos-bridge.js";
+import {
+  createElectronNotificationPlatform,
+  createMacosNotificationPlatform,
+  createNotificationController,
+  createUnsupportedNotificationPlatform,
+  registerWindowsAumidViaReg,
+  type NotificationController,
+  type NotificationPlatform,
+  type NotificationRecord,
+} from "./notifications.js";
+import {
+  SIDEBAR_BROWSER_PARTITION,
+  createSidebarBrowserController,
+  type SidebarBrowserController,
+} from "./sidebar-browser.js";
+import {
+  createTrayAndMenuController,
+  type ShellMenuActions,
+  type TrayAndMenuController,
+} from "./tray-menu.js";
+
+export * from "./cookie-import/index.js";
+export * from "./downloads.js";
+export * from "./fonts.js";
+export * from "./macos-bridge.js";
+export * from "./notifications.js";
+export * from "./sidebar-browser.js";
+export * from "./tray-menu.js";
+export * from "./windows-badge.js";
+
+type ElectronModule = typeof import("electron");
+
+const LAUNCHER_ACTION_TIMEOUT_MS = 120_000;
+
+export interface NativeCapabilitiesDeps {
+  getMainWindow(): BrowserWindow | null;
+  /** Resolves main/session windows by the id used for `setShortcutRecording` / `showPageMenu`. */
+  getWindowById(windowId: string): BrowserWindow | null;
+  /** Directory holding `tray.png`, `tray-macos.png`, `icon.ico` (default: `<appDir>/icons`). */
+  iconsDir?: string;
+  /** Extra directories searched first for `codexhost_macos_bridge.node`. */
+  nativeModuleDirs?: readonly string[];
+  locale?: string;
+  /**
+   * Shell-owned implementations for tray/menu entries (launcher actions, host
+   * return, zoom). Missing entries fall back to the defaults documented on
+   * `createDefaultMenuActions`.
+   */
+  menuActions?: Partial<ShellMenuActions>;
+  onNotificationSettingsChanged?(record: NotificationRecord): void;
+  onDownloadEvent?(event: NativeDownloadEvent): void;
+  /** Injected Electron module (tests); defaults to `require("electron")`. */
+  electron?: ElectronModule;
+}
+
+export interface NativeCapabilities {
+  readonly sidebar: SidebarBrowserController;
+  readonly cookieImport: SidebarCookieImportController;
+  readonly downloads: DownloadController;
+  readonly notifications: NotificationController;
+  readonly trayMenu: TrayAndMenuController;
+  readonly occlusion: NativeOcclusionBridge;
+  readonly macosBridge: MacosBridge;
+  listSystemFonts(): Promise<string[]>;
+  dispose(): void;
+}
+
+/** Runs a launcher subcommand with the shell's canonical data directory. */
+export function runLauncherCommand(
+  ctx: Pick<ShellCoreHostContext, "getLauncherExecutable" | "dataDir">,
+  args: readonly string[],
+): Promise<string> {
+  const executable = ctx.getLauncherExecutable();
+  if (!executable) {
+    return Promise.reject(
+      new Error(
+        "CodexHost launcher not found. Reinstall CodexHost or set CODEXHOST_LAUNCHER_EXECUTABLE.",
+      ),
+    );
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const dataDir = typeof ctx.dataDir === "string" ? ctx.dataDir.trim() : "";
+  // eslint-disable-next-line no-control-regex
+  if (dataDir.length > 0 && path.isAbsolute(dataDir) && !/[\u0000-\u001f\u007f]/.test(dataDir)) {
+    env[ENV_DATA_DIR] = dataDir;
+  } else {
+    delete env[ENV_DATA_DIR];
+  }
+  return new Promise((resolve, reject) => {
+    execFile(
+      executable,
+      [...args],
+      {
+        env,
+        timeout: LAUNCHER_ACTION_TIMEOUT_MS,
+        windowsHide: true,
+        encoding: "utf8",
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = String(stderr || "").trim();
+          reject(new Error(detail || error.message));
+        } else {
+          resolve(String(stdout).trim());
+        }
+      },
+    );
+  });
+}
+
+function zoomScript(expression: string): string {
+  return `void window.__codexhostZoom?.${expression}?.catch?.(() => {})`;
+}
+
+/**
+ * Defaults: window activation goes through `ctx.activateMainWindow`, launcher
+ * entries run `codexhost <subcommand>` (`launch`, `console`, `update`,
+ * `launch-prefs set …`), "Open Web" opens the home origin in the system
+ * browser, and zoom entries call the page `__codexhostZoom` bridge.
+ */
+export function createDefaultMenuActions(
+  ctx: ShellCoreHostContext,
+  electron: ElectronModule,
+  getMainWindow: () => BrowserWindow | null,
+  locale: string,
+): ShellMenuActions {
+  const zh = locale.toLowerCase().startsWith("zh");
+  const focusedOrMain = () => {
+    const focused = electron.BrowserWindow.getFocusedWindow();
+    if (focused && !focused.isDestroyed()) return focused;
+    const main = getMainWindow();
+    return main && !main.isDestroyed() ? main : null;
+  };
+  const runInMain = (script: string) => {
+    const main = getMainWindow();
+    if (main && !main.isDestroyed()) main.webContents.executeJavaScript(script).catch(() => {});
+  };
+  return {
+    showMain: () => ctx.activateMainWindow("show"),
+    openOnboarding: () => ctx.activateMainWindow("onboarding"),
+    openConnect: () => ctx.activateMainWindow({ route: "/#connect-devices" }),
+    returnHome: () => ctx.activateMainWindow("show"),
+    openOfficialDesktop: async () => {
+      await runLauncherCommand(ctx, ["launch"]);
+    },
+    openWebBrowser: async () => {
+      const home = ctx.getHomeOrigin();
+      if (!home)
+        throw new Error(zh ? "本机 Web 服务尚未就绪" : "The local Web service is not ready yet");
+      await electron.shell.openExternal(home);
+    },
+    setDefaultSurface: async (surface, remember) => {
+      await runLauncherCommand(ctx, [
+        "launch-prefs",
+        "set",
+        "--surface",
+        surface,
+        "--onboarding-completed",
+        remember ? "true" : "false",
+      ]);
+    },
+    openConsole: async () => {
+      await runLauncherCommand(ctx, ["console"]);
+    },
+    checkForUpdates: async () => {
+      const { response } = await electron.dialog.showMessageBox({
+        type: "question",
+        title: "CodexHost",
+        message: zh
+          ? "检查并安装可用的 CodexHost 更新？"
+          : "Check for and install available CodexHost updates?",
+        buttons: zh ? ["确定", "取消"] : ["OK", "Cancel"],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response !== 0) return;
+      const message = await runLauncherCommand(ctx, ["update"]);
+      if (message) {
+        await electron.dialog.showMessageBox({ type: "info", title: "CodexHost", message });
+      }
+    },
+    quit: () => ctx.quitApp(),
+    closeFocusedWindow: () => {
+      const focused = electron.BrowserWindow.getFocusedWindow();
+      if (focused && !focused.isDestroyed()) focused.close();
+      else getMainWindow()?.hide();
+    },
+    reloadFocusedWindow: () => focusedOrMain()?.webContents.reload(),
+    zoomStep: (delta) => runInMain(zoomScript(`step(${delta})`)),
+    zoomReset: () => runInMain(zoomScript("setPercent(100)")),
+    runFocusedCommand: (command) => {
+      const window = focusedOrMain();
+      if (!window) return;
+      const contents = window.webContents;
+      switch (command) {
+        case "undo":
+          return contents.undo();
+        case "redo":
+          return contents.redo();
+        case "cut":
+          return contents.cut();
+        case "copy":
+          return contents.copy();
+        case "paste":
+          return contents.paste();
+        case "select-all":
+          return contents.selectAll();
+        case "minimize":
+          return window.minimize();
+        case "zoom-window":
+          return window.isMaximized() ? window.unmaximize() : window.maximize();
+      }
+    },
+    showAbout: () => electron.app.showAboutPanel(),
+    hideApp: () => electron.app.hide?.(),
+    hideOtherApps: () => electron.Menu.sendActionToFirstResponder?.("hideOtherApplications:"),
+  };
+}
+
+function createNotificationPlatform(
+  ctx: ShellCoreHostContext,
+  electron: ElectronModule,
+  bridge: MacosBridge,
+  iconsDir: string,
+): NotificationPlatform {
+  if (ctx.platform === "darwin") return createMacosNotificationPlatform(bridge);
+  if (ctx.platform === "win32" || ctx.platform === "linux") {
+    const iconPath = ctx.platform === "win32" ? path.join(iconsDir, "icon.ico") : null;
+    return createElectronNotificationPlatform({
+      platform: ctx.platform,
+      Notification: electron.Notification,
+      setAppUserModelId: (id) => electron.app.setAppUserModelId(id),
+      registerWindowsAumid: () => registerWindowsAumidViaReg(iconPath),
+      iconPath: ctx.platform === "linux" ? path.join(iconsDir, "tray.png") : null,
+    });
+  }
+  return createUnsupportedNotificationPlatform();
+}
+
+/**
+ * Creates every Track B native capability. Call after `app.whenReady()`.
+ *
+ * Renderer channels emitted through `ctx.emitToMainRenderer`:
+ * - `codexhost:sidebar-browser-state` — `SidebarBrowserEvent`
+ * - `codexhost:download-event` — Web UI download event (`WebUiDownloadEvent`)
+ * - `codexhost://notification-click` — `NotificationClickPayload` (page then calls `takePendingClick`)
+ */
+export function createNativeCapabilities(
+  ctx: ShellCoreHostContext,
+  deps: NativeCapabilitiesDeps,
+): NativeCapabilities {
+  const electron = deps.electron ?? (require("electron") as ElectronModule);
+  const locale = deps.locale ?? electron.app.getLocale();
+  const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
+  const macosBridge = loadMacosBridge({
+    platform: ctx.platform,
+    resourcesPath: (process as { resourcesPath?: string }).resourcesPath ?? null,
+    moduleDir: __dirname,
+    extraDirs: deps.nativeModuleDirs ?? [],
+  });
+
+  const sidebar = createSidebarBrowserController(ctx, {
+    getMainWindow: deps.getMainWindow,
+    createView: (options) => new electron.WebContentsView(options),
+    platform: ctx.platform,
+    locale,
+    buildContextMenu: (template) => electron.Menu.buildFromTemplate(template),
+    writeClipboardText: (text) => electron.clipboard.writeText(text),
+    openExternal: (url) => electron.shell.openExternal(url),
+  });
+
+  const cookieImport = createSidebarCookieImportController(ctx, {
+    getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+  });
+
+  const downloads = createDownloadController(ctx, {
+    getDownloadsDir: defaultDownloadsDirResolver((name) => electron.app.getPath(name)),
+    showItemInFolder: (filePath) => electron.shell.showItemInFolder(filePath),
+    ...(deps.onDownloadEvent ? { onEvent: deps.onDownloadEvent } : {}),
+  });
+
+  const menuActions: ShellMenuActions = {
+    ...createDefaultMenuActions(ctx, electron, deps.getMainWindow, locale),
+    ...deps.menuActions,
+  };
+  const trayMenu = createTrayAndMenuController(ctx, {
+    electron,
+    platform: ctx.platform,
+    iconsDir,
+    locale,
+    actions: menuActions,
+    getMainWindow: deps.getMainWindow,
+    getWindowById: deps.getWindowById,
+    showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
+  });
+
+  const notifications = createNotificationController(ctx, {
+    platform: createNotificationPlatform(ctx, electron, macosBridge, iconsDir),
+    applyBadge: (count) => trayMenu.setBadgeCount(count),
+    openExternal: (url) => electron.shell.openExternal(url),
+    ...(deps.onNotificationSettingsChanged
+      ? { onSettingsChanged: deps.onNotificationSettingsChanged }
+      : {}),
+  });
+
+  const listSystemFonts = createSystemFontLister(ctx);
+
+  return {
+    sidebar,
+    cookieImport,
+    downloads,
+    notifications,
+    trayMenu,
+    occlusion: createOcclusionBridge(macosBridge),
+    macosBridge,
+    listSystemFonts,
+    dispose() {
+      sidebar.closeAll();
+      cookieImport.cleanupSync?.();
+      void cookieImport.cancel();
+      downloads.cancelAll();
+      notifications.dispose();
+      trayMenu.dispose();
+    },
+  };
+}

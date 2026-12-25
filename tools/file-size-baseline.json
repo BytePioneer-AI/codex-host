@@ -1,8 +1,6 @@
 {
   "maxLines": 1500,
   "files": {
-    "apps/desktop-shell/src-tauri/src/download.rs": 2099,
-    "apps/desktop-shell/src-tauri/src/lib.rs": 4120,
     "apps/web-ui/packages/api/gateway/src/index.ts": 1698,
     "apps/web-ui/packages/api/session-controller/src/client/sessions/session.ts": 1610,
     "apps/web-ui/packages/client/ui-chat/src/client/chat/use-chat-scroll.ts": 1857,

@@ -1,0 +1,428 @@
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
+
+import {
+  SHELL_IPC_COMMANDS,
+  type DownloadStartParams,
+  type NotificationMode,
+  type NotificationSendPayload,
+  type ShellIpcCommand,
+  type SidebarBrowserBounds,
+  type SidebarBrowserCookieOffer,
+  type SidebarBrowserImportManageParams,
+  type SidebarBrowserImportRunResult,
+  type SidebarBrowserImportSitesResult,
+  type SidebarBrowserImportSourcesResult,
+  type SidebarBrowserImportedSiteRecord,
+  type SidebarBrowserNavAction,
+  type SidebarCookieBrowserId,
+} from "../../shared/contracts.js";
+import { authorizeIpcCommand, type OriginCheckContext } from "./security.js";
+import type { LaunchSurface, PreloadBootstrapConfig, WindowThemeSource } from "./types.js";
+
+export const IPC_CMD_PREFIX = "codexhost:cmd:";
+export const IPC_PRELOAD_BOOTSTRAP = "codexhost:preload-bootstrap";
+
+export interface IpcCallerInfo {
+  readonly webContentsId: number;
+  readonly window: BrowserWindow;
+  readonly label: string;
+  readonly isMainWindow: boolean;
+  readonly frameUrl: string;
+  readonly originContext: OriginCheckContext;
+}
+
+export interface ShellIpcHandlers {
+  resolveCaller(webContentsId: number, frameUrl: string): IpcCallerInfo | null;
+  getPreloadBootstrapConfig(webContentsId: number): PreloadBootstrapConfig | null;
+  chooseSurface(surface: LaunchSurface, remember: boolean): Promise<void>;
+  retry(): void;
+  openConsole(): Promise<void>;
+  getState(): Promise<unknown>;
+  ensureWebAccess(): Promise<unknown>;
+  openWebBrowser(): Promise<unknown>;
+  windowStartDragging(caller: IpcCallerInfo): void;
+  windowMinimize(caller: IpcCallerInfo): void;
+  windowToggleMaximize(caller: IpcCallerInfo): boolean;
+  windowClose(caller: IpcCallerInfo): void;
+  windowOpenSession(caller: IpcCallerInfo, route: string, title: string | null): Promise<string>;
+  windowAllowForeground(): boolean;
+  windowSetTheme(caller: IpcCallerInfo, theme: WindowThemeSource): void;
+  windowChromeState(caller: IpcCallerInfo): { maximized: boolean; fullscreen: boolean };
+  showPageMenu(caller: IpcCallerInfo, x?: number, y?: number): void;
+  windowVisibilityGet(caller: IpcCallerInfo): { hidden: boolean; revision: number };
+  windowZoomGet(): { percent: number; ladder: readonly number[]; revision: number };
+  windowZoomStep(
+    caller: IpcCallerInfo,
+    delta: number,
+  ): Promise<{ percent: number; ladder: readonly number[]; revision: number }>;
+  windowZoomSet(
+    caller: IpcCallerInfo,
+    percent: number,
+  ): Promise<{ percent: number; ladder: readonly number[]; revision: number }>;
+  shortcutRecordingSet(caller: IpcCallerInfo, active: boolean): void;
+  resolveHostRouteDispatch(revision: number, accepted: boolean): void;
+  hostSwitchState(caller: IpcCallerInfo): unknown;
+  hostSwitchNavigate(
+    caller: IpcCallerInfo,
+    url: string,
+    homeName: string | null,
+    homePlatform: string | null,
+    homeNodeId?: string | null,
+  ): void;
+  hostSwitchReturnHome(): void;
+  startupDiagnosticReport(diagnostic: unknown): void;
+  memoryDiagnosticReport(caller: IpcCallerInfo, sample: unknown): void;
+  windowSetMemoryDraft(active: boolean): void;
+  notificationTakeClick(): unknown;
+  notificationGetState(): Promise<unknown>;
+  notificationRequestPermission(): Promise<unknown>;
+  notificationSetEnabled(enabled: boolean): Promise<boolean>;
+  notificationSetMode(mode: NotificationMode): Promise<NotificationMode>;
+  notificationSetBadgeCount(count: number): Promise<boolean>;
+  notificationSend(payload: NotificationSendPayload): Promise<boolean>;
+  notificationOpenSettings(): Promise<void>;
+  downloadStart(params: DownloadStartParams): Promise<void>;
+  downloadCancel(id: string): boolean;
+  downloadReveal(id: string): Promise<void>;
+  codexDesktopInstalled(): Promise<boolean>;
+  openCodexDesktop(): Promise<void>;
+  sidebarBrowserEnsure(
+    tabId: string,
+    bounds: SidebarBrowserBounds,
+    url: string | null,
+  ): Promise<void>;
+  sidebarBrowserNavigate(tabId: string, url: string): Promise<void>;
+  sidebarBrowserSetBounds(tabId: string, bounds: SidebarBrowserBounds): Promise<void>;
+  sidebarBrowserNavAction(tabId: string, action: SidebarBrowserNavAction): Promise<void>;
+  sidebarBrowserClose(tabId: string): Promise<void>;
+  sidebarBrowserImportListSources(): Promise<SidebarBrowserImportSourcesResult>;
+  sidebarBrowserImportListSites(
+    browserId: SidebarCookieBrowserId,
+    profileId: string,
+  ): Promise<SidebarBrowserImportSitesResult>;
+  sidebarBrowserImportRun(
+    browserId: SidebarCookieBrowserId,
+    profileId: string,
+    sites: readonly string[],
+  ): Promise<SidebarBrowserImportRunResult>;
+  sidebarBrowserImportCancel(): Promise<void>;
+  sidebarBrowserImportManage(
+    params: SidebarBrowserImportManageParams,
+  ): Promise<SidebarBrowserImportedSiteRecord[]>;
+  sidebarBrowserImportFindOffer(url: string): Promise<SidebarBrowserCookieOffer | null>;
+  listSystemFonts(): Promise<string[]>;
+}
+
+function asRecord(args: unknown): Record<string, unknown> {
+  return args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+}
+
+function parseSurface(raw: unknown): LaunchSurface {
+  if (raw === "native-shell" || raw === "codex-desktop") {
+    return raw;
+  }
+  throw new Error(`Unsupported launch surface: ${String(raw)}`);
+}
+
+function parseTheme(raw: unknown): WindowThemeSource {
+  if (raw === "light" || raw === "dark" || raw === "system") {
+    return raw;
+  }
+  throw new Error(`Unsupported window theme: ${String(raw)}`);
+}
+
+function parseNotificationMode(raw: unknown): NotificationMode {
+  if (raw === "banner" || raw === "badge" || raw === "both") {
+    return raw;
+  }
+  throw new Error(`Unsupported notification mode: ${String(raw)}`);
+}
+
+const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
+  "chrome",
+  "arc",
+  "edge",
+  "brave",
+  "firefox",
+  "safari",
+]);
+const MAX_COOKIE_PROFILE_ID_LEN = 256;
+const MAX_COOKIE_IMPORT_SITES = 200;
+const MAX_COOKIE_SITE_LEN = 255;
+const MAX_COOKIE_OFFER_URL_LEN = 16_384;
+
+function parseSidebarAction(raw: unknown): SidebarBrowserNavAction {
+  if (raw === "back" || raw === "forward" || raw === "reload") {
+    return raw;
+  }
+  throw new Error(`Unsupported sidebar browser action: ${String(raw)}`);
+}
+
+function parseCookieBrowserId(raw: unknown): SidebarCookieBrowserId {
+  if (typeof raw === "string" && COOKIE_BROWSER_IDS.has(raw as SidebarCookieBrowserId)) {
+    return raw as SidebarCookieBrowserId;
+  }
+  throw new Error(`Unsupported browser id: ${String(raw)}`);
+}
+
+function parseCookieProfileId(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid browser profile id");
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_COOKIE_PROFILE_ID_LEN ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    throw new Error("Invalid browser profile id");
+  }
+  return trimmed;
+}
+
+function parseCookieSite(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid site name");
+  }
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+  if (
+    normalized.length === 0 ||
+    normalized.length > MAX_COOKIE_SITE_LEN ||
+    normalized.includes("/") ||
+    normalized.includes("\\") ||
+    normalized.includes("..") ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u0020\u007f]/.test(normalized)
+  ) {
+    throw new Error("Invalid site name");
+  }
+  return normalized;
+}
+
+function parseCookieSites(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("sites must be an array");
+  }
+  const unique = new Set<string>();
+  for (const item of raw) {
+    if (unique.size >= MAX_COOKIE_IMPORT_SITES) {
+      break;
+    }
+    if (typeof item !== "string") {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    unique.add(parseCookieSite(trimmed));
+  }
+  return [...unique];
+}
+
+function parseCookieImportManage(args: Record<string, unknown>): SidebarBrowserImportManageParams {
+  if (args.action === "list") {
+    return { action: "list" };
+  }
+  if (args.action === "remove") {
+    return { action: "remove", site: parseCookieSite(args.site) };
+  }
+  throw new Error(`Unsupported cookie import manage action: ${String(args.action)}`);
+}
+
+function parseCookieOfferUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > MAX_COOKIE_OFFER_URL_LEN) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void {
+  const onPreloadBootstrap = (event: Electron.IpcMainEvent) => {
+    event.returnValue = handlers.getPreloadBootstrapConfig(event.sender.id);
+  };
+  ipcMain.on(IPC_PRELOAD_BOOTSTRAP, onPreloadBootstrap);
+
+  const dispatchCommand = async (
+    command: ShellIpcCommand,
+    event: IpcMainInvokeEvent,
+    rawArgs: unknown,
+  ): Promise<unknown> => {
+    const frameUrl = event.senderFrame?.url ?? event.sender.getURL();
+    const caller = handlers.resolveCaller(event.sender.id, frameUrl);
+    if (!caller) {
+      throw new Error("Desktop shell IPC is only available on managed CodexHost windows");
+    }
+    const auth = authorizeIpcCommand(command, frameUrl, caller.originContext);
+    if (!auth.ok) {
+      throw new Error(auth.error);
+    }
+
+    const args = asRecord(rawArgs);
+    switch (command) {
+      case "choose_surface":
+        return handlers.chooseSurface(parseSurface(args.surface), Boolean(args.remember));
+      case "retry":
+        return handlers.retry();
+      case "open_console":
+        return handlers.openConsole();
+      case "get_state":
+        return handlers.getState();
+      case "ensure_web_access":
+        return handlers.ensureWebAccess();
+      case "open_web_browser":
+        return handlers.openWebBrowser();
+      case "window_start_dragging":
+        return handlers.windowStartDragging(caller);
+      case "window_minimize":
+        return handlers.windowMinimize(caller);
+      case "window_toggle_maximize":
+        return handlers.windowToggleMaximize(caller);
+      case "window_close":
+        return handlers.windowClose(caller);
+      case "window_open_session":
+        return handlers.windowOpenSession(
+          caller,
+          String(args.route ?? ""),
+          typeof args.title === "string" ? args.title : null,
+        );
+      case "window_allow_foreground":
+        return handlers.windowAllowForeground();
+      case "window_set_theme":
+        return handlers.windowSetTheme(caller, parseTheme(args.theme));
+      case "window_chrome_state":
+        return handlers.windowChromeState(caller);
+      case "show_page_menu":
+        return handlers.showPageMenu(
+          caller,
+          typeof args.x === "number" ? args.x : undefined,
+          typeof args.y === "number" ? args.y : undefined,
+        );
+      case "window_visibility_get":
+        return handlers.windowVisibilityGet(caller);
+      case "window_zoom_get":
+        return handlers.windowZoomGet();
+      case "window_zoom_step":
+        return handlers.windowZoomStep(caller, Number(args.delta));
+      case "window_zoom_set":
+        return handlers.windowZoomSet(caller, Number(args.percent));
+      case "shortcut_recording_set":
+        return handlers.shortcutRecordingSet(caller, Boolean(args.active));
+      case "resolve_host_route_dispatch":
+        return handlers.resolveHostRouteDispatch(Number(args.revision), Boolean(args.accepted));
+      case "host_switch_state":
+        return handlers.hostSwitchState(caller);
+      case "host_switch_navigate":
+        return handlers.hostSwitchNavigate(
+          caller,
+          String(args.url ?? ""),
+          typeof args.homeName === "string" ? args.homeName : null,
+          typeof args.homePlatform === "string" ? args.homePlatform : null,
+          typeof args.homeNodeId === "string" ? args.homeNodeId : null,
+        );
+      case "host_switch_return_home":
+        return handlers.hostSwitchReturnHome();
+      case "startup_diagnostic_report":
+        return handlers.startupDiagnosticReport(args.diagnostic);
+      case "memory_diagnostic_report":
+        return handlers.memoryDiagnosticReport(caller, args.sample);
+      case "window_set_memory_draft":
+        return handlers.windowSetMemoryDraft(Boolean(args.active));
+      case "notification_take_click":
+        return handlers.notificationTakeClick();
+      case "notification_get_state":
+        return handlers.notificationGetState();
+      case "notification_request_permission":
+        return handlers.notificationRequestPermission();
+      case "notification_set_enabled":
+        return handlers.notificationSetEnabled(Boolean(args.enabled));
+      case "notification_set_mode":
+        return handlers.notificationSetMode(parseNotificationMode(args.mode));
+      case "notification_set_badge_count":
+        return handlers.notificationSetBadgeCount(Number(args.count));
+      case "notification_send":
+        return handlers.notificationSend(args.payload as NotificationSendPayload);
+      case "notification_open_settings":
+        return handlers.notificationOpenSettings();
+      case "download_start":
+        return handlers.downloadStart({
+          id: String(args.id ?? ""),
+          sessionId: String(args.sessionId ?? ""),
+          path: String(args.path ?? ""),
+          suggestedName: typeof args.suggestedName === "string" ? args.suggestedName : null,
+        });
+      case "download_cancel":
+        return handlers.downloadCancel(String(args.id ?? ""));
+      case "download_reveal":
+        return handlers.downloadReveal(String(args.id ?? ""));
+      case "codex_desktop_installed":
+        return handlers.codexDesktopInstalled();
+      case "open_codex_desktop":
+        return handlers.openCodexDesktop();
+      case "sidebar_browser_ensure":
+        return handlers.sidebarBrowserEnsure(
+          String(args.tabId ?? ""),
+          args.bounds as SidebarBrowserBounds,
+          typeof args.url === "string" ? args.url : null,
+        );
+      case "sidebar_browser_navigate":
+        return handlers.sidebarBrowserNavigate(String(args.tabId ?? ""), String(args.url ?? ""));
+      case "sidebar_browser_set_bounds":
+        return handlers.sidebarBrowserSetBounds(
+          String(args.tabId ?? ""),
+          args.bounds as SidebarBrowserBounds,
+        );
+      case "sidebar_browser_nav_action":
+        return handlers.sidebarBrowserNavAction(
+          String(args.tabId ?? ""),
+          parseSidebarAction(args.action),
+        );
+      case "sidebar_browser_close":
+        return handlers.sidebarBrowserClose(String(args.tabId ?? ""));
+      case "sidebar_browser_import_list_sources":
+        return handlers.sidebarBrowserImportListSources();
+      case "sidebar_browser_import_list_sites":
+        return handlers.sidebarBrowserImportListSites(
+          parseCookieBrowserId(args.browserId),
+          parseCookieProfileId(args.profileId),
+        );
+      case "sidebar_browser_import_run":
+        return handlers.sidebarBrowserImportRun(
+          parseCookieBrowserId(args.browserId),
+          parseCookieProfileId(args.profileId),
+          parseCookieSites(args.sites),
+        );
+      case "sidebar_browser_import_cancel":
+        return handlers.sidebarBrowserImportCancel();
+      case "sidebar_browser_import_manage":
+        return handlers.sidebarBrowserImportManage(parseCookieImportManage(args));
+      case "sidebar_browser_import_find_offer": {
+        const url = parseCookieOfferUrl(args.url);
+        return url === null ? null : handlers.sidebarBrowserImportFindOffer(url);
+      }
+      case "list_system_fonts":
+        return handlers.listSystemFonts();
+    }
+  };
+
+  for (const command of SHELL_IPC_COMMANDS) {
+    ipcMain.handle(`${IPC_CMD_PREFIX}${command}`, (event, rawArgs) =>
+      dispatchCommand(command, event, rawArgs),
+    );
+  }
+
+  return () => {
+    ipcMain.removeListener(IPC_PRELOAD_BOOTSTRAP, onPreloadBootstrap);
+    for (const command of SHELL_IPC_COMMANDS) {
+      ipcMain.removeHandler(`${IPC_CMD_PREFIX}${command}`);
+    }
+  };
+}

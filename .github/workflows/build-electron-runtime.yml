@@ -1,0 +1,509 @@
+name: Build Electron Runtime Skeletons
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_version:
+        description: "Override runtimeVersion (defaults to scripts/release/electron-runtime-config.json)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Build and verify skeletons without publishing to GitHub/R2/CNB"
+        required: false
+        default: false
+        type: boolean
+      skip_notarize:
+        description: "Skip Apple notarization on macOS (allowed only when dry_run is true)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-electron-runtime-${{ inputs.runtime_version || 'configured' }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve Electron runtime metadata
+    runs-on: ubuntu-22.04
+    outputs:
+      runtime_version: ${{ steps.meta.outputs.runtime_version }}
+      electron_version: ${{ steps.meta.outputs.electron_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Resolve runtime version
+        id: meta
+        env:
+          INPUT_RUNTIME_VERSION: ${{ inputs.runtime_version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("scripts/release/electron-runtime-config.json", "utf8"));
+            const runtimeVersion = (process.env.INPUT_RUNTIME_VERSION || cfg.runtimeVersion).trim();
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$/.test(runtimeVersion)) {
+              throw new Error(`Invalid runtime_version: ${runtimeVersion}`);
+            }
+            const prefix = cfg.releaseTagPrefix || "electron-runtime-v";
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `runtime_version=${runtimeVersion}\n`);
+            fs.appendFileSync(out, `electron_version=${cfg.electronVersion}\n`);
+            fs.appendFileSync(out, `release_tag=${prefix}${runtimeVersion}\n`);
+          '
+
+      - name: Enforce formal release signing policy and immutable release tag
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          RUNTIME_VERSION: ${{ steps.meta.outputs.runtime_version }}
+          SKIP_NOTARIZE: ${{ inputs.skip_notarize }}
+          WORKFLOW_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$WORKFLOW_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "error: formal Electron runtime releases (dry_run=false) must run from the default branch (refs/heads/${DEFAULT_BRANCH}); got ${WORKFLOW_REF}." >&2
+            exit 1
+          fi
+          if [[ ! "$RUNTIME_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+            echo "error: invalid runtime_version '${RUNTIME_VERSION}'." >&2
+            exit 1
+          fi
+          if [[ "$SKIP_NOTARIZE" == "true" ]]; then
+            echo "error: skip_notarize=true is only allowed when dry_run=true; formal macOS skeleton releases require Apple notarization." >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "error: release tag '${RELEASE_TAG}' already exists. Published Electron runtime skeletons are immutable (R2 uses 1-year immutable caching and published npm manifests pin SHA-256). Increment runtimeVersion revision (for example, -2) instead of overwriting." >&2
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [resolve]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-15
+          - target: darwin-x64
+            runner: macos-15
+          - target: win32-x64
+            runner: windows-latest
+          - target: win32-arm64
+            runner: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Install desktop-shell JS build tools and packaging helpers
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm --prefix apps/desktop-shell ci --prefer-offline
+          npm --prefix apps/desktop-shell install --no-save --no-package-lock @electron/fuses@2.1.3 rcedit@5.0.2
+
+      - name: Build desktop-shell bootstrap
+        run: node apps/desktop-shell/scripts/build.mjs --js-only
+
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SKIP_NOTARIZE: ${{ inputs.skip_notarize }}
+          WORKFLOW_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" != "true" && "$WORKFLOW_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "error: formal macOS signing requires the default branch (refs/heads/${DEFAULT_BRANCH}); got ${WORKFLOW_REF}." >&2
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != "true" && "$SKIP_NOTARIZE" == "true" ]]; then
+            echo "error: skip_notarize=true is forbidden for formal Electron runtime releases (dry_run=false)." >&2
+            exit 1
+          fi
+          required=(
+            MACOS_SIGN_P12_BASE64 MACOS_SIGN_P12_PASSWORD
+            APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID
+          )
+          missing=()
+          for name in "${required[@]}"; do
+            [[ -z "${!name}" ]] && missing+=("$name")
+          done
+          if [[ "${#missing[@]}" -gt 0 ]]; then
+            if [[ "$DRY_RUN" == "true" && "${#missing[@]}" -eq "${#required[@]}" ]]; then
+              echo "dry_run=true with no Apple credentials configured; falling back to ad-hoc macOS signing."
+              echo "CODEXHOST_MACOS_SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "error: missing Apple signing/notarization secrets: ${missing[*]} (ad-hoc fallback is permitted only when dry_run=true)" >&2
+            exit 1
+          fi
+
+          KC_PATH="${RUNNER_TEMP}/codexhost-runtime-signing.keychain-db"
+          P12_PATH="${RUNNER_TEMP}/codexhost-runtime-signing.p12"
+          KC_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::${KC_PASS}"
+          echo "CODEXHOST_MACOS_KEYCHAIN_PATH=${KC_PATH}" >> "$GITHUB_ENV"
+
+          install -m 0600 /dev/null "$P12_PATH"
+          printf '%s' "$MACOS_SIGN_P12_BASE64" | base64 --decode > "$P12_PATH"
+
+          CA_PEM="${RUNNER_TEMP}/codexhost-runtime-signing-ca.pem"
+          if ! openssl pkcs12 -legacy -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null; then
+            openssl pkcs12 -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null || true
+          fi
+          if [[ -s "$CA_PEM" ]] && grep -Fq "BEGIN CERTIFICATE" "$CA_PEM"; then
+            CA_SPLIT_DIR="${RUNNER_TEMP}/codexhost-runtime-signing-ca-certs"
+            rm -rf "$CA_SPLIT_DIR"
+            mkdir -p "$CA_SPLIT_DIR"
+            awk -v dir="$CA_SPLIT_DIR" '/-----BEGIN CERTIFICATE-----/{n++; out=sprintf("%s/ca-%02d.pem", dir, n)} out{print > out} /-----END CERTIFICATE-----/{if (out) close(out); out=""}' "$CA_PEM"
+            for cert_file in "$CA_SPLIT_DIR"/ca-*.pem; do
+              [[ -s "$cert_file" ]] || continue
+              if ! add_err="$(sudo security add-certificates -k /Library/Keychains/System.keychain "$cert_file" 2>&1)"; then
+                if [[ "$add_err" == *"already in"* ]]; then
+                  echo "Skipping intermediate CA already present in System.keychain: $(basename "$cert_file")"
+                else
+                  echo "$add_err" >&2
+                  rm -rf "$CA_SPLIT_DIR" "$CA_PEM"
+                  exit 1
+                fi
+              fi
+            done
+            rm -rf "$CA_SPLIT_DIR"
+          fi
+          rm -f "$CA_PEM"
+
+          security create-keychain -p "$KC_PASS" "$KC_PATH"
+          security set-keychain-settings -lut 21600 "$KC_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+          security import "$P12_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security -f pkcs12 -k "$KC_PATH"
+          rm -f "$P12_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            cleaned="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+            [[ -n "$cleaned" ]] && EXISTING_KEYCHAINS+=("$cleaned")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KC_PATH" "${EXISTING_KEYCHAINS[@]}"
+
+          IDENTITY_SHA1="$(security find-identity -v -p codesigning "$KC_PATH" | awk '/Developer ID Application:/ { print $2; exit }')"
+          if [[ ! "$IDENTITY_SHA1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+            echo "error: no valid 'Developer ID Application' identity found" >&2
+            exit 1
+          fi
+          echo "CODEXHOST_MACOS_SIGN_IDENTITY=${IDENTITY_SHA1}" >> "$GITHUB_ENV"
+
+      # Windows skeletons modify PE resources (rcedit) and Electron Fuses (@electron/fuses).
+      # This repository currently has no Windows Authenticode certificate configured; Windows
+      # skeletons are verified via SHA-256 manifests until Authenticode signing secrets are added
+      # (when configured, Authenticode signing and signtool verify run after fuses and before zipping).
+      - name: Build Electron runtime skeleton
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version }}
+          CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID: ${{ !inputs.dry_run && runner.os == 'macOS' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUNTIME_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+            echo "error: invalid runtime_version '${RUNTIME_VERSION}'." >&2
+            exit 1
+          fi
+          node scripts/release/build-electron-runtime.mjs \
+            --target "$TARGET" \
+            --runtime-version "$RUNTIME_VERSION" \
+            --output-dir "build/electron-runtime/${TARGET}"
+
+      - name: Notarize, staple, and assess macOS skeleton bundle
+        if: >-
+          runner.os == 'macOS' &&
+          (!inputs.dry_run || (
+            !inputs.skip_notarize &&
+            env.CODEXHOST_MACOS_SIGN_IDENTITY != '' &&
+            env.CODEXHOST_MACOS_SIGN_IDENTITY != '-'
+          ))
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SKIP_NOTARIZE: ${{ inputs.skip_notarize }}
+          RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version }}
+          TARGET: ${{ matrix.target }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" != "true" ]]; then
+            if [[ "$SKIP_NOTARIZE" == "true" ]]; then
+              echo "error: skip_notarize=true is forbidden for formal releases." >&2
+              exit 1
+            fi
+            if [[ -z "${CODEXHOST_MACOS_SIGN_IDENTITY:-}" || "${CODEXHOST_MACOS_SIGN_IDENTITY}" == "-" ]]; then
+              echo "error: formal macOS skeleton releases require a Developer ID signing identity (ad-hoc '-' is forbidden)." >&2
+              exit 1
+            fi
+            if [[ -z "$APPLE_API_KEY_P8_BASE64" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER_ID" ]]; then
+              echo "error: Apple notarization credentials are required for formal macOS skeleton releases." >&2
+              exit 1
+            fi
+          fi
+          OUT_DIR="build/electron-runtime/${TARGET}"
+          ASSET_NAME="codexhost-electron-runtime-${RUNTIME_VERSION}-${TARGET}.tar.gz"
+          ARCHIVE_PATH="${OUT_DIR}/${ASSET_NAME}"
+          WORK_DIR="${RUNNER_TEMP}/notarize-${TARGET}"
+          KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+          NOTARY_OUTPUT="${RUNNER_TEMP}/notarytool-runtime.json"
+          trap 'rm -rf "$WORK_DIR" "$KEY_PATH" "$NOTARY_OUTPUT"' EXIT
+
+          mkdir -p "$WORK_DIR"
+          /usr/bin/tar -xzf "$ARCHIVE_PATH" -C "$WORK_DIR"
+          APP_BUNDLE="${WORK_DIR}/CodexHost.app"
+          NOTARY_ZIP="${WORK_DIR}/CodexHost-notarize.zip"
+          /usr/bin/ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
+
+          install -m 0600 /dev/null "$KEY_PATH"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+
+          set +e
+          xcrun notarytool submit "$NOTARY_ZIP" \
+            --key "$KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait \
+            --timeout 30m \
+            --output-format json > "$NOTARY_OUTPUT"
+          NOTARY_EXIT=$?
+          set -e
+
+          cat "$NOTARY_OUTPUT"
+          NOTARY_STATUS="$(node -e '
+            const fs = require("node:fs");
+            try {
+              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(typeof data.status === "string" ? data.status : "");
+            } catch {}
+          ' "$NOTARY_OUTPUT")"
+          NOTARY_ID="$(node -e '
+            const fs = require("node:fs");
+            try {
+              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(typeof data.id === "string" ? data.id : "");
+            } catch {}
+          ' "$NOTARY_OUTPUT")"
+
+          if [[ "$NOTARY_EXIT" -ne 0 || "$NOTARY_STATUS" != "Accepted" ]]; then
+            echo "error: Apple notarization failed (exit=${NOTARY_EXIT}, status=${NOTARY_STATUS:-unknown}, id=${NOTARY_ID:-none})" >&2
+            if [[ -n "$NOTARY_ID" ]]; then
+              xcrun notarytool log "$NOTARY_ID" \
+                --key "$KEY_PATH" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER_ID" >&2 || true
+            fi
+            exit 1
+          fi
+
+          xcrun stapler staple "$APP_BUNDLE"
+          xcrun stapler validate "$APP_BUNDLE"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+          /usr/sbin/spctl --assess --type exec -vv "$APP_BUNDLE"
+
+          COPYFILE_DISABLE=1 /usr/bin/tar -czf "$ARCHIVE_PATH" -C "$WORK_DIR" CodexHost.app
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const archive = process.argv[1];
+            const manifestPath = process.argv[2];
+            const sumsPath = process.argv[3];
+            const assetName = process.argv[4];
+            const bytes = fs.readFileSync(archive);
+            const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+            manifest.size = bytes.length;
+            manifest.sha256 = sha256;
+            fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+            fs.writeFileSync(sumsPath, `${sha256}  ${assetName}\n`);
+          ' "$ARCHIVE_PATH" "${OUT_DIR}/desktop-shell-runtime-${TARGET}.json" "${OUT_DIR}/SHA256SUMS" "$ASSET_NAME"
+
+      - name: Upload runtime skeleton artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: electron-runtime-${{ matrix.target }}
+          path: build/electron-runtime/${{ matrix.target }}/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Clean up macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          set +e
+          if [[ -n "${CODEXHOST_MACOS_KEYCHAIN_PATH:-}" && -f "${CODEXHOST_MACOS_KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${CODEXHOST_MACOS_KEYCHAIN_PATH}" || true
+          fi
+          rm -f "${RUNNER_TEMP}/codexhost-runtime-signing.p12" "${RUNNER_TEMP}/AuthKey.p8"
+
+  publish:
+    name: Publish Electron runtime skeletons
+    if: ${{ !inputs.dry_run && !inputs.skip_notarize && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    needs: [resolve, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Download runtime skeleton artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: electron-runtime-*
+          path: dist-runtime
+          merge-multiple: true
+
+      - name: Consolidate SHA256SUMS and publish immutable GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version }}
+          ELECTRON_VERSION: ${{ needs.resolve.outputs.electron_version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "error: release tag '${RELEASE_TAG}' already exists; overwriting published Electron runtime skeletons is forbidden. Increment runtimeVersion (for example, -2)." >&2
+            exit 1
+          fi
+
+          mkdir -p publish-assets
+          cp dist-runtime/codexhost-electron-runtime-* publish-assets/
+          cp dist-runtime/desktop-shell-runtime-*.json publish-assets/
+          (cd publish-assets && sha256sum codexhost-electron-runtime-* > SHA256SUMS)
+
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import {
+              SUPPORTED_ELECTRON_RUNTIME_TARGETS,
+              formatElectronRuntimeConfigPinSnippet,
+              verifyBuiltElectronRuntimeArchive,
+            } from "./scripts/release/electron-runtime.mjs";
+
+            const manifests = [];
+            for (const target of SUPPORTED_ELECTRON_RUNTIME_TARGETS) {
+              const manifestPath = path.join("publish-assets", `desktop-shell-runtime-${target}.json`);
+              const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+              const archivePath = path.join("publish-assets", raw.assetName);
+              const verified = await verifyBuiltElectronRuntimeArchive({
+                manifestPath,
+                archivePath,
+                targetOrKey: target,
+                expectedRuntimeVersion: process.env.RUNTIME_VERSION,
+                expectedElectronVersion: process.env.ELECTRON_VERSION,
+              });
+              manifests.push(verified.manifest);
+            }
+            const snippet = formatElectronRuntimeConfigPinSnippet(manifests);
+            console.log("=== scripts/release/electron-runtime-config.json pin snippet ===");
+            process.stdout.write(snippet);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                `### Pin snippet for \`scripts/release/electron-runtime-config.json\`\n\n\`\`\`json\n${snippet}\`\`\`\n`,
+              );
+            }
+          '
+
+          gh release create "$RELEASE_TAG" publish-assets/* \
+            --repo "${{ github.repository }}" \
+            --title "CodexHost Electron Runtime ${RUNTIME_VERSION} (Electron ${ELECTRON_VERSION})" \
+            --notes "Prebuilt and hardened Electron ${ELECTRON_VERSION} runtime skeletons for CodexHost desktop shell (${RUNTIME_VERSION}). macOS skeletons are Apple Developer ID deep-signed, notarized, and stapled; Windows skeletons are verified via SHA-256 manifests (Authenticode signing not yet configured)." \
+            --latest=false
+
+      - name: Sync Electron runtime skeletons to Cloudflare R2
+        continue-on-error: true
+        env:
+          RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          set -euo pipefail
+          if [[ -z "$R2_ENDPOINT" || -z "$R2_BUCKET" || -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "R2 credentials not configured; skipping R2 runtime sync."
+            exit 0
+          fi
+          for file in publish-assets/*; do
+            name="$(basename "$file")"
+            content_type="application/octet-stream"
+            if [[ "$name" == *.json ]]; then
+              content_type="application/json; charset=utf-8"
+            elif [[ "$name" == "SHA256SUMS" ]]; then
+              content_type="text/plain; charset=utf-8"
+            fi
+            aws s3 cp "$file" "s3://${R2_BUCKET}/releases/electron-runtime/${RUNTIME_VERSION}/${name}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --content-type "$content_type" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+      - name: Sync Electron runtime skeletons to CNB
+        continue-on-error: true
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO_SLUG: ${{ secrets.CNB_REPO_SLUG || vars.CNB_REPO_SLUG }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version }}
+          ELECTRON_VERSION: ${{ needs.resolve.outputs.electron_version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CNB_TOKEN" || -z "$CNB_REPO_SLUG" ]]; then
+            echo "CNB credentials not configured; skipping CNB runtime sync."
+            exit 0
+          fi
+          node scripts/release/sync-cnb.mjs \
+            --dir publish-assets \
+            --tag "$RELEASE_TAG" \
+            --name "CodexHost Electron Runtime ${RUNTIME_VERSION}" \
+            --body "Prebuilt Electron ${ELECTRON_VERSION} runtime skeletons (${RUNTIME_VERSION})." \
+            --make-latest false

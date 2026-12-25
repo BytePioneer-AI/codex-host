@@ -83,12 +83,16 @@ pub use process_identity::{
     observe_process_identity, process_identity, process_instance,
 };
 mod desktop_shell_runtime;
+mod process_supervision;
+mod process_termination;
+mod process_tree;
+mod system_fonts;
 pub use desktop_shell_runtime::{
     DesktopShellRuntimeManifest, RUNTIME_CACHE_DIR_ENV, RUNTIME_INSTALL_LOCK_FILE,
     RUNTIME_MANIFEST_RELATIVE, RUNTIME_READY_FILE, current_runtime_target, runtime_cache_root,
 };
-mod process_supervision;
-mod process_termination;
+pub use process_tree::{process_tree, terminate_process_tree};
+pub use system_fonts::{list_system_font_families, normalize_font_families};
 mod proxy_environment;
 #[cfg(target_os = "macos")]
 mod system_proxy;

@@ -152,6 +152,7 @@ export interface MobileNotificationsBridge {
   onRegistrationChange(listener: (payload: ApnsRegistrationSyncPayload) => void): () => void;
   onTestRequest(listener: (req: { deviceId: string }) => void): () => void;
   reportTestResult(result: { ok: boolean; sent: number; reason?: string }): void;
+  reportRegistrationSync?(result: { ok: boolean; reason?: string }): void;
   onNotificationClick(
     listener: (payload: { sessionId?: string; roomId?: string }) => void,
   ): () => void;

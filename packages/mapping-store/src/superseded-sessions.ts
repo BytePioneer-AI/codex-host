@@ -47,6 +47,32 @@ export function supersededSessionSourceKey(session: StoredSupersededSessionV1): 
   return nativeSessionSourceKey(session);
 }
 
+export function matchesSupersededSession(
+  session: StoredSupersededSessionV1,
+  ref: { harnessId: string; sourceKey?: string | undefined },
+  nativeSessionId: string,
+): boolean {
+  return (
+    session.harnessId === ref.harnessId &&
+    session.nativeSessionId === nativeSessionId &&
+    supersededSessionSourceKey(session) === nativeSessionSourceKey(ref)
+  );
+}
+
+export function listSupersededNativeSessionIds(
+  sessions: readonly StoredSupersededSessionV1[],
+  harnessId: string,
+  sourceKey?: string,
+): string[] {
+  return sessions
+    .filter(
+      (session) =>
+        session.harnessId === harnessId &&
+        (sourceKey === undefined || supersededSessionSourceKey(session) === sourceKey),
+    )
+    .map(({ nativeSessionId }) => nativeSessionId);
+}
+
 const storedSupersededSessionsFileV1Schema = z
   .object({
     formatVersion: z.literal(1),

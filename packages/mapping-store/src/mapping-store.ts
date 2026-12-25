@@ -91,9 +91,9 @@ import {
   type StoredThreadHandoffV1,
 } from "./thread-handoffs.js";
 import {
+  listSupersededNativeSessionIds,
+  matchesSupersededSession,
   readSupersededSessionsFile,
-  nativeSessionSourceKey,
-  supersededSessionSourceKey,
   writeSupersededSessionsFile,
   type StoredSupersededSessionV1,
 } from "./superseded-sessions.js";
@@ -2233,17 +2233,7 @@ export class MappingStore {
   /** Native Sessions that an existing or former Thread of this Harness moved on from. */
   supersededNativeSessionIds(harnessId: HarnessId, sourceKey?: string): string[] {
     this.#requireInitialized();
-    return this.#supersededSessions
-      .filter(
-        (session) =>
-          session.harnessId === harnessId &&
-          (sourceKey === undefined ||
-            session.sourceKey === sourceKey ||
-            (session.sourceKey === undefined &&
-              harnessId === "antigravity" &&
-              sourceKey === "antigravity-cli")),
-      )
-      .map(({ nativeSessionId }) => nativeSessionId);
+    return listSupersededNativeSessionIds(this.#supersededSessions, harnessId, sourceKey);
   }
 
   /**
@@ -2256,11 +2246,8 @@ export class MappingStore {
   ): Promise<void> {
     const current = replaced.nativeSessionRef?.nativeSessionId;
     if (!current || current === previous.nativeSessionId) return;
-    const previousSourceKey = nativeSessionSourceKey(previous);
     const same = (session: StoredSupersededSessionV1, nativeSessionId: string) =>
-      session.harnessId === previous.harnessId &&
-      session.nativeSessionId === nativeSessionId &&
-      supersededSessionSourceKey(session) === previousSourceKey;
+      matchesSupersededSession(session, previous, nativeSessionId);
     await this.#enqueue(async () => {
       this.#supersededSessions = await writeSupersededSessionsFile(this.#supersededSessionsPath, [
         // A Session a Thread returned to is current again, and a repeated entry moves to the end.

@@ -390,6 +390,29 @@ function installFakeBrowser(): void {
   );
 }
 
+function scanComposer(): void {
+  testState.notifyMutations?.([
+    {
+      type: "attributes",
+      target: testState.sendButton,
+      addedNodes: [],
+      removedNodes: [],
+    } as unknown as MutationRecord,
+  ]);
+  for (const callback of testState.animationFrames.splice(0)) callback(performance.now());
+}
+
+// Keep the DOM node connected while React temporarily publishes a tree without its Fiber.
+function unpublishEditor(): () => void {
+  const root = { stateNode: { current: null as unknown }, child: null as unknown };
+  root.stateNode.current = root;
+  const editor = { return: root, memoizedProps: { isOrbit: false } };
+  Object.assign(testState.editor, { __reactFiber$editor: editor });
+  return () => {
+    root.child = editor;
+  };
+}
+
 afterEach(() => {
   const api = (
     globalThis.window as unknown as {
@@ -1459,6 +1482,17 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         accountCredits = { ...quota, creditBalance: { balance: 12 } };
         await push("thread-a");
         expect(testState.renderedCredits).toEqual(accountCredits);
+
+        const restore = unpublishEditor();
+        const previous = accountCredits;
+        accountCredits = { ...quota, usedPercent: 40 };
+        await push("thread-a");
+        accountCredits = undefined;
+        await push("thread-a");
+        expect(testState.renderedCredits).toEqual(previous);
+        restore();
+        scanComposer();
+        expect(testState.renderedCredits).toBeNull();
       } finally {
         probe.dispose();
       }
@@ -2870,7 +2904,7 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     });
   }
 
-  it("reads credits after a Role draft transfers even when ownership inspection fails", async () => {
+  it.each([false, true])("reads Role draft quota on owner error (recovery %s)", async (recover) => {
     const role = {
       slug: "reviewer",
       name: "Reviewer",
@@ -2908,15 +2942,15 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     testState.documentListeners.get("click")!(event);
     expect(event.defaultPrevented).toBe(false);
     testState.modelTarget = ["conversation", "created"];
-    testState.notifyMutations?.([
-      {
-        type: "attributes",
-        target: testState.sendButton,
-        addedNodes: [],
-        removedNodes: [],
-      } as unknown as MutationRecord,
-    ]);
-    for (const callback of testState.animationFrames.splice(0)) callback(performance.now());
+    scanComposer();
+    if (recover) {
+      // The first inspection settles while the same editor is absent from the published tree.
+      const restore = unpublishEditor();
+      await Promise.resolve();
+      scanComposer();
+      restore();
+      scanComposer();
+    }
     await vi.waitFor(() => expect(testState.renderedCredits).toEqual(credits));
   });
 

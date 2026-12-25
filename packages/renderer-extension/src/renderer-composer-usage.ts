@@ -28,6 +28,12 @@ export interface ComposerUsage {
   accountBalance: AccountBalanceSnapshot | null;
 }
 
+export function clearComposerUsage(current: ComposerUsage): void {
+  current.usage = null;
+  current.accountCredits = null;
+  current.accountBalance = null;
+}
+
 export function updateComposerUsage(
   current: ComposerUsage,
   result: ThreadUsageInspection,

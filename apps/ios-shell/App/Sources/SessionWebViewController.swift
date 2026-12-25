@@ -65,6 +65,10 @@ final class SessionWebViewController: UIViewController {
     private var connectTask: Task<Void, Never>?
     private var fallbackPillTask: Task<Void, Never>?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var pendingRelayEvents: [String] = []
+    private var pendingRelayEventsBytes = 0
+    private weak var pendingRelayEventsWebView: WKWebView?
+    private var relayEventFlushScheduled = false
 
     private var isOnline = true
     private var bridgeMounted = false
@@ -655,11 +659,14 @@ final class SessionWebViewController: UIViewController {
                 stagedAttemptId: activeStaged?.attemptId
             )
             if enableRelayTransport {
+                // GCD keeps the transport's serial order on the way to the main queue (separate
+                // Tasks do not promise FIFO), so a close can never overtake its last message.
                 self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
-                    Task { @MainActor [weak self, weak webView] in
-                        guard let self, let webView, self.webView === webView else { return }
-                        let script = NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: payloadJSON)
-                        webView.evaluateJavaScript(script, completionHandler: nil)
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self, let webView, self.webView === webView else { return }
+                            self.enqueueRelayEvent(payloadJSON, for: webView)
+                        }
                     }
                 }
             }
@@ -751,6 +758,7 @@ final class SessionWebViewController: UIViewController {
     private func teardownWebView() {
         voiceRecorder.cancelImmediately()
         hideHeaderChromeImmediately()
+        clearPendingRelayEvents()
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
@@ -876,6 +884,52 @@ final class SessionWebViewController: UIViewController {
         useLightSystemBars = theme.lightSystemBars
         setNeedsStatusBarAppearanceUpdate()
         onThemeChange?(theme)
+    }
+
+    /// Coalesces relay events that land in the same main-queue turn into one `evaluateJavaScript`;
+    /// streaming replies arrive as many small frames, and each call is a WebContent round trip.
+    /// Large frames (snapshots, file reads) still go one per call, so a single evaluation never
+    /// has to carry several of them; the caps only bound how much small traffic is merged.
+    private static let relayBatchMaxBytes = 256 * 1024
+    private static let relayBatchMaxEvents = 64
+
+    private func enqueueRelayEvent(_ payloadJSON: String, for webView: WKWebView) {
+        if pendingRelayEventsWebView !== webView {
+            clearPendingRelayEvents()
+            pendingRelayEventsWebView = webView
+        }
+        let size = payloadJSON.utf8.count
+        if !pendingRelayEvents.isEmpty,
+           pendingRelayEventsBytes + size > Self.relayBatchMaxBytes
+            || pendingRelayEvents.count >= Self.relayBatchMaxEvents {
+            flushRelayEvents()
+            pendingRelayEventsWebView = webView
+        }
+        pendingRelayEvents.append(payloadJSON)
+        pendingRelayEventsBytes += size
+        guard !relayEventFlushScheduled else { return }
+        relayEventFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.flushRelayEvents()
+        }
+    }
+
+    private func clearPendingRelayEvents() {
+        pendingRelayEvents.removeAll()
+        pendingRelayEventsBytes = 0
+        pendingRelayEventsWebView = nil
+    }
+
+    private func flushRelayEvents() {
+        relayEventFlushScheduled = false
+        let events = pendingRelayEvents
+        let target = pendingRelayEventsWebView
+        clearPendingRelayEvents()
+        guard !events.isEmpty, let target, webView === target else { return }
+        let script = events.count == 1
+            ? NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: events[0])
+            : NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: events)
+        target.evaluateJavaScript(script, completionHandler: nil)
     }
 
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
@@ -1331,24 +1385,24 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 applyHeaderChromeState(state)
             }
         case "relayFetchJson":
-            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
             let timeoutMs = (body["timeoutMs"] as? NSNumber)?.intValue
             let headers = body["headers"] as? [String: String]
             relayTransport?.handleFetchJson(id: id, url: url, pin: pin, timeoutMs: timeoutMs, headers: headers)
         case "relayWsOpen":
-            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
             let protocols = body["protocols"] as? [String]
             relayTransport?.handleWebSocketOpen(id: id, url: url, pin: pin, protocols: protocols)
         case "relayWsSendText":
-            guard let id = body["id"] as? String, let data = body["data"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let data = body["data"] as? String else { return }
             relayTransport?.handleWebSocketSendText(id: id, data: data)
         case "relayWsSendBinary":
-            guard let id = body["id"] as? String, let base64Data = body["base64Data"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let base64Data = body["base64Data"] as? String else { return }
             relayTransport?.handleWebSocketSendBinary(id: id, base64Data: base64Data)
         case "relayWsClose":
-            guard let id = body["id"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body) else { return }
             let code = (body["code"] as? NSNumber)?.intValue
             let reason = body["reason"] as? String
             relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)
@@ -1514,6 +1568,9 @@ extension SessionWebViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if self.webView === webView {
+            clearPendingRelayEvents()
+        }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
             return

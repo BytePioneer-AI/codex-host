@@ -14,15 +14,27 @@ final class NativeRelayTransport: @unchecked Sendable {
     private static let maxWebSocketMessageBytes = 16 * 1024 * 1024
     private static let maxRawHttpResponseBytes = RelayHTTPResponseParser.maxBodyBytes + RelayHTTPResponseParser.maxHeaderBytes
 
+    struct SessionID: Hashable, Sendable {
+        let docId: String
+        let requestId: String
+
+        init?(_ body: [String: Any]) {
+            guard let docId = body["docId"] as? String, !docId.isEmpty,
+                  let requestId = body["id"] as? String, !requestId.isEmpty else { return nil }
+            self.docId = docId
+            self.requestId = requestId
+        }
+    }
+
     private final class FetchSession {
-        let id: String
+        let id: SessionID
         let request: AuthorizedRelayFetch
         let connection: NWConnection
         var timeoutItem: DispatchWorkItem?
         var buffer = Data()
         var finished = false
 
-        init(id: String, request: AuthorizedRelayFetch, connection: NWConnection) {
+        init(id: SessionID, request: AuthorizedRelayFetch, connection: NWConnection) {
             self.id = id
             self.request = request
             self.connection = connection
@@ -30,12 +42,12 @@ final class NativeRelayTransport: @unchecked Sendable {
     }
 
     private final class WebSocketSession {
-        let id: String
+        let id: SessionID
         let connection: NWConnection
         var opened = false
         var closed = false
 
-        init(id: String, connection: NWConnection) {
+        init(id: SessionID, connection: NWConnection) {
             self.id = id
             self.connection = connection
         }
@@ -45,8 +57,8 @@ final class NativeRelayTransport: @unchecked Sendable {
     private var policy: RelayTransportPolicy
     private let emitEventJSON: @Sendable (String) -> Void
 
-    private var fetchSessions: [String: FetchSession] = [:]
-    private var webSocketSessions: [String: WebSocketSession] = [:]
+    private var fetchSessions: [SessionID: FetchSession] = [:]
+    private var webSocketSessions: [SessionID: WebSocketSession] = [:]
     private var invalidated = false
 
     init(
@@ -64,7 +76,7 @@ final class NativeRelayTransport: @unchecked Sendable {
     }
 
     func handleFetchJson(
-        id: String,
+        id: SessionID,
         url: String,
         pin: String?,
         timeoutMs: Int?,
@@ -86,7 +98,7 @@ final class NativeRelayTransport: @unchecked Sendable {
     }
 
     func handleWebSocketOpen(
-        id: String,
+        id: SessionID,
         url: String,
         pin: String?,
         protocols: [String]?
@@ -103,7 +115,7 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
     }
 
-    func handleWebSocketSendText(id: String, data: String) {
+    func handleWebSocketSendText(id: SessionID, data: String) {
         queue.async { [weak self] in
             guard let self, !self.invalidated, let session = self.webSocketSessions[id], !session.closed else {
                 return
@@ -122,7 +134,7 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
     }
 
-    func handleWebSocketSendBinary(id: String, base64Data: String) {
+    func handleWebSocketSendBinary(id: SessionID, base64Data: String) {
         queue.async { [weak self] in
             guard let self, !self.invalidated, let session = self.webSocketSessions[id], !session.closed else {
                 return
@@ -145,7 +157,7 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
     }
 
-    func handleWebSocketClose(id: String, code: Int?, reason: String?) {
+    func handleWebSocketClose(id: SessionID, code: Int?, reason: String?) {
         queue.async { [weak self] in
             guard let self, !self.invalidated, let session = self.webSocketSessions[id], !session.closed else {
                 return
@@ -214,7 +226,7 @@ final class NativeRelayTransport: @unchecked Sendable {
 
     // MARK: - Fetch Implementation (Network.framework HTTP/1.1 over TLS)
 
-    private func startFetch(id: String, request: AuthorizedRelayFetch, timeoutMs: Int) {
+    private func startFetch(id: SessionID, request: AuthorizedRelayFetch, timeoutMs: Int) {
         guard let port = NWEndpoint.Port(rawValue: UInt16(request.origin.port)) else {
             emitFetchReject(id: id, message: "invalid_port")
             return
@@ -330,7 +342,7 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
     }
 
-    private func finishFetchWithResponse(id: String, response: RelayHTTPResponse) {
+    private func finishFetchWithResponse(id: SessionID, response: RelayHTTPResponse) {
         guard let session = fetchSessions.removeValue(forKey: id), !session.finished else { return }
         session.finished = true
         session.timeoutItem?.cancel()
@@ -340,15 +352,14 @@ final class NativeRelayTransport: @unchecked Sendable {
             _ = policy.ingestCatalog(bodyText: response.bodyText)
         }
 
-        emitJSON([
+        emitJSON(id, [
             "type": "fetchResolve",
-            "id": id,
             "status": response.status,
             "bodyText": response.bodyText,
         ])
     }
 
-    private func finishFetchWithError(id: String, message: String) {
+    private func finishFetchWithError(id: SessionID, message: String) {
         guard let session = fetchSessions.removeValue(forKey: id), !session.finished else { return }
         session.finished = true
         session.timeoutItem?.cancel()
@@ -358,7 +369,7 @@ final class NativeRelayTransport: @unchecked Sendable {
 
     // MARK: - WebSocket Implementation (Network.framework NWProtocolWebSocket over TLS)
 
-    private func startWebSocket(id: String, request: AuthorizedRelayWebSocket) {
+    private func startWebSocket(id: SessionID, request: AuthorizedRelayWebSocket) {
         let tlsOptions = makeTLSOptions(expectedPin: request.pin)
         let wsOptions = NWProtocolWebSocket.Options(.version13)
         wsOptions.autoReplyPing = true
@@ -389,9 +400,8 @@ final class NativeRelayTransport: @unchecked Sendable {
                 let wsMeta = connection.metadata(definition: NWProtocolWebSocket.definition)
                     as? NWProtocolWebSocket.Metadata
                 let negotiated = wsMeta?.selectedSubprotocol ?? ""
-                self.emitJSON([
+                self.emitJSON(id, [
                     "type": "wsOpen",
-                    "id": id,
                     "protocol": negotiated,
                 ])
                 self.receiveWebSocketMessage(for: session)
@@ -427,17 +437,15 @@ final class NativeRelayTransport: @unchecked Sendable {
             switch wsMeta?.opcode {
             case .text:
                 let text = content.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                self.emitJSON([
+                self.emitJSON(session.id, [
                     "type": "wsMessage",
-                    "id": session.id,
                     "kind": "text",
                     "data": text,
                 ])
             case .binary:
                 let b64 = (content ?? Data()).base64EncodedString()
-                self.emitJSON([
+                self.emitJSON(session.id, [
                     "type": "wsMessage",
-                    "id": session.id,
                     "kind": "binary",
                     "base64Data": b64,
                 ])
@@ -449,9 +457,8 @@ final class NativeRelayTransport: @unchecked Sendable {
             default:
                 if let content, !content.isEmpty {
                     let b64 = content.base64EncodedString()
-                    self.emitJSON([
+                    self.emitJSON(session.id, [
                         "type": "wsMessage",
-                        "id": session.id,
                         "kind": "binary",
                         "base64Data": b64,
                     ])
@@ -464,14 +471,14 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
     }
 
-    private func failWebSocket(id: String, errorMessage: String, reason: String) {
+    private func failWebSocket(id: SessionID, errorMessage: String, reason: String) {
         guard let session = webSocketSessions[id], !session.closed else { return }
         emitWsError(id: id, message: errorMessage)
         finishWebSocket(id: id, code: 1006, reason: reason, wasClean: false)
     }
 
     private func finishWebSocket(
-        id: String,
+        id: SessionID,
         code: Int,
         reason: String,
         wasClean: Bool,
@@ -532,33 +539,33 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
     }
 
-    private func emitFetchReject(id: String, message: String) {
-        emitJSON([
+    private func emitFetchReject(id: SessionID, message: String) {
+        emitJSON(id, [
             "type": "fetchReject",
-            "id": id,
             "message": message,
         ])
     }
 
-    private func emitWsError(id: String, message: String) {
-        emitJSON([
+    private func emitWsError(id: SessionID, message: String) {
+        emitJSON(id, [
             "type": "wsError",
-            "id": id,
             "message": message,
         ])
     }
 
-    private func emitWsClose(id: String, code: Int, reason: String, wasClean: Bool) {
-        emitJSON([
+    private func emitWsClose(id: SessionID, code: Int, reason: String, wasClean: Bool) {
+        emitJSON(id, [
             "type": "wsClose",
-            "id": id,
             "code": code,
             "reason": reason,
             "wasClean": wasClean,
         ])
     }
 
-    private func emitJSON(_ object: [String: Any]) {
+    private func emitJSON(_ id: SessionID, _ payload: [String: Any]) {
+        var object = payload
+        object["docId"] = id.docId
+        object["id"] = id.requestId
         guard !invalidated,
               let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]),
               let json = String(data: data, encoding: .utf8) else {

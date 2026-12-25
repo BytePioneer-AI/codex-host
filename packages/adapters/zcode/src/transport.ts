@@ -200,9 +200,17 @@ export class CliTransport {
     clearTimeout(pending.timer);
     if (message.error) {
       // Native error text may echo request data; report only the numeric protocol code.
-      const code = record(message.error).code;
-      const kind =
-        code === -32601
+      const error = record(message.error);
+      const code = error.code;
+      // A deferred draft that was never persisted fails ZCode's lineage check on resume: its
+      // Session exists nowhere, so it is reported as missing. The message classifies only.
+      const missingLineage =
+        code === -32603 &&
+        typeof error.message === "string" &&
+        error.message.includes("project.session-lineage-invalid");
+      const kind = missingLineage
+        ? "sessionNotFound"
+        : code === -32601
           ? "unsupported"
           : code === -32602
             ? "invalidRequest"

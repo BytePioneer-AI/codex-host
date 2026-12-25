@@ -1,3 +1,8 @@
+import {
+  spawn,
+  type ChildProcessWithoutNullStreams,
+  type SpawnOptionsWithoutStdio,
+} from "node:child_process";
 import path from "node:path";
 
 import {
@@ -126,6 +131,22 @@ export function claudeCliInvocation(
   return { command: executable, args: [...args] };
 }
 
+/**
+ * Spawns Claude CLI with piped stdio, wrapping JavaScript entrypoints through
+ * the Node runtime on Windows so callers do not invoke a bare `.cmd` shim.
+ */
+export function spawnClaudeCli(
+  executable: string,
+  args: readonly string[],
+  options: SpawnOptionsWithoutStdio,
+): ChildProcessWithoutNullStreams {
+  const invocation = claudeCliInvocation(executable, args);
+  return spawn(invocation.command, invocation.args, {
+    ...options,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
 export const claudeCodeDiscoverySpec: HarnessDiscoverySpec = {
   id: "claude-code",
   command: "claude",
@@ -160,7 +181,7 @@ export const claudeCodeDiscoverySpec: HarnessDiscoverySpec = {
     );
     if (isExecutable(native)) return native;
     if (!isExecutable(candidate)) return undefined;
-    const content = readFile(candidate);
+    const content = readFile?.(candidate);
     if (!content) return undefined;
     return resolveWindowsCmdShimTarget(candidate, content, isExecutable);
   },

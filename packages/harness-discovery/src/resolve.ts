@@ -49,7 +49,7 @@ export interface HarnessDiscoverySpec {
 export interface RunnableCandidateContext {
   readonly platform: NodeJS.Platform;
   readonly isExecutable: (candidate: string) => boolean;
-  readonly readFile: (filePath: string) => string | undefined;
+  readonly readFile?: (filePath: string) => string | undefined;
 }
 
 export interface HarnessDiscoveryInput {

@@ -540,14 +540,10 @@
   color: var(--settings-muted);
   background: var(--settings-control-fill);
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--dsw-radius-sm, 8px);
   box-shadow: var(--settings-control-shadow);
   cursor: pointer;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    box-shadow 120ms ease,
-    opacity 120ms ease;
+  transition: opacity var(--dsw-duration-fast, 140ms) var(--dsw-ease-out, ease);
 }
 
 .settings-nav-scroll:hover:not(:disabled) {
@@ -846,43 +842,6 @@
 
 .settings-connections-content {
   container: settings-connections / inline-size;
-}
-
-@container settings-connections (max-width: 780px) {
-  .settings-connections-layout {
-    grid-template-columns: minmax(0, 1.4fr) minmax(252px, 0.9fr);
-    gap: 14px;
-  }
-
-  .settings-connection-table-header,
-  .settings-connection-row {
-    grid-template-columns: minmax(128px, 1fr) minmax(72px, auto) auto;
-    gap: 8px;
-  }
-
-  .settings-connection-table-header {
-    padding: 0 12px;
-  }
-
-  .settings-connection-row {
-    padding: 10px 12px;
-  }
-
-  .settings-connection-row + .settings-connection-row::before {
-    right: 12px;
-    left: 12px;
-  }
-}
-
-@container settings-connections (max-width: 680px) {
-  .settings-connections-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
-  }
-
-  .settings-connection-inspector {
-    position: static;
-  }
 }
 
 .settings-connection-list,
@@ -1569,6 +1528,55 @@
   .settings-connection-group-divider--toggle,
   .settings-connection-group-reset {
     min-height: 44px;
+  }
+}
+
+@container settings-connections (max-width: 780px) {
+  .settings-connections-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-connection-inspector {
+    position: static;
+  }
+
+  :where(.settings-frame) .settings-connections-layout {
+    grid-template-columns: minmax(0, 1.4fr) minmax(252px, 0.9fr);
+    gap: 14px;
+  }
+
+  :where(.settings-frame) .settings-connection-inspector {
+    position: sticky;
+  }
+
+  :where(.settings-frame) .settings-connection-table-header,
+  :where(.settings-frame) .settings-connection-row {
+    grid-template-columns: minmax(128px, 1fr) minmax(72px, auto) auto;
+    gap: 8px;
+  }
+
+  :where(.settings-frame) .settings-connection-table-header {
+    padding: 0 12px;
+  }
+
+  :where(.settings-frame) .settings-connection-row {
+    padding: 10px 12px;
+  }
+
+  :where(.settings-frame) .settings-connection-row + .settings-connection-row::before {
+    right: 12px;
+    left: 12px;
+  }
+}
+
+@container settings-connections (max-width: 680px) {
+  :where(.settings-frame) .settings-connections-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  :where(.settings-frame) .settings-connection-inspector {
+    position: static;
   }
 }
 
@@ -3151,11 +3159,7 @@ button[data-loading="true"] .codexhost-thinking__dots {
     gap: 7px;
     padding: 5px 10px;
     color: var(--settings-muted);
-    border-radius: 8px;
-    transition:
-      background-color 120ms ease,
-      box-shadow 120ms ease,
-      color 120ms ease;
+    border-radius: var(--dsw-radius-sm, 8px);
   }
 
   .settings-frame .settings-nav-button:not(.settings-nav-star-link):hover {
@@ -3213,9 +3217,7 @@ button[data-loading="true"] .codexhost-thinking__dots {
   }
 
   .settings-account-header,
-  .settings-connection-page-header,
-  .settings-remote__header,
-  .settings-remote__empty {
+  .settings-connection-page-header {
     flex-direction: column;
     align-items: stretch;
     gap: 12px;
@@ -3223,10 +3225,6 @@ button[data-loading="true"] .codexhost-thinking__dots {
 
   .settings-connection-page-header {
     margin-bottom: 20px;
-  }
-
-  .settings-remote__toolbar {
-    flex-wrap: wrap;
   }
 
   .settings-account-header > .settings-command-button,
@@ -3248,7 +3246,7 @@ button[data-loading="true"] .codexhost-thinking__dots {
   .settings-frame .settings-nav-button {
     padding: 5px 8px;
     gap: 6px;
-    font-size: 12.5px;
+    font-size: 12px;
   }
 
   .settings-frame .settings-page {
@@ -3415,6 +3413,19 @@ button[data-loading="true"] .codexhost-thinking__dots {
   color: var(--settings-muted);
   font-size: 12px;
   line-height: 18px;
+}
+
+@container codexhost-settings-page (max-width: 640px) {
+  .settings-remote__header,
+  .settings-remote__empty {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .settings-remote__toolbar {
+    flex-wrap: wrap;
+  }
 }
 
 .settings-remote__list {
@@ -3978,7 +3989,7 @@ button[data-loading="true"] .codexhost-thinking__dots {
 
 @media (pointer: coarse) {
   .settings-nav-scroll {
-    width: 36px;
+    width: 44px;
     height: 44px;
   }
 

@@ -5,6 +5,7 @@ import {
   SYNC_RPC,
   devicePairRequestIdParamsSchema,
   devicePairStartParamsSchema,
+  deviceRevokeParamsSchema,
   syncRunNowParamsSchema,
   syncSetConfigParamsSchema,
 } from "@codexhost/shared-contracts";
@@ -95,6 +96,9 @@ export function registerAccountAndSyncRpc(rpc: RpcRegistry, services: WebAccount
     );
     rpc.register(ACCOUNT_DEVICE_RPC.pairReject, (args) =>
       devicePairing.pairReject(devicePairRequestIdParamsSchema.parse(args ?? {}).requestId),
+    );
+    rpc.register(ACCOUNT_DEVICE_RPC.revoke, (args) =>
+      devicePairing.revokeDevice(deviceRevokeParamsSchema.parse(args ?? {}).deviceId),
     );
   }
 }

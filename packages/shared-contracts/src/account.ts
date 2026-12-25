@@ -23,7 +23,10 @@ export const ACCOUNT_DEVICE_RPC = {
   pairCancel: "codexhost/account/devices/pair-cancel",
   pairApprove: "codexhost/account/devices/pair-approve",
   pairReject: "codexhost/account/devices/pair-reject",
+  revoke: "codexhost/account/devices/revoke",
 } as const;
+
+export const DEVICE_PAIR_LAN_UNREACHABLE_ERROR = "LAN_ONLY_UNREACHABLE" as const;
 
 export const ACCOUNT_CHANGED_EVENT = "codexhost/account/changed";
 export const SYNC_CHANGED_EVENT = "codexhost/sync/changed";
@@ -125,6 +128,9 @@ export const syncRunNowParamsSchema = z.object({
 });
 export type SyncRunNowParams = z.infer<typeof syncRunNowParamsSchema>;
 
+export const deviceReachabilitySchema = z.enum(["global", "lan", "none"]);
+export type DeviceReachability = z.infer<typeof deviceReachabilitySchema>;
+
 export const accountDeviceViewSchema = z.object({
   deviceId: z.string().min(1),
   name: z.string().min(1),
@@ -132,6 +138,8 @@ export const accountDeviceViewSchema = z.object({
   appVersion: z.string().nullable().optional(),
   online: z.boolean(),
   shareable: z.boolean(),
+  reachability: deviceReachabilitySchema.optional(),
+  shareFingerprint: z.string().min(8).max(64).nullable().optional(),
   lastSeenAt: z.number().int().nonnegative(),
   paired: z.boolean(),
   pairedPeerId: z.string().min(1).optional(),
@@ -215,3 +223,14 @@ export const devicePairApproveResultSchema = z.object({
   bidirectional: z.boolean(),
 });
 export type DevicePairApproveResult = z.infer<typeof devicePairApproveResultSchema>;
+
+export const deviceRevokeParamsSchema = z.object({
+  deviceId: z.string().min(1).max(128),
+});
+export type DeviceRevokeParams = z.infer<typeof deviceRevokeParamsSchema>;
+
+export const deviceRevokeResultSchema = z.object({
+  ok: z.literal(true),
+  revokedSession: z.boolean(),
+});
+export type DeviceRevokeResult = z.infer<typeof deviceRevokeResultSchema>;

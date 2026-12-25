@@ -907,10 +907,15 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
-const roles = new WebRoles(chHost, events, {
-  peer: (hostId) => peerManager.groupPeer(hostId),
-  subscribe: (listener) => peerManager.onRolesChange(listener),
-});
+const roles = new WebRoles(
+  chHost,
+  events,
+  {
+    peer: (hostId) => peerManager.groupPeer(hostId),
+    subscribe: (listener) => peerManager.onRolesChange(listener),
+  },
+  () => accountServices.syncEngine.scheduleAutoSync(),
+);
 roles.register(rpc);
 new WebGit(
   {
@@ -1297,6 +1302,9 @@ const server = createWebServer((request, response) => {
       }
       if (pathname === "/api/codexhost/roles/avatar") {
         await serveRoleAvatarUpload(request, response, displayDirectory);
+        if (response.statusCode === 200) {
+          accountServices.syncEngine.scheduleAutoSync();
+        }
         return;
       }
       if (pathname === groupAvatars.GROUP_AVATAR_UPLOAD_PATH) {
@@ -1577,12 +1585,21 @@ const accountServices = createWebAccountServices({
     appVersion: SERVER_VERSION,
     getRelayHostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
     resolveSelfShare: () => resolveSelfShare(),
-    introducePeer: (input) => peerManager.introducePeer(input),
+    introducePeer: (input, options) =>
+      peerManager.introducePeer(input, undefined, undefined, options),
     listPairedPeers: () =>
       peerManager.enabledPeerClients().map((client) => ({
         peerId: client.record.peerId,
         nodeId: client.manifest?.nodeId ?? client.record.nodeId,
+        online: client.isHttpReady,
       })),
+    removePairedPeerByNodeId: (nodeId) => {
+      for (const client of peerManager.enabledPeerClients()) {
+        if ((client.manifest?.nodeId ?? client.record.nodeId) === nodeId) {
+          peerManager.remove(client.record.peerId);
+        }
+      }
+    },
     onAfterBidirectionalFinalize: (targetDeviceId) => {
       const timer = setTimeout(() => {
         const hostId = peerManager.hostIdForNodeId(targetDeviceId);
@@ -1754,6 +1771,7 @@ function shutdown(exitCode = 0): Promise<void> {
       peerPortForwardServer.close();
       peerManager.close();
       accountServices.devicePairing?.stop();
+      accountServices.syncEngine.stop();
       accountServices.accountClient.close();
       relay.close();
       shellReload?.close();

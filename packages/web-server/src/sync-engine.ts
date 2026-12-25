@@ -165,6 +165,9 @@ export class CloudSyncEngine {
   private lastError: string | null = null;
   private usage: SyncUsage | undefined;
   private inflightRun: Promise<SyncStatusSnapshot> | undefined;
+  private autoSyncTimer: NodeJS.Timeout | undefined;
+  private suppressAutoSync = false;
+  private closed = false;
 
   constructor(private readonly options: CloudSyncEngineOptions) {
     this.backend = options.backend ?? new OfficialCloudSyncStorage(options.accountClient);
@@ -241,11 +244,54 @@ export class CloudSyncEngine {
   }
 
   resetLocalSyncState(): void {
+    this.clearAutoSyncTimer();
     this.state = emptyLocalSyncState();
     this.usage = undefined;
     this.lastError = null;
     rmSync(this.options.data.path(SYNC_STATE_FILENAME), { force: true });
     this.emitSyncChanged();
+  }
+
+  private clearAutoSyncTimer(): void {
+    if (this.autoSyncTimer !== undefined) {
+      clearTimeout(this.autoSyncTimer);
+      this.autoSyncTimer = undefined;
+    }
+  }
+
+  scheduleAutoSync(delayMs = 5_000): void {
+    if (this.closed || this.suppressAutoSync) return;
+    if (
+      this.options.accountClient.status().state !== "signed-in" ||
+      !this.options.accountClient.getSyncConfig().enabled
+    ) {
+      this.clearAutoSyncTimer();
+      return;
+    }
+    this.clearAutoSyncTimer();
+    this.autoSyncTimer = setTimeout(
+      () => {
+        this.autoSyncTimer = undefined;
+        if (
+          this.closed ||
+          this.suppressAutoSync ||
+          this.syncing ||
+          this.inflightRun !== undefined ||
+          this.options.accountClient.status().state !== "signed-in" ||
+          !this.options.accountClient.getSyncConfig().enabled
+        ) {
+          return;
+        }
+        void this.runNow().catch(() => undefined);
+      },
+      Math.max(0, delayMs),
+    );
+    this.autoSyncTimer.unref();
+  }
+
+  stop(): void {
+    this.closed = true;
+    this.clearAutoSyncTimer();
   }
 
   private mergeIncomingBrowserPreferences(browserPreferences: BrowserPreferencesMap): void {
@@ -716,7 +762,12 @@ export class CloudSyncEngine {
             };
             this.saveState();
             if (changedLocal) {
-              this.options.onRolesChanged?.();
+              this.suppressAutoSync = true;
+              try {
+                this.options.onRolesChanged?.();
+              } finally {
+                this.suppressAutoSync = false;
+              }
             }
           },
         };

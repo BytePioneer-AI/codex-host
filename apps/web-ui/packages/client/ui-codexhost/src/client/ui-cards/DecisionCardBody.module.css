@@ -119,9 +119,9 @@
   display: block;
   width: 100%;
   height: auto;
-  max-height: 380px;
+  max-height: 460px;
   object-fit: contain;
-  object-position: top left;
+  object-position: center;
   user-select: none;
 }
 

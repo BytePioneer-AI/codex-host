@@ -12,6 +12,7 @@ import {
   rotateRefreshSession,
   updateDeviceCodeInterval,
 } from "./db.mjs";
+import { handleDevicesRoute } from "./devices.mjs";
 import {
   getClientIp,
   jsonResponse,
@@ -363,11 +364,26 @@ export function createAccountWorkerHandler(options = {}) {
       pathname === "/v1/me" ||
       pathname === "/v1/relay-token" ||
       pathname === "/v1/sync/list" ||
-      pathname === "/v1/sync/object"
+      pathname === "/v1/sync/object" ||
+      pathname === "/v1/devices" ||
+      pathname.startsWith("/v1/devices/")
     ) {
       const auth = await authenticateBearer(request, { env, db, keyInfo, nowMs });
       if (!auth) {
         return jsonResponse(401, { ok: false, error: "unauthorized" });
+      }
+
+      if (pathname === "/v1/devices" || pathname.startsWith("/v1/devices/")) {
+        const deviceResponse = await handleDevicesRoute({
+          request,
+          url,
+          pathname,
+          db,
+          userId: auth.user.id,
+          nowMs,
+        });
+        if (deviceResponse) return deviceResponse;
+        return jsonResponse(404, { ok: false, error: "not_found" });
       }
 
       if (pathname === "/v1/me") {

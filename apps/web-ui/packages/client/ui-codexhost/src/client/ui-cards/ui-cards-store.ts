@@ -708,7 +708,11 @@ export class UiCardsStore {
     const scopeBucket = this.scopes.get(scopeKey);
     if (scopeBucket) {
       for (const card of scopeBucket.snapshot.cards) {
-        if (card.status === "pending" && !seen.has(card.cardId)) {
+        if (
+          card.status === "pending" &&
+          card.interactionMode === "blocking" &&
+          !seen.has(card.cardId)
+        ) {
           seen.add(card.cardId);
           pendingCards.push(card);
         }
@@ -718,7 +722,7 @@ export class UiCardsStore {
     for (const entry of this.visibility.values()) {
       if (entry.scopeKey !== scopeKey || seen.has(entry.cardId)) continue;
       const card = this.cards.get(entry.cardId)?.snapshot.card;
-      if (card && card.status === "pending") {
+      if (card && card.status === "pending" && card.interactionMode === "blocking") {
         seen.add(card.cardId);
         pendingCards.push(card);
       }

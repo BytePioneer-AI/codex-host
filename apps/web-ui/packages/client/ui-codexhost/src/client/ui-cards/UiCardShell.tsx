@@ -37,6 +37,7 @@ export interface UiCardShellProps {
   readonly title: string;
   readonly description?: string | undefined;
   readonly status: UiCardStatus | "loading";
+  readonly passive?: boolean | undefined;
   readonly submitting?: boolean | undefined;
   readonly collapsed: boolean;
   readonly onToggleCollapsed?: (() => void) | undefined;
@@ -56,6 +57,7 @@ export function UiCardShell({
   title,
   description,
   status,
+  passive = false,
   submitting = false,
   collapsed,
   onToggleCollapsed,
@@ -161,12 +163,20 @@ export function UiCardShell({
   }
 
   const hasControls = headerCenter !== undefined || headerActions !== undefined || isCollapsible;
+  const showPendingBadge = isPending && !passive;
+  const showEyebrowRow =
+    submitting ||
+    showPendingBadge ||
+    isSubmitted ||
+    isDismissed ||
+    isExpired ||
+    Boolean(recipientLabel && (isPending || submitting));
 
   return (
     <section
       className={clsx(
         css.card,
-        isPending && !submitting && css.pendingCard,
+        showPendingBadge && !submitting && css.pendingCard,
         isExpired && css.expiredCard,
         className,
       )}
@@ -177,60 +187,64 @@ export function UiCardShell({
       aria-label={title}
     >
       <header className={css.header}>
-        <div className={css.headerTop}>
-          <div className={css.eyebrowRow}>
-            {submitting ? (
-              <span className={css.statusPill} data-status="submitting">
-                <StateDot state="ongoing" size={11} />
-                <span>{labels.submitting}</span>
-              </span>
-            ) : isPending ? (
-              <span className={css.statusPill} data-status="pending">
-                <span className={css.pendingBeacon} aria-hidden="true" />
-                <span>{labels.pendingBadge}</span>
-              </span>
-            ) : isSubmitted ? (
-              <span className={css.statusPill} data-status="submitted">
-                <StateDot state="done" appearance="step" size={12} />
-                <span>{labels.submittedReadonly}</span>
-              </span>
-            ) : isDismissed ? (
-              <span className={css.statusPill} data-status="neutral">
-                <StateDot state="idle" size={7} />
-                <span>{labels.dismissed}</span>
-              </span>
-            ) : (
-              <span className={css.statusPill} data-status="neutral">
-                <StateDot state="idle" size={7} />
-                <span>{labels.expired}</span>
-              </span>
-            )}
-            {recipientLabel && (isPending || submitting) && (
-              <span className={css.recipient}>{recipientLabel}</span>
+        {(showEyebrowRow || hasControls) && (
+          <div className={css.headerTop}>
+            <div className={css.eyebrowRow}>
+              {submitting ? (
+                <span className={css.statusPill} data-status="submitting">
+                  <StateDot state="ongoing" size={11} />
+                  <span>{labels.submitting}</span>
+                </span>
+              ) : showPendingBadge ? (
+                <span className={css.statusPill} data-status="pending">
+                  <span className={css.pendingBeacon} aria-hidden="true" />
+                  <span>{labels.pendingBadge}</span>
+                </span>
+              ) : isSubmitted ? (
+                <span className={css.statusPill} data-status="submitted">
+                  <StateDot state="done" appearance="step" size={12} />
+                  <span>{labels.submittedReadonly}</span>
+                </span>
+              ) : isDismissed ? (
+                <span className={css.statusPill} data-status="neutral">
+                  <StateDot state="idle" size={7} />
+                  <span>{labels.dismissed}</span>
+                </span>
+              ) : isExpired ? (
+                <span className={css.statusPill} data-status="neutral">
+                  <StateDot state="idle" size={7} />
+                  <span>{labels.expired}</span>
+                </span>
+              ) : null}
+              {recipientLabel && (isPending || submitting) && (
+                <span className={css.recipient}>{recipientLabel}</span>
+              )}
+            </div>
+
+            {hasControls && (
+              <div className={css.headerControls}>
+                {headerCenter !== undefined && (
+                  <div className={css.headerCenter}>{headerCenter}</div>
+                )}
+                <div className={css.headerActions}>
+                  {headerActions}
+                  {isCollapsible && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={css.collapseButton}
+                      aria-expanded={!collapsed}
+                      onClick={onToggleCollapsed}
+                    >
+                      <span>{labels.collapse}</span>
+                      <IconChevronUpOutlineRegular size={13} />
+                    </Button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
-
-          {hasControls && (
-            <div className={css.headerControls}>
-              {headerCenter !== undefined && <div className={css.headerCenter}>{headerCenter}</div>}
-              <div className={css.headerActions}>
-                {headerActions}
-                {isCollapsible && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className={css.collapseButton}
-                    aria-expanded={!collapsed}
-                    onClick={onToggleCollapsed}
-                  >
-                    <span>{labels.collapse}</span>
-                    <IconChevronUpOutlineRegular size={13} />
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        )}
 
         <div className={css.titleGroup}>
           <h3 className={css.title}>{title}</h3>

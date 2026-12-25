@@ -270,6 +270,7 @@ export const UiCardView = memo(function UiCardView({
         title={card.payload.title}
         description={card.payload.description}
         status={card.status}
+        passive={card.interactionMode === "passive"}
         submitting={entry.submitting}
         collapsed={collapsed}
         onToggleCollapsed={

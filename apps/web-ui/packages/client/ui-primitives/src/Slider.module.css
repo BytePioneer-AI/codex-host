@@ -1,10 +1,6 @@
 .root {
   --dsh-slider-thumb-size: 16px;
   --dsh-slider-ratio: 0;
-  --dsh-slider-pos: calc(
-    var(--dsh-slider-thumb-size) / 2 + (100% - var(--dsh-slider-thumb-size)) *
-      var(--dsh-slider-ratio)
-  );
 
   box-sizing: border-box;
   display: flex;
@@ -57,6 +53,10 @@
 }
 
 .trackWrap {
+  --dsh-slider-pos: calc(
+    var(--dsh-slider-thumb-size) / 2 + (100% - var(--dsh-slider-thumb-size)) *
+      var(--dsh-slider-ratio)
+  );
   position: relative;
   flex: 1 1 auto;
   display: flex;

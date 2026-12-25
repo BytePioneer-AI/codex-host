@@ -12,7 +12,11 @@ import type { WebRelayKind, WebRelayProtocol, WebRelayState } from "@codexhost/s
 import type { relayIdentity } from "./identity.ts";
 import { OFFICIAL_RELAY_V2_URL, OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./settings.ts";
 import type { connectRelayV2, RelayV2ClientHandle } from "../remote-relay-v2/client.ts";
-import { formatRelayV2AccessUrl, type RelayV2TransportMode } from "../remote-relay-v2/links.ts";
+import {
+  formatRelayV2AccessUrl,
+  type RelayV2TransportMode,
+  type triggerRelayV2RemoteSelfUpdate,
+} from "../remote-relay-v2/links.ts";
 import {
   normalizeRelayV2NodeUrl,
   probeRelayV2Node,
@@ -42,6 +46,11 @@ export interface RemoteRelayV2Options {
   allDrainingRetryMs?: number | undefined;
   optimizeIntervalMs?: number | undefined;
   optimizeCooldownMs?: number | undefined;
+  fetchLatestVersion?: (() => Promise<string | undefined>) | undefined;
+  latestVersionNow?: (() => number) | undefined;
+  latestVersionTtlMs?: number | undefined;
+  triggerSelfHostedUpdate?: typeof triggerRelayV2RemoteSelfUpdate | undefined;
+  onStateChanged?: (() => void) | undefined;
   auxiliaryExcludeTtlMs?: number | undefined;
 }
 
@@ -92,6 +101,8 @@ export interface PendingRelayV2Migration {
   webEntryUrlProvided: boolean;
   handle?: RelayV2ClientHandle | undefined;
   supportsCompactLink?: boolean | undefined;
+  serverVersion?: string | undefined;
+  remoteSelfUpdateSupported?: boolean | undefined;
   state: WebRelayState;
   promotedSession?: number | undefined;
   detachCallbacks?: (() => void) | undefined;

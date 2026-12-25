@@ -8,6 +8,8 @@
   "card.moreActions": "更多操作",
   "card.nextRun": "下次：{time}",
   "card.nextRunNone": "无后续计划",
+  "card.nextRunToday": "今天 {time}",
+  "card.nextRunTomorrow": "明天 {time}",
   "card.resetBinding": "重置绑定",
   "card.resetBindingDone": "已解除旧会话绑定，下次运行时将自动创建新会话",
   "card.resume": "恢复运行",

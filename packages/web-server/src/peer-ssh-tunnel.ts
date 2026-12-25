@@ -728,11 +728,12 @@ export async function resolveEffectiveSshTarget(
   return normalizeIntroducedSshTarget(parsed.data, options.allowLoopback === true);
 }
 
-/** Generate a dedicated `ed25519` key pair under `<keysDir>/<peerId>` and append its public key remotely. */
+/** Generate a dedicated `ed25519` key pair under `<keysDir>/<keyId>` and append its public key remotely. */
 export async function installSshAuthorizedKey(
   config: c.RemotePeerSshConfig,
   options: SshRuntimeOverrides & {
     peerId: string;
+    keyId?: string | undefined;
     keysDir: string;
     askpass: SshAskpassBroker;
     password?: string | undefined;
@@ -743,7 +744,7 @@ export async function installSshAuthorizedKey(
   const safe = validateSshConfig(config);
   const { keyPath, publicKey } = await generateDedicatedSshKey({
     ...options,
-    keyId: options.peerId,
+    keyId: options.keyId ?? options.peerId,
   });
   let askpassSession: SshAskpassSession | undefined;
   try {

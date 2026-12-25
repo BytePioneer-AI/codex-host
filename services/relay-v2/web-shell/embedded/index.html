@@ -943,6 +943,9 @@ const PROBE_MIN_TIMEOUT_MS = 1200;
 const PROBE_MAX_TIMEOUT_MS = 2500;
 const UPLOAD_WS_BACKPRESSURE_BYTES = 1024 * 1024;
 const UPLOAD_WS_BACKPRESSURE_POLL_MS = 16;
+function isMonthlyQuota(reason) {
+return reason === "monthly_quota_draining" || reason === "monthly_quota_exceeded";
+}
 function supportsMuxGzipDecompress() {
 return typeof DecompressionStream === "function";
 }
@@ -1010,6 +1013,35 @@ for (let i = 0; i < bytes.byteLength; i += 1) {
 out += bytes[i].toString(16).padStart(2, "0");
 }
 return out;
+}
+function authenticateRelayCandidate(ws, hostId, key, signal) {
+return new Promise((resolve) => {
+let settled = false;
+const finish = (result) => {
+if (settled) return;
+settled = true;
+clearTimeout(timer);
+signal?.removeEventListener("abort", cancel);
+ws.onmessage = ws.onerror = ws.onclose = null;
+resolve(result);
+};
+const cancel = () => finish(null);
+const timer = setTimeout(cancel, HANDSHAKE_TIMEOUT_MS);
+ws.binaryType = "arraybuffer";
+ws.onmessage = ws.onerror = ws.onclose = cancel;
+signal?.addEventListener("abort", cancel, { once: true });
+createClientHandshake({ hostId, psk: key })
+.then((handshake) => {
+if (settled) return;
+ws.onmessage = ({ data }) => {
+if (typeof data === "string") return cancel();
+ws.onmessage = cancel;
+handshake.finish(data).then(finish, cancel);
+};
+ws.send(handshake.clientHello);
+})
+.catch(cancel);
+});
 }
 function buildRelayConnectWsUrl(relayUrl, hostId) {
 const parsed = new URL(relayUrl);
@@ -1111,19 +1143,24 @@ this._failAllStreams(new Error("Reconnecting tunnel"));
 }
 this._openSocket();
 }
-switchRelayUrl(
+async switchRelayUrl(
 nextRelayUrl,
-{ prePairedWs = null, pairedCdnBaseUrl = "", WebSocketImpl = null, pin = undefined } = {},
+{
+prePairedWs = null,
+pairedCdnBaseUrl = "",
+WebSocketImpl = null,
+pin = undefined,
+signal,
+onSwitch,
+} = {},
 ) {
-if (this._closedByUser || !nextRelayUrl) {
-if (prePairedWs) {
+const discard = () => {
 try {
-prePairedWs.close(1000, "cancelled");
+prePairedWs?.close(1000, "cancelled");
 } catch {
 }
-}
-return;
-}
+};
+if (this._closedByUser || signal?.aborted || !nextRelayUrl) return discard();
 if (
 nextRelayUrl === this.relayUrl &&
 !prePairedWs &&
@@ -1132,15 +1169,29 @@ nextRelayUrl === this.relayUrl &&
 ) {
 return;
 }
+let authenticated = null;
+if (prePairedWs && this._hasResumableSession()) {
+const key = this.key;
+authenticated = await authenticateRelayCandidate(prePairedWs, this.hostId, key, signal);
+if (
+!authenticated ||
+prePairedWs.readyState !== 1 ||
+signal?.aborted ||
+this._closedByUser ||
+this.key !== key
+) {
+return discard();
+}
+}
+onSwitch?.();
 this.relayUrl = nextRelayUrl;
 if (WebSocketImpl) this._WebSocket = WebSocketImpl;
 if (pin !== undefined) this.pin = pin;
 this._reconnectAttempt = 0;
 this._clearTimers();
-this._clearResumeState();
 this._teardownSocket({ preserveSession: false });
 this._failAllStreams(new Error("Switching relay node"));
-this._openSocket({ prePairedWs, pairedCdnBaseUrl });
+this._openSocket({ prePairedWs, pairedCdnBaseUrl, authenticated });
 }
 probeLiveness({ timeoutMs } = {}) {
 if (this._closedByUser) return Promise.resolve(false);
@@ -1372,7 +1423,31 @@ if (w.timer) clearTimeout(w.timer);
 w.reject(err);
 }
 }
-_openSocket({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+_activateHandshake({ meta, channel, resumeKey }) {
+this._clearGraceTimer();
+this._channel = channel;
+this._resumeKey = resumeKey;
+this._tunnelSessionId =
+typeof meta?.tunnelSessionId === "string" && meta.tunnelSessionId.length > 0
+? meta.tunnelSessionId
+: null;
+this._outboundRing.clear();
+this._disconnectedAt = 0;
+this._lastSentAckSeq = 0n;
+this._unackedRecvFrames = 0;
+this._unackedRecvBytes = 0;
+this._transportReady = true;
+this.meta = meta;
+this._reconnectAttempt = 0;
+this._onMeta(meta);
+this._setState("ready", {
+meta,
+pairedCdnBaseUrl: this.pairedCdnBaseUrl,
+resumed: false,
+});
+this._resolveReadyWaiters(meta);
+}
+_openSocket({ prePairedWs = null, pairedCdnBaseUrl = "", authenticated = null } = {}) {
 const preserveSession = !prePairedWs && this._hasResumableSession();
 this._teardownSocket({ preserveSession });
 let ws;
@@ -1400,6 +1475,7 @@ let opened = Boolean(prePairedWs);
 let finishHandshake = null;
 let pendingResume = null;
 let drainDelayMs = null;
+let timeoutFailover = null;
 let pendingSequentialFrames = 0;
 const handleRecvError = (err) => {
 if (this._ws !== ws) return;
@@ -1422,14 +1498,22 @@ ws.close(CLOSE_CODE_BAD_REQUEST, "protocol error");
 };
 const armHandshakeTimeout = () => {
 if (this._handshakeTimer) clearTimeout(this._handshakeTimer);
+const timeoutMs =
+opened && preserveSession && this._disconnectedAt > 0
+? Math.max(0, this._resumeGraceMs - (Date.now() - this._disconnectedAt))
+: HANDSHAKE_TIMEOUT_MS;
 this._handshakeTimer = setTimeout(() => {
 if (this._ws === ws && phase !== "ready") {
+const reason = "handshake timeout";
 try {
-ws.close(CLOSE_CODE_TIMEOUT, "handshake timeout");
+ws.close(CLOSE_CODE_TIMEOUT, reason);
 } catch {
 }
+if (this._ws !== ws) return; // close() already delivered the real event.
+timeoutFailover = new AbortController();
+handleSocketClose({ code: CLOSE_CODE_TIMEOUT, reason });
 }
-}, HANDSHAKE_TIMEOUT_MS);
+}, timeoutMs);
 };
 const startFullHandshake = () => {
 phase = "handshaking";
@@ -1449,7 +1533,7 @@ this._rejectReadyWaiters(err);
 ws.close(CLOSE_CODE_UNAUTHORIZED, "handshake init failed");
 });
 };
-armHandshakeTimeout();
+if (!authenticated) armHandshakeTimeout();
 ws.onopen = () => {
 if (this._ws !== ws) return;
 opened = true;
@@ -1647,36 +1731,15 @@ if (phase === "handshaking") {
 if (!finishHandshake) {
 throw new Error("Received ServerHello before ClientHello finished");
 }
-const { meta, channel, resumeKey } = await finishHandshake(bytes);
+const result = await finishHandshake(bytes);
 releaseSequential();
 if (this._ws !== ws) return;
 if (this._handshakeTimer) {
 clearTimeout(this._handshakeTimer);
 this._handshakeTimer = null;
 }
-this._clearGraceTimer();
 phase = "ready";
-this._channel = channel;
-this._resumeKey = resumeKey;
-this._tunnelSessionId =
-typeof meta?.tunnelSessionId === "string" && meta.tunnelSessionId.length > 0
-? meta.tunnelSessionId
-: null;
-this._outboundRing.clear();
-this._disconnectedAt = 0;
-this._lastSentAckSeq = 0n;
-this._unackedRecvFrames = 0;
-this._unackedRecvBytes = 0;
-this._transportReady = true;
-this.meta = meta;
-this._reconnectAttempt = 0;
-this._onMeta(meta);
-this._setState("ready", {
-meta,
-pairedCdnBaseUrl: this.pairedCdnBaseUrl,
-resumed: false,
-});
-this._resolveReadyWaiters(meta);
+this._activateHandshake(result);
 return;
 }
 if (phase === "ready" && this._channel) {
@@ -1708,8 +1771,19 @@ handleRecvError(err);
 };
 ws.onerror = () => {
 };
-ws.onclose = (event) => {
-if (this._ws !== ws) return;
+const handleSocketClose = (event) => {
+const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
+const lowerCloseReason = closeReason.toLowerCase();
+if (this._ws !== ws) {
+if (
+event.code === CLOSE_CODE_UNAUTHORIZED ||
+event.code === CLOSE_CODE_FORBIDDEN ||
+(event.code === CLOSE_CODE_TOO_MANY && !isMonthlyQuota(lowerCloseReason))
+) {
+timeoutFailover?.abort();
+}
+return;
+}
 if (this._handshakeTimer) {
 clearTimeout(this._handshakeTimer);
 this._handshakeTimer = null;
@@ -1718,8 +1792,6 @@ this._clearAckTimer();
 this._clearActiveProbe(false);
 this._ws = null;
 this._transportReady = false;
-const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
-const lowerCloseReason = closeReason.toLowerCase();
 const preserve =
 !this._closedByUser &&
 event.code !== CLOSE_CODE_UNAUTHORIZED &&
@@ -1758,13 +1830,14 @@ nodeFailoverEligible: false,
 this._rejectReadyWaiters(err);
 return;
 }
-if (drainDelayMs !== null) {
+if (drainDelayMs !== null && event.code !== CLOSE_CODE_TOO_MANY) {
 const waitMs = Math.max(250, drainDelayMs);
 this._scheduleReconnect(waitMs, "draining", {
 code: event.code,
 closeReason,
 retryInMs: waitMs,
 nodeFailoverEligible: true,
+failoverSignal: timeoutFailover?.signal,
 });
 return;
 }
@@ -1782,9 +1855,7 @@ nodeFailoverEligible: true,
 return;
 }
 if (event.code === CLOSE_CODE_TOO_MANY) {
-const isNodeMonthlyQuota =
-lowerCloseReason === "monthly_quota_draining" ||
-lowerCloseReason === "monthly_quota_exceeded";
+const isNodeMonthlyQuota = isMonthlyQuota(lowerCloseReason);
 const reason = isNodeMonthlyQuota
 ? lowerCloseReason
 : lowerCloseReason === "daily_quota_exceeded"
@@ -1801,6 +1872,7 @@ nodeFailoverEligible: isNodeMonthlyQuota,
 return;
 }
 const preUpgradeFailure = !opened;
+const handshakeTimedOut = phase !== "ready" && event.code === CLOSE_CODE_TIMEOUT;
 this._scheduleReconnect(backoff, "reconnecting", {
 code: event.code,
 reason: closeReason || "disconnected",
@@ -1808,10 +1880,15 @@ closeReason,
 retryInMs: backoff,
 resumable: preserve,
 preUpgradeFailure,
-nodeFailoverEligible: !preserve || preUpgradeFailure,
+nodeFailoverEligible: !preserve || preUpgradeFailure || handshakeTimedOut,
+failoverSignal: timeoutFailover?.signal,
 });
 };
-if (prePairedWs) {
+ws.onclose = handleSocketClose;
+if (authenticated) {
+phase = "ready";
+this._activateHandshake(authenticated);
+} else if (prePairedWs) {
 this._setState("handshaking", {
 pairedCdnBaseUrl: this.pairedCdnBaseUrl,
 resuming: false,
@@ -10529,7 +10606,8 @@ this.activeProfile = { ...this.activeProfile, key: trimmed };
 if (!this.activeProfile.ephemeral && !this.activeProfile._stagedCredential) {
 upsertHost({ ...this.activeProfile, clearFallbackKeys: true });
 }
-if (this.session) {
+if (this.session && this.session.key !== trimmed) {
+this._nodeDiscovery?.abort();
 this.session.key = trimmed;
 }
 return true;
@@ -10656,7 +10734,7 @@ this.cdnBaseUrl = "";
 this.assetSource = "";
 this.assetIntegrity = {};
 this._infoFallbackStarted = false;
-this._nodeDiscoveryInFlight = false;
+this._nodeDiscovery = null;
 this._lastNodeDiscoveryAt = 0;
 this._pendingRelayMigration = null;
 this.editingHostKey = null;
@@ -10878,6 +10956,16 @@ session.start();
 }
 async _onSessionState(session, ev) {
 if (this.session !== session) return;
+if (
+ev.state === "ready" ||
+ev.state === "auth-error" ||
+ev.state === "closed" ||
+(ev.state === "error" && ev.nodeFailoverEligible !== true)
+) {
+if (ev.state !== "closed") this._connectSeq += 1;
+this._nodeDiscovery?.abort();
+this._nodeDiscovery = null;
+}
 if (ev.state === "connecting") {
 this._stopCountdown();
 if (!this.appMounted) {
@@ -11112,7 +11200,7 @@ if (fromPin !== undefined) session.pin = fromPin;
 if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
 }
 if (ev.nodeFailoverEligible === true) {
-void this._maybeDiscoverHostNode(session);
+void this._maybeDiscoverHostNode(session, ev.failoverSignal);
 }
 if (this.appMounted) {
 const bannerMode =
@@ -11178,9 +11266,11 @@ this.view = { kind: "auth-error", message: ev.message || "" };
 this.render();
 }
 }
-async _maybeDiscoverHostNode(session) {
+async _maybeDiscoverHostNode(session, failoverSignal) {
 if (this.session !== session || !this.activeProfile) return;
-if (this._nodeDiscoveryInFlight) return;
+const discovery = this._nodeDiscovery ?? new AbortController();
+failoverSignal?.addEventListener("abort", () => discovery.abort(), { once: true });
+if (this._nodeDiscovery) return;
 const now = Date.now();
 if (
 this._lastNodeDiscoveryAt > 0 &&
@@ -11193,16 +11283,36 @@ if (profile.pin || profile.trustDomain === "self-hosted") return;
 if (profile.trustDomain !== "official" && !isOfficialRelayUrl(profile.relayUrl)) {
 return;
 }
-this._nodeDiscoveryInFlight = true;
+this._nodeDiscovery = discovery;
+const isCurrent = () => this.session === session && !discovery.signal.aborted;
 this._lastNodeDiscoveryAt = now;
 try {
 const bridge = getNativeRelayTransport();
 const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
 const catalog = catalogResult.nodes;
-if (this.session !== session || session.state === "ready") return;
+if (!isCurrent()) return;
 const currentSessionUrl = session.relayUrl || profile.relayUrl;
 const currentSessionPin = session.pin || "";
 const currentSessionWsImpl = session._WebSocket;
+const switchTo = (winner, WebSocketImpl) =>
+session.switchRelayUrl(winner.url, {
+prePairedWs: winner.ws,
+pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+WebSocketImpl,
+pin: winner.pin || "",
+signal: discovery.signal,
+onSwitch: () => {
+this._pendingRelayMigration = {
+session,
+fromRelayUrl: currentSessionUrl,
+fromPin: currentSessionPin,
+fromWebSocketImpl: currentSessionWsImpl,
+toRelayUrl: winner.url,
+toPin: winner.pin || "",
+isPinned: Boolean(winner.pin),
+};
+},
+});
 if (bridge) {
 const pinnedCandidates = orderPinnedCandidatesForHost(
 catalogResult.pinnedNodes,
@@ -11223,34 +11333,22 @@ totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
 keepWinnerSocket: true,
 });
 if (pinnedWinner) {
-if (this.session !== session || session.state === "ready") {
+if (!isCurrent()) {
 try {
 pinnedWinner.ws.close(1000, "cancelled");
 } catch {
 }
 return;
 }
-const nextWsImpl = createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin });
-this._pendingRelayMigration = {
-session,
-fromRelayUrl: currentSessionUrl,
-fromPin: currentSessionPin,
-fromWebSocketImpl: currentSessionWsImpl,
-toRelayUrl: pinnedWinner.url,
-toPin: pinnedWinner.pin,
-isPinned: true,
-};
-session.switchRelayUrl(pinnedWinner.url, {
-prePairedWs: pinnedWinner.ws,
-pairedCdnBaseUrl: pinnedWinner.pairedCdnBaseUrl,
-WebSocketImpl: nextWsImpl,
-pin: pinnedWinner.pin,
-});
+await switchTo(
+pinnedWinner,
+createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin }),
+);
 return;
 }
 }
 }
-if (this.session !== session || session.state === "ready") return;
+if (!isCurrent()) return;
 const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
 pin: profile.pin || "",
 trustDomain: profile.trustDomain || "",
@@ -11286,7 +11384,7 @@ WebSocketImpl: publicWsImpl,
 keepWinnerSocket: true,
 })
 : null;
-if (!winner && this.session === session && session.state !== "ready") {
+if (!winner && isCurrent()) {
 const legacyCandidates = resolveLegacyFallbackCandidateUrls(profile.relayUrl, catalog, {
 pin: profile.pin || "",
 trustDomain: profile.trustDomain || "",
@@ -11301,7 +11399,7 @@ keepWinnerSocket: true,
 });
 }
 }
-if (!winner || this.session !== session || session.state === "ready") {
+if (!winner || !isCurrent()) {
 if (winner?.ws) {
 try {
 winner.ws.close(1000, "cancelled");
@@ -11318,23 +11416,9 @@ winner.ws.close(1000, "same node");
 }
 return;
 }
-this._pendingRelayMigration = {
-session,
-fromRelayUrl: currentSessionUrl,
-fromPin: currentSessionPin,
-fromWebSocketImpl: currentSessionWsImpl,
-toRelayUrl: winner.url,
-toPin: "",
-isPinned: false,
-};
-session.switchRelayUrl(winner.url, {
-prePairedWs: winner.ws,
-pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
-WebSocketImpl: publicWsImpl,
-pin: "",
-});
+await switchTo(winner, publicWsImpl);
 } finally {
-if (this.session === session) this._nodeDiscoveryInFlight = false;
+if (this._nodeDiscovery === discovery) this._nodeDiscovery = null;
 }
 }
 _startCountdown(ms) {

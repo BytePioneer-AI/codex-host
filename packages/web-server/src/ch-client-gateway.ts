@@ -20,6 +20,7 @@ import {
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
+  HARNESS_INSTALLATION_METHOD,
   harnessEnablementGetResultSchema,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -87,6 +88,8 @@ export async function serveChClientGateway(
     });
     return;
   }
+  let rpcMethod: string | undefined;
+  let rpcParams: Record<string, unknown> | undefined;
   try {
     const url = new URL(request.url ?? "/", "http://localhost");
     const route = url.pathname.slice("/api/ch".length);
@@ -202,6 +205,8 @@ export async function serveChClientGateway(
       typeof input.params === "object" &&
       !Array.isArray(input.params)
     ) {
+      rpcMethod = input.method;
+      rpcParams = input.params as Record<string, unknown>;
       if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
         await reply(403, {
           error: {
@@ -348,7 +353,11 @@ export async function serveChClientGateway(
         : error instanceof Error && "code" in error
           ? error.code
           : undefined;
-    await reply(400, {
+    const isSilentInstallationCheckMiss =
+      rpcMethod === HARNESS_INSTALLATION_METHOD &&
+      rpcParams?.action === "check" &&
+      (code === -32077 || code === -32078);
+    await reply(isSilentInstallationCheckMiss ? 200 : 400, {
       error: {
         code: typeof code === "number" ? code : -32603,
         message: error instanceof Error ? error.message : "Client operation failed",

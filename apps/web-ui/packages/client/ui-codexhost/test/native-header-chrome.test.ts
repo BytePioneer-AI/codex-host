@@ -49,6 +49,7 @@ function createFakeBridge() {
   const bridge: NativeHeaderChromeBridge = {
     version: 1,
     platform: "ios",
+    hideSafe: true,
     update: (state) => {
       states.push(state);
     },
@@ -154,6 +155,52 @@ describe("native-header-chrome", () => {
     expect(document.documentElement.hasAttribute("data-native-header-chrome")).toBe(false);
     expect(fake.states.at(-1)?.visible).toBe(false);
     expect(fake.listenerCount()).toBe(0);
+  });
+
+  it("re-measures for covering layers but not for chat churn under the phone root", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pending = cb;
+      return 1;
+    });
+    const settle = async () => {
+      await Promise.resolve();
+      const cb = pending;
+      pending = undefined;
+      cb?.(0);
+    };
+
+    const { leadingBtn } = mountPhoneHeader();
+    const measure = vi.spyOn(leadingBtn, "getBoundingClientRect");
+    const stage = document.querySelector("[data-phone-stage]")!;
+    const chat = document.createElement("div");
+    stage.appendChild(chat);
+    const fake = createFakeBridge();
+    const dispose = startNativeHeaderChromeBridge({
+      panelInfo: createPanelInfo(null),
+      targetWindow: window,
+      bridge: fake.bridge,
+    });
+    await settle();
+    measure.mockClear();
+
+    const row = document.createElement("p");
+    row.textContent = "streamed token";
+    chat.appendChild(row);
+    row.className = "streaming";
+    row.setAttribute("aria-label", "Copy");
+    await settle();
+    expect(measure).not.toHaveBeenCalled();
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    mockRect(dialog, 300, 200, 40, 120);
+    document.body.appendChild(dialog);
+    await settle();
+    expect(fake.states.at(-1)?.visible).toBe(false);
+
+    dispose();
   });
 
   it("rechecks foreground blockers before dispatching native actions", () => {

@@ -4,7 +4,13 @@ import { globalAgent as httpsGlobalAgent, request as httpsRequest } from "node:h
 import { connect as netConnect, isIP } from "node:net";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import type { ClientOptions } from "ws";
-import { webRelayPinSchema, webRelayUrlSchema } from "@codexhost/shared-contracts";
+import {
+  webRelayPinSchema,
+  webRelaySelfUpdateResultSchema,
+  webRelayUrlSchema,
+  type WebRelaySelfUpdateResult,
+} from "@codexhost/shared-contracts";
+import { RpcError } from "../transport.ts";
 
 export type RelayV2TransportMode = "direct" | "proxy";
 
@@ -645,15 +651,25 @@ export interface RelayV2ServerInfo {
   version?: string | undefined;
   features: string[];
   cdnBaseUrl?: string | undefined;
+  remoteSelfUpdateSupported?: boolean | undefined;
 }
 
 export function buildRelayV2InfoUrl(baseUrl: string): string {
+  return buildRelayV2HttpUrl(baseUrl, "/v2/info");
+}
+
+export function buildRelayV2AdminSelfUpdateUrl(baseUrl: string): string {
+  return buildRelayV2HttpUrl(baseUrl, "/v2/admin/self-update");
+}
+
+function buildRelayV2HttpUrl(baseUrl: string, suffixPath: string): string {
   const normalized = normalizeRelayV2BaseUrl(baseUrl);
   const url = new URL(normalized);
   if (url.protocol === "wss:") url.protocol = "https:";
   else if (url.protocol === "ws:") url.protocol = "http:";
   const basePath = url.pathname.replace(/\/+$/u, "");
-  url.pathname = `${basePath}/v2/info`;
+  const suffix = suffixPath.startsWith("/") ? suffixPath : `/${suffixPath}`;
+  url.pathname = `${basePath}${suffix}`;
   url.search = "";
   url.hash = "";
   return url.href;
@@ -761,12 +777,215 @@ export function fetchRelayV2Info(
             features,
             cdnBaseUrl:
               typeof parsedJson.cdnBaseUrl === "string" ? parsedJson.cdnBaseUrl : undefined,
+            ...(typeof parsedJson.remoteSelfUpdateSupported === "boolean"
+              ? { remoteSelfUpdateSupported: parsedJson.remoteSelfUpdateSupported }
+              : {}),
           });
         } catch {
           finish(undefined);
         }
       });
       res.on("error", () => finish(undefined));
+    });
+    req.end();
+  });
+}
+
+/**
+ * Triggers an on-demand self-update on a self-hosted Relay v2 server via
+ * `POST <relayUrl>/v2/admin/self-update` using the exact same SPKI-pinned HTTPS
+ * transport used for `/v2/info` so bare-IP self-signed relays work seamlessly.
+ */
+export function triggerRelayV2RemoteSelfUpdate(
+  relayUrl: string,
+  options: {
+    accessKey: string;
+    pin?: string | undefined;
+    timeoutMs?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+  },
+): Promise<WebRelaySelfUpdateResult> {
+  let parsed: URL;
+  try {
+    parsed = new URL(buildRelayV2AdminSelfUpdateUrl(relayUrl));
+  } catch {
+    return Promise.reject(
+      new RpcError("relay/self-update-failed", "Invalid self-hosted Relay v2 URL", {}),
+    );
+  }
+  const normalizedHostname = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  const isLoopback =
+    normalizedHostname === "localhost" ||
+    normalizedHostname === "127.0.0.1" ||
+    normalizedHostname === "::1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    return Promise.reject(
+      new RpcError(
+        "relay/self-update-failed",
+        "Refusing to send relay access key over unencrypted connection; use https:// or wss://",
+        {},
+      ),
+    );
+  }
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishOk = (value: WebRelaySelfUpdateResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const finishErr = (error: RpcError): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+
+    let expectedPin: string | undefined;
+    if (options.pin && parsed.protocol === "https:") {
+      try {
+        expectedPin = webRelayPinSchema.parse(options.pin);
+      } catch {
+        finishErr(
+          new RpcError("relay/self-update-failed", "Invalid Relay v2 TLS certificate pin", {}),
+        );
+        return;
+      }
+    }
+
+    const directOptions =
+      !expectedPin && options.transport === "direct"
+        ? createDirectConnectionOptions(parsed)
+        : undefined;
+    const headers = {
+      accept: "application/json",
+      authorization: `Bearer ${options.accessKey}`,
+    };
+
+    const req =
+      parsed.protocol === "https:"
+        ? httpsRequest(parsed, {
+            method: "POST",
+            headers,
+            ...(directOptions ?? {}),
+            ...(expectedPin
+              ? {
+                  rejectUnauthorized: false,
+                  createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
+                }
+              : {}),
+          })
+        : httpRequest(parsed, {
+            method: "POST",
+            headers,
+            ...(directOptions ?? {}),
+          });
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finishErr(
+        new RpcError("relay/self-update-timeout", "Timed out waiting for self-hosted relay", {}),
+      );
+    }, timeoutMs);
+    timer.unref();
+
+    req.on("error", (error) => {
+      finishErr(
+        new RpcError(
+          "relay/self-update-failed",
+          error instanceof Error ? error.message : String(error),
+          {},
+        ),
+      );
+    });
+    req.on("response", (res) => {
+      const status = res.statusCode ?? 0;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > 64 * 1024) {
+          res.destroy();
+          finishErr(
+            new RpcError("relay/self-update-failed", "Relay self-update response too large", {}),
+          );
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        const rawText = Buffer.concat(chunks).toString("utf8");
+        let parsedJson: unknown;
+        try {
+          parsedJson = rawText ? JSON.parse(rawText) : undefined;
+        } catch {
+          parsedJson = undefined;
+        }
+        const serverError =
+          parsedJson &&
+          typeof parsedJson === "object" &&
+          !Array.isArray(parsedJson) &&
+          typeof (parsedJson as { error?: unknown }).error === "string"
+            ? (parsedJson as { error: string }).error
+            : undefined;
+
+        if (status === 401) {
+          finishErr(
+            new RpcError("relay/unauthorized", serverError ?? "Relay access key rejected", {}),
+          );
+          return;
+        }
+        if (status === 404) {
+          finishErr(
+            new RpcError(
+              "relay/self-update-unsupported",
+              serverError ?? "This relay does not support 1-click remote updates",
+              {},
+            ),
+          );
+          return;
+        }
+        if (status === 409) {
+          finishErr(
+            new RpcError(
+              "relay/self-update-in-progress",
+              serverError ?? "Update already in progress",
+              {},
+            ),
+          );
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          finishErr(
+            new RpcError(
+              "relay/self-update-failed",
+              serverError ?? `Relay self-update failed (HTTP ${String(status)})`,
+              { httpStatus: status },
+            ),
+          );
+          return;
+        }
+        const validated = webRelaySelfUpdateResultSchema.safeParse(parsedJson);
+        if (!validated.success) {
+          finishErr(
+            new RpcError("relay/self-update-failed", "Invalid self-update response from relay", {}),
+          );
+          return;
+        }
+        finishOk(validated.data);
+      });
+      res.on("error", (error) => {
+        finishErr(
+          new RpcError(
+            "relay/self-update-failed",
+            error instanceof Error ? error.message : String(error),
+            {},
+          ),
+        );
+      });
     });
     req.end();
   });

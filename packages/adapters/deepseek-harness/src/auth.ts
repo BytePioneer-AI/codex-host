@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import { isMap, parseDocument } from "yaml";
 
 import {
   createAuthSlotStore,
@@ -328,6 +329,53 @@ async function captureLiveDeepSeekKey(
   return key ? { apiKey: key } : null;
 }
 
+/** DSH owns the browser grant. Check its presence locally without using it as an API key. */
+function hasDshAccountGrant(text: string): boolean {
+  const document = parseDocument(text, { logLevel: "silent", prettyErrors: false });
+  if (document.errors.length || document.get("version") !== 1) return false;
+  const account = document.getIn(["records", "deepseek-account-platform/default"]);
+  if (!isMap(account) || account.get("kind") !== "grant") return false;
+  const payload = account.get("payload");
+  if (!isMap(payload) || payload.get("version") !== 1) return false;
+  const token = payload.get("token");
+  return (
+    payload.get("issuer") === "https://platform.deepseek.com" &&
+    typeof token === "string" &&
+    token.trim().length > 0
+  );
+}
+
+async function readExternalAccount(
+  environment: NodeJS.ProcessEnv,
+): Promise<HarnessAuthAccount | undefined> {
+  const filePath = path.join(dshHome(environment), CREDENTIALS_FILE_NAME);
+  const credentials = await readCredentialsFileIfRegular(filePath).catch(() => undefined);
+  const external = { provider: "DeepSeek", active: true, removable: false, switchable: false };
+  if (credentials && readCredentialRef(credentials, DEEPSEEK_API_KEY_REF)) {
+    return {
+      ...external,
+      id: "native",
+      label: "DeepSeek API Key (DSH Credentials)",
+      authKind: "native-file",
+    };
+  }
+  if (environment[DEEPSEEK_API_KEY_REF]?.trim()) {
+    return { ...external, id: "env", label: "DeepSeek API Key (Environment)", authKind: "env" };
+  }
+  if (await readDshDotEnvApiKey(environment).catch(() => undefined)) {
+    return { ...external, id: "native-env", label: "DeepSeek API Key (DSH .env)", authKind: "env" };
+  }
+  if (credentials && hasDshAccountGrant(credentials)) {
+    return {
+      ...external,
+      id: "dsh-account",
+      label: "DeepSeek Account (DSH)",
+      authKind: "native-file",
+    };
+  }
+  return undefined;
+}
+
 function slotToAccount(
   slot: AuthSlotMetadata,
   activeSlotId: string | undefined,
@@ -378,66 +426,14 @@ export function createDeepSeekAuth(options: DeepSeekAuthOptions): HarnessAuthCap
       ? index.slots.find((slot) => slot.id === index.activeSlotId)
       : undefined;
     const accounts = index.slots.map((slot) => slotToAccount(slot, activeSlot?.id));
-    if (activeSlot) {
-      return harnessAuthStatusSchema.parse({
-        harnessId: DEEPSEEK_HARNESS_ID,
-        mode: "single-slot",
-        authenticated: true,
-        activeAccountId: activeSlot.id,
-        accounts,
-        methods: [...DSH_AUTH_METHODS],
-      });
-    }
-    const live = await captureLiveDeepSeekKey(options.environment).catch(() => null);
-    const fromEnv = Boolean(options.environment[DEEPSEEK_API_KEY_REF]?.trim());
-    const fromDotEnv =
-      !live && !fromEnv
-        ? Boolean(await readDshDotEnvApiKey(options.environment).catch(() => undefined))
-        : false;
-    if (live || fromEnv || fromDotEnv) {
-      const externalAccount: HarnessAuthAccount = live
-        ? {
-            id: "native",
-            label: "DeepSeek API Key (DSH Credentials)",
-            provider: "DeepSeek",
-            authKind: "native-file",
-            active: true,
-            removable: false,
-            switchable: false,
-          }
-        : fromEnv
-          ? {
-              id: "env",
-              label: "DeepSeek API Key (Environment)",
-              provider: "DeepSeek",
-              authKind: "env",
-              active: true,
-              removable: false,
-              switchable: false,
-            }
-          : {
-              id: "native-env",
-              label: "DeepSeek API Key (DSH .env)",
-              provider: "DeepSeek",
-              authKind: "env",
-              active: true,
-              removable: false,
-              switchable: false,
-            };
-      return harnessAuthStatusSchema.parse({
-        harnessId: DEEPSEEK_HARNESS_ID,
-        mode: "single-slot",
-        authenticated: true,
-        activeAccountId: externalAccount.id,
-        accounts: [externalAccount, ...accounts],
-        methods: [...DSH_AUTH_METHODS],
-      });
-    }
+    const external = activeSlot ? undefined : await readExternalAccount(options.environment);
+    const activeAccountId = activeSlot?.id ?? external?.id;
     return harnessAuthStatusSchema.parse({
       harnessId: DEEPSEEK_HARNESS_ID,
       mode: "single-slot",
-      authenticated: false,
-      accounts,
+      authenticated: Boolean(activeAccountId),
+      ...(activeAccountId ? { activeAccountId } : {}),
+      accounts: external ? [external, ...accounts] : accounts,
       methods: [...DSH_AUTH_METHODS],
     });
   };

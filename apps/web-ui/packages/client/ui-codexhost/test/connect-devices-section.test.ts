@@ -3,8 +3,19 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionCard } from "../src/client/ConnectionCard.tsx";
+import { ConnectDevicesSection } from "../src/client/ConnectDevicesSection.tsx";
 import { resetRelayHealthHistoryCache } from "../src/client/OfficialRelayNodesPanel.tsx";
-import { RelayControl, parseRelayHealthHistory } from "../src/client/RelayControl.tsx";
+import {
+  RelayControl,
+  isSelfHostedRelayOutdated,
+  parseRelayHealthHistory,
+} from "../src/client/RelayControl.tsx";
+import {
+  ConnectDevicesAdapterProvider,
+  webConnectDevicesHostAdapter,
+  type ConnectDevicesHostAdapter,
+} from "../src/client/connect-devices-host-adapter.ts";
+import { dispatchRelayStateChanged } from "../src/client/relay-migration-events.ts";
 import {
   resolveRemotePeerUpgradeDisplay,
   upgradePhaseLabel,
@@ -1159,5 +1170,399 @@ describe("RemotePeersPanel upgrade display state", () => {
       upgradeSucceeded: false,
       upgradeFailed: false,
     });
+  });
+});
+
+describe("Self-hosted Relay v2 1-click update & fallback hint", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+  });
+
+  const t = ((key: string, vars?: Record<string, unknown>) => {
+    const template = zh[key as keyof typeof zh] ?? key;
+    if (!vars) return template;
+    return Object.entries(vars).reduce(
+      (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+      template,
+    );
+  }) as Parameters<typeof RelayControl>[0]["t"];
+
+  it("compares full core semver against v2LatestVersion and safely ignores equal/newer/non-semver strings", () => {
+    expect(isSelfHostedRelayOutdated("0.53.0", "0.60.0")).toEqual({
+      serverVersion: "0.53.0",
+      targetVersion: "0.60.0",
+    });
+    expect(isSelfHostedRelayOutdated("0.60.0", "0.60.1")).toEqual({
+      serverVersion: "0.60.0",
+      targetVersion: "0.60.1",
+    });
+    expect(isSelfHostedRelayOutdated("v0.59.4+abc123", "1.0.0")).toEqual({
+      serverVersion: "0.59.4",
+      targetVersion: "1.0.0",
+    });
+    expect(isSelfHostedRelayOutdated("0.60.0", "0.60.0")).toBeNull();
+    expect(isSelfHostedRelayOutdated("0.61.0", "0.60.0")).toBeNull();
+    expect(isSelfHostedRelayOutdated(undefined, "0.60.0")).toBeNull();
+    expect(isSelfHostedRelayOutdated("0.53.0", undefined)).toBeNull();
+    expect(isSelfHostedRelayOutdated("0.53.0", "0.0.0")).toBeNull();
+    expect(isSelfHostedRelayOutdated("dev-snapshot", "0.60.0")).toBeNull();
+  });
+
+  it("shows fallback copy command (--upgrade) when remoteSelfUpdateSupported is false/omitted", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const copyText = vi.fn(async () => {});
+    const adapter = {
+      ...webConnectDevicesHostAdapter,
+      copyText,
+    };
+
+    const renderControl = (
+      kind: "self-hosted" | "official",
+      overrides: Partial<NonNullable<Parameters<typeof RelayControl>[0]["relay"]>> = {},
+    ) => {
+      act(() => {
+        root!.render(
+          createElement(
+            ConnectDevicesAdapterProvider,
+            { adapter },
+            createElement(RelayControl, {
+              kind,
+              protocol: "v2",
+              busy: false,
+              onChange: () => {},
+              onRefresh: () => {},
+              t,
+              relay: {
+                state: {
+                  status: "connected",
+                  protocol: "v2",
+                  url: "https://relay.example.com/#v=2&host=abc",
+                  relayUrl: "https://relay.example.com",
+                },
+                enabled: true,
+                kind,
+                protocol: "v2",
+                officialHost: "relay.chost.dev",
+                v2CustomUrl: "https://relay.example.com",
+                v2CustomServerVersion: "0.53.0",
+                v2LatestVersion: "0.60.0",
+                v2CustomRemoteSelfUpdateSupported: false,
+                ...overrides,
+              },
+            }),
+          ),
+        );
+      });
+    };
+
+    renderControl("self-hosted");
+    const hint = container.querySelector("[data-self-relay-v2-upgrade-hint]");
+    expect(hint).not.toBeNull();
+    expect(hint?.textContent).toContain("v0.53.0 → v0.60.0");
+    expect(container.querySelector("[data-self-relay-v2-upgrade-trigger]")).toBeNull();
+
+    const copyBtn = container.querySelector(
+      "[data-self-relay-v2-upgrade-copy]",
+    ) as HTMLButtonElement | null;
+    expect(copyBtn).not.toBeNull();
+    await act(async () => {
+      copyBtn!.click();
+    });
+    expect(copyText).toHaveBeenCalledWith(
+      "curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --upgrade",
+    );
+
+    // Up-to-date hides the hint completely.
+    renderControl("self-hosted", { v2CustomServerVersion: "0.60.0", v2LatestVersion: "0.60.0" });
+    expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+
+    // Unknown version hides the hint completely.
+    renderControl("self-hosted", { v2CustomServerVersion: undefined });
+    expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+
+    // Official mode never shows the self-hosted hint even if fields are present.
+    renderControl("official", {
+      v2CustomServerVersion: "0.53.0",
+      v2LatestVersion: "0.60.0",
+      v2CustomRemoteSelfUpdateSupported: true,
+    });
+    expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+  });
+
+  it("shows 1-click Update relay button when remoteSelfUpdateSupported is true, polls onRefresh, and surfaces fallback on error", async () => {
+    vi.useFakeTimers();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const updateSelfHostedRelay = vi.fn(async () => ({
+      status: "updating" as const,
+      currentVersion: "0.53.0",
+      targetVersion: "0.60.0",
+    }));
+    const onRefresh = vi.fn();
+    const copyText = vi.fn(async () => {});
+    const adapter = {
+      ...webConnectDevicesHostAdapter,
+      copyText,
+      accessToken: {
+        ...webConnectDevicesHostAdapter.accessToken,
+        updateSelfHostedRelay,
+      },
+    };
+
+    const renderRelay = (
+      overrides: Partial<NonNullable<Parameters<typeof RelayControl>[0]["relay"]>> = {},
+    ) => {
+      act(() => {
+        root!.render(
+          createElement(
+            ConnectDevicesAdapterProvider,
+            { adapter },
+            createElement(RelayControl, {
+              kind: "self-hosted",
+              protocol: "v2",
+              busy: false,
+              onChange: () => {},
+              onRefresh,
+              t,
+              relay: {
+                state: {
+                  status: "connected",
+                  protocol: "v2",
+                  url: "https://relay.example.com/#v=2&host=abc",
+                  relayUrl: "https://relay.example.com",
+                },
+                enabled: true,
+                kind: "self-hosted",
+                protocol: "v2",
+                officialHost: "relay.chost.dev",
+                v2CustomUrl: "https://relay.example.com",
+                v2CustomServerVersion: "0.53.0",
+                v2LatestVersion: "0.60.0",
+                v2CustomRemoteSelfUpdateSupported: true,
+                ...overrides,
+              },
+            }),
+          ),
+        );
+      });
+    };
+
+    renderRelay();
+    const triggerBtn = container.querySelector(
+      "[data-self-relay-v2-upgrade-trigger]",
+    ) as HTMLButtonElement | null;
+    expect(triggerBtn).not.toBeNull();
+    expect(triggerBtn?.textContent).toContain("更新中转");
+    expect(container.querySelector("[data-self-relay-v2-upgrade-copy]")).toBeNull();
+
+    await act(async () => {
+      triggerBtn!.click();
+    });
+    expect(updateSelfHostedRelay).toHaveBeenCalledTimes(1);
+    expect(triggerBtn?.disabled).toBe(true);
+    expect(container.textContent).toContain("正在更新中转");
+
+    // Polls onRefresh every 2s while waiting for reconnect with updated version.
+    await act(async () => {
+      vi.advanceTimersByTime(4_100);
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    // Once reconnected with target version, updating banner hides cleanly.
+    renderRelay({ v2CustomServerVersion: "0.60.0", v2LatestVersion: "0.60.0" });
+    expect(container.querySelector("[data-self-relay-v2-upgrade-hint]")).toBeNull();
+
+    // When remote update fails, displays calm error + fallback copy command.
+    updateSelfHostedRelay.mockRejectedValueOnce(new Error("sudoers missing"));
+    renderRelay({ v2CustomServerVersion: "0.53.0", v2LatestVersion: "0.60.0" });
+    const retryBtn = container.querySelector(
+      "[data-self-relay-v2-upgrade-trigger]",
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      retryBtn!.click();
+    });
+    expect(container.querySelector("[data-self-relay-v2-update-error]")?.textContent).toContain(
+      "sudoers missing",
+    );
+    expect(container.querySelector("[data-self-relay-v2-upgrade-copy]")).not.toBeNull();
+  });
+});
+
+describe("ConnectDevicesSection response sequencing", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+  });
+
+  it("ignores stale relay-state-changed reads after token regeneration commits and after adapter changes", async () => {
+    const makeState = (secret: string) => ({
+      secret,
+      lastUsedAt: null,
+      networkUrls: [],
+      tailscale: { status: "not-installed" as const },
+    });
+
+    let resolveStaleEventRead!: (value: ReturnType<typeof makeState>) => void;
+    let markRegenerated!: () => void;
+    const regenerated = new Promise<void>((resolve) => {
+      markRegenerated = resolve;
+    });
+    let getCall = 0;
+    const copyText = vi.fn(async () => {});
+
+    const adapter1: ConnectDevicesHostAdapter = {
+      ...webConnectDevicesHostAdapter,
+      copyText,
+      runTokenRenewal: async (operation) => {
+        await operation();
+        markRegenerated();
+      },
+      readAuthStatus: async () => ({ authenticated: true, local: true }),
+      remotePeers: {
+        ...webConnectDevicesHostAdapter.remotePeers,
+        list: async () => ({ peers: [] }),
+      },
+      accessToken: {
+        ...webConnectDevicesHostAdapter.accessToken,
+        get: () => {
+          getCall += 1;
+          if (getCall === 1) return Promise.resolve(makeState("initial-secret"));
+          return new Promise((resolve) => {
+            resolveStaleEventRead = resolve;
+          });
+        },
+        regenerate: async () => makeState("regenerated-secret"),
+      },
+    };
+
+    const t = ((key: string) => zh[key as keyof typeof zh] ?? key) as Parameters<
+      typeof ConnectDevicesSection
+    >[0]["t"];
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(createElement(ConnectDevicesSection, { adapter: adapter1, t }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Trigger an event-driven refresh whose response stays pending across regeneration.
+    act(() => {
+      dispatchRelayStateChanged();
+    });
+    expect(getCall).toBe(2);
+
+    // Open regenerate confirmation modal and confirm.
+    const buttons = [...container.querySelectorAll("button")];
+    const openRegen = buttons.find((btn) =>
+      btn.textContent?.includes(zh["connectDevices.regenerate"]),
+    );
+    expect(openRegen).toBeTruthy();
+    await act(async () => {
+      openRegen!.click();
+      await Promise.resolve();
+    });
+    const confirmBtn = [...document.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === zh["connectDevices.regenerateConfirm"],
+    );
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => {
+      confirmBtn!.click();
+      await regenerated;
+      await Promise.resolve();
+    });
+
+    // Now resolve the older event-driven read with the old token.
+    await act(async () => {
+      resolveStaleEventRead(makeState("stale-old-secret"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const copyBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes(zh["connectDevices.copyToken"]),
+    );
+    expect(copyBtn).toBeTruthy();
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(copyText).toHaveBeenLastCalledWith("regenerated-secret");
+
+    // Switching adapter invalidates any in-flight event-driven read from the previous adapter.
+    let resolveOldAdapterRead!: (value: ReturnType<typeof makeState>) => void;
+    const adapter2: ConnectDevicesHostAdapter = {
+      ...adapter1,
+      accessToken: {
+        ...adapter1.accessToken,
+        get: () =>
+          new Promise((resolve) => {
+            resolveOldAdapterRead = resolve;
+          }),
+      },
+    };
+    await act(async () => {
+      root!.render(createElement(ConnectDevicesSection, { adapter: adapter2, t }));
+      await Promise.resolve();
+    });
+    act(() => {
+      dispatchRelayStateChanged();
+    });
+    const adapter3: ConnectDevicesHostAdapter = {
+      ...adapter1,
+      accessToken: {
+        ...adapter1.accessToken,
+        get: async () => makeState("adapter3-secret"),
+      },
+    };
+    await act(async () => {
+      root!.render(createElement(ConnectDevicesSection, { adapter: adapter3, t }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveOldAdapterRead(makeState("adapter2-stale-secret"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const copyBtn3 = [...container.querySelectorAll("button")].find(
+      (btn) =>
+        btn.textContent?.includes(zh["connectDevices.copyToken"]) ||
+        btn.textContent?.includes(zh["connectDevices.copied"]),
+    );
+    expect(copyBtn3).toBeTruthy();
+    await act(async () => {
+      copyBtn3!.click();
+      await Promise.resolve();
+    });
+    expect(copyText).toHaveBeenLastCalledWith("adapter3-secret");
   });
 });

@@ -16,7 +16,7 @@
 
 .wrap:focus-within {
   box-shadow:
-    0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    inset 0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
     0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
       color-mix(
         in srgb,
@@ -27,13 +27,13 @@
 
 .invalid,
 .wrap:has(.input[aria-invalid="true"]) {
-  box-shadow: 0 0 0 1px var(--dsw-alias-state-error-primary);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary);
 }
 
 .invalid:focus-within,
 .wrap:has(.input[aria-invalid="true"]):focus-within {
   box-shadow:
-    0 0 0 1px var(--dsw-alias-state-error-primary),
+    inset 0 0 0 1px var(--dsw-alias-state-error-primary),
     0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
       color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
 }

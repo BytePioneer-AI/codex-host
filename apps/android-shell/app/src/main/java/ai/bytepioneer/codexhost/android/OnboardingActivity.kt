@@ -15,9 +15,11 @@ import ai.bytepioneer.codexhost.android.core.OnboardingPolicy.Step
 import com.google.android.material.button.MaterialButton
 
 internal class OnboardingActivity : NativeActivity() {
+    private val accountStore by lazy { AccountStore.getInstance(applicationContext) }
     private lateinit var scroll: ScrollView
     private lateinit var artwork: View
     private lateinit var primary: MaterialButton
+    private lateinit var skipLoginButton: MaterialButton
     private lateinit var alerts: MaterialButton
     private var step = Step.WELCOME
 
@@ -27,6 +29,7 @@ internal class OnboardingActivity : NativeActivity() {
         scroll = findViewById(R.id.onboardingScroll)
         artwork = findViewById(R.id.onboardingArtwork)
         primary = findViewById(R.id.onboardingPrimary)
+        skipLoginButton = findViewById(R.id.skipLoginButton)
         alerts = findViewById(R.id.enableAlertsButton)
         installEdgeToEdge(scroll, findViewById(R.id.topBar), findViewById(R.id.onboardingContent))
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeArtwork() }
@@ -43,8 +46,23 @@ internal class OnboardingActivity : NativeActivity() {
         onBackPressedDispatcher.addCallback(this) { goBack() }
         primary.setOnClickListener {
             MobileHaptics.impact(it)
-            val next = step.next()
-            if (next != null) showStep(next) else pair(manual = false)
+            if (step == Step.WELCOME) {
+                if (isSignedIn()) {
+                    showStep(Step.CONNECT)
+                } else {
+                    AccountDialogs.showDeviceLoginDialog(
+                        activity = this,
+                        openUrl = ::openInBrowser,
+                        onSignedIn = { complete() },
+                    )
+                }
+            } else {
+                pair(manual = false)
+            }
+        }
+        skipLoginButton.setOnClickListener {
+            MobileHaptics.impact(it)
+            showStep(Step.CONNECT)
         }
         findViewById<View>(R.id.manualButton).setOnClickListener { pair(manual = true) }
         alerts.setOnClickListener {
@@ -64,6 +82,18 @@ internal class OnboardingActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         refreshAlerts()
+        if (step == Step.WELCOME) {
+            updateWelcomeButtons()
+        }
+    }
+
+    private fun isSignedIn(): Boolean = runCatching { accountStore.loadSession() != null }.getOrDefault(false)
+
+    private fun updateWelcomeButtons() {
+        val signedIn = isSignedIn()
+        skipLoginButton.isVisible = !signedIn
+        primary.setText(if (signedIn) R.string.onboarding_start else R.string.account_sign_in_cta)
+        primary.setIconResource(if (signedIn) R.drawable.ic_laptop else R.drawable.ic_account)
     }
 
     private fun refreshAlerts() {
@@ -98,8 +128,13 @@ internal class OnboardingActivity : NativeActivity() {
         findViewById<ImageView>(R.id.onboardingImage).setImageResource(
             if (welcome) R.drawable.onboarding_hero else R.drawable.onboarding_connect,
         )
-        primary.setText(if (welcome) R.string.onboarding_start else R.string.onboarding_scan)
-        primary.setIconResource(if (welcome) R.drawable.ic_laptop else R.drawable.ic_qr_scan)
+        if (welcome) {
+            updateWelcomeButtons()
+        } else {
+            skipLoginButton.isVisible = false
+            primary.setText(R.string.onboarding_scan)
+            primary.setIconResource(R.drawable.ic_qr_scan)
+        }
         if (scroll.isLaidOut) {
             resizeArtwork()
             scroll.scrollTo(0, 0)
@@ -112,7 +147,7 @@ internal class OnboardingActivity : NativeActivity() {
         // Keep the subjects in frame on wide screens, where the page can scroll vertically.
         val width = scroll.width - scroll.paddingLeft - scroll.paddingRight
         val height = if (step == Step.WELCOME) {
-            maxOf(scroll.height * 0.48f, width * 0.72f)
+            maxOf(scroll.height * 0.45f, width * 0.68f)
         } else {
             maxOf(scroll.height * 0.33f, width * 0.56f)
         }.toInt()

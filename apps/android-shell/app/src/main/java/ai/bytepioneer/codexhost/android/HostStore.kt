@@ -60,6 +60,11 @@ internal class HostStore private constructor(context: Context) {
             .sortedByDescending { it.lastOpenedAtMillis }
     }
 
+    fun listStored(): List<StoredHost> = synchronized(lock) {
+        HostProfile.foldOfficialStoredHostsForDisplay(hostsLocked())
+            .sortedByDescending { it.profile.lastOpenedAtMillis }
+    }
+
     fun get(id: String): StoredHost? = synchronized(lock) { getLocked(id) }
 
     // Serialize the final check and asynchronous socket enqueue with pairing changes.

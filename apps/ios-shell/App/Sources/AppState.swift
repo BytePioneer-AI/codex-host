@@ -99,6 +99,7 @@ final class AppState: ObservableObject {
 
     let store: KeychainHostStore
     let pushManager: PushNotificationManager
+    let accountManager: AccountManager
 
     @Published var onboardingStep: OnboardingStep?
     @Published private(set) var pairInitialMode: PairHostView.Mode?
@@ -112,17 +113,30 @@ final class AppState: ObservableObject {
     }
     @Published var isShowingPairSheet = false
     @Published var isShowingNotificationSettings = false
+    @Published var isShowingAccountLogin = false
+    @Published var isShowingAccountSheet = false
     @Published var pendingNotificationClick: PendingNotificationClick?
     @Published var repairHostID: UUID?
     @Published var repairSeedAddress: String = ""
     @Published var repairSeedName: String = ""
 
+    private var accountCancellable: AnyCancellable?
+
     init(
         store: KeychainHostStore = KeychainHostStore(),
-        pushManager: PushNotificationManager? = nil
+        pushManager: PushNotificationManager? = nil,
+        accountManager: AccountManager? = nil
     ) {
         self.store = store
         self.pushManager = pushManager ?? .shared
+        self.accountManager = accountManager ?? AccountManager()
+        self.accountCancellable = self.accountManager.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        self.accountManager.onSignedIn = { [weak self] in
+            self?.completeOnboarding()
+            self?.isShowingAccountLogin = false
+        }
         #if DEBUG
         if let preview = LaunchPreview.current {
             switch preview {
@@ -135,7 +149,7 @@ final class AppState: ObservableObject {
         #endif
         reloadHosts()
         if !hasCompletedOnboarding {
-            if hosts.isEmpty {
+            if hosts.isEmpty && !self.accountManager.isSignedIn {
                 onboardingStep = .welcome
             } else {
                 completeOnboarding()
@@ -143,6 +157,11 @@ final class AppState: ObservableObject {
         }
         self.pushManager.attachDeepLinkHandler { [weak self] deepLink in
             self?.handleNotificationDeepLink(deepLink)
+        }
+        if self.accountManager.isSignedIn {
+            Task { [weak self] in
+                await self?.refreshAccountDevices()
+            }
         }
     }
 
@@ -317,5 +336,54 @@ final class AppState: ObservableObject {
         if pendingNotificationClick?.id == id {
             pendingNotificationClick = nil
         }
+    }
+
+    // MARK: - Account & E2EE Auto-Pairing
+
+    var mergedHostCatalog: MergedHostCatalog {
+        accountManager.mergedCatalog(localHosts: hosts, hostStore: store)
+    }
+
+    func presentAccountEntry() {
+        if accountManager.isSignedIn {
+            isShowingAccountSheet = true
+        } else {
+            isShowingAccountLogin = true
+        }
+    }
+
+    func refreshAccountDevices() async {
+        await accountManager.refreshDevices()
+    }
+
+    @discardableResult
+    func connectAccountDevice(_ item: MergedAccountDevice) async -> Bool {
+        switch item.action {
+        case .directConnect(let profile):
+            openHost(profile.id)
+            return true
+        case .autoPair(let existingProfile):
+            guard let saved = await accountManager.pairAndConnect(
+                device: item.device,
+                existingProfile: existingProfile,
+                hostStore: store
+            ) else {
+                return false
+            }
+            completeOnboarding()
+            reloadHosts()
+            stagedRelayV2Pairing = nil
+            pairingRevision += 1
+            activeHostID = saved.id
+            return true
+        case .notShareable, .offlineUnpaired:
+            return false
+        }
+    }
+
+    func logoutAccount() async {
+        await accountManager.logout()
+        isShowingAccountSheet = false
+        reloadHosts()
     }
 }

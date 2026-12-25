@@ -29,6 +29,11 @@ import {
   getNativeRelayTransport,
   parsePinnedNodesCatalog,
 } from "./native-transport.js";
+import {
+  AccountPairClient,
+  classifyAccountDevice,
+  findMatchingSavedHostForDevice,
+} from "./account-pair.js";
 import { decodeQrFromImageFile, decodeQrFromSource } from "./qr.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
@@ -247,6 +252,43 @@ const I18N = {
     bannerAuthError: "密钥失效，请重新扫码",
     bannerRetry: "重试",
     bannerSwitch: "切换电脑",
+    acctBannerTitle: "登录 CodexHost 账号",
+    acctBannerDesc: "自动发现并直连名下所有电脑",
+    acctSignInBtn: "登录账号",
+    acctStarting: "正在发起登录…",
+    acctPendingTitle: "在浏览器中完成授权",
+    acctPendingHint: "已为你打开授权页，核对以下配对码并点击确认：",
+    acctOpenAuthBtn: "在浏览器中打开",
+    acctCopyCode: "复制",
+    acctCopied: "已复制",
+    acctWaitingApproval: "等待浏览器确认登录…",
+    acctDevicesTitle: "账号下的电脑",
+    acctRefreshAria: "刷新账号电脑",
+    acctSignOutBtn: "退出",
+    acctLoadingDevices: "正在加载账号下的电脑…",
+    acctEmptyDevices: "当前账号下暂无在线或近期活跃的电脑，请在电脑端登录 CodexHost 账号。",
+    acctBadgeRelay: "远程中继",
+    acctBadgeLan: "仅局域网",
+    acctBadgeOffline: "离线",
+    acctConnectBtn: "直连",
+    acctPairing: "安全配对中…",
+    acctLanOnlyNotice:
+      "「{name}」仅启用局域网访问，未开启远程中继。请在电脑端「设置 → 连接设备」开启远程中继，或在同一局域网下直接访问其局域网地址。",
+    acctOfflineNotice: "「{name}」当前离线，请确认电脑已开机且 CodexHost 正在运行后刷新重试。",
+    acctPairDenied: "配对请求已被取消或拒绝，请重试。",
+    acctPairTimeout: "等待「{name}」响应超时，请确认该电脑在线后重试。",
+    acctPairFailed: "安全配对失败，请稍后重试或改用扫码连接。",
+    acctLoginDenied: "登录已取消或授权被拒绝。",
+    acctLoginExpired: "登录配对码已过期，请重新发起登录。",
+    acctLoginFailed: "无法连接账号服务，请检查网络后重试。",
+    acctSessionExpired: "账号登录状态已过期，请重新登录。",
+    acctLoadFailed: "无法获取账号下的电脑列表，请稍后重试。",
+    acctRetry: "重试",
+    acctOrPairManual: "或通过链接与二维码配对",
+    acctPlatformMac: "macOS",
+    acctPlatformWin: "Windows",
+    acctPlatformLinux: "Linux",
+    acctPlatformOther: "电脑",
   },
   en: {
     pageTitle: "CodexHost — Remote Connect",
@@ -383,6 +425,45 @@ const I18N = {
     bannerAuthError: "Key invalid — re-scan required",
     bannerRetry: "Retry",
     bannerSwitch: "Switch",
+    acctBannerTitle: "Sign in to CodexHost",
+    acctBannerDesc: "Auto-discover and connect all your computers",
+    acctSignInBtn: "Sign in",
+    acctStarting: "Starting sign-in…",
+    acctPendingTitle: "Approve in your browser",
+    acctPendingHint: "Confirm the verification code below in the opened browser tab:",
+    acctOpenAuthBtn: "Open verification page",
+    acctCopyCode: "Copy",
+    acctCopied: "Copied",
+    acctWaitingApproval: "Waiting for browser approval…",
+    acctDevicesTitle: "Account Computers",
+    acctRefreshAria: "Refresh account computers",
+    acctSignOutBtn: "Sign out",
+    acctLoadingDevices: "Loading account computers…",
+    acctEmptyDevices:
+      "No active computers found under this account yet. Sign in to CodexHost on your computer first.",
+    acctBadgeRelay: "Relay",
+    acctBadgeLan: "LAN only",
+    acctBadgeOffline: "Offline",
+    acctConnectBtn: "Connect",
+    acctPairing: "Pairing…",
+    acctLanOnlyNotice:
+      '"{name}" is only reachable on LAN without Remote Relay enabled. Enable Remote Relay in Settings → Connect devices on that computer, or open its LAN address directly.',
+    acctOfflineNotice:
+      '"{name}" is currently offline. Confirm the computer is awake with CodexHost running, then refresh.',
+    acctPairDenied: "Pairing request was rejected or cancelled.",
+    acctPairTimeout: 'Timed out waiting for "{name}" to respond. Confirm it is online and retry.',
+    acctPairFailed: "Encrypted pairing failed. Retry or pair with a QR code / link instead.",
+    acctLoginDenied: "Sign-in was cancelled or denied.",
+    acctLoginExpired: "Verification code expired. Start sign-in again.",
+    acctLoginFailed: "Unable to reach the account service. Check your network and retry.",
+    acctSessionExpired: "Account session expired. Sign in again.",
+    acctLoadFailed: "Unable to load account computers. Please retry.",
+    acctRetry: "Retry",
+    acctOrPairManual: "Or pair with link or QR code",
+    acctPlatformMac: "macOS",
+    acctPlatformWin: "Windows",
+    acctPlatformLinux: "Linux",
+    acctPlatformOther: "Computer",
   },
 };
 
@@ -1748,6 +1829,18 @@ function upsertHost(profile) {
         ],
         cleanIncoming.key,
       );
+  const accountDeviceId =
+    typeof cleanIncoming.accountDeviceId === "string" && cleanIncoming.accountDeviceId.trim()
+      ? cleanIncoming.accountDeviceId.trim()
+      : typeof existing?.accountDeviceId === "string" && existing.accountDeviceId.trim()
+        ? existing.accountDeviceId.trim()
+        : "";
+  const shareFingerprint =
+    typeof cleanIncoming.shareFingerprint === "string" && cleanIncoming.shareFingerprint.trim()
+      ? cleanIncoming.shareFingerprint.trim()
+      : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
+        ? existing.shareFingerprint.trim()
+        : "";
   const entry = {
     ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
     hostId: cleanIncoming.hostId,
@@ -1760,6 +1853,8 @@ function upsertHost(profile) {
     lastAppVersion: cleanIncoming.lastAppVersion ?? existing?.lastAppVersion ?? "",
     ...(trustDomain ? { trustDomain } : {}),
     ...(platform ? { platform } : {}),
+    ...(accountDeviceId ? { accountDeviceId } : {}),
+    ...(shareFingerprint ? { shareFingerprint } : {}),
   };
   delete entry.preserveExistingCustomLabel;
   delete entry.clearFallbackKeys;
@@ -2005,9 +2100,22 @@ function formatRelayHost(relayUrl) {
 }
 
 export function normalizeRemotePlatform(raw) {
-  if (raw === "darwin" || raw === "mac") return "mac";
-  if (raw === "win32" || raw === "windows") return "windows";
-  if (raw === "linux") return "linux";
+  if (typeof raw !== "string") return "";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "darwin" || lower === "mac" || lower === "macos" || lower.startsWith("darwin-")) {
+    return "mac";
+  }
+  if (
+    lower === "win32" ||
+    lower === "windows" ||
+    lower.startsWith("win32-") ||
+    lower.startsWith("windows-")
+  ) {
+    return "windows";
+  }
+  if (lower === "linux" || lower.startsWith("linux-")) {
+    return "linux";
+  }
   return "";
 }
 
@@ -6715,7 +6823,32 @@ export class ShellApp {
     this._beamCycle = 0;
     this._onResizeBound = () => this._layoutBeams();
 
-    this.root = typeof document !== "undefined" ? document.getElementById("shell-root") : null;
+    this.accountClient = new AccountPairClient({
+      baseUrl: options.accountBaseUrl,
+      fetchImpl: options.accountFetchImpl,
+      storage: options.accountStorage,
+    });
+    this.accountLoginPending = null;
+    this.accountLoginStarting = false;
+    this.accountCodeCopied = false;
+    this._accountCodeCopyTimer = null;
+    this._accountPollTimer = null;
+    this._accountLoginSeq = 0;
+    this.accountDevices = [];
+    this.accountDevicesLoading = false;
+    this.accountDevicesLoadedOnce = false;
+    this.accountDevicesError = "";
+    this.accountLastFetchedAt = 0;
+    this.accountNotice = null;
+    this.pairingDeviceId = "";
+    this._pairingAbort = null;
+
+    this.root =
+      options.root !== undefined
+        ? options.root
+        : typeof document !== "undefined"
+          ? document.getElementById("shell-root")
+          : null;
     this._bindGlobalHandle();
     installWebSocketProxy(() => this.session);
     installFileUploadHook(() => this.session);
@@ -6759,10 +6892,23 @@ export class ShellApp {
     const probeForeground = () => {
       void this.session?.probeLiveness();
       void this.swBridge?.verifyOrRebind();
+      if (!this.appMounted && this.view.kind === "hosts") {
+        if (this.accountLoginPending) {
+          this._scheduleAccountPoll(200);
+        } else if (
+          this.accountClient.isSignedIn() &&
+          !this.accountDevicesLoading &&
+          Date.now() - this.accountLastFetchedAt > 15_000
+        ) {
+          void this._refreshAccountDevices({ silent: true });
+        }
+      }
     };
     const suspendBridge = () => {
       this._stopQrScanner();
       this._stopBeams();
+      this._cancelAccountPairing();
+      this._stopAccountPoll();
       this.swBridge?.suspend();
     };
     document.addEventListener("visibilitychange", () => {
@@ -6813,6 +6959,9 @@ export class ShellApp {
 
     this.view = { kind: "hosts" };
     this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
   }
 
   _cancelActiveNativeStagedAttempt() {
@@ -7011,6 +7160,9 @@ export class ShellApp {
     this.confirmClearAll = false;
     this.view = { kind: "hosts" };
     this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
   }
 
   switchHost() {
@@ -7040,6 +7192,9 @@ export class ShellApp {
     this.confirmClearAll = false;
     this.view = { kind: "hosts" };
     this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
   }
 
   _resolvePublicWebSocketImpl(bridge) {
@@ -7065,6 +7220,10 @@ export class ShellApp {
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
+    this._cancelAccountPairing();
+    this._stopAccountPoll();
+    this.accountLoginPending = null;
+    this.accountLoginStarting = false;
     if (this.session) {
       this.session.close();
       this.session = null;
@@ -8374,6 +8533,473 @@ export class ShellApp {
     this._beamRaf = requestAnimationFrame(tick);
   }
 
+  _stopAccountPoll() {
+    if (this._accountPollTimer !== null) {
+      clearTimeout(this._accountPollTimer);
+      this._accountPollTimer = null;
+    }
+  }
+
+  _cancelAccountPairing() {
+    if (this._pairingAbort) {
+      try {
+        this._pairingAbort.abort();
+      } catch {
+        // ignore
+      }
+      this._pairingAbort = null;
+    }
+    this.pairingDeviceId = "";
+  }
+
+  async _startAccountLogin(preOpenedPopup = null) {
+    const seq = ++this._accountLoginSeq;
+    this._stopAccountPoll();
+    this.accountLoginPending = null;
+    this.accountLoginStarting = true;
+    this.accountNotice = null;
+    this.accountCodeCopied = false;
+    this.render();
+
+    try {
+      const started = await this.accountClient.startDeviceLogin();
+      if (seq !== this._accountLoginSeq) {
+        try {
+          preOpenedPopup?.close?.();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      const intervalSec = Math.max(2, Number(started.interval) || 5);
+      const expiresIn = Math.max(60, Number(started.expiresIn) || 600);
+      this.accountLoginStarting = false;
+      this.accountLoginPending = {
+        deviceCode: started.deviceCode,
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+        verificationUriComplete: started.verificationUriComplete || started.verificationUri,
+        intervalSec,
+        expiresAt: Date.now() + expiresIn * 1000,
+      };
+      if (preOpenedPopup && !preOpenedPopup.closed) {
+        try {
+          preOpenedPopup.opener = null;
+          preOpenedPopup.location.replace(this.accountLoginPending.verificationUriComplete);
+        } catch {
+          // Fallback link stays visible in the Device Code panel.
+        }
+      }
+      this.render();
+      this._scheduleAccountPoll(intervalSec * 1000);
+    } catch {
+      try {
+        preOpenedPopup?.close?.();
+      } catch {
+        // ignore
+      }
+      if (seq !== this._accountLoginSeq) return;
+      this.accountLoginStarting = false;
+      this.accountLoginPending = null;
+      this.accountNotice = { tone: "error", text: t("acctLoginFailed") };
+      this.render();
+    }
+  }
+
+  _cancelAccountLogin() {
+    this._accountLoginSeq += 1;
+    this._stopAccountPoll();
+    this.accountLoginStarting = false;
+    this.accountLoginPending = null;
+    this.accountCodeCopied = false;
+    this.render();
+  }
+
+  _scheduleAccountPoll(delayMs) {
+    this._stopAccountPoll();
+    if (!this.accountLoginPending) return;
+    const seq = this._accountLoginSeq;
+    this._accountPollTimer = setTimeout(
+      () => {
+        this._accountPollTimer = null;
+        void this._pollAccountLoginTick(seq);
+      },
+      Math.max(200, delayMs),
+    );
+  }
+
+  async _pollAccountLoginTick(seq) {
+    const pending = this.accountLoginPending;
+    if (!pending || seq !== this._accountLoginSeq) return;
+    if (Date.now() >= pending.expiresAt) {
+      this.accountLoginPending = null;
+      this.accountNotice = { tone: "warn", text: t("acctLoginExpired") };
+      this.render();
+      return;
+    }
+
+    try {
+      const res = await this.accountClient.pollDeviceLoginOnce(pending.deviceCode);
+      if (seq !== this._accountLoginSeq || !this.accountLoginPending) return;
+
+      if (res.status === "approved") {
+        this._stopAccountPoll();
+        this.accountLoginPending = null;
+        this.accountNotice = null;
+        this.showManualForm = false;
+        this.render();
+        void this._refreshAccountDevices({ silent: false });
+        return;
+      }
+      if (res.status === "denied") {
+        this._stopAccountPoll();
+        this.accountLoginPending = null;
+        this.accountNotice = { tone: "warn", text: t("acctLoginDenied") };
+        this.render();
+        return;
+      }
+      if (res.status === "expired") {
+        this._stopAccountPoll();
+        this.accountLoginPending = null;
+        this.accountNotice = { tone: "warn", text: t("acctLoginExpired") };
+        this.render();
+        return;
+      }
+      if (res.status === "slow_down" && typeof res.interval === "number") {
+        pending.intervalSec = Math.max(pending.intervalSec, res.interval);
+      }
+      this._scheduleAccountPoll(pending.intervalSec * 1000);
+    } catch {
+      if (seq !== this._accountLoginSeq || !this.accountLoginPending) return;
+      this._scheduleAccountPoll(Math.min(15_000, pending.intervalSec * 1000 + 2_000));
+    }
+  }
+
+  async _refreshAccountDevices({ silent = false } = {}) {
+    if (!this.accountClient.isSignedIn()) return;
+    this.accountDevicesLoading = true;
+    this.accountDevicesError = "";
+    if (!silent || !this.accountDevicesLoadedOnce) {
+      this.render();
+    }
+    try {
+      const { devices } = await this.accountClient.listDevices();
+      if (!this.accountClient.isSignedIn()) return;
+      this.accountDevices = devices;
+      this.accountDevicesLoadedOnce = true;
+      this.accountLastFetchedAt = Date.now();
+      this.accountDevicesLoading = false;
+      this.accountDevicesError = "";
+      this.render();
+    } catch (err) {
+      this.accountDevicesLoading = false;
+      if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+        this._cancelAccountPairing();
+        this.accountDevices = [];
+        this.accountDevicesLoadedOnce = false;
+        this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
+      } else {
+        this.accountDevicesError = t("acctLoadFailed");
+      }
+      this.render();
+    }
+  }
+
+  async _signOutAccount() {
+    this._cancelAccountPairing();
+    this._cancelAccountLogin();
+    this.accountDevices = [];
+    this.accountDevicesLoadedOnce = false;
+    this.accountDevicesLoading = false;
+    this.accountDevicesError = "";
+    this.accountNotice = null;
+    await this.accountClient.logout();
+    this.render();
+  }
+
+  async _handleAccountDeviceClick(deviceId) {
+    const dev = this.accountDevices.find((d) => d.deviceId === deviceId);
+    if (!dev) return;
+
+    if (this.pairingDeviceId === dev.deviceId) return;
+
+    const kind = classifyAccountDevice(dev);
+    if (kind === "offline") {
+      this.accountNotice = {
+        tone: "info",
+        text: t("acctOfflineNotice", { name: dev.name || dev.deviceId }),
+      };
+      this.render();
+      return;
+    }
+
+    if (kind !== "relay") {
+      this.accountNotice = {
+        tone: "warn",
+        text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
+      };
+      this.render();
+      return;
+    }
+
+    const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
+      loadSavedHosts(),
+      dev,
+    );
+    if (savedMatch && fingerprintMatch) {
+      this.accountNotice = null;
+      this.connect(savedMatch);
+      return;
+    }
+
+    this._cancelAccountPairing();
+    const abortCtrl = new AbortController();
+    this._pairingAbort = abortCtrl;
+    this.pairingDeviceId = dev.deviceId;
+    this.accountNotice = null;
+    this.render();
+
+    try {
+      const { payload } = await this.accountClient.pairAndGetRelayProfile(dev, {
+        signal: abortCtrl.signal,
+      });
+      if (this._pairingAbort !== abortCtrl) return;
+      this._pairingAbort = null;
+      this.pairingDeviceId = "";
+
+      if (!payload.relayV2) {
+        this.accountNotice = {
+          tone: "warn",
+          text: t("acctLanOnlyNotice", { name: payload.name || dev.name || dev.deviceId }),
+        };
+        this.render();
+        return;
+      }
+
+      const relayUrl = payload.relayV2.relayUrl;
+      const trustDomain =
+        payload.relayV2.trustDomain || (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
+      const saved = upsertHost({
+        relayUrl,
+        hostId: payload.relayV2.hostId,
+        key: payload.token,
+        pin: payload.relayV2.pin || "",
+        label: payload.name || dev.name || "",
+        platform: normalizeRemotePlatform(dev.platform),
+        trustDomain,
+        accountDeviceId: dev.deviceId,
+        shareFingerprint: dev.shareFingerprint || "",
+        lastAppVersion: dev.appVersion || "",
+        clearFallbackKeys: true,
+      });
+      this.connect(saved);
+    } catch (err) {
+      if (this._pairingAbort !== abortCtrl) return;
+      this._pairingAbort = null;
+      this.pairingDeviceId = "";
+      if (err?.name === "AbortError" || err?.code === "ABORTED") {
+        this.render();
+        return;
+      }
+      if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+        this.accountDevices = [];
+        this.accountDevicesLoadedOnce = false;
+        this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
+      } else if (err?.code === "PAIR_REJECTED") {
+        this.accountNotice = { tone: "warn", text: t("acctPairDenied") };
+      } else if (err?.code === "PAIR_TIMEOUT" || err?.code === "PAIR_EXPIRED") {
+        this.accountNotice = {
+          tone: "warn",
+          text: t("acctPairTimeout", { name: dev.name || dev.deviceId }),
+        };
+      } else {
+        this.accountNotice = { tone: "error", text: t("acctPairFailed") };
+      }
+      this.render();
+    }
+  }
+
+  _renderAccountSection() {
+    const session = this.accountClient.getSession();
+
+    const noticeHtml = this.accountNotice
+      ? `
+        <div class="acct-notice acct-notice--${this.accountNotice.tone}" role="${this.accountNotice.tone === "error" ? "alert" : "status"}">
+          ${ALERT_SM_SVG}
+          <span class="acct-notice-text">${escapeHtml(this.accountNotice.text)}</span>
+          <button type="button" class="acct-notice-close" data-action="acct-dismiss-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
+        </div>
+      `
+      : "";
+
+    if (!session) {
+      if (this.accountLoginPending) {
+        const p = this.accountLoginPending;
+        return `
+          <section class="acct-card acct-card--pending" aria-live="polite">
+            <div class="acct-pending-head">
+              <div class="acct-pending-title-wrap">
+                <span class="acct-icon-badge" aria-hidden="true">${USER_SVG}</span>
+                <div class="acct-copy">
+                  <h2 class="acct-title">${escapeHtml(t("acctPendingTitle"))}</h2>
+                  <p class="acct-sub">${escapeHtml(t("acctPendingHint"))}</p>
+                </div>
+              </div>
+              <button type="button" class="icon-action" data-action="acct-cancel-login" aria-label="${escapeAttr(t("btnCancel"))}" title="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+            </div>
+            <div class="acct-code-row">
+              <code class="acct-user-code mono">${escapeHtml(p.userCode)}</code>
+              <button type="button" class="btn btn--secondary acct-copy-btn" data-action="acct-copy-code">
+                ${this.accountCodeCopied ? CHECK_SVG : CLIPBOARD_SVG}
+                <span>${escapeHtml(this.accountCodeCopied ? t("acctCopied") : t("acctCopyCode"))}</span>
+              </button>
+            </div>
+            <div class="acct-pending-actions">
+              <a class="btn btn--primary" href="${escapeAttr(p.verificationUriComplete)}" target="_blank" rel="noopener noreferrer">
+                ${EXT_LINK_SVG}<span>${escapeHtml(t("acctOpenAuthBtn"))}</span>
+              </a>
+              <span class="acct-poll-status">
+                <span class="acct-poll-dot" aria-hidden="true"></span>
+                <span>${escapeHtml(t("acctWaitingApproval"))}</span>
+              </span>
+            </div>
+          </section>
+        `;
+      }
+
+      return `
+        <section class="acct-strip acct-card--signed-out">
+          <div class="acct-strip-main">
+            <span class="acct-strip-icon" aria-hidden="true">${USER_SVG}</span>
+            <span class="acct-strip-text">${escapeHtml(t("acctBannerTitle"))}</span>
+          </div>
+          <button type="button" class="acct-strip-btn" data-action="acct-start-login" ${this.accountLoginStarting ? "disabled" : ""}>
+            ${this.accountLoginStarting ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : ""}
+            <span>${escapeHtml(this.accountLoginStarting ? t("acctStarting") : t("acctSignInBtn"))}</span>
+          </button>
+          ${noticeHtml}
+        </section>
+      `;
+    }
+
+    const user = session.user;
+    const initial = (user.displayName || user.email || "U").trim().slice(0, 1).toUpperCase();
+    const avatarHtml = user.avatarUrl
+      ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
+
+    const savedHosts = loadSavedHosts();
+    let devicesBodyHtml = "";
+
+    if (this.accountDevicesLoading && !this.accountDevicesLoadedOnce) {
+      devicesBodyHtml = `
+        <div class="acct-empty-state">
+          <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+          <span>${escapeHtml(t("acctLoadingDevices"))}</span>
+        </div>
+      `;
+    } else if (this.accountDevicesError && this.accountDevices.length === 0) {
+      devicesBodyHtml = `
+        <div class="acct-empty-state acct-empty-state--err">
+          <span>${escapeHtml(this.accountDevicesError)}</span>
+          <button type="button" class="btn btn--secondary acct-retry-btn" data-action="acct-refresh-devices">${escapeHtml(t("acctRetry"))}</button>
+        </div>
+      `;
+    } else if (this.accountDevices.length === 0) {
+      devicesBodyHtml = `<p class="acct-empty-text">${escapeHtml(t("acctEmptyDevices"))}</p>`;
+    } else {
+      devicesBodyHtml = `
+        <div class="acct-dev-list" role="list">
+          ${this.accountDevices
+            .map((dev) => {
+              const kind = classifyAccountDevice(dev);
+              const platform = normalizeRemotePlatform(dev.platform) || "unknown";
+              const platformLabel =
+                platform === "mac"
+                  ? t("acctPlatformMac")
+                  : platform === "windows"
+                    ? t("acctPlatformWin")
+                    : platform === "linux"
+                      ? t("acctPlatformLinux")
+                      : t("acctPlatformOther");
+              const isPairing = this.pairingDeviceId === dev.deviceId;
+              const isOnline = Boolean(dev.online);
+              const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
+
+              const statusText =
+                kind === "relay"
+                  ? t("acctBadgeRelay")
+                  : kind === "lan-only"
+                    ? t("acctBadgeLan")
+                    : dev.lastSeenAt
+                      ? formatRelativeTime(dev.lastSeenAt)
+                      : t("acctBadgeOffline");
+
+              const metaParts = [platformLabel, statusText].filter(Boolean);
+
+              const actionHtml = isPairing
+                ? `
+                  <span class="acct-pairing-pill">
+                    <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+                    <span>${escapeHtml(t("acctPairing"))}</span>
+                  </span>
+                  <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+                `
+                : kind === "relay"
+                  ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
+                  : "";
+
+              return `
+                <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                    <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
+                  </span>
+                  <span class="acct-dev-main">
+                    <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
+                    <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
+                  </span>
+                  <span class="acct-dev-right">${actionHtml}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    }
+
+    return `
+      <section class="acct-card acct-card--signed-in" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
+        <div class="acct-bar">
+          <div class="acct-user">
+            <span class="acct-avatar">${avatarHtml}</span>
+            <div class="acct-user-copy">
+              <span class="acct-user-name">${escapeHtml(user.displayName)}</span>
+              ${user.email ? `<span class="acct-user-email">${escapeHtml(user.email)}</span>` : ""}
+            </div>
+          </div>
+          <div class="acct-bar-actions">
+            <button type="button" class="icon-action acct-refresh-btn${this.accountDevicesLoading ? " is-spinning" : ""}" data-action="acct-refresh-devices" aria-label="${escapeAttr(t("acctRefreshAria"))}" title="${escapeAttr(t("acctRefreshAria"))}" ${this.accountDevicesLoading ? "disabled" : ""}>${RETRY_SVG}</button>
+            <button type="button" class="btn btn--ghost acct-signout-btn" data-action="acct-sign-out">${escapeHtml(t("acctSignOutBtn"))}</button>
+          </div>
+        </div>
+
+        <div class="acct-devices-head">
+          <div class="acct-devices-head-left">
+            <span class="acct-devices-title">${escapeHtml(t("acctDevicesTitle"))}</span>
+            <span class="acct-devices-count tnum">${this.accountDevices.length}</span>
+          </div>
+          <button type="button" class="acct-add-link" data-action="toggle-manual">
+            ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
+          </button>
+        </div>
+
+        ${noticeHtml}
+        ${devicesBodyHtml}
+      </section>
+    `;
+  }
+
   _renderLangToggle() {
     return `
       <div class="lang-toggle" role="group" aria-label="${escapeAttr(t("langToggleAria"))}">
@@ -8614,18 +9240,38 @@ export class ShellApp {
   }
 
   _renderHostsList(hosts) {
-    const countMode = hosts.length === 1 ? "1" : hosts.length === 2 ? "2" : "many";
+    const isSignedInWithDevices = this.accountClient.isSignedIn() && this.accountDevices.length > 0;
+    const visibleHosts = isSignedInWithDevices
+      ? hosts.filter(
+          (host) =>
+            !this.accountDevices.some((dev) =>
+              Boolean(findMatchingSavedHostForDevice([host], dev).host),
+            ),
+        )
+      : hosts;
+
+    if (isSignedInWithDevices && visibleHosts.length === 0) {
+      return `
+        <main id="view-hosts" class="body body--narrow">
+          ${this._renderAccountSection()}
+          ${this._renderE2eeHub(true)}
+        </main>
+      `;
+    }
+
+    const countMode = visibleHosts.length === 1 ? "1" : visibleHosts.length === 2 ? "2" : "many";
     const bodyMod =
-      hosts.length === 1
+      visibleHosts.length === 1
         ? " body--hosts-1"
-        : hosts.length === 2
+        : visibleHosts.length === 2
           ? " body--hosts-2"
-          : hosts.length === 4
+          : visibleHosts.length === 4
             ? " body--hosts-4"
             : "";
 
-    const cardsHtml = hosts
-      .map((host, idx) => {
+    const cardsHtml = visibleHosts
+      .map((host) => {
+        const idx = hosts.indexOf(host);
         const key = hostProfileKey(host);
         const isEditing = this.editingHostKey === key;
         const isConfirmDelete = this.confirmDeleteKey === key;
@@ -8692,11 +9338,11 @@ export class ShellApp {
       .join("");
 
     const clearAllHtml =
-      hosts.length >= 2
+      visibleHosts.length >= 2
         ? this.confirmClearAll
           ? `
             <div class="clear-all-confirm" data-clear-all-confirm>
-              <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+              <span>${escapeHtml(t("clearAllConfirmMsg", { n: visibleHosts.length }))}</span>
               <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
               <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
             </div>
@@ -8708,14 +9354,19 @@ export class ShellApp {
 
     return `
       <main id="view-hosts" class="body${bodyMod}">
+        ${this._renderAccountSection()}
         <div class="stage-header">
           <div class="stage-title-group">
             <h1 id="hosts-heading" class="heading">${escapeHtml(t("hostsTitle"))}</h1>
-            <span class="heading-count tnum">${hosts.length}</span>
+            <span class="heading-count tnum">${visibleHosts.length}</span>
           </div>
-          <button type="button" class="btn btn--primary" data-action="toggle-manual">
+          ${
+            isSignedInWithDevices
+              ? ""
+              : `<button type="button" class="btn btn--primary" data-action="toggle-manual">
             ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
-          </button>
+          </button>`
+          }
         </div>
 
         <div class="sync-zone">
@@ -8798,6 +9449,7 @@ export class ShellApp {
         <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : t("addEmptyTitle"))}</h1>
         <p class="subheading">${escapeHtml(t("addSub"))}</p>
       </div>
+      ${!hasSaved ? this._renderAccountSection() : ""}
     `;
 
     if (this.qrScannerOpen) {
@@ -9245,6 +9897,43 @@ export class ShellApp {
         } else if (action === "connect-host") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (host) this.connect(host);
+        } else if (action === "acct-start-login") {
+          let popup = null;
+          try {
+            popup = window.open("", "_blank");
+          } catch {
+            popup = null;
+          }
+          void this._startAccountLogin(popup);
+        } else if (action === "acct-cancel-login") {
+          this._cancelAccountLogin();
+        } else if (action === "acct-copy-code") {
+          const code = this.accountLoginPending?.userCode || "";
+          if (code && navigator.clipboard?.writeText) {
+            void navigator.clipboard
+              .writeText(code)
+              .then(() => {
+                this.accountCodeCopied = true;
+                this.render();
+                if (this._accountCodeCopyTimer) clearTimeout(this._accountCodeCopyTimer);
+                this._accountCodeCopyTimer = setTimeout(() => {
+                  this._accountCodeCopyTimer = null;
+                  this.accountCodeCopied = false;
+                  this.render();
+                }, 1800);
+              })
+              .catch(() => {});
+          }
+        } else if (action === "acct-refresh-devices") {
+          void this._refreshAccountDevices({ silent: false });
+        } else if (action === "acct-sign-out") {
+          void this._signOutAccount();
+        } else if (action === "acct-cancel-pair") {
+          this._cancelAccountPairing();
+          this.render();
+        } else if (action === "acct-dismiss-notice") {
+          this.accountNotice = null;
+          this.render();
         } else if (action === "toggle-key-visibility") {
           this.showKey = !this.showKey;
           const keyInput = this.root.querySelector('input[name="key"]');
@@ -9265,6 +9954,15 @@ export class ShellApp {
         return;
       }
 
+      const acctRow = event.target?.closest?.("[data-acct-device]");
+      if (acctRow && this.root.contains(acctRow)) {
+        const deviceId = acctRow.getAttribute("data-acct-device");
+        if (deviceId) {
+          void this._handleAccountDeviceClick(deviceId);
+        }
+        return;
+      }
+
       const card = event.target?.closest?.("[data-host-card]");
       if (card && this.root.contains(card)) {
         if (card.getAttribute("data-editing") === "true") return;
@@ -9279,6 +9977,18 @@ export class ShellApp {
         }
       }
     };
+
+    const acctRows = this.root.querySelectorAll?.("[data-acct-device]") || [];
+    acctRows.forEach((row) => {
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          if (ev.target !== row) return;
+          ev.preventDefault();
+          const deviceId = row.getAttribute("data-acct-device");
+          if (deviceId) void this._handleAccountDeviceClick(deviceId);
+        }
+      });
+    });
 
     const cards = this.root.querySelectorAll?.("[data-host-card]") || [];
     cards.forEach((card) => {
@@ -9613,6 +10323,16 @@ const EYE_SVG = svg24(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 14.5, 1.8);
 const EYE_OFF_SVG = svg24(`${P_EYE}<path d="M3 3l18 18"/>`, 14.5, 1.8);
 const SPINNER_SVG =
   '<svg class="spin" viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
+const SPINNER_SM_SVG =
+  '<svg class="spin" viewBox="0 0 24 24" width="14" height="14" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.4"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
+const USER_SVG = svg16(
+  '<circle cx="8" cy="5.4" r="2.7"/><path d="M3.2 13.4c.7-2.2 2.5-3.4 4.8-3.4s4.1 1.2 4.8 3.4"/>',
+  1.65,
+);
+const EXT_LINK_SVG = svg16(
+  '<path d="M9.5 3h3.5v3.5"/><path d="M7.5 8.5 13 3"/><path d="M12.5 9v3a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 12V5.5A1.5 1.5 0 0 1 4.5 4h3"/>',
+  1.6,
+);
 const CAM_OFF_SVG = svg24(
   '<path d="M2 2l20 20M10.5 6h5.5l2 2h2a2 2 0 0 1 2 2v7.5M18 18H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.5"/><path d="M14.5 14.5A3 3 0 0 1 9.5 10.5"/>',
   26,

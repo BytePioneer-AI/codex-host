@@ -150,7 +150,8 @@
 }
 
 .markBusy::before {
-  animation: dsh-turn-mark-busy 1s ease-in-out infinite;
+  animation: dsh-turn-mark-busy 1s steps(6, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .markActive::before {

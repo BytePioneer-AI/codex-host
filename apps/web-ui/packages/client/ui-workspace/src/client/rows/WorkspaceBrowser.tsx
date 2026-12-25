@@ -42,31 +42,15 @@ import {
 import clsx from "clsx";
 import {
   Add01Icon,
-  ArchiveIcon,
-  ArchiveOffIcon,
-  ArchiveRestoreIcon,
-  ArrowUpDownIcon,
-  CircleDotIcon,
-  Clock01Icon,
-  Clock02Icon,
-  DragDropVerticalIcon,
-  Folder01Icon,
   FolderAddIcon,
-  GitBranchIcon,
-  HierarchyFilesIcon,
-  Layers01Icon,
-  LeftToRightListNumberIcon,
   PencilEdit02Icon,
   Search01Icon,
-  SlidersHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import {
   Button,
-  focusWithoutRing,
   IconArchiveOutlineRegular,
   IconCloseFillRegular,
   IconQueueOutlineRegular,
-  Menu,
   Modal,
   Skeleton,
   Toast,
@@ -157,6 +141,7 @@ import { touchWorkspaceDropHalf } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
+  assignedSessionIds,
   ensureWorkspaceVisibleInHostScope,
   filterSessionsByHostScope,
   filterThreadSectionsByHostScope,
@@ -196,8 +181,7 @@ import {
 } from "../stores.ts";
 import { WorkspacePickFlow } from "../WorkspacePicker.tsx";
 import css from "./WorkspaceBrowser.module.css";
-import { useThreadTreeStyleSave } from "../ThreadTreeStyleOptions.tsx";
-import treeStyleCss from "../ThreadTreeStyle.module.css";
+import { ViewOptionsMenu } from "./ViewOptionsMenu.tsx";
 
 /**
  * Column slide length (--ds-transition-duration-slow): rail-search focus waits it out —
@@ -244,183 +228,6 @@ function useNativeDragAcceptance(active: boolean): void {
       document.removeEventListener("drop", acceptDrop);
     };
   }, [active]);
-}
-
-/** Sidebar view preferences; own open state so it resets with the wide chrome. */
-function ViewOptionsMenu({
-  orderBy,
-  projectOrderBy,
-  archivedFilter,
-  onOrderPick,
-  onProjectOrderPick,
-  onArchivedFilterPick,
-  t,
-}: {
-  orderBy: SessionOrderBy;
-  projectOrderBy: ProjectOrderBy;
-  archivedFilter: ArchivedFilter;
-  onOrderPick: (mode: SessionOrderBy) => void;
-  onProjectOrderPick: (mode: ProjectOrderBy) => void;
-  onArchivedFilterPick: (filter: ArchivedFilter) => void;
-  t: WorkspaceBrowserProps["t"];
-}) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const phoneSidebar = usePhoneSidebar();
-  const { collapseStyle, setCollapseStyle } = useThreadTreeView();
-  const { busy, failed, save } = useThreadTreeStyleSave(setCollapseStyle);
-  const projectOrderLabel =
-    projectOrderBy === "activity" ? t("projectOrderBy.activity") : t("projectOrderBy.default");
-  const orderLabel = orderBy === "manual" ? t("orderBy.manual") : t("orderBy.updated");
-  const archivedLabel = {
-    default: t("viewOptions.hideArchived"),
-    show: t("viewOptions.showArchived"),
-    only: t("viewOptions.onlyArchived"),
-  }[archivedFilter];
-  const treeStyleLabel =
-    collapseStyle === "ring" ? t("threadTree.style.ring") : t("threadTree.style.summary");
-  return (
-    <Menu
-      phoneSidebarTitle={t("viewOptions.label")}
-      open={open}
-      onClose={() => {
-        setOpen(false);
-      }}
-      items={[
-        {
-          id: "project-order-by",
-          label: t("projectOrderBy.label"),
-          value: projectOrderLabel,
-          icon: <UiIcon icon={Folder01Icon} size={14} />,
-          submenu: [
-            {
-              id: "project-default",
-              label: t("projectOrderBy.default"),
-              icon: <UiIcon icon={DragDropVerticalIcon} size={14} />,
-            },
-            {
-              id: "project-activity",
-              label: t("projectOrderBy.activity"),
-              icon: <UiIcon icon={Clock01Icon} size={14} />,
-            },
-          ],
-        },
-        {
-          id: "order-by",
-          label: t("orderBy.label"),
-          value: orderLabel,
-          icon: <UiIcon icon={ArrowUpDownIcon} size={14} />,
-          submenu: [
-            {
-              id: "manual",
-              label: t("orderBy.manual"),
-              icon: <UiIcon icon={LeftToRightListNumberIcon} size={14} />,
-            },
-            {
-              id: "updated",
-              label: t("orderBy.updated"),
-              icon: <UiIcon icon={Clock02Icon} size={14} />,
-            },
-          ],
-        },
-        {
-          id: "filter-by",
-          label: t("filterBy.label"),
-          value: archivedLabel,
-          icon: <UiIcon icon={ArchiveIcon} size={14} />,
-          submenu: [
-            {
-              id: "hide-archived",
-              label: t("viewOptions.hideArchived"),
-              icon: <UiIcon icon={ArchiveOffIcon} size={14} />,
-            },
-            {
-              id: "show-archived",
-              label: t("viewOptions.showArchived"),
-              icon: <UiIcon icon={Layers01Icon} size={14} />,
-            },
-            {
-              id: "only-archived",
-              label: t("viewOptions.onlyArchived"),
-              icon: <UiIcon icon={ArchiveRestoreIcon} size={14} />,
-            },
-          ],
-        },
-        {
-          id: "thread-tree-style",
-          label: t("threadTree.style.title"),
-          value: treeStyleLabel,
-          icon: <UiIcon icon={GitBranchIcon} size={14} />,
-          submenu: [
-            {
-              id: "summary",
-              label: t("threadTree.style.summary"),
-              icon: <UiIcon icon={HierarchyFilesIcon} size={14} />,
-              disabled: busy,
-            },
-            {
-              id: "ring",
-              label: t("threadTree.style.ring"),
-              icon: <UiIcon icon={CircleDotIcon} size={14} />,
-              disabled: busy,
-            },
-          ],
-        },
-      ]}
-      selectedIds={[
-        `project-${projectOrderBy}`,
-        orderBy,
-        { default: "hide-archived", show: "show-archived", only: "only-archived" }[archivedFilter],
-        collapseStyle,
-      ]}
-      onSelect={(id) => {
-        if (id === "summary" || id === "ring") {
-          void save(id).then((saved) => {
-            if (saved) {
-              setOpen(false);
-              if (triggerRef.current) focusWithoutRing(triggerRef.current);
-            }
-          });
-          return;
-        }
-        if (id === "manual" || id === "updated") onOrderPick(id);
-        else if (id === "project-default") onProjectOrderPick("default");
-        else if (id === "project-activity") onProjectOrderPick("activity");
-        else if (id === "hide-archived") onArchivedFilterPick("default");
-        else if (id === "show-archived") onArchivedFilterPick("show");
-        else if (id === "only-archived") onArchivedFilterPick("only");
-        setOpen(false);
-      }}
-      align="end"
-      dense
-      listClassName={css.viewOptionsMenu}
-      // Portal: the section header clips overflow, so an in-place list would
-      // be cut off at the header's bounds.
-      portal
-      anchor={
-        <Tooltip label={t("viewOptions.label")} side="bottom" delayMs={500}>
-          <button
-            type="button"
-            ref={triggerRef}
-            className={clsx(css.iconButton, css.wide)}
-            aria-label={t("viewOptions.label")}
-            data-phone-sidebar-return={phoneSidebar !== null || undefined}
-            onClick={() => {
-              setOpen((v) => !v);
-            }}
-          >
-            <UiIcon icon={SlidersHorizontalIcon} size={14} />
-          </button>
-        </Tooltip>
-      }
-    >
-      {failed && (
-        <div className={treeStyleCss.error} role="alert">
-          {t("threadTree.style.error")}
-        </div>
-      )}
-    </Menu>
-  );
 }
 
 /** In-flight root-row drag: source identity plus the current insert marker. */
@@ -698,6 +505,7 @@ type SessionTreeProps = Pick<
     linkedRoots: ReadonlyMap<string, ReadonlySet<SessionId>>;
     /** Browser-projected order for Sessions outside every Workspace. */
     ungroupedSessionIds: readonly SessionId[];
+    excludedFromRecents: ReadonlySet<SessionId> | undefined;
     /** Whether the current Workspace stream has a complete Host baseline. */
     workspaceReady: boolean;
     canStartProjectless: boolean;
@@ -835,6 +643,7 @@ function SessionTree({
   projectWorkspaces,
   linkedRoots,
   ungroupedSessionIds,
+  excludedFromRecents,
   rowState,
   nativeSections,
   nativeThreadIds,
@@ -1145,13 +954,14 @@ function SessionTree({
         expandedGroups,
         excludePinned: true,
         hiddenSessionIds: hiddenSidebarSessionIds,
+        excludedFromRecents,
       },
       forestRoots,
     );
     if (
       (canStartProjectless ||
         (rowState.archivedFilter !== "only" && groupRooms.length > 0) ||
-        (list.hasMore && result.length === 0)) &&
+        (list.hasMore && (result.length === 0 || excludedFromRecents !== undefined))) &&
       !result.some((group) => group.key === UNGROUPED_KEY)
     )
       result.push({
@@ -1173,6 +983,7 @@ function SessionTree({
     rowState,
     statuses,
     expandedGroups,
+    excludedFromRecents,
     hiddenSidebarSessionIds,
     canStartProjectless,
     groupRooms.length,
@@ -2761,6 +2572,11 @@ function WorkspaceBrowserContent({
   const projectOrderBy = useStore((s): ProjectOrderBy =>
     s.projectOrderBy === "activity" ? "activity" : "default",
   );
+  const unassignedRecentsOnly = useStore((s) => s.unassignedRecentsOnly === true);
+  const excludedFromRecents = useMemo(
+    () => (unassignedRecentsOnly ? assignedSessionIds(storedWorkspaces) : undefined),
+    [unassignedRecentsOnly, storedWorkspaces],
+  );
   const archivedFilter = useStore((s) => s.archivedFilter ?? "default");
   const groupExpansion = useStore((s) => s.groupExpansion ?? EMPTY_GROUP_EXPANSION);
   const threadView = useThreadTreeView();
@@ -3306,12 +3122,14 @@ function WorkspaceBrowserContent({
   );
   const paginationInScope = useMemo(
     () =>
-      localPaginationInScope ||
+      (!unassignedRecentsOnly && localPaginationInScope) ||
       hostScopeHasMoreSessions(effectiveHostScopeFilter, workspaces, rawScopedWorkspaces, list, {
         archivedSessionIds: archivedSessionSet,
         archivedFilter,
+        unassignedOnly: unassignedRecentsOnly,
       }),
     [
+      unassignedRecentsOnly,
       localPaginationInScope,
       effectiveHostScopeFilter,
       workspaces,
@@ -3900,6 +3718,8 @@ function WorkspaceBrowserContent({
               orderBy={orderBy}
               projectOrderBy={projectOrderBy}
               archivedFilter={archivedFilter}
+              unassignedRecentsOnly={unassignedRecentsOnly}
+              onUnassignedRecentsOnlyPick={actions.setUnassignedRecentsOnly}
               onProjectOrderPick={actions.setProjectOrderBy}
               onOrderPick={(mode) => {
                 actions.setOrderBy(mode, activeSessionOrders, orderSource);
@@ -4076,12 +3896,13 @@ function WorkspaceBrowserContent({
               allWorkspaces={orderedWorkspaces}
               linkedRoots={linkedRoots}
               ungroupedSessionIds={orderedUngroupedSessionIds}
+              excludedFromRecents={excludedFromRecents}
               canStartProjectless={scopedCanStartProjectless}
               workspaceReady={workspaceReady}
               projectOrderBy={projectOrderBy}
               orderBy={orderBy}
               recencySummaries={threadOrder.summaries}
-              animationResetKey={animationResetKey}
+              animationResetKey={`${animationResetKey}/${unassignedRecentsOnly}`}
               groupExpansion={groupExpansion}
               setGroupExpanded={actions.setGroupExpanded}
               sectionExpansion={sectionExpansion}

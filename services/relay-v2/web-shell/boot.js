@@ -8868,20 +8868,15 @@ export class ShellApp {
       }
 
       return `
-        <section class="acct-card acct-card--signed-out">
-          <div class="acct-banner-row">
-            <div class="acct-banner-left">
-              <span class="acct-icon-badge" aria-hidden="true">${USER_SVG}</span>
-              <div class="acct-copy">
-                <h2 class="acct-title">${escapeHtml(t("acctBannerTitle"))}</h2>
-                <p class="acct-sub">${escapeHtml(t("acctBannerDesc"))}</p>
-              </div>
-            </div>
-            <button type="button" class="btn btn--primary acct-signin-btn" data-action="acct-start-login" ${this.accountLoginStarting ? "disabled" : ""}>
-              ${this.accountLoginStarting ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : ""}
-              <span>${escapeHtml(this.accountLoginStarting ? t("acctStarting") : t("acctSignInBtn"))}</span>
-            </button>
+        <section class="acct-strip acct-card--signed-out">
+          <div class="acct-strip-main">
+            <span class="acct-strip-icon" aria-hidden="true">${USER_SVG}</span>
+            <span class="acct-strip-text">${escapeHtml(t("acctBannerTitle"))}</span>
           </div>
+          <button type="button" class="acct-strip-btn" data-action="acct-start-login" ${this.accountLoginStarting ? "disabled" : ""}>
+            ${this.accountLoginStarting ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : ""}
+            <span>${escapeHtml(this.accountLoginStarting ? t("acctStarting") : t("acctSignInBtn"))}</span>
+          </button>
           ${noticeHtml}
         </section>
       `;
@@ -8929,20 +8924,18 @@ export class ShellApp {
                       : t("acctPlatformOther");
               const isPairing = this.pairingDeviceId === dev.deviceId;
               const isOnline = Boolean(dev.online);
-              const versionText = dev.appVersion ? `v${dev.appVersion}` : "";
               const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
 
-              const badgeHtml =
+              const statusText =
                 kind === "relay"
-                  ? `<span class="acct-dev-tag acct-dev-tag--relay">${escapeHtml(t("acctBadgeRelay"))}</span>`
+                  ? t("acctBadgeRelay")
                   : kind === "lan-only"
-                    ? `<span class="acct-dev-tag acct-dev-tag--lan">${escapeHtml(t("acctBadgeLan"))}</span>`
-                    : `<span class="acct-dev-tag acct-dev-tag--offline">${escapeHtml(t("acctBadgeOffline"))}</span>`;
+                    ? t("acctBadgeLan")
+                    : dev.lastSeenAt
+                      ? formatRelativeTime(dev.lastSeenAt)
+                      : t("acctBadgeOffline");
 
-              const metaParts = [platformLabel, versionText].filter(Boolean);
-              if (!isOnline && dev.lastSeenAt) {
-                metaParts.push(formatRelativeTime(dev.lastSeenAt));
-              }
+              const metaParts = [platformLabel, statusText].filter(Boolean);
 
               const actionHtml = isPairing
                 ? `
@@ -8953,25 +8946,17 @@ export class ShellApp {
                   <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
                 `
                 : kind === "relay"
-                  ? `
-                    <span class="acct-connect-pill${fingerprintMatch ? " is-cached" : ""}">
-                      <span>${escapeHtml(t("acctConnectBtn"))}</span>
-                      ${ARROW_RIGHT_SVG}
-                    </span>
-                  `
+                  ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
                   : "";
 
               return `
                 <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
                   <span class="acct-dev-os-wrap">
-                    <span class="icon-tile icon-tile--os icon-tile--os-${platform} acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
                     <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
                   </span>
                   <span class="acct-dev-main">
-                    <span class="acct-dev-name-row">
-                      <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
-                      ${badgeHtml}
-                    </span>
+                    <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
                     <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
                   </span>
                   <span class="acct-dev-right">${actionHtml}</span>
@@ -9000,8 +8985,13 @@ export class ShellApp {
         </div>
 
         <div class="acct-devices-head">
-          <span class="acct-devices-title">${escapeHtml(t("acctDevicesTitle"))}</span>
-          <span class="heading-count tnum">${this.accountDevices.length}</span>
+          <div class="acct-devices-head-left">
+            <span class="acct-devices-title">${escapeHtml(t("acctDevicesTitle"))}</span>
+            <span class="acct-devices-count tnum">${this.accountDevices.length}</span>
+          </div>
+          <button type="button" class="acct-add-link" data-action="toggle-manual">
+            ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
+          </button>
         </div>
 
         ${noticeHtml}
@@ -9250,18 +9240,38 @@ export class ShellApp {
   }
 
   _renderHostsList(hosts) {
-    const countMode = hosts.length === 1 ? "1" : hosts.length === 2 ? "2" : "many";
+    const isSignedInWithDevices = this.accountClient.isSignedIn() && this.accountDevices.length > 0;
+    const visibleHosts = isSignedInWithDevices
+      ? hosts.filter(
+          (host) =>
+            !this.accountDevices.some((dev) =>
+              Boolean(findMatchingSavedHostForDevice([host], dev).host),
+            ),
+        )
+      : hosts;
+
+    if (isSignedInWithDevices && visibleHosts.length === 0) {
+      return `
+        <main id="view-hosts" class="body body--narrow">
+          ${this._renderAccountSection()}
+          ${this._renderE2eeHub(true)}
+        </main>
+      `;
+    }
+
+    const countMode = visibleHosts.length === 1 ? "1" : visibleHosts.length === 2 ? "2" : "many";
     const bodyMod =
-      hosts.length === 1
+      visibleHosts.length === 1
         ? " body--hosts-1"
-        : hosts.length === 2
+        : visibleHosts.length === 2
           ? " body--hosts-2"
-          : hosts.length === 4
+          : visibleHosts.length === 4
             ? " body--hosts-4"
             : "";
 
-    const cardsHtml = hosts
-      .map((host, idx) => {
+    const cardsHtml = visibleHosts
+      .map((host) => {
+        const idx = hosts.indexOf(host);
         const key = hostProfileKey(host);
         const isEditing = this.editingHostKey === key;
         const isConfirmDelete = this.confirmDeleteKey === key;
@@ -9328,11 +9338,11 @@ export class ShellApp {
       .join("");
 
     const clearAllHtml =
-      hosts.length >= 2
+      visibleHosts.length >= 2
         ? this.confirmClearAll
           ? `
             <div class="clear-all-confirm" data-clear-all-confirm>
-              <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+              <span>${escapeHtml(t("clearAllConfirmMsg", { n: visibleHosts.length }))}</span>
               <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
               <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
             </div>
@@ -9348,11 +9358,15 @@ export class ShellApp {
         <div class="stage-header">
           <div class="stage-title-group">
             <h1 id="hosts-heading" class="heading">${escapeHtml(t("hostsTitle"))}</h1>
-            <span class="heading-count tnum">${hosts.length}</span>
+            <span class="heading-count tnum">${visibleHosts.length}</span>
           </div>
-          <button type="button" class="btn btn--primary" data-action="toggle-manual">
+          ${
+            isSignedInWithDevices
+              ? ""
+              : `<button type="button" class="btn btn--primary" data-action="toggle-manual">
             ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
-          </button>
+          </button>`
+          }
         </div>
 
         <div class="sync-zone">
@@ -9431,11 +9445,11 @@ export class ShellApp {
 
     const headerHtml = `
       ${backRowHtml}
-      ${!hasSaved ? this._renderAccountSection() : ""}
-      <div class="stage-header stage-header--add${!hasSaved ? " stage-header--after-acct" : ""}">
-        <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : this.accountClient.isSignedIn() ? t("acctOrPairManual") : t("addEmptyTitle"))}</h1>
+      <div class="stage-header stage-header--add">
+        <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : t("addEmptyTitle"))}</h1>
         <p class="subheading">${escapeHtml(t("addSub"))}</p>
       </div>
+      ${!hasSaved ? this._renderAccountSection() : ""}
     `;
 
     if (this.qrScannerOpen) {

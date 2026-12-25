@@ -21,7 +21,11 @@ import {
 import { projectClaudeAccountUsage } from "./account-usage.js";
 import { isValidApprovalToolName, parseApprovalRequest } from "./approval-request.js";
 
-import { resolveClaudeCodeExecutable, withNodeRuntimeOnPath } from "./command.js";
+import {
+  claudeCliInvocation,
+  resolveClaudeCodeExecutable,
+  withNodeRuntimeOnPath,
+} from "./command.js";
 import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
   mergeClaudeModelPickerOptions,
@@ -1574,7 +1578,8 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
 
   #spawn(options: SpawnOptions): ChildProcessWithoutNullStreams {
     if (this.#closing) throw new Error("Claude SDK transport is closing");
-    const child = spawn(options.command, options.args, {
+    const invocation = claudeCliInvocation(options.command, options.args);
+    const child = spawn(invocation.command, invocation.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,
@@ -1742,7 +1747,8 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   }
 
   #spawn(options: SpawnOptions): ChildProcessWithoutNullStreams {
-    const child = spawn(options.command, options.args, {
+    const invocation = claudeCliInvocation(options.command, options.args);
+    const child = spawn(invocation.command, invocation.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,

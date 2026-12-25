@@ -168,6 +168,26 @@ describe("DeepSeek executable helpers", () => {
     });
   });
 
+  it("discovers dsh.cmd under Windows APPDATA\\npm when PATH omits it", () => {
+    platform("win32");
+    const appData = String.raw`C:\Users\alice\AppData\Roaming`;
+    const globalShim = String.raw`C:\Users\alice\AppData\Roaming\npm\dsh.cmd`;
+    entries.set(globalShim, "file");
+
+    expect(
+      resolveDeepSeekCommand(undefined, {
+        APPDATA: appData,
+        USERPROFILE: String.raw`C:\Users\alice`,
+        PATH: "",
+      }),
+    ).toEqual({
+      command: globalShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(spawnSync).not.toHaveBeenCalled();
+  });
+
   it("discovers the Windows DeepSeek Harness desktop CLI in registry and default-folder priority order", () => {
     platform("win32");
     const commandShim = String.raw`D:\DSH\command-bin\dsh.cmd`;

@@ -78,6 +78,14 @@ interface DraftEditorRuntimeDeps {
 const HISTORY_MERGE_DELAY_MS = 1000;
 const PLAIN_PASTE_CHORD_WINDOW_MS = 300;
 
+function eventBelongsToRoot(root: HTMLElement, target: EventTarget | null): boolean {
+  if (!(target instanceof globalThis.Node)) return true;
+  for (let node: globalThis.Node | null = target; node && node !== root; node = node.parentNode) {
+    if (node instanceof HTMLElement && node.contentEditable === "false") return false;
+  }
+  return target === root || root.contains(target);
+}
+
 /** State belongs to the session. Only the view and its portals belong to the mounted host. */
 export class DraftEditorRuntime implements DraftEditorHandle {
   private state: EditorState;
@@ -90,6 +98,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   private occurrenceSeq = 0;
   private lexiconOff: (() => void) | undefined;
   private lexiconSource: ObservableSnapshot<Lexicon> | undefined;
+  private domComposing = false;
   private composingUntil = 0;
   private plainPasteUntil = 0;
   private deferredScan = false;
@@ -167,12 +176,23 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       this.view = undefined;
       this.portals?.publish();
       this.portals = undefined;
+      this.domComposing = false;
       this.composingUntil = 0;
       this.plainPasteUntil = 0;
       this.finishScan();
     }
     if (root) {
       this.portals = new ChipPortals(renderChips);
+      let handledKeydown: KeyboardEvent | null = null;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || !this.view || !eventBelongsToRoot(root, event.target)) return;
+        if (this.keydown(this.view, event) && !event.defaultPrevented) {
+          handledKeydown = event;
+        }
+      };
+      // Register before EditorView so Safari/WKWebView's 200ms post-compositionend
+      // Enter guard in prosemirror-view cannot bypass Enter-to-send or Shift+Enter.
+      root.addEventListener("keydown", onKeyDown);
       this.view = new EditorView(
         { mount: root },
         {
@@ -191,7 +211,13 @@ export class DraftEditorRuntime implements DraftEditorHandle {
             return true;
           },
           handleDOMEvents: {
-            keydown: (view, event) => this.keydown(view, event),
+            keydown: (_, event) => {
+              if (handledKeydown === event) {
+                handledKeydown = null;
+                return true;
+              }
+              return false;
+            },
             paste: (_, event) => this.editable && (this.gestures?.paste(event) ?? false),
             click: (view, event) => activateReference(view, event, this.deps.openReference),
             dragover: (_, event) => this.handleThreadDrag(event),
@@ -202,8 +228,12 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       this.syncSurfaceAttrs();
       this.portals.publish();
       const releaseCapsLock = registerCapsLockComposition(root);
-      const start = () => root.setAttribute("data-composer-composing", "");
+      const start = () => {
+        this.domComposing = true;
+        root.setAttribute("data-composer-composing", "");
+      };
       const end = () => {
+        this.domComposing = false;
         this.composingUntil = Date.now() + 10;
         root.removeAttribute("data-composer-composing");
         this.flushDOM();
@@ -214,6 +244,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       root.addEventListener("compositionend", end);
       this.detach = () => {
         releaseCapsLock();
+        root.removeEventListener("keydown", onKeyDown);
         root.removeEventListener("compositionstart", start);
         root.removeEventListener("compositionend", end);
         root.removeAttribute("data-composer-composing");
@@ -257,7 +288,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     const composing =
       event.isComposing ||
       event.keyCode === 229 ||
-      view.composing ||
+      this.domComposing ||
       Date.now() < this.composingUntil;
     if (
       !composing &&
@@ -275,12 +306,27 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       view.dom.contains(sel.focusNode) &&
       view.posAtDOM(sel.focusNode, sel.focusOffset) >= Selection.atEnd(view.state.doc).to;
     const { caret, detectText } = this.projection;
-    return this.gestures.keydown(
+    const handled = this.gestures.keydown(
       event,
       composing,
       atEnd,
       caret === null ? null : detectText.charAt(caret),
     );
+    if (handled) return true;
+    if (
+      !composing &&
+      event.key === "Enter" &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.getModifierState("AltGraph") &&
+      insertLineBreak(view.state, (tr) => view.dispatch(tr))
+    ) {
+      event.preventDefault();
+      return true;
+    }
+    return false;
   }
 
   handleThreadDrag(event: DragEvent): boolean {

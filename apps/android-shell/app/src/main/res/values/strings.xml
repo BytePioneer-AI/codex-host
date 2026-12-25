@@ -109,4 +109,24 @@
     <string name="notify_channel_settings">Settings</string>
     <string name="notify_hidden">Hidden</string>
     <string name="notify_close">Close</string>
+
+    <string name="onboarding_view_guide">View Guide</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_welcome">Welcome to CodexHost</string>
+    <string name="onboarding_subtitle">Stay connected to Codex, Claude Code, and your local agents anywhere.</string>
+    <string name="onboarding_signup">No sign-up</string>
+    <string name="onboarding_encrypted">Encrypted</string>
+    <string name="onboarding_local">Code stays local</string>
+    <string name="onboarding_start">Connect Your Computer</string>
+    <string name="onboarding_connect">Connect Your Computer</string>
+    <string name="onboarding_qr_title">Open QR on Your Computer</string>
+    <string name="onboarding_qr_body">Open Remote Access in CodexHost on your computer. LAN and encrypted relay work automatically.</string>
+    <string name="onboarding_alerts_title">Background Task Alerts</string>
+    <string name="onboarding_alerts_body">Instant alerts when tasks finish or need approval — no account needed.</string>
+    <string name="onboarding_enable">Enable</string>
+    <string name="onboarding_enabled">Enabled ✓</string>
+    <string name="onboarding_camera_title">Camera &amp; Local Network</string>
+    <string name="onboarding_camera_body">QR pairing uses the camera; local network and encrypted relay are detected automatically.</string>
+    <string name="onboarding_scan">Scan QR Code</string>
+    <string name="onboarding_manual">Enter Link Manually</string>
 </resources>

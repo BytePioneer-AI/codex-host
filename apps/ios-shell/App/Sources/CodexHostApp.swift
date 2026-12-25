@@ -7,9 +7,11 @@ struct CodexHostApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
+            ZStack {
                 if let activeHostID = appState.activeHostID {
                     SessionContainerView(appState: appState, hostID: activeHostID)
+                } else if let step = appState.onboardingStep, appState.hosts.isEmpty {
+                    OnboardingFlowView(appState: appState, step: step)
                 } else {
                     HostListView(appState: appState)
                 }
@@ -21,7 +23,8 @@ struct CodexHostApp: App {
                 PairHostView(
                     appState: appState,
                     initialAddress: appState.repairSeedAddress,
-                    initialName: appState.repairSeedName
+                    initialName: appState.repairSeedName,
+                    initialMode: appState.pairInitialMode
                 )
             }
             .sheet(isPresented: $appState.isShowingNotificationSettings) {

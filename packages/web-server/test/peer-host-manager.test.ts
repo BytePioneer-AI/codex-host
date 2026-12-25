@@ -24,6 +24,7 @@ import {
   REMOTE_PEERS_METHODS as methods,
   remotePeerHostId,
   remotePeerIntroduceResultSchema,
+  remotePeerEditableResultSchema,
   remotePeerEnableRelayResultSchema,
   remotePeerSshPrepareResultSchema,
   remotePeerListDirsResultSchema,
@@ -3879,4 +3880,214 @@ it("maps -32601 list_turns is not supported yet to remote/unsupported while pres
       err.message === "method not found" &&
       (err.details as { hostCode?: unknown }).hostCode === -32601,
   );
+});
+
+it("returns on-demand plaintext editable details via getEditable without leaking tokens in list/update", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-editable-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const data = new DataDir(root);
+  const store = new PeerHostStore(data);
+  const events = new EventHub(root);
+  const rpc = new RpcRegistry();
+
+  const relayHostId = "abcdefghijklmnop234567234a";
+  const canonicalKey = Buffer.alloc(32, 7).toString("base64url");
+  const selfHostedPin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const httpToken = "tok+special/char=1";
+  const managedKeyPath = join(root, "ssh-keys", "peer-ssh-managed");
+
+  store.save([
+    {
+      peerId: "peer-http",
+      name: "LAN Box",
+      origin: "http://192.168.1.42:4400",
+      token: httpToken,
+      enabled: false,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      peerId: "peer-v2-official",
+      name: "Official V2",
+      origin: `relay-v2://${relayHostId}@ws.chost.dev`,
+      token: canonicalKey,
+      enabled: false,
+      transportKind: "relay-v2",
+      relayV2: {
+        relayUrl: "https://ws.chost.dev",
+        hostId: relayHostId,
+        trustDomain: "official",
+      },
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      peerId: "peer-v2-self",
+      name: "Self V2",
+      origin: `relay-v2://${relayHostId}@relay.example.com:8443`,
+      token: canonicalKey,
+      enabled: false,
+      transportKind: "relay-v2",
+      relayV2: {
+        relayUrl: "https://relay.example.com:8443",
+        hostId: relayHostId,
+        pin: selfHostedPin,
+        trustDomain: "self-hosted",
+      },
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      peerId: "peer-ssh-custom",
+      name: "SSH Custom",
+      origin: "ssh://ubuntu@gpu.example.test:2222",
+      token: "ssh-tok-custom",
+      enabled: false,
+      transportKind: "ssh",
+      ssh: {
+        host: "gpu.example.test",
+        port: 2222,
+        user: "ubuntu",
+        identityFile: "~/.ssh/id_ed25519",
+        authMode: "key",
+      },
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      peerId: "peer-ssh-managed",
+      name: "SSH Managed",
+      origin: "ssh://dev@box.example.test:22",
+      token: "ssh-tok-managed",
+      enabled: false,
+      transportKind: "ssh",
+      ssh: {
+        host: "box.example.test",
+        user: "dev",
+        identityFile: managedKeyPath,
+        authMode: "auto",
+      },
+      sshKeyPath: managedKeyPath,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+  ]);
+
+  const manager = new PeerHostManager(store, async () => [], events);
+  t.after(() => manager.close());
+  manager.register(rpc);
+
+  // Unauthenticated calls are rejected.
+  const unauth = await rpc.dispatch(methods.getEditable, { args: { peerId: "peer-http" } });
+  assert.equal(unauth.ok, false);
+  if (!unauth.ok) assert.equal(unauth.error.code, "auth/required");
+
+  const authCtx = { local: true, credential: "local", release() {} };
+
+  // Missing peer returns remote/not-found.
+  const missing = await rpc.dispatch(
+    methods.getEditable,
+    { args: { peerId: "does-not-exist" } },
+    authCtx,
+  );
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.error.code, "remote/not-found");
+
+  // Standard HTTP peer returns lossless parseable connectionUrl + origin + token.
+  const httpRes = await rpc.dispatch(
+    methods.getEditable,
+    { args: { peerId: "peer-http" } },
+    authCtx,
+  );
+  assert.equal(httpRes.ok, true);
+  if (!httpRes.ok) throw Error();
+  const httpEditable = remotePeerEditableResultSchema.parse(httpRes.value);
+  assert.equal(httpEditable.transportKind, "lan");
+  assert.equal(httpEditable.origin, "http://192.168.1.42:4400");
+  assert.equal(httpEditable.token, httpToken);
+  assert.equal(
+    httpEditable.connectionUrl,
+    `http://192.168.1.42:4400/#token=${encodeURIComponent(httpToken)}`,
+  );
+  const reparsedHttp = parseConnectionLink(httpEditable.connectionUrl!);
+  assert.equal(reparsedHttp.origin, "http://192.168.1.42:4400");
+  assert.equal(reparsedHttp.token, httpToken);
+
+  // Official Relay v2 returns compact shareable URL that round-trips via parseConnectionLink.
+  const v2OfficialRes = await rpc.dispatch(
+    methods.getEditable,
+    { args: { peerId: "peer-v2-official" } },
+    authCtx,
+  );
+  assert.equal(v2OfficialRes.ok, true);
+  if (!v2OfficialRes.ok) throw Error();
+  const v2Official = remotePeerEditableResultSchema.parse(v2OfficialRes.value);
+  assert.equal(v2Official.transportKind, "relay-v2");
+  assert.ok(v2Official.connectionUrl?.startsWith("https://app.chost.dev/#2."));
+  const reparsedOfficial = parseConnectionLink(v2Official.connectionUrl!);
+  assert.equal(reparsedOfficial.relayV2?.hostId, relayHostId);
+  assert.equal(reparsedOfficial.token, canonicalKey);
+
+  // Self-hosted Relay v2 returns full self-hosted URL preserving pin and round-tripping cleanly.
+  const v2SelfRes = await rpc.dispatch(
+    methods.getEditable,
+    { args: { peerId: "peer-v2-self" } },
+    authCtx,
+  );
+  assert.equal(v2SelfRes.ok, true);
+  if (!v2SelfRes.ok) throw Error();
+  const v2Self = remotePeerEditableResultSchema.parse(v2SelfRes.value);
+  assert.ok(v2Self.connectionUrl?.startsWith("https://relay.example.com:8443/#"));
+  const reparsedSelf = parseConnectionLink(v2Self.connectionUrl!);
+  assert.equal(reparsedSelf.relayV2?.relayUrl, "https://relay.example.com:8443");
+  assert.equal(reparsedSelf.relayV2?.hostId, relayHostId);
+  assert.equal(reparsedSelf.relayV2?.pin, selfHostedPin);
+  assert.equal(reparsedSelf.token, canonicalKey);
+
+  // SSH with custom identityFile exposes it directly and does not claim managed key.
+  const sshCustomRes = await rpc.dispatch(
+    methods.getEditable,
+    { args: { peerId: "peer-ssh-custom" } },
+    authCtx,
+  );
+  assert.equal(sshCustomRes.ok, true);
+  if (!sshCustomRes.ok) throw Error();
+  const sshCustom = remotePeerEditableResultSchema.parse(sshCustomRes.value);
+  assert.deepEqual(sshCustom.ssh, {
+    host: "gpu.example.test",
+    port: 2222,
+    user: "ubuntu",
+    identityFile: "~/.ssh/id_ed25519",
+    authMode: "key",
+  });
+
+  // SSH with managed key separates managedIdentityFile from user custom identityFile.
+  const sshManagedRes = await rpc.dispatch(
+    methods.getEditable,
+    { args: { peerId: "peer-ssh-managed" } },
+    authCtx,
+  );
+  assert.equal(sshManagedRes.ok, true);
+  if (!sshManagedRes.ok) throw Error();
+  const sshManaged = remotePeerEditableResultSchema.parse(sshManagedRes.value);
+  assert.equal(sshManaged.ssh?.identityFile, undefined);
+  assert.equal(sshManaged.ssh?.keyInstalled, true);
+  assert.equal(sshManaged.ssh?.managedIdentityFile, managedKeyPath);
+
+  // Regular list and update responses still never leak access tokens.
+  const listed = await rpc.dispatch(methods.list, { args: {} }, authCtx);
+  assert.equal(listed.ok, true);
+  const listedJson = JSON.stringify(listed);
+  assert.equal(listedJson.includes(httpToken), false);
+  assert.equal(listedJson.includes(canonicalKey), false);
+  assert.equal(listedJson.includes("ssh-tok-custom"), false);
+
+  const renamed = await rpc.dispatch(
+    methods.update,
+    { args: { peerId: "peer-http", name: "Renamed LAN Box" } },
+    authCtx,
+  );
+  assert.equal(renamed.ok, true);
+  assert.equal(JSON.stringify(renamed).includes(httpToken), false);
 });

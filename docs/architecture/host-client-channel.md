@@ -118,6 +118,8 @@ client channel 透传既有的 `thread/revert {threadId, beforeTurnId}`（单轮
 
 ## 通知、快照与恢复
 
+外部 Harness 的 `turn/plan/updated` 会触发 Web 刷新。快照中的可选 `turnPlan` 包含来源 `turnId` 和有序的 `plan` 数组，Web 将它映射到输入区的 `todos`。实时计划优先，显式空数组表示清空。同一 Turn 内按调用发起顺序选取最后一份有效计划。较早调用的结果晚到时，不会覆盖更新的计划或撤销清空操作。Host 只在当前会话可见的 Turn 中选取计划，默认限最后一轮。声明 `persistentPlan` 的 Harness 可以沿用之前的计划。Codex Desktop 在运行中重新打开会话时通过同一通知恢复当前进度。
+
 通知有两种形状：
 
 - `hello {version: 1, cursor: {epoch, sequence}, reset}`。

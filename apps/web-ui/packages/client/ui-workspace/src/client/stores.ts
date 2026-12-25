@@ -24,6 +24,8 @@ type WorkspaceViewState = {
   orderBy: SessionOrderBy;
   /** Project order inside every sidebar section; absent in views persisted before this option. */
   projectOrderBy?: ProjectOrderBy;
+  /** Limit Recents to sessions outside a workspace. Older views show all sessions. */
+  unassignedRecentsOnly?: boolean;
   /** Explicit group expansion keyed by Workspace identity. */
   groupExpansion: Record<string, boolean>;
   /** Thread IDs in this browser only; absent entries are collapsed. */
@@ -72,6 +74,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void;
   setProjectOrderBy: (draft: WorkspaceViewState, mode: ProjectOrderBy) => void;
+  setUnassignedRecentsOnly: (draft: WorkspaceViewState, only: boolean) => void;
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void;
   setSectionOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
   setThreadsExpanded: (
@@ -143,6 +146,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
     init: (): WorkspaceViewState => ({
       orderBy: "updated",
       projectOrderBy: "default",
+      unassignedRecentsOnly: false,
       groupExpansion: {},
       threadExpansion: {},
       sectionExpansion: {},
@@ -162,6 +166,9 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       },
       setProjectOrderBy: (d, mode: ProjectOrderBy) => {
         d.projectOrderBy = mode;
+      },
+      setUnassignedRecentsOnly: (d, only: boolean) => {
+        d.unassignedRecentsOnly = only;
       },
       setGroupExpanded: (d, key: string, expanded: boolean) => {
         d.groupExpansion ??= {};

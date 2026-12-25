@@ -4,6 +4,7 @@ import { installNotificationBridge } from "./notification-bridge.js";
 export interface MainWorldShellEvent {
   type: string;
   hidden?: boolean;
+  focused?: boolean;
   revision?: number;
   commandId?: string;
   payload?: unknown;
@@ -114,7 +115,9 @@ export function installMainWorldBridge(
   const zoomListeners = new Set<(state: { percent: number; ladder: readonly number[] }) => void>();
 
   let shellHidden = false;
+  let shellFocused = true;
   let visibilityRevision = -1;
+  const shellFocusAuthority = !isEmbeddedPage && config.isMainWindow !== false;
   let applyZoomCssVar: (percent: number) => void = () => {};
   let applyWindowHiddenAttr: () => void = () => {};
   let showZoomToast: (percent: number) => void = () => {};
@@ -274,7 +277,7 @@ export function installMainWorldBridge(
     });
     void syncMenuBarFromShell();
   };
-  const applyShellHidden = (hidden: unknown, revision?: unknown) => {
+  const applyShellVisibility = (hidden: unknown, focused?: unknown, revision?: unknown) => {
     const parsedRevision =
       typeof revision === "number" && Number.isFinite(revision) ? revision : null;
     if (parsedRevision !== null) {
@@ -282,15 +285,34 @@ export function installMainWorldBridge(
       visibilityRevision = parsedRevision;
     }
     const nextHidden = Boolean(hidden);
-    const changed = nextHidden !== shellHidden;
+    const nextFocused = nextHidden
+      ? false
+      : typeof focused === "boolean"
+        ? focused
+        : shellHidden
+          ? true
+          : shellFocused;
+    const hiddenChanged = nextHidden !== shellHidden;
+    const focusedChanged = nextFocused !== shellFocused;
     shellHidden = nextHidden;
+    shellFocused = nextFocused;
     win.__codexhostWindowHidden = shellHidden;
+    if (shellFocusAuthority) win.__codexhostWindowFocused = shellFocused;
     applyWindowHiddenAttr();
-    if (changed) {
+    if (hiddenChanged) {
       try {
         win.dispatchEvent(
           new win.CustomEvent("codexhost:window-hidden-change", {
             detail: { hidden: shellHidden },
+          }),
+        );
+      } catch {}
+    }
+    if (shellFocusAuthority && focusedChanged) {
+      try {
+        win.dispatchEvent(
+          new win.CustomEvent("codexhost:window-focus-change", {
+            detail: { focused: shellFocused },
           }),
         );
       } catch {}
@@ -301,16 +323,19 @@ export function installMainWorldBridge(
     try {
       const raw = (await invoke("window_visibility_get")) as {
         hidden?: unknown;
+        focused?: unknown;
         revision?: unknown;
       } | null;
       if (!raw || typeof raw !== "object") return;
-      applyShellHidden(raw.hidden, raw.revision);
+      applyShellVisibility(raw.hidden, raw.focused, raw.revision);
     } catch {}
   };
 
   win.__codexhostWindowHidden = false;
+  win.__codexhostShellFocusAuthority = shellFocusAuthority;
+  if (shellFocusAuthority) win.__codexhostWindowFocused = true;
   win.__codexhostSetWindowHidden = (hidden: unknown, revision?: unknown) => {
-    applyShellHidden(hidden, revision);
+    applyShellVisibility(hidden, undefined, revision);
   };
 
   const normalizeOrigin = (raw: unknown): string | null => {
@@ -873,7 +898,7 @@ export function installMainWorldBridge(
     if (!event || typeof event !== "object") return;
     switch (event.type) {
       case "window-hidden":
-        applyShellHidden(event.hidden, event.revision);
+        applyShellVisibility(event.hidden, event.focused, event.revision);
         break;
       case "menu-command":
         if (typeof win.__codexhostDispatchMenuCommand === "function") {
@@ -1100,8 +1125,17 @@ export function installMainWorldBridge(
   applyWindowHiddenAttr = () => {
     const root = doc.documentElement;
     if (!root) return;
-    if (shellHidden || Boolean(doc.hidden)) root.setAttribute("data-codexhost-window-hidden", "");
-    else root.removeAttribute("data-codexhost-window-hidden");
+    const isHidden = shellHidden || Boolean(doc.hidden);
+    if (isHidden) {
+      root.setAttribute("data-codexhost-window-hidden", "");
+      if (shellFocusAuthority) root.removeAttribute("data-codexhost-window-unfocused");
+    } else {
+      root.removeAttribute("data-codexhost-window-hidden");
+      if (shellFocusAuthority) {
+        if (shellFocused) root.removeAttribute("data-codexhost-window-unfocused");
+        else root.setAttribute("data-codexhost-window-unfocused", "");
+      }
+    }
   };
 
   const INTERACTIVE_SELECTOR = [

@@ -44,7 +44,11 @@ import type {
   ShellStatus,
   WindowThemeSource,
 } from "./types.js";
-import { computeWindowHidden, type WindowVisibilityTracker } from "./visibility.js";
+import {
+  computeWindowFocused,
+  computeWindowHidden,
+  type WindowVisibilityTracker,
+} from "./visibility.js";
 import type { ZoomController } from "./zoom.js";
 
 const MAIN_LABEL = "main";
@@ -295,16 +299,23 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
             occluded = false;
           }
         }
+        const hidden = computeWindowHidden(
+          caller.window.isVisible(),
+          caller.window.isMinimized(),
+          occluded,
+        );
+        const focused = computeWindowFocused(
+          hidden,
+          typeof caller.window.isFocused === "function" ? caller.window.isFocused() : true,
+        );
         return {
-          hidden: computeWindowHidden(
-            caller.window.isVisible(),
-            caller.window.isMinimized(),
-            occluded,
-          ),
+          hidden,
+          focused,
           revision: 0,
         };
       }
-      ctx.visibility.update(ctx.mainWindow.computeHidden());
+      const { hidden, focused } = ctx.mainWindow.computeVisibilityState();
+      ctx.visibility.update(hidden, focused);
       return ctx.visibility.getState();
     },
 

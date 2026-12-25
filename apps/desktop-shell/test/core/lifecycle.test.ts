@@ -13,7 +13,11 @@ import {
   sanitizeDiagnosticUrl,
   startupLogPath,
 } from "../../src/main/core/startup-log.js";
-import { WindowVisibilityTracker, computeWindowHidden } from "../../src/main/core/visibility.js";
+import {
+  WindowVisibilityTracker,
+  computeWindowFocused,
+  computeWindowHidden,
+} from "../../src/main/core/visibility.js";
 import {
   WINDOW_STATE_VERSION,
   WindowStateStore,
@@ -208,18 +212,38 @@ describe("window-state debounce & multi-display restoration", () => {
 });
 
 describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
-  it("merges visible/minimized/occluded and drops stale reconcile generations", () => {
+  it("merges visible/minimized/occluded with focus state and drops stale reconcile generations", () => {
     expect(computeWindowHidden(true, false, false)).toBe(false);
     expect(computeWindowHidden(true, false, true)).toBe(true);
     expect(computeWindowHidden(true, true, false)).toBe(true);
     expect(computeWindowHidden(false, false, false)).toBe(true);
+    expect(computeWindowFocused(false, true)).toBe(true);
+    expect(computeWindowFocused(false, false)).toBe(false);
+    expect(computeWindowFocused(true, true)).toBe(false);
 
     const tracker = new WindowVisibilityTracker(false);
+    expect(tracker.getState()).toEqual({ hidden: false, focused: true, revision: 0 });
+    expect(tracker.update(false, false)).toEqual({ hidden: false, focused: false, revision: 1 });
+    expect(tracker.update(false, false)).toBeNull();
+
     const oldGen = tracker.beginReconcile();
     const currentGen = tracker.beginReconcile();
-    expect(tracker.applyReconciled(oldGen, true)).toBeNull();
-    expect(tracker.applyReconciled(currentGen, true)).toEqual({ hidden: true, revision: 1 });
-    expect(tracker.setExplicit(false)).toEqual({ hidden: false, revision: 2 });
+    expect(tracker.applyReconciled(oldGen, true, false)).toBeNull();
+    expect(tracker.applyReconciled(currentGen, true, true)).toEqual({
+      hidden: true,
+      focused: false,
+      revision: 2,
+    });
+    expect(tracker.setExplicit(false, false)).toEqual({
+      hidden: false,
+      focused: false,
+      revision: 3,
+    });
+    expect(tracker.setExplicit(false)).toEqual({
+      hidden: false,
+      focused: true,
+      revision: 4,
+    });
   });
 
   it("retries hibernation when memoryDraft or other blockers are active and destroys when clear", () => {

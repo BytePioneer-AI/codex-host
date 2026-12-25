@@ -10,6 +10,7 @@ import {
   type NotificationSoundConfig,
   type NotificationSoundPatch,
   type NotificationSoundPreset,
+  type NotificationStreamHandoffPayload,
   type ShellIpcCommand,
   type SidebarBrowserBounds,
   type SidebarBrowserCookieOffer,
@@ -80,6 +81,7 @@ export interface ShellIpcHandlers {
   hostSwitchReturnHome(): void;
   startupDiagnosticReport(diagnostic: unknown): void;
   memoryDiagnosticReport(caller: IpcCallerInfo, sample: unknown): void;
+  windowSetMediaActivity(source: string, active: boolean): void;
   windowSetMemoryDraft(active: boolean): void;
   notificationTakeClick(): unknown;
   notificationGetState(): Promise<unknown>;
@@ -91,7 +93,7 @@ export interface ShellIpcHandlers {
   notificationPickSoundFile(): Promise<string | null>;
   notificationSetBadgeCount(count: number): Promise<boolean>;
   notificationSend(payload: NotificationSendPayload): Promise<boolean>;
-  notificationStreamHandoff(): void;
+  notificationStreamHandoff(payload?: NotificationStreamHandoffPayload): void;
   notificationOpenSettings(): Promise<void>;
   downloadStart(params: DownloadStartParams): Promise<void>;
   downloadCancel(id: string): boolean;
@@ -275,6 +277,46 @@ function parseCookieImportManage(args: Record<string, unknown>): SidebarBrowserI
   throw new Error(`Unsupported cookie import manage action: ${String(args.action)}`);
 }
 
+const MEDIA_ACTIVITY_SOURCE_PATTERN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const MAX_HANDOFF_TARGET_ID_LEN = 256;
+
+function parseMediaActivitySource(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid media activity source");
+  }
+  const trimmed = raw.trim();
+  if (!MEDIA_ACTIVITY_SOURCE_PATTERN.test(trimmed)) {
+    throw new Error("Invalid media activity source");
+  }
+  return trimmed;
+}
+
+function parseOptionalOpaqueId(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_HANDOFF_TARGET_ID_LEN ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseNotificationStreamHandoff(raw: unknown): NotificationStreamHandoffPayload {
+  const obj = asRecord(raw);
+  const viewingSessionId = parseOptionalOpaqueId(obj.viewingSessionId);
+  const viewingRoomId = parseOptionalOpaqueId(obj.viewingRoomId);
+  return {
+    ...(viewingSessionId !== null ? { viewingSessionId } : {}),
+    ...(viewingRoomId !== null ? { viewingRoomId } : {}),
+  };
+}
+
 function parseCookieOfferUrl(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length > MAX_COOKIE_OFFER_URL_LEN) {
     return null;
@@ -376,6 +418,11 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.startupDiagnosticReport(args.diagnostic);
       case "memory_diagnostic_report":
         return handlers.memoryDiagnosticReport(caller, args.sample);
+      case "window_set_media_activity":
+        return handlers.windowSetMediaActivity(
+          parseMediaActivitySource(args.source),
+          Boolean(args.active),
+        );
       case "window_set_memory_draft":
         return handlers.windowSetMemoryDraft(Boolean(args.active));
       case "notification_take_click":
@@ -407,7 +454,7 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
       case "notification_send":
         return handlers.notificationSend(args.payload as NotificationSendPayload);
       case "notification_stream_handoff":
-        return handlers.notificationStreamHandoff();
+        return handlers.notificationStreamHandoff(parseNotificationStreamHandoff(args));
       case "notification_open_settings":
         return handlers.notificationOpenSettings();
       case "download_start":

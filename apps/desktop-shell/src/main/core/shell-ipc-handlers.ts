@@ -12,6 +12,7 @@ import {
   type NotificationMode,
   type NotificationSendPayload,
   type NotificationSoundPatch,
+  type NotificationStreamHandoffPayload,
   type SidebarBrowserBounds,
   type SidebarBrowserNavAction,
   type ZoomStatePayload,
@@ -89,6 +90,7 @@ export interface ShellIpcBindingState {
   getHomeMeta(): HomeComputerMeta;
   getHostRouteRevision(): number;
   takeHostRouteFallback(): string | null;
+  setMediaActivity?: (source: string, active: boolean) => void;
   setMemoryDraft(active: boolean): void;
   setActiveDownloads(active: boolean): void;
   setActiveSidebarTab(active: boolean): void;
@@ -99,7 +101,7 @@ export interface ShellIpcBindingState {
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
   setMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload;
-  onNotificationStreamHandoff?: () => void;
+  onNotificationStreamHandoff?: (payload?: NotificationStreamHandoffPayload) => void;
   recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
 
@@ -418,6 +420,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       ctx.recordMainRendererMemorySample?.(sample, safeGetOsProcessId(caller.window.webContents));
     },
 
+    windowSetMediaActivity: (source: string, active: boolean) => {
+      ctx.setMediaActivity?.(source, active);
+    },
+
     windowSetMemoryDraft: (active: boolean) => {
       ctx.setMemoryDraft(active);
     },
@@ -457,8 +463,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
     notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
-    notificationStreamHandoff: () => {
-      ctx.onNotificationStreamHandoff?.();
+    notificationStreamHandoff: (payload?: NotificationStreamHandoffPayload) => {
+      ctx.onNotificationStreamHandoff?.(payload);
     },
     notificationOpenSettings: () => ctx.notifications.openSettings(),
 

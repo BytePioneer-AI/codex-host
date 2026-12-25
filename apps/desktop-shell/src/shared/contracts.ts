@@ -89,6 +89,7 @@ export const SHELL_IPC_COMMANDS = [
   "window_close",
   "window_minimize",
   "window_open_session",
+  "window_set_media_activity",
   "window_set_memory_draft",
   "window_set_theme",
   "window_start_dragging",
@@ -244,6 +245,11 @@ export interface NotificationSendPayload {
   sessionId?: string | null;
   roomId?: string | null;
   kind?: string | null;
+}
+
+export interface NotificationStreamHandoffPayload {
+  viewingSessionId?: string | null;
+  viewingRoomId?: string | null;
 }
 
 export interface SidebarBrowserBounds {

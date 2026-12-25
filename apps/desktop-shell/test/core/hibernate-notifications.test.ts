@@ -40,6 +40,7 @@ interface FakeBrowserWindow extends EventEmitter {
   readonly webContents: FakeWebContents;
   readonly loadedUrls: string[];
   visible: boolean;
+  focused: boolean;
   destroyed: boolean;
   show: ReturnType<typeof vi.fn<() => void>>;
   hide: ReturnType<typeof vi.fn<() => void>>;
@@ -54,6 +55,7 @@ interface FakeBrowserWindow extends EventEmitter {
   loadURL: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>;
   isDestroyed(): boolean;
   isVisible(): boolean;
+  isFocused(): boolean;
   isMinimized(): boolean;
   isMaximized(): boolean;
   isFullScreen(): boolean;
@@ -94,14 +96,20 @@ const mockEnv = vi.hoisted(() => {
     readonly webContents: FakeWebContents;
     readonly loadedUrls: string[] = [];
     visible = false;
+    focused = false;
     destroyed = false;
     show = vi.fn(() => {
       this.visible = true;
     });
     hide = vi.fn(() => {
       this.visible = false;
+      this.focused = false;
     });
-    focus = vi.fn();
+    focus = vi.fn(() => {
+      if (this.visible) {
+        this.focused = true;
+      }
+    });
     restore = vi.fn();
     minimize = vi.fn();
     maximize = vi.fn();
@@ -142,6 +150,10 @@ const mockEnv = vi.hoisted(() => {
 
     isVisible(): boolean {
       return this.visible;
+    }
+
+    isFocused(): boolean {
+      return this.visible && this.focused;
     }
 
     isMinimized(): boolean {
@@ -665,8 +677,14 @@ describe("HibernateNotificationBridge", () => {
     expect(attempt).toBe(2);
   });
 
-  it("supports wake handoff fallback timer and immediate completion", async () => {
-    const { port } = await startSseServer((_req, res) => {
+  it("guards completeWakeHandoff by awaiting state and generation, sends best-effort DELETE release, and never disconnects on a 15s timer", async () => {
+    const deleteRequests: Array<{ url: string | undefined; auth: string | undefined }> = [];
+    const { port } = await startSseServer((req, res) => {
+      if (req.method === "DELETE") {
+        deleteRequests.push({ url: req.url, auth: req.headers.authorization });
+        res.writeHead(204).end();
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write('id: e1:0\nevent: ready\ndata: {"cursor":"e1:0"}\n\n');
     });
@@ -679,11 +697,29 @@ describe("HibernateNotificationBridge", () => {
       cursor: "e1:0",
       event: "ready",
     });
-    expect(bridge.beginWakeHandoff()).toBe(true);
+
+    // P2-01: Calling completeWakeHandoff outside wake handoff is a no-op and keeps SSE active.
+    expect(bridge.completeWakeHandoff()).toBe(false);
+    expect(bridge.isActive()).toBe(true);
+    expect(deleteRequests).toHaveLength(0);
+
+    const gen = bridge.beginWakeHandoff();
+    expect(gen).toBe(1);
     expect(bridge.isAwaitingWakeHandoff()).toBe(true);
-    bridge.armWakeHandoffFallback(30);
-    await vi.waitFor(() => expect(bridge.isActive()).toBe(false));
+
+    // Stale generation is ignored.
+    expect(bridge.completeWakeHandoff(gen! + 1)).toBe(false);
+    expect(bridge.isActive()).toBe(true);
+
+    // Matching generation completes handoff, stops stream, and sends best-effort DELETE release.
+    expect(bridge.completeWakeHandoff(gen!)).toBe(true);
+    expect(bridge.isActive()).toBe(false);
     expect(bridge.isAwaitingWakeHandoff()).toBe(false);
+    await vi.waitFor(() =>
+      expect(deleteRequests).toEqual([
+        { url: SHELL_NOTIFICATION_STREAM_PATH, auth: "Bearer tok-handoff" },
+      ]),
+    );
   });
 });
 
@@ -906,5 +942,335 @@ describe("ShellApplication Phase 1 banner-only hibernation takeover & wake route
     const wokenWin = mockEnv.windows[1]!;
     await vi.waitFor(() => expect(wokenWin.loadedUrls.at(-1)).toBe(loginUrl));
     expect(wokenWin.loadedUrls.at(-1)).not.toContain("/groups/room-9");
+  });
+
+  it("blocks hibernation while realtime-voice or voice-recording media activity is active, keeps blocking until all sources stop, and aborts during async SSE handshake", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    let sseHits = 0;
+    let releaseHandshake: (() => void) | null = null;
+    let closedConnections = 0;
+    const { port } = await startSseServer((req, res) => {
+      if (req.url !== SHELL_NOTIFICATION_STREAM_PATH || req.method !== "GET") {
+        res.writeHead(404).end();
+        return;
+      }
+      sseHits += 1;
+      res.once("close", () => {
+        closedConnections += 1;
+      });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (sseHits === 1) {
+        releaseHandshake = () => {
+          if (!res.destroyed) {
+            res.write('id: m1:0\nevent: ready\ndata: {"cursor":"m1:0"}\n\n');
+          }
+        };
+      } else {
+        res.write('id: m1:1\nevent: ready\ndata: {"cursor":"m1:1"}\n\n');
+      }
+    });
+
+    const loginUrl = writeLiveWebReadyFile(dataDir, port, "media-blocker-token");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+    mockEnv.setNotificationState(true, "banner");
+
+    const application = await startDesktopShell({ version: "0.61.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrl));
+
+    const appWithDiag = application as unknown as {
+      getHibernateDiagnostics(): { state: string; blockers: readonly string[] };
+    };
+
+    // Report two distinct media sources active -> blocks hibernation without opening SSE.
+    await invokeIpc("window_set_media_activity", mainWin.webContents, `${homeOrigin}/`, {
+      source: "realtime-voice",
+      active: true,
+    });
+    await invokeIpc("window_set_media_activity", mainWin.webContents, `${homeOrigin}/`, {
+      source: "voice-recording",
+      active: true,
+    });
+    expect(appWithDiag.getHibernateDiagnostics().blockers).toContain("mediaActivity");
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mainWin.emit("close", { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    expect(mainWin.isDestroyed()).toBe(false);
+    expect(sseHits).toBe(0);
+
+    // Stopping only one source keeps mediaActivity active and continues blocking.
+    await invokeIpc("window_set_media_activity", mainWin.webContents, `${homeOrigin}/`, {
+      source: "realtime-voice",
+      active: false,
+    });
+    expect(appWithDiag.getHibernateDiagnostics().blockers).toContain("mediaActivity");
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    expect(mainWin.isDestroyed()).toBe(false);
+    expect(sseHits).toBe(0);
+
+    // Clearing the last source allows SSE handshake to begin, then starting realtime-voice mid-handshake
+    // MUST abort destruction at final recheck and close the SSE bridge.
+    await invokeIpc("window_set_media_activity", mainWin.webContents, `${homeOrigin}/`, {
+      source: "voice-recording",
+      active: false,
+    });
+    expect(appWithDiag.getHibernateDiagnostics().blockers).not.toContain("mediaActivity");
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(releaseHandshake).not.toBeNull());
+    expect(mainWin.isDestroyed()).toBe(false);
+
+    await invokeIpc("window_set_media_activity", mainWin.webContents, `${homeOrigin}/`, {
+      source: "realtime-voice",
+      active: true,
+    });
+    releaseHandshake!();
+    await vi.waitFor(() => expect(closedConnections).toBe(1));
+    expect(mainWin.isDestroyed()).toBe(false);
+
+    // Once realtime-voice ends, the next retry destroys cleanly and enters hibernated state.
+    await invokeIpc("window_set_media_activity", mainWin.webContents, `${homeOrigin}/`, {
+      source: "realtime-voice",
+      active: false,
+    });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
+    expect(appWithDiag.getHibernateDiagnostics()).toEqual({ state: "hibernated", blockers: [] });
+  });
+
+  it("recovers from hibernated 401/403 when live token rotates, and exits to a hidden window when auth remains unrecoverable", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    let activeToken = "tok-v1";
+    let rejectAllAuth = false;
+    let firstStreamRes: ServerResponse | null = null;
+    let secondStreamRes: ServerResponse | null = null;
+    const seenAuthHeaders: Array<string | undefined> = [];
+    const { port } = await startSseServer((req, res) => {
+      if (req.url !== SHELL_NOTIFICATION_STREAM_PATH || req.method !== "GET") {
+        res.writeHead(404).end();
+        return;
+      }
+      seenAuthHeaders.push(req.headers.authorization);
+      if (rejectAllAuth || req.headers.authorization !== `Bearer ${activeToken}`) {
+        res.writeHead(401, { "Content-Type": "text/plain" }).end("unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('id: r1:0\nevent: ready\ndata: {"cursor":"r1:0"}\n\n');
+      if (firstStreamRes === null) firstStreamRes = res;
+      else secondStreamRes = res;
+    });
+
+    const loginUrlV1 = writeLiveWebReadyFile(dataDir, port, "tok-v1");
+    mockEnv.setNotificationState(true, "banner");
+
+    const application = await startDesktopShell({ version: "0.61.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrlV1));
+
+    const appWithDiag = application as unknown as {
+      getHibernateDiagnostics(): { state: string; blockers: readonly string[] };
+    };
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mainWin.emit("close", { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
+    expect(appWithDiag.getHibernateDiagnostics().state).toBe("hibernated");
+
+    // Rotate token on server & web-service-ready.json, then drop the active SSE stream -> 401 on reconnect.
+    activeToken = "tok-v2";
+    writeLiveWebReadyFile(dataDir, port, "tok-v2");
+    firstStreamRes!.destroy();
+
+    // Advance past bridge initial reconnect delay (1s) so reconnect hits 401 and coordinator refreshes to tok-v2.
+    await vi.advanceTimersByTimeAsync(1_200);
+    await vi.waitFor(() => expect(secondStreamRes).not.toBeNull());
+    expect(seenAuthHeaders).toContain("Bearer tok-v2");
+    expect(appWithDiag.getHibernateDiagnostics().state).toBe("hibernated");
+
+    // Notifications still flow over the recovered tok-v2 stream!
+    secondStreamRes!.write(
+      `id: r1:1\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "dddddddddddddddddddddddddddddddd",
+        cursor: "r1:1",
+        message: { title: "Recovered", body: "Still delivered", kind: "turn", sessionId: "s-rec" },
+      })}\n\n`,
+    );
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(1));
+
+    // Now simulate persistent unrecoverable 401 -> after bounded retries, exits hibernation into a HIDDEN window.
+    rejectAllAuth = true;
+    secondStreamRes!.destroy();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(mockEnv.windows.length).toBe(2));
+
+    const recoveredWin = mockEnv.windows[1]!;
+    expect(recoveredWin.show).not.toHaveBeenCalled();
+    expect(recoveredWin.isVisible()).toBe(false);
+    expect(appWithDiag.getHibernateDiagnostics().state).not.toBe("hibernated");
+  });
+
+  it("keeps SSE alive beyond 15s during slow wake, filters viewed target on handoff, delivers other sessions, and flushes after 2.5s timeout", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    let activeSseRes: ServerResponse | null = null;
+    let sseClosed = false;
+    const deleteHits: number[] = [];
+    const { port } = await startSseServer((req, res) => {
+      if (req.url === SHELL_NOTIFICATION_STREAM_PATH && req.method === "DELETE") {
+        deleteHits.push(1);
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.url !== SHELL_NOTIFICATION_STREAM_PATH) {
+        res.writeHead(404).end();
+        return;
+      }
+      activeSseRes = res;
+      res.once("close", () => {
+        sseClosed = true;
+      });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('id: h1:0\nevent: ready\ndata: {"cursor":"h1:0"}\n\n');
+    });
+
+    const loginUrl = writeLiveWebReadyFile(dataDir, port, "handoff-filter-token");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+    mockEnv.setNotificationState(true, "banner");
+
+    const application = await startDesktopShell({ version: "0.61.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrl));
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mainWin.emit("close", { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
+
+    // Wake main window -> visible & focused.
+    mockEnv.getCapturedNativeHost()!.activateMainWindow("show");
+    await vi.waitFor(() => expect(mockEnv.windows.length).toBe(2));
+    const wokenWin = mockEnv.windows[1]!;
+    await vi.waitFor(() => expect(wokenWin.loadedUrls).toContain(loginUrl));
+    wokenWin.webContents.emit("did-navigate", {}, loginUrl);
+    expect(wokenWin.isVisible()).toBe(true);
+    expect(wokenWin.isFocused()).toBe(true);
+
+    // P1-02: Even after 20s without handoff (slow wake > 15s), SSE stays connected!
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sseClosed).toBe(false);
+
+    // An event arriving during slow wake is held 2.5s and then delivered if handoff still hasn't arrived.
+    activeSseRes!.write(
+      `id: h1:1\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "11111111111111111111111111111111",
+        cursor: "h1:1",
+        message: {
+          title: "Slow Wake Notice",
+          body: "Must not drop",
+          kind: "turn",
+          sessionId: "thread-slow",
+        },
+      })}\n\n`,
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mockEnv.sentNotifications).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2_100);
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(1));
+    expect(mockEnv.sentNotifications[0]?.sessionId).toBe("thread-slow");
+
+    // P1-03: Now 3 events arrive right before handoff completes within 2.5s:
+    // 1) 1:1 thread currently viewed -> MUST be suppressed
+    // 2) another 1:1 thread -> MUST be delivered
+    // 3) group room whose member happens to be thread-viewed -> MUST be delivered
+    activeSseRes!.write(
+      `id: h1:2\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "22222222222222222222222222222222",
+        cursor: "h1:2",
+        message: {
+          title: "Viewed Thread",
+          body: "Already on screen",
+          kind: "turn",
+          sessionId: "thread-viewed",
+        },
+      })}\n\n`,
+    );
+    activeSseRes!.write(
+      `id: h1:3\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "33333333333333333333333333333333",
+        cursor: "h1:3",
+        message: {
+          title: "Other Thread",
+          body: "Needs attention",
+          kind: "approval",
+          sessionId: "thread-other",
+        },
+      })}\n\n`,
+    );
+    activeSseRes!.write(
+      `id: h1:4\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "44444444444444444444444444444444",
+        cursor: "h1:4",
+        message: {
+          title: "Group Mention",
+          body: "Ping in room",
+          kind: "turn",
+          sessionId: "thread-viewed",
+          roomId: "room-other",
+        },
+      })}\n\n`,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    // Still held pending handoff confirmation.
+    expect(mockEnv.sentNotifications).toHaveLength(1);
+
+    // Web UI confirms handoff with viewingSessionId: "thread-viewed".
+    await invokeIpc("notification_stream_handoff", wokenWin.webContents, `${homeOrigin}/`, {
+      viewingSessionId: "thread-viewed",
+    });
+    await vi.waitFor(() => expect(sseClosed).toBe(true));
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(3));
+    expect(mockEnv.sentNotifications.slice(1).map((n) => n.eventId)).toEqual([
+      "33333333333333333333333333333333",
+      "44444444444444444444444444444444",
+    ]);
+    await vi.waitFor(() => expect(deleteHits).toHaveLength(1));
+
+    // Duplicate Web WS delivery with same eventId is deduplicated.
+    const dupAccepted = await invokeIpc(
+      "notification_send",
+      wokenWin.webContents,
+      `${homeOrigin}/`,
+      {
+        payload: {
+          title: "Other Thread",
+          body: "Needs attention",
+          kind: "approval",
+          sessionId: "thread-other",
+          eventId: "33333333333333333333333333333333",
+        },
+      },
+    );
+    expect(dupAccepted).toBe(false);
+    expect(mockEnv.sentNotifications).toHaveLength(3);
   });
 });

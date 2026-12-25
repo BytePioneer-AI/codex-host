@@ -18,6 +18,8 @@ import {
   buildShellNotificationPayload,
   getShellNotificationBridge,
   isNativeShell,
+  reportShellMediaActivity,
+  resolveShellHandoffViewingTarget,
   watchShellNotificationHandoff,
   type ShellNotificationBridge,
   type ShellNotificationPermission,
@@ -163,14 +165,67 @@ describe("shell-notifications carrier detection", () => {
     emitState("connected");
     expect(notifyReady).toHaveBeenCalledTimes(2);
 
-    // Immediate handoff when already connected at mount.
+    // Immediate handoff when already connected at mount, carrying active foreground viewing target.
     const notifyReadyImmediate = vi.fn(async () => undefined);
     const stopImmediate = watchShellNotificationHandoff(
       { notifyReady: notifyReadyImmediate },
       connection,
+      () => ({ viewingSessionId: "sess-active" }),
     );
     expect(notifyReadyImmediate).toHaveBeenCalledTimes(1);
+    expect(notifyReadyImmediate).toHaveBeenCalledWith({ viewingSessionId: "sess-active" });
     stopImmediate();
+
+    // Viewing target resolver distinguishes focused 1:1 sessions, group rooms, covered panels, and unfocused windows.
+    expect(
+      resolveShellHandoffViewingTarget({
+        visibilityState: "visible",
+        hasFocus: true,
+        isMainViewCovered: () => false,
+        sessionsById: () => ({
+          "s-1": { id: "s-1", retainedBy: { mainView: 1 } },
+          "s-2": { id: "s-2", retainedBy: {} },
+        }),
+      }),
+    ).toEqual({ viewingSessionId: "s-1" });
+
+    expect(
+      resolveShellHandoffViewingTarget({
+        visibilityState: "visible",
+        hasFocus: true,
+        isMainViewCovered: () => true,
+        sessionsById: () => ({
+          "s-1": { id: "s-1", retainedBy: { mainView: 1 } },
+        }),
+        groupStore: {
+          store: {
+            getSnapshot: () => ({ activeRoomId: "room-7", rooms: [{ roomId: "room-7" }] }),
+          },
+          isViewingRoom: (roomId) => roomId === "room-7",
+        },
+      }),
+    ).toEqual({ viewingRoomId: "room-7" });
+
+    expect(
+      resolveShellHandoffViewingTarget({
+        visibilityState: "visible",
+        hasFocus: false,
+        isMainViewCovered: () => false,
+        sessionsById: () => ({ "s-1": { id: "s-1", retainedBy: { mainView: 1 } } }),
+      }),
+    ).toBeUndefined();
+
+    // Media activity helper delegates safely to the shell preload bridge.
+    const setMediaActivity = vi.fn();
+    reportShellMediaActivity(
+      "realtime-voice",
+      true,
+      fakeBrowserWindow({ __codexhostSetMediaActivity: setMediaActivity }),
+    );
+    expect(setMediaActivity).toHaveBeenCalledWith("realtime-voice", true);
+    expect(() =>
+      reportShellMediaActivity("realtime-voice", false, fakeBrowserWindow()),
+    ).not.toThrow();
   });
 });
 

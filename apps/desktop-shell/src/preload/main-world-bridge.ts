@@ -552,6 +552,25 @@ export function installMainWorldBridge(
         }
       };
 
+      const mediaActivitySources = new Set<string>();
+      win.__codexhostSetMediaActivity = (source: unknown, active: boolean) => {
+        if (typeof source !== "string") return;
+        const normalized = source.trim();
+        if (normalized.length === 0 || normalized.length > 64) return;
+        const nextActive = Boolean(active);
+        const wasActive = mediaActivitySources.has(normalized);
+        if (nextActive) {
+          if (wasActive || mediaActivitySources.size >= 16) return;
+          mediaActivitySources.add(normalized);
+        } else {
+          if (!wasActive) return;
+          mediaActivitySources.delete(normalized);
+        }
+        invoke("window_set_media_activity", { source: normalized, active: nextActive })?.catch(
+          () => {},
+        );
+      };
+
       installNotifications(win, invoke);
 
       win.__codexhostCodexDesktop = Object.freeze({
@@ -856,6 +875,7 @@ export function installMainWorldBridge(
       stopLocalStartupDiagnostics?.();
       stopLocalStartupDiagnostics = null;
       delete win.__codexhostSetDraftInMemory;
+      delete win.__codexhostSetMediaActivity;
       delete win.__codexhostDispatchNotificationClick;
       delete win.__codexhostTakeNotificationClick;
       delete win.__codexhostNotifications;

@@ -16,7 +16,7 @@ export const SHELL_NOTIFICATION_STREAM_PATH = "/api/shell/notifications/stream";
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 export const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 1_000;
 export const DEFAULT_MAX_RECONNECT_DELAY_MS = 15_000;
-export const NOTIFICATION_HANDOFF_FALLBACK_MS = 15_000;
+const BEST_EFFORT_RELEASE_TIMEOUT_MS = 2_000;
 const MAX_SSE_BUFFER_BYTES = 64 * 1024;
 const MAX_IDENTIFIER_CHARS = 128;
 const VALID_EVENT_ID_PATTERN = /^[\x21-\x7e]{1,128}$/u;
@@ -205,7 +205,7 @@ export class HibernateNotificationBridge {
   private handshakeTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private awaitingWakeHandoff = false;
-  private handoffFallbackTimer: NodeJS.Timeout | null = null;
+  private wakeHandoffGeneration = 0;
   private pendingHandshakeResolve: ((result: HibernateNotificationStartResult) => void) | null =
     null;
 
@@ -236,36 +236,39 @@ export class HibernateNotificationBridge {
     return this.awaitingWakeHandoff;
   }
 
+  getWakeHandoffGeneration(): number {
+    return this.wakeHandoffGeneration;
+  }
+
   /** Marks an active bridge as awaiting live Web UI handoff after waking from hibernation. */
-  beginWakeHandoff(): boolean {
+  beginWakeHandoff(): number | null {
     if (!this.active) {
       this.awaitingWakeHandoff = false;
-      this.clearHandoffFallbackTimer();
+      return null;
+    }
+    this.wakeHandoffGeneration += 1;
+    this.awaitingWakeHandoff = true;
+    return this.wakeHandoffGeneration;
+  }
+
+  /**
+   * Completes wake handoff once the live Web UI confirms notification delivery is connected.
+   * No-op unless the bridge is actively awaiting handoff (and matches `expectedGeneration` if given).
+   */
+  completeWakeHandoff(expectedGeneration?: number): boolean {
+    if (!this.awaitingWakeHandoff) {
       return false;
     }
-    this.awaitingWakeHandoff = true;
-    this.clearHandoffFallbackTimer();
-    return true;
-  }
-
-  /** Arms a bounded fallback timer once the waking web page navigates, preventing leaks on older UIs. */
-  armWakeHandoffFallback(delayMs = NOTIFICATION_HANDOFF_FALLBACK_MS): void {
-    if (!this.awaitingWakeHandoff || !this.active || this.handoffFallbackTimer !== null) {
-      return;
+    if (expectedGeneration !== undefined && expectedGeneration !== this.wakeHandoffGeneration) {
+      return false;
     }
-    this.handoffFallbackTimer = setTimeout(
-      () => {
-        this.handoffFallbackTimer = null;
-        this.stop();
-      },
-      positiveMs(delayMs, NOTIFICATION_HANDOFF_FALLBACK_MS),
-    );
-    this.handoffFallbackTimer.unref?.();
-  }
-
-  /** Completes wake handoff once the live Web UI confirms notification delivery is connected. */
-  completeWakeHandoff(): void {
+    const releaseUrl = this.streamUrl;
+    const releaseToken = this.bearerToken;
     this.stop();
+    if (releaseUrl && releaseToken) {
+      this.sendBestEffortStreamRelease(releaseUrl, releaseToken);
+    }
+    return true;
   }
 
   start(homeLogin: string): Promise<HibernateNotificationStartResult> {
@@ -299,7 +302,6 @@ export class HibernateNotificationBridge {
     this.awaitingWakeHandoff = false;
     this.clearHandshakeTimer();
     this.clearReconnectTimer();
-    this.clearHandoffFallbackTimer();
     this.teardownCurrentConnection();
     this.streamUrl = null;
     this.bearerToken = null;
@@ -352,10 +354,28 @@ export class HibernateNotificationBridge {
     }
   }
 
-  private clearHandoffFallbackTimer(): void {
-    if (this.handoffFallbackTimer !== null) {
-      clearTimeout(this.handoffFallbackTimer);
-      this.handoffFallbackTimer = null;
+  private sendBestEffortStreamRelease(streamUrl: URL, bearerToken: string): void {
+    try {
+      const req = this.requestImpl(
+        streamUrl,
+        {
+          method: "DELETE",
+          headers: {
+            Authorization: `Bearer ${bearerToken}`,
+          },
+          agent: false,
+        },
+        (res) => {
+          res.resume();
+        },
+      );
+      req.on("error", () => {});
+      req.setTimeout?.(BEST_EFFORT_RELEASE_TIMEOUT_MS, () => {
+        req.destroy();
+      });
+      req.end();
+    } catch {
+      // Best-effort release; ignore failures on older servers.
     }
   }
 

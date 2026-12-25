@@ -11,6 +11,7 @@ import {
   emptyHibernateBlockers,
   evaluateNotificationTakeoverPrecheck,
   extractSafePreHibernateRoute,
+  sanitizeRouteHash,
 } from "../../src/main/core/hibernate.js";
 import { CRASH_LOOP_ERROR_MESSAGE, WebContentRecovery } from "../../src/main/core/recovery.js";
 import {
@@ -264,6 +265,7 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
 
     for (const blocker of [
       { memoryDraft: true },
+      { mediaActivity: true },
       { downloads: true },
       { notifications: true },
       { preview: true },
@@ -306,6 +308,18 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
         homeLogin,
       ),
     ).toBe("/?room=r1#panel=1");
+    expect(sanitizeRouteHash("#/settings?token=secret&tab=2")).toBe("#/settings?tab=2");
+    expect(sanitizeRouteHash("#/settings?token=secret")).toBe("#/settings");
+    expect(sanitizeRouteHash("#/settings?ACCESS_TOKEN=secret&tab=3")).toBe("#/settings?tab=3");
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/#/settings?token=secret&tab=2",
+        homeLogin,
+      ),
+    ).toBe("/#/settings?tab=2");
+    expect(
+      extractSafePreHibernateRoute("http://127.0.0.1:4400/#/settings?token=secret", homeLogin),
+    ).toBe("/#/settings");
 
     // Default root / index.html without business state returns null.
     expect(extractSafePreHibernateRoute("http://127.0.0.1:4400/", homeLogin)).toBeNull();
@@ -316,7 +330,7 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
       extractSafePreHibernateRoute("http://127.0.0.1:4400/index.html?access_token=abc", homeLogin),
     ).toBeNull();
 
-    // Cross-origin, embedded, API, preview media, and malformed URLs return null.
+    // Cross-origin, embedded, API, preview media, traversal, well-known, and malformed URLs return null.
     for (const unsafe of [
       null,
       "",
@@ -324,7 +338,15 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
       "codexhost-app://localhost/loading.html",
       "https://remote-peer.example.com/threads/abc",
       "http://127.0.0.1:4401/threads/abc",
+      "http://127.0.0.1:4400/api",
       "http://127.0.0.1:4400/api/file?path=/tmp/a.png",
+      "http://127.0.0.1:4400/.well-known/openid-configuration",
+      "http://127.0.0.1:4400/threads/../secret",
+      "http://127.0.0.1:4400/%2e%2e/etc/passwd",
+      "http://127.0.0.1:4400/javascript:alert(1)",
+      "http://127.0.0.1:4400/#javascript:alert(1)",
+      "http://127.0.0.1:4400/assets/app.js",
+      "http://127.0.0.1:4400/sw.js",
       "http://127.0.0.1:4400/role-avatars/a.png",
       "http://127.0.0.1:4400/photo.png",
       `http://127.0.0.1:4400/threads/${"a".repeat(2100)}`,
@@ -339,12 +361,20 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
     expect(applyPreHibernateRoute(homeLogin, "/?session=s1&token=evil")).toBe(
       "http://127.0.0.1:4400/?session=s1&token=home-secret",
     );
+    expect(applyPreHibernateRoute(homeLogin, "/#/settings?token=evil&tab=2")).toBe(
+      "http://127.0.0.1:4400/?token=home-secret#/settings?tab=2",
+    );
     expect(applyPreHibernateRoute(homeLogin, "//evil.example.com/phish")).toBe(homeLogin);
     expect(applyPreHibernateRoute(homeLogin, "/api/file?x=1")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/.well-known/security.txt")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/threads/../secret")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/#javascript:alert(1)")).toBe(homeLogin);
 
     expect(
-      activeHibernateBlockerNames(emptyHibernateBlockers({ notifications: true, remote: true })),
-    ).toEqual(["notifications", "remote"]);
+      activeHibernateBlockerNames(
+        emptyHibernateBlockers({ notifications: true, mediaActivity: true, remote: true }),
+      ),
+    ).toEqual(["notifications", "mediaActivity", "remote"]);
     expect(
       evaluateNotificationTakeoverPrecheck({ kind: "web" }, emptyHibernateBlockers(), true),
     ).toBe("takeover");
@@ -352,6 +382,13 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
       evaluateNotificationTakeoverPrecheck(
         { kind: "web" },
         emptyHibernateBlockers({ downloads: true }),
+        true,
+      ),
+    ).toBe("retry");
+    expect(
+      evaluateNotificationTakeoverPrecheck(
+        { kind: "web" },
+        emptyHibernateBlockers({ mediaActivity: true }),
         true,
       ),
     ).toBe("retry");

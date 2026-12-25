@@ -26,6 +26,7 @@ import {
   hostTurnIdSchema,
   type GroupMessage,
   type GroupRoom,
+  type GroupRoomId,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -33,6 +34,13 @@ import {
   type ScheduleRecord,
   type ScheduleRunRecord,
   type ThreadHandoffMetadata,
+  type UiCardAssetId,
+  type UiCardAssetMeta,
+  type UiCardExpiredReason,
+  type UiCardId,
+  type UiCardRecord,
+  type UiCardScope,
+  type UiCardSubmission,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -40,14 +48,24 @@ import {
   planAntigravityTurnRepair,
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
+import { MappingStoreError, type MappingStoreErrorCode } from "./errors.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
 import { SchedulesStore, type ListScheduleRunsOptions } from "./schedules.js";
 import {
+  UiCardsStore,
+  type MarkUiCardReceiptResult,
+  type ReadUiCardAssetResult,
+  type SaveUiCardAssetInput,
+  type UiCardListFilter,
+} from "./ui-cards.js";
+import {
+  applyThreadMetadataPatch,
+  isUsageSnapshotConsistent,
+  sameUsageSnapshotPayload,
   threadMetadataOf,
   withThreadMetadata,
   withoutThreadMetadata,
 } from "./thread-metadata-helpers.js";
-import { withoutUrlCredentials } from "./url-credentials.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
   THREAD_METADATA_FIELDS,
@@ -104,29 +122,7 @@ import {
   type LockRecord,
 } from "./lock-file.js";
 
-export type MappingStoreErrorCode =
-  | "STORE_LOCKED"
-  | "STORE_NOT_INITIALIZED"
-  | "THREAD_NOT_FOUND"
-  | "DELEGATION_NOT_FOUND"
-  | "DUPLICATE_THREAD_ID"
-  | "DUPLICATE_DELEGATION_ID"
-  | "DUPLICATE_CREATE_REQUEST"
-  | "DUPLICATE_NATIVE_SESSION"
-  | "MAPPING_CONFLICT"
-  | "INVALID_RECORD"
-  | "IO_ERROR";
-
-export class MappingStoreError extends Error {
-  constructor(
-    readonly code: MappingStoreErrorCode,
-    message: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = "MappingStoreError";
-  }
-}
+export { MappingStoreError, type MappingStoreErrorCode };
 
 export interface MappingStoreOptions {
   directory: string;
@@ -266,78 +262,6 @@ function retainedTurnTimes(
   return Object.keys(kept).length ? kept : undefined;
 }
 
-function sameUsageSnapshotPayload(
-  left: StoredUsageSnapshotV1 | undefined,
-  right: StoredUsageSnapshotV1 | undefined,
-): boolean {
-  if (!left || !right) return left === right;
-  return (
-    sameJson(left.nativeSessionRef, right.nativeSessionRef) &&
-    left.lastHostTurnId === right.lastHostTurnId &&
-    left.turnCount === right.turnCount &&
-    sameJson(left.values, right.values)
-  );
-}
-
-function isUsageSnapshotConsistent(record: StoredThreadRecordV1): boolean {
-  const saved = record.usageSnapshot;
-  if (!saved) return true;
-  if (
-    record.state !== "ready" ||
-    !record.nativeSessionRef ||
-    !sameJson(saved.nativeSessionRef, record.nativeSessionRef)
-  ) {
-    return false;
-  }
-  if (saved.turnCount !== undefined && record.turnMappings.length < saved.turnCount) {
-    return false;
-  }
-  if (
-    saved.lastHostTurnId !== undefined &&
-    !record.turnMappings.some((mapping) => mapping.hostTurnId === saved.lastHostTurnId)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function applyThreadMetadataPatch(
-  current: StoredThreadRecordV1,
-  patch: ThreadMetadataPatch,
-): StoredThreadRecordV1 {
-  const next = { ...current };
-  if (patch.cwd !== undefined) {
-    if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
-      throw new Error("External Thread cwd must be an absolute path");
-    }
-    next.cwd = patch.cwd;
-  }
-  if (patch.preview !== undefined) {
-    if (patch.preview === null) delete next.preview;
-    else next.preview = patch.preview;
-  }
-  if (patch.projectId !== undefined) {
-    if (patch.projectId === null) delete next.projectId;
-    else next.projectId = patch.projectId;
-  }
-  if (patch.projectlessWorkspace !== undefined) {
-    if (patch.projectlessWorkspace === null) delete next.projectlessWorkspace;
-    else next.projectlessWorkspace = patch.projectlessWorkspace;
-  }
-  if (patch.daybreakEnabled !== undefined) next.daybreakEnabled = patch.daybreakEnabled;
-  if (patch.gitInfo !== undefined) {
-    const gitInfo: NonNullable<StoredThreadRecordV1["gitInfo"]> = {};
-    for (const name of ["branch", "originUrl", "sha"] as const) {
-      const value =
-        patch.gitInfo[name] === undefined ? current.gitInfo?.[name] : patch.gitInfo[name];
-      if (value) gitInfo[name] = name === "originUrl" ? withoutUrlCredentials(value) : value;
-    }
-    if (Object.keys(gitInfo).length === 0) delete next.gitInfo;
-    else next.gitInfo = gitInfo;
-  }
-  return next;
-}
-
 function systemErrorCode(error: unknown): string | null {
   return typeof error === "object" && error !== null && "code" in error
     ? String((error as { code: unknown }).code)
@@ -359,6 +283,7 @@ export class MappingStore {
   readonly #delegationsDirectory: string;
   readonly #groupRooms: GroupRooms;
   readonly #schedules: SchedulesStore;
+  readonly #uiCards: UiCardsStore;
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
@@ -404,6 +329,11 @@ export class MappingStore {
     this.#delegationsDirectory = path.join(this.#directory, "delegations");
     this.#groupRooms = new GroupRooms(path.join(this.#directory, "groups"), options.diagnose);
     this.#schedules = new SchedulesStore(path.join(this.#directory, "schedules"), options.diagnose);
+    this.#now = options.now ?? (() => new Date());
+    this.#uiCards = new UiCardsStore(path.join(this.#directory, "ui-cards"), {
+      now: this.#now,
+      diagnose: options.diagnose,
+    });
     this.#handoffsDirectory = path.join(this.#directory, "handoffs");
     this.#backupsDirectory = path.join(this.#directory, "backups");
     this.#quarantineDirectory = path.join(this.#directory, "quarantine");
@@ -411,7 +341,6 @@ export class MappingStore {
     this.#metadataDirectory = path.join(this.#directory, "thread-metadata");
     this.#lockPath = path.join(this.#directory, "store.lock");
     this.#instanceId = options.instanceId ?? randomUUID();
-    this.#now = options.now ?? (() => new Date());
     this.#beforeReplace = options.beforeReplace;
     this.#diagnose = options.diagnose;
   }
@@ -432,6 +361,7 @@ export class MappingStore {
       await this.#cleanupResidue();
       await this.#groupRooms.initialize();
       await this.#schedules.initialize();
+      await this.#uiCards.initialize();
       const activeGroupThreadIds = new Set<HostThreadId>();
       for (const room of await this.#groupRooms.list()) {
         for (const member of room.members) {
@@ -2068,7 +1998,11 @@ export class MappingStore {
 
   async deleteGroupRoom(roomId: string): Promise<boolean> {
     this.#requireInitialized();
-    return this.#enqueue(() => this.#groupRooms.delete(roomId));
+    return this.#enqueue(async () => {
+      const deleted = await this.#groupRooms.delete(roomId);
+      await this.#uiCards.deleteCardsByRoom(roomId).catch(() => undefined);
+      return deleted;
+    });
   }
 
   /** Appends a caller-assigned sequence. Room metadata is written separately via saveGroupRoom. */
@@ -2156,6 +2090,86 @@ export class MappingStore {
   ): Promise<ScheduleRunRecord[]> {
     this.#requireInitialized();
     return this.#schedules.markRunningInterrupted(finishedAtMs, reason);
+  }
+
+  async createUiCard(card: UiCardRecord): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.createCard(card));
+  }
+  async updateUiCardScope(
+    cardId: UiCardId,
+    scope: UiCardScope,
+    nowIso?: string,
+  ): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.updateCardScope(cardId, scope, nowIso));
+  }
+  async getUiCard(cardId: UiCardId): Promise<UiCardRecord | null> {
+    this.#requireInitialized();
+    return this.#uiCards.getCard(cardId);
+  }
+  async listUiCards(filter?: UiCardListFilter): Promise<UiCardRecord[]> {
+    this.#requireInitialized();
+    return this.#uiCards.listCards(filter);
+  }
+  async submitUiCard(
+    cardId: UiCardId,
+    submission: UiCardSubmission,
+    nowIso?: string,
+  ): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.submitCard(cardId, submission, nowIso));
+  }
+  async dismissUiCard(cardId: UiCardId, reason?: string, nowIso?: string): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.dismissCard(cardId, reason, nowIso));
+  }
+  async expireUiCard(
+    cardId: UiCardId,
+    reason: UiCardExpiredReason,
+    nowIso?: string,
+  ): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.expireCard(cardId, reason, nowIso));
+  }
+  async expireUiCardsByThread(
+    threadId: HostThreadId,
+    reason: UiCardExpiredReason,
+    nowIso?: string,
+  ): Promise<UiCardRecord[]> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.expireCardsByThread(threadId, reason, nowIso));
+  }
+  async expireUiCardsByRoom(
+    roomId: GroupRoomId,
+    reason: UiCardExpiredReason,
+    nowIso?: string,
+  ): Promise<UiCardRecord[]> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.expireCardsByRoom(roomId, reason, nowIso));
+  }
+  async markUiCardReceiptDelivered(
+    cardId: UiCardId,
+    deliveredAt?: string,
+  ): Promise<MarkUiCardReceiptResult> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.markReceiptDelivered(cardId, deliveredAt));
+  }
+  async saveUiCardAsset(input: SaveUiCardAssetInput): Promise<UiCardAssetMeta> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.saveAsset(input));
+  }
+  async readUiCardAsset(assetId: UiCardAssetId): Promise<ReadUiCardAssetResult | null> {
+    this.#requireInitialized();
+    return this.#uiCards.readAsset(assetId);
+  }
+  async deleteUiCardsByThread(threadId: HostThreadId): Promise<number> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.deleteCardsByThread(threadId));
+  }
+  async deleteUiCardsByRoom(roomId: GroupRoomId): Promise<number> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.deleteCardsByRoom(roomId));
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
@@ -2299,6 +2313,9 @@ export class MappingStore {
         }
       });
     }
+    await this.#enqueue(() => this.#uiCards.deleteCardsByThread(hostThreadId)).catch(
+      () => undefined,
+    );
   }
 
   async close(): Promise<void> {

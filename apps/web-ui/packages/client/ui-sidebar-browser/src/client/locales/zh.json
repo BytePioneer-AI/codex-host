@@ -13,6 +13,7 @@
   "collab.handback": "交还助手",
   "collab.handbackShort": "交还",
   "collab.openCollabStream": "交由助手协作调试",
+  "collab.operating": "{agent} 正在操作",
   "collab.scaleTooltip": "已按 {percent}% 等比缩放以适配侧栏",
   "collab.takenOver": "已接管",
   "collab.takeover": "接管",

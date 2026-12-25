@@ -13,6 +13,7 @@
   "collab.handback": "Hand back to Agent",
   "collab.handbackShort": "Hand back",
   "collab.openCollabStream": "Open in Agent collaboration mode",
+  "collab.operating": "{agent} is operating",
   "collab.scaleTooltip": "Scaled to {percent}% to fit sidebar",
   "collab.takenOver": "Taken over",
   "collab.takeover": "Take over",

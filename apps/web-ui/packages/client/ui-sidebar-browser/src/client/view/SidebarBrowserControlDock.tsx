@@ -70,7 +70,6 @@ export function SidebarBrowserControlDock({
 
   const isDriving = primary.controlMode === "agent_driving";
   const agentName = primary.boundAgentLabel?.trim() || t("collab.defaultAgent");
-  const actionDetail = primary.actionText?.trim();
 
   return (
     <section
@@ -81,7 +80,7 @@ export function SidebarBrowserControlDock({
     >
       <div className={css.row}>
         <span className={isDriving ? css.drivingDot : css.userDot} aria-hidden="true" />
-        <span className={css.headline} title={actionDetail || undefined}>
+        <span className={css.headline}>
           {isDriving ? t("collab.dock.driving", { agent: agentName }) : t("collab.dock.takenOver")}
         </span>
 

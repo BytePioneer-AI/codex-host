@@ -21,8 +21,8 @@ interface ActiveRipple {
   readonly rect: SidebarBrowserTargetRect;
 }
 
-// Primary ring (460ms) + staggered echo ring (70ms delay + 520ms) completes within 600ms.
-const CLICK_DURATION_MS = 600;
+// Restrained single-ring optical pulse completes within 460ms.
+const CLICK_DURATION_MS = 460;
 const FILL_DURATION_MS = 1200;
 
 function resolveRippleVariant(
@@ -118,7 +118,6 @@ export function BrowserTargetRipple({
         >
           <span className={css.clickDot} />
           <span className={css.clickRingPrimary} />
-          <span className={css.clickRingEcho} />
         </div>
       )}
     </div>

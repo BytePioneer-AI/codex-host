@@ -2,12 +2,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import {
-  Button,
-  IconCloseOutlineRegular,
-  TextShimmer,
-  Tooltip,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, IconCloseOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
 import type {} from "../locales.ts";
 import { BrowserTargetRipple } from "./BrowserTargetRipple.tsx";
@@ -98,10 +93,7 @@ export function BrowserAgentOverlay({
   const hudPlacement = resolveHudDockPlacement(control);
   const agentLabel =
     control?.mode === "agent_driving" ? control.agentLabel : t("collab.defaultAgent");
-  const actionText =
-    control?.mode === "agent_driving"
-      ? control.actionText.trim() || t("collab.drivingFallback")
-      : "";
+  const operatingCopy = t("collab.operating", { agent: agentLabel });
   const stageStyle = stageStyleFor(streamMetrics);
 
   return (
@@ -117,8 +109,6 @@ export function BrowserAgentOverlay({
           visible={isDriving}
           agentLabel={agentLabel}
           targetRect={control?.mode === "agent_driving" ? control.targetRect : undefined}
-          actionSeq={control?.mode === "agent_driving" ? control.actionSeq : undefined}
-          actionKind={control?.mode === "agent_driving" ? control.actionKind : undefined}
         />
       </div>
 
@@ -146,10 +136,7 @@ export function BrowserAgentOverlay({
           >
             <span className={css.drivingDot} aria-hidden="true" />
             <span className={css.hudText}>
-              <span className={css.agentName}>{agentLabel}</span>
-              <span className={css.actionCopy} title={actionText}>
-                <TextShimmer active>{actionText}</TextShimmer>
-              </span>
+              <span className={css.agentName}>{operatingCopy}</span>
             </span>
             <Tooltip
               label={t("collab.takeoverTooltip")}
@@ -257,8 +244,9 @@ export function BrowserDegradedControlBar({
 }: BrowserDegradedControlBarProps): ReactNode {
   if (control === undefined || control.mode === "idle") return null;
   const isDriving = control.mode === "agent_driving";
-  const label = isDriving ? control.agentLabel : t("collab.takenOver");
-  const action = isDriving ? control.actionText.trim() || t("collab.drivingFallback") : "";
+  const label = isDriving
+    ? t("collab.operating", { agent: control.agentLabel })
+    : t("collab.takenOver");
   return (
     <div className={css.degradedWrap} data-mode={control.mode} role="status" aria-live="polite">
       {isDriving && <div className={css.degradedBeam} aria-hidden="true" />}
@@ -266,7 +254,6 @@ export function BrowserDegradedControlBar({
         <span className={isDriving ? css.drivingDot : css.userDot} aria-hidden="true" />
         <span className={css.degradedText}>
           <span className={css.agentName}>{label}</span>
-          {action !== "" && <span className={css.actionCopy}>{action}</span>}
         </span>
         {isDriving ? (
           <Button variant="tinted" size="sm" className={css.degradedAction} onClick={onTakeover}>

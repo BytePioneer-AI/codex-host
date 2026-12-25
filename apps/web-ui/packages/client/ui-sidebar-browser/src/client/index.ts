@@ -31,7 +31,9 @@ import { SidebarBrowserControlDock } from "./view/SidebarBrowserControlDock.tsx"
 import { createBrowserControllers } from "./browser/BrowserController.ts";
 import type { BrowserInjected, BrowserPreferences } from "./browser/BrowserController.ts";
 import {
+  decodeSessionIdentity,
   isCollabTabKey,
+  matchesSessionId,
   parseSidebarBrowserCollabTabsPayload,
   SidebarBrowserCollabStore,
 } from "./collab/collab-store.ts";
@@ -65,14 +67,17 @@ export type {
 } from "./browser/BrowserFrame.ts";
 export {
   buildCollabTabKey,
+  decodeSessionIdentity,
   fetchSidebarBrowserCollabList,
   isCollabTabKey,
+  matchesSessionId,
   parseSidebarBrowserCollabTabsPayload,
   parseSidebarBrowserCollabTabSummary,
   sendSidebarBrowserControl,
   SidebarBrowserCollabStore,
 } from "./collab/collab-store.ts";
 export type {
+  DecodedSessionIdentity,
   SidebarBrowserCollabSnapshot,
   SidebarBrowserCollabStoreOptions,
   SidebarBrowserLocalFrameControl,
@@ -96,6 +101,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
       readonly url?: string;
       readonly tabKey?: string;
       readonly collabTab?: boolean;
+      readonly attachOnly?: boolean;
     };
   }
 }
@@ -103,6 +109,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 function isCollabPageOptions(options: BrowserPageOptions): boolean {
   return (
     options.collabTab === true ||
+    options.attachOnly === true ||
     options.initial?.collabTab === true ||
     isCollabTabKey(options.remoteTabKey) ||
     isCollabTabKey(options.initial?.remoteTabKey) ||
@@ -260,8 +267,9 @@ export function apply(ctx: Context): void {
     summary: SidebarBrowserCollabTabSummary,
   ): void => {
     const existing = collabStore.findBindingForKey(summary.tabKey);
-    if (existing !== undefined && existing.sessionId === targetSessionId) {
-      if (ctx.sidebarRight.mounted.getSnapshot() === targetSessionId) {
+    if (existing !== undefined && matchesSessionId(existing.sessionId, targetSessionId)) {
+      const mounted = ctx.sidebarRight.mounted.getSnapshot();
+      if (mounted !== undefined && matchesSessionId(String(mounted), targetSessionId)) {
         if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
         ctx.sidebarRight.focus(existing.tabId as TabId);
       }
@@ -271,6 +279,7 @@ export function apply(ctx: Context): void {
       params: {
         tabKey: summary.tabKey,
         collabTab: true,
+        attachOnly: true,
         ...(summary.displayUrl === undefined ? {} : { url: summary.displayUrl }),
       },
       revealIfOpened: false,
@@ -282,9 +291,14 @@ export function apply(ctx: Context): void {
       collabStore.onAutoOpen((summary) => {
         const mountedSession = ctx.sidebarRight.mounted.getSnapshot();
         if (mountedSession === undefined) return;
-        const targetSession = summary.boundThreadId ?? String(mountedSession);
-        if (targetSession !== String(mountedSession)) return;
-        revealCollabTab(targetSession, summary);
+        const mountedId = String(mountedSession);
+        if (
+          summary.boundThreadId !== undefined &&
+          !matchesSessionId(summary.boundThreadId, mountedId)
+        ) {
+          return;
+        }
+        revealCollabTab(mountedId, summary);
       }),
     "ui-sidebar-browser.collab-auto-open",
   );
@@ -394,7 +408,13 @@ export function apply(ctx: Context): void {
       t("remote.input"),
       direct,
       String(sessionId),
-      { forceStream: true, collabTab: true, collabStore, onTouchTakeover },
+      {
+        forceStream: true,
+        collabTab: true,
+        ...(options.attachOnly === true ? { attachOnly: true } : {}),
+        collabStore,
+        onTouchTakeover,
+      },
     );
   if (desktop !== undefined) {
     ctx.inject(["workspaces"], (scope) => {
@@ -424,7 +444,13 @@ export function apply(ctx: Context): void {
         t("remote.input"),
         direct,
         String(sessionId),
-        { forceStream: collab, collabTab: collab, collabStore, onTouchTakeover },
+        {
+          forceStream: collab,
+          collabTab: collab,
+          ...(options.attachOnly === true ? { attachOnly: true } : {}),
+          collabStore,
+          onTouchTakeover,
+        },
       );
     });
   }

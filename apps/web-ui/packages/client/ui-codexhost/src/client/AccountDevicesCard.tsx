@@ -2,6 +2,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
+  IconEllipsisOutlineRegular,
+  IconTrashOutlineRegular,
+  Menu,
+  MenuItemButton,
+  Modal,
   SettingsGroup,
   SettingsRow,
   StateDot,
@@ -11,7 +16,9 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  AccountApiError,
   accountApi,
+  isAccountRpcUnsupportedError,
   subscribeAccountAuthUpdatedEvent,
   subscribeDevicePairChangedEvent,
   type AccountDeviceView,
@@ -29,6 +36,8 @@ import css from "./AccountDevicesCard.module.css";
 type Translate = PropsLocale<"codexhostImport">["t"];
 
 const COMPLETED_NOTICE_AUTO_DISMISS_MS = 6_000;
+const LAN_ONLY_UNREACHABLE_RE =
+  /LAN_ONLY_UNREACHABLE|lan[-_\s]?only.*unreachable|局域网不可达|仅局域网.*不可达/iu;
 
 interface CompletionNotice {
   readonly requestId: string;
@@ -40,6 +49,28 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function isLanOnlyUnreachableCause(cause: unknown): boolean {
+  if (cause instanceof AccountApiError) {
+    if (LAN_ONLY_UNREACHABLE_RE.test(cause.code) || LAN_ONLY_UNREACHABLE_RE.test(cause.message)) {
+      return true;
+    }
+  }
+  return LAN_ONLY_UNREACHABLE_RE.test(messageOf(cause));
+}
+
+function formatDeviceActionError(cause: unknown, t: Translate): string {
+  if (isLanOnlyUnreachableCause(cause)) {
+    return t("account.devices.lanOnlyUnreachable");
+  }
+  if (
+    isAccountRpcUnsupportedError(cause) ||
+    (cause instanceof AccountApiError && cause.code === "account/unsupported")
+  ) {
+    return t("account.devices.revokeUnsupported");
+  }
+  return t("account.devices.actionFailed", { message: messageOf(cause) });
+}
+
 function isOutgoingActive(status: OutgoingDevicePairView["status"]): boolean {
   return status === "pending" || status === "verifying" || status === "approved";
 }
@@ -49,16 +80,20 @@ function isIncomingActive(status: IncomingDevicePairView["status"]): boolean {
 }
 
 function formatDeviceDescription(device: AccountDeviceView, t: Translate): string {
-  const rel = device.lastSeenAt > 0 ? relativeTime(device.lastSeenAt, Date.now()) : null;
-  const relText = rel !== null ? t(`accountSync.relative.${rel.unit}`, { n: rel.n }) : null;
-
   if (device.online) {
+    if (device.reachability === "lan") {
+      return t("account.devices.statusOnlineLanOnly");
+    }
+    const rel = device.lastSeenAt > 0 ? relativeTime(device.lastSeenAt, Date.now()) : null;
+    const relText = rel !== null ? t(`accountSync.relative.${rel.unit}`, { n: rel.n }) : null;
     if (relText !== null) {
       return t("account.devices.statusOnlineWithTime", { time: relText });
     }
     return t("account.devices.online");
   }
 
+  const rel = device.lastSeenAt > 0 ? relativeTime(device.lastSeenAt, Date.now()) : null;
+  const relText = rel !== null ? t(`accountSync.relative.${rel.unit}`, { n: rel.n }) : null;
   if (relText !== null) {
     return t("account.devices.statusOfflineWithTime", { time: relText });
   }
@@ -66,6 +101,9 @@ function formatDeviceDescription(device: AccountDeviceView, t: Translate): strin
 }
 
 function formatOutgoingFailure(outgoing: OutgoingDevicePairView, t: Translate): string {
+  if (outgoing.error && LAN_ONLY_UNREACHABLE_RE.test(outgoing.error)) {
+    return t("account.devices.lanOnlyUnreachable");
+  }
   if (outgoing.status === "rejected") {
     return t("account.devices.outgoing.rejected", { name: outgoing.targetName });
   }
@@ -79,7 +117,7 @@ function formatOutgoingFailure(outgoing: OutgoingDevicePairView, t: Translate): 
 
 /**
  * Displays other computers signed into the same CodexHost account and reflects
- * automatic zero-confirmation E2EE pairing (plus one-click manual connect).
+ * automatic zero-confirmation E2EE pairing (plus one-click manual connect and device revoke).
  * Quietly renders nothing when signed out or on older servers.
  */
 export function AccountDevicesCard({
@@ -98,6 +136,10 @@ export function AccountDevicesCard({
   const [startingDeviceId, setStartingDeviceId] = useState<string | null>(null);
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
+  const [revokingDevice, setRevokingDevice] = useState<AccountDeviceView | null>(null);
+  const [revoking, setRevoking] = useState(false);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const completedNotifiedRef = useRef<Set<string>>(new Set());
@@ -330,7 +372,7 @@ export function AccountDevicesCard({
         }
       } catch (cause) {
         if (mountedRef.current) {
-          setActionError(t("account.devices.actionFailed", { message: messageOf(cause) }));
+          setActionError(formatDeviceActionError(cause, t));
         }
       } finally {
         if (mountedRef.current) setStartingDeviceId(null);
@@ -351,7 +393,7 @@ export function AccountDevicesCard({
         setOutgoing((prev) => (prev?.requestId === requestId ? null : prev));
       } catch (cause) {
         if (mountedRef.current) {
-          setActionError(t("account.devices.actionFailed", { message: messageOf(cause) }));
+          setActionError(formatDeviceActionError(cause, t));
         }
       } finally {
         if (mountedRef.current) setCancellingRequestId(null);
@@ -359,6 +401,28 @@ export function AccountDevicesCard({
     },
     [cancellingRequestId, t],
   );
+
+  const handleConfirmRevoke = useCallback(async () => {
+    const target = revokingDevice;
+    if (target === null || revoking) return;
+    setRevoking(true);
+    setRevokeError(null);
+    try {
+      await accountApi.deviceRevoke(target.deviceId);
+      if (!mountedRef.current) return;
+      setRevokingDevice(null);
+      setDevices((prev) => prev.filter((item) => item.deviceId !== target.deviceId));
+      setOutgoing((prev) => (prev?.targetDeviceId === target.deviceId ? null : prev));
+      void reloadDevicesOnly();
+      dispatchRemotePeersUpdated();
+    } catch (cause) {
+      if (mountedRef.current) {
+        setRevokeError(formatDeviceActionError(cause, t));
+      }
+    } finally {
+      if (mountedRef.current) setRevoking(false);
+    }
+  }, [reloadDevicesOnly, revoking, revokingDevice, t]);
 
   if (supported !== true) {
     return null;
@@ -454,6 +518,47 @@ export function AccountDevicesCard({
               (item) => isIncomingActive(item.status) && item.fromDeviceId === device.deviceId,
             );
             const isPairingThisDevice = isStarting || isOutgoingForDevice || isIncomingForDevice;
+            const menuOpen = openMenuDeviceId === device.deviceId;
+
+            let primaryControl: ReactNode = null;
+            if (device.paired) {
+              primaryControl = <Tag tone="success">{t("account.devices.pairedTag")}</Tag>;
+            } else if (isPairingThisDevice) {
+              primaryControl = (
+                <div className={css.pairingStatus} role="status" aria-live="polite">
+                  <span className={css.pairingBadge}>
+                    <StateDot state="ongoing" />
+                    <span className={css.pairingText}>{t("account.devices.connecting")}</span>
+                  </span>
+                  {isOutgoingForDevice && outgoing !== null && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={css.cancelButton}
+                      disabled={cancellingRequestId === outgoing.requestId}
+                      aria-busy={cancellingRequestId === outgoing.requestId}
+                      onClick={() => void handleCancelPair(outgoing.requestId)}
+                    >
+                      {t("account.devices.cancel")}
+                    </Button>
+                  )}
+                </div>
+              );
+            } else if (device.online) {
+              primaryControl = device.shareable ? (
+                <Button
+                  variant="tinted"
+                  size="sm"
+                  className={`${settingsControlStyles.tintedAction} ${css.actionButton}`.trim()}
+                  disabled={startingDeviceId !== null || hasActiveOutgoing}
+                  onClick={() => void handleStartPair(device)}
+                >
+                  {t("account.devices.connect")}
+                </Button>
+              ) : (
+                <span className={css.mutedStatus}>{t("account.devices.remoteAccessOff")}</span>
+              );
+            }
 
             return (
               <SettingsRow
@@ -487,52 +592,94 @@ export function AccountDevicesCard({
                   <span className={css.deviceMeta}>{formatDeviceDescription(device, t)}</span>
                 }
                 control={
-                  device.paired ? (
-                    <Tag tone="success">{t("account.devices.pairedTag")}</Tag>
-                  ) : isPairingThisDevice ? (
-                    <div className={css.pairingStatus} role="status" aria-live="polite">
-                      <span className={css.pairingBadge}>
-                        <StateDot state="ongoing" />
-                        <span className={css.pairingText}>{t("account.devices.connecting")}</span>
-                      </span>
-                      {isOutgoingForDevice && outgoing !== null && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className={css.cancelButton}
-                          disabled={cancellingRequestId === outgoing.requestId}
-                          aria-busy={cancellingRequestId === outgoing.requestId}
-                          onClick={() => void handleCancelPair(outgoing.requestId)}
+                  <div className={css.rowControls}>
+                    {primaryControl}
+                    <Menu
+                      open={menuOpen}
+                      onClose={() => setOpenMenuDeviceId(null)}
+                      portal
+                      align="end"
+                      autoFocus
+                      anchor={
+                        <button
+                          type="button"
+                          className={css.moreButton}
+                          aria-label={t("account.devices.moreActions", { name: device.name })}
+                          aria-haspopup="menu"
+                          aria-expanded={menuOpen}
+                          onClick={() =>
+                            setOpenMenuDeviceId((current) =>
+                              current === device.deviceId ? null : device.deviceId,
+                            )
+                          }
                         >
-                          {t("account.devices.cancel")}
-                        </Button>
-                      )}
-                    </div>
-                  ) : device.online ? (
-                    device.shareable ? (
-                      <Button
-                        variant="tinted"
-                        size="sm"
-                        className={`${settingsControlStyles.tintedAction} ${css.actionButton}`.trim()}
-                        disabled={startingDeviceId !== null || hasActiveOutgoing}
-                        onClick={() => void handleStartPair(device)}
+                          <IconEllipsisOutlineRegular size={16} />
+                        </button>
+                      }
+                    >
+                      <MenuItemButton
+                        danger
+                        icon={<IconTrashOutlineRegular size={14} />}
+                        onSelect={() => {
+                          setOpenMenuDeviceId(null);
+                          setRevokeError(null);
+                          setRevokingDevice(device);
+                        }}
                       >
-                        {t("account.devices.connect")}
-                      </Button>
-                    ) : (
-                      <span className={css.mutedStatus}>
-                        {t("account.devices.remoteAccessOff")}
-                      </span>
-                    )
-                  ) : (
-                    <span className={css.mutedStatus}>{t("account.devices.offline")}</span>
-                  )
+                        {t("account.devices.revokeAction")}
+                      </MenuItemButton>
+                    </Menu>
+                  </div>
                 }
               />
             );
           })
         )}
       </div>
+
+      <Modal
+        open={revokingDevice !== null}
+        onClose={() => {
+          if (!revoking) setRevokingDevice(null);
+        }}
+        title={t("account.devices.revokeModalTitle")}
+        closeLabel={t("account.devices.close")}
+        className={css.revokeModal}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              disabled={revoking}
+              data-modal-autofocus=""
+              onClick={() => setRevokingDevice(null)}
+            >
+              {t("account.devices.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              className={css.dangerConfirm}
+              disabled={revoking}
+              aria-busy={revoking}
+              onClick={() => void handleConfirmRevoke()}
+            >
+              {t(revoking ? "account.devices.revoking" : "account.devices.revokeConfirm")}
+            </Button>
+          </>
+        }
+      >
+        <div className={css.revokeModalBody}>
+          <p className={css.revokeModalText}>
+            {t("account.devices.revokeModalDescription", {
+              name: revokingDevice?.name ?? "",
+            })}
+          </p>
+          {revokeError !== null && (
+            <p className={css.revokeError} role="alert">
+              {revokeError}
+            </p>
+          )}
+        </div>
+      </Modal>
     </SettingsGroup>
   );
 }

@@ -87,6 +87,33 @@ function makeHtmlCard(
   };
 }
 
+function makeSpecCard(
+  cardId: string,
+  interactionMode: "blocking" | "passive",
+  overrides: Partial<UiCardRecord> = {},
+): UiCardRecord {
+  return {
+    cardId,
+    scope: { kind: "thread", threadId: THREAD_A },
+    kind: "spec",
+    interactionMode,
+    status: "pending",
+    payload: {
+      kind: "spec",
+      title: `Spec ${cardId}`,
+      interactionMode,
+      initialState: { interval: 30, enabled: true },
+      nodes: [
+        { type: "slider", stateKey: "interval", label: "Interval", min: 5, max: 120, step: 5 },
+        { type: "switch", stateKey: "enabled", label: "Enabled" },
+      ],
+    },
+    createdAt: T0,
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -440,6 +467,74 @@ describe("MappingStore UI Cards persistence", () => {
       expect(await store.readUiCardAsset("card-rb-img-1")).toBeNull();
     } finally {
       await store.close();
+    }
+  });
+
+  it("persists spec cards across restarts, supports blocking submissions, and rejects passive or duplicate submissions", async () => {
+    const { dir, store } = await createStore();
+    try {
+      await store.createUiCard(makeSpecCard("spec-blocking", "blocking"));
+      await store.createUiCard(makeSpecCard("spec-passive", "passive"));
+
+      // Passive spec card cannot be submitted
+      await expect(
+        store.submitUiCard("spec-passive", {
+          kind: "spec",
+          state: { interval: 15, enabled: true },
+        }),
+      ).rejects.toMatchObject({ code: "UI_CARD_INVALID_SUBMISSION" });
+
+      // Wrong submission kind on spec card
+      await expect(
+        store.submitUiCard("spec-blocking", {
+          kind: "html",
+          value: { interval: 15 },
+        }),
+      ).rejects.toMatchObject({ code: "UI_CARD_INVALID_SUBMISSION" });
+    } finally {
+      await store.close();
+    }
+
+    // Re-open store to verify pending spec cards survive Host restart intact
+    const reopened = await createStore(dir, T2);
+    try {
+      const pending = await reopened.store.getUiCard("spec-blocking");
+      expect(pending?.status).toBe("pending");
+      expect(pending?.kind).toBe("spec");
+      expect(pending?.payload.kind).toBe("spec");
+
+      const submitted = await reopened.store.submitUiCard(
+        "spec-blocking",
+        {
+          kind: "spec",
+          state: { interval: 15, enabled: false },
+          summary: "Every 15m (paused)",
+          action: "apply",
+        },
+        T2,
+      );
+      expect(submitted.status).toBe("submitted");
+      expect(submitted.submittedAt).toBe(T2);
+      expect(submitted.submission).toEqual({
+        kind: "spec",
+        state: { interval: 15, enabled: false },
+        summary: "Every 15m (paused)",
+        action: "apply",
+      });
+
+      // Duplicate submission rejected
+      await expect(
+        reopened.store.submitUiCard("spec-blocking", {
+          kind: "spec",
+          state: { interval: 60, enabled: true },
+        }),
+      ).rejects.toMatchObject({ code: "UI_CARD_NOT_PENDING" });
+
+      // Idempotent expire preserves submitted state
+      const afterExpire = await reopened.store.expireUiCard("spec-blocking", "withdrawn", T2);
+      expect(afterExpire).toEqual(submitted);
+    } finally {
+      await reopened.store.close();
     }
   });
 });

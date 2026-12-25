@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1178,6 +1178,157 @@ describe("ScheduleEngine & delivery integration", () => {
       expect(histRuns[0]?.summary).toBe("Turn A summary");
     } finally {
       watchService.close();
+      engine.close();
+      await store.close();
+    }
+  });
+
+  it("does not write orphan runs or resurrect a schedule deleted while a run is in flight", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-schedule-delete-race-"));
+    tempDirs.push(dir);
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const nowMs = Date.parse("2026-06-15T10:00:00Z");
+
+    const started = {
+      complete: Promise.withResolvers<void>(),
+      skip: Promise.withResolvers<void>(),
+      fail: Promise.withResolvers<void>(),
+    };
+    const release = {
+      complete: Promise.withResolvers<void>(),
+      skip: Promise.withResolvers<void>(),
+      fail: Promise.withResolvers<void>(),
+    };
+    const saveStarted = Promise.withResolvers<void>();
+    const saveRelease = Promise.withResolvers<void>();
+    let interceptSaveId: string | undefined;
+
+    const wrappedStore = {
+      listSchedules: () => store.listSchedules(),
+      getSchedule: (id: string) => store.getSchedule(id),
+      saveSchedule: async (record: Parameters<typeof store.saveSchedule>[0]) => {
+        if (record.id === interceptSaveId) {
+          interceptSaveId = undefined;
+          saveStarted.resolve();
+          await saveRelease.promise;
+        }
+        return store.saveSchedule(record);
+      },
+      deleteSchedule: (id: string) => store.deleteSchedule(id),
+      listScheduleRuns: (id: string, opts?: Parameters<typeof store.listScheduleRuns>[1]) =>
+        store.listScheduleRuns(id, opts),
+      appendScheduleRun: (run: Parameters<typeof store.appendScheduleRun>[0]) =>
+        store.appendScheduleRun(run),
+      updateScheduleRun: (run: Parameters<typeof store.updateScheduleRun>[0]) =>
+        store.updateScheduleRun(run),
+      appendOrCoalesceSkipScheduleRun: (
+        run: Parameters<typeof store.appendOrCoalesceSkipScheduleRun>[0],
+        opts?: Parameters<typeof store.appendOrCoalesceSkipScheduleRun>[1],
+      ) => store.appendOrCoalesceSkipScheduleRun(run, opts),
+      markRunningScheduleRunsInterrupted: (ms: number, reason?: string) =>
+        store.markRunningScheduleRunsInterrupted(ms, reason),
+    };
+
+    const engine = new ScheduleEngine({
+      store: wrappedStore,
+      now: () => nowMs,
+      pollTurnIntervalMs: 10,
+      sendDirectThread: async ({ threadId }) => {
+        if (threadId === "t-complete") {
+          started.complete.resolve();
+          await release.complete.promise;
+          return {
+            threadId,
+            turnId: "turn-complete",
+            harnessId: "codex",
+            status: "running",
+            next: { read: "", wait: "" },
+          };
+        }
+        started.skip.resolve();
+        await release.skip.promise;
+        throw new DelegationControlError("THREAD_BUSY", "busy");
+      },
+      startNewThread: async () => {
+        throw new Error("unused");
+      },
+      readThread: async ({ threadId }) => completedSnapshot(threadId, "turn-complete"),
+      postGroupMessage: async () => {
+        started.fail.resolve();
+        await release.fail.promise;
+        throw new Error("group delivery failed");
+      },
+    });
+    const assertGone = async (scheduleId: string) => {
+      expect((await engine.get({ id: scheduleId })).schedule).toBeNull();
+      expect(await store.getSchedule(scheduleId)).toBeNull();
+      expect(await store.listScheduleRuns(scheduleId)).toEqual([]);
+      await expect(stat(path.join(dir, "schedules", `${scheduleId}.json`))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(
+        stat(path.join(dir, "schedules", `${scheduleId}.runs.jsonl`)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    };
+
+    try {
+      await engine.start();
+      const { schedule: sComplete } = await engine.create({
+        name: "Complete Race",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-complete" },
+      });
+      const { schedule: sSkip } = await engine.create({
+        name: "Skip Race",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-skip" },
+        busyPolicy: "skip",
+      });
+      const { schedule: sFail } = await engine.create({
+        name: "Fail Race",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "group", roomId: randomUUID(), mentionMode: "room_default" },
+      });
+      const { schedule: sRunNow } = await engine.create({
+        name: "RunNow Save Race",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-complete" },
+      });
+
+      await engine.runNow({ id: sComplete.id });
+      await engine.runNow({ id: sSkip.id });
+      await engine.runNow({ id: sFail.id });
+      await Promise.all([started.complete.promise, started.skip.promise, started.fail.promise]);
+
+      await engine.delete({ id: sComplete.id });
+      await engine.delete({ id: sSkip.id });
+      await engine.delete({ id: sFail.id });
+
+      release.complete.resolve();
+      release.skip.resolve();
+      release.fail.resolve();
+      await engine.waitForIdle();
+
+      await assertGone(sComplete.id);
+      await assertGone(sSkip.id);
+      await assertGone(sFail.id);
+
+      // Delete racing with runNow's in-flight saveSchedule must not resurrect or append orphan runs.
+      interceptSaveId = sRunNow.id;
+      const runNowPromise = engine.runNow({ id: sRunNow.id });
+      await saveStarted.promise;
+      const deletePromise = engine.delete({ id: sRunNow.id });
+      saveRelease.resolve();
+      await expect(runNowPromise).rejects.toMatchObject({ code: "THREAD_NOT_FOUND" });
+      await deletePromise;
+      await engine.waitForIdle();
+      await assertGone(sRunNow.id);
+    } finally {
       engine.close();
       await store.close();
     }

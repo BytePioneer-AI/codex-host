@@ -10,7 +10,9 @@ struct CodexHostApp: App {
             ZStack {
                 if let activeHostID = appState.activeHostID {
                     SessionContainerView(appState: appState, hostID: activeHostID)
-                } else if let step = appState.onboardingStep, appState.hosts.isEmpty {
+                } else if let step = appState.onboardingStep,
+                          appState.hosts.isEmpty,
+                          !appState.accountManager.isSignedIn {
                     OnboardingFlowView(appState: appState, step: step)
                 } else {
                     HostListView(appState: appState)
@@ -32,6 +34,12 @@ struct CodexHostApp: App {
                     appState: appState,
                     pushManager: appState.pushManager
                 )
+            }
+            .sheet(isPresented: $appState.isShowingAccountLogin) {
+                AccountLoginSheet(accountManager: appState.accountManager)
+            }
+            .sheet(isPresented: $appState.isShowingAccountSheet) {
+                AccountSheetView(appState: appState)
             }
         }
     }

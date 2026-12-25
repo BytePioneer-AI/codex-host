@@ -156,6 +156,9 @@ export interface AccountDevicePairingOptions {
   readonly autoPair?: boolean | undefined;
   /** Invoked on initiator after a bidirectional finalize completes so callers can refresh peer state. */
   readonly onAfterBidirectionalFinalize?: ((targetDeviceId: string) => void) | undefined;
+  /** Invoked whenever the account device directory returns non-self device names. */
+  readonly onDevicesObserved?:
+    ((devices: readonly { deviceId: string; name: string }[]) => void) | undefined;
 }
 
 export type AccountDevicePairingServiceOptions = AccountDevicePairingOptions;

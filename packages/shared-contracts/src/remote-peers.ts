@@ -619,6 +619,8 @@ export const remotePeerManifestSchema = z.object({
   version: z.string().max(128),
   platform: z.string().max(64),
   hostname: z.string().max(255),
+  /** Underlying OS hostname when `hostname` reflects a custom local computer name. */
+  defaultHostname: z.string().max(255).optional(),
   homeDir: z.string().max(4096).optional(),
   epoch: z.string().min(1).max(256),
   nodeId: remotePeerNodeIdSchema.optional(),

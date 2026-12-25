@@ -132,6 +132,53 @@
   overflow-wrap: anywhere;
 }
 
+.inlinePeerTitleCore {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.inlinePeerDot {
+  width: 8px;
+  height: 8px;
+}
+
+.inlinePeerName {
+  font-size: var(--dsw-font-xs-strong-13-font-size);
+  line-height: var(--dsw-font-xs-strong-13-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.inlinePeerOsIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.85;
+}
+
+.inlinePeerTag {
+  padding: 0 6px;
+}
+
+.inlinePeerMeta {
+  display: block;
+  padding-left: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .rowControls {
   display: inline-flex;
   align-items: center;

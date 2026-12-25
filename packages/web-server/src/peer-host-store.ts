@@ -31,6 +31,8 @@ export interface PeerRecord {
   /** Last verified identity, for matching an introduction while this record is disabled or offline. */
   nodeId?: string | undefined;
   name: string;
+  /** Set when this peer's name tracks the remote computer's own advertised name instead of a local alias. */
+  followsRemoteName?: true | undefined;
   color?: RemotePeerColor | undefined;
   origin: string;
   token: string;
@@ -48,6 +50,7 @@ const peerRecordSchema = z.object({
   peerId: remotePeerIdSchema,
   nodeId: remotePeerNodeIdSchema.optional(),
   name: z.string().min(1).max(120),
+  followsRemoteName: z.literal(true).optional(),
   color: remotePeerColorSchema.optional(),
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),

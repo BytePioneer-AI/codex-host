@@ -123,9 +123,15 @@ function formatOutgoingFailure(outgoing: OutgoingDevicePairView, t: Translate): 
 export function AccountDevicesCard({
   t,
   signedIn,
+  mode = "standalone",
+  pairedNodeIds,
+  onUnpairedCountChange,
 }: {
   readonly t: Translate;
   readonly signedIn?: boolean | undefined;
+  readonly mode?: "standalone" | "inline-peers" | undefined;
+  readonly pairedNodeIds?: ReadonlySet<string> | undefined;
+  readonly onUnpairedCountChange?: ((count: number) => void) | undefined;
 }): ReactNode {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [devices, setDevices] = useState<readonly AccountDeviceView[]>([]);
@@ -344,6 +350,19 @@ export function AccountDevicesCard({
       });
   }, [devices]);
 
+  const displayedDevices = useMemo(() => {
+    if (mode !== "inline-peers") return otherDevices;
+    return otherDevices.filter(
+      (device) => !device.paired && !(pairedNodeIds?.has(device.deviceId) ?? false),
+    );
+  }, [mode, otherDevices, pairedNodeIds]);
+
+  useEffect(() => {
+    if (mode === "inline-peers") {
+      onUnpairedCountChange?.(supported === true ? displayedDevices.length : 0);
+    }
+  }, [displayedDevices.length, mode, onUnpairedCountChange, supported]);
+
   const hasActiveOutgoing = outgoing !== null && isOutgoingActive(outgoing.status);
   const failedOutgoing =
     outgoing !== null &&
@@ -428,6 +447,323 @@ export function AccountDevicesCard({
     return null;
   }
 
+  const hasNotices = actionError !== null || failedOutgoing !== null || completionNotice !== null;
+
+  if (mode === "inline-peers" && displayedDevices.length === 0 && !hasNotices) {
+    return null;
+  }
+
+  const noticesBlock = (
+    <>
+      {actionError !== null && (
+        <div className={css.noticeBanner} data-tone="error" role="alert">
+          <div className={css.noticeContent}>
+            <StateDot state="error" />
+            <p className={css.noticeText}>{actionError}</p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className={css.actionButton}
+            onClick={() => setActionError(null)}
+          >
+            {t("account.devices.close")}
+          </Button>
+        </div>
+      )}
+
+      {failedOutgoing !== null && (
+        <div
+          className={css.noticeBanner}
+          data-tone="error"
+          data-account-pair-outgoing={failedOutgoing.status}
+          role="alert"
+        >
+          <div className={css.noticeContent}>
+            <StateDot state="error" />
+            <p className={css.noticeText}>{formatOutgoingFailure(failedOutgoing, t)}</p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className={css.actionButton}
+            onClick={() => setDismissedRequestId(failedOutgoing.requestId)}
+          >
+            {t("account.devices.close")}
+          </Button>
+        </div>
+      )}
+
+      {completionNotice !== null && (
+        <div
+          className={css.noticeBanner}
+          data-tone="success"
+          data-account-pair-completed={completionNotice.requestId}
+          role="status"
+        >
+          <div className={css.noticeContent}>
+            <StateDot state="done" />
+            <p className={css.noticeText}>
+              {t(
+                completionNotice.bidirectional === false
+                  ? "account.devices.outgoing.completedOneWay"
+                  : "account.devices.outgoing.completed",
+                { name: completionNotice.name },
+              )}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className={css.actionButton}
+            onClick={() => setCompletionNotice(null)}
+          >
+            {t("account.devices.close")}
+          </Button>
+        </div>
+      )}
+    </>
+  );
+
+  const deviceRowsBlock =
+    displayedDevices.length === 0 ? (
+      mode === "standalone" ? (
+        <p className={css.emptyNotice} data-account-devices-empty="">
+          {t("account.devices.empty")}
+        </p>
+      ) : null
+    ) : (
+      displayedDevices.map((device) => {
+        const osKind = normalizeHostPlatform(device.platform);
+        const osLabel = hostPlatformLabel(device.platform);
+        const isStarting = startingDeviceId === device.deviceId;
+        const isOutgoingForDevice =
+          hasActiveOutgoing && outgoing?.targetDeviceId === device.deviceId;
+        const isIncomingForDevice = incoming.some(
+          (item) => isIncomingActive(item.status) && item.fromDeviceId === device.deviceId,
+        );
+        const isPairingThisDevice = isStarting || isOutgoingForDevice || isIncomingForDevice;
+        const menuOpen = openMenuDeviceId === device.deviceId;
+
+        let primaryControl: ReactNode = null;
+        if (device.paired) {
+          primaryControl = <Tag tone="success">{t("account.devices.pairedTag")}</Tag>;
+        } else if (isPairingThisDevice) {
+          primaryControl = (
+            <div className={css.pairingStatus} role="status" aria-live="polite">
+              <span className={css.pairingBadge}>
+                <StateDot state="ongoing" />
+                <span className={css.pairingText}>{t("account.devices.connecting")}</span>
+              </span>
+              {isOutgoingForDevice && outgoing !== null && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={css.cancelButton}
+                  disabled={cancellingRequestId === outgoing.requestId}
+                  aria-busy={cancellingRequestId === outgoing.requestId}
+                  onClick={() => void handleCancelPair(outgoing.requestId)}
+                >
+                  {t("account.devices.cancel")}
+                </Button>
+              )}
+            </div>
+          );
+        } else if (device.online) {
+          primaryControl = device.shareable ? (
+            <Button
+              variant="tinted"
+              size="sm"
+              className={`${settingsControlStyles.tintedAction} ${css.actionButton}`.trim()}
+              disabled={startingDeviceId !== null || hasActiveOutgoing}
+              onClick={() => void handleStartPair(device)}
+            >
+              {t("account.devices.connect")}
+            </Button>
+          ) : (
+            <span className={css.mutedStatus}>{t("account.devices.remoteAccessOff")}</span>
+          );
+        }
+
+        return (
+          <SettingsRow
+            key={device.deviceId}
+            className={mode === "standalone" ? css.deviceRow : undefined}
+            data-account-device-id={device.deviceId}
+            data-account-device-online={device.online ? "true" : "false"}
+            title={
+              mode === "inline-peers" ? (
+                <span className={css.inlinePeerTitleCore}>
+                  <span
+                    className={`${css.statusDot} ${css.inlinePeerDot}`}
+                    data-online={device.online ? "true" : "false"}
+                    role="img"
+                    aria-label={t(
+                      device.online ? "account.devices.online" : "account.devices.offline",
+                    )}
+                    title={osLabel}
+                  />
+                  <span className={css.inlinePeerName} title={device.name}>
+                    {device.name}
+                  </span>
+                </span>
+              ) : (
+                <div className={css.deviceIdentity}>
+                  <span className={css.deviceIconBadge} aria-hidden="true" title={osLabel}>
+                    <PlatformOsIcon
+                      platform={device.platform}
+                      size={osKind === "win32" ? 13 : 15}
+                      className={css.osIcon}
+                    />
+                  </span>
+                  <div className={css.deviceText}>
+                    <div className={css.deviceNameLine}>
+                      <span className={css.deviceName} title={device.name}>
+                        {device.name}
+                      </span>
+                      <span
+                        className={css.statusDot}
+                        data-online={device.online ? "true" : "false"}
+                        role="img"
+                        aria-label={t(
+                          device.online ? "account.devices.online" : "account.devices.offline",
+                        )}
+                        title={osLabel}
+                      />
+                    </div>
+                    <span className={css.deviceMeta}>{formatDeviceDescription(device, t)}</span>
+                  </div>
+                </div>
+              )
+            }
+            titleAccessory={
+              mode === "inline-peers" ? (
+                <>
+                  {osKind !== "unknown" && osLabel !== undefined && (
+                    <span
+                      className={css.inlinePeerOsIcon}
+                      role="img"
+                      aria-label={osLabel}
+                      title={osLabel}
+                    >
+                      <PlatformOsIcon
+                        platform={device.platform}
+                        size={osKind === "win32" ? 11 : 12}
+                      />
+                    </span>
+                  )}
+                  <Tag tone="neutral" className={css.inlinePeerTag}>
+                    {t("account.devices.title")}
+                  </Tag>
+                </>
+              ) : undefined
+            }
+            description={
+              mode === "inline-peers" ? (
+                <span className={css.inlinePeerMeta}>{formatDeviceDescription(device, t)}</span>
+              ) : undefined
+            }
+            control={
+              <div className={css.rowControls}>
+                {primaryControl}
+                <Menu
+                  open={menuOpen}
+                  onClose={() => setOpenMenuDeviceId(null)}
+                  portal
+                  align="end"
+                  autoFocus
+                  anchor={
+                    <button
+                      type="button"
+                      className={css.moreButton}
+                      aria-label={t("account.devices.moreActions", { name: device.name })}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      onClick={() =>
+                        setOpenMenuDeviceId((current) =>
+                          current === device.deviceId ? null : device.deviceId,
+                        )
+                      }
+                    >
+                      <IconEllipsisOutlineRegular size={16} />
+                    </button>
+                  }
+                >
+                  <MenuItemButton
+                    danger
+                    icon={<IconTrashOutlineRegular size={14} />}
+                    onSelect={() => {
+                      setOpenMenuDeviceId(null);
+                      setRevokeError(null);
+                      setRevokingDevice(device);
+                    }}
+                  >
+                    {t("account.devices.revokeAction")}
+                  </MenuItemButton>
+                </Menu>
+              </div>
+            }
+          />
+        );
+      })
+    );
+
+  const revokeModalBlock = (
+    <Modal
+      open={revokingDevice !== null}
+      onClose={() => {
+        if (!revoking) setRevokingDevice(null);
+      }}
+      title={t("account.devices.revokeModalTitle")}
+      closeLabel={t("account.devices.close")}
+      className={css.revokeModal}
+      footer={
+        <>
+          <Button
+            variant="outline"
+            disabled={revoking}
+            data-modal-autofocus=""
+            onClick={() => setRevokingDevice(null)}
+          >
+            {t("account.devices.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            className={css.dangerConfirm}
+            disabled={revoking}
+            aria-busy={revoking}
+            onClick={() => void handleConfirmRevoke()}
+          >
+            {t(revoking ? "account.devices.revoking" : "account.devices.revokeConfirm")}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.revokeModalBody}>
+        <p className={css.revokeModalText}>
+          {t("account.devices.revokeModalDescription", {
+            name: revokingDevice?.name ?? "",
+          })}
+        </p>
+        {revokeError !== null && (
+          <p className={css.revokeError} role="alert">
+            {revokeError}
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+
+  if (mode === "inline-peers") {
+    return (
+      <>
+        {noticesBlock}
+        {deviceRowsBlock}
+        {revokeModalBlock}
+      </>
+    );
+  }
+
   return (
     <SettingsGroup
       title={t("account.devices.title")}
@@ -435,254 +771,10 @@ export function AccountDevicesCard({
       className={css.cardGroup}
     >
       <div className={css.cardContent} data-account-devices-card="">
-        {actionError !== null && (
-          <div className={css.noticeBanner} data-tone="error" role="alert">
-            <div className={css.noticeContent}>
-              <StateDot state="error" />
-              <p className={css.noticeText}>{actionError}</p>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className={css.actionButton}
-              onClick={() => setActionError(null)}
-            >
-              {t("account.devices.close")}
-            </Button>
-          </div>
-        )}
-
-        {failedOutgoing !== null && (
-          <div
-            className={css.noticeBanner}
-            data-tone="error"
-            data-account-pair-outgoing={failedOutgoing.status}
-            role="alert"
-          >
-            <div className={css.noticeContent}>
-              <StateDot state="error" />
-              <p className={css.noticeText}>{formatOutgoingFailure(failedOutgoing, t)}</p>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className={css.actionButton}
-              onClick={() => setDismissedRequestId(failedOutgoing.requestId)}
-            >
-              {t("account.devices.close")}
-            </Button>
-          </div>
-        )}
-
-        {completionNotice !== null && (
-          <div
-            className={css.noticeBanner}
-            data-tone="success"
-            data-account-pair-completed={completionNotice.requestId}
-            role="status"
-          >
-            <div className={css.noticeContent}>
-              <StateDot state="done" />
-              <p className={css.noticeText}>
-                {t(
-                  completionNotice.bidirectional === false
-                    ? "account.devices.outgoing.completedOneWay"
-                    : "account.devices.outgoing.completed",
-                  { name: completionNotice.name },
-                )}
-              </p>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className={css.actionButton}
-              onClick={() => setCompletionNotice(null)}
-            >
-              {t("account.devices.close")}
-            </Button>
-          </div>
-        )}
-
-        {otherDevices.length === 0 ? (
-          <p className={css.emptyNotice} data-account-devices-empty="">
-            {t("account.devices.empty")}
-          </p>
-        ) : (
-          otherDevices.map((device) => {
-            const osKind = normalizeHostPlatform(device.platform);
-            const osLabel = hostPlatformLabel(device.platform);
-            const isStarting = startingDeviceId === device.deviceId;
-            const isOutgoingForDevice =
-              hasActiveOutgoing && outgoing?.targetDeviceId === device.deviceId;
-            const isIncomingForDevice = incoming.some(
-              (item) => isIncomingActive(item.status) && item.fromDeviceId === device.deviceId,
-            );
-            const isPairingThisDevice = isStarting || isOutgoingForDevice || isIncomingForDevice;
-            const menuOpen = openMenuDeviceId === device.deviceId;
-
-            let primaryControl: ReactNode = null;
-            if (device.paired) {
-              primaryControl = <Tag tone="success">{t("account.devices.pairedTag")}</Tag>;
-            } else if (isPairingThisDevice) {
-              primaryControl = (
-                <div className={css.pairingStatus} role="status" aria-live="polite">
-                  <span className={css.pairingBadge}>
-                    <StateDot state="ongoing" />
-                    <span className={css.pairingText}>{t("account.devices.connecting")}</span>
-                  </span>
-                  {isOutgoingForDevice && outgoing !== null && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className={css.cancelButton}
-                      disabled={cancellingRequestId === outgoing.requestId}
-                      aria-busy={cancellingRequestId === outgoing.requestId}
-                      onClick={() => void handleCancelPair(outgoing.requestId)}
-                    >
-                      {t("account.devices.cancel")}
-                    </Button>
-                  )}
-                </div>
-              );
-            } else if (device.online) {
-              primaryControl = device.shareable ? (
-                <Button
-                  variant="tinted"
-                  size="sm"
-                  className={`${settingsControlStyles.tintedAction} ${css.actionButton}`.trim()}
-                  disabled={startingDeviceId !== null || hasActiveOutgoing}
-                  onClick={() => void handleStartPair(device)}
-                >
-                  {t("account.devices.connect")}
-                </Button>
-              ) : (
-                <span className={css.mutedStatus}>{t("account.devices.remoteAccessOff")}</span>
-              );
-            }
-
-            return (
-              <SettingsRow
-                key={device.deviceId}
-                className={css.deviceRow}
-                data-account-device-id={device.deviceId}
-                data-account-device-online={device.online ? "true" : "false"}
-                title={
-                  <div className={css.deviceIdentity}>
-                    <span className={css.deviceIconBadge} aria-hidden="true" title={osLabel}>
-                      <PlatformOsIcon
-                        platform={device.platform}
-                        size={osKind === "win32" ? 13 : 15}
-                        className={css.osIcon}
-                      />
-                    </span>
-                    <div className={css.deviceText}>
-                      <div className={css.deviceNameLine}>
-                        <span className={css.deviceName} title={device.name}>
-                          {device.name}
-                        </span>
-                        <span
-                          className={css.statusDot}
-                          data-online={device.online ? "true" : "false"}
-                          role="img"
-                          aria-label={t(
-                            device.online ? "account.devices.online" : "account.devices.offline",
-                          )}
-                          title={osLabel}
-                        />
-                      </div>
-                      <span className={css.deviceMeta}>{formatDeviceDescription(device, t)}</span>
-                    </div>
-                  </div>
-                }
-                control={
-                  <div className={css.rowControls}>
-                    {primaryControl}
-                    <Menu
-                      open={menuOpen}
-                      onClose={() => setOpenMenuDeviceId(null)}
-                      portal
-                      align="end"
-                      autoFocus
-                      anchor={
-                        <button
-                          type="button"
-                          className={css.moreButton}
-                          aria-label={t("account.devices.moreActions", { name: device.name })}
-                          aria-haspopup="menu"
-                          aria-expanded={menuOpen}
-                          onClick={() =>
-                            setOpenMenuDeviceId((current) =>
-                              current === device.deviceId ? null : device.deviceId,
-                            )
-                          }
-                        >
-                          <IconEllipsisOutlineRegular size={16} />
-                        </button>
-                      }
-                    >
-                      <MenuItemButton
-                        danger
-                        icon={<IconTrashOutlineRegular size={14} />}
-                        onSelect={() => {
-                          setOpenMenuDeviceId(null);
-                          setRevokeError(null);
-                          setRevokingDevice(device);
-                        }}
-                      >
-                        {t("account.devices.revokeAction")}
-                      </MenuItemButton>
-                    </Menu>
-                  </div>
-                }
-              />
-            );
-          })
-        )}
+        {noticesBlock}
+        {deviceRowsBlock}
       </div>
-
-      <Modal
-        open={revokingDevice !== null}
-        onClose={() => {
-          if (!revoking) setRevokingDevice(null);
-        }}
-        title={t("account.devices.revokeModalTitle")}
-        closeLabel={t("account.devices.close")}
-        className={css.revokeModal}
-        footer={
-          <>
-            <Button
-              variant="outline"
-              disabled={revoking}
-              data-modal-autofocus=""
-              onClick={() => setRevokingDevice(null)}
-            >
-              {t("account.devices.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              className={css.dangerConfirm}
-              disabled={revoking}
-              aria-busy={revoking}
-              onClick={() => void handleConfirmRevoke()}
-            >
-              {t(revoking ? "account.devices.revoking" : "account.devices.revokeConfirm")}
-            </Button>
-          </>
-        }
-      >
-        <div className={css.revokeModalBody}>
-          <p className={css.revokeModalText}>
-            {t("account.devices.revokeModalDescription", {
-              name: revokingDevice?.name ?? "",
-            })}
-          </p>
-          {revokeError !== null && (
-            <p className={css.revokeError} role="alert">
-              {revokeError}
-            </p>
-          )}
-        </div>
-      </Modal>
+      {revokeModalBlock}
     </SettingsGroup>
   );
 }

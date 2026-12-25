@@ -870,6 +870,11 @@ export class AccountDevicePairingService {
           : {}),
       });
     }
+    this.options.onDevicesObserved?.(
+      parsed.data.devices
+        .filter((device) => device.deviceId !== this.options.localDeviceId)
+        .map((device) => ({ deviceId: device.deviceId, name: device.name })),
+    );
     return parsed.data.devices;
   }
 

@@ -83,6 +83,8 @@ export interface PeerEndpointOptions {
   portForward?: boolean;
   relayV2?: boolean;
   nodeId?: string | undefined;
+  /** Effective local computer display name (falls back to OS hostname when unset). */
+  hostname?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
   getShareOrigins?: () => Promise<readonly c.RemotePeerShareOrigin[]>;
 }
@@ -123,11 +125,14 @@ export async function peerEndpoint(
       ...(options?.portForward ? { portForward: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };
+    const osHostname = hostname();
+    const effectiveHostname = options?.hostname?.trim().slice(0, 255) || osHostname;
     return c.remotePeerManifestSchema.parse({
       version,
       epoch,
       platform: process.platform,
-      hostname: hostname(),
+      hostname: effectiveHostname,
+      ...(effectiveHostname !== osHostname ? { defaultHostname: osHostname } : {}),
       homeDir: homedir(),
       ...(options?.nodeId !== undefined ? { nodeId: options.nodeId } : {}),
       ...(options?.peerNodes !== undefined ? { peerNodes: options.peerNodes } : {}),

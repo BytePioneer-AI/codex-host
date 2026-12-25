@@ -328,6 +328,20 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
+    if (group === "ui") {
+      const { runUiCardsCli } = await import("./ui-cards-cli.js");
+      output.write(
+        await runUiCardsCli({
+          command,
+          arguments: rest,
+          environment,
+          cwd: process.cwd(),
+          stdin: input.stdin,
+          fetchImpl: input.fetchImpl,
+        }),
+      );
+      return 0;
+    }
     const parsed = parseDelegationArguments(
       group === "events" ? input.arguments.slice(1) : rest,
       group === "thread" && command === "watch-all" ? ["--turn"] : [],

@@ -82,6 +82,8 @@ import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { isUiCardsMethod } from "./ui-cards-requests.js";
+import { appendUiCardsDeveloperInstructions } from "./ui-cards-prompt.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -151,6 +153,12 @@ export async function prepareClientNativeThreadStart(
     }
     delete nativeParams.projectlessWorkspace;
   }
+  if (nativeParams.ephemeral !== true) {
+    nativeParams.developerInstructions = appendUiCardsDeveloperInstructions(
+      nativeParams.developerInstructions,
+      { environment },
+    );
+  }
   return { params: nativeParams };
 }
 
@@ -198,6 +206,7 @@ export interface ClientChannelHostDependencies {
   onNativeTurnStart?(): void;
   onNativeDirectInput?(threadId: string): void;
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
+  onNativeThreadArchived?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
   diagnoseNativeTitle?(event: NativeTitleDiagnostic): void;
@@ -493,7 +502,8 @@ export class ClientChannelHost {
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
       !isGroupMethod(method) &&
-      !isScheduleMethod(method)
+      !isScheduleMethod(method) &&
+      !isUiCardsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
       if (method.startsWith("thread/realtime/") && location.kind !== "official")
@@ -646,6 +656,8 @@ export class ClientChannelHost {
       const reply = normalize(await nativeChannel.request(method, nativeParams));
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);
+      if (method === "thread/archive" && !("error" in reply) && typeof params.threadId === "string")
+        await this.#host.onNativeThreadArchived?.(params.threadId);
       return reply;
     };
     const operation = native ? nativeSubmit : submit;

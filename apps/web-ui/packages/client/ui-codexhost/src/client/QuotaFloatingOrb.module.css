@@ -961,6 +961,18 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* On a phone the rail steps aside while the composer is in use: it otherwise sits over the
+   composer's own menus (they open inside the composer's stacking context, below the rail), and
+   when the iOS keyboard shrinks the viewport its clamp pushes it up into the header controls. */
+:global(body:has([data-phone] [data-composer-card]:focus-within)) .viewportAnchor,
+:global(body:has([data-phone] [data-composer-card] [role="menu"])) .viewportAnchor {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--dsw-duration-normal) var(--dsw-ease-in),
+    visibility 0s linear var(--dsw-duration-normal);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .edgeSnapGuide,
   .viewportAnchor,

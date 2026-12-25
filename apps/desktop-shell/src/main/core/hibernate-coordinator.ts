@@ -121,6 +121,7 @@ export class HibernateCoordinator {
   private recoveryAttempts = 0;
   private recoveryTimer: NodeJS.Timeout | null = null;
   private lastRejectedLogin: string | null = null;
+  private recoveryResumeCursor: string | null = null;
 
   constructor(
     private readonly cb: HibernateCoordinatorCallbacks,
@@ -133,7 +134,8 @@ export class HibernateCoordinator {
     this.bridge = new HibernateNotificationBridge({
       ...options.bridgeOptions,
       onNotification: (event) => this.handleBridgeNotification(event),
-      onAuthRejected: (statusCode) => this.handleBridgeAuthRejected(statusCode),
+      onAuthRejected: (statusCode, lastCursor) =>
+        this.handleBridgeAuthRejected(statusCode, lastCursor ?? null),
     });
   }
 
@@ -310,7 +312,8 @@ export class HibernateCoordinator {
     if (previousLogin === nextLogin && this.bridge.isActive()) {
       return;
     }
-    void this.restartHibernatedBridge(nextLogin);
+    const resumeCursor = this.recoveryResumeCursor ?? this.bridge.getLastCursor();
+    void this.restartHibernatedBridge(nextLogin, resumeCursor);
   }
 
   stopNotifications(): void {
@@ -342,6 +345,7 @@ export class HibernateCoordinator {
     this.recoveryGeneration += 1;
     this.recoveryAttempts = 0;
     this.lastRejectedLogin = null;
+    this.recoveryResumeCursor = null;
     if (this.recoveryTimer !== null) {
       clearTimeout(this.recoveryTimer);
       this.recoveryTimer = null;
@@ -395,9 +399,19 @@ export class HibernateCoordinator {
     this.cb.finalizeDestroy(recheck.nextPage);
   }
 
-  private async restartHibernatedBridge(loginUrl: string): Promise<void> {
+  private async restartHibernatedBridge(
+    loginUrl: string,
+    resumeCursor: string | null = null,
+  ): Promise<void> {
+    if (resumeCursor) {
+      this.recoveryResumeCursor = resumeCursor;
+    }
     const gen = this.recoveryGeneration;
-    const started = await this.bridge.start(loginUrl);
+    const effectiveCursor = this.recoveryResumeCursor;
+    const started = await this.bridge.start(
+      loginUrl,
+      effectiveCursor ? { resumeCursor: effectiveCursor } : undefined,
+    );
     if (gen !== this.recoveryGeneration) {
       if (started.ok && this.cb.getPage().kind !== "hibernated") {
         this.bridge.stop();
@@ -407,6 +421,7 @@ export class HibernateCoordinator {
     if (started.ok) {
       this.recoveryAttempts = 0;
       this.lastRejectedLogin = null;
+      this.recoveryResumeCursor = null;
       if (this.recoveryTimer !== null) {
         clearTimeout(this.recoveryTimer);
         this.recoveryTimer = null;
@@ -422,9 +437,12 @@ export class HibernateCoordinator {
     this.scheduleBridgeRecovery(`restart_${started.reason}`, 0);
   }
 
-  private handleBridgeAuthRejected(statusCode: number): void {
+  private handleBridgeAuthRejected(statusCode: number, lastCursor: string | null): void {
     if (!this.canRunHibernatedBridge()) {
       return;
+    }
+    if (lastCursor) {
+      this.recoveryResumeCursor = lastCursor;
     }
     this.lastRejectedLogin = this.cb.getHomeLogin();
     this.scheduleBridgeRecovery(`auth_${String(statusCode)}`, 0);
@@ -470,12 +488,16 @@ export class HibernateCoordinator {
       if (this.bridge.isActive()) {
         this.recoveryAttempts = 0;
         this.lastRejectedLogin = null;
+        this.recoveryResumeCursor = null;
         return;
       }
 
       if (liveLogin && liveLogin !== this.lastRejectedLogin) {
         this.cb.setHomeLogin(liveLogin);
-        const started = await this.bridge.start(liveLogin);
+        const started = await this.bridge.start(
+          liveLogin,
+          this.recoveryResumeCursor ? { resumeCursor: this.recoveryResumeCursor } : undefined,
+        );
         if (gen !== this.recoveryGeneration) {
           if (started.ok && this.cb.getPage().kind !== "hibernated") {
             this.bridge.stop();
@@ -485,6 +507,7 @@ export class HibernateCoordinator {
         if (started.ok) {
           this.recoveryAttempts = 0;
           this.lastRejectedLogin = null;
+          this.recoveryResumeCursor = null;
           return;
         }
         if (started.reason === "http_401" || started.reason === "http_403") {

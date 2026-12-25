@@ -75,7 +75,9 @@ import {
   collectConversationMatches,
   expandCollapsedAncestors,
   findMessageElement,
+  findRangesInElement,
   scrollRangeIntoViewWithMargin,
+  type DomFindMatch,
 } from "./find/find-dom.ts";
 import {
   extractSelectionPrefill,
@@ -132,6 +134,34 @@ function escapeAttrSelector(value: string): string {
     return CSS.escape(value);
   }
   return value.replace(/[^a-zA-Z0-9_-]/gu, "\\$&");
+}
+
+function collectReadOnlyVisibleMatches(container: Element, foldedQuery: string): DomFindMatch[] {
+  const nodeRows = container.querySelectorAll<HTMLElement>("[data-chat-node-key]");
+  if (nodeRows.length === 0) {
+    return collectConversationMatches(container, foldedQuery);
+  }
+  const matches: DomFindMatch[] = [];
+  for (const row of nodeRows) {
+    if (row.hasAttribute("hidden") || row.hasAttribute("data-turn-process-hidden")) continue;
+    const seqAttr = row.getAttribute("data-chat-seq");
+    const parsedSeq = seqAttr !== null ? Number(seqAttr) : NaN;
+    const seq = Number.isFinite(parsedSeq) ? parsedSeq : undefined;
+    const messageIdAttr = row.getAttribute("data-message-id");
+    const messageId =
+      messageIdAttr !== null && messageIdAttr.length > 0 ? messageIdAttr : undefined;
+    const ranges = findRangesInElement(row, foldedQuery, { includeReasoning: true });
+    for (const [i, range] of ranges.entries()) {
+      matches.push({
+        range,
+        messageEl: row,
+        ...(seq !== undefined ? { seq } : {}),
+        ...(messageId !== undefined ? { messageId } : {}),
+        occurrenceInMessage: i,
+      });
+    }
+  }
+  return matches;
 }
 
 function locateReadOnlyTargetElement(
@@ -220,7 +250,7 @@ export function useReadOnlyFind({
         clearFindHighlights(highlightOwner);
         return false;
       }
-      const matches = collectConversationMatches(container, foldedQuery);
+      const matches = collectReadOnlyVisibleMatches(container, foldedQuery);
       let activeMatch = null;
       if (activeTarget !== undefined) {
         const byNode = matches.filter(

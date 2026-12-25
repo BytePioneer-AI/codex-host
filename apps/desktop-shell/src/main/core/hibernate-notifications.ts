@@ -44,13 +44,18 @@ export type HibernateNotificationStartResult =
   | { readonly ok: true; readonly cursor: string; readonly event: "ready" | "reset" }
   | { readonly ok: false; readonly reason: string };
 
+export interface HibernateNotificationStartOptions {
+  /** Optional opaque `epoch:seq` cursor preserved across an auth-refresh reconnect on the same Home server. */
+  readonly resumeCursor?: string | null;
+}
+
 export interface HibernateNotificationBridgeOptions {
   readonly onNotification: (event: HibernateNotificationEvent) => void;
   readonly handshakeTimeoutMs?: number;
   readonly initialReconnectDelayMs?: number;
   readonly maxReconnectDelayMs?: number;
   readonly requestImpl?: typeof http.request;
-  readonly onAuthRejected?: (statusCode: number) => void;
+  readonly onAuthRejected?: (statusCode: number, lastCursor?: string | null) => void;
 }
 
 interface ParsedSseFrame {
@@ -192,7 +197,7 @@ export class HibernateNotificationBridge {
   private readonly initialReconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
   private readonly requestImpl: typeof http.request;
-  private readonly onAuthRejected?: (statusCode: number) => void;
+  private readonly onAuthRejected?: (statusCode: number, lastCursor?: string | null) => void;
 
   private sessionGeneration = 0;
   private active = false;
@@ -271,7 +276,10 @@ export class HibernateNotificationBridge {
     return true;
   }
 
-  start(homeLogin: string): Promise<HibernateNotificationStartResult> {
+  start(
+    homeLogin: string,
+    options?: HibernateNotificationStartOptions,
+  ): Promise<HibernateNotificationStartResult> {
     this.stop();
 
     const validated = validateLoginUrl(homeLogin);
@@ -283,11 +291,18 @@ export class HibernateNotificationBridge {
       return Promise.resolve({ ok: false, reason: "missing_token" });
     }
 
+    const rawResumeCursor =
+      typeof options?.resumeCursor === "string" ? options.resumeCursor.trim() : "";
+    const resumeCursor =
+      rawResumeCursor.length > 0 && VALID_EVENT_ID_PATTERN.test(rawResumeCursor)
+        ? rawResumeCursor
+        : null;
+
     const generation = ++this.sessionGeneration;
     this.active = true;
     this.streamUrl = new URL(SHELL_NOTIFICATION_STREAM_PATH, validated.url.origin);
     this.bearerToken = token;
-    this.lastCursor = null;
+    this.lastCursor = resumeCursor;
     this.reconnectAttempt = 0;
 
     return new Promise<HibernateNotificationStartResult>((resolve) => {
@@ -418,7 +433,7 @@ export class HibernateNotificationBridge {
       Accept: "text/event-stream",
       "Cache-Control": "no-cache",
     };
-    if (!isInitialHandshake && this.lastCursor !== null) {
+    if (this.lastCursor !== null) {
       headers["Last-Event-ID"] = this.lastCursor;
     }
 
@@ -464,10 +479,11 @@ export class HibernateNotificationBridge {
           if (status !== 200) {
             res.resume();
             if (!isInitialHandshake && (status === 401 || status === 403)) {
+              const preservedCursor = this.lastCursor;
               settledThisAttempt = true;
               this.stop();
               try {
-                this.onAuthRejected?.(status);
+                this.onAuthRejected?.(status, preservedCursor);
               } catch {
                 // Ignore listener errors.
               }

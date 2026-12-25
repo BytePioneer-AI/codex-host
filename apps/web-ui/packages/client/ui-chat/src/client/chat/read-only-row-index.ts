@@ -16,8 +16,6 @@ import type { ChatRowLayout, ChatVirtualRow } from "./virtual-rows.ts";
 
 /** Keep small read-only transcripts in natural direct flow with zero virtualization overhead. */
 export const READ_ONLY_VIRTUALIZE_THRESHOLD = 16;
-/** Safety cap on simultaneously pinned rows during an active cross-viewport text selection. */
-export const READ_ONLY_MAX_SELECTION_PINNED_ROWS = 200;
 
 export interface ReadOnlyTurnRange {
   readonly turn: number;
@@ -654,17 +652,17 @@ export function resolveReadOnlySelectionRowRange(
 }
 
 /**
- * Merge active selection-pinned row indices into TanStack's `defaultRangeExtractor` output,
- * keeping cross-viewport selections mounted (bounded by `maxPinnedRows`) without mutating
- * the input array.
+ * Merge active selection-pinned row indices into TanStack's `defaultRangeExtractor` output.
+ * Always keeps the entire contiguous `[start, end]` span mounted while a non-collapsed drag
+ * selection is active so native `Cmd/Ctrl+C` never silently drops unmounted middle rows;
+ * all pinned rows unmount immediately as soon as the selection collapses or leaves the view.
  */
 export function extractReadOnlyVirtualRange(
   baseIndexes: readonly number[],
   pinnedSelection: ReadOnlySelectionRange | null,
   count: number,
-  maxPinnedRows = READ_ONLY_MAX_SELECTION_PINNED_ROWS,
 ): number[] {
-  if (pinnedSelection === null || count <= 0 || maxPinnedRows <= 0) {
+  if (pinnedSelection === null || count <= 0) {
     return [...baseIndexes];
   }
 
@@ -672,19 +670,9 @@ export function extractReadOnlyVirtualRange(
   const clampedEnd = Math.max(clampedStart, Math.min(count - 1, pinnedSelection.end));
   const clampedAnchor = Math.max(0, Math.min(count - 1, pinnedSelection.anchorIndex));
 
-  let pinStart = clampedStart;
-  let pinEnd = clampedEnd;
-  if (pinEnd - pinStart + 1 > maxPinnedRows) {
-    if (clampedAnchor <= pinStart) {
-      pinStart = Math.max(clampedStart, pinEnd - maxPinnedRows + 1);
-    } else {
-      pinEnd = Math.min(clampedEnd, pinStart + maxPinnedRows - 1);
-    }
-  }
-
   const merged = new Set<number>(baseIndexes);
   merged.add(clampedAnchor);
-  for (let i = pinStart; i <= pinEnd; i += 1) {
+  for (let i = clampedStart; i <= clampedEnd; i += 1) {
     merged.add(i);
   }
   return Array.from(merged).sort((a, b) => a - b);
@@ -701,30 +689,147 @@ export function sameReadOnlySelectionRange(
   );
 }
 
+const MAX_EXTRACT_DEPTH = 5;
+const MAX_EXTRACT_CHARS = 200_000;
+const SKIPPED_EXTRACT_KEYS = new Set([
+  "id",
+  "key",
+  "kind",
+  "type",
+  "status",
+  "role",
+  "seq",
+  "anchorSeq",
+  "time",
+  "turn",
+  "step",
+  "callId",
+  "parentCallId",
+  "messageId",
+  "sessionId",
+  "threadId",
+  "mimeType",
+  "mediaType",
+  "dataUrl",
+  "base64",
+  "bytes",
+  "signature",
+]);
+
+function collectVisibleText(
+  value: unknown,
+  parts: string[],
+  budget: { remaining: number },
+  depth: number,
+  seen: Set<object>,
+): void {
+  if (budget.remaining <= 0 || depth > MAX_EXTRACT_DEPTH || value === null || value === undefined) {
+    return;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return;
+    if (trimmed.length > budget.remaining) {
+      parts.push(trimmed.slice(0, budget.remaining));
+      budget.remaining = 0;
+    } else {
+      parts.push(trimmed);
+      budget.remaining -= trimmed.length;
+    }
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectVisibleText(item, parts, budget, depth + 1, seen);
+      if (budget.remaining <= 0) return;
+    }
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  for (const [k, v] of Object.entries(record)) {
+    if (SKIPPED_EXTRACT_KEYS.has(k)) continue;
+    collectVisibleText(v, parts, budget, depth + 1, seen);
+    if (budget.remaining <= 0) return;
+  }
+}
+
+function extractContentBlockText(blocks: readonly unknown[], parts: string[]): void {
+  for (const block of blocks) {
+    if (block === null || typeof block !== "object") continue;
+    const b = block as {
+      readonly type?: unknown;
+      readonly text?: unknown;
+      readonly name?: unknown;
+      readonly title?: unknown;
+      readonly path?: unknown;
+    };
+    if (typeof b.text === "string" && b.text.length > 0) {
+      parts.push(b.text);
+    } else if (b.type === "file" || b.type === "image") {
+      if (typeof b.name === "string" && b.name.length > 0) parts.push(b.name);
+      if (typeof b.title === "string" && b.title.length > 0) parts.push(b.title);
+      if (typeof b.path === "string" && b.path.length > 0) parts.push(b.path);
+    }
+  }
+}
+
 function extractReadOnlyNodeText(node: ChatNode | undefined, groupPart?: string): string {
   if (node === undefined) return "";
-  if (node.kind === "user" || node.kind === "steering") {
-    const parts: string[] = [];
-    for (const block of node.data.content) {
-      const b = block as { type?: string; text?: string };
-      if (b.type === "text" && typeof b.text === "string" && b.text.length > 0) {
-        parts.push(b.text);
-      }
+  const parts: string[] = [];
+
+  if (
+    node.kind === "user" ||
+    node.kind === "steering" ||
+    node.kind === "context" ||
+    node.kind === "turn-trigger"
+  ) {
+    const data = node.data as { readonly content?: readonly unknown[]; readonly text?: unknown };
+    if (Array.isArray(data.content)) {
+      extractContentBlockText(data.content, parts);
+    }
+    if (typeof data.text === "string" && data.text.length > 0) {
+      parts.push(data.text);
     }
     return parts.join(" ");
   }
+
   if (node.kind === "assistant-step") {
-    const parts: string[] = [];
     for (const block of node.data.blocks) {
       if (groupPart === "reasoning") {
         if (block.kind === "reasoning" && block.text.length > 0) parts.push(block.text);
-      } else if (block.kind === "text" && block.text.length > 0) {
+        continue;
+      }
+      if (groupPart === "response") {
+        if (block.kind === "text" && block.text.length > 0) parts.push(block.text);
+        continue;
+      }
+      if ((block.kind === "text" || block.kind === "reasoning") && block.text.length > 0) {
         parts.push(block.text);
+      } else if (block.kind === "tool-call") {
+        if (block.name.length > 0) parts.push(block.name);
+        if (block.argsRaw.length > 0) parts.push(block.argsRaw);
       }
     }
     return parts.join(" ");
   }
-  return "";
+
+  if (node.kind === "system-prompt") {
+    const text = (node.data as { readonly text?: unknown }).text;
+    return typeof text === "string" ? text : "";
+  }
+
+  if (node.kind === "turn-process" || node.kind === "turn-tail") {
+    return "";
+  }
+
+  // Cover tool-call (name, args, output, error, diff, subcalls), command, compaction,
+  // manual-compaction, turn-error, turn-max-tokens, model-retry, submitted-plan, question-reply, etc.
+  const budget = { remaining: MAX_EXTRACT_CHARS };
+  collectVisibleText(node.data, parts, budget, 0, new Set<object>());
+  return parts.join(" ");
 }
 
 function countNonOverlappingMatches(foldedText: string, foldedQuery: string): number {
@@ -759,7 +864,6 @@ export function searchReadOnlyRows(input: {
   for (let rowIndex = 0; rowIndex < input.rows.length; rowIndex += 1) {
     const row = input.rows[rowIndex]!;
     if (row.kind === "node") {
-      if (row.groupPart === "reasoning") continue;
       const node = input.nodeStore.get(row.nodeKey) as ChatNode | undefined;
       const foldedText = foldFindQuery(extractReadOnlyNodeText(node, row.groupPart));
       const matchCount = countNonOverlappingMatches(foldedText, foldedQuery);
@@ -782,7 +886,6 @@ export function searchReadOnlyRows(input: {
       const group = input.groupedView?.groupSource(row.groupKey)?.getSnapshot();
       if (group === undefined) continue;
       for (const member of group.members) {
-        if (member.groupPart === "reasoning") continue;
         const node = input.nodeStore.get(member.key) as ChatNode | undefined;
         const foldedText = foldFindQuery(extractReadOnlyNodeText(node, member.groupPart));
         const matchCount = countNonOverlappingMatches(foldedText, foldedQuery);

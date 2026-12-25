@@ -671,7 +671,7 @@ describe("HibernateNotificationBridge", () => {
       event: "reset",
     });
 
-    await vi.waitFor(() => expect(onAuthRejected).toHaveBeenCalledWith(403));
+    await vi.waitFor(() => expect(onAuthRejected).toHaveBeenCalledWith(403, "e1:0"));
     expect(revokingBridge.isActive()).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(attempt).toBe(2);
@@ -1068,11 +1068,36 @@ describe("ShellApplication Phase 1 banner-only hibernation takeover & wake route
         return;
       }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      res.write('id: r1:0\nevent: ready\ndata: {"cursor":"r1:0"}\n\n');
-      if (firstStreamRes === null) firstStreamRes = res;
-      else secondStreamRes = res;
+      const lastEventId =
+        typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : null;
+      if (firstStreamRes === null) {
+        firstStreamRes = res;
+        res.write('id: r1:0\nevent: ready\ndata: {"cursor":"r1:0"}\n\n');
+      } else {
+        secondStreamRes = res;
+        seenRecoveryLastEventId = lastEventId;
+        res.write(
+          `id: ${lastEventId ?? "r1:2"}\nevent: ready\ndata: {"cursor":"${lastEventId ?? "r1:2"}"}\n\n`,
+        );
+        // Replay approval missed during the 401 token-rotation gap when the client preserved cursor r1:1.
+        if (lastEventId === "r1:1") {
+          res.write(
+            `id: r1:2\nevent: notification\ndata: ${JSON.stringify({
+              eventId: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              cursor: "r1:2",
+              message: {
+                title: "Missed Approval",
+                body: "Replayed after auth recovery",
+                kind: "approval",
+                sessionId: "s-missed",
+              },
+            })}\n\n`,
+          );
+        }
+      }
     });
 
+    let seenRecoveryLastEventId: string | null = null;
     const loginUrlV1 = writeLiveWebReadyFile(dataDir, port, "tok-v1");
     mockEnv.setNotificationState(true, "banner");
 
@@ -1091,26 +1116,45 @@ describe("ShellApplication Phase 1 banner-only hibernation takeover & wake route
     await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
     expect(appWithDiag.getHibernateDiagnostics().state).toBe("hibernated");
 
+    // Consume cursor r1:1 on the original stream before auth rotation happens.
+    firstStreamRes!.write(
+      `id: r1:1\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "cccccccccccccccccccccccccccccccc",
+        cursor: "r1:1",
+        message: {
+          title: "Before Rotation",
+          body: "Initial event",
+          kind: "turn",
+          sessionId: "s-init",
+        },
+      })}\n\n`,
+    );
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(1));
+
     // Rotate token on server & web-service-ready.json, then drop the active SSE stream -> 401 on reconnect.
     activeToken = "tok-v2";
     writeLiveWebReadyFile(dataDir, port, "tok-v2");
     firstStreamRes!.destroy();
 
-    // Advance past bridge initial reconnect delay (1s) so reconnect hits 401 and coordinator refreshes to tok-v2.
+    // Advance past bridge initial reconnect delay (1s) so reconnect hits 401 and coordinator refreshes to tok-v2
+    // while preserving Last-Event-ID: r1:1 so the missed approval r1:2 is replayed exactly once!
     await vi.advanceTimersByTimeAsync(1_200);
     await vi.waitFor(() => expect(secondStreamRes).not.toBeNull());
     expect(seenAuthHeaders).toContain("Bearer tok-v2");
+    expect(seenRecoveryLastEventId).toBe("r1:1");
     expect(appWithDiag.getHibernateDiagnostics().state).toBe("hibernated");
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(2));
+    expect(mockEnv.sentNotifications[1]?.eventId).toBe("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
 
-    // Notifications still flow over the recovered tok-v2 stream!
+    // Subsequent live notifications also flow over the recovered tok-v2 stream!
     secondStreamRes!.write(
-      `id: r1:1\nevent: notification\ndata: ${JSON.stringify({
+      `id: r1:3\nevent: notification\ndata: ${JSON.stringify({
         eventId: "dddddddddddddddddddddddddddddddd",
-        cursor: "r1:1",
+        cursor: "r1:3",
         message: { title: "Recovered", body: "Still delivered", kind: "turn", sessionId: "s-rec" },
       })}\n\n`,
     );
-    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(1));
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(3));
 
     // Now simulate persistent unrecoverable 401 -> after bounded retries, exits hibernation into a HIDDEN window.
     rejectAllAuth = true;

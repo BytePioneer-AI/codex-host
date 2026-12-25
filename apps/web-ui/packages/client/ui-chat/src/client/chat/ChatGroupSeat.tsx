@@ -91,8 +91,8 @@ export function createGroupVisibleWindow(
 ): GroupVisibleWindowState {
   const anchor: GroupMemberSliceAnchor = closed === false ? "tail" : "head";
   const pinnedStartKey =
-    anchor === "tail" && members.length > GROUP_MEMBER_INITIAL_VISIBLE
-      ? members[members.length - GROUP_MEMBER_INITIAL_VISIBLE]?.key
+    anchor === "tail"
+      ? members[Math.max(0, members.length - GROUP_MEMBER_INITIAL_VISIBLE)]?.key
       : undefined;
   return {
     anchor,
@@ -680,6 +680,16 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     if (shouldMountMembers) {
       if (visibleWindow === undefined) {
         setVisibleWindow(createGroupVisibleWindow(members, closed));
+      } else if (
+        visibleWindow.anchor === "tail" &&
+        visibleWindow.pinnedStartKey === undefined &&
+        members.length > 0
+      ) {
+        const firstMountedKey =
+          members[Math.max(0, members.length - visibleWindow.visibleCount)]?.key;
+        if (firstMountedKey !== undefined) {
+          setVisibleWindow({ ...visibleWindow, pinnedStartKey: firstMountedKey });
+        }
       }
     } else if (wasMounted && visibleWindow !== undefined) {
       setVisibleWindow(undefined);

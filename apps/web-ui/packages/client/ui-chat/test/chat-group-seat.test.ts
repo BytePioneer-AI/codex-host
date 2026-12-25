@@ -457,6 +457,102 @@ describe("ChatGroupSeat progressive member mounting", () => {
     expect(virtualState.getGroupVisibleWindow("append-stable-group")?.pinnedStartKey).toBe("n-78");
   });
 
+  it("pins the earliest visible step when a running group opens at <=24 items (12->24->25->40) or starts empty (0->1->25->40)", async () => {
+    const virtualState = new ChatVirtualUiState();
+
+    // Case 1: Opens running with 12 items, grows across the 24->25 threshold to 40 -> n-0 must never be evicted!
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "short-growing-group",
+          members: makeMembers(12),
+          closed: false,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    });
+    expect(virtualState.getGroupVisibleWindow("short-growing-group")).toEqual({
+      anchor: "tail",
+      pinnedStartKey: "n-0",
+      visibleCount: 24,
+    });
+    expect(mountedMemberKeys()).toEqual(makeMembers(12).map((m) => m.key));
+
+    for (const count of [24, 25, 40]) {
+      const grown = makeMembers(count);
+      await act(async () => {
+        root.render(
+          renderChatGroupSeat({
+            groupKey: "short-growing-group",
+            members: grown,
+            closed: false,
+            stepGrouping: "collapsed",
+            virtualState,
+          }),
+        );
+      });
+      expect(mountedMemberKeys()).toEqual(grown.map((m) => m.key));
+      expect(loadMoreButton()).toBeNull();
+    }
+
+    // Complete -> collapse -> reopen -> resets cleanly to closed head 1..24.
+    const final40 = makeMembers(40);
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "short-growing-group",
+          members: final40,
+          closed: true,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+    expect(mountedMemberKeys()).toEqual(final40.map((m) => m.key));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    });
+    expect(mountedMemberKeys()).toEqual(final40.slice(0, 24).map((m) => m.key));
+
+    // Case 2: Opens running with 0 items, first item arrives, then grows to 25 and 40 -> n-0 stays mounted!
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "empty-then-growing-group",
+          members: [],
+          closed: false,
+          stepGrouping: "expanded",
+          virtualState,
+        }),
+      );
+    });
+    for (const count of [1, 25, 40]) {
+      const grown = makeMembers(count);
+      await act(async () => {
+        root.render(
+          renderChatGroupSeat({
+            groupKey: "empty-then-growing-group",
+            members: grown,
+            closed: false,
+            stepGrouping: "expanded",
+            virtualState,
+          }),
+        );
+      });
+      expect(mountedMemberKeys()).toEqual(grown.map((m) => m.key));
+    }
+    expect(virtualState.getGroupVisibleWindow("empty-then-growing-group")?.pinnedStartKey).toBe(
+      "n-0",
+    );
+  });
+
   it("clears window state on collapse and reopens a closed 150-step group from head 1..24", async () => {
     const virtualState = new ChatVirtualUiState();
     const members = makeMembers(150);

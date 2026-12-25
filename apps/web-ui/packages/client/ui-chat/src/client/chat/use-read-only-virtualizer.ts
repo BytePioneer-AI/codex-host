@@ -63,7 +63,6 @@ export {
   findReadOnlyAnchorRowIndex,
   findReadOnlyTurnRowIndex,
   isBoundedScrollElement,
-  READ_ONLY_MAX_SELECTION_PINNED_ROWS,
   READ_ONLY_VIRTUALIZE_THRESHOLD,
   readOnlyRowAnchorKey,
   resolveReadOnlyFindTarget,

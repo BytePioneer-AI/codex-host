@@ -16,7 +16,6 @@ import {
   findReadOnlyAnchorRowIndex,
   findReadOnlyTurnRowIndex,
   isBoundedScrollElement,
-  READ_ONLY_MAX_SELECTION_PINNED_ROWS,
   READ_ONLY_VIRTUALIZE_THRESHOLD,
   readOnlyRowAnchorKey,
   resolveReadOnlyFindTarget,
@@ -494,15 +493,18 @@ describe("ReadOnlyChatView cross-viewport selection row pinning", () => {
     expect(mergedSpan).toContain(50);
     expect(mergedSpan.at(-1)).toBe(55);
 
-    // 3. Respects maxPinnedRows cap on huge spans while preserving anchorIndex.
-    const capped = extractReadOnlyVirtualRange(
+    // 3. Huge cross-viewport spans (>200 rows) remain 100% contiguous so native Cmd+C never drops middle text.
+    const fullSpan = extractReadOnlyVirtualRange(
       [295, 296, 297, 298, 299],
       { start: 2, end: 299, anchorIndex: 2 },
       300,
     );
-    expect(capped).toContain(2);
-    expect(capped).toContain(299);
-    expect(capped.length).toBeLessThanOrEqual(READ_ONLY_MAX_SELECTION_PINNED_ROWS + 6);
+    expect(fullSpan).toEqual(Array.from({ length: 298 }, (_, idx) => idx + 2));
+
+    // 4. Collapsed selection releases all 298 pinned rows immediately back to viewport only.
+    expect(extractReadOnlyVirtualRange([295, 296, 297, 298, 299], null, 300)).toEqual([
+      295, 296, 297, 298, 299,
+    ]);
 
     // 4. Collapsed selection releases pinned rows immediately.
     const collapsed = resolveReadOnlySelectionRowRange(
@@ -805,6 +807,140 @@ describe("ReadOnlyChatView virtualized in-view find (unmounted history)", () => 
     ).toBe(true);
 
     dom.window.close();
+  });
+
+  it("searches reasoning rows/members without double counting and covers tool-call, turn-error, compaction, and plan nodes", () => {
+    const splitNodeKey = "a-split" as NodeKey;
+    const toolKey = "t-bash" as NodeKey;
+    const errorKey = "e-turn" as NodeKey;
+    const compactKey = "c-summary" as NodeKey;
+    const planKey = "p-plan" as NodeKey;
+    const groupKey = "g-proc" as GroupKey;
+
+    const rows: ChatVirtualRow[] = [
+      makeGroupRow(groupKey, 1),
+      makeNodeRow(splitNodeKey, 1, "response"),
+      makeNodeRow(errorKey, 1),
+      makeNodeRow(compactKey, 2),
+      makeNodeRow(planKey, 2),
+    ];
+    const nodes = new Map<string, ChatNode>([
+      [
+        splitNodeKey,
+        {
+          key: splitNodeKey,
+          kind: "assistant-step",
+          id: splitNodeKey,
+          anchorSeq: 10,
+          location: { kind: "turn", turn: { turn: 1, status: "closed", data: undefined as never } },
+          data: {
+            blocks: [
+              { kind: "reasoning", text: "Internal reasoning needle-alpha checking bounds" },
+              { kind: "text", text: "Final answer needle-beta confirmed" },
+            ],
+          },
+        } as unknown as ChatNode,
+      ],
+      [
+        toolKey,
+        {
+          key: toolKey,
+          kind: "tool-call",
+          id: toolKey,
+          anchorSeq: 11,
+          location: { kind: "turn", turn: { turn: 1, status: "closed", data: undefined as never } },
+          data: {
+            root: {
+              kind: "tool-result",
+              name: "exec_command",
+              call: { name: "exec_command", argsRaw: '{"cmd":"rg needle-cmd src/"}' },
+              output: "matched tool-output-needle in main.ts",
+            },
+          },
+        } as unknown as ChatNode,
+      ],
+      [
+        errorKey,
+        {
+          key: errorKey,
+          kind: "turn-error",
+          id: errorKey,
+          anchorSeq: 12,
+          location: { kind: "turn", turn: { turn: 1, status: "closed", data: undefined as never } },
+          data: { message: "Fatal turn-error-needle timeout" },
+        } as unknown as ChatNode,
+      ],
+      [
+        compactKey,
+        {
+          key: compactKey,
+          kind: "compaction",
+          id: compactKey,
+          anchorSeq: 20,
+          location: { kind: "turn", turn: { turn: 2, status: "closed", data: undefined as never } },
+          data: { summary: "Compacted compaction-needle summary" },
+        } as unknown as ChatNode,
+      ],
+      [
+        planKey,
+        {
+          key: planKey,
+          kind: "submitted-plan",
+          id: planKey,
+          anchorSeq: 21,
+          location: { kind: "turn", turn: { turn: 2, status: "closed", data: undefined as never } },
+          data: { title: "Migration Plan", markdown: "Step 1: plan-needle-gamma" },
+        } as unknown as ChatNode,
+      ],
+    ]);
+
+    const groupedView = {
+      groupSource: (key: GroupKey) =>
+        key === groupKey
+          ? {
+              getSnapshot: () => ({
+                members: [
+                  { kind: "node", key: splitNodeKey, groupPart: "reasoning" },
+                  { kind: "node", key: toolKey },
+                ],
+              }),
+              subscribe: () => () => {},
+            }
+          : undefined,
+    } as unknown as ConversationGroupedView<"chat">;
+    const nodeStore = { get: (key: string) => nodes.get(key) as never } as unknown as ChatNodeStore;
+
+    // 1. Reasoning member inside collapsed group is found once (never matched by answer row).
+    const rRes = searchReadOnlyRows({ rows, groupedView, nodeStore, query: "needle-alpha" });
+    expect(rRes.totalMatches).toBe(1);
+    expect(rRes.hits[0]?.groupKeyToExpand).toBe(groupKey);
+    expect(rRes.hits[0]?.nodeKey).toBe(splitNodeKey);
+
+    // 2. Answer row is found once (never double-counted by reasoning member).
+    const aRes = searchReadOnlyRows({ rows, groupedView, nodeStore, query: "needle-beta" });
+    expect(aRes.totalMatches).toBe(1);
+    expect(aRes.hits[0]?.groupKeyToExpand).toBeUndefined();
+    expect(aRes.hits[0]?.nodeKey).toBe(splitNodeKey);
+
+    // 3. Tool command args & tool output are both searchable inside process groups.
+    expect(
+      searchReadOnlyRows({ rows, groupedView, nodeStore, query: "needle-cmd" }).totalMatches,
+    ).toBe(1);
+    expect(
+      searchReadOnlyRows({ rows, groupedView, nodeStore, query: "tool-output-needle" })
+        .totalMatches,
+    ).toBe(1);
+
+    // 4. Turn error, compaction summary, and submitted plan are searchable.
+    expect(
+      searchReadOnlyRows({ rows, groupedView, nodeStore, query: "turn-error-needle" }).totalMatches,
+    ).toBe(1);
+    expect(
+      searchReadOnlyRows({ rows, groupedView, nodeStore, query: "compaction-needle" }).totalMatches,
+    ).toBe(1);
+    expect(
+      searchReadOnlyRows({ rows, groupedView, nodeStore, query: "plan-needle-gamma" }).totalMatches,
+    ).toBe(1);
   });
 
   it("opens on scoped Cmd+F, scrolls to unmounted Turn 80 via scrollToRowIndex, and mounts the target row", async () => {

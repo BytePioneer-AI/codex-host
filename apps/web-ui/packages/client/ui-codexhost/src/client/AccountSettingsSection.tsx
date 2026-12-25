@@ -737,15 +737,6 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                       />
                       <p className={css.domainHint}>{t("accountSync.domainPreferencesHint")}</p>
                     </div>
-                    <div className={css.domainItem}>
-                      <Checkbox
-                        checked={sync.domains.skills}
-                        disabled={syncBusy}
-                        label={t("accountSync.domainSkills")}
-                        onChange={(checked) => void handleToggleDomain("skills", checked)}
-                      />
-                      <p className={css.domainHint}>{t("accountSync.domainSkillsHint")}</p>
-                    </div>
                   </div>
 
                   <div className={css.syncFooter}>

@@ -72,6 +72,8 @@ export interface SandboxedHtmlFrameProps {
   readonly title: string;
   readonly interactionMode: UiCardInteractionMode;
   readonly initialHeight?: number | undefined;
+  readonly minHeight?: number | undefined;
+  readonly maxHeight?: number | undefined;
   readonly initialState?: unknown;
   readonly readonly?: boolean | undefined;
   readonly fillContainer?: boolean | undefined;
@@ -80,6 +82,7 @@ export interface SandboxedHtmlFrameProps {
   readonly onDismiss?: ((reason?: string) => void) | undefined;
   readonly onStateChange?: ((state: unknown) => void) | undefined;
   readonly onOverflowChange?: ((overflowing: boolean) => void) | undefined;
+  readonly onMeasuredHeight?: ((height: number) => void) | undefined;
   readonly className?: string | undefined;
 }
 
@@ -400,6 +403,8 @@ export function SandboxedHtmlFrame({
   title,
   interactionMode,
   initialHeight,
+  minHeight,
+  maxHeight: maxHeightProp,
   initialState,
   readonly = false,
   fillContainer = false,
@@ -408,14 +413,27 @@ export function SandboxedHtmlFrame({
   onDismiss,
   onStateChange,
   onOverflowChange,
+  onMeasuredHeight,
   className,
 }: SandboxedHtmlFrameProps): ReactNode {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const initialStateRef = useRef<unknown>(initialState);
   initialStateRef.current = initialState;
 
-  const callbacksRef = useRef({ onSubmit, onDismiss, onStateChange, onOverflowChange });
-  callbacksRef.current = { onSubmit, onDismiss, onStateChange, onOverflowChange };
+  const callbacksRef = useRef({
+    onSubmit,
+    onDismiss,
+    onStateChange,
+    onOverflowChange,
+    onMeasuredHeight,
+  });
+  callbacksRef.current = {
+    onSubmit,
+    onDismiss,
+    onStateChange,
+    onOverflowChange,
+    onMeasuredHeight,
+  };
 
   // Token and srcDoc regenerate only when content, readonly mode, fill mode, or explicit reset changes.
   // Theme switches flow strictly through postMessage so form inputs never reset.
@@ -461,7 +479,8 @@ export function SandboxedHtmlFrame({
   useEffect(() => {
     const applyMeasuredHeight = (rawHeight: number): void => {
       if (fillContainer) return;
-      const maxHeight = computeMaxFrameHeight();
+      callbacksRef.current.onMeasuredHeight?.(rawHeight);
+      const maxHeight = maxHeightProp ?? computeMaxFrameHeight();
       const clamped = clampHeight(rawHeight, maxHeight);
       const nextOverflowing = rawHeight > maxHeight + RESIZE_DEADBAND_PX;
       if (nextOverflowing !== overflowingRef.current) {
@@ -605,9 +624,15 @@ export function SandboxedHtmlFrame({
     };
   }, [token]);
 
+  const effectiveMaxHeight = maxHeightProp ?? computeMaxFrameHeight();
+  const displayHeight =
+    minHeight !== undefined
+      ? clampHeight(Math.max(height, minHeight), effectiveMaxHeight)
+      : Math.min(height, effectiveMaxHeight);
+
   const containerStyle: CSSProperties | undefined = fillContainer
     ? undefined
-    : { height: `${String(height)}px` };
+    : { height: `${String(displayHeight)}px` };
 
   return (
     <div

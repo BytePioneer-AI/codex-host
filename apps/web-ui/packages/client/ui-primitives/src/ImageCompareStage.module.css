@@ -46,7 +46,7 @@
 .mediaSlot iframe {
   display: block;
   width: 100%;
-  min-height: 220px;
+  min-height: 0;
   border: 0;
 }
 
@@ -225,7 +225,7 @@
 .swipeTrack {
   position: relative;
   width: 100%;
-  max-height: 380px;
+  max-height: var(--dsh-compare-swipe-max-height, 560px);
   overflow: hidden;
   cursor: ew-resize;
   touch-action: pan-y;
@@ -450,7 +450,7 @@
 .sideMedia {
   position: relative;
   width: 100%;
-  max-height: 248px;
+  max-height: var(--dsh-compare-side-max-height, 360px);
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-module-platform);
   overflow: hidden;
@@ -727,7 +727,7 @@
   display: grid;
   width: 100%;
   min-height: 200px;
-  max-height: 380px;
+  max-height: var(--dsh-compare-swipe-max-height, 560px);
   overflow: hidden;
   background: var(--dsw-alias-bg-module-platform);
 }
@@ -858,7 +858,7 @@
 @media (max-width: 640px) {
   .swipeTrack {
     min-height: 180px;
-    max-height: 240px;
+    max-height: 380px;
   }
 
   .swipeLayerBase {
@@ -883,7 +883,7 @@
   }
 
   .sideMedia {
-    max-height: 240px;
+    max-height: 360px;
   }
 
   .sideCellSummary {
@@ -896,7 +896,7 @@
 
   .flipCanvas {
     min-height: 180px;
-    max-height: 240px;
+    max-height: 380px;
   }
 
   .blinkKeyHint {

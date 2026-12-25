@@ -5,6 +5,15 @@
   min-width: 0;
 }
 
+.root[data-in-stage="true"] {
+  --dsh-compare-swipe-max-height: min(72dvh, 760px);
+  --dsh-compare-side-max-height: min(56dvh, 520px);
+}
+
+.root[data-in-stage="true"] .previewImage {
+  max-height: min(72dvh, 760px);
+}
+
 /* ==================== Stage Inspection Toolbar ==================== */
 
 .stageToolbar {

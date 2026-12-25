@@ -437,6 +437,7 @@ export const UiCardView = memo(function UiCardView({
           submitting={entry.submitting}
           hostId={hostId}
           mode={inStage ? stageCompareMode : compareMode}
+          inStage={inStage}
           onModeChange={inStage ? setStageCompareMode : setCompareMode}
           draft={decideDraft}
           onDraftChange={handleDecideDraftChange}

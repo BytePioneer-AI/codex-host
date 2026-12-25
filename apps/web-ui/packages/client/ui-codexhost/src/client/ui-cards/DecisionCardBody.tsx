@@ -84,6 +84,7 @@ export interface DecisionCardBodyProps {
   readonly submitting?: boolean | undefined;
   readonly hostId?: string | undefined;
   readonly mode: UiCardCompareMode;
+  readonly inStage?: boolean | undefined;
   readonly onModeChange?: ((next: UiCardCompareMode) => void) | undefined;
   readonly draft?: UiCardDecideDraft | undefined;
   readonly onDraftChange?: ((next: UiCardDecideDraft) => void) | undefined;
@@ -194,13 +195,21 @@ function optionBadge(index: number): string {
   return OPTION_BADGES[index] ?? String(index + 1);
 }
 
+function stripLeadingBadge(label: string, badge: string): string {
+  const trimmed = label.trim();
+  if (!badge) return trimmed;
+  const escaped = badge.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const stripped = trimmed.replace(new RegExp(`^${escaped}(?:[\\s.·:：、-]+)`, "u"), "").trim();
+  return stripped.length > 0 ? stripped : trimmed;
+}
+
 function formatPairLabel(
   leftBadge: string,
   leftLabel: string,
   rightBadge: string,
   rightLabel: string,
 ): string {
-  return `${leftBadge} ${leftLabel} vs ${rightBadge} ${rightLabel}`;
+  return `${leftBadge} ${stripLeadingBadge(leftLabel, leftBadge)} vs ${rightBadge} ${stripLeadingBadge(rightLabel, rightBadge)}`;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -217,6 +226,7 @@ export function DecisionCardBody({
   submitting = false,
   hostId,
   mode,
+  inStage = false,
   onModeChange,
   draft,
   onDraftChange,
@@ -239,6 +249,17 @@ export function DecisionCardBody({
   const [zoomedItemId, setZoomedItemId] = useState<string | null>(null);
   const [swipePair, setSwipePair] = useState<readonly [string, string] | undefined>(undefined);
   const [pairMenuOpen, setPairMenuOpen] = useState(false);
+  const [measuredHtmlHeights, setMeasuredHtmlHeights] = useState<Record<string, number>>({});
+
+  const handleMeasuredHtmlHeight = useCallback((optionId: string, rawHeight: number): void => {
+    const rounded = Math.ceil(rawHeight);
+    if (!Number.isFinite(rounded) || rounded <= 0) return;
+    setMeasuredHtmlHeights((prev) => {
+      const existing = prev[optionId];
+      if (existing !== undefined && Math.abs(existing - rounded) <= 4) return prev;
+      return { ...prev, [optionId]: rounded };
+    });
+  }, []);
 
   const selectedId = isReadonly
     ? (submission?.selectedOptionId ?? initialSelectedId)
@@ -427,9 +448,40 @@ export function DecisionCardBody({
     );
   }, [baselineOption?.id, mode, optionMeta, payload.options, resolvedSwipePair, selectedId]);
 
+  const htmlMaxHeight = mode === "side" ? (inStage ? 520 : 360) : inStage ? 740 : 540;
+  const htmlDefaultHeight = mode === "side" ? (inStage ? 340 : 260) : inStage ? 460 : 340;
+
+  const syncedHtmlHeight = useMemo<number>(() => {
+    const activeIds =
+      mode === "swipe" && resolvedSwipePair !== null
+        ? [resolvedSwipePair[0].id, resolvedSwipePair[1].id]
+        : payload.options.map((opt) => opt.id);
+    let maxMeasured = 0;
+    for (const id of activeIds) {
+      const h = measuredHtmlHeights[id];
+      if (h !== undefined && h > maxMeasured) maxMeasured = h;
+    }
+    const target = maxMeasured > 0 ? Math.max(240, maxMeasured) : htmlDefaultHeight;
+    return Math.min(htmlMaxHeight, target);
+  }, [
+    htmlDefaultHeight,
+    htmlMaxHeight,
+    measuredHtmlHeights,
+    mode,
+    payload.options,
+    resolvedSwipePair,
+  ]);
+
+  const showToolbarZoom = useMemo<boolean>(() => {
+    if (toolbarZoomTargetId === undefined) return false;
+    const targetOpt = optionMeta.get(toolbarZoomTargetId)?.option;
+    return targetOpt?.preview.kind === "image";
+  }, [optionMeta, toolbarZoomTargetId]);
+
   const stageItems = useMemo<readonly ImageCompareItem[]>(() => {
     return payload.options.map((option, index) => {
       const badge = optionBadge(index);
+      const displayLabel = stripLeadingBadge(option.label, badge);
       const content =
         option.preview.kind === "image" ? (
           <DecisionImagePreview
@@ -442,13 +494,16 @@ export function DecisionCardBody({
             html={option.preview.html}
             title={option.label}
             interactionMode="passive"
-            fillContainer
+            initialHeight={syncedHtmlHeight}
+            minHeight={syncedHtmlHeight}
+            maxHeight={htmlMaxHeight}
+            onMeasuredHeight={(h) => handleMeasuredHtmlHeight(option.id, h)}
             readonly={false}
           />
         );
       return {
         id: option.id,
-        label: option.label,
+        label: displayLabel,
         badge,
         role: option.role,
         summary: option.summary,
@@ -459,7 +514,16 @@ export function DecisionCardBody({
         content,
       };
     });
-  }, [hostId, labels.currentTag, labels.imageLoadFailed, labels.recommendedTag, payload.options]);
+  }, [
+    handleMeasuredHtmlHeight,
+    hostId,
+    htmlMaxHeight,
+    labels.currentTag,
+    labels.imageLoadFailed,
+    labels.recommendedTag,
+    payload.options,
+    syncedHtmlHeight,
+  ]);
 
   const handleSelectOption = useCallback(
     (optionId: string): void => {
@@ -564,7 +628,11 @@ export function DecisionCardBody({
   const submitShortcutKeys = useMemo(() => (isMacPlatform() ? ["⌘", "↵"] : ["Ctrl", "↵"]), []);
 
   return (
-    <div className={css.root} onKeyDown={handleRootKeyDown}>
+    <div
+      className={css.root}
+      data-in-stage={inStage ? "true" : undefined}
+      onKeyDown={handleRootKeyDown}
+    >
       <div className={css.stageToolbar}>
         <div className={css.toolbarLeft}>
           {onModeChange !== undefined && (
@@ -611,7 +679,7 @@ export function DecisionCardBody({
           )}
         </div>
 
-        {toolbarZoomTargetId !== undefined && (
+        {showToolbarZoom && toolbarZoomTargetId !== undefined && (
           <button
             type="button"
             className={css.toolbarZoomButton}

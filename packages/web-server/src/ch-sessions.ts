@@ -3280,14 +3280,26 @@ export class ChSessions {
             this.threads.discardView(id, old);
             old.log.reconnectFollowers();
           }
-          const reopened = await this.view(id);
-          const currentTurnIds = new Set(reopened.thread.turns.map((turn) => turn.id));
-          const historyShortened =
-            confirmedRewind || previousTurnIds.some((turnId) => !currentTurnIds.has(turnId));
-          if (historyShortened && reopened.hasMoreHistory) {
+          const invalidateSearchIndex = () => {
+            this.indexingSessions.delete(id);
             this.fullyIndexedSessions.delete(id);
             this.messageSearch.deleteSession(id);
-            this.syncMessageSearch(reopened);
+          };
+          // Purge indexed messages before reopening so a failed reopen cannot leave rewound turns searchable.
+          if (confirmedRewind) invalidateSearchIndex();
+          let reopened: ChThreadHistory;
+          try {
+            reopened = await this.view(id);
+          } catch (error) {
+            invalidateSearchIndex();
+            throw error;
+          }
+          if (!confirmedRewind && reopened.hasMoreHistory) {
+            const currentTurnIds = new Set(reopened.thread.turns.map((turn) => turn.id));
+            if (previousTurnIds.some((turnId) => !currentTurnIds.has(turnId))) {
+              invalidateSearchIndex();
+              this.syncMessageSearch(reopened);
+            }
           }
         },
       });

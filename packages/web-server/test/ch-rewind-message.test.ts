@@ -331,6 +331,76 @@ it("continues rewinding to an earlier turn when the interrupted active turn vani
   );
 });
 
+it("invalidates message search index on confirmed rewind even when reopening history fails", async (t) => {
+  const { host, source, sessions, dispatch, page, userSeqs, rewind } = fixture(t, 12);
+  defined(source.turns[10]).items[0]!.content = [
+    { type: "text", text: "UniqueRewoundNeedle prompt 10" },
+  ];
+  await sessions.refresh();
+
+  const recent = await page();
+  const seqs = userSeqs(recent);
+  // Load older page so paginated history is indexed in messageSearch.
+  await page(defined(recent.records[0]).event.seq);
+
+  const beforeSearch = await dispatch("session/search", { query: "UniqueRewoundNeedle" });
+  assert.ok(beforeSearch.ok);
+  assert.equal(
+    (beforeSearch.value as { items: Array<{ sessionId: string }> }).items.some(
+      (item) => item.sessionId === source.id,
+    ),
+    true,
+  );
+
+  // After host confirms rewind, fail the immediate reopen read inside reconcile.
+  const origRequest = host.request.bind(host);
+  let rewoundOnHost = false;
+  let failReopen = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (failReopen && (method === "thread/read" || method === "codexhost/thread/page")) {
+      throw new Error("Simulated reopen failure after confirmed rewind");
+    }
+    const res = await origRequest<T>(method, params);
+    if (method === "codexhost/thread/rewind") {
+      rewoundOnHost = true;
+      failReopen = true;
+    }
+    return res;
+  };
+
+  // Rewind to turn index 9 (drops turns 9..11 including UniqueRewoundNeedle, leaving 9 turns so a
+  // later single-page reopen still has hasMoreHistory=true and takes the mergeSession path).
+  const targetSeq = defined(seqs[2]);
+  const result = await rewind(targetSeq);
+  assert.equal(rewoundOnHost, true);
+  assert.deepEqual(result, {
+    ok: true,
+    value: {
+      status: "rewound",
+      text: "User prompt 9",
+      rpcId: "rpc-9",
+      interrupted: false,
+      turnsRemoved: 3,
+    },
+  });
+
+  // Search index must already be purged even though reconcile failed to reopen the session.
+  const afterFailedReopenSearch = await dispatch("session/search", {
+    query: "UniqueRewoundNeedle",
+  });
+  assert.ok(afterFailedReopenSearch.ok);
+  assert.deepEqual((afterFailedReopenSearch.value as { items: unknown[] }).items, []);
+
+  // Reopening a single paginated page later (mergeSession) must not resurrect the rewound turn.
+  failReopen = false;
+  await page();
+  const afterPartialReopenSearch = await dispatch("session/search", {
+    query: "UniqueRewoundNeedle",
+  });
+  assert.ok(afterPartialReopenSearch.ok);
+  assert.deepEqual((afterPartialReopenSearch.value as { items: unknown[] }).items, []);
+});
+
 it("fails closed when interrupt times out, capabilities are unsupported, queue is non-empty, or another edit/rewind is busy", async (t) => {
   const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 2, {
     fork: false,

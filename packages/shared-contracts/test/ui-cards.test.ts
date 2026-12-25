@@ -1,0 +1,360 @@
+import { describe, expect, it } from "vitest";
+import {
+  CLIENT_CHANNEL_METHODS,
+  UI_CARDS_CAPABILITY,
+  UI_CARDS_DISMISS_METHOD,
+  UI_CARDS_GET_METHOD,
+  UI_CARDS_LIST_METHOD,
+  UI_CARDS_READ_ASSET_METHOD,
+  UI_CARDS_RPC_METHODS,
+  UI_CARDS_SUBMIT_METHOD,
+  UI_CARDS_WITHDRAW_METHOD,
+  UI_CARD_ASSET_MEDIA_TYPES,
+  UI_CARD_DECIDE_MAX_OPTIONS,
+  UI_CARD_DECIDE_MIN_OPTIONS,
+  UI_CARD_HTML_MAX_HEIGHT,
+  UI_CARD_HTML_MIN_HEIGHT,
+  UI_CARD_MAX_ASSET_BYTES,
+  UI_CARD_MAX_HTML_BYTES,
+  UI_CARD_MAX_NOTE_LENGTH,
+  UI_CARD_NODE_SOURCE_KIND,
+  UI_CARD_WAIT_DEFAULT_SECONDS,
+  UI_CARD_WAIT_MAX_SECONDS,
+  clientChannelEventSchema,
+  groupMessageSchema,
+  hostThreadIdSchema,
+  summarizeUiCardSubmission,
+  uiCardAssetIdSchema,
+  uiCardDecidePayloadSchema,
+  uiCardHtmlPayloadSchema,
+  uiCardIdSchema,
+  uiCardRecordSchema,
+  uiCardsSubmitParamsSchema,
+  type UiCardRecord,
+} from "../src/index.js";
+
+const NOW = "2026-12-25T09:00:00.000Z";
+const THREAD_ID = hostThreadIdSchema.parse("thread-1");
+const ROOM_ID = "11111111-1111-4111-8111-111111111111";
+
+function makeDecideCard(overrides: Partial<UiCardRecord> = {}): UiCardRecord {
+  return uiCardRecordSchema.parse({
+    cardId: "card_decide-1",
+    scope: {
+      kind: "thread",
+      threadId: THREAD_ID,
+      turnId: "turn-1",
+      anchorAfterItemId: "item-1",
+    },
+    kind: "decide",
+    interactionMode: "blocking",
+    status: "pending",
+    payload: {
+      kind: "decide",
+      title: "Pick header layout",
+      description: "Compare density and hierarchy",
+      defaultMode: "swipe",
+      allowNote: true,
+      notePlaceholder: "Any extra nuance...",
+      options: [
+        {
+          id: "opt-a",
+          label: "Current Header",
+          summary: "Compact single-row navigation",
+          role: "current",
+          preview: {
+            kind: "image",
+            assetId: "asset_a.png",
+            mediaType: "image/png",
+            width: 1280,
+            height: 720,
+            alt: "Current header",
+          },
+        },
+        {
+          id: "opt-b",
+          label: "Split Breadcrumb",
+          summary: "Adds secondary action bar",
+          then: "Apply split layout to workspace header",
+          recommended: true,
+          preview: {
+            kind: "html",
+            html: "<header>Split layout</header>",
+          },
+        },
+      ],
+    },
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  });
+}
+
+describe("ui-cards shared contracts", () => {
+  it("exports stable constants and registers all RPC methods on ClientChannel", () => {
+    expect(UI_CARDS_CAPABILITY).toBe("uiCardsV1");
+    expect(UI_CARD_NODE_SOURCE_KIND).toBe("codexhost-ui-card");
+    expect(UI_CARDS_RPC_METHODS).toEqual([
+      UI_CARDS_LIST_METHOD,
+      UI_CARDS_GET_METHOD,
+      UI_CARDS_SUBMIT_METHOD,
+      UI_CARDS_DISMISS_METHOD,
+      UI_CARDS_WITHDRAW_METHOD,
+      UI_CARDS_READ_ASSET_METHOD,
+    ]);
+    for (const method of UI_CARDS_RPC_METHODS) {
+      expect(CLIENT_CHANNEL_METHODS).toContain(method);
+    }
+    expect(UI_CARD_DECIDE_MIN_OPTIONS).toBe(2);
+    expect(UI_CARD_DECIDE_MAX_OPTIONS).toBe(4);
+    expect(UI_CARD_MAX_HTML_BYTES).toBe(512 * 1024);
+    expect(UI_CARD_MAX_ASSET_BYTES).toBe(10 * 1024 * 1024);
+    expect(UI_CARD_MAX_NOTE_LENGTH).toBe(4_000);
+    expect(UI_CARD_ASSET_MEDIA_TYPES).toEqual([
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "image/gif",
+    ]);
+    expect(UI_CARD_HTML_MIN_HEIGHT).toBe(80);
+    expect(UI_CARD_HTML_MAX_HEIGHT).toBe(640);
+    expect(UI_CARD_WAIT_DEFAULT_SECONDS).toBe(60);
+    expect(UI_CARD_WAIT_MAX_SECONDS).toBe(180);
+  });
+
+  it("validates decide payloads with 2-4 unique options and both image and html previews", () => {
+    const valid = makeDecideCard();
+    expect(valid.payload.kind).toBe("decide");
+
+    // 4 options allowed
+    const fourOptions = uiCardDecidePayloadSchema.safeParse({
+      kind: "decide",
+      title: "Four variants",
+      defaultMode: "side",
+      options: ["a", "b", "c", "d"].map((id) => ({
+        id,
+        label: `Option ${id.toUpperCase()}`,
+        summary: `Summary ${id}`,
+        preview: { kind: "html", html: `<div>${id}</div>` },
+      })),
+    });
+    expect(fourOptions.success).toBe(true);
+
+    // <2 options rejected
+    const oneOption = uiCardDecidePayloadSchema.safeParse({
+      kind: "decide",
+      title: "Too few",
+      options: [
+        {
+          id: "only",
+          label: "Only",
+          summary: "Single option",
+          preview: { kind: "image", assetId: "asset-1" },
+        },
+      ],
+    });
+    expect(oneOption.success).toBe(false);
+
+    // >4 options rejected
+    const fiveOptions = uiCardDecidePayloadSchema.safeParse({
+      kind: "decide",
+      title: "Too many",
+      options: ["1", "2", "3", "4", "5"].map((id) => ({
+        id,
+        label: `Option ${id}`,
+        summary: `Summary ${id}`,
+        preview: { kind: "image", assetId: `asset-${id}` },
+      })),
+    });
+    expect(fiveOptions.success).toBe(false);
+
+    // Duplicate option IDs rejected
+    const duplicateIds = uiCardDecidePayloadSchema.safeParse({
+      kind: "decide",
+      title: "Duplicate ids",
+      options: [
+        {
+          id: "dup",
+          label: "First",
+          summary: "One",
+          preview: { kind: "image", assetId: "asset-1" },
+        },
+        {
+          id: "dup",
+          label: "Second",
+          summary: "Two",
+          preview: { kind: "html", html: "<p>Two</p>" },
+        },
+      ],
+    });
+    expect(duplicateIds.success).toBe(false);
+  });
+
+  it("validates html payloads (passive/blocking) and preserves submittedState on submission", () => {
+    const passive = uiCardHtmlPayloadSchema.safeParse({
+      kind: "html",
+      title: "Interactive chart",
+      interactionMode: "passive",
+      html: "<main>chart</main>",
+      initialHeight: 320,
+    });
+    expect(passive.success).toBe(true);
+
+    const outOfRangeHeight = uiCardHtmlPayloadSchema.safeParse({
+      kind: "html",
+      title: "Too tall",
+      interactionMode: "blocking",
+      html: "<main>form</main>",
+      initialHeight: UI_CARD_HTML_MAX_HEIGHT + 1,
+    });
+    expect(outOfRangeHeight.success).toBe(false);
+
+    const oversizedHtml = uiCardHtmlPayloadSchema.safeParse({
+      kind: "html",
+      title: "Too big",
+      interactionMode: "passive",
+      html: "a".repeat(UI_CARD_MAX_HTML_BYTES + 1),
+    });
+    expect(oversizedHtml.success).toBe(false);
+
+    const submitParams = uiCardsSubmitParamsSchema.parse({
+      cardId: "card-html-1",
+      submission: {
+        kind: "html",
+        value: { threshold: 0.75, enabled: true },
+        summary: "Threshold set to 0.75",
+        submittedState: { sliderPos: 75, toggle: true },
+      },
+    });
+    expect(submitParams.submission).toEqual({
+      kind: "html",
+      value: { threshold: 0.75, enabled: true },
+      summary: "Threshold set to 0.75",
+      submittedState: { sliderPos: 75, toggle: true },
+    });
+  });
+
+  it("stays forward-compatible with extra fields while rejecting path-traversal IDs and mismatched kinds", () => {
+    const withFutureField = uiCardRecordSchema.safeParse({
+      ...makeDecideCard(),
+      futureFlag: "v2-compatible",
+    });
+    expect(withFutureField.success).toBe(true);
+
+    const mismatchedKind = uiCardRecordSchema.safeParse({
+      ...makeDecideCard(),
+      kind: "html",
+    });
+    expect(mismatchedKind.success).toBe(false);
+
+    for (const badId of ["../etc/passwd", "a/b", "a\\b", "..", ".", "", "has space"]) {
+      expect(uiCardIdSchema.safeParse(badId).success).toBe(false);
+      expect(uiCardAssetIdSchema.safeParse(badId).success).toBe(false);
+    }
+    expect(uiCardIdSchema.safeParse("card_01.v1-ok").success).toBe(true);
+    expect(uiCardAssetIdSchema.safeParse("asset_01.png").success).toBe(true);
+  });
+
+  it("keeps groupMessageSchema backward- and forward-compatible with optional uiCardId", () => {
+    const baseMessage = {
+      roomId: ROOM_ID,
+      seq: 1,
+      messageId: "msg-1",
+      senderType: "agent",
+      content: "Please choose an option",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: NOW,
+    };
+
+    const withoutCard = groupMessageSchema.parse(baseMessage);
+    expect(withoutCard.uiCardId).toBeUndefined();
+
+    const withCard = groupMessageSchema.parse({
+      ...baseMessage,
+      uiCardId: "card_group-1",
+    });
+    expect(withCard.uiCardId).toBe("card_group-1");
+  });
+
+  it("parses ui-cards-changed client channel events", () => {
+    const cursor = {
+      epoch: "22222222-2222-4222-8222-222222222222",
+      sequence: 42,
+    };
+    const threadEvent = clientChannelEventSchema.parse({
+      type: "ui-cards-changed",
+      cursor,
+      cardId: "card-1",
+      threadId: "thread-1",
+    });
+    expect(threadEvent).toEqual({
+      type: "ui-cards-changed",
+      cursor,
+      cardId: "card-1",
+      threadId: "thread-1",
+    });
+
+    const roomEvent = clientChannelEventSchema.parse({
+      type: "ui-cards-changed",
+      cursor,
+      cardId: "card-2",
+      roomId: ROOM_ID,
+    });
+    expect(roomEvent.type).toBe("ui-cards-changed");
+  });
+
+  it("summarizes card submissions, dismissals, expirations, and pending state as a single line", () => {
+    const pending = makeDecideCard();
+    expect(summarizeUiCardSubmission(pending)).toBe("Pick header layout");
+
+    const decided = makeDecideCard({
+      status: "submitted",
+      submittedAt: NOW,
+      submission: {
+        kind: "decide",
+        selectedOptionId: "opt-b",
+        note: "Keep spacing\ntight",
+      },
+    });
+    expect(summarizeUiCardSubmission(decided)).toBe("Split Breadcrumb — Keep spacing tight");
+
+    const htmlSubmitted = uiCardRecordSchema.parse({
+      cardId: "card-html-2",
+      scope: { kind: "thread", threadId: THREAD_ID },
+      kind: "html",
+      interactionMode: "blocking",
+      status: "submitted",
+      payload: {
+        kind: "html",
+        title: "Tune weights",
+        interactionMode: "blocking",
+        html: "<div />",
+      },
+      submission: {
+        kind: "html",
+        value: { alpha: 0.4 },
+        summary: "Alpha 0.4\nBeta 0.6",
+        submittedState: { alpha: 0.4 },
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+      submittedAt: NOW,
+    });
+    expect(summarizeUiCardSubmission(htmlSubmitted)).toBe("Alpha 0.4 Beta 0.6");
+
+    const dismissed = makeDecideCard({
+      status: "dismissed",
+      dismissedReason: "Need a third option",
+      dismissedAt: NOW,
+    });
+    expect(summarizeUiCardSubmission(dismissed)).toBe("Dismissed: Need a third option");
+
+    const expired = makeDecideCard({
+      status: "expired",
+      expiredReason: "withdrawn",
+      expiredAt: NOW,
+    });
+    expect(summarizeUiCardSubmission(expired)).toBe("Expired (withdrawn)");
+  });
+});

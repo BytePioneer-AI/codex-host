@@ -918,7 +918,6 @@ export function ChatView({
         return (
           <ChatNodeSeat
             nodeKey={row.nodeKey}
-            virtualized
             {...(row.groupPart === undefined ? {} : { groupPart: row.groupPart })}
             actionsReveal={
               (row.nodeKind === "user" || row.nodeKind === "steering") && !row.isLatestUserInput

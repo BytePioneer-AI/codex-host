@@ -242,12 +242,22 @@ export function DecisionCardBody({
     };
   }, []);
 
-  // Auto-grow optional note textarea up to 3 lines.
+  // Auto-grow optional note textarea up to 3 lines while keeping empty single-line compact.
   useEffect(() => {
     const el = noteRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(84, Math.max(36, el.scrollHeight))}px`;
+    if (note.length === 0) {
+      el.style.height = "";
+      return;
+    }
+    el.style.height = "0px";
+    const styles = window.getComputedStyle(el);
+    const borderY =
+      (Number.parseFloat(styles.borderTopWidth) || 0) +
+      (Number.parseFloat(styles.borderBottomWidth) || 0);
+    const minHeight = Number.parseFloat(styles.minHeight) || 36;
+    const maxHeight = Number.parseFloat(styles.maxHeight) || 88;
+    el.style.height = `${Math.min(maxHeight, Math.max(minHeight, Math.ceil(el.scrollHeight + borderY)))}px`;
   }, [note]);
 
   const selectedOption = useMemo<UiCardDecideOption | undefined>(

@@ -187,18 +187,14 @@ function buildBridgeScript(options: {
   }
 
   function measureHeight() {
-    var docEl = document.documentElement;
     var body = document.body;
-    if (!docEl && !body) return 0;
-    var h = 0;
-    if (body) {
-      h = Math.max(body.scrollHeight || 0, body.offsetHeight || 0);
-      var rect = body.getBoundingClientRect ? body.getBoundingClientRect() : null;
-      if (rect && rect.height > h) h = Math.ceil(rect.height);
-    }
-    if (docEl && docEl.scrollHeight > h && !cfg.fillContainer) {
-      h = Math.max(h, docEl.scrollHeight);
-    }
+    if (!body) return 0;
+    var rect = body.getBoundingClientRect ? body.getBoundingClientRect() : null;
+    var h = Math.max(
+      body.scrollHeight || 0,
+      body.offsetHeight || 0,
+      rect ? Math.ceil(rect.height) : 0
+    );
     return Math.ceil(h);
   }
 
@@ -345,7 +341,6 @@ function buildBridgeScript(options: {
     if (typeof ResizeObserver === "function") {
       var ro = new ResizeObserver(function () { emitHeight(false); });
       if (document.body) ro.observe(document.body);
-      if (document.documentElement) ro.observe(document.documentElement);
     }
     window.addEventListener("load", function () {
       if (cfg.readonly) restoreReadonlyDom();
@@ -378,7 +373,7 @@ function buildSandboxedSrcDoc(options: {
     `:root{${varsCss}}`,
     `*,*::before,*::after{box-sizing:border-box;}`,
     `html{color-scheme:${options.initialTheme.colorScheme};background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);margin:0;padding:0;font-family:var(--dsw-font-family);overflow-x:hidden;overflow-y:${options.fillContainer ? "auto" : "hidden"};}`,
-    `body{margin:0;padding:0;background:transparent;color:inherit;font-family:inherit;overflow-x:hidden;overflow-y:${options.fillContainer ? "auto" : "hidden"};}`,
+    `body{display:flow-root;margin:0;padding:0;background:transparent;color:inherit;font-family:inherit;overflow-x:hidden;overflow-y:${options.fillContainer ? "auto" : "hidden"};}`,
     `html[data-codexhost-readonly="true"] button,html[data-codexhost-readonly="true"] input,html[data-codexhost-readonly="true"] textarea,html[data-codexhost-readonly="true"] select{cursor:default;}`,
     `</style>`,
     buildBridgeScript({

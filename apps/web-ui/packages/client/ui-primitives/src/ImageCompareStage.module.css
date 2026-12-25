@@ -208,7 +208,6 @@
 .swipeTrack {
   position: relative;
   width: 100%;
-  min-height: 200px;
   max-height: 360px;
   overflow: hidden;
   cursor: ew-resize;
@@ -228,7 +227,6 @@
   position: relative;
   z-index: 1;
   width: 100%;
-  min-height: 200px;
 }
 
 .swipeLayerTop {
@@ -499,8 +497,7 @@
 .sideMedia {
   position: relative;
   flex: 1 1 auto;
-  min-height: 180px;
-  max-height: 300px;
+  max-height: 260px;
   overflow: hidden;
   cursor: pointer;
 }

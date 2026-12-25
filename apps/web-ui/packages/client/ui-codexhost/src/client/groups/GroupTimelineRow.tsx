@@ -852,7 +852,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           data-selection-seq={String(msg.seq)}
           onClick={onAnswerClick}
         >
-          {(msg.content.trim().length > 0 || !msg.uiCardId) && (
+          {(!msg.uiCardId || msg.uiCardId.length === 0) && msg.content.trim().length > 0 && (
             <AgentMessageMarkdown
               content={msg.content}
               roomId={msg.roomId}
@@ -886,7 +886,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               roomId={msg.roomId}
               hostId={senderHostId ?? roomHostId}
               recipientName={displayName}
-              className={msg.content.trim().length > 0 ? css.groupUiCardSpaced : css.groupUiCard}
+              className={css.groupUiCard}
             />
           )}
           {draftStore !== undefined && (

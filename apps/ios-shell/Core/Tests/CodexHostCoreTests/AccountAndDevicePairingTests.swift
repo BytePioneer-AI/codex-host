@@ -468,4 +468,185 @@ struct AccountAndDevicePairingTests {
         let remaining = await client.currentCredentials()
         #expect(remaining == nil)
     }
+
+    @Test func mergesLiveRelayOnlineHostsAndCompletes1RTTRelayPairing() async throws {
+        final class RelayAndDirectoryTransport: AccountHTTPTransport, @unchecked Sendable {
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = request.url!
+                if url.host == "account.chost.dev", url.path == "/v1/devices" {
+                    let body = """
+                    {
+                      "devices": [
+                        {
+                          "deviceId": "desk_mac_1",
+                          "name": "Stale Mac",
+                          "platform": "darwin",
+                          "relayHostId": "abcdefghijklmnopqrstuvwx23",
+                          "shareable": true,
+                          "shareFingerprint": "old_fp",
+                          "reachability": "global",
+                          "online": false,
+                          "lastSeenAt": 1760000000000
+                        }
+                      ]
+                    }
+                    """
+                    return (
+                        Data(body.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                if url.host == "ws.chost.dev", url.path == "/v2/account/hosts" {
+                    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer relay_jwt_ok")
+                    let body = """
+                    {
+                      "hosts": [
+                        {
+                          "hostId": "abcdefghijklmnopqrstuvwx23",
+                          "deviceId": "desk_mac_1",
+                          "name": "Studio Mac",
+                          "platform": "darwin",
+                          "appVersion": "0.58.0",
+                          "primaryRelayUrl": "https://ws.chost.dev",
+                          "shareFingerprint": "live_fp_1234",
+                          "shareable": true,
+                          "supportsAccountPair": true,
+                          "online": true,
+                          "connectedAt": 1766700000000
+                        }
+                      ]
+                    }
+                    """
+                    return (
+                        Data(body.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                if url.host == "ws.chost.dev", url.path == "/v2/account/pair/abcdefghijklmnopqrstuvwx23" {
+                    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer relay_jwt_ok")
+                    let body = """
+                    {
+                      "ok": true,
+                      "toDeviceId": "desk_mac_1",
+                      "toPublicKey": "resp_pub_key",
+                      "bToACiphertext": "encrypted_b2a"
+                    }
+                    """
+                    return (
+                        Data(body.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                return (
+                    Data(),
+                    HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                )
+            }
+        }
+
+        let creds = AccountCredentials(
+            accessToken: "acc_1",
+            refreshToken: "ref_1",
+            relayToken: "relay_jwt_ok",
+            user: AccountUser(id: "u1", displayName: "Ada"),
+            mobileDeviceId: "ios_1"
+        )
+        let client = AccountAPIClient(
+            baseURL: "https://account.chost.dev",
+            relayBaseURL: "https://ws.chost.dev",
+            transport: RelayAndDirectoryTransport(),
+            initialCredentials: creds
+        )
+
+        let devices = try await client.fetchDevices()
+        #expect(devices.count == 1)
+        #expect(devices[0].online == true)
+        #expect(devices[0].name == "Studio Mac")
+        #expect(devices[0].supportsAccountPair == true)
+        #expect(devices[0].relayUrl == "https://ws.chost.dev")
+
+        let pairRes = await client.sendRelayPairRequest(
+            relayBaseURL: devices[0].relayUrl,
+            hostId: devices[0].relayHostId ?? "",
+            requestId: "rpair_test_1",
+            fromDeviceId: "ios_1",
+            fromName: "iPhone",
+            initiatorPubKey: "init_pub_key"
+        )
+        guard case .response(let payload) = pairRes else {
+            Issue.record("Expected 1-RTT relay pair response")
+            return
+        }
+        #expect(payload.toDeviceId == "desk_mac_1")
+        #expect(payload.toPublicKey == "resp_pub_key")
+        #expect(payload.bToACiphertext == "encrypted_b2a")
+    }
+
+    @Test func rejectsPlaintextHTTPRelayURLAndAutoFetchesMissingRelayToken() async throws {
+        final class RecordingTransport: AccountHTTPTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            var seenURLs: [String] = []
+            var seenRelayAuths: [String?] = []
+
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = request.url!
+                lock.withLock {
+                    seenURLs.append(url.absoluteString)
+                }
+                if url.path == "/v1/relay-token" {
+                    let body = #"{"relayToken":"fetched_ios_relay_jwt"}"#
+                    return (
+                        Data(body.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                if url.host == "ws.chost.dev", url.path == "/v2/account/hosts" {
+                    lock.withLock {
+                        seenRelayAuths.append(request.value(forHTTPHeaderField: "Authorization"))
+                    }
+                    return (
+                        Data(#"{"hosts":[]}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                return (
+                    Data(),
+                    HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                )
+            }
+        }
+
+        let transport = RecordingTransport()
+        let legacyCreds = AccountCredentials(
+            accessToken: "acc_legacy",
+            refreshToken: "ref_legacy",
+            relayToken: nil,
+            user: AccountUser(id: "u1", displayName: "Ada"),
+            mobileDeviceId: "ios_1"
+        )
+        let client = AccountAPIClient(
+            baseURL: "https://account.chost.dev",
+            relayBaseURL: "https://ws.chost.dev",
+            transport: transport,
+            initialCredentials: legacyCreds
+        )
+
+        // Plaintext HTTP relay URLs must be rejected before fetching a token or sending Authorization.
+        let blockedPair = await client.sendRelayPairRequest(
+            relayBaseURL: "http://relay.example.com",
+            hostId: "abcdefghijklmnopqrstuvwx23",
+            requestId: "rpair_http_block",
+            fromDeviceId: "ios_1",
+            fromName: "iPhone",
+            initiatorPubKey: "pub"
+        )
+        #expect(blockedPair == .unavailable)
+        #expect(transport.seenURLs.isEmpty)
+
+        // Legacy session without relayToken auto-fetches /v1/relay-token before calling HTTPS relay.
+        let hosts = await client.fetchRelayOnlineHosts()
+        #expect(hosts?.isEmpty == true)
+        #expect(transport.seenURLs.contains("https://account.chost.dev/v1/relay-token"))
+        #expect(transport.seenRelayAuths == ["Bearer fetched_ios_relay_jwt"])
+    }
 }

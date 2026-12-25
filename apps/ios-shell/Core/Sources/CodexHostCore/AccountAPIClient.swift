@@ -40,8 +40,15 @@ public enum AccountAPIError: Error, Equatable, Sendable {
     case networkError(String)
 }
 
+public enum RelayAccountPairAttemptResult: Equatable, Sendable {
+    case response(RelayAccountPairResponse)
+    case rejected(String?)
+    case unavailable
+}
+
 public actor AccountAPIClient {
     private let baseURL: String
+    private let relayBaseURL: String
     private let transport: AccountHTTPTransport
     private let onCredentialsUpdated: (@Sendable (AccountCredentials) -> Void)?
     private let onSessionExpired: (@Sendable () -> Void)?
@@ -52,12 +59,14 @@ public actor AccountAPIClient {
 
     public init(
         baseURL: String = AccountServiceConstants.defaultBaseURL,
+        relayBaseURL: String = AccountServiceConstants.defaultRelayBaseURL,
         transport: AccountHTTPTransport = URLSessionAccountTransport(),
         initialCredentials: AccountCredentials? = nil,
         onCredentialsUpdated: (@Sendable (AccountCredentials) -> Void)? = nil,
         onSessionExpired: (@Sendable () -> Void)? = nil
     ) {
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        self.relayBaseURL = relayBaseURL.hasSuffix("/") ? String(relayBaseURL.dropLast()) : relayBaseURL
         self.transport = transport
         self.credentials = initialCredentials
         self.onCredentialsUpdated = onCredentialsUpdated
@@ -137,10 +146,197 @@ public actor AccountAPIClient {
 
     // MARK: - Authorized Device & Pairing Endpoints
 
+    public func ensureRelayToken(forceRefresh: Bool = false) async -> String? {
+        guard let current = credentials else { return nil }
+        if !forceRefresh,
+           let existing = current.relayToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return existing
+        }
+        let startEpoch = sessionEpoch
+        do {
+            let data = try await sendAuthorized(method: "POST", path: "/v1/relay-token")
+            let decoded = try decode(RelayTokenResponse.self, from: data)
+            let token = decoded.relayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { return current.relayToken }
+            if sessionEpoch == startEpoch, let latest = credentials {
+                let updated = AccountCredentials(
+                    accessToken: latest.accessToken,
+                    refreshToken: latest.refreshToken,
+                    relayToken: token,
+                    user: latest.user,
+                    mobileDeviceId: latest.mobileDeviceId
+                )
+                credentials = updated
+                onCredentialsUpdated?(updated)
+            }
+            return token
+        } catch {
+            return current.relayToken
+        }
+    }
+
+    public func fetchRelayOnlineHosts() async -> [RelayOnlineHost]? {
+        guard let (data, response) = await sendRelayRequest(
+            relayOrigin: relayBaseURL,
+            method: "GET",
+            path: "/v2/account/hosts",
+            encodedBody: nil
+        ) else {
+            return nil
+        }
+        guard (200..<300).contains(response.statusCode),
+              let decoded = try? JSONDecoder().decode(RelayAccountHostsResponse.self, from: data) else {
+            return nil
+        }
+        return decoded.hosts
+    }
+
     public func fetchDevices() async throws -> [AccountDevice] {
-        let data = try await sendAuthorized(method: "GET", path: "/v1/devices")
-        let decoded = try decode(AccountDevicesResponse.self, from: data)
-        return decoded.devices
+        async let relayHostsTask = fetchRelayOnlineHosts()
+        let directoryResult: Result<[AccountDevice], Error>
+        do {
+            let data = try await sendAuthorized(method: "GET", path: "/v1/devices")
+            let decoded = try decode(AccountDevicesResponse.self, from: data)
+            directoryResult = .success(decoded.devices)
+        } catch {
+            directoryResult = .failure(error)
+        }
+        let relayHosts = await relayHostsTask
+
+        switch directoryResult {
+        case .success(let devices):
+            return AccountDeviceRelayMerger.merge(
+                directoryDevices: devices,
+                relayHosts: relayHosts,
+                defaultRelayBaseURL: relayBaseURL
+            )
+        case .failure(let error):
+            if let apiError = error as? AccountAPIError,
+               apiError == .sessionExpired || apiError == .notSignedIn {
+                throw apiError
+            }
+            if let relayHosts {
+                return AccountDeviceRelayMerger.merge(
+                    directoryDevices: [],
+                    relayHosts: relayHosts,
+                    defaultRelayBaseURL: relayBaseURL
+                )
+            }
+            throw error
+        }
+    }
+
+    public func sendRelayPairRequest(
+        relayBaseURL overrideRelayURL: String?,
+        hostId: String,
+        requestId: String,
+        fromDeviceId: String,
+        fromName: String,
+        initiatorPubKey: String
+    ) async -> RelayAccountPairAttemptResult {
+        struct Payload: Encodable {
+            let requestId: String
+            let fromDeviceId: String
+            let fromName: String
+            let fromPlatform: String
+            let fromPublicKey: String
+        }
+        let targetRelay = (overrideRelayURL?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? relayBaseURL
+        let cleanHostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanHostId.isEmpty,
+              let encodedBody = try? JSONEncoder().encode(
+                  Payload(
+                      requestId: requestId,
+                      fromDeviceId: fromDeviceId,
+                      fromName: fromName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          ? "iPhone"
+                          : fromName.trimmingCharacters(in: .whitespacesAndNewlines),
+                      fromPlatform: AccountServiceConstants.clientKind,
+                      fromPublicKey: initiatorPubKey
+                  )
+              ) else {
+            return .unavailable
+        }
+
+        guard let (data, response) = await sendRelayRequest(
+            relayOrigin: targetRelay,
+            method: "POST",
+            path: "/v2/account/pair/\(encodePathSegment(cleanHostId))",
+            encodedBody: encodedBody
+        ) else {
+            return .unavailable
+        }
+
+        let decoded = try? JSONDecoder().decode(RelayAccountPairResponse.self, from: data)
+        if response.statusCode == 403,
+           let code = decoded?.code,
+           code == "rejected" || code == "suppressed" {
+            return .rejected(decoded?.error)
+        }
+        guard (200..<300).contains(response.statusCode),
+              let decoded,
+              decoded.ok,
+              let toPub = decoded.toPublicKey, !toPub.isEmpty,
+              let cipher = decoded.bToACiphertext, !cipher.isEmpty else {
+            return .unavailable
+        }
+        return .response(decoded)
+    }
+
+    private func isAllowedRelayBaseURL(_ rawURL: String) -> Bool {
+        guard let components = URLComponents(string: rawURL),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host, !host.isEmpty else {
+            return false
+        }
+        return scheme == "https"
+    }
+
+    private func sendRelayRequest(
+        relayOrigin: String,
+        method: String,
+        path: String,
+        encodedBody: Data?
+    ) async -> (Data, HTTPURLResponse)? {
+        let normalizedOrigin = relayOrigin.hasSuffix("/") ? String(relayOrigin.dropLast()) : relayOrigin
+        guard isAllowedRelayBaseURL(normalizedOrigin) else {
+            return nil
+        }
+        var initialToken = credentials?.relayToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if initialToken.isEmpty {
+            initialToken = (await ensureRelayToken())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        guard !initialToken.isEmpty else {
+            return nil
+        }
+        func perform(token: String) async -> (Data, HTTPURLResponse)? {
+            guard let url = URL(string: "\(normalizedOrigin)\(path)") else { return nil }
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.httpShouldHandleCookies = false
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let encodedBody {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = encodedBody
+            }
+            return try? await transport.send(request)
+        }
+
+        guard let first = await perform(token: initialToken) else {
+            return nil
+        }
+        if first.1.statusCode != 401 {
+            return first
+        }
+        guard let refreshed = await ensureRelayToken(forceRefresh: true),
+              refreshed != initialToken else {
+            return first
+        }
+        return await perform(token: refreshed)
     }
 
     public func createPairRequest(
@@ -281,6 +477,7 @@ public actor AccountAPIClient {
 
         let startEpoch = sessionEpoch
         let refreshToken = current.refreshToken
+        let fallbackRelayToken = current.relayToken
         let fallbackUser = current.user
         let mobileDeviceId = current.mobileDeviceId
         let transport = self.transport
@@ -321,6 +518,7 @@ public actor AccountAPIClient {
             return AccountCredentials(
                 accessToken: decoded.accessToken,
                 refreshToken: decoded.refreshToken,
+                relayToken: decoded.relayToken ?? fallbackRelayToken,
                 user: decoded.user ?? fallbackUser,
                 mobileDeviceId: mobileDeviceId
             )

@@ -73,6 +73,28 @@ describe("sidebar-browser-cli", () => {
       timeoutMs: 15000,
     });
 
+    const openedAuto = await parseSidebarBrowserCommand({
+      command: "open",
+      arguments: ["http://localhost:3000", "--viewport", "auto"],
+    });
+    expect(openedAuto).toEqual({
+      command: "open",
+      params: {
+        url: "http://localhost:3000",
+        viewportMode: "auto",
+      },
+      format: "compact",
+    });
+
+    const openedAutoUpper = await parseSidebarBrowserCommand({
+      command: "open",
+      arguments: ["http://localhost:3000", "--viewport", "AUTO"],
+    });
+    expect(openedAutoUpper.params).toEqual({
+      url: "http://localhost:3000",
+      viewportMode: "auto",
+    });
+
     const snap = await parseSidebarBrowserCommand({
       command: "snapshot",
       arguments: ["--tab", "collab:1", "-i", "--full", "--max-depth", "8"],
@@ -90,6 +112,7 @@ describe("sidebar-browser-cli", () => {
         "--steps",
         JSON.stringify([
           { action: "fill", ref: "e1", value: "hello" },
+          { action: "check", selector: ".toggle", force: true },
           { action: "click", ref: "e2" },
         ]),
         "--stop-on-http-error",

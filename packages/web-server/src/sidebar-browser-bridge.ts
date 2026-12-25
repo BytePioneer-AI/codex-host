@@ -4,7 +4,7 @@
  */
 
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import {
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   SIDEBAR_BROWSER_BRIDGE_VERSION,
+  TURN_NOTIFICATION_METHOD,
   sidebarBrowserBridgeRequestSchema,
   type SidebarBrowserBridgeDescriptor,
   type SidebarBrowserBridgeResponse,
@@ -21,6 +22,8 @@ import {
   SIDEBAR_BROWSER_COLLAB_LIST_METHOD,
   SIDEBAR_BROWSER_CONTROL_METHOD,
 } from "@codexhost/shared-contracts/sidebar-browser";
+
+import type { ChHostClient } from "./ch-host-client.ts";
 
 import {
   serveSidebarBrowserForward,
@@ -94,6 +97,26 @@ async function readBridgeBody(
     chunks.push(buf);
   }
   return Buffer.concat(chunks, total).toString("utf8");
+}
+
+async function removeOwnedDescriptor(
+  descriptorPath: string,
+  expectedInstanceId: string,
+): Promise<void> {
+  try {
+    const raw = await readFile(descriptorPath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      (parsed as { instanceId?: unknown }).instanceId !== expectedInstanceId
+    ) {
+      return;
+    }
+  } catch {
+    return;
+  }
+  await rm(descriptorPath, { force: true });
 }
 
 export async function startSidebarBrowserBridge(
@@ -221,7 +244,7 @@ export async function startSidebarBrowserBridge(
           server.close(() => resolveClose());
           server.closeAllConnections();
         });
-        await rm(descriptorPath, { force: true });
+        await removeOwnedDescriptor(descriptorPath, descriptor.instanceId);
         await closed;
       })());
     },
@@ -275,6 +298,37 @@ export function registerSidebarBrowserCollabRpc(
   });
 }
 
+export type SidebarBrowserRealtimeSource = Pick<NonNullable<ChHostClient["realtime"]>, "subscribe">;
+
+const THREAD_SETTLED_METHODS = new Set([
+  "turn/completed",
+  "thread/closed",
+  "thread/deleted",
+  "thread/archived",
+]);
+
+/** Subscribe to Host realtime events so thinking-hold tabs settle immediately when a turn ends. */
+export function subscribeSidebarBrowserTurnSettlement(
+  realtime: SidebarBrowserRealtimeSource | undefined,
+  browser: SidebarBrowser,
+): () => void {
+  if (realtime === undefined) return () => undefined;
+  return realtime.subscribe((event) => {
+    if (event.type === "group-turn-notification") {
+      browser.notifyThreadTurnSettled(event.threadId);
+      return;
+    }
+    if (event.type !== "changed") return;
+    if (
+      THREAD_SETTLED_METHODS.has(event.method) ||
+      (event.method === TURN_NOTIFICATION_METHOD && event.completedTurn !== undefined) ||
+      event.completedTurn !== undefined
+    ) {
+      browser.notifyThreadTurnSettled(event.threadId);
+    }
+  });
+}
+
 export interface SidebarBrowserStackOptions {
   readonly profileDirectory: string;
   readonly dataDirectory: string;
@@ -285,6 +339,12 @@ export interface SidebarBrowserStackOptions {
   readonly forwardClient: PeerPortForwardClient;
   readonly getPeerClient: (hostId: string) => PeerPortForwardEndpoint | undefined;
   readonly resolveDraftHostId?: (id: string) => string | undefined;
+  /** Defer publishing `sidebar-browser-bridge.json` until `startBridge()` is explicitly called. */
+  readonly deferBridgeStart?: boolean | undefined;
+  /** Optional Host realtime stream used to settle thinking holds when a thread turn finishes. */
+  readonly realtime?: SidebarBrowserRealtimeSource | undefined;
+  /** Optional thinking hold duration override for deterministic tests. */
+  readonly thinkingHoldMs?: number | undefined;
 }
 
 export interface SidebarBrowserStack {
@@ -292,6 +352,7 @@ export interface SidebarBrowserStack {
   readonly controller: SidebarBrowserCollabController;
   readonly bridge: SidebarBrowserBridge | undefined;
   readonly bridgePort: number | undefined;
+  startBridge(): Promise<number | undefined>;
   serveForward?(
     request: IncomingMessage,
     response: ServerResponse,
@@ -312,6 +373,10 @@ export function createSidebarBrowserMainStack(
     readonly data: ConstructorParameters<typeof SidebarBrowserDirect>[0];
     readonly connections: ConstructorParameters<typeof SidebarBrowserDirect>[1];
   },
+  extra?: {
+    readonly deferBridgeStart?: boolean | undefined;
+    readonly realtime?: SidebarBrowserRealtimeSource | undefined;
+  },
 ): Promise<SidebarBrowserStack> {
   const direct = directConfig
     ? new SidebarBrowserDirect(
@@ -330,6 +395,8 @@ export function createSidebarBrowserMainStack(
     getPeerClient: (hostId) => peerManager.client(hostId),
     resolveDraftHostId,
     ...(direct === undefined ? {} : { direct }),
+    ...(extra?.deferBridgeStart === undefined ? {} : { deferBridgeStart: extra.deferBridgeStart }),
+    ...(extra?.realtime === undefined ? {} : { realtime: extra.realtime }),
   });
 }
 
@@ -341,6 +408,7 @@ export async function createSidebarBrowserStack(
     profileDirectory: options.profileDirectory,
     artifactsDirectory: join(options.dataDirectory, "browser-artifacts"),
     ...(options.direct === undefined ? {} : { direct: options.direct }),
+    ...(options.thinkingHoldMs === undefined ? {} : { thinkingHoldMs: options.thinkingHoldMs }),
   });
   const controller = new SidebarBrowserCollabController({
     browser,
@@ -353,21 +421,51 @@ export async function createSidebarBrowserStack(
     browser,
     options.createRpcError,
   );
-  const bridge = await startSidebarBrowserBridge({
-    controller,
-    dataDirectory: options.dataDirectory,
-  }).catch((error: unknown) => {
-    console.warn(
-      "[sidebar-browser] bridge unavailable:",
-      error instanceof Error ? error.message : String(error),
-    );
-    return undefined;
-  });
+  const stopTurnSettlement = subscribeSidebarBrowserTurnSettlement(options.realtime, browser);
+
+  let bridge: SidebarBrowserBridge | undefined;
+  let bridgeStart: Promise<number | undefined> | undefined;
+  let closed = false;
+
+  const startBridge = (): Promise<number | undefined> => {
+    if (closed) return Promise.resolve(undefined);
+    if (bridge !== undefined) return Promise.resolve(bridge.port);
+    return (bridgeStart ??= startSidebarBrowserBridge({
+      controller,
+      dataDirectory: options.dataDirectory,
+    })
+      .then(async (started) => {
+        if (closed) {
+          await started.close();
+          return undefined;
+        }
+        bridge = started;
+        return started.port;
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          "[sidebar-browser] bridge unavailable:",
+          error instanceof Error ? error.message : String(error),
+        );
+        bridgeStart = undefined;
+        return undefined;
+      }));
+  };
+
+  if (options.deferBridgeStart !== true) {
+    await startBridge();
+  }
+
   return {
     browser,
     controller,
-    bridge,
-    bridgePort: bridge?.port,
+    get bridge() {
+      return bridge;
+    },
+    get bridgePort() {
+      return bridge?.port;
+    },
+    startBridge,
     serveForward: (request, response, isRelaySocket) =>
       serveSidebarBrowserForward(request, response, {
         resolveDraftHostId: options.resolveDraftHostId ?? (() => undefined),
@@ -376,7 +474,10 @@ export async function createSidebarBrowserStack(
         isRelaySocket,
       }),
     async close(): Promise<void> {
+      closed = true;
+      stopTurnSettlement();
       stopEvents();
+      await bridgeStart?.catch(() => undefined);
       await bridge?.close();
       await browser.close();
     },

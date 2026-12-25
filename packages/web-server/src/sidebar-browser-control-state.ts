@@ -13,7 +13,9 @@ import type {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 export const COLLAB_LEASE_MS = 30 * 60_000;
-const IDLE_BROADCAST_DEBOUNCE_MS = 180;
+export const DEFAULT_THINKING_HOLD_MS = 12_000;
+const THINKING_TRANSITION_DEBOUNCE_MS = 180;
+const THINKING_ACTION_TEXT = "正在思考下一步…";
 
 export class UserTakeoverError extends Error {
   constructor(message = "User took over browser control") {
@@ -54,6 +56,7 @@ export interface TabControlStateInit {
   readonly boundAgentLabel?: string;
   readonly originHostId?: string;
   readonly now: () => number;
+  readonly thinkingHoldMs?: number;
   readonly onBroadcast: (state: SidebarBrowserControlState) => void;
   readonly onCollabChange: () => void;
   readonly onActionSeq?: (seq: number) => void;
@@ -68,6 +71,16 @@ interface ActiveAgentRun {
   actionKind: SidebarBrowserActionKind;
   targetRect?: SidebarBrowserTargetRect | undefined;
   actionSeq: number;
+  readonly startedAt: number;
+}
+
+interface ThinkingHoldState {
+  readonly threadId: string;
+  readonly agentLabel: string;
+  actionText: string;
+  actionKind: SidebarBrowserActionKind;
+  targetRect?: SidebarBrowserTargetRect | undefined;
+  readonly actionSeq: number;
   readonly startedAt: number;
 }
 
@@ -101,16 +114,20 @@ export class SidebarBrowserTabControlState {
   private actionSeqValue = 0;
   private needsFreshSnapshotValue = false;
   private activeRun: ActiveAgentRun | undefined;
+  private thinkingHold: ThinkingHoldState | undefined;
   private takeoverInfo: TakeoverDetails | undefined;
   private readonly pendingQueue: Array<{
     resolve: () => void;
     reject: (error: Error) => void;
   }> = [];
-  private idleBroadcastTimer: ReturnType<typeof setTimeout> | undefined;
+  private thinkingTransitionTimer: ReturnType<typeof setTimeout> | undefined;
+  private thinkingHoldTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly thinkingHoldMs: number;
 
   constructor(private readonly init: TabControlStateInit) {
     const now = init.now();
     this.updatedAtValue = now;
+    this.thinkingHoldMs = Math.max(0, init.thinkingHoldMs ?? DEFAULT_THINKING_HOLD_MS);
     this.collabTabFlag = init.collabTab === true;
     this.createdByAgentFlag = init.createdByAgent === true;
     this.boundThreadIdValue = init.boundThreadId;
@@ -140,7 +157,7 @@ export class SidebarBrowserTabControlState {
   }
 
   get isDrivingForTakeover(): boolean {
-    return this.controlModeValue === "agent_driving" || this.idleBroadcastTimer !== undefined;
+    return this.controlModeValue === "agent_driving" || this.thinkingHold !== undefined;
   }
 
   metadata(pageInstanceId: string | undefined): CollabTabMetadata {
@@ -233,7 +250,7 @@ export class SidebarBrowserTabControlState {
     title: string,
   ): SidebarBrowserCollabTabSummary {
     const displayUrl = this.displayUrl(fallbackUrl);
-    const actionText = this.activeRun?.actionText;
+    const actionText = this.activeRun?.actionText ?? this.thinkingHold?.actionText;
     return {
       tabKey: this.init.tabKey,
       pageInstanceId: pageInstanceId ?? "",
@@ -252,21 +269,20 @@ export class SidebarBrowserTabControlState {
   }
 
   currentState(fallbackUrl: string | undefined): SidebarBrowserControlState {
-    if (this.controlModeValue === "agent_driving" && this.activeRun !== undefined) {
+    const driving = this.activeRun ?? this.thinkingHold;
+    if (this.controlModeValue === "agent_driving" && driving !== undefined) {
       return {
         type: "control-state",
         mode: "agent_driving",
         revision: this.controlRevision,
         collabTab: this.collabTabFlag,
-        threadId: this.activeRun.threadId,
-        agentLabel: this.activeRun.agentLabel,
-        actionText: this.activeRun.actionText,
-        actionKind: this.activeRun.actionKind,
-        ...(this.activeRun.targetRect === undefined
-          ? {}
-          : { targetRect: this.activeRun.targetRect }),
-        actionSeq: this.activeRun.actionSeq,
-        startedAt: this.activeRun.startedAt,
+        threadId: driving.threadId,
+        agentLabel: driving.agentLabel,
+        actionText: driving.actionText,
+        actionKind: driving.actionKind,
+        ...(driving.targetRect === undefined ? {} : { targetRect: driving.targetRect }),
+        actionSeq: driving.actionSeq,
+        startedAt: driving.startedAt,
       };
     }
     if (this.controlModeValue === "user_control") {
@@ -343,8 +359,8 @@ export class SidebarBrowserTabControlState {
       throw new UserTakeoverError("User is currently in control");
     }
 
-    clearTimeout(this.idleBroadcastTimer);
-    this.idleBroadcastTimer = undefined;
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
 
     const controller = new AbortController();
     const onExternalAbort = () => {
@@ -407,19 +423,85 @@ export class SidebarBrowserTabControlState {
           return;
         }
         if (this.controlModeValue === "agent_driving") {
-          this.controlModeValue = "idle";
           this.touchLease();
-          clearTimeout(this.idleBroadcastTimer);
-          this.idleBroadcastTimer = setTimeout(() => {
-            this.idleBroadcastTimer = undefined;
-            if (this.controlModeValue === "idle" && this.activeRun === undefined) {
-              this.broadcast(getFallbackUrl());
+          this.clearThinkingTimers();
+          if (this.thinkingHoldMs <= 0) {
+            this.thinkingHold = undefined;
+            this.controlModeValue = "idle";
+            this.broadcast(getFallbackUrl());
+            return;
+          }
+          const hold: ThinkingHoldState = {
+            threadId: run.threadId,
+            agentLabel: run.agentLabel,
+            actionText: run.actionText,
+            actionKind: run.actionKind,
+            ...(run.targetRect === undefined ? {} : { targetRect: run.targetRect }),
+            actionSeq: run.actionSeq,
+            startedAt: run.startedAt,
+          };
+          this.thinkingHold = hold;
+          const transitionMs =
+            this.thinkingHoldMs >= THINKING_TRANSITION_DEBOUNCE_MS * 3
+              ? THINKING_TRANSITION_DEBOUNCE_MS
+              : Math.min(
+                  THINKING_TRANSITION_DEBOUNCE_MS,
+                  Math.max(10, Math.floor(this.thinkingHoldMs / 4)),
+                );
+          this.thinkingTransitionTimer = setTimeout(() => {
+            this.thinkingTransitionTimer = undefined;
+            if (
+              this.controlModeValue !== "agent_driving" ||
+              this.activeRun !== undefined ||
+              this.thinkingHold !== hold
+            ) {
+              return;
             }
-          }, IDLE_BROADCAST_DEBOUNCE_MS);
-          this.idleBroadcastTimer.unref();
+            hold.actionKind = "wait";
+            hold.actionText = THINKING_ACTION_TEXT;
+            hold.targetRect = undefined;
+            this.broadcast(getFallbackUrl());
+          }, transitionMs);
+          this.thinkingTransitionTimer.unref();
+          this.thinkingHoldTimer = setTimeout(() => {
+            this.thinkingHoldTimer = undefined;
+            if (
+              this.controlModeValue !== "agent_driving" ||
+              this.activeRun !== undefined ||
+              this.thinkingHold !== hold
+            ) {
+              return;
+            }
+            this.clearThinkingTimers();
+            this.thinkingHold = undefined;
+            this.controlModeValue = "idle";
+            this.touchLease();
+            this.broadcast(getFallbackUrl());
+          }, this.thinkingHoldMs);
+          this.thinkingHoldTimer.unref();
         }
       },
     };
+  }
+
+  /** Immediately end the inter-command thinking hold when the bound thread turn settles. */
+  settleThinkingHold(threadId: string, fallbackUrl: string | undefined): boolean {
+    if (
+      this.activeRun !== undefined ||
+      this.controlModeValue !== "agent_driving" ||
+      this.thinkingHold === undefined
+    ) {
+      return false;
+    }
+    if (this.thinkingHold.threadId !== threadId && this.boundThreadIdValue !== threadId) {
+      return false;
+    }
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
+    this.controlModeValue = "idle";
+    this.touchLease();
+    this.broadcast(fallbackUrl);
+    return true;
   }
 
   /**
@@ -430,12 +512,15 @@ export class SidebarBrowserTabControlState {
     reason: SidebarBrowserTakeoverReason,
     fallbackUrl: string | undefined,
   ): SidebarBrowserControlState {
-    clearTimeout(this.idleBroadcastTimer);
-    this.idleBroadcastTimer = undefined;
+    this.clearThinkingTimers();
+    const previousHold = this.thinkingHold;
+    this.thinkingHold = undefined;
 
     this.controlEpochValue += 1;
-    const previousThreadId = this.activeRun?.threadId ?? this.boundThreadIdValue;
-    const previousAgentLabel = this.activeRun?.agentLabel ?? this.boundAgentLabelValue;
+    const previousThreadId =
+      this.activeRun?.threadId ?? previousHold?.threadId ?? this.boundThreadIdValue;
+    const previousAgentLabel =
+      this.activeRun?.agentLabel ?? previousHold?.agentLabel ?? this.boundAgentLabelValue;
     const now = this.init.now();
     this.controlModeValue = "user_control";
     this.collabTabFlag = true;
@@ -463,8 +548,8 @@ export class SidebarBrowserTabControlState {
   }
 
   handback(fallbackUrl: string | undefined): SidebarBrowserControlState {
-    clearTimeout(this.idleBroadcastTimer);
-    this.idleBroadcastTimer = undefined;
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
     this.controlModeValue = "idle";
     this.needsFreshSnapshotValue = true;
     this.takeoverInfo = undefined;
@@ -473,8 +558,8 @@ export class SidebarBrowserTabControlState {
   }
 
   abortAll(reason: Error): void {
-    clearTimeout(this.idleBroadcastTimer);
-    this.idleBroadcastTimer = undefined;
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
     const active = this.activeRun;
     this.activeRun = undefined;
     if (active && !active.controller.signal.aborted) {
@@ -483,6 +568,13 @@ export class SidebarBrowserTabControlState {
     for (const waiter of this.pendingQueue.splice(0, this.pendingQueue.length)) {
       waiter.reject(reason);
     }
+  }
+
+  private clearThinkingTimers(): void {
+    clearTimeout(this.thinkingTransitionTimer);
+    this.thinkingTransitionTimer = undefined;
+    clearTimeout(this.thinkingHoldTimer);
+    this.thinkingHoldTimer = undefined;
   }
 
   private broadcast(fallbackUrl: string | undefined): SidebarBrowserControlState {

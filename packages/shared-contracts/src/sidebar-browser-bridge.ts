@@ -38,6 +38,10 @@ export const SIDEBAR_BROWSER_DEVICE_PRESETS = ["desktop", "phone"] as const;
 export const sidebarBrowserDevicePresetSchema = z.enum(SIDEBAR_BROWSER_DEVICE_PRESETS);
 export type SidebarBrowserDevicePreset = z.infer<typeof sidebarBrowserDevicePresetSchema>;
 
+export const SIDEBAR_BROWSER_VIEWPORT_MODES = ["auto", "fixed"] as const;
+export const sidebarBrowserViewportModeSchema = z.enum(SIDEBAR_BROWSER_VIEWPORT_MODES);
+export type SidebarBrowserViewportMode = z.infer<typeof sidebarBrowserViewportModeSchema>;
+
 export const sidebarBrowserViewportSchema = z.strictObject({
   width: z.number().int().min(1).max(4096),
   height: z.number().int().min(1).max(4096),
@@ -124,6 +128,7 @@ export const sidebarBrowserActionStepSchema = z.union([
       ...stepLocatorFields,
       ...stepCommonFields,
       checked: z.boolean().optional(),
+      force: z.boolean().optional(),
     })
     .refine(hasStepTarget, targetedStepRefinement),
   z.strictObject({
@@ -264,6 +269,7 @@ export const sidebarBrowserOpenParamsSchema = z.strictObject({
   tabKey: z.string().min(1).max(256).optional(),
   newTab: z.boolean().optional(),
   viewport: sidebarBrowserViewportSchema.optional(),
+  viewportMode: sidebarBrowserViewportModeSchema.optional(),
   device: sidebarBrowserDevicePresetSchema.optional(),
   settleMs: z.number().int().min(0).max(30_000).optional(),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),

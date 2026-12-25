@@ -50,7 +50,7 @@ const BROWSER_FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set(["--steps", "--co
 const BROWSER_COMMAND_HELP: Readonly<Record<SidebarBrowserBridgeCommand, string>> = {
   tabs: `usage: codexhost browser tabs [--format compact|json]
 List active collaborative sidebar browser tabs and attachable streamed tabs.`,
-  open: `usage: codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
+  open: `usage: codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
 Open or reuse a collaborative sidebar browser tab, navigate to <url>, and return initial snapshot + error observations.`,
   snapshot: `usage: codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
 Capture the current page accessibility snapshot (default: interactive and modal-scoped).`,
@@ -72,7 +72,7 @@ Read the tab's controlMode (idle|agent_driving|user_control), snapshot revision,
 
 export const SIDEBAR_BROWSER_HELP = `usage:
   codexhost browser tabs [--format compact|json]
-  codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
+  codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
   codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
   codexhost browser run [--tab <key>] (--steps '<json>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--stop-on-http-error] [--format compact|json]
   codexhost browser console [--tab <key>] [--level error|warn|all] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
@@ -248,7 +248,7 @@ function parseIntOption(
 function parseViewportOption(raw: string): { width: number; height: number } {
   const match = /^(\d+)x(\d+)$/iu.exec(raw.trim());
   if (!match) {
-    throw invalidArg("--viewport must use <WxH>, e.g. 1280x800");
+    throw invalidArg("--viewport must use <WxH> (e.g. 1280x800) or auto");
   }
   const parsed = sidebarBrowserViewportSchema.safeParse({
     width: Number(match[1]),
@@ -391,7 +391,11 @@ export async function parseSidebarBrowserCommand(input: {
       }
       const newTab = parseBooleanSwitch(parsed, "--new");
       const rawViewport = parsed.options.get("--viewport");
-      const viewport = rawViewport !== undefined ? parseViewportOption(rawViewport) : undefined;
+      const isAutoViewport =
+        rawViewport !== undefined && rawViewport.trim().toLowerCase() === "auto";
+      const viewport =
+        rawViewport !== undefined && !isAutoViewport ? parseViewportOption(rawViewport) : undefined;
+      const viewportMode = isAutoViewport ? ("auto" as const) : undefined;
       const rawDevice = parsed.options.get("--device");
       const device =
         rawDevice !== undefined
@@ -404,6 +408,7 @@ export async function parseSidebarBrowserCommand(input: {
         ...(tabKey !== undefined ? { tabKey } : {}),
         ...(newTab !== undefined ? { newTab } : {}),
         ...(viewport !== undefined ? { viewport } : {}),
+        ...(viewportMode !== undefined ? { viewportMode } : {}),
         ...(device !== undefined ? { device } : {}),
         ...(settleMs !== undefined ? { settleMs } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),

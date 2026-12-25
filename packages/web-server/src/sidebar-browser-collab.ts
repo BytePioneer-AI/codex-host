@@ -39,6 +39,10 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 import type { PeerPortForwardClient, PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
+import {
+  executeTolerantCheck,
+  tryHandleHiddenCheckableClick,
+} from "./sidebar-browser-checkable.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
 import { classifyRemotePeerUrl, executeInBrowserSandbox } from "./sidebar-browser-sandbox.ts";
 import {
@@ -53,7 +57,6 @@ const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 const DEFAULT_RUN_CODE_TIMEOUT_MS = 15_000;
 const BOUNDING_BOX_PROBE_MS = 400;
-const CHECKABLE_PROBE_MS = 500;
 
 export class SidebarBrowserCollabError extends Error {
   constructor(
@@ -406,13 +409,12 @@ export class SidebarBrowserCollabController {
 
       const { page, pageInstanceId } = await raceWithSignal(tab.ensurePage(), session.signal);
       this.assertSessionActive(tab, session, pageInstanceId);
-      if (params.viewport !== undefined || params.device !== undefined) {
-        await tab.applyAgentViewport({
-          ...(params.viewport === undefined ? {} : { viewport: params.viewport }),
-          ...(params.device === undefined ? {} : { device: params.device }),
-        });
-        this.assertSessionActive(tab, session, pageInstanceId);
-      }
+      await tab.applyAgentViewport({
+        ...(params.viewport === undefined ? {} : { viewport: params.viewport }),
+        ...(params.viewportMode === undefined ? {} : { viewportMode: params.viewportMode }),
+        ...(params.device === undefined ? {} : { device: params.device }),
+      });
+      this.assertSessionActive(tab, session, pageInstanceId);
 
       const diagnostics = tab.diagnostics;
       diagnostics?.beginOpenNavigation();
@@ -478,6 +480,7 @@ export class SidebarBrowserCollabController {
         title: await page.title().catch(() => tab.currentTitle()),
         forwardScope: resolvedUrl.forwardScope,
         device: tab.devicePreset,
+        viewportMode: tab.viewportMode,
         viewport: { width: viewport.width, height: viewport.height },
         observation: observation as unknown as JsonValue,
       });
@@ -502,32 +505,55 @@ export class SidebarBrowserCollabController {
     }
     const params = parsed.data;
     const { tab, page, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
-    tab.touchLease();
-    await tab.refreshState();
-    const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
-    const snap = await captureSidebarBrowserSnapshot({
-      page,
-      displayUrl,
-      artifactsDirectory: tab.artifactsDirectory,
-      previous: tab.lastSnapshot,
-      interactive: params.interactive ?? true,
-      full: params.full ?? false,
-      ...(params.maxDepth === undefined ? {} : { maxDepth: params.maxDepth }),
-      preferDelta: false,
-      ...(externalSignal === undefined ? {} : { signal: externalSignal }),
+    const captureSnapshot = async (signal?: AbortSignal) => {
+      tab.touchLease();
+      await tab.refreshState();
+      const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
+      const snap = await captureSidebarBrowserSnapshot({
+        page,
+        displayUrl,
+        artifactsDirectory: tab.artifactsDirectory,
+        previous: tab.lastSnapshot,
+        interactive: params.interactive ?? true,
+        full: params.full ?? false,
+        ...(params.maxDepth === undefined ? {} : { maxDepth: params.maxDepth }),
+        preferDelta: false,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      tab.lastSnapshot = snap.memory;
+      tab.markFreshSnapshotCaptured();
+      return okResponse({
+        tabKey: tab.key,
+        pageInstanceId,
+        rev: snap.rev,
+        ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
+        url: displayUrl,
+        title: await page.title().catch(() => tab.currentTitle()),
+        modalScoped: snap.modalScoped,
+        snapshot: snap.snapshot as unknown as JsonValue,
+      });
+    };
+
+    if (tab.controlMode === "user_control") {
+      return await captureSnapshot(externalSignal);
+    }
+
+    const session = await tab.beginAgentRun({
+      threadId: req.callerThreadId,
+      agentLabel: req.agentLabel ?? "Agent",
+      ...(externalSignal === undefined ? {} : { externalSignal }),
     });
-    tab.lastSnapshot = snap.memory;
-    tab.markFreshSnapshotCaptured();
-    return okResponse({
-      tabKey: tab.key,
-      pageInstanceId,
-      rev: snap.rev,
-      ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
-      url: displayUrl,
-      title: await page.title().catch(() => tab.currentTitle()),
-      modalScoped: snap.modalScoped,
-      snapshot: snap.snapshot as unknown as JsonValue,
-    });
+    try {
+      session.reportAction("snapshot", "Inspecting page");
+      this.assertSessionActive(tab, session, pageInstanceId);
+      const response = await captureSnapshot(session.signal);
+      this.assertSessionActive(tab, session, pageInstanceId);
+      return response;
+    } catch (error) {
+      return this.mapRunError(error, tab, session.epoch, 0, 1);
+    } finally {
+      session.finish();
+    }
   }
 
   private async handleRun(
@@ -679,46 +705,40 @@ export class SidebarBrowserCollabController {
     const label = step.label ?? describeStep(step);
     this.assertSessionActive(tab, session, pageInstanceId);
 
-    if (step.action === "click" || step.action === "check") {
-      const hiddenCheck = locator
-        ? await probeHiddenCheckable(page, locator, Math.min(CHECKABLE_PROBE_MS, timeoutMs))
-        : undefined;
-      this.assertSessionActive(tab, session, pageInstanceId);
-      if (hiddenCheck?.isHiddenCheckable) {
-        if (step.action === "check") {
-          const desired = step.checked !== false;
-          if (hiddenCheck.checked === desired) {
-            const rect = hiddenCheck.labelBox
-              ? toTargetRect(hiddenCheck.labelBox, tab.currentViewport())
-              : undefined;
-            session.reportAction("check", label, rect);
-            return;
-          }
-        }
-        if (hiddenCheck.labelTarget !== undefined) {
-          const rect = hiddenCheck.labelBox
-            ? toTargetRect(hiddenCheck.labelBox, tab.currentViewport())
-            : undefined;
-          session.reportAction(step.action, label, rect);
-          this.assertSessionActive(tab, session, pageInstanceId);
-          const labelLocator =
-            hiddenCheck.labelTarget.kind === "for-id"
-              ? page.locator(`label[for=${JSON.stringify(hiddenCheck.labelTarget.id)}]`).first()
-              : locator!.locator("xpath=ancestor::label[1]");
-          await labelLocator.click({ timeout: timeoutMs, signal });
-          return;
-        }
-        if (step.action === "click" && step.force === true) {
-          session.reportAction("click", label);
-          this.assertSessionActive(tab, session, pageInstanceId);
-          await locator!.click({ force: true, timeout: timeoutMs, signal });
-          return;
-        }
-        throw new SidebarBrowserCollabError(
-          "ACTION_FAILED",
-          `Hidden native <input type="${hiddenCheck.inputType}"> has no visible <label>; click its visible wrapper control or pass force: true.`,
-        );
-      }
+    if (step.action === "check" && locator !== undefined) {
+      await executeTolerantCheck({
+        page,
+        locator,
+        desired: step.checked !== false,
+        force: step.force,
+        label,
+        timeoutMs,
+        signal,
+        toTargetRect: (box) => toTargetRect(box, tab.currentViewport()),
+        reportAction: (text, rect) => {
+          session.reportAction("check", text, rect);
+        },
+        assertActive: () => this.assertSessionActive(tab, session, pageInstanceId),
+      });
+      return;
+    }
+
+    if (step.action === "click" && locator !== undefined) {
+      const handled = await tryHandleHiddenCheckableClick({
+        page,
+        locator,
+        force: step.force,
+        label,
+        timeoutMs,
+        signal,
+        toTargetRect: (box) => toTargetRect(box, tab.currentViewport()),
+        reportAction: (text, rect) => {
+          session.reportAction("click", text, rect);
+        },
+        assertActive: () => this.assertSessionActive(tab, session, pageInstanceId),
+        createActionError: (message) => new SidebarBrowserCollabError("ACTION_FAILED", message),
+      });
+      if (handled) return;
     }
 
     const box = locator ? await probeBoundingBox(locator) : undefined;
@@ -775,13 +795,6 @@ export class SidebarBrowserCollabController {
         return;
       case "select":
         await locator!.selectOption(step.values, { timeout: timeoutMs, signal });
-        return;
-      case "check":
-        if (step.checked === false) {
-          await locator!.uncheck({ timeout: timeoutMs, signal });
-        } else {
-          await locator!.check({ timeout: timeoutMs, signal });
-        }
         return;
       case "scroll": {
         const dx = step.deltaX ?? 0;
@@ -1155,6 +1168,7 @@ export class SidebarBrowserCollabController {
       url: tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url()),
       title: tab.currentTitle(),
       device: tab.devicePreset,
+      viewportMode: tab.viewportMode,
       viewport: { width: viewport.width, height: viewport.height },
       errorCounts: tab.diagnostics?.errorCounts(true) ?? {
         consoleErrors: 0,
@@ -1308,87 +1322,6 @@ function toTargetRect(
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
   };
-}
-
-interface HiddenCheckableProbe {
-  readonly isHiddenCheckable: boolean;
-  readonly inputType?: string;
-  readonly checked?: boolean;
-  readonly labelTarget?: { kind: "for-id"; id: string } | { kind: "ancestor" };
-  readonly labelBox?: { x: number; y: number; width: number; height: number };
-}
-
-async function probeHiddenCheckable(
-  _page: Page,
-  locator: Locator,
-  timeoutMs: number,
-): Promise<HiddenCheckableProbe | undefined> {
-  try {
-    return await locator.evaluate(
-      (element) => {
-        if (!(element instanceof HTMLInputElement)) {
-          return { isHiddenCheckable: false };
-        }
-        const type = element.type.toLowerCase();
-        if (type !== "checkbox" && type !== "radio") {
-          return { isHiddenCheckable: false };
-        }
-        const style = getComputedStyle(element);
-        const rect = element.getBoundingClientRect();
-        const isHidden =
-          style.display === "none" ||
-          style.visibility === "hidden" ||
-          Number.parseFloat(style.opacity) === 0 ||
-          rect.width <= 1 ||
-          rect.height <= 1 ||
-          style.clipPath === "inset(50%)" ||
-          style.clip === "rect(0px, 0px, 0px, 0px)";
-        if (!isHidden) {
-          return { isHiddenCheckable: false };
-        }
-        if (element.id) {
-          const explicit = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
-          if (explicit instanceof HTMLElement) {
-            const st = getComputedStyle(explicit);
-            const r = explicit.getBoundingClientRect();
-            if (
-              st.display !== "none" &&
-              st.visibility !== "hidden" &&
-              r.width > 1 &&
-              r.height > 1
-            ) {
-              return {
-                isHiddenCheckable: true,
-                inputType: type,
-                checked: element.checked,
-                labelTarget: { kind: "for-id" as const, id: element.id },
-                labelBox: { x: r.x, y: r.y, width: r.width, height: r.height },
-              };
-            }
-          }
-        }
-        const ancestor = element.closest("label");
-        if (ancestor instanceof HTMLElement) {
-          const st = getComputedStyle(ancestor);
-          const r = ancestor.getBoundingClientRect();
-          if (st.display !== "none" && st.visibility !== "hidden" && r.width > 1 && r.height > 1) {
-            return {
-              isHiddenCheckable: true,
-              inputType: type,
-              checked: element.checked,
-              labelTarget: { kind: "ancestor" as const },
-              labelBox: { x: r.x, y: r.y, width: r.width, height: r.height },
-            };
-          }
-        }
-        return { isHiddenCheckable: true, inputType: type, checked: element.checked };
-      },
-      undefined,
-      { timeout: timeoutMs },
-    );
-  } catch {
-    return undefined;
-  }
 }
 
 async function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

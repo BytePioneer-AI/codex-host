@@ -49,6 +49,8 @@ export interface SidebarBrowserOptions {
   readonly artifactsDirectory?: string;
   readonly quality?: Partial<SidebarBrowserQuality>;
   readonly direct?: SidebarBrowserDirect;
+  /** Inter-command thinking hold duration in milliseconds before returning to `idle`. */
+  readonly thinkingHoldMs?: number;
   /** Injectable wall-clock provider for deterministic lifecycle tests. */
   readonly now?: () => number;
 }
@@ -140,6 +142,15 @@ export class SidebarBrowser {
     const tab = this.tabs.get(tabKey);
     if (tab === undefined) return undefined;
     return action === "takeover" ? tab.takeover("manual_button") : tab.handback();
+  }
+
+  /** Settle any inter-command thinking hold on tabs bound to a finished/stopped thread turn. */
+  notifyThreadTurnSettled(threadId: string): number {
+    let settled = 0;
+    for (const tab of this.tabs.values()) {
+      if (tab.settleThinkingHold(threadId)) settled += 1;
+    }
+    return settled;
   }
 
   /** Close and remove one tab explicitly. */
@@ -258,6 +269,9 @@ export class SidebarBrowser {
         artifactsDirectory: resolveTabArtifactsDirectory(this.artifactsRoot, key),
         onCollabChange: () => this.emitCollabChanged(),
         getDefaultUserAgent: () => this.userAgent,
+        ...(this.options.thinkingHoldMs === undefined
+          ? {}
+          : { thinkingHoldMs: this.options.thinkingHoldMs }),
         now: this.nowFn,
       },
     );

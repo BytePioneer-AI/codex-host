@@ -177,6 +177,56 @@ function startTestFixtureServer(): Promise<{
       return;
     }
 
+    if (pathname === "/todomvc-toggle") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Todo Toggle Fixture</title><style>
+  .todo-item { position: relative; height: 48px; width: 320px; margin-bottom: 12px; }
+  .toggle {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 40px;
+    height: 40px;
+    opacity: 0;
+    appearance: none;
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .toggle + label {
+    display: block;
+    padding: 12px 12px 12px 48px;
+    background: #f1f5f9;
+  }
+  .covered-wrap { position: relative; height: 48px; width: 320px; }
+  .covered-input {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    width: 24px;
+    height: 24px;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  .covered-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.15);
+    z-index: 2;
+  }
+</style></head><body>
+  <div class="todo-item">
+    <input id="todo-1" class="toggle" type="checkbox" />
+    <label>Buy milk</label>
+  </div>
+  <div class="covered-wrap">
+    <input id="todo-2" class="covered-input" type="checkbox" />
+    <div class="covered-overlay">Overlay</div>
+  </div>
+</body></html>`);
+      return;
+    }
+
     res.writeHead(404).end("not found");
   });
 
@@ -1301,6 +1351,83 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
 
     await controller.execute({
       callerThreadId: "thread-sandbox",
+      command: "close",
+      params: { tabKey },
+    });
+  });
+
+  it("check: tolerates TodoMVC-style hidden and occluded native checkboxes with and without force", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-check-toggle",
+      agentLabel: "QA",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/todomvc-toggle`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+    const page = browser.getTab(tabKey)!.currentPage!;
+
+    // Standard `run check` without `force` succeeds in one step on opacity:0 TodoMVC `.toggle` (no label[for]).
+    const check1 = await controller.execute({
+      callerThreadId: "thread-check-toggle",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [{ action: "check", selector: "#todo-1" }],
+      },
+    });
+    assert.equal(check1.ok, true);
+    assert.equal(
+      await page.evaluate(() => (document.getElementById("todo-1") as HTMLInputElement).checked),
+      true,
+    );
+
+    // Unchecking the same hidden toggle also succeeds in one step.
+    const uncheck1 = await controller.execute({
+      callerThreadId: "thread-check-toggle",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [{ action: "check", selector: "#todo-1", checked: false }],
+      },
+    });
+    assert.equal(uncheck1.ok, true);
+    assert.equal(
+      await page.evaluate(() => (document.getElementById("todo-1") as HTMLInputElement).checked),
+      false,
+    );
+
+    // Occluded native checkbox succeeds both without force (auto-tolerance) and with explicit force: true.
+    const check2Auto = await controller.execute({
+      callerThreadId: "thread-check-toggle",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [{ action: "check", selector: "#todo-2" }],
+      },
+    });
+    assert.equal(check2Auto.ok, true);
+    assert.equal(
+      await page.evaluate(() => (document.getElementById("todo-2") as HTMLInputElement).checked),
+      true,
+    );
+
+    const uncheck2Force = await controller.execute({
+      callerThreadId: "thread-check-toggle",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [{ action: "check", selector: "#todo-2", checked: false, force: true }],
+      },
+    });
+    assert.equal(uncheck2Force.ok, true);
+    assert.equal(
+      await page.evaluate(() => (document.getElementById("todo-2") as HTMLInputElement).checked),
+      false,
+    );
+
+    await controller.execute({
+      callerThreadId: "thread-check-toggle",
       command: "close",
       params: { tabKey },
     });

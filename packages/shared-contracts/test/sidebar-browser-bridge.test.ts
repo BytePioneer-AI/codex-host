@@ -8,6 +8,7 @@ import {
   SIDEBAR_BROWSER_CONTROL_METHOD,
   SIDEBAR_BROWSER_DEVICE_PRESETS,
   SIDEBAR_BROWSER_ERROR_CODES,
+  SIDEBAR_BROWSER_VIEWPORT_MODES,
   clientChannelEventSchema,
   sidebarBrowserActionObservationSchema,
   sidebarBrowserActionStepSchema,
@@ -16,6 +17,7 @@ import {
   sidebarBrowserBridgeResponseSchema,
   sidebarBrowserControlParamsSchema,
   sidebarBrowserControlResultSchema,
+  sidebarBrowserOpenParamsSchema,
 } from "@codexhost/shared-contracts";
 
 describe("sidebar browser bridge and client-channel contracts", () => {
@@ -80,6 +82,7 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       "status",
     ]);
     expect(SIDEBAR_BROWSER_DEVICE_PRESETS).toEqual(["desktop", "phone"]);
+    expect(SIDEBAR_BROWSER_VIEWPORT_MODES).toEqual(["auto", "fixed"]);
     expect(SIDEBAR_BROWSER_ERROR_CODES).toContain("USER_TOOK_OVER");
     expect(SIDEBAR_BROWSER_ERROR_CODES).toContain("STALE_AFTER_HANDOFF");
 
@@ -106,8 +109,24 @@ describe("sidebar browser bridge and client-channel contracts", () => {
         role: "checkbox",
         name: "Accept terms",
         checked: true,
+        force: true,
       }),
-    ).toMatchObject({ action: "check", checked: true });
+    ).toMatchObject({ action: "check", checked: true, force: true });
+    expect(
+      sidebarBrowserOpenParamsSchema.parse({
+        url: "http://localhost:3000",
+        viewportMode: "auto",
+      }),
+    ).toEqual({
+      url: "http://localhost:3000",
+      viewportMode: "auto",
+    });
+    expect(
+      sidebarBrowserOpenParamsSchema.safeParse({
+        url: "http://localhost:3000",
+        viewportMode: "stretch",
+      }).success,
+    ).toBe(false);
     expect(
       sidebarBrowserActionStepSchema.parse({
         action: "wait",

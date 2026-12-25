@@ -4,9 +4,11 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const SKILL_VERSION = 1;
+const SKILL_VERSION = 2;
 export const SIDEBAR_BROWSER_SKILL_NAME = "codexhost-browser";
-const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [];
+const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
+  "22517ae95809c0a7bf8bc55418f9fe8e412cbc1c5f72ac7daa479e32dce54f8a",
+];
 
 export const CODEXHOST_BROWSER_SKILL = `---
 name: ${SIDEBAR_BROWSER_SKILL_NAME}
@@ -35,7 +37,7 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 
 1. **Open or attach to a page**:
    - \`browser open <url>\` opens or reuses your bound collaborative tab and brings it into the user's sidebar.
-   - Pass \`--new\` for a fresh tab, \`--viewport 1280x800\` to lock exact desktop dimensions, or \`--device phone\` (\`390x844\`, touch + mobile UA) for mobile verification.
+   - Omit \`--viewport\` for normal interactive work so desktop tabs automatically fill the sidebar height with a readable desktop width. Pass \`--new\` for a fresh tab, \`--viewport 1280x800\` or \`--device phone\` (\`390x844\`, touch + mobile UA) when locking exact dimensions for screenshot verification, and \`--viewport auto\` afterward to restore automatic sidebar height filling.
    - Use \`browser tabs\` to list active collaborative tabs or attach via \`--tab <key>\`.
 2. **Inspect structure first**:
    - \`browser snapshot\` returns an interactive, modal-first accessibility tree with short element refs (\`e1\`, \`f1e2\`, ...).

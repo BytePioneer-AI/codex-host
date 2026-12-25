@@ -11,7 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import type { WebSocket } from "ws";
-import type { SidebarBrowserDevicePreset } from "@codexhost/shared-contracts";
+import type {
+  SidebarBrowserDevicePreset,
+  SidebarBrowserViewportMode,
+} from "@codexhost/shared-contracts";
 import {
   encodeSidebarBrowserFrameHeader,
   parseSidebarBrowserClientMessage,
@@ -66,9 +69,30 @@ const MAX_IN_FLIGHT_BYTES = 512 * 1024;
 const NAVIGATION_TIMEOUT_MS = 30_000;
 const TITLE_POLL_MS = 1000;
 const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
+const COLLAB_AUTO_NARROW_THRESHOLD = 1000;
+const COLLAB_AUTO_MIN_DESKTOP_WIDTH = 1280;
+const COLLAB_AUTO_MIN_HEIGHT = 600;
+const COLLAB_AUTO_MAX_HEIGHT = 2400;
+const DEFAULT_COLLAB_DESKTOP_VIEWPORT: Viewport = { width: 1280, height: 800 };
 const PHONE_DEVICE_VIEWPORT: Viewport = { width: 390, height: 844 };
 const PHONE_DEVICE_USER_AGENT =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+/**
+ * Compute collaborative desktop viewport that fills the sidebar container height without
+ * squashing narrow sidebars into mobile layouts.
+ */
+export function computeCollabAutoViewport(viewerViewport: Viewport): Viewport {
+  const viewerW = Math.max(1, Math.round(viewerViewport.width));
+  const viewerH = Math.max(1, Math.round(viewerViewport.height));
+  const logicalW =
+    viewerW >= COLLAB_AUTO_NARROW_THRESHOLD
+      ? viewerW
+      : Math.max(viewerW, COLLAB_AUTO_MIN_DESKTOP_WIDTH);
+  const rawH = Math.round((logicalW * viewerH) / viewerW);
+  const logicalH = Math.min(COLLAB_AUTO_MAX_HEIGHT, Math.max(COLLAB_AUTO_MIN_HEIGHT, rawH));
+  return { width: logicalW, height: logicalH };
+}
 
 export interface SidebarBrowserTabOptions {
   readonly artifactsDirectory?: string;
@@ -79,6 +103,7 @@ export interface SidebarBrowserTabOptions {
   readonly originHostId?: string;
   readonly onCollabChange?: () => void;
   readonly getDefaultUserAgent?: () => string | undefined;
+  readonly thinkingHoldMs?: number;
   readonly now?: () => number;
 }
 
@@ -114,6 +139,7 @@ export class SidebarBrowserTab {
   private primaryViewer: Viewer | undefined;
   private viewport: Viewport = { width: 1000, height: 800 };
   private viewportOwner: "viewer" | "agent" = "viewer";
+  private viewportModeValue: SidebarBrowserViewportMode = "auto";
   private devicePresetValue: SidebarBrowserDevicePreset = "desktop";
   private touchEmulationActive = false;
   private needsFrameStabilization = false;
@@ -158,6 +184,9 @@ export class SidebarBrowserTab {
   ) {
     this.nowFn = tabOptions.now ?? (() => Date.now());
     this.detachedAt = this.nowFn();
+    if (tabOptions.collabTab === true) {
+      this.viewport = { ...DEFAULT_COLLAB_DESKTOP_VIEWPORT };
+    }
     this.control = new SidebarBrowserTabControlState({
       tabKey: key,
       ...(tabOptions.collabTab === undefined ? {} : { collabTab: tabOptions.collabTab }),
@@ -171,6 +200,9 @@ export class SidebarBrowserTab {
         ? {}
         : { boundAgentLabel: tabOptions.boundAgentLabel }),
       ...(tabOptions.originHostId === undefined ? {} : { originHostId: tabOptions.originHostId }),
+      ...(tabOptions.thinkingHoldMs === undefined
+        ? {}
+        : { thinkingHoldMs: tabOptions.thinkingHoldMs }),
       now: this.nowFn,
       onBroadcast: (state) => {
         for (const viewer of this.viewers) this.send(viewer, state);
@@ -247,6 +279,10 @@ export class SidebarBrowserTab {
 
   get devicePreset(): SidebarBrowserDevicePreset {
     return this.devicePresetValue;
+  }
+
+  get viewportMode(): SidebarBrowserViewportMode {
+    return this.viewportModeValue;
   }
 
   get isCollabTab(): boolean {
@@ -332,28 +368,58 @@ export class SidebarBrowserTab {
     await this.observe();
   }
 
-  /** Configure viewport and device preset for Agent-driven runs or mobile previews. */
+  /** Configure viewport, viewport mode (`auto` / `fixed`), and device preset for Agent-driven runs. */
   async applyAgentViewport(options: {
     viewport?: Viewport;
     device?: SidebarBrowserDevicePreset;
+    viewportMode?: SidebarBrowserViewportMode;
   }): Promise<void> {
     const previousDevice = this.devicePresetValue;
     let nextViewport = this.viewport;
+
     if (options.device === "phone") {
       this.devicePresetValue = "phone";
+      this.viewportModeValue = "fixed";
       this.viewportOwner = "agent";
       nextViewport = options.viewport ?? PHONE_DEVICE_VIEWPORT;
-    } else if (options.device === "desktop") {
+    } else if (options.viewportMode === "auto") {
       this.devicePresetValue = "desktop";
-      if (options.viewport !== undefined) {
-        this.viewportOwner = "agent";
-        nextViewport = options.viewport;
-      } else {
-        this.viewportOwner = "viewer";
-      }
+      this.viewportModeValue = "auto";
+      this.viewportOwner = "viewer";
+      const viewerVp = this.primaryViewer?.viewport ?? this.pickPrimaryViewer()?.viewport;
+      nextViewport = viewerVp
+        ? this.resolveViewerViewport(viewerVp)
+        : DEFAULT_COLLAB_DESKTOP_VIEWPORT;
     } else if (options.viewport !== undefined) {
+      if (options.device === "desktop") this.devicePresetValue = "desktop";
+      this.viewportModeValue = "fixed";
       this.viewportOwner = "agent";
       nextViewport = options.viewport;
+    } else if (options.device === "desktop") {
+      this.devicePresetValue = "desktop";
+      if (options.viewportMode === "fixed") {
+        this.viewportModeValue = "fixed";
+        this.viewportOwner = "agent";
+      } else {
+        this.viewportModeValue = "auto";
+        this.viewportOwner = "viewer";
+        const viewerVp = this.primaryViewer?.viewport ?? this.pickPrimaryViewer()?.viewport;
+        nextViewport = viewerVp
+          ? this.resolveViewerViewport(viewerVp)
+          : DEFAULT_COLLAB_DESKTOP_VIEWPORT;
+      }
+    } else if (options.viewportMode === "fixed") {
+      this.viewportModeValue = "fixed";
+      this.viewportOwner = "agent";
+    } else if (
+      this.isCollabTab &&
+      this.viewportModeValue === "auto" &&
+      this.devicePresetValue === "desktop"
+    ) {
+      const viewerVp = this.primaryViewer?.viewport ?? this.pickPrimaryViewer()?.viewport;
+      if (viewerVp) {
+        nextViewport = this.resolveViewerViewport(viewerVp);
+      }
     }
 
     const width = Math.round(nextViewport.width);
@@ -421,6 +487,10 @@ export class SidebarBrowserTab {
     return this.control.handback(this.state.url);
   }
 
+  settleThinkingHold(threadId: string): boolean {
+    return this.control.settleThinkingHold(threadId, this.state.url);
+  }
+
   private releaseAgentHeldInput(): void {
     const page = this.page;
     if (
@@ -470,14 +540,24 @@ export class SidebarBrowserTab {
     });
     socket.on("close", () => {
       this.viewers.delete(viewer);
-      if (this.primaryViewer === viewer) {
+      const primaryClosed = this.primaryViewer === viewer;
+      if (primaryClosed) {
         this.primaryViewer = this.pickPrimaryViewer();
       }
       viewer.direct?.dispose();
       this.releaseInput(viewer);
       if (this.viewers.size === 0) this.detachedAt = this.nowFn();
-      this.adapt();
-      void this.updateCasting();
+      if (
+        primaryClosed &&
+        this.primaryViewer?.viewport !== undefined &&
+        this.viewportOwner !== "agent" &&
+        this.viewportModeValue !== "fixed"
+      ) {
+        void this.resize(this.resolveViewerViewport(this.primaryViewer.viewport));
+      } else {
+        this.adapt();
+        void this.updateCasting();
+      }
     });
     this.send(viewer, this.state);
     this.send(viewer, this.currentControlState());
@@ -834,18 +914,31 @@ export class SidebarBrowserTab {
     return fallback;
   }
 
+  private resolveViewerViewport(viewerViewport: Viewport): Viewport {
+    if (
+      this.isCollabTab &&
+      this.viewportModeValue === "auto" &&
+      this.devicePresetValue === "desktop"
+    ) {
+      return computeCollabAutoViewport(viewerViewport);
+    }
+    return viewerViewport;
+  }
+
   private async resizeFromViewer(viewer: Viewer, viewport: Viewport): Promise<void> {
     const rounded = { width: Math.round(viewport.width), height: Math.round(viewport.height) };
     viewer.viewport = rounded;
-    if (this.viewportOwner === "agent") return;
-    if (
+    const shouldPromotePrimary =
       this.primaryViewer === undefined ||
       this.primaryViewer === viewer ||
       ((this.primaryViewer.viewport?.width ?? 0) < DESKTOP_VIEWPORT_MIN_WIDTH &&
-        rounded.width >= DESKTOP_VIEWPORT_MIN_WIDTH)
-    ) {
+        rounded.width >= DESKTOP_VIEWPORT_MIN_WIDTH);
+    if (shouldPromotePrimary) {
       this.primaryViewer = viewer;
-      await this.resize(rounded);
+    }
+    if (this.viewportOwner === "agent" || this.viewportModeValue === "fixed") return;
+    if (shouldPromotePrimary) {
+      await this.resize(this.resolveViewerViewport(rounded));
     }
   }
 

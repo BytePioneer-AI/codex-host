@@ -1650,8 +1650,8 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
   peerPortForwardClient,
   (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
   auth ? { data, connections } : undefined,
+  { deferBridgeStart: true, realtime: chHost.realtime },
 );
-sidebarBridgePort = sidebarBrowserStack.bridgePort;
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
   if (!trust.admitsPeer(request)) {
@@ -1857,6 +1857,7 @@ if (bound.fallbackFrom !== undefined) {
 }
 const { port, host } = bound;
 listeningPort = port;
+sidebarBridgePort = await sidebarBrowserStack.startBridge();
 listenHost = host;
 values.host = host;
 accountServices.devicePairing?.start();

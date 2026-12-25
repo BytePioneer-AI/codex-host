@@ -41,7 +41,20 @@ export {
   withFirstTurnUiCardsInjectedText,
 };
 
-export function handleGroupRoomRequestWithUiCards(
+function isDeletedGroupRoomRpcResponse(response: unknown): boolean {
+  if (typeof response !== "object" || response === null || "error" in response) {
+    return false;
+  }
+  const result = (response as { result?: unknown }).result;
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    !Array.isArray(result) &&
+    (result as { deleted?: unknown }).deleted === true
+  );
+}
+
+export async function handleGroupRoomRequestWithUiCards(
   request: JsonRpcRequest,
   groups: GroupRoomRpc,
   uiCards: UiCardsService,
@@ -55,17 +68,15 @@ export function handleGroupRoomRequestWithUiCards(
     typeof (request.params as Record<string, unknown>).roomId === "string"
   ) {
     const roomId = (request.params as Record<string, unknown>).roomId as string;
-    return handleGroupRoomRequest(request, groups).then(async (result) => {
-      if (
-        typeof result === "object" &&
-        result !== null &&
-        "deleted" in result &&
-        (result as { deleted?: unknown }).deleted === true
-      ) {
-        await uiCards.expireForRoom(roomId).catch(diagnose);
-      }
-      return result;
+    const pendingSnapshot = await uiCards.listPendingForRoom(roomId).catch((error) => {
+      diagnose(error);
+      return [];
     });
+    const response = await handleGroupRoomRequest(request, groups);
+    if (isDeletedGroupRoomRpcResponse(response)) {
+      await uiCards.expireForRoom(roomId, pendingSnapshot).catch(diagnose);
+    }
+    return response;
   }
   return handleGroupRoomRequest(request, groups);
 }
@@ -78,9 +89,13 @@ export function wrapGroupCliApiForUiCards(
   return {
     ...api,
     deleteFromCli: async (input, callerThreadId) => {
+      const pendingSnapshot = await uiCards.listPendingForRoom(input.roomId).catch((error) => {
+        diagnose(error);
+        return [];
+      });
       const result = await api.deleteFromCli(input, callerThreadId);
       if (result.deleted === true) {
-        await uiCards.expireForRoom(input.roomId).catch(diagnose);
+        await uiCards.expireForRoom(input.roomId, pendingSnapshot).catch(diagnose);
       }
       return result;
     },

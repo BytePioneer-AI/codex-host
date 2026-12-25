@@ -257,8 +257,8 @@ export const UiCardView = memo(function UiCardView({
   );
 
   const handleHtmlDraftChange = useCallback(
-    (nextState: unknown) => {
-      store.setCardDraft(cardId, { kind: "html", state: nextState });
+    (nextState: unknown, options?: { readonly notify?: boolean }) => {
+      store.setCardDraft(cardId, { kind: "html", state: nextState }, options);
     },
     [cardId, store],
   );

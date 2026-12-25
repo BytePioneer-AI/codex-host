@@ -357,10 +357,12 @@ export class UiCardsStore {
     return this.drafts.get(cardId);
   }
 
-  setCardDraft(cardId: string, draft: UiCardDraft): void {
+  setCardDraft(cardId: string, draft: UiCardDraft, options?: { readonly notify?: boolean }): void {
     if (this.disposed || !cardId) return;
     this.drafts.set(cardId, draft);
-    this.emitDraft(cardId);
+    if (options?.notify !== false) {
+      this.emitDraft(cardId);
+    }
   }
 
   clearCardDraft(cardId: string): void {

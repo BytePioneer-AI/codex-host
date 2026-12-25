@@ -816,6 +816,9 @@ export class UiCardsService {
             `UI card not found: ${parsedId.data}`,
           );
         }
+        if (signal?.aborted) {
+          return { kind: "immediate", result: { status: "pending_async", card } };
+        }
         if (card.status === "submitted" || card.status === "dismissed") {
           if (card.interactionMode === "blocking") {
             const receipt = await this.#store.markUiCardReceiptDelivered(
@@ -829,7 +832,7 @@ export class UiCardsService {
         if (card.status === "expired") {
           return { kind: "immediate", result: { status: "expired", card } };
         }
-        if (card.interactionMode === "passive" || signal?.aborted) {
+        if (card.interactionMode === "passive") {
           return { kind: "immediate", result: { status: "pending_async", card } };
         }
         const promise = new Promise<WaitForUiCardResult>((resolve) => {
@@ -852,7 +855,7 @@ export class UiCardsService {
           }
           const timer = setTimeout(() => {
             void this.#serializeCard(card.cardId, async () => {
-              if (waiter.settled) return;
+              if (waiter.settled || waiter.signal?.aborted) return;
               waiter.settled = true;
               this.#removeWaiter(card.cardId, waiter);
               const latest = (await this.#store.getUiCard(card.cardId)) ?? card;
@@ -883,18 +886,30 @@ export class UiCardsService {
     if (card.status !== "submitted" && card.status !== "dismissed") {
       return card;
     }
-    const activeWaiters = this.#waiters.get(card.cardId);
-    const hasActiveWaiter = Boolean(activeWaiters && activeWaiters.size > 0);
-    if (hasActiveWaiter) {
-      const receipt = await this.#store.markUiCardReceiptDelivered(
-        card.cardId,
-        this.#now().toISOString(),
-      );
-      this.#resolveWaiters(card.cardId, { status: card.status, card: receipt.card });
-      return receipt.card;
-    }
     if (card.receiptDeliveredAt !== undefined) {
+      this.#resolveWaiters(card.cardId, { status: card.status, card });
       return card;
+    }
+    const deliveredAt = this.#now().toISOString();
+    const candidateCard: UiCardRecord = {
+      ...card,
+      receiptDeliveredAt: deliveredAt,
+      updatedAt: deliveredAt,
+    };
+    // Deliver synchronously to live waiters before yielding so an abort cannot leave a
+    // receipt persisted as delivered after the last waiter disappears.
+    const resolvedCount = this.#resolveWaiters(card.cardId, {
+      status: card.status,
+      card: candidateCard,
+    });
+    if (resolvedCount > 0) {
+      try {
+        const receipt = await this.#store.markUiCardReceiptDelivered(card.cardId, deliveredAt);
+        return receipt.card;
+      } catch (error) {
+        this.#options.diagnose?.(error);
+        return candidateCard;
+      }
     }
     const delivered = await this.#deliverAsyncReceipt(card);
     if (!delivered) {
@@ -945,19 +960,22 @@ export class UiCardsService {
     if (set.size === 0) this.#waiters.delete(cardId);
   }
 
-  #resolveWaiters(cardId: UiCardId, result: WaitForUiCardResult): void {
+  #resolveWaiters(cardId: UiCardId, result: WaitForUiCardResult): number {
     const set = this.#waiters.get(cardId);
-    if (!set) return;
+    if (!set) return 0;
     this.#waiters.delete(cardId);
+    let resolved = 0;
     for (const waiter of set) {
-      if (waiter.settled) continue;
-      waiter.settled = true;
       if (waiter.timer) clearTimeout(waiter.timer);
       if (waiter.signal && waiter.onAbort) {
         waiter.signal.removeEventListener("abort", waiter.onAbort);
       }
+      if (waiter.settled || waiter.signal?.aborted) continue;
+      waiter.settled = true;
       waiter.resolve(result);
+      resolved += 1;
     }
+    return resolved;
   }
 
   async expireForThread(
@@ -978,19 +996,40 @@ export class UiCardsService {
     return expired;
   }
 
-  async expireForRoom(roomId: string): Promise<UiCardRecord[]> {
+  async listPendingForRoom(roomId: string): Promise<UiCardRecord[]> {
     const parsedId = groupRoomIdSchema.safeParse(roomId);
     if (!parsedId.success) return [];
-    const expired = await this.#store.expireUiCardsByRoom(
-      parsedId.data,
-      "room_deleted",
-      this.#now().toISOString(),
-    );
-    for (const card of expired) {
+    return this.#store.listUiCards({ roomId: parsedId.data, status: "pending" });
+  }
+
+  async expireForRoom(
+    roomId: string,
+    pendingSnapshot?: readonly UiCardRecord[],
+  ): Promise<UiCardRecord[]> {
+    const parsedId = groupRoomIdSchema.safeParse(roomId);
+    if (!parsedId.success) return [];
+    const timestamp = this.#now().toISOString();
+    const expired = await this.#store.expireUiCardsByRoom(parsedId.data, "room_deleted", timestamp);
+    const seen = new Set(expired.map((card) => card.cardId));
+    const settled: UiCardRecord[] = [...expired];
+    if (pendingSnapshot) {
+      for (const card of pendingSnapshot) {
+        if (seen.has(card.cardId) || card.status !== "pending") continue;
+        seen.add(card.cardId);
+        settled.push({
+          ...card,
+          status: "expired",
+          expiredReason: "room_deleted",
+          expiredAt: timestamp,
+          updatedAt: timestamp,
+        });
+      }
+    }
+    for (const card of settled) {
       this.#resolveWaiters(card.cardId, { status: "expired", card });
       this.#emitChanged({ cardId: card.cardId, roomId: parsedId.data });
     }
-    return expired;
+    return settled;
   }
 
   /** Clear in-memory wait timers on Host shutdown; never marks persisted pending cards expired. */

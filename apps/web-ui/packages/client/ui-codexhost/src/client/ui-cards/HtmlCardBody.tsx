@@ -26,7 +26,8 @@ export interface HtmlCardBodyProps {
   readonly status: UiCardStatus;
   readonly submission?: UiCardHtmlSubmission | undefined;
   readonly draftState?: unknown;
-  readonly onDraftStateChange?: ((state: unknown) => void) | undefined;
+  readonly onDraftStateChange?:
+    ((state: unknown, options?: { readonly notify?: boolean }) => void) | undefined;
   readonly resetKey: number;
   readonly suspendedInStage?: boolean | undefined;
   readonly fillContainer?: boolean | undefined;
@@ -68,9 +69,9 @@ export function HtmlCardBody({
     : activeDraftState;
 
   const handleStateChange = useCallback(
-    (nextState: unknown): void => {
+    (nextState: unknown, options?: { readonly notify?: boolean }): void => {
       localDraftRef.current = { resetKey, state: nextState };
-      onDraftStateChange?.(nextState);
+      onDraftStateChange?.(nextState, options);
     },
     [onDraftStateChange, resetKey],
   );

@@ -82,7 +82,8 @@ export interface SandboxedHtmlFrameProps {
   readonly resetKey?: number | undefined;
   readonly onSubmit?: ((payload: SandboxedHtmlSubmitPayload) => void) | undefined;
   readonly onDismiss?: ((reason?: string) => void) | undefined;
-  readonly onStateChange?: ((state: unknown) => void) | undefined;
+  readonly onStateChange?:
+    ((state: unknown, options?: { readonly notify?: boolean }) => void) | undefined;
   readonly onOverflowChange?: ((overflowing: boolean) => void) | undefined;
   readonly onMeasuredHeight?: ((height: number) => void) | undefined;
   readonly className?: string | undefined;
@@ -177,6 +178,46 @@ function skipLeadingHtmlTrivia(source: string, start: number): number {
     break;
   }
   return cursor;
+}
+
+function findHtmlStartTagEnd(source: string, start: number, tagName: string): number {
+  const prefix = `<${tagName}`;
+  if (
+    start + prefix.length > source.length ||
+    source.slice(start, start + prefix.length).toLowerCase() !== prefix.toLowerCase()
+  ) {
+    return -1;
+  }
+  let cursor = start + prefix.length;
+  const next = source[cursor];
+  if (next !== ">" && (next === undefined || !/\s/u.test(next))) {
+    return -1;
+  }
+  let quote: "'" | '"' | null = null;
+  while (cursor < source.length) {
+    const ch = source[cursor]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      cursor += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cursor += 1;
+      continue;
+    }
+    if (source.startsWith("<!--", cursor)) {
+      const close = source.indexOf("-->", cursor + 4);
+      if (close === -1) return -1;
+      cursor = close + 3;
+      continue;
+    }
+    if (ch === ">") {
+      return cursor + 1;
+    }
+    cursor += 1;
+  }
+  return -1;
 }
 
 function buildBridgeScript(options: {
@@ -394,7 +435,7 @@ function buildBridgeScript(options: {
 </script>`;
 }
 
-function buildSandboxedSrcDoc(options: {
+export function buildSandboxedSrcDoc(options: {
   readonly html: string;
   readonly token: string;
   readonly initialTheme: HostThemeSnapshot;
@@ -428,36 +469,18 @@ function buildSandboxedSrcDoc(options: {
   if (doctypeMatch) {
     cursor = skipLeadingHtmlTrivia(trimmed, cursor + doctypeMatch[0].length);
   }
-  const afterPrologue = trimmed.slice(cursor);
-  const htmlOpen = /^<html(?:\s[^>]*)?>/iu.exec(afterPrologue);
-  if (htmlOpen) {
-    const afterHtmlCursor = skipLeadingHtmlTrivia(trimmed, cursor + htmlOpen[0].length);
-    const afterHtml = trimmed.slice(afterHtmlCursor);
-    if (/^<head(?:\s[^>]*)?>/iu.test(afterHtml)) {
-      return (
-        trimmed.slice(0, afterHtmlCursor) +
-        afterHtml.replace(
-          /^<head((?:\s[^>]*)?)>/iu,
-          (_match, attrs: string) => `<head${attrs}>\n${headInjection}`,
-        )
-      );
+  const htmlOpenEnd = findHtmlStartTagEnd(trimmed, cursor, "html");
+  if (htmlOpenEnd !== -1) {
+    const afterHtmlCursor = skipLeadingHtmlTrivia(trimmed, htmlOpenEnd);
+    const headOpenEnd = findHtmlStartTagEnd(trimmed, afterHtmlCursor, "head");
+    if (headOpenEnd !== -1) {
+      return `${trimmed.slice(0, headOpenEnd)}\n${headInjection}${trimmed.slice(headOpenEnd)}`;
     }
-    return (
-      trimmed.slice(0, cursor) +
-      afterPrologue.replace(
-        /^<html((?:\s[^>]*)?)>/iu,
-        (_match, attrs: string) => `<html${attrs}>\n<head>${headInjection}</head>`,
-      )
-    );
+    return `${trimmed.slice(0, htmlOpenEnd)}\n<head>${headInjection}</head>${trimmed.slice(htmlOpenEnd)}`;
   }
-  if (/^<head(?:\s[^>]*)?>/iu.test(afterPrologue)) {
-    return (
-      trimmed.slice(0, cursor) +
-      afterPrologue.replace(
-        /^<head((?:\s[^>]*)?)>/iu,
-        (_match, attrs: string) => `<head${attrs}>\n${headInjection}`,
-      )
-    );
+  const headOpenEnd = findHtmlStartTagEnd(trimmed, cursor, "head");
+  if (headOpenEnd !== -1) {
+    return `${trimmed.slice(0, headOpenEnd)}\n${headInjection}${trimmed.slice(headOpenEnd)}`;
   }
   return `<!DOCTYPE html>\n<html data-theme="${options.initialTheme.colorScheme}">\n<head>\n${headInjection}\n</head>\n<body>\n${options.html}\n</body>\n</html>`;
 }
@@ -595,6 +618,9 @@ export function SandboxedHtmlFrame({
 
     const scheduleStateChange = (nextState: unknown): void => {
       if (!isStateWithinByteLimit(nextState, MAX_STATE_CHANGE_BYTES)) return;
+      // Persist immediately to the shared draft store without triggering a React re-render so
+      // inline <-> stage switches within the throttle window always mount with the latest state.
+      callbacksRef.current.onStateChange?.(nextState, { notify: false });
       pendingStateRef.current = nextState;
       hasPendingStateRef.current = true;
       if (stateTimerRef.current !== null) return;

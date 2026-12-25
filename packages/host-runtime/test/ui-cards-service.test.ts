@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MappingStore } from "@codexhost/mapping-store";
 import {
+  GROUPS_DELETE_METHOD,
   UI_CARDS_CAPABILITY,
   UI_CARDS_DISMISS_METHOD,
   UI_CARDS_GET_METHOD,
@@ -23,6 +24,13 @@ import {
 
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
+import { DelegationControlError } from "../src/delegation-types.js";
+import type { GroupCliApi } from "../src/group-cli.js";
+import type { GroupRoomRpc } from "../src/group-room-requests.js";
+import {
+  handleGroupRoomRequestWithUiCards,
+  wrapGroupCliApiForUiCards,
+} from "../src/ui-cards-host-bridge.js";
 import { handleUiCardsRequest } from "../src/ui-cards-requests.js";
 import { UiCardsService } from "../src/ui-cards-service.js";
 
@@ -729,6 +737,214 @@ describe("UiCardsService", () => {
       { threadId: "thread-wait-abort", dedupeKey: `ui-card:${card2.cardId}` },
     ]);
     expect(submittedOk.receiptDeliveredAt).toBeDefined();
+
+    service.close();
+    await store.close();
+  });
+
+  it("does not claim terminal receipts for already-aborted waitForCard calls and falls back to async delivery when the last waiter cancels in the submit window", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+
+    let submitGate: (() => void) | undefined;
+    const origSubmit = store.submitUiCard.bind(store);
+    const submitSpy = vi
+      .spyOn(store, "submitUiCard")
+      .mockImplementation(async (cardId, submission, nowIso) => {
+        const result = await origSubmit(cardId, submission, nowIso);
+        if (submitGate) {
+          const release = submitGate;
+          submitGate = undefined;
+          await new Promise<void>((resolve) => {
+            release();
+            setImmediate(resolve);
+          });
+        }
+        return result;
+      });
+    const markSpy = vi.spyOn(store, "markUiCardReceiptDelivered");
+
+    const delivered: Array<{ threadId: string; dedupeKey: string }> = [];
+    const service = new UiCardsService({
+      store,
+      deliverThreadMailbox: async ({ threadId, dedupeKey }) => {
+        delivered.push({ threadId, dedupeKey });
+      },
+    });
+
+    // 1. Aborted waitForCard on a submitted blocking card must not claim receipt.
+    const cardA = await service.createHtmlCard({
+      threadId: "thread-race-1",
+      title: "Already submitted",
+      interactionMode: "blocking",
+      html: "<div>a</div>",
+    });
+    await origSubmit(cardA.cardId, { kind: "html", value: "done" });
+    const aborted = new AbortController();
+    aborted.abort();
+    const abortedResult = await service.waitForCard(cardA.cardId, 30, aborted.signal);
+    expect(abortedResult.status).toBe("pending_async");
+    expect(markSpy).not.toHaveBeenCalled();
+    expect((await service.getCard(cardA.cardId))?.receiptDeliveredAt).toBeUndefined();
+
+    // 2. Last waiter cancels during submit persistence window -> async delivery still fires.
+    const cardB = await service.createHtmlCard({
+      threadId: "thread-race-2",
+      title: "Race card",
+      interactionMode: "blocking",
+      html: "<div>b</div>",
+    });
+    const ac = new AbortController();
+    const waitPromise = service.waitForCard(cardB.cardId, 30, ac.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    submitGate = () => ac.abort();
+    const submitted = await service.submitCard(cardB.cardId, { kind: "html", value: "ok" });
+    expect(await waitPromise).toMatchObject({ status: "pending_async" });
+    expect(delivered).toEqual([
+      { threadId: "thread-race-2", dedupeKey: `ui-card:${cardB.cardId}` },
+    ]);
+    expect(submitted.receiptDeliveredAt).toBeDefined();
+
+    submitSpy.mockRestore();
+    markSpy.mockRestore();
+    service.close();
+    await store.close();
+  });
+
+  it("wakes --wait waiters with expired on successful RPC/CLI room delete despite cascading store deletion, and leaves cards untouched on failed/unauthorized delete", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+
+    const changedEvents: Array<{ cardId?: string; roomId?: string }> = [];
+    const service = new UiCardsService({
+      store,
+      changed: (event) => changedEvents.push(event),
+    });
+
+    const createRoom = async (title: string) => {
+      const roomId = groupRoomIdSchema.parse(randomUUID());
+      const now = new Date().toISOString();
+      await store.saveGroupRoom({
+        roomId,
+        title,
+        defaultCwd: dir,
+        lastSeq: 0,
+        rosterVersion: 1,
+        humanEpoch: 0,
+        relayPaused: false,
+        pinned: false,
+        members: [],
+        createdAt: now,
+        updatedAt: now,
+      });
+      return roomId;
+    };
+
+    const roomRpc = await createRoom("RPC Room");
+    const rpcCard = await service.createHtmlCard({
+      threadId: "thread-rpc-member",
+      roomId: roomRpc,
+      title: "RPC pending card",
+      interactionMode: "blocking",
+      html: "<p>rpc</p>",
+    });
+    const rpcWait = service.waitForCard(rpcCard.cardId, 60);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const diagnose = vi.fn();
+    const failingRpcGroups = {
+      delete: async () => ({ deleted: false }),
+    } as unknown as GroupRoomRpc;
+    const notDeletedResp = await handleGroupRoomRequestWithUiCards(
+      { id: 10, method: GROUPS_DELETE_METHOD, params: { roomId: roomRpc } },
+      failingRpcGroups,
+      service,
+      diagnose,
+    );
+    expect(notDeletedResp).toMatchObject({ id: 10, result: { deleted: false } });
+    expect((await service.getCard(rpcCard.cardId))?.status).toBe("pending");
+
+    const errorRpcGroups = {
+      delete: async () => {
+        throw new DelegationControlError("FORBIDDEN", "Not allowed");
+      },
+    } as unknown as GroupRoomRpc;
+    const errorResp = await handleGroupRoomRequestWithUiCards(
+      { id: 11, method: GROUPS_DELETE_METHOD, params: { roomId: roomRpc } },
+      errorRpcGroups,
+      service,
+      diagnose,
+    );
+    expect(errorResp).toMatchObject({ id: 11, error: { code: -32000 } });
+    expect((await service.getCard(rpcCard.cardId))?.status).toBe("pending");
+
+    changedEvents.length = 0;
+    const okRpcGroups = {
+      delete: async ({ roomId }: { roomId: string }) => ({
+        deleted: await store.deleteGroupRoom(roomId),
+      }),
+    } as unknown as GroupRoomRpc;
+    const okResp = await handleGroupRoomRequestWithUiCards(
+      { id: 12, method: GROUPS_DELETE_METHOD, params: { roomId: roomRpc } },
+      okRpcGroups,
+      service,
+      diagnose,
+    );
+    expect(okResp).toMatchObject({ id: 12, result: { deleted: true } });
+    const rpcWaitResult = await rpcWait;
+    expect(rpcWaitResult.status).toBe("expired");
+    expect(rpcWaitResult.card.expiredReason).toBe("room_deleted");
+    expect(changedEvents).toContainEqual({ cardId: rpcCard.cardId, roomId: roomRpc });
+
+    // CLI delete path: unauthorized throws and preserves card; authorized cascades and wakes waiter.
+    const roomCli = await createRoom("CLI Room");
+    const cliCard = await service.createHtmlCard({
+      threadId: "thread-cli-member",
+      roomId: roomCli,
+      title: "CLI pending card",
+      interactionMode: "blocking",
+      html: "<p>cli</p>",
+    });
+    const cliWait = service.waitForCard(cliCard.cardId, 60);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const cliApi = wrapGroupCliApiForUiCards(
+      {
+        deleteFromCli: async (input, callerThreadId) => {
+          if (callerThreadId !== "owner-thread") {
+            throw new DelegationControlError("FORBIDDEN", "Only owner may delete");
+          }
+          const deleted = await store.deleteGroupRoom(input.roomId);
+          return {
+            roomId: input.roomId,
+            deleted,
+            archivedThreadIds: [],
+            discardedThreadIds: [],
+            skippedThreads: [],
+            failedThreads: [],
+          };
+        },
+      } as unknown as GroupCliApi,
+      service,
+      diagnose,
+    );
+
+    await expect(cliApi.deleteFromCli({ roomId: roomCli }, "other-thread")).rejects.toThrow(
+      /Only owner/u,
+    );
+    expect((await service.getCard(cliCard.cardId))?.status).toBe("pending");
+
+    changedEvents.length = 0;
+    const cliDeleted = await cliApi.deleteFromCli({ roomId: roomCli }, "owner-thread");
+    expect(cliDeleted.deleted).toBe(true);
+    const cliWaitResult = await cliWait;
+    expect(cliWaitResult.status).toBe("expired");
+    expect(cliWaitResult.card.expiredReason).toBe("room_deleted");
+    expect(changedEvents).toContainEqual({ cardId: cliCard.cardId, roomId: roomCli });
+    expect(diagnose).not.toHaveBeenCalled();
 
     service.close();
     await store.close();

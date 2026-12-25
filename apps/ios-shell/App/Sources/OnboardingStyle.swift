@@ -9,8 +9,20 @@ enum OnboardingStyle {
 
     static let accent = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.40, green: 0.89, blue: 0.82, alpha: 1)
-            : UIColor(red: 0.01, green: 0.41, blue: 0.39, alpha: 1)
+            ? UIColor(red: 0.53, green: 0.72, blue: 0.91, alpha: 1)
+            : UIColor(red: 0.15, green: 0.33, blue: 0.50, alpha: 1)
+    })
+
+    static let buttonTop = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.21, green: 0.42, blue: 0.64, alpha: 1)
+            : UIColor(red: 0.16, green: 0.34, blue: 0.52, alpha: 1)
+    })
+
+    static let buttonBottom = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.15, green: 0.32, blue: 0.51, alpha: 1)
+            : UIColor(red: 0.11, green: 0.25, blue: 0.41, alpha: 1)
     })
 }
 
@@ -65,12 +77,11 @@ struct OnboardingButton: View {
             .background {
                 Capsule()
                     .fill(LinearGradient(
-                        colors: [Color(red: 0.04, green: 0.52, blue: 0.48),
-                                 Color(red: 0.01, green: 0.39, blue: 0.40)],
+                        colors: [OnboardingStyle.buttonTop, OnboardingStyle.buttonBottom],
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     ))
-                    .overlay { Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.8) }
-                    .shadow(color: .teal.opacity(0.22), radius: 10, y: 5)
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.26), lineWidth: 0.8) }
+                    .shadow(color: Color(red: 0.13, green: 0.29, blue: 0.47).opacity(0.28), radius: 10, y: 5)
             }
             .contentShape(Capsule())
         }

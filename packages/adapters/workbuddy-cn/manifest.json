@@ -11,13 +11,11 @@
     "commands": [],
     "before": {
       "en": "Download and install the WorkBuddy China desktop app. codexhost uses its bundled CLI, not WorkBuddy AI or the standalone CodeBuddy CLI.",
-      "es": "Descarga e instala la aplicación de escritorio WorkBuddy (edición China). codexhost usa la CLI integrada en la aplicación; no puede sustituirse por WorkBuddy AI ni por CodeBuddy CLI.",
       "zh-CN": "请下载并安装 WorkBuddy 国内版桌面应用。codexhost 使用应用内置 CLI，不能用 WorkBuddy AI 或 CodeBuddy CLI 代替。"
     },
     "downloads": [{ "label": "WorkBuddy CN", "url": "https://www.workbuddy.cn/" }],
     "after": {
       "en": "The bundled CLI may require separate login. Restart codexhost after changing the installation path.",
-      "es": "La CLI integrada puede requerir iniciar sesión por separado. Reinicia codexhost después de cambiar la ruta de instalación.",
       "zh-CN": "内置 CLI 可能需要单独登录。修改安装路径后需重启 codexhost。"
     }
   },

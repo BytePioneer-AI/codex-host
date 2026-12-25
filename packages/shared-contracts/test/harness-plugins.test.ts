@@ -85,11 +85,7 @@ describe("Harness plugin public contracts", () => {
     const presentation = {
       ...manifest,
       links: { website: "https://example.com", installation: "https://example.com/install" },
-      notice: {
-        en: "Requires native protocol validation",
-        es: "Requiere validar el protocolo nativo",
-        "zh-CN": "需校验原生协议",
-      },
+      notice: { en: "Requires native protocol validation", "zh-CN": "需校验原生协议" },
       installation: {
         commands: [{ terminal: "Terminal", command: "native-installer" }],
         before: { en: "Install prerequisites" },

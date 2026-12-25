@@ -34,7 +34,6 @@
     ],
     "after": {
       "en": "After installation, run claude to complete login or setup.",
-      "es": "Después de instalar, ejecuta claude para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 claude，完成登录或配置。"
     }
   }

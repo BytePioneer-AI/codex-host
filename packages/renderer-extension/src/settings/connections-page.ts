@@ -48,7 +48,7 @@ import { createConnectionVersions } from "./connection-versions.js";
 import type { CliInstallationCache } from "./cli-installation-cache.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import { harnessInstallStore } from "./harness-install-store.js";
-import { harnessHasInstallCommands } from "./harness-installation-guides.js";
+import { harnessHasInstallCommands, pluginText } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
 import {
   appendHarnessLaunchControls,
@@ -344,7 +344,7 @@ function inspectorRenderSignature(
   const plugin = item.agentSnapshot?.plugin as
     | (HarnessPluginDescriptor & { icon?: unknown; iconStyle?: unknown; installation?: unknown })
     | undefined;
-  const notice = plugin?.notice ? (plugin.notice[messages.locale] ?? plugin.notice.en) : "";
+  const notice = pluginText(plugin?.notice, messages.locale) ?? "";
   const websiteUrl = plugin?.links?.website ?? plugin?.links?.documentation ?? "";
   const hasLaunchControls =
     hostId === "local" &&
@@ -454,11 +454,11 @@ function renderConnectionInspector(
     error.textContent = item.installError;
     body.append(error);
   }
-  const notice = item.agentSnapshot?.plugin?.notice;
-  const compatibility = notice && document.createElement("p");
+  const notice = pluginText(item.agentSnapshot?.plugin?.notice, messages.locale);
+  const compatibility = notice ? document.createElement("p") : null;
   if (notice && compatibility) {
     compatibility.className = "settings-connection-compatibility";
-    compatibility.textContent = notice[messages.locale] ?? notice.en;
+    compatibility.textContent = notice;
     body.append(compatibility);
   }
 

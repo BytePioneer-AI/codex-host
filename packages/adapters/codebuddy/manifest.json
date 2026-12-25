@@ -15,12 +15,10 @@
     ],
     "before": {
       "en": "Requires Node.js 18 or later (including npm).",
-      "es": "Requiere Node.js 18 o superior (incluye npm).",
       "zh-CN": "需要 Node.js 18 或更高版本（包含 npm）。"
     },
     "after": {
       "en": "After installation, run codebuddy to complete login or setup.",
-      "es": "Después de instalar, ejecuta codebuddy para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 codebuddy，完成登录或配置。"
     }
   },

@@ -19,12 +19,10 @@
     ],
     "before": {
       "en": "On macOS/Linux, install Git first. Linux also needs curl and xz-utils.",
-      "es": "En macOS / Linux, instala Git primero; en Linux también se requieren curl y xz-utils.",
       "zh-CN": "macOS / Linux 请先安装 Git；Linux 还需要 curl 和 xz-utils。"
     },
     "after": {
       "en": "After installation, run hermes or sign in with Google AI Ultra in Accounts & Quotas for a separate monthly Gemini 4 allowance.",
-      "es": "Después de instalar, puedes ejecutar hermes o iniciar sesión con un clic en Google AI Ultra desde «Cuentas y cuotas» para usar la cuota mensual independiente de Gemini 4.",
       "zh-CN": "安装后可运行 hermes，或在「账号与额度」中一键登录 Google AI Ultra 使用独立的月度 Gemini 4 额度。"
     }
   },

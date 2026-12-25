@@ -5454,10 +5454,7 @@ export function installRendererBindingProbe(
     ownerWindow: window,
     readLocale: () => settingsLifecycle.locale,
     readRouting: () => window.__codexhostHostRoutingV1,
-    readActiveThread: () => {
-      const visible = readVisibleExternalComposer();
-      return visible ? { hostId: visible.hostId, threadId: visible.threadId } : null;
-    },
+    readActiveThread: readVisibleExternalComposer,
     onThreadQuestionsUpdated: (hostId, threadId) => {
       const visible = readVisibleExternalComposer();
       if (visible?.hostId === hostId && visible.threadId === threadId) {

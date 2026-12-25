@@ -32,18 +32,15 @@
     ],
     "before": {
       "en": "Install the official DeepSeek Harness desktop app (no Node.js required), or install the standalone CLI with npm (requires Node.js). For a non-default install location, set the app or CLI path in connection settings.",
-      "es": "Puedes instalar la app de escritorio oficial de DeepSeek Harness (no requiere Node.js) o instalar la CLI independiente mediante npm (requiere instalar Node.js primero). Para ubicaciones no predeterminadas, indica la ruta de la app o de la CLI en la configuración de conexión.",
       "zh-CN": "可安装官方 DeepSeek Harness 桌面端（无需 Node.js），也可通过 npm 安装独立 CLI（需先安装 Node.js）。非默认安装位置可在连接设置中填写应用或 CLI 路径。"
     },
     "after": {
       "en": "Check again, then open Web UI to configure your provider (DSH Desktop and Web profiles maintain separate provider configurations). Stop any manually started dsh web first.",
-      "es": "Después de volver a detectar, abre la interfaz web para configurar el proveedor (la configuración del proveedor de la app de escritorio de DSH y la del perfil web son independientes). Si ya iniciaste dsh web manualmente, detenlo primero.",
       "zh-CN": "重新检测后，打开 Web UI 配置 Provider（DSH 桌面端与 Web profile 的 Provider 配置相互独立）。若已手动启动 dsh web，请先停止。"
     }
   },
   "notice": {
     "en": "Minimum version: 0.1.7-rc.1\nLatest verified: 0.3.0-rc.5\nSession format: V4",
-    "es": "Versión mínima: 0.1.7-rc.1\nÚltima verificada: 0.3.0-rc.5\nFormato de sesión: V4",
     "zh-CN": "最低版本：0.1.7-rc.1\n最近验证：0.3.0-rc.5\n会话格式：V4"
   }
 }

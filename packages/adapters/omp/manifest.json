@@ -23,7 +23,6 @@
     ],
     "after": {
       "en": "After installation, run omp to complete login or setup.",
-      "es": "Después de instalar, ejecuta omp para iniciar sesión o completar la configuración.",
       "zh-CN": "安装后运行 omp，完成登录或配置。"
     }
   }

@@ -31,7 +31,6 @@ import {
   mountRendererRailTooltip,
   type RendererRailTooltipPlacement,
 } from "./renderer-rail-tooltip.js";
-import { desktopLabels } from "./desktop-surface-labels.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./settings/release-announcement-dialog.js";
 import {

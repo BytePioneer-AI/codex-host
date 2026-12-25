@@ -880,6 +880,13 @@ describe("Codex multi-account settings page UI", () => {
       });
       expect(onCodexLiveAccountMutated).not.toHaveBeenCalled();
 
+      expect(
+        mounted.content.querySelector('[data-accounts-switch-slot="chatgpt-bob"]')?.textContent,
+      ).toBe(rendererSettingsMessages("zh-CN").harnessAuth.switching);
+      expect(
+        mounted.content.querySelector('[data-accounts-refresh-slot][data-loading="true"]'),
+      ).toBeNull();
+
       // Unmount (abort signal + detach DOM) while switchAccount RPC is still in flight.
       mounted.dispose();
 
@@ -993,6 +1000,9 @@ describe("Codex multi-account settings page UI", () => {
       freeRow!
         .querySelector<HTMLButtonElement>('[data-accounts-refresh-slot="chatgpt-free"]')!
         .click();
+      for (const button of mounted.content.querySelectorAll("[data-accounts-switch-slot]")) {
+        expect(button.textContent).toBe(rendererSettingsMessages("zh-CN").harnessAuth.switchAction);
+      }
       await vi.waitFor(() => {
         expect(harnessAuth).toHaveBeenCalledWith({
           harnessId: CODEX_ID,

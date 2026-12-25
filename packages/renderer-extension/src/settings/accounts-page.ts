@@ -301,7 +301,7 @@ export function createAccountsSettingsPage(
       }
       const probedHarnesses = new Set<HarnessId>();
       const unavailableHarnesses = new Set<HarnessId>();
-      const busyHarnesses = new Set<HarnessId>();
+      const pendingActions = new Map<HarnessId, HarnessAuthParams>();
       const authGenerationByHarness = new Map<HarnessId, number>();
       const authGenerationFor = (harnessId: HarnessId): number =>
         authGenerationByHarness.get(harnessId) ?? 0;
@@ -691,11 +691,11 @@ export function createAccountsSettingsPage(
         params: HarnessAuthParams,
       ): Promise<void> => {
         const activeClient = getClient();
-        if (!activeClient?.harnessAuth || busyHarnesses.has(harnessId) || context.signal.aborted) {
+        if (!activeClient?.harnessAuth || pendingActions.has(harnessId) || context.signal.aborted) {
           return;
         }
         const prevStatus = authByHarness.get(harnessId);
-        busyHarnesses.add(harnessId);
+        pendingActions.set(harnessId, params);
         bumpAuthGeneration(harnessId);
         loadMessage = null;
         loadMessageTone = "error";
@@ -784,7 +784,7 @@ export function createAccountsSettingsPage(
             loadMessageTone = "error";
           }
         } finally {
-          busyHarnesses.delete(harnessId);
+          pendingActions.delete(harnessId);
           if (!context.signal.aborted) render();
         }
       };
@@ -1193,7 +1193,7 @@ export function createAccountsSettingsPage(
         forceBtn.type = "button";
         forceBtn.className = "settings-account-banner-btn settings-account-banner-btn--warn";
         forceBtn.dataset.accountsForceAction = pending.params.action;
-        forceBtn.disabled = busyHarnesses.has(pending.harnessId);
+        forceBtn.disabled = pendingActions.has(pending.harnessId);
         forceBtn.textContent =
           pending.params.action === "logout"
             ? messages.harnessAuth.forceSignOutAction
@@ -1543,7 +1543,7 @@ export function createAccountsSettingsPage(
           nextBodyChildren.push(empty);
         }
 
-        const codexBusy = busyHarnesses.has(CODEX_HARNESS_ID);
+        const codexBusy = pendingActions.has(CODEX_HARNESS_ID);
         const activeCodexSlot = codexAuthStatus?.accounts.find(
           (slot) => slot.active || slot.id === codexAuthStatus.activeAccountId,
         );
@@ -1691,7 +1691,7 @@ export function createAccountsSettingsPage(
             renderCodexAccountGroup(document, messages, {
               totalCount: visibleCodexTotal,
               collapsed: query ? false : codexSlotsCollapsed,
-              busy: codexBusy,
+              pendingAction: pendingActions.get(CODEX_HARNESS_ID),
               notice: codexNotice,
               activeRows: visibleAccounts.map((account) => buildCodexRow(account, true, false)),
               standbyItems: visibleCodexStandbyRows,
@@ -1726,7 +1726,7 @@ export function createAccountsSettingsPage(
               renderCodexAccountGroup(document, messages, {
                 totalCount: 1,
                 collapsed: false,
-                busy: codexBusy,
+                pendingAction: pendingActions.get(CODEX_HARNESS_ID),
                 notice: codexNotice,
                 activeRows: [],
                 standbyItems: [standbyOnly],
@@ -1755,7 +1755,7 @@ export function createAccountsSettingsPage(
                 {
                   display: usageDisplay,
                   hideEmails,
-                  busy: codexBusy,
+                  pendingAction: pendingActions.get(CODEX_HARNESS_ID),
                   isSibling: false,
                   grouped: false,
                   quotaProbePaused: pausedProbes.has(probeKeyForExternalRow(standbyOnly)),
@@ -1791,7 +1791,7 @@ export function createAccountsSettingsPage(
 
         const buildAuthHandlers = (lead: UnifiedExternalAccountRow, singleRow: boolean) => {
           const authStatus = lead.authStatus;
-          const isBusy = busyHarnesses.has(lead.harnessId);
+          const isBusy = pendingActions.has(lead.harnessId);
           if (!authStatus) return {};
           return {
             onRefreshAccount: (accountId: string) => {
@@ -1872,7 +1872,6 @@ export function createAccountsSettingsPage(
 
         for (const chunk of externalChunks) {
           const lead = chunk[0]!;
-          const isBusy = busyHarnesses.has(lead.harnessId);
           const singleRow = chunk.length === 1;
           const authHandlers = buildAuthHandlers(lead, singleRow);
           if (!singleRow) {
@@ -1880,7 +1879,7 @@ export function createAccountsSettingsPage(
               renderExternalAccountGroup(document, chunk, messages, {
                 display: usageDisplay,
                 hideEmails,
-                busy: isBusy,
+                pendingAction: pendingActions.get(lead.harnessId),
                 importActionFor: (item, index) =>
                   index === 0
                     ? credentialImports.button(item.harnessId, item.importLookupLabel)
@@ -1897,7 +1896,7 @@ export function createAccountsSettingsPage(
               renderExternalAccountRow(document, lead, messages, {
                 display: usageDisplay,
                 hideEmails,
-                busy: isBusy,
+                pendingAction: pendingActions.get(lead.harnessId),
                 isSibling: false,
                 quotaProbePaused: pausedProbes.has(leadProbeKey),
                 probeKey: leadProbeKey,

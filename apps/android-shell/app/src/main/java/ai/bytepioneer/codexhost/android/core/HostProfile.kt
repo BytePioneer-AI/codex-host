@@ -34,6 +34,8 @@ internal data class HostProfile(
     val origin: String,
     val lastOpenedAtMillis: Long? = null,
     val relayV2: RelayV2Profile? = null,
+    val accountDeviceId: String? = null,
+    val shareFingerprint: String? = null,
 ) {
     val isRelayV2: Boolean get() = relayV2 != null
 
@@ -130,8 +132,17 @@ internal data class HostProfile(
             } else {
                 winner.profile.name
             }
+            val resolvedAccountDeviceId = winner.profile.accountDeviceId
+                ?: candidates.firstNotNullOfOrNull { it.profile.accountDeviceId }
+            val resolvedShareFingerprint = winner.profile.shareFingerprint
+                ?: candidates.firstNotNullOfOrNull { it.profile.shareFingerprint }
             return StoredHost(
-                winner.profile.copy(name = resolvedName, lastOpenedAtMillis = maxOpened),
+                winner.profile.copy(
+                    name = resolvedName,
+                    lastOpenedAtMillis = maxOpened,
+                    accountDeviceId = resolvedAccountDeviceId,
+                    shareFingerprint = resolvedShareFingerprint,
+                ),
                 winner.token,
             )
         }
@@ -254,10 +265,12 @@ internal class StoredHost(val profile: HostProfile, val token: String?) {
         profile.id == other.profile.id && profile.origin == other.profile.origin &&
             profile.relayV2 == other.profile.relayV2 && token == other.token
 
-    fun serialize(): String = Json.encodeToString(this)
+    fun serialize(): String = StoredHostJson.encodeToString(this)
 
     companion object {
-        fun deserialize(text: String): StoredHost = Json.decodeFromString(text)
+        private val StoredHostJson = Json { ignoreUnknownKeys = true }
+
+        fun deserialize(text: String): StoredHost = StoredHostJson.decodeFromString(text)
     }
 }
 

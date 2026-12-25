@@ -122,6 +122,7 @@ export class UiCardsStore {
   private readonly cards = new Map<string, CardBucket>();
   private readonly scopes = new Map<string, ScopeBucket>();
   private readonly visibility = new Map<string, VisibilityEntry>();
+  private readonly revealHandlers = new Map<string, () => void>();
   private readonly scopeLocators = new Map<string, (cardId: string) => boolean>();
   private readonly offscreenListeners = new Map<string, Set<() => void>>();
   private readonly offscreenSnapshots = new Map<string, readonly OffscreenPendingCard[]>();
@@ -144,6 +145,7 @@ export class UiCardsStore {
     this.cards.clear();
     this.scopes.clear();
     this.visibility.clear();
+    this.revealHandlers.clear();
     this.scopeLocators.clear();
     this.offscreenListeners.clear();
     this.offscreenSnapshots.clear();
@@ -368,6 +370,38 @@ export class UiCardsStore {
         this.recomputeOffscreenPending(scopeKey);
       }
     };
+  }
+
+  registerCardReveal(cardId: string, reveal: () => void): () => void {
+    this.revealHandlers.set(cardId, reveal);
+    return () => {
+      if (this.revealHandlers.get(cardId) === reveal) {
+        this.revealHandlers.delete(cardId);
+      }
+    };
+  }
+
+  /**
+   * Reveal and scroll to a mounted card (expanding if collapsed), or fall back to
+   * a scope-level virtualized locator. Returns `false` when the card is outside the
+   * currently loaded history window so callers can open a fallback wide-stage preview.
+   */
+  revealCard(scopeKey: string, cardId: string): boolean {
+    const reveal = this.revealHandlers.get(cardId);
+    if (reveal) {
+      reveal();
+      return true;
+    }
+    const vis = this.visibility.get(cardId);
+    if (vis && vis.scopeKey === scopeKey) {
+      vis.scrollIntoView();
+      return true;
+    }
+    const locator = this.scopeLocators.get(scopeKey);
+    if (locator) {
+      return locator(cardId);
+    }
+    return false;
   }
 
   registerCardVisibility(

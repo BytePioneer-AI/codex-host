@@ -42,6 +42,8 @@ export interface UiCardViewProps {
   readonly recipientName?: string | undefined;
   readonly fallbackTitle?: string | undefined;
   readonly fallbackSummary?: string | undefined;
+  /** When true (e.g. inside wide-stage preview modal), start expanded and suppress auto-collapse. */
+  readonly forceExpanded?: boolean | undefined;
   readonly t?: UiCardsTranslate | undefined;
   readonly store?: UiCardsStore | undefined;
   readonly className?: string | undefined;
@@ -74,6 +76,7 @@ export const UiCardView = memo(function UiCardView({
   recipientName,
   fallbackTitle,
   fallbackSummary,
+  forceExpanded = false,
   t: providedT,
   store = uiCardsStore,
   className,
@@ -84,12 +87,16 @@ export const UiCardView = memo(function UiCardView({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [collapsed, setCollapsed] = useState<boolean>(() =>
-    card ? shouldCollapseByDefault(card) : false,
+    forceExpanded ? false : card ? shouldCollapseByDefault(card) : false,
   );
   const prevStatusRef = useRef<UiCardRecord["status"] | undefined>(card?.status);
 
   // Auto-collapse when a blocking card transitions into submitted or dismissed.
   useEffect(() => {
+    if (forceExpanded) {
+      setCollapsed(false);
+      return;
+    }
     const nextStatus = card?.status;
     if (nextStatus === undefined) return;
     if (prevStatusRef.current === undefined) {
@@ -105,7 +112,7 @@ export const UiCardView = memo(function UiCardView({
       }
     }
     prevStatusRef.current = nextStatus;
-  }, [card]);
+  }, [card, forceExpanded]);
 
   // Compare mode for `decide` cards.
   const [compareMode, setCompareMode] = useState<UiCardCompareMode>(() =>

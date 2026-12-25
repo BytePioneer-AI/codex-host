@@ -18,7 +18,11 @@ enum WebViewKeyboardAccessory {
         }) else {
             return
         }
-        let baseClass: AnyClass = type(of: contentView)
+        // Read the real isa: `type(of:)` reports the class KVO masks, and replacing a
+        // KVO-installed isa would break the observer.
+        guard let baseClass = object_getClass(contentView), baseClass === type(of: contentView) else {
+            return
+        }
         let baseName = NSStringFromClass(baseClass)
         guard !baseName.hasSuffix(subclassSuffix),
               let subclass = subclass(of: baseClass, named: baseName + subclassSuffix) else {

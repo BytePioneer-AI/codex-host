@@ -1,8 +1,8 @@
 /** Empty-tab sign-in import offer and address-bar single-site sign-in chip. */
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, KeyRound } from "lucide-react";
-import { Button, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { ArrowRight01Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import { Button, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieImportBridge,
   SidebarBrowserCookieOffer,
@@ -162,7 +162,7 @@ export function BrowserEmptySignInOffer({
           variant="outline"
           size="sm"
           className={css.emptyOfferBtn}
-          icon={<KeyRound size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+          icon={<UiIcon icon={Key01Icon} size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
           onClick={() => {
             onOpenModal("imported");
           }}
@@ -200,7 +200,8 @@ export function BrowserEmptySignInOffer({
               {description}
             </span>
           </span>
-          <ChevronRight
+          <UiIcon
+            icon={ArrowRight01Icon}
             size={15}
             strokeWidth={ICON_STROKE}
             className={css.offerArrow}
@@ -217,7 +218,7 @@ export function BrowserEmptySignInOffer({
         variant="outline"
         size="sm"
         className={css.emptyOfferBtn}
-        icon={<KeyRound size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+        icon={<UiIcon icon={Key01Icon} size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
         onClick={() => {
           onOpenModal("wizard");
         }}

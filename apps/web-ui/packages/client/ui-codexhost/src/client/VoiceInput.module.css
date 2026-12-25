@@ -17,6 +17,37 @@
   width: var(--voice-bar-width);
 }
 
+/* Pin the idle microphone next to the submit seat on phone/narrow toolbars
+   while keeping it in normal flow during intrinsic measurement and recording. */
+:global([data-phone-toolbar]:not([data-toolbar-measuring]):not([data-toolbar-activity]))
+  .entry[data-toolbar-fixed="voice"] {
+  position: absolute;
+  inset-block: 2px 6px;
+  right: calc(
+    var(--dsh-composer-edge-inset) + var(--dsh-composer-end-width, 44px) +
+      var(--dsh-composer-edge-gap)
+  );
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--dsh-composer-voice-width, 38px);
+  height: auto;
+}
+
+:global([data-phone-toolbar]) .entry[data-toolbar-fixed="voice"] {
+  --voice-entry-size: var(--dsh-composer-voice-width, 38px);
+}
+
+:global([data-phone-toolbar]) .entry[data-toolbar-fixed="voice"] .icon {
+  width: var(--dsh-composer-voice-width, 38px);
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .icon {
   display: inline-flex;
   flex: none;

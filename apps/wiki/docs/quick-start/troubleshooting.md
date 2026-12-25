@@ -34,6 +34,12 @@ macOS Gatekeeper 默认会拦截未公证的应用包。在终端移除隔离属
 xattr -dr com.apple.quarantine /Applications/codexhost.app
 ```
 
+### macOS 上的 Skill 弹出隐藏输入框时打开了 Codex Desktop
+
+如果只在使用某个本地 Skill 时遇到这个问题，检查它调用的 AppleScript。在 `display dialog` 前执行 `tell application id "com.openai.codex" to activate` 会让 macOS 启动官方客户端或将它切到前台，即使会话开在 CodexHost 独立桌面端。
+
+如果脚本只需显示输入框，移除这条激活命令，保留 `display dialog` 的 `with hidden answer` 选项。将 CodexHost 置于前台，再次触发弹框并直接点「取消」，确认焦点回到原窗口。
+
 ### 输入框右下角找不到某个 Agent
 
 打开「codexhost 设置 → 连接」（或运行 `codexhost console` 查看连接页）。CodexHost 不打包第三方 Agent 本体，需先在本机安装对应的 CLI（如 `claude`、`pi`、`agy`）并完成登录。连接页会直接给出缺失工具的一键安装入口。

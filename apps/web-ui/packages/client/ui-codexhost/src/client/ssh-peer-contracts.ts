@@ -66,6 +66,7 @@ export type RemotePeerTransportKindWithSsh = RemotePeerTransportKind;
 export type RemotePeerSummaryWithSsh = RemotePeerSummary;
 
 export interface RemotePeerListResultWithSsh {
+  localNodeId?: string;
   localHostname?: string;
   localDefaultHostname?: string;
   localCustomName?: string | null;
@@ -554,6 +555,7 @@ export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummary
   copyOptional(result, raw, "supportsPeerPairing", isBoolean, fail);
   copyOptional(result, raw, "supportsSshPeerPairing", isBoolean, fail);
   copyOptional(result, raw, "supportsSelfUpdate", isBoolean, fail);
+  copyOptional(result, raw, "supportsProjectlessWorkspaces", isBoolean, fail);
   copyOptional(result, raw, "supportsRelayV2", isBoolean, fail);
   copyOptional(result, raw, "pairedBack", isBoolean, fail);
   if (raw.linkedPeerIds !== undefined) {
@@ -581,6 +583,9 @@ export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummary
 
 export function parseRemotePeerListResultWithSsh(value: unknown): RemotePeerListResultWithSsh {
   if (!isRecord(value) || !Array.isArray(value.peers)) {
+    throw new TypeError("Invalid remote peer list result");
+  }
+  if (value.localNodeId !== undefined && !isRemotePeerId(value.localNodeId)) {
     throw new TypeError("Invalid remote peer list result");
   }
   if (value.localHostname !== undefined && !isStringWithLength(value.localHostname, 0, 255)) {
@@ -618,6 +623,7 @@ export function parseRemotePeerListResultWithSsh(value: unknown): RemotePeerList
   const peers = value.peers.map((item) => parseRemotePeerSummaryWithSsh(item));
   return {
     peers,
+    ...(value.localNodeId !== undefined ? { localNodeId: value.localNodeId } : {}),
     ...(value.localHostname !== undefined ? { localHostname: value.localHostname } : {}),
     ...(value.localDefaultHostname !== undefined
       ? { localDefaultHostname: value.localDefaultHostname }

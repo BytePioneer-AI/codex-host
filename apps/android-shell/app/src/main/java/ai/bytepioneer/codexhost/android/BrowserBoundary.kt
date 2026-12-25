@@ -2,6 +2,10 @@ package ai.bytepioneer.codexhost.android
 
 import android.content.Context
 import android.webkit.CookieManager
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.webkit.ProfileStore
@@ -26,6 +30,10 @@ internal object BrowserBoundary {
     private const val ACTIVE_HOST_KEY = "single_profile_host_id"
 
     fun supported(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+
+    fun supportsPinnedRelayTransport(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
     fun supportsMultiProfile(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
@@ -53,6 +61,24 @@ internal object BrowserBoundary {
     fun installMobileBridgeShim(view: WebView, origin: Origin): Boolean {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
         WebViewCompat.addDocumentStartJavaScript(view, NativeBridgeScript.MOBILE_SHIM_SCRIPT, setOf(origin.address))
+        return true
+    }
+
+    fun installPinnedRelayWebSocketShim(
+        view: WebView,
+        entryOrigin: Origin,
+        relayUrl: String,
+        pin: String,
+    ): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        val script = runCatching {
+            NativeBridgeScript.pinnedRelayWebSocketShimScript(relayUrl, pin)
+        }.getOrNull() ?: return false
+        WebViewCompat.addDocumentStartJavaScript(
+            view,
+            script,
+            setOf(entryOrigin.address),
+        )
         return true
     }
 
@@ -98,6 +124,7 @@ internal object BrowserBoundary {
 
     suspend fun deleteProfileData(context: Context, id: String) {
         if (supportsMultiProfile()) {
+            profileServiceWorkerOwners.remove(id)
             val profiles = ProfileStore.getInstance()
             try {
                 profiles.deleteProfile(id)
@@ -164,6 +191,56 @@ internal object BrowserBoundary {
 
     private var initialized = false
     private var owner: Any? = null // Accessed on the main thread; only the latest session may reset the proxy.
+    private var serviceWorkerOwner: Any? = null // Accessed on the main thread; scopes process-wide SW fallback.
+    private val profileServiceWorkerOwners = mutableMapOf<String, Any>() // Main thread; per-profile SW owners.
+
+    fun installPinnedServiceWorkerClient(
+        profileId: String,
+        session: Any,
+        onIntercept: (WebResourceRequest) -> WebResourceResponse?,
+    ) {
+        if (
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+        ) {
+            return
+        }
+        val client = object : ServiceWorkerClient() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                onIntercept(request)
+        }
+        if (supportsMultiProfile()) {
+            profileServiceWorkerOwners[profileId] = session
+            ProfileStore.getInstance()
+                .getOrCreateProfile(profileId)
+                .serviceWorkerController
+                .setServiceWorkerClient(client)
+            return
+        }
+        serviceWorkerOwner = session
+        ServiceWorkerController.getInstance().setServiceWorkerClient(client)
+    }
+
+    fun clearPinnedServiceWorkerClient(profileId: String, session: Any) {
+        if (supportsMultiProfile()) {
+            if (profileServiceWorkerOwners[profileId] !== session) return
+            profileServiceWorkerOwners.remove(profileId)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+                runCatching {
+                    ProfileStore.getInstance()
+                        .getProfile(profileId)
+                        ?.serviceWorkerController
+                        ?.setServiceWorkerClient(null)
+                }
+            }
+            return
+        }
+        if (serviceWorkerOwner !== session) return
+        serviceWorkerOwner = null
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(null)
+        }
+    }
 
     suspend fun initialize(executor: Executor) {
         if (initialized) return

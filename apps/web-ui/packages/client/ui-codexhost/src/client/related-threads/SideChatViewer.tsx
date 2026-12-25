@@ -446,7 +446,7 @@ function NewSideChatView({
           activeCreated = {
             childId: created.childId,
             harnessId: created.summary.harnessId,
-            model: created.summary.model ?? null,
+            model: payload.selection?.label ?? created.summary.model ?? null,
           };
           setPendingCreated(activeCreated);
         }

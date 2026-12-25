@@ -8022,4 +8022,91 @@ describe("Antigravity non-blocking schedule decoupling", () => {
       await session.close();
     }
   });
+
+  it("blocks early settle while a non-daemon run_command backgrounded past WaitMsBeforeAsync is still running alongside a schedule", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-bg-cmd");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-bg-1",
+        name: "schedule",
+        status: "completed",
+        args: { DurationSeconds: 180, Prompt: "check release" },
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-10`,
+      });
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-bg-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        args: { CommandLine: "sleep 12 && echo ok", WaitMsBeforeAsync: 10000 },
+      });
+      // Command exceeds WaitMsBeforeAsync and settles on ACP as completed while running in background.
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-bg-1",
+        status: "completed",
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-11`,
+      });
+      h1.onEvent({
+        type: "agent.text",
+        text: "Command moved to background, waiting for output...",
+      });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === "t-bg-cmd",
+        ),
+      ).toBe(false);
+
+      // Once transcript records background command completion and the model posts its final reply,
+      // the Turn settles cleanly on the remaining schedule.
+      await appendTranscript(home, sessionId, {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `Task id "${sessionId}/task-11" finished with result:\nCommand exited with code 0.`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Command finished successfully." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_500, size: 100_000 });
+
+      await completed(outputs, "t-bg-cmd", 2_000);
+      expect(transport.hasParkedPrompt?.()).toBe(true);
+      expect(session.hasBackgroundWork()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
 });

@@ -1,0 +1,19 @@
+{
+  "chip.exitFailed": "Не удалось выйти из режима плана",
+  "chip.label": "План",
+  "chip.on.aria": "Режим плана включён, нажмите для отключения",
+  "chip.on.title": "Режим плана включён — нажмите, чтобы отключить (/plan off)",
+  "preview.action": "Открыть",
+  "preview.document": "План · Markdown",
+  "preview.expired": "Срок действия временного предпросмотра плана истёк. Откройте его заново с карточки ожидания проверки.",
+  "preview.failed": "Не удалось загрузить план",
+  "preview.full": "Весь план",
+  "preview.historyUnavailable": "История Session недоступна",
+  "preview.invalidAddress": "Некорректный адрес плана",
+  "preview.loading": "Загрузка плана…",
+  "preview.notFound": "План не найден",
+  "preview.open": "Открыть план на боковой панели",
+  "preview.openNamed": "Открыть план: {title}",
+  "preview.title": "План",
+  "preview.unavailable": "Предпросмотр плана недоступен"
+}

@@ -480,6 +480,8 @@ export type HostItem =
 
 export type HostItemUpdate =
   | { type: "text.append"; text: string }
+  /** Replaces append-only text when a durable snapshot is authoritative. */
+  | { type: "text.replace"; text: string }
   | { type: "output.append"; text: string }
   | { type: "output.replace"; output: HostToolOutput }
   | { type: "fileChanges.replace"; changes: HostFileChange[] }
@@ -860,6 +862,9 @@ export interface HarnessAdapter {
    * Implementations must bound requests and release inspection resources on close.
    */
   inspectAccount?(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null>;
+  /** Optional opaque local version for native login changes outside Host auth operations.
+   * Never return credentials. The Host compares it only in memory. */
+  accountCacheVersion?(): string | null;
   /** Optional account-wide telemetry cache, not historical Thread billing attribution.
    * Read synchronously without I/O; null means no reliable cached quota. Native
    * authentication, freshness and invalidation remain Adapter-owned.

@@ -166,7 +166,6 @@ export type {
   ConvViewProps,
   EmptyWorkspaceOwnerProps,
   HeroAgentPresetOwnerProps,
-  HeroBrandMarkOwnerProps,
   InputControlOwnerProps,
   InputZone,
   MessageImageLoader,

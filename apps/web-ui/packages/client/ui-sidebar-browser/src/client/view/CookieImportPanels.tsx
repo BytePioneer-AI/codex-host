@@ -1,12 +1,13 @@
 /** Step-1 browser selector, step-2 site picker, and imported-sites management views. */
 import { useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { AlertCircle, ChevronDown } from "lucide-react";
+import { AlertCircleIcon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   Checkbox,
   Menu,
   SearchField,
   Skeleton,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarBrowserKey } from "../locales.ts";
 import type {
@@ -121,7 +122,8 @@ export function BrowserSelectStep({
       <div className={css.stepScroll}>
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
-            <AlertCircle
+            <UiIcon
+              icon={AlertCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}
@@ -289,7 +291,8 @@ export function BrowserSelectStep({
                             }}
                           >
                             <span className={css.profileTriggerText}>{activeProfile.name}</span>
-                            <ChevronDown
+                            <UiIcon
+                              icon={ArrowDown01Icon}
                               size={12}
                               strokeWidth={ICON_STROKE}
                               className={css.profileTriggerChevron}
@@ -445,7 +448,8 @@ export function SiteSelectStep({
       <div className={css.stepFill}>
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
-            <AlertCircle
+            <UiIcon
+              icon={AlertCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}
@@ -542,7 +546,8 @@ export function SiteSelectStep({
                     count: String(orderedGroups.older.length),
                   })}
                 </span>
-                <ChevronDown
+                <UiIcon
+                  icon={ArrowDown01Icon}
                   size={13}
                   strokeWidth={ICON_STROKE}
                   className={[css.chevron, showOlderBody ? css.chevronOpen : ""].join(" ")}
@@ -643,7 +648,8 @@ export function ImportedSitesView({
       {removeError && (
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
-            <AlertCircle
+            <UiIcon
+              icon={AlertCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}
@@ -659,7 +665,8 @@ export function ImportedSitesView({
       ) : error ? (
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
-            <AlertCircle
+            <UiIcon
+              icon={AlertCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}

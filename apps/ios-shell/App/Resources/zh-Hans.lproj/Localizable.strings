@@ -1,0 +1,150 @@
+/* 通用 */
+"common.cancel" = "取消";
+"common.delete" = "删除";
+"common.done" = "完成";
+"common.ok" = "好";
+"common.open_settings" = "前往设置";
+"common.rename" = "重命名";
+"common.retry" = "重试";
+"common.save" = "保存";
+
+/* 传输安全 */
+"transport.https" = "加密 HTTPS";
+"transport.local_http" = "局域网 · 明文 HTTP";
+"transport.public_http" = "明文 HTTP";
+"transport.relay_https" = "中继 · 加密 HTTPS";
+
+/* 电脑列表 */
+"host_list.add_computer" = "添加电脑";
+"host_list.delete.confirm_action" = "删除电脑并清除数据";
+"host_list.delete.confirm_message" = "将清除本机保存的访问令牌，以及这台电脑的隔离会话数据。";
+"host_list.delete.confirm_title" = "要删除“%@”吗？";
+"host_list.delete.failed_message" = "部分数据未能清除，该电脑仍保留在列表中，可稍后重试。";
+"host_list.delete.failed_title" = "无法删除电脑";
+"host_list.delete.fallback_name" = "这台电脑";
+"host_list.empty.description" = "扫描电脑端 codexhost 的连接二维码，或手动输入连接信息。";
+"host_list.empty.title" = "还没有添加电脑";
+"host_list.notifications" = "通知";
+"host_list.rename.placeholder" = "电脑名称";
+"host_list.rename.title" = "重命名电脑";
+
+/* 添加电脑 */
+"pair.action.save_connect" = "验证并连接";
+"pair.error.invalid_link" = "请输入有效的 HTTP(S) 连接链接和访问令牌。";
+"pair.error.invalid_qr" = "此二维码不是有效的 codexhost 配对链接。";
+"pair.field.address" = "连接链接或地址";
+"pair.field.name" = "显示名称（可选）";
+"pair.field.token" = "访问令牌（如链接中未包含）";
+"pair.mode.manual" = "手动输入";
+"pair.mode.picker_label" = "配对方式";
+"pair.mode.scan" = "扫码";
+"pair.preview.origin" = "地址";
+"pair.preview.relay" = "中继";
+"pair.preview.transport" = "传输方式";
+"pair.privacy.hidden" = "已隐藏配对凭据";
+"pair.scan.hint" = "将摄像头对准电脑端 codexhost 的连接二维码";
+"pair.section.connection" = "连接信息";
+"pair.section.preview" = "预览";
+"pair.title" = "添加电脑";
+"pair.warning.public_http" = "该连接使用公网明文 HTTP 传输，公网环境建议使用 HTTPS。";
+
+/* 扫码 */
+"qr.access_needed.description" = "请在系统设置中允许使用相机以扫描配对二维码，或改为手动输入。";
+"qr.access_needed.title" = "需要相机权限";
+"qr.requesting_access" = "正在请求相机权限…";
+"qr.unavailable.message" = "相机不可用，请手动输入连接链接。";
+"qr.unavailable.title" = "相机不可用";
+
+/* 切换电脑 */
+"switcher.active_badge" = "当前";
+"switcher.add_computer" = "添加电脑";
+"switcher.all_computers" = "全部电脑列表";
+"switcher.section.computers" = "电脑";
+"switcher.status.connected" = "已连接";
+"switcher.status.connecting" = "正在连接";
+"switcher.status.error" = "连接异常";
+"switcher.title" = "切换电脑";
+
+/* 通知设置 */
+"notifications.action.send_test" = "发送测试通知";
+"notifications.allow_task_notifications" = "允许任务通知";
+"notifications.apns_footer" = "通过 Apple 推送服务（APNs）送达，锁屏或关闭 App 后也能及时收到提醒。";
+"notifications.denied.description" = "请在 iOS 系统设置中为 codexhost 开启通知权限，以便在任务需要处理或结束时接收锁屏提醒。";
+"notifications.denied.title" = "系统通知权限已关闭";
+"notifications.live_activities_disabled" = "系统未开启实时活动权限。";
+"notifications.open_system_settings" = "打开系统设置";
+"notifications.privacy_footer" = "开启后，锁屏推送和灵动岛都会隐藏具体会话标题，仅显示通用状态提示。";
+"notifications.row.banners_sounds_badges" = "横幅、声音与角标";
+"notifications.section.alert_content" = "提醒内容";
+"notifications.section.live_activities" = "灵动岛";
+"notifications.section.privacy" = "隐私";
+"notifications.section.system_and_test" = "系统与测试";
+"notifications.test.awaiting_token" = "请求已受理，等待设备令牌同步。";
+"notifications.test.error.disabled" = "请先开启任务通知。";
+"notifications.test.error.generic" = "测试通知发送失败。";
+"notifications.test.error.no_active_host" = "请先连接到一台已配对电脑。";
+"notifications.test.error.timeout" = "电脑端未响应，请确认电脑端 codexhost 已更新后重试。";
+"notifications.test.error.with_reason" = "测试通知发送失败：%@";
+"notifications.test.open_session_hint" = "进入任意已配对电脑的会话后即可发送测试通知。";
+"notifications.test.sent" = "测试通知已发送。";
+"notifications.title" = "通知";
+"notifications.toggle.hide_titles" = "隐藏会话标题";
+"notifications.toggle.live_activities" = "灵动岛与锁屏实时活动";
+"notifications.toggle.needs_attention" = "需要我处理时（审批 / 提问）";
+"notifications.toggle.task_finished" = "任务结束时（完成 / 失败）";
+
+/* 会话页面 */
+"session.error.auth_repeated" = "身份验证多次失败，请尝试重新连接或重新配对。";
+"session.error.boundary_init" = "无法初始化隔离网络环境。";
+"session.error.cookie_store" = "无法保存会话 Cookie，请重试。";
+"session.error.destination_url" = "无法构建连接地址。";
+"session.error.host_rejected" = "电脑未返回有效的 codexhost 登录响应。";
+"session.error.host_unreachable" = "无法连接电脑，请检查网络和电脑上的 codexhost 是否正在运行。";
+"session.error.invalid_origin" = "保存的电脑地址无效。";
+"session.error.invalid_relay" = "保存的中继地址无效。";
+"session.error.load_failed" = "无法加载这台电脑的会话。";
+"session.error.not_found_message" = "这台电脑已不在此设备的保存列表中。";
+"session.error.not_found_title" = "未找到该电脑";
+"session.error.process_terminated" = "会话渲染进程意外终止。";
+"session.error.rate_limited" = "登录尝试过多，请稍后再试。";
+"session.error.too_many_requests" = "请求过于频繁，请稍后再试。";
+"session.offline.message" = "网络已断开，恢复联网后将自动重连。";
+"session.offline.short" = "网络已断开。";
+"session.offline.title" = "网络已断开";
+"session.pair_again" = "重新配对";
+"session.reconnecting" = "正在重连…";
+"session.revoked.message" = "访问令牌已失效，请重新扫描配对二维码连接。";
+"session.revoked.title" = "登录已失效";
+"session.switch_computer" = "切换电脑";
+
+/* 原生顶栏无障碍兜底 */
+"header_chrome.new_session" = "新建对话";
+"header_chrome.open_right_sidebar" = "打开右侧边栏";
+"header_chrome.open_sidebar" = "打开侧边栏";
+
+/* 钥匙串错误 */
+"keychain.error.encoding" = "无法编码凭据。";
+"keychain.error.failure" = "钥匙串错误（%d）。";
+
+/* 灵动岛与实时活动 */
+"live_activity.fallback.active" = "活跃中";
+"live_activity.fallback.completed" = "任务已完成";
+"live_activity.fallback.error" = "运行失败，需查看";
+"live_activity.fallback.needs_you" = "等待你的处理";
+"live_activity.fallback.running" = "正在执行任务";
+"live_activity.redacted.subtitle.completed" = "已在 %@ 上完成";
+"live_activity.redacted.subtitle.error" = "在 %@ 上运行失败";
+"live_activity.redacted.subtitle.needs_you_many" = "%d 项待处理";
+"live_activity.redacted.subtitle.needs_you_one" = "正在 %@ 等待处理";
+"live_activity.redacted.subtitle.running_many" = "%d 个任务运行中";
+"live_activity.redacted.subtitle.running_one" = "正在 %@ 上运行";
+"live_activity.redacted.title.completed" = "任务已完成";
+"live_activity.redacted.title.error" = "任务失败";
+"live_activity.redacted.title.needs_you" = "需要你的处理";
+"live_activity.redacted.title.running" = "任务运行中";
+"live_activity.status.action" = "待处理";
+"live_activity.status.action_count" = "待处理 %d";
+"live_activity.status.active" = "活跃";
+"live_activity.status.done" = "已完成";
+"live_activity.status.error" = "出错";
+"live_activity.status.running" = "运行中";

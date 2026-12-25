@@ -1,0 +1,92 @@
+import * as c from "@codexhost/shared-contracts";
+import type { RemoteGroupPeer } from "./groups.ts";
+import type { PeerChHostClient } from "./peer-ch-host-client.ts";
+import type { PeerHostClient } from "./peer-host-client.ts";
+import type { RemoteSchedulePeer } from "./schedules.ts";
+
+export function buildPeerEventStreamQuery(
+  cursor?: { readonly epoch: string; readonly sequence: number } | undefined,
+): URLSearchParams {
+  const query = new URLSearchParams({
+    [c.THREAD_SECTION_CAPABILITY]: "1",
+    [c.GROUP_ROOMS_CAPABILITY]: "1",
+    [c.SCHEDULES_CAPABILITY]: "1",
+    [c.AGENT_ROLES_CAPABILITY]: "1",
+    [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
+    [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
+    [c.RELATED_THREADS_CHANGED_CAPABILITY]: "1",
+  });
+  if (cursor) {
+    query.set("epoch", cursor.epoch);
+    query.set("after", String(cursor.sequence));
+  }
+  return query;
+}
+
+export class PeerEventChannel<T> {
+  private readonly listeners = new Set<(event: T) => void>();
+  emit(event: T): void {
+    for (const listener of this.listeners) listener(event);
+  }
+  subscribe(listener: (event: T) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  clear(): void {
+    this.listeners.clear();
+  }
+}
+
+export function buildMemberHostMeta(client: PeerHostClient): c.GroupMemberRemoteHost {
+  const online = client.record.enabled && client.state === "connected" && client.isStreamOnline;
+  return {
+    hostId: client.hostId,
+    displayName: client.record.name,
+    state: client.record.enabled ? client.state : "disabled",
+    ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+    online,
+    ...(client.manifest?.capabilities?.groupAttachments === 1 ? { attachments: true } : {}),
+    ...(client.manifest?.capabilities?.attachments === 1 ? { filePreview: true } : {}),
+    ...(client.lastError !== undefined ? { lastError: client.lastError } : {}),
+  };
+}
+
+export function buildGroupPeer(
+  client: PeerHostClient,
+  host: PeerChHostClient | undefined,
+): RemoteGroupPeer | undefined {
+  if (!client.record.enabled || !host) return undefined;
+  return {
+    hostId: client.hostId,
+    displayName: client.record.name,
+    state: client.state,
+    ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+    online: client.state === "connected" && client.isStreamOnline,
+    attachments: client.manifest?.capabilities?.groupAttachments === 1,
+    filePreview: client.manifest?.capabilities?.attachments === 1,
+    memberSidebarVisibility: client.manifest?.capabilities?.groupMemberSidebarVisibility === 1,
+    sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
+    leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
+    sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
+    roomAvatar: client.manifest?.capabilities?.groupRoomAvatar === 1,
+    host,
+  };
+}
+
+export function buildSchedulePeer(
+  client: PeerHostClient,
+  host: PeerChHostClient | undefined,
+): RemoteSchedulePeer | undefined {
+  if (!client.record.enabled || !host) return undefined;
+  return {
+    hostId: client.hostId,
+    displayName: client.record.name,
+    state: client.state,
+    ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+    online: client.state === "connected" && client.isStreamOnline,
+    schedules: client.manifest?.capabilities?.schedules === 1,
+    host,
+  };
+}

@@ -832,3 +832,360 @@ it("does not wipe confirmed ownerConfigurations when a subsequent snapshot carri
     { provider: "fake", model: "gpt-5.4", reasoningEffort: "high" },
   );
 });
+
+it("switches draft Harness using warmed cache, skips redundant RPCs, caches Codex plan mode, and calibrates cwd in background", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-draft-fast-switch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const cwdInspectGate = Promise.withResolvers<unknown>();
+  let planModeCalls = 0;
+  let normalizeCalls = 0;
+  let prefGetCalls = 0;
+  const fakeReady = (modes: Array<{ id: string; label: string }>, defaultModeId: string) => ({
+    status: "ready",
+    catalog: {
+      models: [
+        {
+          ref: { id: "claude-sonnet" },
+          label: "Claude Sonnet",
+          supportedThinkingOptionIds: ["low", "high"],
+        },
+      ],
+      defaultModel: { id: "claude-sonnet" },
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+      defaultThinkingOptionId: "high",
+    },
+    permissionModes: { modes, defaultModeId },
+    capabilities: {
+      configuration: {
+        selectModel: true,
+        selectThinkingOption: true,
+        selectPermissionMode: true,
+        permissionModeScope: "live",
+      },
+      history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+    },
+  });
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "collaborationMode/list") {
+      planModeCalls += 1;
+      return { data: [{ mode: "default" }, { mode: "plan" }] } as T;
+    }
+    if (method === "codexhost/harness/selection/normalize") {
+      normalizeCalls += 1;
+      return { model: params.model, thinkingOptionId: params.thinkingOptionId } as T;
+    }
+    if (method === "codexhost/harness/preferences/get") {
+      prefGetCalls += 1;
+      return { scope: "external", revision: 1, values: { favorites: {} } } as T;
+    }
+    if (method === "codexhost/harness/preferences/patch") {
+      return { scope: "external", revision: 2, values: { favorites: {} } } as T;
+    }
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      if (params.cwd === root) return cwdInspectGate.promise as Promise<T>;
+      return fakeReady([{ id: "default", label: "Default" }], "default") as T;
+    }
+    return request<T>(method, params);
+  };
+
+  const { WebHarnessPreferences } = await import("../src/harness-preferences.ts");
+  const events = new EventHub(root);
+  const preferences = new WebHarnessPreferences(host, events);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    events,
+    undefined,
+    undefined,
+    undefined,
+    preferences,
+  );
+  t.after(async () => {
+    await preferences.close();
+    await sessions.close();
+  });
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+
+  // Pre-warm global catalog (cwd = undefined), matching normal Web UI startup.
+  await sessions.catalog.models();
+  const created = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+
+  // Attach two control sinks to verify draftSummary is built once and shared.
+  const framesA: Array<Record<string, unknown>> = [];
+  const framesB: Array<Record<string, unknown>> = [];
+  for (const [id, frames] of [
+    ["c1", framesA],
+    ["c2", framesB],
+  ] as const) {
+    const cleanups: Array<() => void> = [];
+    const sink: StreamSink = {
+      id,
+      closed: false,
+      push: (value) => frames.push(value as Record<string, unknown>),
+      onClose: (fn) => cleanups.push(fn),
+      end: () => {
+        for (const fn of cleanups.splice(0)) fn();
+      },
+      fail: () => {},
+    };
+    await streams.endpoints.get("session/control")?.({}, sink);
+    t.after(() => sink.end());
+  }
+
+  // Switch to fake with a catalog-supported thinking option while cwd inspection is still blocked.
+  const switchedToFake = await rpc.dispatch("session/selectModel", {
+    args: {
+      request: {
+        sessionId,
+        provider: "fake",
+        model: "claude-sonnet",
+        reasoningEffort: "high",
+      },
+    },
+  });
+  assert.ok(switchedToFake.ok);
+  assert.equal(normalizeCalls, 0, "matching ready catalog selection should skip normalize RPC");
+  assert.equal(prefGetCalls, 1, "preferences should be cached after initial read");
+  assert.deepEqual(framesA.filter((f) => f.key === "permissions").at(-1)?.value, {
+    currentValue: "default",
+  });
+  assert.deepEqual(framesB.filter((f) => f.key === "permissions").at(-1)?.value, {
+    currentValue: "default",
+  });
+
+  // When background cwd inspection resolves with a different project permission mode, push an update.
+  cwdInspectGate.resolve(
+    fakeReady(
+      [
+        { id: "default", label: "Default" },
+        { id: "strict", label: "Strict" },
+      ],
+      "strict",
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(framesA.filter((f) => f.key === "permissions").at(-1)?.value, {
+    currentValue: "strict",
+  });
+
+  // Switch back to codex twice across multiple sinks: supportsCodexPlanMode() should be called once.
+  assert.ok(
+    (
+      await rpc.dispatch("session/selectModel", {
+        args: { request: { sessionId, provider: "codex", model: "gpt-5.4" } },
+      })
+    ).ok,
+  );
+  assert.ok(
+    (
+      await rpc.dispatch("session/selectModel", {
+        args: { request: { sessionId, provider: "fake", model: "claude-sonnet" } },
+      })
+    ).ok,
+  );
+  assert.ok(
+    (
+      await rpc.dispatch("session/selectModel", {
+        args: { request: { sessionId, provider: "codex", model: "gpt-5.4" } },
+      })
+    ).ok,
+  );
+  assert.equal(
+    planModeCalls,
+    1,
+    "collaborationMode/list should be cached within the same hostEpoch",
+  );
+});
+
+it("does not persist provisional warmed permissions, survives model changes during calibration, and waits before first send", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-draft-calibration-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const cwdInspectGate = Promise.withResolvers<unknown>();
+  const startCalls: Array<Record<string, unknown>> = [];
+  let prefRevision = 1;
+  const prefValues: {
+    favorites: Record<string, string[]>;
+    newThread?: { lastHarness?: string; byHarness: Record<string, Record<string, unknown>> };
+  } = { favorites: {}, newThread: { byHarness: {} } };
+  const fakeReady = (modes: Array<{ id: string; label: string }>, defaultModeId: string) => ({
+    status: "ready",
+    catalog: {
+      models: [
+        {
+          ref: { id: "claude-sonnet" },
+          label: "Claude Sonnet",
+          supportedThinkingOptionIds: ["low", "high"],
+        },
+        {
+          ref: { id: "claude-opus" },
+          label: "Claude Opus",
+          supportedThinkingOptionIds: ["low", "high"],
+        },
+      ],
+      defaultModel: { id: "claude-sonnet" },
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+      defaultThinkingOptionId: "high",
+    },
+    permissionModes: { modes, defaultModeId },
+    capabilities: {
+      configuration: {
+        selectModel: true,
+        selectThinkingOption: true,
+        selectPermissionMode: true,
+        permissionModeScope: "live",
+      },
+      history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+    },
+  });
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/preferences/get") {
+      return {
+        scope: "external",
+        revision: prefRevision,
+        values: structuredClone(prefValues),
+      } as T;
+    }
+    if (method === "codexhost/harness/preferences/patch") {
+      const ops = (params.operations ?? []) as Array<{
+        kind: string;
+        harnessId?: string;
+        lastHarness?: string;
+        configuration?: Record<string, unknown>;
+      }>;
+      for (const op of ops) {
+        if (op.kind === "newThread" && op.harnessId) {
+          prefValues.newThread ??= { byHarness: {} };
+          if (op.lastHarness) prefValues.newThread.lastHarness = op.lastHarness;
+          prefValues.newThread.byHarness[op.harnessId] = op.configuration ?? {};
+        }
+      }
+      prefRevision += 1;
+      return {
+        scope: "external",
+        revision: prefRevision,
+        values: structuredClone(prefValues),
+      } as T;
+    }
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      if (params.cwd === root) return cwdInspectGate.promise as Promise<T>;
+      return fakeReady([{ id: "default", label: "Default" }], "default") as T;
+    }
+    if (method === "thread/start") {
+      startCalls.push(params);
+    }
+    return request<T>(method, params);
+  };
+
+  const { WebHarnessPreferences } = await import("../src/harness-preferences.ts");
+  const events = new EventHub(root);
+  const preferences = new WebHarnessPreferences(host, events);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    events,
+    undefined,
+    undefined,
+    undefined,
+    preferences,
+  );
+  t.after(async () => {
+    await preferences.close();
+    await sessions.close();
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new Streams());
+
+  await sessions.catalog.models();
+  const created = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+
+  // Switch Harness while cwd inspection is still blocked.
+  assert.ok(
+    (
+      await rpc.dispatch("session/selectModel", {
+        args: { request: { sessionId, provider: "fake", model: "claude-sonnet" } },
+      })
+    ).ok,
+  );
+  assert.equal(
+    prefValues.newThread?.byHarness.fake?.permissionModeId,
+    undefined,
+    "provisional warmed permission must not be persisted before cwd calibration",
+  );
+
+  // Switch Model on the same Harness while cwd calibration is still in flight.
+  assert.ok(
+    (
+      await rpc.dispatch("session/selectModel", {
+        args: {
+          request: {
+            sessionId,
+            provider: "fake",
+            model: "claude-opus",
+            reasoningEffort: "high",
+          },
+        },
+      })
+    ).ok,
+  );
+  assert.equal(
+    prefValues.newThread?.byHarness.fake?.permissionModeId,
+    undefined,
+    "same-Harness model switch during pending calibration must not persist provisional permission",
+  );
+
+  // First send must wait for cwd calibration so thread/start carries the calibrated permission mode.
+  const promptPromise = rpc.dispatch("session/prompt", {
+    args: {
+      request: {
+        sessionId,
+        content: [{ type: "text", text: "hi" }],
+      },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(startCalls.length, 0, "thread/start must wait for pending cwd calibration");
+
+  cwdInspectGate.resolve(
+    fakeReady(
+      [
+        { id: "default", label: "Default" },
+        { id: "strict", label: "Strict" },
+      ],
+      "strict",
+    ),
+  );
+  const promptResult = await promptPromise;
+  assert.ok(promptResult.ok);
+  assert.equal(startCalls.length, 1);
+  const route = String(startCalls[0]?.model ?? "");
+  const payload = JSON.parse(
+    Buffer.from(route.replace("codexhost/plugin-v1@", ""), "hex").toString("utf8"),
+  ) as {
+    harnessId: string;
+    model: { id: string };
+    thinkingOptionId?: string;
+    permissionModeId?: string;
+  };
+  assert.deepEqual(payload, {
+    harnessId: "fake",
+    model: { id: "claude-opus" },
+    thinkingOptionId: "high",
+    permissionModeId: "strict",
+  });
+});

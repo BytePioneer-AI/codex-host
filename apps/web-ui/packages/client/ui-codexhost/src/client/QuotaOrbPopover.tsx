@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type RefObject } from "react";
-import { ChevronRight, EyeOff, RefreshCw } from "lucide-react";
+import { ArrowRight01Icon, RefreshIcon, ViewOffIcon } from "@hugeicons/core-free-icons";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { DisclosureRow, MenuSurface, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { DisclosureRow, MenuSurface, Switch, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
@@ -104,11 +104,11 @@ export function QuotaOrbPopover({
             disabled={refreshing}
             onClick={() => runFetch({ refresh: true })}
           >
-            <RefreshCw size={13} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={RefreshIcon} size={13} />
           </button>
           <button type="button" className={css.linkAction} onClick={openAccounts}>
             <span>{t("opsStrip.manageAccounts")}</span>
-            <ChevronRight size={12} strokeWidth={1.7} className={css.chevron} aria-hidden="true" />
+            <UiIcon icon={ArrowRight01Icon} size={12} className={css.chevron} />
           </button>
         </div>
       </div>
@@ -218,14 +218,7 @@ export function QuotaOrbPopover({
         {hiddenEntries.length > 0 ? (
           <div className={css.hiddenSection} data-quota-orb-hidden-section="">
             <DisclosureRow
-              icon={
-                <EyeOff
-                  size={13}
-                  strokeWidth={1.7}
-                  className={css.hiddenSectionIcon}
-                  aria-hidden="true"
-                />
-              }
+              icon={<UiIcon icon={ViewOffIcon} size={13} className={css.hiddenSectionIcon} />}
               title={t("opsStrip.orbHiddenSection")}
               // With every account hidden this section is the only content, so it opens
               // expanded and the recovery list is one step away.

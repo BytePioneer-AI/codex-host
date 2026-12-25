@@ -36,6 +36,8 @@ export interface ItemDeltaInput {
 export interface ClientChannelSubscribeOptions {
   /** Opt in to receiving real-time `item-delta` events directly without polling snapshots. */
   readonly liveDelta?: boolean;
+  /** Opt in to receiving live-only `composer-suggestion` events. */
+  readonly composerSuggestion?: boolean;
 }
 
 const DEFAULT_DELTA_COALESCE_MS = 100;
@@ -62,7 +64,7 @@ export class ClientChannelEvents {
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
   private listeners = new Map<
     (event: ClientChannelEvent) => void,
-    { readonly liveDelta: boolean }
+    { readonly liveDelta: boolean; readonly composerSuggestion: boolean }
   >();
   private liveDeltaListenerCount = 0;
   private streamingCoalesce = new Map<string, StreamingCoalesceEntry>();
@@ -168,6 +170,24 @@ export class ClientChannelEvents {
       }
     }
   }
+  /** Ephemeral suggestion result; live-only so reconnects never replay a stale Turn's text. */
+  composerSuggestion(input: { threadId: string; sourceTurnId: string; text: string }): void {
+    const event: Extract<ClientChannelEvent, { type: "composer-suggestion" }> = {
+      type: "composer-suggestion",
+      cursor: { epoch: this.epoch, sequence: this.sequence },
+      threadId: input.threadId,
+      sourceTurnId: input.sourceTurnId,
+      text: input.text,
+    };
+    for (const [listener, opts] of this.listeners) {
+      if (!opts.composerSuggestion) continue;
+      try {
+        listener(event);
+      } catch {
+        this.removeListener(listener);
+      }
+    }
+  }
   groupTurnNotification(input: {
     threadId: string;
     turnId: string;
@@ -196,6 +216,13 @@ export class ClientChannelEvents {
       type: "groups-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       ...(roomId ? { roomId } : {}),
+    });
+  }
+  schedulesChanged(scheduleId?: string): void {
+    this.publish({
+      type: "schedules-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      ...(scheduleId ? { scheduleId } : {}),
     });
   }
   rolesChanged(): void {
@@ -301,7 +328,8 @@ export class ClientChannelEvents {
     if (replay)
       for (const event of this.history) if (event.cursor.sequence > after.sequence) listener(event);
     const liveDelta = options?.liveDelta === true;
-    this.listeners.set(listener, { liveDelta });
+    const composerSuggestion = options?.composerSuggestion === true;
+    this.listeners.set(listener, { liveDelta, composerSuggestion });
     if (liveDelta) this.liveDeltaListenerCount += 1;
     return () => this.removeListener(listener);
   }

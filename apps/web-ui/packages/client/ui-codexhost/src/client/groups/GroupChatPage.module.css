@@ -1670,7 +1670,8 @@
 .userBubble {
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
   padding: 10px 16px;
-  border-radius: var(--dsw-radius-xl, 16px);
+  border-radius: var(--dsw-radius-user-bubble, 22px);
+  corner-shape: round;
   background: var(--dsw-specific-bubble);
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsh-content-font-size, 14px);
@@ -1693,7 +1694,8 @@
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.76), 88%);
   min-width: 0;
   padding: 10px 14px;
-  border-radius: var(--dsw-radius-xl, 16px);
+  border-radius: var(--dsw-radius-user-bubble, 22px);
+  corner-shape: round;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
@@ -1826,6 +1828,40 @@
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);
   color: var(--dsw-alias-state-warn-secondary);
+}
+
+.scheduleBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
+  color: var(--dsw-alias-link);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  line-height: 1;
+  box-sizing: border-box;
+}
+
+.scheduleBadge svg {
+  flex: none;
+}
+
+.scheduleBadgeText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheduleBadgeUser {
+  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
 }
 
 .mentionChip {

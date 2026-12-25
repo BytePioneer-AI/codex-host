@@ -19,7 +19,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
-import { en, NS, zh, type SubagentKey } from "./locales.ts";
+import { NS, type SubagentKey, loaders as localeLoaders } from "./locales.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
@@ -61,7 +61,7 @@ function selectReadOnlySubagent(owner: ComposerChainProps): SubagentReadOnlyMatc
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-subagent: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-subagent: dictionaries");
   ctx.inject(["resources", "sidebarRightTabs"], (scope) => {
     registerSidebarChat(scope, ctx.locale.bind(NS));
   });

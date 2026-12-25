@@ -278,9 +278,13 @@ export function installMainWorldBridge(
         includeLocal
           ? {
               getState: () => invoke("host_switch_state"),
-              navigate: (url: unknown, homeMeta?: { homeName?: unknown; homePlatform?: unknown }) =>
+              navigate: (
+                url: unknown,
+                homeMeta?: { homeNodeId?: unknown; homeName?: unknown; homePlatform?: unknown },
+              ) =>
                 invoke("host_switch_navigate", {
                   url: String(url ?? ""),
+                  homeNodeId: typeof homeMeta?.homeNodeId === "string" ? homeMeta.homeNodeId : null,
                   homeName:
                     typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
                       ? homeMeta.homeName.trim()

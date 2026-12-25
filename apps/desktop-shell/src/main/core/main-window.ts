@@ -10,6 +10,12 @@ import {
 } from "../../shared/contracts.js";
 import { attachNativeContextMenu } from "./context-menu.js";
 import {
+  isAbortedLoadError,
+  normalizeRenderProcessGoneDetails,
+  safeGetOsProcessId,
+  type RenderProcessGoneInfo,
+} from "./recovery.js";
+import {
   allowNavigation,
   classifyNewWindow,
   isLiveWebDocument,
@@ -18,6 +24,7 @@ import {
   registerManagedSessionPermissions,
 } from "./security.js";
 import { resolveIconsDir } from "./shell-paths.js";
+import { logRecoveryNavigationError } from "./startup-log.js";
 import type { PendingHostSwitch, ShellPage } from "./types.js";
 import {
   WINDOW_HIDE_RECONCILE_DELAYS_MS,
@@ -199,13 +206,7 @@ export function applyHostSwitchAbort(
   };
 }
 
-export function isAbortedLoadError(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const record = error as { code?: unknown; errno?: unknown };
-  return record.code === "ERR_ABORTED" || record.errno === -3;
-}
+export { isAbortedLoadError };
 
 export interface MainWindowCallbacks {
   preloadPath: string;
@@ -228,7 +229,9 @@ export interface MainWindowCallbacks {
     attemptId?: number | null,
   ) => void;
   onPendingSwitchAborted?: (attemptId: number, abortedUrl: string | null) => void;
-  onRenderProcessGone: () => void;
+  onRecoveryNavigationFailed?: (failingUrl: string, recoveryReason: string) => void;
+  onRenderProcessGone: (details: RenderProcessGoneInfo) => void;
+  onVisibilityStateChanged?: () => void;
   onCloseRequested: () => void;
   onDestroyed: () => void;
   onOpenPreviewWindow: (url: string, loginUrl: string | null) => void;
@@ -245,6 +248,8 @@ export class MainWindowController {
     attemptId: number;
     url: string;
   } | null = null;
+  private lastRendererPid: number | null = null;
+  private navigationGeneration = 0;
 
   constructor(private readonly cb: MainWindowCallbacks) {}
 
@@ -258,6 +263,55 @@ export class MainWindowController {
   getWebContentsId(): number | null {
     const win = this.getWindow();
     return win ? win.webContents.id : null;
+  }
+
+  getRendererPid(): number | null {
+    const win = this.getWindow();
+    if (!win) {
+      return null;
+    }
+    const pid = safeGetOsProcessId(win.webContents);
+    if (pid !== null) {
+      this.lastRendererPid = pid;
+    }
+    return pid;
+  }
+
+  getSidebarRendererPids(): number[] {
+    const win = this.getWindow();
+    if (!win) {
+      return [];
+    }
+    const contentView = (
+      win as unknown as {
+        contentView?: {
+          children?: ReadonlyArray<{
+            webContents?: {
+              id?: number;
+              getOSProcessId?: () => number;
+              isDestroyed?: () => boolean;
+            };
+          }>;
+        };
+      }
+    ).contentView;
+    const children = contentView?.children;
+    if (!Array.isArray(children) || children.length === 0) {
+      return [];
+    }
+    const mainWcId = win.webContents.id;
+    const pids = new Set<number>();
+    for (const child of children) {
+      const childWc = child?.webContents;
+      if (!childWc || childWc.id === mainWcId) {
+        continue;
+      }
+      const pid = safeGetOsProcessId(childWc);
+      if (pid !== null) {
+        pids.add(pid);
+      }
+    }
+    return [...pids];
   }
 
   getCurrentUrl(): string | null {
@@ -392,6 +446,7 @@ export class MainWindowController {
 
     this.win = win;
     const wc = win.webContents;
+    this.lastRendererPid = safeGetOsProcessId(wc);
     wc.setUserAgent(this.cb.userAgent);
     wc.setZoomFactor(this.cb.getZoomFactor());
 
@@ -469,6 +524,7 @@ export class MainWindowController {
     });
 
     wc.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
+      this.lastRendererPid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
       if (!isMainFrame || isInPlace) {
         return;
       }
@@ -479,11 +535,24 @@ export class MainWindowController {
         url,
       );
       if (recovery && !win.isDestroyed()) {
-        void win.loadURL(recovery);
+        this.navigationGeneration += 1;
+        void win.loadURL(recovery).catch((error) => {
+          if (win.isDestroyed() || isAbortedLoadError(error)) {
+            return;
+          }
+          logRecoveryNavigationError({
+            windowType: "main",
+            action: "page-recovery",
+            error,
+            url: recovery,
+          });
+        });
       }
     });
 
     wc.on("did-navigate", (_event, url) => {
+      this.lastRendererPid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
+      this.navigationGeneration += 1;
       if (
         this.activeSwitchNavigation !== null &&
         isLiveWebDocument(url, this.activeSwitchNavigation.url)
@@ -498,11 +567,23 @@ export class MainWindowController {
         url,
       );
       if (recovery && !win.isDestroyed()) {
-        void win.loadURL(recovery);
+        this.navigationGeneration += 1;
+        void win.loadURL(recovery).catch((error) => {
+          if (win.isDestroyed() || isAbortedLoadError(error)) {
+            return;
+          }
+          logRecoveryNavigationError({
+            windowType: "main",
+            action: "page-recovery",
+            error,
+            url: recovery,
+          });
+        });
       }
     });
 
     wc.on("did-finish-load", () => {
+      this.lastRendererPid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
       if (!win.isDestroyed()) {
         wc.setZoomFactor(this.cb.getZoomFactor());
       }
@@ -549,15 +630,27 @@ export class MainWindowController {
       }
       if (action === "main_web") {
         if (!win.isDestroyed()) {
-          void win.loadURL(url);
+          this.navigationGeneration += 1;
+          void win.loadURL(url).catch((error) => {
+            if (win.isDestroyed() || isAbortedLoadError(error)) {
+              return;
+            }
+            logRecoveryNavigationError({
+              windowType: "main",
+              action: "window-open-navigate",
+              error,
+              url,
+            });
+          });
         }
         return { action: "deny" };
       }
       return { action: "deny" };
     });
 
-    wc.on("render-process-gone", () => {
-      this.cb.onRenderProcessGone();
+    wc.on("render-process-gone", (_event, details) => {
+      const pid = safeGetOsProcessId(wc) ?? this.lastRendererPid;
+      this.cb.onRenderProcessGone(normalizeRenderProcessGoneDetails(details, pid));
     });
 
     win.on("close", (event) => {
@@ -584,10 +677,12 @@ export class MainWindowController {
 
     win.on("minimize", () => {
       this.scheduleVisibilityRefresh();
+      this.cb.onVisibilityStateChanged?.();
     });
 
     win.on("restore", () => {
       this.refreshVisibility();
+      this.cb.onVisibilityStateChanged?.();
     });
 
     win.on("focus", () => {
@@ -611,6 +706,8 @@ export class MainWindowController {
       this.pendingWindowMode = null;
       this.clearReconcileTimers();
       this.activeSwitchNavigation = null;
+      this.lastRendererPid = null;
+      this.navigationGeneration += 1;
       if (this.win === win) {
         this.win = null;
       }
@@ -629,18 +726,32 @@ export class MainWindowController {
       }
     }
 
+    this.navigationGeneration += 1;
     void win.loadURL(initialUrl).catch((error) => {
-      console.error("CodexHost: could not load initial main window URL:", error);
+      if (win.isDestroyed() || isAbortedLoadError(error)) {
+        return;
+      }
+      logRecoveryNavigationError({
+        windowType: "main",
+        action: "initial-load",
+        error,
+        url: initialUrl,
+      });
     });
 
     return win;
   }
 
-  navigate(url: string, switchAttemptId: number | null = null): void {
+  navigate(
+    url: string,
+    switchAttemptId: number | null = null,
+    options?: { recoveryReason?: string },
+  ): void {
     const win = this.getWindow();
     if (!win) {
       return;
     }
+    const generation = ++this.navigationGeneration;
     if (switchAttemptId !== null) {
       this.activeSwitchNavigation = {
         attemptId: switchAttemptId,
@@ -650,6 +761,9 @@ export class MainWindowController {
       this.activeSwitchNavigation = null;
     }
     void win.loadURL(url).catch((error) => {
+      if (win.isDestroyed() || this.win !== win) {
+        return;
+      }
       if (isAbortedLoadError(error)) {
         if (switchAttemptId !== null) {
           if (this.activeSwitchNavigation?.attemptId === switchAttemptId) {
@@ -659,12 +773,24 @@ export class MainWindowController {
         }
         return;
       }
-      console.error("CodexHost: could not navigate the desktop window:", error);
+      logRecoveryNavigationError({
+        windowType: "main",
+        action: options?.recoveryReason ? "auto-recover" : "navigate",
+        error,
+        url,
+      });
       const reason = error instanceof Error ? error.message : String(error);
       if (switchAttemptId !== null && this.activeSwitchNavigation?.attemptId === switchAttemptId) {
         this.activeSwitchNavigation = null;
       }
       this.cb.onPendingSwitchFailed(url, reason || "Navigation failed", switchAttemptId);
+      if (
+        switchAttemptId === null &&
+        options?.recoveryReason &&
+        generation === this.navigationGeneration
+      ) {
+        this.cb.onRecoveryNavigationFailed?.(url, options.recoveryReason);
+      }
     });
   }
 
@@ -688,6 +814,7 @@ export class MainWindowController {
       return false;
     }
     try {
+      this.navigationGeneration += 1;
       win.webContents.reload();
       return true;
     } catch {
@@ -705,6 +832,7 @@ export class MainWindowController {
     this.pendingWindowMode = null;
     this.clearReconcileTimers();
     this.activeSwitchNavigation = null;
+    this.lastRendererPid = null;
     if (win && !win.isDestroyed()) {
       win.destroy();
     }

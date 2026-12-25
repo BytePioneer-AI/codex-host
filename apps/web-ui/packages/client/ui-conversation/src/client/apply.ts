@@ -51,6 +51,8 @@ import { ComposerSubmissionPolicy } from "./input/submission-policy.ts";
 import { queueDockEntry } from "./queue/QueueDock.tsx";
 import { EnterBehaviorRow } from "./settings/EnterBehaviorRow.tsx";
 import type { EnterBehaviorRowInjected } from "./settings/EnterBehaviorRow.tsx";
+import { PasteMarkdownRow } from "./settings/PasteMarkdownRow.tsx";
+import type { PasteMarkdownRowInjected } from "./settings/PasteMarkdownRow.tsx";
 import { ConversationRoot } from "./skeleton/ConversationRoot.tsx";
 import { ConversationContent } from "./skeleton/ConversationContent.tsx";
 import {
@@ -66,7 +68,7 @@ import { installStopShortcut } from "./stop-shortcut.ts";
 import { installComposerFocusShortcut } from "./composer-focus-shortcut.ts";
 import { focusDraftEditor } from "./input/editor/view-binding.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
-import { en, NS, zh, type ConversationKey } from "./locales.ts";
+import { NS, loaders as localeLoaders } from "./locales.ts";
 import {
   CONVERSATION_SETTINGS_NAMESPACE,
   type ConversationSettings,
@@ -208,7 +210,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   const workspaceNavigation = ctx.get("uiWorkspace") as unknown as WorkspaceNavigation;
   const uiConversation = new UiConversation(ctx, sessions);
 
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
   const viewSetters = new Map<SessionId, (view: string) => void>();
@@ -236,6 +238,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         }),
       },
       EnterBehaviorRow,
+    ),
+  );
+
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "composer-paste-markdown",
+        order: 25,
+        locale: NS,
+        inject: (): PasteMarkdownRowInjected => ({
+          hooks: { pasteMarkdownMode: submissionPolicy.pasteMarkdownMode },
+          setPasteMarkdownMode: (mode) => {
+            submissionPolicy.setPasteMarkdownMode(mode);
+          },
+        }),
+      },
+      PasteMarkdownRow,
     ),
   );
 
@@ -302,7 +322,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: View selection");
 
-  const pendingDraft = new PendingDraftBuffer();
+  const readPasteMarkdownMode = () => submissionPolicy.pasteMarkdownMode.getSnapshot();
+  const pendingDraft = new PendingDraftBuffer(readPasteMarkdownMode);
   ctx.effect(() => {
     const source = workspaceNavigation.creating;
     if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
@@ -314,7 +335,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       pendingDraft.dispose();
     };
   }, "ui-conversation: pending new-session draft");
-  const inputHub = new InputHub(ctx, t, pendingDraft);
+  const inputHub = new InputHub(ctx, t, pendingDraft, readPasteMarkdownMode);
   ctx.provide("chatComposerRestore", {
     restoreRewoundPrompt: (sessionId, input) => {
       inputHub.restoreRewoundPrompt(sessionId, input);
@@ -522,7 +543,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.composer": { kind: "chain", scope: "session" },
           "conversation.composer.bar": { kind: "single", scope: "session-maybe" },
           "conversation.input.dock": { kind: "list", scope: "session" },
-          "conversation.hero.brand.mark": { kind: "single", scope: "root" },
           "conversation.hero.workspace": { kind: "single", scope: "root" },
           "conversation.hero.agentPreset": { kind: "single", scope: "session-maybe" },
           "conversation.hero.recent": { kind: "single", scope: "root" },
@@ -532,7 +552,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           widthControls: { scope: "root" },
         },
         inject: (sessionId: SessionId | undefined): ConversationInjected => ({
-          referenceEditor: sessionId === undefined ? undefined : inputHub.shell(sessionId).editor,
+          referenceEditor:
+            sessionId === undefined ? undefined : inputHub.keyboard(sessionId).editor,
           retrySessionCreation: () => {
             workspaceNavigation.retryCreating?.();
           },
@@ -759,10 +780,12 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.input.notice": { kind: "list", scope: "session" },
           "conversation.input.permission": { kind: "single", scope: "session" },
           "conversation.input.left": { kind: "list", scope: "session" },
+          "conversation.input.suggestion": { kind: "single", scope: "session" },
           "conversation.input.plan": { kind: "single", scope: "session" },
           "conversation.input.right": { kind: "list", scope: "session" },
           "conversation.input.model": { kind: "single", scope: "session" },
           "conversation.input.activity": { kind: "single", scope: "session" },
+          "conversation.input.emptyAction": { kind: "single", scope: "session" },
           "conversation.composer.dock": { kind: "list", scope: "session" },
           "conversation.hero.dock": { kind: "list", scope: "session" },
         },

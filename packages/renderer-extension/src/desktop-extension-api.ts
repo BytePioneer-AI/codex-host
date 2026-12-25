@@ -8,6 +8,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import {
   buildThreadGroupsSnapshot,
+  GROUPS_LIST_METHOD,
   hostThreadIdSchema,
   THREAD_TREE_MAX_NODES,
 } from "@codexhost/shared-contracts";
@@ -30,6 +31,24 @@ export interface DesktopGroupsClient {
   identity?: unknown;
   listGroups(): Promise<GroupsListResult>;
   subscribeGroupsChanged(listener: () => void): () => void;
+}
+
+interface GroupsModelClient {
+  sendDesktopSurfaceRequest?<T>(method: string, params?: Record<string, unknown>): Promise<T>;
+  subscribeGroupsChanged?(listener: () => void): () => void;
+}
+
+/** Read groups together with their Thread summaries, or null when the Host client has no groups. */
+export function desktopGroupsClient(client: GroupsModelClient | null): DesktopGroupsClient | null {
+  if (!client?.sendDesktopSurfaceRequest || !client.subscribeGroupsChanged) return null;
+  return {
+    identity: client,
+    listGroups: () =>
+      client.sendDesktopSurfaceRequest!<GroupsListResult>(GROUPS_LIST_METHOD, {
+        includeThreads: true,
+      }),
+    subscribeGroupsChanged: (listener) => client.subscribeGroupsChanged!(() => listener()),
+  };
 }
 
 // IDs and marker names both allow '-', so different extensions can spell the
@@ -173,7 +192,7 @@ export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | 
         pending = false;
         const result = await client.listGroups();
         if (currentGen !== generation || subscribers.size === 0) break;
-        const snapshot = buildThreadGroupsSnapshot(result.rooms);
+        const snapshot = buildThreadGroupsSnapshot(result.rooms, result.threads);
         const fingerprint = JSON.stringify(snapshot);
         if (fingerprint !== lastFingerprint) {
           lastFingerprint = fingerprint;

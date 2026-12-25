@@ -684,6 +684,11 @@ button.crumb:hover {
   }
 }
 
+:global(html[data-native-header-chrome="active"] [data-phone]) .headerCorner:has(button) {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* figma Tab_Group 34:11441: 35px strip, gap 36, pad-left 8, tabs bottom-aligned. */
 .tabs {
   grid-column: 1 / -1;

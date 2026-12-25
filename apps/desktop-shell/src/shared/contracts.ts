@@ -30,9 +30,12 @@ export const MAX_SESSION_WINDOWS = 12;
 export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
 export const RECOVERY_WINDOW_MS = 60 * 1000;
 export const RECOVERY_MAX_RELOADS = 3;
+export const MEMORY_DIAG_SAMPLE_INTERVAL_MS = 120 * 1000;
+export const MEMORY_DIAG_MAX_SNAPSHOTS = 60;
+export const IPC_MEMORY_DIAG_REQUEST = "codexhost:memory-diag-request";
 export const MACOS_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 18 });
 
-/** Exact 51 invoke command names expected by onboarding/loading UI and Web UI bridges. */
+/** Invoke command names authorized through the desktop shell IPC router. */
 export const SHELL_IPC_COMMANDS = [
   "choose_surface",
   "codex_desktop_installed",
@@ -45,6 +48,7 @@ export const SHELL_IPC_COMMANDS = [
   "host_switch_return_home",
   "host_switch_state",
   "list_system_fonts",
+  "memory_diagnostic_report",
   "notification_get_state",
   "notification_open_settings",
   "notification_request_permission",
@@ -415,6 +419,8 @@ export interface ExtensionWindowManager {
   open(payload: ExtensionWindowOpenPayload): Promise<void>;
   close(windowId: string): Promise<void>;
   closeAll(): void;
+  hasOpenWindows?(): boolean;
+  getRendererPids?(): number[];
 }
 
 export interface ShellCoreHostContext {

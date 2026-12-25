@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -66,6 +67,15 @@ type Config struct {
 	APNSSandboxBaseURL    string
 	APNSHTTPClient        *http.Client
 
+	// Optional on-demand remote self-update via POST /v2/admin/self-update (disabled by default).
+	RemoteSelfUpdate        bool
+	RemoteSelfUpdateService string
+
+	// Optional overrides for deterministic remote self-update tests.
+	RemoteSelfUpdateCheck   func(ctx context.Context) (SelfUpdateResult, error)
+	RemoteSelfUpdateTrigger func(ctx context.Context, exePath, serviceName string) error
+	RemoteSelfUpdateExePath string
+
 	// Timing parameters; zero values default to protocol specifications.
 	RegisterTimeout    time.Duration
 	HeartbeatInterval  time.Duration
@@ -85,22 +95,23 @@ type Config struct {
 // DefaultConfig returns a Config populated with Relay v2 protocol defaults.
 func DefaultConfig() Config {
 	return Config{
-		Listen:             ":8080",
-		DataDir:            "./data",
-		ACMEHTTPListen:     DefaultACMEHTTPListen,
-		MaxConns:           DefaultMaxConns,
-		MaxClientsPerHost:  DefaultMaxClientsHost,
-		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
-		BillingDay:         DefaultBillingDay,
-		APNSTopic:          DefaultAPNSTopic,
-		APNSAllowSandbox:   true,
-		RegisterTimeout:    10 * time.Second,
-		HeartbeatInterval:  25 * time.Second,
-		PairTimeout:        10 * time.Second,
-		FirstFrameTimeout:  15 * time.Second,
-		DrainGracePeriod:   5 * time.Second,
-		WriteTimeout:       10 * time.Second,
-		StatsFlushInterval: 30 * time.Second,
+		Listen:                  ":8080",
+		DataDir:                 "./data",
+		ACMEHTTPListen:          DefaultACMEHTTPListen,
+		MaxConns:                DefaultMaxConns,
+		MaxClientsPerHost:       DefaultMaxClientsHost,
+		MaxStandbyPerHost:       DefaultMaxStandbyPerHost,
+		BillingDay:              DefaultBillingDay,
+		APNSTopic:               DefaultAPNSTopic,
+		APNSAllowSandbox:        true,
+		RemoteSelfUpdateService: DefaultSelfUpdateServiceName,
+		RegisterTimeout:         10 * time.Second,
+		HeartbeatInterval:       25 * time.Second,
+		PairTimeout:             10 * time.Second,
+		FirstFrameTimeout:       15 * time.Second,
+		DrainGracePeriod:        5 * time.Second,
+		WriteTimeout:            10 * time.Second,
+		StatsFlushInterval:      30 * time.Second,
 	}
 }
 
@@ -151,6 +162,9 @@ func (c *Config) normalize() {
 	}
 	if strings.TrimSpace(c.APNSTopic) == "" {
 		c.APNSTopic = DefaultAPNSTopic
+	}
+	if strings.TrimSpace(c.RemoteSelfUpdateService) == "" {
+		c.RemoteSelfUpdateService = DefaultSelfUpdateServiceName
 	}
 }
 

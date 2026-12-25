@@ -1,7 +1,7 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { Globe, KeyRound } from "lucide-react";
+import { Globe02Icon, Key01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -12,6 +12,7 @@ import {
   IconRightUpOutlineRegular,
   SHIELD_OUTLINE_PATH,
   ICON_REGULAR_STROKE,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   InjectFace,
@@ -246,7 +247,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 handleOpenBatchImport("wizard");
               }}
             >
-              <KeyRound size={14} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={Key01Icon} size={14} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </Tooltip>
         )}
@@ -344,7 +345,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               <div className={css.start}>
                 {target === undefined ? (
                   <>
-                    <Globe
+                    <UiIcon
+                      icon={Globe02Icon}
                       size={28}
                       strokeWidth={1.5}
                       className={css.startHeroIcon}

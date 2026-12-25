@@ -21,7 +21,7 @@ struct QrScannerView: View {
             case .notDetermined:
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("Requesting camera access…")
+                    Text(L10n.QrScanner.requestingAccess)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -32,11 +32,11 @@ struct QrScannerView: View {
                 }
             case .denied, .restricted:
                 ContentUnavailableView {
-                    Label("Camera Access Needed", systemImage: "camera.fill")
+                    Label(L10n.QrScanner.accessNeededTitle, systemImage: "camera.fill")
                 } description: {
-                    Text("Enable Camera access in Settings to scan pairing QR codes, or switch to Manual entry.")
+                    Text(L10n.QrScanner.accessNeededDescription)
                 } actions: {
-                    Button("Open Settings") {
+                    Button(L10n.Common.openSettings) {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
                         }
@@ -44,7 +44,7 @@ struct QrScannerView: View {
                     .buttonStyle(.bordered)
                 }
             @unknown default:
-                ContentUnavailableView("Camera Unavailable", systemImage: "camera.slash")
+                ContentUnavailableView(L10n.QrScanner.unavailableTitle, systemImage: "camera.slash")
             }
         }
     }
@@ -140,7 +140,7 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
     private func showUnavailableLabel() {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = "Camera is unavailable on this device. Use Manual entry instead."
+        label.text = L10n.QrScanner.unavailableMessage
         label.textColor = .secondaryLabel
         label.font = .preferredFont(forTextStyle: .subheadline)
         label.textAlignment = .center

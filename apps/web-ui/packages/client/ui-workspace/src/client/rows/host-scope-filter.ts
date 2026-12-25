@@ -236,8 +236,7 @@ export function pruneUnavailableHostScopeFilter(
 
     if (
       hostKey !== "local" &&
-      (host.state === "connecting" ||
-        (host.state !== "connected" && preserveHostKeys?.has(hostKey) === true))
+      (host.state !== "connected" || preserveHostKeys?.has(hostKey) === true)
     ) {
       nextPerHost[hostKey] = scope;
       continue;
@@ -247,6 +246,10 @@ export function pruneUnavailableHostScopeFilter(
     const filteredIds = scope.workspaceIds.filter((id) => validIds.has(id));
     if (filteredIds.length !== scope.workspaceIds.length) {
       changed = true;
+      if (hostKey !== "local" && filteredIds.length === 0) {
+        // Drop exhausted remote subsets back to "all" instead of trapping the host in an empty selection.
+        continue;
+      }
       nextPerHost[hostKey] = { mode: scope.mode, workspaceIds: filteredIds };
     } else {
       nextPerHost[hostKey] = scope;
@@ -551,7 +554,7 @@ export function setHostWorkspaceScopeMode(
   const existing = state.perHost[hostKey];
   const workspaceIds =
     mode === "selected"
-      ? existing !== undefined
+      ? existing !== undefined && existing.workspaceIds.length > 0
         ? [...existing.workspaceIds]
         : [...new Set(initialWorkspaceIds)]
       : existing !== undefined

@@ -5,7 +5,8 @@ import {
   type GroupMember,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { en, zh } from "../src/client/groups/locales.ts";
+import en from "../src/client/groups/locales/en.json";
+import zh from "../src/client/groups/locales/zh.json";
 import {
   formatGroupPrivateVisibilityLabel,
   formatInteractionAnswerPrompt,

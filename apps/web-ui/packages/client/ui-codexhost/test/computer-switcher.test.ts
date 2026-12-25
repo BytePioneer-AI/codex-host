@@ -12,7 +12,7 @@ import {
   type HostSwitchFailedEventDetail,
 } from "../src/client/ComputerSwitcher.tsx";
 import { remotePeersApi } from "../src/client/api.ts";
-import { en } from "../src/client/locales.ts";
+import { en } from "./locale-test-dicts.ts";
 import type { RemotePeerListResultWithSsh } from "../src/client/ssh-peer-contracts.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

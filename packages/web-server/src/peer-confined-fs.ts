@@ -137,7 +137,7 @@ function isPathWithinRoot(
   const normRoot = platform === "win32" ? root.toLowerCase() : root;
   const rel = pathOps.relative(normRoot, normCandidate);
   if (rel === "") return allowEqual;
-  return !rel.startsWith("..") && !pathOps.isAbsolute(rel);
+  return rel !== ".." && !rel.startsWith(`..${pathOps.sep}`) && !pathOps.isAbsolute(rel);
 }
 
 function sanitizeInputPath(

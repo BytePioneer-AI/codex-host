@@ -2,7 +2,7 @@
 // live, optional branch wiring, and an optional date-aware clock.
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { CornerDownLeft } from "lucide-react";
+import { CornerDownLeftIcon } from "@hugeicons/core-free-icons";
 import {
   IconBranchOutlineMedium,
   IconCheckOutlineMedium,
@@ -10,6 +10,7 @@ import {
   StateDot,
   Tooltip,
   writeClipboard,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { formatMessageClock } from "./message-chrome.ts";
@@ -174,7 +175,7 @@ export function MessageIconActions({
           >
             <span className={css.glyphStack} aria-hidden="true">
               <span className={css.primaryGlyph}>
-                <CornerDownLeft strokeWidth={1.85} aria-hidden="true" />
+                <UiIcon icon={CornerDownLeftIcon} />
               </span>
               <span className={css.secondaryGlyph}>
                 <IconCheckOutlineMedium aria-hidden="true" />

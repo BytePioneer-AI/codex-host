@@ -1,16 +1,22 @@
-import { HARNESS_BROKER_MAX_PENDING_REQUESTS, type HarnessBrokerMethod } from "./protocol.js";
+import {
+  HARNESS_BROKER_MAX_PENDING_REQUESTS,
+  isAccountRead,
+  type HarnessBrokerMethod,
+} from "./protocol.js";
 import { sessionExecuteParamsSchema } from "./validation.js";
 
 type Order =
   | "auth"
   | "turn.cancel"
   | "interaction.respond"
+  | "account"
   | "serial"
   | { sessionId: string; confirmation: boolean };
 
 export function brokerRequestOrder(method: HarnessBrokerMethod, params: unknown): Order {
   if (method === "adapter.auth.handle" || method === "adapter.auth.preflightMutation")
     return "auth";
+  if (isAccountRead(method)) return "account";
   if (method === "session.execute") {
     const parsed = sessionExecuteParamsSchema.safeParse(params);
     if (!parsed.success) return "serial";
@@ -38,6 +44,7 @@ export function brokerRequestOrder(method: HarnessBrokerMethod, params: unknown)
  * behind it wait on their own Session so unrelated Sessions can keep making progress. */
 export class BrokerRequestQueue {
   #tail: Promise<void> = Promise.resolve();
+  #accountTail: Promise<void> = Promise.resolve();
   readonly #receipts = new Map<string, Promise<void>>();
 
   readonly #active = { "turn.cancel": 0, "interaction.respond": 0 };
@@ -60,6 +67,17 @@ export class BrokerRequestQueue {
         return await work();
       } finally {
         this.#active[order]--;
+      }
+    }
+    if (order === "account") {
+      const previous = this.#accountTail;
+      const next = Promise.withResolvers<void>();
+      this.#accountTail = next.promise;
+      try {
+        await previous;
+        return await work();
+      } finally {
+        next.resolve();
       }
     }
     const sessionId =

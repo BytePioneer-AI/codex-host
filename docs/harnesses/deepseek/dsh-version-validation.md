@@ -2,6 +2,20 @@
 
 本文记录 codexhost 支持哪些 DSH（`@deepseek-ai/dsh`）版本、每个版本的验证证据，以及尚未验证的边界。协议与显示行为见[消息修订、恢复与原生停止确认](dsh-edit-recovery.md)。
 
+## 验证新版本
+
+普通用户无需运行以下命令。达到最低版本的 CLI 可以尝试连接，实际使用仍须通过 Adapter 的协议校验。
+
+维护者在仓库根目录安装依赖后，指定要核对的精确版本和已安装的 DSH CLI 绝对路径：
+
+```bash
+npm run gate:dsh -- 0.3.0-rc.3 /path/to/node_modules/.bin/dsh
+```
+
+Windows 可传入桌面端内置的 `dsh.cmd`。命令构建相关包，运行版本选择、Remote、V4 历史和会话回归测试，并用真实 CLI、临时 `DSH_HOME` 和本地 SSE 模型桩验证生命周期。新建、空历史冷恢复和保留历史冷恢复都核对原生会话引用里的 CLI 版本。任何必测文件缺失、用例跳过、失败或版本不符都会以非零状态退出。只想单跑生命周期时仍可使用[原命令](#生命周期-gate)。
+
+全部通过后，终端输出可复制的 Markdown 草稿。对照上一个已验证版本和目标版本的固定 tag，补上提交号，核查托管 Web 启动与认证、Remote 方法与事件、会话格式等实际对接点的变化。协议变化时先补对应的 Adapter 适配和回归用例，再运行验证。按需另测真实模型、委派或 Desktop，并标明未覆盖的范围。审查完成后再更新本文和 Adapter 的验证名单，命令不会自动修改支持范围或安装渠道。
+
 ## 自动压缩链路
 
 自动压缩的阈值、工具结果修剪、摘要、上下文替换和溢出重试由 DSH 原生 `compaction-basic` 所有，Host 不发送额外 `/compact`，也不调用 Codex 的远程压缩接口。
@@ -37,10 +51,12 @@ codexhost 只对接写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`�
 | `0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 登录 cookie 带设备信息、`models/catalog`、会话目录记真实路径、`workspace-root/change` 与 `action-cards/decision`、会话来源 `side` 与 `rewind`、授权提问的 `remember` |
 | `0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | |
 | `0.3.0-rc.3` | `181d6850adc0aee018af2e4d66def7f42f23e3be` | Computer use 默认开启，其提问带由 DSH 执行的截止时间 `timeout` |
+| `0.3.0-rc.4` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` | [#2580](https://github.com/BytePioneer-AI/codex-host/pull/2580) 记录了真实 DSH 委派与适配器回归验证。 |
+| `0.3.0-rc.5` | `42235f1263a2e7bd2e07617d27f498dcbb77a261` | Windows 桌面端内置 CLI 会话生命周期、真实模型流式回复和冷恢复。 |
 
 - 版本门槛只拦低版本，不拦高版本。
-- `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。中英双语提示依次说明当前版本低于最低版本、列出上表十七个支持版本、说明高于 `0.3.0-rc.3` 的版本可以尝试连接但适配度可能有限，最后给出升级命令 `npm install -g @deepseek-ai/dsh@latest`。支持版本列表由 `generation-selector.ts` 维护；升级命令与首次安装、连接页的“更新 CLI”保持一致，跟随 npm `latest`，不因验证了 `next` 上的版本而切换安装渠道。
-- 不低于门槛但未验证的版本（例如以后的 `0.3.0` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。设置 → 连接只列出十七个支持版本，并提示高于 `0.3.0-rc.3` 的版本可以尝试连接、但适配度可能有限。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
+- `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。提示给出当前版本、最低版本和升级方式。桌面端内置 CLI 通过桌面应用升级，独立 CLI 沿用 npm `latest`。
+- 不低于门槛但未验证的版本（例如以后的 `0.3.0` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。插件说明只显示最低版本、最近验证版本和会话格式，完整验证名单见上表。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
 - 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-16，`latest` 为 `0.3.0-rc.2`，`next` 为 `0.3.0-rc.3`（当天发布），`alpha` 为 `0.3.0-alpha.1`。
 - 旧 Session Ref 没有 locator（V0 时期）或带任意合法 SemVer locator（V3/V4 时期）时，都可以尝试恢复。Fork checkpoint 必须带 `v4-turn-end:` 前缀，且 locator 与当前 CLI 版本一致。
 
@@ -68,6 +84,16 @@ Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定
 - Remote 定向回归覆盖撤销失败后以不完整环境复用 Session 时再次发送清除请求、清除失败向上传播，以及服务恢复后的清除成功；Adapter 生命周期测试确认撤销失败使关闭操作拒绝，清理失败的恢复操作不会交付 Session。局部日志故障与撤销失败同时发生时，延迟关闭不会产生未处理的 Promise 拒绝，重复关闭仍报告原撤销错误。
 - 真实 DSH 的故障注入在 Adapter HTTP 边界阻断撤销并返回 503：撤销未完成时，同 ID 恢复返回 sessionBusy；撤销失败使关闭操作拒绝；持续清除失败时不交付恢复的 Session；恢复 HTTP 后可重新绑定同一原生 Session 并关闭。
 - 真实 DSH 进程已启动的情况下，在进程管理依赖边界模拟 SIGTERM 无效和进程树终止 EPERM，确认连接关闭返回错误、进程仍存活且临时桥接文件已删除，再由探针直接终止隔离进程。此测试没有制造操作系统实际拒绝 kill 的权限条件，也不覆盖全部 Fork 路径。
+
+## 0.3.0-rc.5 源码审计与真实 CLI 验证
+
+对照 [RC4 到 RC5 的固定标签](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.3.0-rc.4...dsh-v0.3.0-rc.5)，主要行为变化涉及 PowerShell 工具执行时缺省的 `description` 和转入后台的命令结果展示。未发现此次更新改变托管 Web 认证、Remote 接口或 V4 会话格式。
+
+Windows x64、Node.js 24.19.0、桌面端内置 `dsh.cmd`，使用隔离的 `DSH_HOME`。
+
+- `tools/gate-dsh/lifecycle.real.test.mjs` 使用本地 SSE 模型。保留历史回退后，原适配器在关闭时将短命子进程退出引发的 `taskkill` 128 视为清理失败。修复后实测再次出现 128，确认根进程已终止且报错的后代均已退出，完整通过流式输出、取消、空历史及保留历史回退、冷恢复、继续对话与活动关闭。
+- 另用自定义 Provider 和真实模型完成一轮流式对话。核对原生 V4 日志中的模型选择、思考强度及回复，关闭后新建适配器，恢复同一原生 Session 并读回历史。
+- 此次未覆盖其他平台、完整 Desktop 壳内交互或全部工具行为。
 
 ## 0.3.0-rc.2 至 rc.3 源码审计
 

@@ -1,7 +1,7 @@
 /**
- * Composer submission policy. It owns the live busy-Enter preference and
- * resolves submission gestures into queue/steer delivery modes; Host and
- * Agent keep the actual delivery-window authority.
+ * Composer submission and paste policy. Owns live busy-Enter and Markdown-paste
+ * preferences, and resolves submission gestures into queue/steer delivery modes;
+ * Host and Agent keep the actual delivery-window authority.
  */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { ConfigForm } from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -10,10 +10,19 @@ import type {
   ComposerSubmitGesture,
   InputSubmitMode,
 } from "../contract/composer-submission.ts";
-import { BUSY_ENTER_FIELD, DEFAULT_BUSY_ENTER_BEHAVIOR } from "../../submission-settings.ts";
-import type { ConversationSettings } from "../../submission-settings.ts";
+import {
+  BUSY_ENTER_FIELD,
+  DEFAULT_BUSY_ENTER_BEHAVIOR,
+  DEFAULT_PASTE_MARKDOWN_MODE,
+  PASTE_MARKDOWN_FIELD,
+  type ConversationSettings,
+  type PasteMarkdownMode,
+} from "../../submission-settings.ts";
 
-export { DEFAULT_BUSY_ENTER_BEHAVIOR } from "../../submission-settings.ts";
+export {
+  DEFAULT_BUSY_ENTER_BEHAVIOR,
+  DEFAULT_PASTE_MARKDOWN_MODE,
+} from "../../submission-settings.ts";
 
 /**
  * Resolve one submission gesture against the busy-Enter preference. Plain
@@ -39,14 +48,17 @@ export function resolveSubmitMode(
 }
 
 /**
- * Busy-Enter preference shared by the composer bar inject face and its
- * Settings row: one live store the bar's submission gestures and Send label
- * read, backed by the Host user-settings document when one is composed.
+ * Composer preferences shared by the composer bar, editor runtime, and Settings
+ * rows, backed by the Host/browser user-settings document when composed.
  */
 export class ComposerSubmissionPolicy {
-  /** Reactive preference source for the composer bar and the Settings row. */
+  /** Reactive busy-Enter source for the composer bar and Settings row. */
   readonly busyEnter: SnapshotStore<BusyEnterBehavior> = createSnapshotStore(
     DEFAULT_BUSY_ENTER_BEHAVIOR,
+  );
+  /** Reactive Markdown-paste source for the editor runtime and Settings row. */
+  readonly pasteMarkdownMode: SnapshotStore<PasteMarkdownMode> = createSnapshotStore(
+    DEFAULT_PASTE_MARKDOWN_MODE,
   );
   private readonly unsubscribe: (() => void) | undefined;
   private readonly host: ConfigForm<ConversationSettings> | undefined;
@@ -81,12 +93,29 @@ export class ComposerSubmissionPolicy {
   }
 
   /**
-   * Adopt the scope's accepted durable behavior without writing it back.
+   * Change how pasted Markdown appears in the composer; the live value publishes
+   * before the durable write starts.
+   * @param mode - Rendered or Plain text.
+   */
+  setPasteMarkdownMode(mode: PasteMarkdownMode): void {
+    if (this.pasteMarkdownMode.getSnapshot() === mode) return;
+    this.pasteMarkdownMode.set(mode);
+    void this.host?.set(PASTE_MARKDOWN_FIELD, mode);
+  }
+
+  /**
+   * Adopt the scope's accepted durable preferences without writing them back.
    * @param host - the constructor-narrowed scope driving this adoption.
    */
   private adopt(host: ConfigForm<ConversationSettings>): void {
     const section = host.getSnapshot().value;
-    if (section === undefined || this.busyEnter.getSnapshot() === section.busyEnter) return;
-    this.busyEnter.set(section.busyEnter);
+    if (section === undefined) return;
+    if (section.busyEnter !== undefined && this.busyEnter.getSnapshot() !== section.busyEnter) {
+      this.busyEnter.set(section.busyEnter);
+    }
+    const nextPasteMode = section.pasteMarkdownMode ?? DEFAULT_PASTE_MARKDOWN_MODE;
+    if (this.pasteMarkdownMode.getSnapshot() !== nextPasteMode) {
+      this.pasteMarkdownMode.set(nextPasteMode);
+    }
   }
 }

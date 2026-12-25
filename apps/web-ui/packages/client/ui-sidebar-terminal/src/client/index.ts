@@ -20,7 +20,7 @@ import { TerminalTitle } from "./TerminalTitle.tsx";
 // import { TerminalRecovery, type TerminalRecoveryInjected } from './TerminalRecovery.tsx'
 // import { TerminalCleanup, type TerminalCleanupInjected } from './TerminalCleanup.tsx'
 import type { TerminalBodyInjected, TerminalInjected } from "./face.ts";
-import { en, zh } from "./locales.ts";
+import { loaders as localeLoaders } from "./locales.ts";
 import { MobileTerminalDraft } from "./mobile-terminal-draft.ts";
 
 /** Services needed by the terminal's two sidebar seats. */
@@ -134,7 +134,7 @@ export function apply(ctx: Context): void {
       }),
     "ui-sidebar-terminal: shortcut",
   );
-  ctx.effect(() => ctx.locale.register(namespace, { zh, en }), "ui-sidebar-terminal.copy");
+  ctx.effect(() => ctx.locale.registerLazy(namespace, localeLoaders), "ui-sidebar-terminal.copy");
   ctx.effect(
     () =>
       ctx.sidebarRightTabs.register({

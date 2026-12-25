@@ -1,7 +1,7 @@
 /** Step-3 import execution/result view, single-site quick import view, and modal footer. */
 import type { ReactNode } from "react";
-import { Loader2, Lock } from "lucide-react";
-import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Loading03Icon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { Button, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieOffer,
   SidebarBrowserImportRunResult,
@@ -90,7 +90,13 @@ export function ImportProgressStep({
     }
     return (
       <div className={css.loadingStage} role="status">
-        <Loader2 size={24} strokeWidth={ICON_STROKE} className={css.spinner} aria-hidden="true" />
+        <UiIcon
+          icon={Loading03Icon}
+          size={24}
+          strokeWidth={ICON_STROKE}
+          className={css.spinner}
+          aria-hidden="true"
+        />
         <p className={css.loadingStageText}>{t("cookieImport.progress.importing")}</p>
       </div>
     );
@@ -174,7 +180,13 @@ export function SingleOfferStep({
     return (
       <div className={css.loadingStage} role="status">
         {sitePill}
-        <Loader2 size={22} strokeWidth={ICON_STROKE} className={css.spinner} aria-hidden="true" />
+        <UiIcon
+          icon={Loading03Icon}
+          size={22}
+          strokeWidth={ICON_STROKE}
+          className={css.spinner}
+          aria-hidden="true"
+        />
         <p className={css.loadingStageText}>
           {t("cookieImport.progress.importingSite", { site: offer.site })}
         </p>
@@ -257,7 +269,8 @@ export function CookieImportFooter({
       return (
         <div className={css.footer}>
           <span className={css.footNote}>
-            <Loader2
+            <UiIcon
+              icon={Loading03Icon}
               size={13}
               strokeWidth={ICON_STROKE}
               className={`${css.footIcon} ${css.spinner}`}
@@ -329,7 +342,13 @@ export function CookieImportFooter({
     return (
       <div className={css.footer}>
         <span className={css.footNote}>
-          <Lock size={13} strokeWidth={ICON_STROKE} className={css.footIcon} aria-hidden="true" />
+          <UiIcon
+            icon={SquareLock02Icon}
+            size={13}
+            strokeWidth={ICON_STROKE}
+            className={css.footIcon}
+            aria-hidden="true"
+          />
           <span className={css.footNoteText}>{t("cookieImport.step1.privacyNote")}</span>
         </span>
         <div className={css.footButtons}>
@@ -392,7 +411,8 @@ export function CookieImportFooter({
     return (
       <div className={css.footer}>
         <span className={css.footNote}>
-          <Loader2
+          <UiIcon
+            icon={Loading03Icon}
             size={13}
             strokeWidth={ICON_STROKE}
             className={`${css.footIcon} ${css.spinner}`}

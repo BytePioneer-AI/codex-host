@@ -4,7 +4,8 @@
  * bar for one-click "Mark all read".
  */
 import clsx from "clsx";
-import { ListFilter } from "lucide-react";
+import { FilterHorizontalIcon } from "@hugeicons/core-free-icons";
+import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { memo, useCallback, type ComponentProps, type ReactNode } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -75,7 +76,7 @@ export function ActivityFilterIcon({
   size?: number;
   className?: string;
 }) {
-  return <ListFilter size={size} strokeWidth={1.7} className={className} aria-hidden="true" />;
+  return <UiIcon icon={FilterHorizontalIcon} size={size} className={className} />;
 }
 
 export interface ActivityViewListProps

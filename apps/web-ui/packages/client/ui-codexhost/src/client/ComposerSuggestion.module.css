@@ -1,0 +1,16 @@
+.ghost {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 36px;
+  padding: 1px 12px 0 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-family);
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}

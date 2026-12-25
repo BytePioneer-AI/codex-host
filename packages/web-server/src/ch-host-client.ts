@@ -57,6 +57,7 @@ import {
   ROLES_GET_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  SCHEDULES_RPC_METHODS,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
@@ -92,7 +93,7 @@ export interface ChHostClient {
     subscribe(
       listener: (event: HostClientUpdate) => void,
       after?: ClientChannelCursor,
-      options?: { liveDelta?: boolean },
+      options?: { liveDelta?: boolean; composerSuggestion?: boolean },
     ): () => void;
     request<T = unknown>(
       method: string,
@@ -226,6 +227,7 @@ const METHODS = new Set([
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  ...SCHEDULES_RPC_METHODS,
   WORKTREE_INSPECT_METHOD,
   WORKTREE_CREATE_METHOD,
   WORKTREE_STORAGE_SETTINGS_GET_METHOD,
@@ -317,7 +319,7 @@ export class DesktopChHostClient implements ChHostClient {
       throw new RpcError("host/method-unavailable", `Unsupported CH method: ${method}`);
     const client = await this.connect();
     // JSON literals only, never interpolate a path, model ID or user message as executable code.
-    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code}; } })()`;
+    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.jsonRpcCode ?? error?.code}; } })()`;
     try {
       const reply = await client.evaluate<{
         ok: boolean;

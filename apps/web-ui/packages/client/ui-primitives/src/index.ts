@@ -302,6 +302,8 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 /* ==================== Brand, Avatars & Icons ==================== */
 
+export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
+export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
@@ -316,6 +318,8 @@ export {
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export { EmptyCalendarIllustration } from "./EmptyCalendarIllustration.tsx";
+export type { EmptyCalendarIllustrationProps } from "./EmptyCalendarIllustration.tsx";
 export {
   ROLE_ACCENT_SWATCHES,
   knownRoleAvatar,

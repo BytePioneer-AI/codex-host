@@ -16,9 +16,11 @@ import {
   CLIENT_REQUEST_LIMIT_BYTES,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  SCHEDULES_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
+  COMPOSER_SUGGESTION_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   WATCH_SETS_CHANGED_CAPABILITY,
@@ -119,6 +121,7 @@ export async function startClientChannelServer(options: {
           : undefined;
         const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
         const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+        const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
         const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
         const supportsGroupTurnNotifications =
           url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
@@ -129,6 +132,8 @@ export async function startClientChannelServer(options: {
         const supportsWatchSetsChanged =
           url.searchParams.get(WATCH_SETS_CHANGED_CAPABILITY) === "1";
         const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
+        const supportsComposerSuggestion =
+          url.searchParams.get(COMPOSER_SUGGESTION_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
@@ -155,6 +160,7 @@ export async function startClientChannelServer(options: {
             const hidden =
               (event.type === "sections-changed" && !supportsSections) ||
               (event.type === "groups-changed" && !supportsGroups) ||
+              (event.type === "schedules-changed" && !supportsSchedules) ||
               (event.type === "roles-changed" && !supportsRoles) ||
               (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
               (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
@@ -168,7 +174,7 @@ export async function startClientChannelServer(options: {
             response.write(JSON.stringify(frame) + "\n");
           },
           after,
-          { liveDelta: supportsLiveDelta },
+          { liveDelta: supportsLiveDelta, composerSuggestion: supportsComposerSuggestion },
         );
         heartbeatUntilClose(remove);
         return;

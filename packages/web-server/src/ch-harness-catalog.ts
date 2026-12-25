@@ -76,6 +76,7 @@ export class ChHarnessCatalog {
   private pluginsResolvedGeneration = -1;
   private closed = false;
   private inspections = new Map<string, Promise<HarnessInspection>>();
+  private readonly resolvedInspections = new Map<string, HarnessInspection>();
   private readonly timedOutInspections = new Set<Promise<HarnessInspection>>();
   private readonly pendingRefreshes = new Map<
     string,
@@ -141,6 +142,7 @@ export class ChHarnessCatalog {
           this.pluginsEpoch = undefined;
         }
         this.inspections.clear();
+        this.resolvedInspections.clear();
         this.timedOutInspections.clear();
         this.pendingRefreshes.clear();
         this.refreshing.clear();
@@ -198,9 +200,26 @@ export class ChHarnessCatalog {
     for (const [key, inspection] of this.inspections) {
       if (inspection !== preserve && JSON.parse(key)[0] === id) {
         this.inspections.delete(key);
+        this.resolvedInspections.delete(key);
         this.timedOutInspections.delete(inspection);
       }
     }
+  }
+  inspectPreferWarmed(
+    id: string,
+    cwd?: string,
+  ): { inspection: Promise<HarnessInspection>; recalibrate?: Promise<HarnessInspection> } {
+    const exactKey = JSON.stringify([id, cwd]);
+    if (!cwd || this.resolvedInspections.has(exactKey)) {
+      return { inspection: this.inspect(id, cwd) };
+    }
+    const warmed = this.resolvedInspections.get(JSON.stringify([id, undefined]));
+    if (warmed?.status === "ready") {
+      const recalibrate = this.inspect(id, cwd);
+      void recalibrate.catch(() => undefined);
+      return { inspection: Promise.resolve(warmed), recalibrate };
+    }
+    return { inspection: this.inspect(id, cwd) };
   }
   inspect(
     id: string,
@@ -245,12 +264,19 @@ export class ChHarnessCatalog {
             id === "codex" &&
             result.status !== "ready" &&
             this.inspections.get(key) === inspection
-          )
+          ) {
             this.inspections.delete(key);
+            this.resolvedInspections.delete(key);
+          } else if (this.inspections.get(key) === inspection) {
+            this.resolvedInspections.set(key, result);
+          }
           return result;
         })
         .catch((error: unknown) => {
-          if (this.inspections.get(key) === inspection) this.inspections.delete(key);
+          if (this.inspections.get(key) === inspection) {
+            this.inspections.delete(key);
+            this.resolvedInspections.delete(key);
+          }
           throw error;
         });
       if (refresh) {

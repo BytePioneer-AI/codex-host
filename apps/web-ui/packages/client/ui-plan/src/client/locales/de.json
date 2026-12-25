@@ -1,0 +1,19 @@
+{
+  "chip.exitFailed": "Planmodus konnte nicht beendet werden",
+  "chip.label": "Plan",
+  "chip.on.aria": "Planmodus aktiv, drücken zum Ausschalten",
+  "chip.on.title": "Planmodus aktiv — klicken zum Ausschalten (/plan off)",
+  "preview.action": "Öffnen",
+  "preview.document": "Plan · Markdown",
+  "preview.expired": "Diese temporäre Planvorschau ist abgelaufen. Öffnen Sie sie erneut über die ausstehende Prüfkarte.",
+  "preview.failed": "Plan konnte nicht geladen werden",
+  "preview.full": "Vollständigen Plan anzeigen",
+  "preview.historyUnavailable": "Session-Verlauf ist nicht verfügbar",
+  "preview.invalidAddress": "Ungültige Planadresse",
+  "preview.loading": "Plan wird geladen…",
+  "preview.notFound": "Dieser Plan wurde nicht gefunden",
+  "preview.open": "Plan in der Seitenleiste öffnen",
+  "preview.openNamed": "Plan öffnen: {title}",
+  "preview.title": "Plan",
+  "preview.unavailable": "Planvorschau ist nicht verfügbar"
+}

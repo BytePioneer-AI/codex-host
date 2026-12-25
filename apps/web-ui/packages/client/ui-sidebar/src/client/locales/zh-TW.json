@@ -1,0 +1,14 @@
+{
+  "history.back": "後退",
+  "history.forward": "前進",
+  "panels.customizeHeading": "在側邊欄顯示",
+  "panels.label": "全域面板",
+  "panels.settings.description": "拖曳把手排序，點選名稱顯示或隱藏。",
+  "panels.settings.reorder": "拖曳調整「{label}」的順序",
+  "panels.settings.reset": "重置預設",
+  "panels.settings.title": "側邊欄導航入口",
+  "session.new": "新對話",
+  "session.new.label": "新增對話",
+  "toggle.collapse": "收合側邊欄",
+  "toggle.open": "開啟側邊欄"
+}

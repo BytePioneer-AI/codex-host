@@ -25,6 +25,7 @@ import {
   Button,
   IconAgentPresetOutlineRegular,
   IconPlusOutlineRegular,
+  IconSettingsOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
   SlidingTabs,
@@ -32,7 +33,7 @@ import {
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
-import { PanelCloseButton } from "../PanelCloseButton.tsx";
+import { PanelCloseButton, PanelIconButton } from "../PanelCloseButton.tsx";
 import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
 import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
@@ -76,6 +77,8 @@ export interface RolesPageFace {
   readonly locale: RolesPageLocaleSource;
   readonly startChatWithRole: (role: AgentRole) => Promise<void>;
   readonly onClose?: (() => void) | undefined;
+  /** Opens the CodexHost settings shell; provided by the Codex Desktop host only. */
+  readonly onOpenSettings?: (() => void) | undefined;
 }
 
 export type RolesPageProps = RolesPageFace & PropsLocale<"codexhostRoles">;
@@ -111,6 +114,7 @@ export function RolesPage({
   locale,
   startChatWithRole,
   onClose,
+  onOpenSettings,
   t,
 }: RolesPageProps): ReactNode {
   const roleState = useSyncExternalStore(
@@ -622,9 +626,16 @@ export function RolesPage({
               {t("new")}
             </Button>
           </div>
-          {onClose !== undefined && (
+          {(onClose !== undefined || onOpenSettings !== undefined) && (
             <div className={css.closeSlot}>
-              <PanelCloseButton label={t("close")} onClose={onClose} />
+              {onOpenSettings !== undefined && (
+                <PanelIconButton
+                  label={t("openSettings")}
+                  icon={<IconSettingsOutlineRegular size={15} />}
+                  onClick={onOpenSettings}
+                />
+              )}
+              {onClose !== undefined && <PanelCloseButton label={t("close")} onClose={onClose} />}
             </div>
           )}
         </header>

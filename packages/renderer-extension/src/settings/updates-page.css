@@ -1,0 +1,743 @@
+/* Updates settings page: unified version status card & multi-version changelog timeline.
+   Uses --settings-* semantic tokens (bridged to --dsw-* in Web UI, light-dark in Desktop/Console). */
+
+.settings-update-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-update-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+
+.settings-update-header .settings-section-label {
+  padding-bottom: 0;
+}
+
+.settings-update-header .settings-page-description {
+  margin: 6px 0 0;
+}
+
+.settings-update-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--settings-panel);
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
+  overflow: hidden;
+}
+
+.settings-update-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-height: 60px;
+  padding: 14px 16px;
+}
+
+.settings-update-card__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.settings-update-card__mark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  flex: none;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  box-shadow:
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.08), transparent),
+    0 0 0 1px light-dark(transparent, rgba(255, 255, 255, 0.12));
+  overflow: hidden;
+}
+
+.settings-update-card__mark .codexhost-colored-brand {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border-radius: 0;
+}
+
+.settings-update-card__mark .codexhost-colored-brand__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: none;
+}
+
+.settings-update-card__copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-update-card__product {
+  color: var(--settings-text);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
+}
+
+.settings-update-metadata {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-height: 20px;
+}
+
+.settings-update-version {
+  color: var(--settings-text);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+  white-space: nowrap;
+}
+
+.settings-update-meta-sep {
+  color: var(--settings-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  user-select: none;
+}
+
+@keyframes settings-update-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.settings-update-check-button[data-refreshing="true"] .codexhost-settings-icon {
+  animation: settings-update-spin 900ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-update-check-button[data-refreshing="true"] .codexhost-settings-icon {
+    animation: none;
+  }
+}
+
+.settings-update-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 10px;
+  padding: 13px 16px;
+  color: var(--settings-text);
+  background: var(--settings-subpanel-fill);
+  border: 0;
+  border-top: 1px solid var(--settings-divider);
+  border-radius: 0;
+}
+
+.settings-update-panel[data-update-state="ready"],
+.settings-update-panel[data-update-state="succeeded"] {
+  background: color-mix(in srgb, var(--settings-success) 6%, var(--settings-subpanel-fill));
+}
+
+.settings-update-panel[data-update-state="failed"],
+.settings-update-panel[data-update-state="error"] {
+  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-subpanel-fill));
+}
+
+.settings-update-panel[data-update-state="warning"] {
+  background: var(--settings-warning-bg);
+}
+
+.settings-update-panel[data-update-state="warning"]
+  .settings-update-panel__head
+  .codexhost-settings-icon {
+  color: var(--settings-warning);
+}
+
+.settings-update-panel[data-inline] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 13px 16px;
+}
+
+.settings-update-panel[data-inline] > .settings-update-panel__head {
+  flex: 1 1 200px;
+}
+
+.settings-update-panel[data-inline] > .settings-update-actions {
+  flex: none;
+}
+
+.settings-update-panel[data-inline]
+  > :not(.settings-update-panel__head):not(.settings-update-actions) {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.settings-update-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px 12px;
+}
+
+.settings-update-panel__lead {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 8px;
+}
+
+.settings-update-panel__head .codexhost-settings-icon {
+  margin-top: 2px;
+  color: var(--settings-muted);
+}
+
+.settings-update-panel[data-update-state="available"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="pending"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="prepared"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="waiting-for-exit"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="downloading"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="installing"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="restarting"]
+  .settings-update-panel__head
+  .codexhost-settings-icon {
+  color: var(--settings-focus);
+}
+
+.settings-update-panel[data-update-state="current"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="ready"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="succeeded"]
+  .settings-update-panel__head
+  .codexhost-settings-icon {
+  color: var(--settings-success);
+}
+
+.settings-update-panel[data-update-state="failed"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="error"]
+  .settings-update-panel__head
+  .codexhost-settings-icon {
+  color: var(--settings-danger);
+}
+
+.settings-update-panel__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--settings-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.settings-update-checked-at {
+  color: var(--settings-subtle);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-update-checked-at[data-refreshing="true"] {
+  color: var(--settings-muted);
+}
+
+.settings-update-summary,
+.settings-update-error {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.settings-update-summary {
+  color: var(--settings-muted);
+}
+
+.settings-update-service-stop-output {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--settings-muted);
+  background: var(--settings-inset);
+  border: 1px solid var(--settings-border);
+  border-radius: 8px;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  font-variant-ligatures: none;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.settings-update-error {
+  color: var(--settings-danger);
+}
+
+.settings-update-progress-group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-update-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--settings-text) 10%, transparent);
+  overflow: hidden;
+}
+
+.settings-update-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--settings-focus);
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-update-progress-detail,
+.settings-update-progress-percent {
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-update-progress-percent {
+  flex: none;
+  color: var(--settings-text);
+  font-weight: 500;
+}
+
+/* Multi-version changelog timeline (referenced from PickUI prompt-kit-chain-of-thought & smoothui-accordion). */
+.settings-update-notes-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 28px;
+}
+
+.settings-update-notes-section:empty {
+  display: none;
+}
+
+.settings-update-notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.settings-update-notes-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-update-notes-count {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--settings-surface);
+  color: var(--settings-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-update-releases-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  color: var(--settings-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  text-decoration: none;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.settings-update-releases-link:hover {
+  color: var(--settings-text);
+  background: var(--settings-hover);
+}
+
+.settings-update-releases-link:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 1px;
+}
+
+.settings-update-timeline {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--settings-panel);
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
+  overflow: hidden;
+}
+
+.settings-update-timeline--loading {
+  padding: 16px;
+  color: var(--settings-muted);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.settings-update-release {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  min-width: 0;
+}
+
+.settings-update-release + .settings-update-release::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 40px;
+  height: 1px;
+  background: var(--settings-divider);
+  pointer-events: none;
+}
+
+.settings-update-release__rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding-top: 19px;
+}
+
+.settings-update-release__rail::before,
+.settings-update-release__rail::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--settings-divider);
+}
+
+.settings-update-release__rail::before {
+  top: 0;
+  height: 19px;
+}
+
+.settings-update-release__rail::after {
+  top: 27px;
+  bottom: 0;
+}
+
+.settings-update-release[data-first="true"] .settings-update-release__rail::before {
+  display: none;
+}
+
+.settings-update-release[data-last="true"] .settings-update-release__rail::after {
+  display: none;
+}
+
+.settings-update-release__node {
+  position: relative;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--settings-panel);
+  border: 1.5px solid var(--settings-subtle);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.settings-update-release[data-node="current"] .settings-update-release__node {
+  background: var(--settings-success);
+  border-color: var(--settings-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--settings-success) 16%, transparent);
+}
+
+.settings-update-release[data-node="available"] .settings-update-release__node {
+  background: var(--settings-focus);
+  border-color: var(--settings-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--settings-focus) 18%, transparent);
+}
+
+.settings-update-release[data-expanded="true"][data-node="history"] .settings-update-release__node {
+  background: var(--settings-text);
+  border-color: var(--settings-text);
+}
+
+.settings-update-release__main {
+  min-width: 0;
+}
+
+.settings-update-release__trigger {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 13px 16px 13px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--settings-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.settings-update-release__trigger:hover {
+  background: var(--settings-hover);
+}
+
+.settings-update-release__trigger:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: -2px;
+}
+
+.settings-update-release__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.settings-update-release__version-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-update-release__version {
+  color: var(--settings-text);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+
+.settings-update-release__tag {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.settings-update-release__tag--current {
+  color: var(--settings-success);
+  background: color-mix(in srgb, var(--settings-success) 12%, transparent);
+}
+
+.settings-update-release__tag--new {
+  color: var(--settings-focus);
+  background: color-mix(in srgb, var(--settings-focus) 12%, transparent);
+}
+
+.settings-update-release__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  color: var(--settings-subtle);
+}
+
+.settings-update-release__date {
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-update-release__chevron {
+  flex: none;
+  color: var(--settings-subtle);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-update-release[data-expanded="true"] .settings-update-release__chevron {
+  transform: rotate(180deg);
+  color: var(--settings-muted);
+}
+
+.settings-update-release__preview {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--settings-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-update-release__body {
+  min-width: 0;
+  padding: 2px 16px 16px 6px;
+}
+
+.settings-update-release__empty {
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.settings-update-release__footer {
+  display: flex;
+  align-items: center;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--settings-divider);
+}
+
+.settings-update-release__tag-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--settings-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+
+.settings-update-release__tag-link:hover {
+  color: var(--settings-focus);
+}
+
+.settings-update-release__tag-link:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.settings-update-notes-degraded {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 0;
+  color: var(--settings-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-update-notes-degraded .codexhost-settings-icon {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .settings-update-card__top {
+    padding: 12px 14px;
+  }
+
+  .settings-update-panel,
+  .settings-update-panel[data-inline] {
+    padding: 12px 14px;
+  }
+
+  .settings-update-release {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+
+  .settings-update-release + .settings-update-release::before {
+    left: 34px;
+    right: 14px;
+  }
+
+  .settings-update-release__trigger {
+    padding: 12px 14px 12px 4px;
+  }
+
+  .settings-update-release__body {
+    padding: 2px 14px 14px 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .settings-update-check-button,
+  .settings-update-releases-link,
+  .settings-update-release__trigger {
+    min-height: 44px;
+  }
+}

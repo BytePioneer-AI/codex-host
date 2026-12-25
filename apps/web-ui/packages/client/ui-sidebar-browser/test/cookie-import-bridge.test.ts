@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { en, zh } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
 import {
   getSidebarCookieImportBridge,
   getTauriSidebarBrowserBridge,

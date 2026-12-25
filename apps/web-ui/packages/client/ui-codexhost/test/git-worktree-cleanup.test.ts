@@ -1,8 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
-import { selectWorktreeRepos } from "../src/client/git/GitSourceControl.tsx";
+import { GitSourceControl, selectWorktreeRepos } from "../src/client/git/GitSourceControl.tsx";
 import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
-import { en, zh } from "../src/client/git/git-locales.ts";
+import en from "../src/client/git/locales/en.json";
+import zh from "../src/client/git/locales/zh.json";
 import {
   WEB_GIT_ERROR_CODES,
   type GitRepoDescriptor,
@@ -231,5 +234,65 @@ describe("GitWorkbenchStore managed worktree cleanup", () => {
       .sort();
     expect(zhKeys.length).toBeGreaterThanOrEqual(10);
     expect(enKeys).toEqual(zhKeys);
+  });
+
+  it("renders GitSourceControl without missing React hook imports", () => {
+    vi.stubGlobal("document", { body: {} });
+    const repo = makeRepo();
+    const status = makeStatus(repo.repoRoot);
+    const noop = () => {};
+    try {
+      const html = renderToStaticMarkup(
+        createElement(GitSourceControl, {
+          repos: [repo],
+          activeRepoRoot: repo.repoRoot,
+          expandedRepos: new Set([repo.repoRoot]),
+          statusByRepo: new Map([[repo.repoRoot, status]]),
+          status,
+          statusLoading: false,
+          statusError: undefined,
+          statusErrorCode: undefined,
+          selectedTarget: undefined,
+          fileViewMode: "tree",
+          busyAction: undefined,
+          canAddRepo: false,
+          latestCommit: undefined,
+          stashes: [],
+          stashesLoading: false,
+          stashesError: undefined,
+          expandedStashSha: undefined,
+          loadingStashSha: undefined,
+          stashFilesBySha: new Map(),
+          selectedStashFile: undefined,
+          t: ((key: string) => key) as never,
+          onFileViewModeChange: noop,
+          onToggleRepoExpanded: noop,
+          onActivateRepo: noop,
+          onOpenAddRepo: noop,
+          onRemoveWorktree: async () => ({ ok: true }),
+          onRefresh: noop,
+          onSelectFile: noop,
+          onStageFiles: noop,
+          onUnstageFiles: noop,
+          onDiscardFiles: noop,
+          onStashFiles: noop,
+          onRefreshStashes: noop,
+          onToggleStash: noop,
+          onSelectStashFile: noop,
+          onCreateStash: async () => true,
+          onApplyStash: noop,
+          onPopStash: noop,
+          onDropStash: noop,
+          onCommit: async () => true,
+          onRequestLatestCommit: noop,
+          onDraftCommitMessageWithAi: async () => ({ ok: false, message: "noop" }),
+          onCopyNotice: noop,
+          onRetry: noop,
+        }),
+      );
+      expect(html.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

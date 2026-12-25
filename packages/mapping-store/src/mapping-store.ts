@@ -30,6 +30,8 @@ import {
   type HostThreadId,
   type HostTurnId,
   type NativeSessionRef,
+  type ScheduleRecord,
+  type ScheduleRunRecord,
   type ThreadHandoffMetadata,
 } from "@codexhost/shared-contracts";
 
@@ -39,6 +41,13 @@ import {
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
+import { SchedulesStore, type ListScheduleRunsOptions } from "./schedules.js";
+import {
+  threadMetadataOf,
+  withThreadMetadata,
+  withoutThreadMetadata,
+} from "./thread-metadata-helpers.js";
+import { withoutUrlCredentials } from "./url-credentials.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
   THREAD_METADATA_FIELDS,
@@ -257,85 +266,6 @@ function retainedTurnTimes(
   return Object.keys(kept).length ? kept : undefined;
 }
 
-/** Records must not persist credentials, such as a token embedded in a Git remote URL. */
-function withoutUrlCredentials(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return withoutUnparsedUrlCredentials(value);
-  }
-  // `user:token@host:path` parses as an opaque `user:` URL with no host; treat it as unparsed.
-  if (!url.host) return withoutUnparsedUrlCredentials(value);
-  // An ssh user name (usually `git`) identifies the account, not a secret.
-  const keepUser = url.protocol === "ssh:" || url.protocol === "git+ssh:";
-  if (!url.password && (keepUser || !url.username)) return value;
-  url.password = "";
-  if (!keepUser) url.username = "";
-  return url.toString();
-}
-
-/**
- * Fallback for text the URL parser rejects (a malformed port, or an scp-style remote such as
- * git@host:path). A user name alone is kept for ssh and scp-style remotes; any other user info
- * in front of the authority is dropped so a malformed value cannot smuggle a token into storage.
- */
-function withoutUnparsedUrlCredentials(value: string): string {
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value);
-  const authorityStart = scheme ? scheme[0].length : 0;
-  const authorityEnd = value.slice(authorityStart).search(scheme ? /[/?#]/ : /\//);
-  const authority =
-    authorityEnd === -1
-      ? value.slice(authorityStart)
-      : value.slice(authorityStart, authorityStart + authorityEnd);
-  // A URL password may itself contain "@"; an scp-style path may too, after the host.
-  const at = scheme ? authority.lastIndexOf("@") : authority.indexOf("@");
-  if (at === -1) return value;
-  const userInfo = authority.slice(0, at);
-  const protocol = scheme?.[1]?.toLowerCase();
-  const keepUser = scheme ? protocol === "ssh" || protocol === "git+ssh" : true;
-  const kept = keepUser && !userInfo.includes(":") ? `${userInfo}@` : "";
-  return value.slice(0, authorityStart) + kept + value.slice(authorityStart + at + 1);
-}
-
-/** The Desktop metadata file content for a record, or null when it carries none. */
-function threadMetadataOf(
-  record: Pick<StoredThreadSummaryV1, (typeof THREAD_METADATA_FIELDS)[number] | "hostThreadId">,
-): StoredThreadMetadataV1 | null {
-  const fields = Object.fromEntries(
-    THREAD_METADATA_FIELDS.filter((name) => record[name] !== undefined).map((name) => [
-      name,
-      record[name],
-    ]),
-  );
-  if (Object.keys(fields).length === 0) return null;
-  return { formatVersion: 1, hostThreadId: record.hostThreadId, ...fields };
-}
-
-/** The record as written to the Thread file, which older releases must still accept. */
-function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
-  const {
-    usageSnapshot,
-    turnTimes,
-    preview,
-    projectId,
-    projectlessWorkspace,
-    daybreakEnabled,
-    gitInfo,
-    ...core
-  } = record;
-  void [
-    usageSnapshot,
-    turnTimes,
-    preview,
-    projectId,
-    projectlessWorkspace,
-    daybreakEnabled,
-    gitInfo,
-  ];
-  return core;
-}
-
 function sameUsageSnapshotPayload(
   left: StoredUsageSnapshotV1 | undefined,
   right: StoredUsageSnapshotV1 | undefined,
@@ -369,17 +299,6 @@ function isUsageSnapshotConsistent(record: StoredThreadRecordV1): boolean {
     return false;
   }
   return true;
-}
-
-function withThreadMetadata(
-  record: StoredThreadRecordV1,
-  metadata: StoredThreadMetadataV1,
-): StoredThreadRecordV1 {
-  const core = withoutThreadMetadata(record);
-  for (const name of THREAD_METADATA_FIELDS) {
-    if (metadata[name] !== undefined) Object.assign(core, { [name]: metadata[name] });
-  }
-  return core;
 }
 
 function applyThreadMetadataPatch(
@@ -439,6 +358,7 @@ export class MappingStore {
   readonly #backupsDirectory: string;
   readonly #delegationsDirectory: string;
   readonly #groupRooms: GroupRooms;
+  readonly #schedules: SchedulesStore;
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
@@ -483,6 +403,7 @@ export class MappingStore {
     this.#threadsDirectory = path.join(this.#directory, "threads");
     this.#delegationsDirectory = path.join(this.#directory, "delegations");
     this.#groupRooms = new GroupRooms(path.join(this.#directory, "groups"), options.diagnose);
+    this.#schedules = new SchedulesStore(path.join(this.#directory, "schedules"), options.diagnose);
     this.#handoffsDirectory = path.join(this.#directory, "handoffs");
     this.#backupsDirectory = path.join(this.#directory, "backups");
     this.#quarantineDirectory = path.join(this.#directory, "quarantine");
@@ -510,6 +431,7 @@ export class MappingStore {
     try {
       await this.#cleanupResidue();
       await this.#groupRooms.initialize();
+      await this.#schedules.initialize();
       const activeGroupThreadIds = new Set<HostThreadId>();
       for (const room of await this.#groupRooms.list()) {
         for (const member of room.members) {
@@ -976,6 +898,8 @@ export class MappingStore {
             : {}),
           ...(input.subagent ? { subagent: input.subagent } : {}),
           ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+          ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
+          ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
           ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
           turnMappings: [],
           createdAt: timestamp,
@@ -2180,6 +2104,60 @@ export class MappingStore {
     return this.#enqueue(() => this.#groupRooms.writeMemory(roomId, content));
   }
 
+  async listSchedules(): Promise<ScheduleRecord[]> {
+    this.#requireInitialized();
+    return this.#schedules.list();
+  }
+
+  async getSchedule(scheduleId: string): Promise<ScheduleRecord | null> {
+    this.#requireInitialized();
+    return this.#schedules.get(scheduleId);
+  }
+
+  async saveSchedule(record: ScheduleRecord): Promise<ScheduleRecord> {
+    this.#requireInitialized();
+    return this.#schedules.save(record);
+  }
+
+  async deleteSchedule(scheduleId: string): Promise<boolean> {
+    this.#requireInitialized();
+    return this.#schedules.delete(scheduleId);
+  }
+
+  async listScheduleRuns(
+    scheduleId: string,
+    options?: ListScheduleRunsOptions,
+  ): Promise<ScheduleRunRecord[]> {
+    this.#requireInitialized();
+    return this.#schedules.listRuns(scheduleId, options);
+  }
+
+  async appendScheduleRun(run: ScheduleRunRecord): Promise<ScheduleRunRecord> {
+    this.#requireInitialized();
+    return this.#schedules.appendRun(run);
+  }
+
+  async updateScheduleRun(run: ScheduleRunRecord): Promise<ScheduleRunRecord> {
+    this.#requireInitialized();
+    return this.#schedules.updateRun(run);
+  }
+
+  async appendOrCoalesceSkipScheduleRun(
+    run: ScheduleRunRecord,
+    options?: { readonly replaceRunId?: string | undefined },
+  ): Promise<ScheduleRunRecord> {
+    this.#requireInitialized();
+    return this.#schedules.appendOrCoalesceSkipRun(run, options);
+  }
+
+  async markRunningScheduleRunsInterrupted(
+    finishedAtMs: number,
+    reason?: string,
+  ): Promise<ScheduleRunRecord[]> {
+    this.#requireInitialized();
+    return this.#schedules.markRunningInterrupted(finishedAtMs, reason);
+  }
+
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
   async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {
     this.#requireInitialized();
@@ -2325,10 +2303,15 @@ export class MappingStore {
 
   async close(): Promise<void> {
     while (true) {
-      const pending = [this.#globalWriteTail, ...this.#threadWriteTails.values()];
+      const pending = [
+        this.#globalWriteTail,
+        ...this.#threadWriteTails.values(),
+        this.#schedules.flush(),
+      ];
       await Promise.all(pending);
       if (this.#threadWriteTails.size === 0) break;
     }
+    await this.#schedules.flush();
     this.#initialized = false;
     this.#turnMappingsCache.clear();
     try {

@@ -1,0 +1,14 @@
+{
+  "history.back": "Назад",
+  "history.forward": "Вперёд",
+  "panels.customizeHeading": "Показывать на панели",
+  "panels.label": "Глобальные панели",
+  "panels.settings.description": "Перетащите маркер слева, чтобы изменить порядок. Нажмите на название, чтобы показать или скрыть пункт.",
+  "panels.settings.reorder": "Изменить позицию «{label}»",
+  "panels.settings.reset": "Сбросить",
+  "panels.settings.title": "Разделы навигации панели",
+  "session.new": "Новая Session",
+  "session.new.label": "Новая Session",
+  "toggle.collapse": "Свернуть панель",
+  "toggle.open": "Открыть панель"
+}

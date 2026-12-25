@@ -11,11 +11,12 @@ import {
 import { createPortal } from "react-dom";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { EyeOff } from "lucide-react";
+import { ViewOffIcon } from "@hugeicons/core-free-icons";
 import {
   useBackDismiss,
   useDismissOnOutsidePointer,
   usePresenceExit,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
@@ -999,12 +1000,7 @@ export function QuotaFloatingOrb({
                     <svg className={css.manageOrbRing} viewBox="0 0 28 28" aria-hidden="true">
                       <circle cx="14" cy="14" r="12.8" />
                     </svg>
-                    <EyeOff
-                      size={14}
-                      strokeWidth={1.7}
-                      className={css.manageOrbIcon}
-                      aria-hidden="true"
-                    />
+                    <UiIcon icon={ViewOffIcon} size={14} className={css.manageOrbIcon} />
                   </span>
                 </button>
               ) : null}

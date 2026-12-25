@@ -26,6 +26,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   RELATED_THREADS_CHANGED_EVENT,
   WATCH_SETS_CHANGED_EVENT,
+  WEB_RELAY_STATE_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AgentRole,
@@ -55,7 +56,7 @@ import { ROLES_PANEL_ID, RolesAction, type RolesActionFace } from "./roles/Roles
 import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
-import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
+import { loaders as rolesLoaders, type RolesLocaleKey } from "./roles/locales.ts";
 import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
@@ -76,7 +77,14 @@ import {
 } from "./groups/ReturnToGroupBanner.tsx";
 import type { GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
 import { LazyGroupOverlays } from "./groups/LazyGroupOverlays.tsx";
-import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/locales.ts";
+import { loaders as groupsLoaders, type GroupsLocaleKey } from "./groups/locales.ts";
+import {
+  registerSchedules,
+  SCHEDULES_NS,
+  SCHEDULES_PANEL_ID,
+} from "./schedules/register-schedules.ts";
+import type { SchedulesLocaleKey } from "./schedules/locales.ts";
+import { callCodexHostPreference } from "./preferences-api.ts";
 import {
   desktopScreenshotApi,
   handoffApi,
@@ -94,17 +102,18 @@ import {
   type DesktopScreenshotFace,
 } from "./DesktopScreenshotButton.tsx";
 import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
+import { registerRealtimeVoice } from "./codex-realtime-voice/register-realtime-voice.ts";
+import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
   refreshCachedVoiceStatus,
-  retainVoiceStatusWatchers,
   roomIdFromGroupVoiceKey,
+  watchVoiceStatusLifecycle,
   VoiceTray,
 } from "./voice-status-store.ts";
-import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
+import type { VoiceFace } from "./VoiceInput.tsx";
 import {
-  LazyVoiceActivity,
   LazyVoiceInputButton,
   LazyVoiceNotice,
   type VoiceButtonFace,
@@ -122,16 +131,14 @@ import {
   parseRelatedDeepLink,
 } from "./related-threads/related-threads-deeplink.ts";
 import {
-  en as relatedThreadsEn,
+  loaders as relatedThreadsLoaders,
   RELATED_THREADS_LOCALE_NS,
-  zh as relatedThreadsZh,
 } from "./related-threads/related-threads-locales.ts";
 import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
 import { parseWatchSetsChangedEvent } from "./watch-sets/watch-sets-api.ts";
 import {
-  en as watchSetsEn,
+  loaders as watchSetsLoaders,
   WATCH_SETS_LOCALE_NS,
-  zh as watchSetsZh,
 } from "./watch-sets/watch-sets-locales.ts";
 import { bindWatchSetsReconnect, WatchSetsStore } from "./watch-sets/watch-sets-store.ts";
 import {
@@ -152,8 +159,10 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
+import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import {
   dispatchRelayMigrationProgress,
+  dispatchRelayStateChanged,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
@@ -178,8 +187,8 @@ import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
 import {
+  createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
-  type RemoteWorkspaceDialogFace,
 } from "./remote-workspace-dialog-controller.ts";
 import { LazyRemoteWorkspaceDialog } from "./LazyRemoteWorkspaceDialog.tsx";
 import {
@@ -205,7 +214,7 @@ import {
 import type { PluginsSectionFace } from "./PluginsSection.tsx";
 import { LazyPluginsSection } from "./LazyPluginsSection.tsx";
 import { PluginsAction, type PluginsActionFace } from "./PluginsIcon.tsx";
-import { hostUpdateBadge } from "./update-badge-store.ts";
+import { hostUpdateBadge, selfHostedRelayUpdateBadge } from "./update-badge-store.ts";
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/appearance.ts";
 import { watchAuthentication } from "./auth-watch.ts";
@@ -216,7 +225,6 @@ import {
   resubmitNotifications,
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
-import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import {
   acknowledgeShellBadge,
   isMainViewCoveredByPanel,
@@ -228,6 +236,7 @@ import {
 } from "./shell-badge.ts";
 import {
   createAndroidNotificationBridge,
+  getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,
@@ -239,6 +248,7 @@ import {
   createMobileForegroundSource,
   startMobileNotificationsBridge,
 } from "./mobile-notifications-bridge.ts";
+import { startNativeHeaderChromeBridge } from "./native-header-chrome.ts";
 import {
   clearPendingShellHostRoute,
   getShellHostNavigationBridge,
@@ -269,7 +279,6 @@ import {
   LazyNotificationsRow,
   LazyOpsPreferencesRow,
   LazyProjectlessWorkspaceRow,
-  LazyPwaInstallRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
   LazyWallpaperRow,
@@ -280,7 +289,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { registerCommandPalette } from "./command-palette/register-command-palette.ts";
 import type { CommandPaletteLocaleKey } from "./command-palette/locales.ts";
-import { en, zh, type ImportLocaleKey } from "./locales.ts";
+import { coreLoaders, deferredLoaders, type ImportLocaleKey } from "./locales.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
@@ -290,6 +299,8 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     codexhostRoles: RolesLocaleKey;
     /** CodexHost Multi-Harness Group Chat copy. */
     codexhostGroups: GroupsLocaleKey;
+    /** CodexHost Scheduled Tasks copy. */
+    codexhostSchedules: SchedulesLocaleKey;
     /** CodexHost Global Command Palette copy. */
     codexhostCommandPalette: CommandPaletteLocaleKey;
   }
@@ -304,11 +315,17 @@ export const ROLES_NS = "codexhostRoles";
 /** Dictionary namespace for Multi-Harness Group Chat surfaces. */
 export const GROUPS_NS = "codexhostGroups";
 
+/** Dictionary namespace for Scheduled Tasks surfaces. */
+export { SCHEDULES_NS };
+
 /** The id shared by the sidebar entry and the main panel it opens. */
 export const PANEL_ID = "codexhost-import" as MainPanelId;
 
 /** The id shared by the Roles sidebar entry and its badge gallery panel. */
 export { ROLES_PANEL_ID };
+
+/** The id shared by the Schedules sidebar entry and its main panel. */
+export { SCHEDULES_PANEL_ID };
 
 /** The main panel id for Multi-Harness Group Chat rooms. */
 export const GROUP_CHAT_PANEL_ID = "codexhost-group-chat" as MainPanelId;
@@ -396,20 +413,26 @@ const HOST_SETTINGS_PAGES = [
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-codexhost: dictionaries");
   ctx.effect(
-    () => ctx.locale.register(ROLES_NS, { zh: rolesZh, en: rolesEn }),
+    () => ctx.locale.registerTieredLazy(NS, { core: coreLoaders, deferred: deferredLoaders }),
+    "ui-codexhost: dictionaries",
+  );
+  ctx.effect(
+    () => ctx.locale.registerLazy(ROLES_NS, rolesLoaders, { defer: "post-paint" }),
     "ui-codexhost: roles dictionaries",
   );
   ctx.effect(
-    () => ctx.locale.register(GROUPS_NS, { zh: groupsZh, en: groupsEn }),
+    () => ctx.locale.registerLazy(GROUPS_NS, groupsLoaders, { defer: "post-paint" }),
     "ui-codexhost: groups dictionaries",
   );
+  registerComposerSuggestion(ctx, NS);
   const t = ctx.locale.bind(NS);
+  const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
   registerCommandPalette(ctx, {
     rolesPanelId: ROLES_PANEL_ID,
     groupChatPanelId: GROUP_CHAT_PANEL_ID,
+    schedulesPanelId: SCHEDULES_PANEL_ID,
     importPanelId: PANEL_ID,
   });
   const downloads = new LazyWorkspaceDownloadManager();
@@ -458,21 +481,6 @@ export function apply(ctx: ClientContext): void {
       LazyDocumentDownloadAction,
     ),
   );
-  const installation = ctx.get("pwaInstall");
-  if (installation !== undefined && !isNativeShell()) {
-    ctx.slots.inject("settings.general.item", () =>
-      ctx.slots.register(
-        {
-          name: "settings.general.item",
-          id: "codexhost.pwa-install",
-          order: 90,
-          locale: NS,
-          inject: (): PwaInstallFace => ({ installation }),
-        },
-        LazyPwaInstallRow,
-      ),
-    );
-  }
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>
@@ -531,7 +539,9 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   let activeGroupStore: GroupStoreCore | undefined;
+  const realtimeVoice = new RealtimeVoice();
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
+    isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
       const id = sessionId as SessionId;
@@ -580,13 +590,13 @@ export function apply(ctx: ClientContext): void {
   });
   const tray = new VoiceTray();
   void refreshCachedVoiceStatus();
-  ctx.effect(() => retainVoiceStatusWatchers(), "ui-codexhost: watch voice status");
   ctx.effect(
     () =>
-      ctx.on("connection/reset", () => {
-        void refreshCachedVoiceStatus({ force: true });
-      }),
-    "ui-codexhost: refresh voice status on reconnect",
+      watchVoiceStatusLifecycle(
+        (listener) => ctx.on("connection/reset", listener),
+        (ctx.get("connection") as ConnectionHandle | undefined)?.state,
+      ),
+    "ui-codexhost: watch voice status",
   );
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {
@@ -696,11 +706,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
   const relatedStore = new RelatedThreadsStore();
   ctx.effect(
-    () =>
-      ctx.locale.register(RELATED_THREADS_LOCALE_NS, {
-        zh: relatedThreadsZh,
-        en: relatedThreadsEn,
-      }),
+    () => ctx.locale.registerLazy(RELATED_THREADS_LOCALE_NS, relatedThreadsLoaders),
     "ui-codexhost: related-threads early dictionaries",
   );
   const relatedLifetime = new AbortController();
@@ -743,11 +749,7 @@ export function apply(ctx: ClientContext): void {
   );
   const watchSetsStore = new WatchSetsStore();
   ctx.effect(
-    () =>
-      ctx.locale.register(WATCH_SETS_LOCALE_NS, {
-        zh: watchSetsZh,
-        en: watchSetsEn,
-      }),
+    () => ctx.locale.registerLazy(WATCH_SETS_LOCALE_NS, watchSetsLoaders),
     "ui-codexhost: watch-sets dictionaries",
   );
   ctx.effect(() => () => watchSetsStore.dispose(), "ui-codexhost: watch-sets store");
@@ -996,6 +998,7 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotButton,
       ),
     );
+    registerRealtimeVoice(scope, realtimeVoice, voice, tray);
     scope.slots.inject("conversation.input.notice", () =>
       scope.slots.register(
         {
@@ -1015,22 +1018,13 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): VoiceButtonFace => ({
             voice,
+            realtimeVoice,
             blocks: scope.conversation.blocks,
             tray,
             registerSource,
           }),
         },
         LazyVoiceInputButton,
-      ),
-    );
-    scope.slots.inject("conversation.input.activity", () =>
-      scope.slots.register(
-        {
-          name: "conversation.input.activity",
-          locale: NS,
-          inject: (): VoiceActivityFace => ({ voice, tray }),
-        },
-        LazyVoiceActivity,
       ),
     );
     scope.slots.inject("conversation.input.notice", () =>
@@ -1726,6 +1720,7 @@ export function apply(ctx: ClientContext): void {
         LazyGroupChatPage,
       ),
     );
+    schedules.registerSurfaces(scope, groupStore);
     scope.slots.inject("conversation.header.notice", () =>
       scope.slots.register(
         {
@@ -2033,21 +2028,7 @@ export function apply(ctx: ClientContext): void {
         name: "shell.overlay",
         id: "codexhost.remote-workspace-dialog",
         locale: NS,
-        inject: (): RemoteWorkspaceDialogFace => ({
-          controller: remoteWorkspaceDialog,
-          workspaces: ctx.workspaces,
-          ...(typeof ctx.uiWorkspace.listDirectory === "function"
-            ? {
-                listLocalDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),
-              }
-            : {}),
-          ...(typeof ctx.uiWorkspace.createDirectory === "function"
-            ? {
-                createLocalDirectory: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
-              }
-            : {}),
-          startLocalSession: (workspaceId) => ctx.uiWorkspace.startSession(workspaceId),
-        }),
+        inject: () => createRemoteWorkspaceDialogFace(remoteWorkspaceDialog, ctx),
       },
       LazyRemoteWorkspaceDialog,
     ),
@@ -2075,6 +2056,13 @@ export function apply(ctx: ClientContext): void {
         if (parsed !== null) dispatchRelayV2Ready(parsed);
       }),
     "ui-codexhost: relay v2 ready notification",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(WEB_RELAY_STATE_CHANGED_EVENT, () => {
+        dispatchRelayStateChanged();
+      }),
+    "ui-codexhost: relay state changed notification",
   );
   ctx.effect(
     () =>
@@ -2249,6 +2237,7 @@ export function apply(ctx: ClientContext): void {
         order: 20,
         group: "connectivity",
         icon: "remote",
+        badge: selfHostedRelayUpdateBadge,
         label: () => t("remoteAccess"),
         locale: NS,
       },
@@ -2386,6 +2375,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
+        realtimeVoice.bindSession(draftId as SessionId, threadId as SessionId);
         ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
         if (
           (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0
@@ -2616,35 +2606,9 @@ export function apply(ctx: ClientContext): void {
   if (androidNotifications !== undefined) {
     ctx.effect(androidNotifications.listen, "ui-codexhost: Android notification clicks");
   }
+  ctx.effect(() => startNativeHeaderChromeBridge(ctx.layout.panelInfo), "ui-codexhost: iOS header");
   ctx.effect(
     () => listenServiceWorkerSessionOpen(openNotification),
     "ui-codexhost: service worker messages",
   );
-}
-
-async function callCodexHostPreference<T>(
-  method: "get" | "patch",
-  args: Record<string, unknown>,
-): Promise<T> {
-  const response = await fetch(`api/codexhost/preferences/${method}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      type: "client-request",
-      rpcId: randomUUID(),
-      method: `codexhost/preferences/${method}`,
-      payload: { args },
-    }),
-  });
-  if (!response.ok) throw new Error("Shared Harness preferences are unavailable.");
-  const envelope = (await response.json()) as {
-    result?: { ok?: boolean; value?: T; error?: { message?: string } };
-  };
-  if (!envelope.result?.ok) {
-    throw new Error(
-      envelope.result?.error?.message ?? "Shared Harness preferences could not be saved.",
-    );
-  }
-  return envelope.result.value as T;
 }

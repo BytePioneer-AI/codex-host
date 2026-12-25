@@ -1,0 +1,14 @@
+{
+  "confirm.acknowledge": "リスクを理解したうえで続行します",
+  "confirm.cancel": "キャンセル",
+  "confirm.description": "フルアクセスでは新しい Session の確認手順が減り、機密操作、ファイル変更、外部コマンドを含むより多くの操作を直接実行できるようになります。今後のタスクを信頼できる場合にのみ使用してください。",
+  "confirm.enable": "フルアクセスを有効化",
+  "confirm.title": "フルアクセスを有効にしますか？",
+  "description": "新しい Session のデフォルト権限モードを選択します",
+  "loading": "読み込み中",
+  "preset.fullAccess": "フルアクセス",
+  "preset.readOnly": "読み取り専用",
+  "preset.workspaceWrite": "ワークスペース内書き込み",
+  "title": "権限",
+  "unavailable": "利用不可"
+}

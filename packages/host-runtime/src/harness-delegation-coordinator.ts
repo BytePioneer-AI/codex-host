@@ -20,6 +20,7 @@ import {
 import {
   harnessIdSchema,
   harnessModelRefSchema,
+  harnessPermissionModeIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
   harnessThinkingOptionIdSchema,
@@ -137,7 +138,10 @@ function terminal(status: DelegationThreadSnapshot["status"]): boolean {
 const MAX_REQUEST_DIGEST_CACHE = 500;
 
 function taskDigest(
-  input: Pick<DelegationStartInput, "task" | "thinkingOptionId" | "roleSlug"> & {
+  input: Pick<
+    DelegationStartInput,
+    "task" | "thinkingOptionId" | "roleSlug" | "permissionModeId"
+  > & {
     cwd: string;
     model: HarnessModelRef | undefined;
   },
@@ -147,6 +151,7 @@ function taskDigest(
       JSON.stringify({
         task: input.task,
         ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
+        ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
         cwd: path.resolve(input.cwd),
         model: input.model ? [input.model.id, input.model.serviceTier ?? null] : null,
         thinkingOptionId: input.thinkingOptionId ?? null,
@@ -156,7 +161,10 @@ function taskDigest(
 }
 
 function rawRequestDigest(
-  input: Pick<DelegationStartInput, "task" | "thinkingOptionId" | "roleSlug" | "model"> & {
+  input: Pick<
+    DelegationStartInput,
+    "task" | "thinkingOptionId" | "roleSlug" | "model" | "permissionModeId"
+  > & {
     cwd: string;
   },
 ): string {
@@ -166,6 +174,7 @@ function rawRequestDigest(
         raw: true,
         task: input.task,
         ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
+        ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
         cwd: path.resolve(input.cwd),
         model:
           input.model === undefined
@@ -203,6 +212,11 @@ function validateStart(input: DelegationStartInput): void {
     !harnessThinkingOptionIdSchema.safeParse(input.thinkingOptionId).success
   )
     throw new DelegationControlError("INVALID_ARGUMENT", "Thinking option ID is invalid");
+  if (
+    input.permissionModeId !== undefined &&
+    !harnessPermissionModeIdSchema.safeParse(input.permissionModeId).success
+  )
+    throw new DelegationControlError("INVALID_ARGUMENT", "Permission mode ID is invalid");
   if (typeof input.task !== "string" || !input.task.trim())
     throw new DelegationControlError("INVALID_ARGUMENT", "Task must not be empty");
   if (
@@ -665,9 +679,16 @@ export class HarnessDelegationCoordinator {
     const savedThinking =
       deferredThinkingValidation === "savedDefault" ? selection.thinkingOptionId : undefined;
     if (savedThinking) delete selection.thinkingOptionId;
+    const requestedPermissionModeId =
+      input.permissionModeId !== undefined
+        ? harnessPermissionModeIdSchema.parse(input.permissionModeId)
+        : undefined;
     const transportModelId =
-      model || selection.thinkingOptionId
-        ? encodeExternalTransportSelection(targetHarnessId, selection)
+      model || selection.thinkingOptionId || requestedPermissionModeId
+        ? encodeExternalTransportSelection(targetHarnessId, {
+            ...selection,
+            ...(requestedPermissionModeId ? { permissionModeId: requestedPermissionModeId } : {}),
+          })
         : transportModelIdForHarness(targetHarnessId);
     const delegationId = hostThreadIdSchema.parse(randomUUID());
     const childThreadId = hostThreadIdSchema.parse(randomUUID());
@@ -690,6 +711,8 @@ export class HarnessDelegationCoordinator {
         ephemeral: false,
         historyMode: "paginated",
         ...(role ? roleThreadStartup(role) : {}),
+        ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
+        ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
       }),
     );
     let delegation: StoredDelegationRecordV1 | null = null;
@@ -714,7 +737,9 @@ export class HarnessDelegationCoordinator {
           kind: "create",
           cwd: record.cwd,
           environment: threadDelegationEnvironment(this.#environment, childThreadId),
-          executionPolicy: "unattended-full-access",
+          ...(requestedPermissionModeId
+            ? { permissionModeId: requestedPermissionModeId }
+            : { executionPolicy: "unattended-full-access" }),
           ...selection,
         });
         if (!opened.ok) {

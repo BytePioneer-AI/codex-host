@@ -84,24 +84,21 @@ function makeDragEvent(
 function makeEditorRuntime() {
   const emptyLexicon = new Map<"/" | "@" | "#", readonly string[]>();
   const runtime = new DraftEditorRuntime({
-    onUpdate: () => {
-      runtime.refreshProjection();
-    },
+    onUpdate: () => {},
     openReference: () => false,
     activeClaimToken: () => null,
     lexicon: () => emptyLexicon,
     resolveLexicon: () => undefined,
   });
-  const dispose = runtime.register();
   const editableRoot = document.createElement("div");
   editableRoot.contentEditable = "true";
   document.body.appendChild(editableRoot);
-  runtime.editor.setRootElement(editableRoot);
+  runtime.setRootElement(editableRoot);
   return {
     runtime,
     editableRoot,
     dispose: () => {
-      dispose();
+      runtime.dispose();
       editableRoot.remove();
     },
   };
@@ -204,7 +201,7 @@ describe("WebKit thread drag split and composer reference recovery", () => {
           : createElement(ThreadReferenceDropTarget, {
               container: null,
               containerRef,
-              editor: entry.runtime.editor,
+              editor: entry.runtime,
               useSessions,
               t,
             }),
@@ -315,7 +312,7 @@ describe("WebKit thread drag split and composer reference recovery", () => {
     expect(splitActions.openInSplit).toHaveBeenCalledTimes(1);
   });
 
-  it("recovers composer thread-reference invitation and Lexical drop insertion under WebKit contamination", async () => {
+  it("recovers composer thread-reference invitation and drop insertion under WebKit contamination", async () => {
     const { splitActions, runtimes } = mountWorkspace();
     const row = makeSidebarRow();
     const body = host.querySelector<HTMLElement>('[data-pane-body="pane-1"]')!;
@@ -431,12 +428,6 @@ describe("WebKit thread drag split and composer reference recovery", () => {
       },
     ],
     [
-      "pointerdown",
-      () => {
-        document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-      },
-    ],
-    [
       "non-session element dragstart",
       () => {
         const other = document.createElement("div");
@@ -504,6 +495,74 @@ describe("WebKit thread drag split and composer reference recovery", () => {
       expect(editorRuntime.projection.occurrences).toHaveLength(0);
     },
   );
+
+  it("keeps in-document drag active when a late pointerdown arrives after dragstart", async () => {
+    const { splitActions, runtimes, paneEls } = mountWorkspace();
+    const row = makeSidebarRow();
+    const pane = paneEls[0]!;
+    const body = host.querySelector<HTMLElement>('[data-pane-body="pane-1"]')!;
+    const editorRuntime = runtimes.get("pane-1")!.runtime;
+
+    // 1. Split preview and drop survive a reordered pointerdown after dragstart.
+    beginThreadReferenceDrag(S2_REF, row);
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+
+    const splitOver = makeDragEvent("dragover", {
+      types: WEBKIT_STALE_IMAGE_TYPES,
+      clientX: 1220,
+      clientY: 300,
+    });
+    act(() => {
+      pane.dispatchEvent(splitOver);
+    });
+    expect(splitOver.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-split-drop-preview="split-right"]')).not.toBeNull();
+
+    const splitDrop = makeDragEvent("drop", {
+      types: WEBKIT_STALE_IMAGE_TYPES,
+      clientX: 1220,
+      clientY: 300,
+    });
+    act(() => {
+      pane.dispatchEvent(splitDrop);
+    });
+    expect(splitDrop.defaultPrevented).toBe(true);
+    expect(splitActions.openInSplit).toHaveBeenCalledTimes(1);
+
+    // 2. Composer thread-reference overlay and insertion also survive a late pointerdown.
+    beginThreadReferenceDrag(S2_REF, row);
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+
+    const refOver = makeDragEvent("dragover", {
+      types: WEBKIT_STALE_IMAGE_TYPES,
+      clientX: 600,
+      clientY: 300,
+    });
+    act(() => {
+      body.dispatchEvent(refOver);
+    });
+    expect(refOver.defaultPrevented).toBe(true);
+    expect(host.querySelector("[data-thread-reference-drop]")).not.toBeNull();
+
+    const refDrop = makeDragEvent("drop", {
+      types: WEBKIT_STALE_IMAGE_TYPES,
+      clientX: 600,
+      clientY: 300,
+    });
+    await act(async () => {
+      body.dispatchEvent(refDrop);
+      await Promise.resolve();
+    });
+    expect(refDrop.defaultPrevented).toBe(true);
+    expect(editorRuntime.projection.occurrences).toHaveLength(1);
+    expect(editorRuntime.projection.clipboardText).toContain(
+      threadReferenceInsert(S2_REF).clipboardText,
+    );
+  });
 
   it("isolates in-document drag to the originating document and refreshes cleanly on capture-then-bubble dragstart", () => {
     const row = makeSidebarRow();

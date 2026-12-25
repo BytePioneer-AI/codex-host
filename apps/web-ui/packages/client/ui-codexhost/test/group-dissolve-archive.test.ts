@@ -5,7 +5,7 @@ import {
   collectDissolveArchiveCandidates,
   formatDissolveArchiveNotice,
 } from "../src/client/groups/GroupOverlays.tsx";
-import { en as groupEn } from "../src/client/groups/locales.ts";
+import groupEn from "../src/client/groups/locales/en.json";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 function makeRoom(

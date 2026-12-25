@@ -198,4 +198,71 @@ describe("Menu effect stability", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not poll requestAnimationFrame while open and idle, and coalesces external scroll/resize updates", async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback: FrameRequestCallback) => {
+        rafCallbacks.push(callback);
+        return rafCallbacks.length;
+      });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    let anchorTop = 20;
+    const getAnchorRect = vi.fn(() => new DOMRect(10, anchorTop, 40, 20));
+
+    await act(async () => {
+      root.render(
+        createElement(Menu, {
+          open: true,
+          portal: true,
+          onClose: vi.fn(),
+          getAnchorRect,
+          items: [{ id: "one", label: "One" }],
+          anchor: createElement("button", { type: "button" }, "Open"),
+        }),
+      );
+    });
+
+    // Synchronous initial placement succeeded -> zero rAF polling scheduled while idle.
+    expect(rafSpy).not.toHaveBeenCalled();
+
+    // Scrolling inside the menu's own list must not schedule placement work.
+    const menuList = document.body.querySelector<HTMLElement>('[role="menu"]');
+    expect(menuList).not.toBeNull();
+    await act(async () => {
+      menuList?.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(rafSpy).not.toHaveBeenCalled();
+
+    // External scroll + resize coalesce into a single rAF callback and update position.
+    anchorTop = 90;
+    await act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rafCallbacks[0]?.(16);
+    });
+    // Running the coalesced callback must NOT schedule another frame.
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(menuList?.style.top).toBe("114px");
+
+    await act(async () => {
+      root.render(
+        createElement(Menu, {
+          open: false,
+          portal: true,
+          onClose: vi.fn(),
+          getAnchorRect,
+          items: [{ id: "one", label: "One" }],
+          anchor: createElement("button", { type: "button" }, "Open"),
+        }),
+      );
+    });
+    expect(cancelSpy).not.toHaveBeenCalled();
+  });
 });

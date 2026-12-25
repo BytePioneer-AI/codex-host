@@ -27,9 +27,17 @@ import {
   resolvePeerProxyUrl,
   type PeerOutboundFetchInit,
 } from "./peer-outbound-proxy.ts";
-import { peerRequestError, peerRequestFailureMessage, readPeerJson } from "./peer-request-error.ts";
+import {
+  parsePeerErrorPayload,
+  peerRequestError,
+  peerRequestFailureMessage,
+  readPeerJson,
+  retryTransientPeerRead,
+} from "./peer-request-error.ts";
+import { startSelectedRemoteThread } from "./remote-projectless.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
+import { buildPeerEventStreamQuery } from "./peer-host-views.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
@@ -121,7 +129,8 @@ function peerChRpcTimeoutMs(
   }
   const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
   if (!method) return undefined;
-  if (method === c.GROUPS_LIST_METHOD) return REMOTE_GROUPS_LIST_TIMEOUT_MS;
+  if (method === c.GROUPS_LIST_METHOD || method === c.SCHEDULES_LIST_METHOD)
+    return REMOTE_GROUPS_LIST_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
     c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
@@ -191,17 +200,7 @@ export async function peerFetch(
       return res;
     const failure = await res
       .json()
-      .then((payload: unknown) => {
-        if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
-        const err = payload.error;
-        if (typeof err === "string") return { message: err };
-        if (err && typeof err === "object" && "message" in err && typeof err.message === "string")
-          return {
-            message: err.message,
-            code: "code" in err && typeof err.code === "number" ? err.code : undefined,
-          };
-        return undefined;
-      })
+      .then((payload: unknown) => parsePeerErrorPayload(payload))
       .catch((error: unknown) => {
         if (error instanceof SyntaxError) return undefined;
         throw error;
@@ -229,20 +228,6 @@ export async function peerFetch(
 }
 
 const MAX_PROBE_RESPONSE_BYTES = 8 * 1024 * 1024;
-
-function parsePeerErrorPayload(payload: unknown): { message: string; code?: number } | undefined {
-  if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
-  const err = payload.error;
-  if (typeof err === "string") return { message: err };
-  if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
-    const code = "code" in err && typeof err.code === "number" ? err.code : undefined;
-    return {
-      message: err.message,
-      ...(code === undefined ? {} : { code }),
-    };
-  }
-  return undefined;
-}
 
 /**
  * Perform an SSRF-validated GET request for peer probing: validates the target host and any locally
@@ -462,7 +447,8 @@ export class PeerHostClient {
   private readonly allowLoopback: boolean;
   private readonly allowLoopbackShareOrigins: boolean;
   private readonly managedLoopbackPort: (() => number | undefined) | undefined;
-  private readonly prepareConnection: ((signal: AbortSignal) => Promise<void>) | undefined;
+  private readonly isTransportConnected: (() => boolean) | undefined;
+  private readonly prepareConnection: ((signal: AbortSignal) => Promise<unknown>) | undefined;
   private readonly stopOnAuthError: boolean;
   private readonly dnsLookup: PeerDnsLookup | undefined;
   private probedAddresses: readonly PeerResolvedAddress[] | undefined;
@@ -476,12 +462,13 @@ export class PeerHostClient {
     return this.life.signal.aborted;
   }
   get isStreamOnline(): boolean {
-    return this.streamOnline;
+    return this.streamOnline && (this.isTransportConnected?.() ?? true);
   }
   get isHttpReady(): boolean {
     return (
       this.record.enabled &&
       !this.closed &&
+      (this.isTransportConnected?.() ?? true) &&
       (this.state === "connected" || (this.state === "connecting" && this.manifestVerified))
     );
   }
@@ -499,7 +486,8 @@ export class PeerHostClient {
       allowLoopback?: boolean;
       allowLoopbackShareOrigins?: boolean;
       managedLoopbackPort?: () => number | undefined;
-      prepareConnection?: (signal: AbortSignal) => Promise<void>;
+      isTransportConnected?: () => boolean;
+      prepareConnection?: (signal: AbortSignal) => Promise<unknown>;
       stopOnAuthError?: boolean;
       dnsLookup?: PeerDnsLookup;
     } = {},
@@ -509,20 +497,17 @@ export class PeerHostClient {
     this.manifestRefreshIntervalMs =
       options.manifestRefreshIntervalMs ?? DEFAULT_MANIFEST_REFRESH_INTERVAL_MS;
     this.reconnectGraceMs = Math.max(0, options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS);
-    this.fastReconnectDelayMs = Math.max(
-      1,
-      options.fastReconnectDelayMs ?? DEFAULT_FAST_RECONNECT_DELAY_MS,
-    );
+    const fastDelay = options.fastReconnectDelayMs ?? DEFAULT_FAST_RECONNECT_DELAY_MS;
+    this.fastReconnectDelayMs = Math.max(1, fastDelay);
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
     this.allowLoopbackShareOrigins = options.allowLoopbackShareOrigins ?? this.allowLoopback;
     this.managedLoopbackPort = options.managedLoopbackPort;
+    this.isTransportConnected = options.isTransportConnected;
     this.prepareConnection = options.prepareConnection;
     this.stopOnAuthError = options.stopOnAuthError === true;
     this.dnsLookup = options.dnsLookup;
-    if (options.initialManifest !== undefined) {
-      this.manifest = options.initialManifest;
-    }
+    if (options.initialManifest !== undefined) this.manifest = options.initialManifest;
   }
 
   httpOrigin(): string {
@@ -631,6 +616,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsProjectlessWorkspaces: capabilities?.projectlessWorkspaces === 1,
             supportsRelayV2: capabilities?.relayV2 === 1,
           }
         : {}),
@@ -705,22 +691,32 @@ export class PeerHostClient {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
     }
-    const res = await this.fetch(
-      `/api/ch/v1/${route}`,
-      "POST",
+    const result = await retryTransientPeerRead(
+      route,
       body,
+      () => this.isHttpReady,
+      this.life.signal,
+      async (attemptTimeoutMs) => {
+        const res = await this.fetch(
+          `/api/ch/v1/${route}`,
+          "POST",
+          body,
+          undefined,
+          attemptTimeoutMs,
+        );
+        const payload = await readPeerJson(
+          res,
+          "remote/read-failed",
+          "Remote peer returned invalid JSON",
+        );
+        if (!payload || typeof payload !== "object" || !("result" in payload)) {
+          throw new RpcError("remote/read-failed", "Remote peer response missing result");
+        }
+        return (payload as { result: T }).result;
+      },
       undefined,
       options?.timeoutMs,
     );
-    const payload = await readPeerJson(
-      res,
-      "remote/read-failed",
-      "Remote peer returned invalid JSON",
-    );
-    if (!payload || typeof payload !== "object" || !("result" in payload)) {
-      throw new RpcError("remote/read-failed", "Remote peer response missing result");
-    }
-    const result = (payload as { result: T }).result;
     if (route === "snapshot") {
       this.rememberSnapshotTurns(body, result);
     }
@@ -971,18 +967,7 @@ export class PeerHostClient {
           this.changed(this.hostId);
         }
         if (this.life.signal.aborted) return;
-        const query = new URLSearchParams({
-          [c.THREAD_SECTION_CAPABILITY]: "1",
-          [c.GROUP_ROOMS_CAPABILITY]: "1",
-          [c.AGENT_ROLES_CAPABILITY]: "1",
-          [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
-          [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
-          [c.RELATED_THREADS_CHANGED_CAPABILITY]: "1",
-        });
-        if (this.cursor) {
-          query.set("epoch", this.cursor.epoch);
-          query.set("after", String(this.cursor.sequence));
-        }
+        const query = buildPeerEventStreamQuery(this.cursor);
         const response = await this.fetch(
           `/api/ch/v1/events?${query}`,
           "GET",
@@ -1487,26 +1472,12 @@ export class PeerHostClient {
         return rpc("codexhost/thread/usage/inspect", base);
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
-      case "startSelected": {
-        const result = (await rpc("thread/start", {
-          cwd: op.cwd,
-          historyMode: "paginated",
-          model: op.model,
-          ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
-          ...(op.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
-          ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
-          ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
-          ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
-        })) as { thread: { id: string } };
-        const owner = await rpc("codexhost/thread/inspect", { threadId: result.thread.id });
-        if ((owner.owner === "codex" ? "codex" : owner.harnessId) !== op.harnessId) {
-          await rpc("thread/archive", { threadId: result.thread.id }).catch(() => undefined);
-          throw Error("Selected Harness not confirmed");
-        }
-        return owner.owner === "external" && owner.nativeAutoTitle === true
-          ? { ...result, nativeAutoTitle: true }
-          : result;
-      }
+      case "startSelected":
+        return startSelectedRemoteThread(
+          rpc,
+          op,
+          this.manifest?.capabilities?.projectlessWorkspaces === 1,
+        );
       case "configure":
         return op.modelId
           ? rpc("codexhost/thread/model/select", {

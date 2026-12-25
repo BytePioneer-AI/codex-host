@@ -55,12 +55,14 @@ export interface WindowChromeState {
 }
 
 export interface HomeComputerMeta {
+  nodeId: string | null;
   name: string | null;
   platform: string | null;
 }
 
 export interface HostSwitchStatePayload {
   isRemote: boolean;
+  homeNodeId?: string;
   homeName?: string;
   homePlatform?: string;
   homeOrigin?: string;
@@ -82,6 +84,7 @@ export interface PreloadBootstrapConfig {
   loading: string;
   isWindows: boolean;
   isMacos: boolean;
+  isMainWindow?: boolean;
   supportsNativeDownloads: boolean;
   supportsSidebarBrowser: boolean;
   sidebarBrowserVersion: number;

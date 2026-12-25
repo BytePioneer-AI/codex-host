@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
+import { createWebSchedules } from "./schedules.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
@@ -81,6 +82,7 @@ import {
   tailscaleStatus,
 } from "./tailscale-serve.ts";
 import {
+  COMPOSER_SUGGESTION_EVENT,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -91,6 +93,7 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
+import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import {
   createLocalTerminalWorkspaceResolver,
@@ -689,6 +692,18 @@ const stopHarnessAccountsChanged = chHost.realtime?.subscribe((event) => {
   );
 });
 let stateVectorRealtimeInitialized = false;
+const stopComposerSuggestions = chHost.realtime?.subscribe(
+  (event) => {
+    if (event.type !== "composer-suggestion") return;
+    events.emit(COMPOSER_SUGGESTION_EVENT, {
+      threadId: event.threadId,
+      sourceTurnId: event.sourceTurnId,
+      text: event.text,
+    });
+  },
+  undefined,
+  { composerSuggestion: true },
+);
 const stopStateVectorRealtime = chHost.realtime?.subscribe((event) => {
   if (event.type === "hello") {
     if (stateVectorRealtimeInitialized) stateVector.bumpAll();
@@ -901,19 +916,9 @@ new WebGit(
 ).register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),
-  uploadGroupAttachment: (peer, roomId, chunks, name, imageMediaType, contentLength) =>
-    peerAttachments.uploadGroupAttachment(
-      peer,
-      roomId,
-      chunks,
-      name,
-      imageMediaType,
-      contentLength,
-    ),
-  serveGroupImage: (peer, attachmentId, request, response) =>
-    peerAttachments.serveGroupImage(peer, attachmentId, request, response),
-  serveGroupDownload: (peer, attachmentId, name, request, response) =>
-    peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
+  uploadGroupAttachment: (...args) => peerAttachments.uploadGroupAttachment(...args),
+  serveGroupImage: (...args) => peerAttachments.serveGroupImage(...args),
+  serveGroupDownload: (...args) => peerAttachments.serveGroupDownload(...args),
 };
 const groups = new WebGroups(
   chHost,
@@ -951,6 +956,8 @@ sessions.setHiddenGroupVisibilityProvider(
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 groups.register(rpc);
+const schedules = createWebSchedules(chHost, events, peerManager);
+schedules.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 notifications.register(rpc);
@@ -972,6 +979,12 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   }
   if (relay.isOfficialV2DirectoryAllowed()) {
     void relay.refreshV2Nodes(options?.forceRefresh === true);
+  }
+  if (relay.access.enabled && relay.access.kind === "self-hosted") {
+    await Promise.race([
+      relay.ensureLatestRelayV2Version(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1_500).unref()),
+    ]);
   }
   return {
     host,
@@ -1558,6 +1571,9 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   appVersion: SERVER_VERSION,
   peerId: localPeerNodeId,
   accessTokens,
+  onStateChanged: () => {
+    events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
+  },
 });
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);
@@ -1694,6 +1710,7 @@ function shutdown(exitCode = 0): Promise<void> {
       stopTailscaleRefresh();
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
+      stopComposerSuggestions?.();
       stopStateVectorRealtime?.();
       streams.close();
       webTelemetry.close();
@@ -1719,6 +1736,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await preferences?.close();
       roles.close();
       groups.close();
+      schedules.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

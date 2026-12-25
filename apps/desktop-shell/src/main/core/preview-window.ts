@@ -4,7 +4,21 @@ import { BrowserWindow, dialog, shell, type Input } from "electron";
 
 import { DEFAULT_ZOOM_PERCENT, ZOOM_LADDER } from "../../shared/contracts.js";
 import { attachNativeContextMenu } from "./context-menu.js";
-import { isAppOrigin, isSameWebOrigin } from "./security.js";
+import {
+  CRASH_RETRY_SENTINEL_URL,
+  CrashCircuitBreaker,
+  buildCrashRecoveryHtmlDataUrl,
+  isAbortedLoadError,
+  normalizeRenderProcessGoneDetails,
+  safeGetOsProcessId,
+} from "./recovery.js";
+import { isAppOrigin, isPreviewMediaUrl, isSameWebOrigin } from "./security.js";
+import {
+  logRecoveryNavigationError,
+  sanitizeDiagnosticToken,
+  sanitizeDiagnosticUrl,
+  type RenderProcessGoneDiagnosticInput,
+} from "./startup-log.js";
 import { snapZoomPercent } from "./zoom.js";
 
 export const PREVIEW_WINDOW_PREFIX = "preview-";
@@ -43,6 +57,48 @@ export function classifyPreviewNavigation(
     return "block";
   }
   return parsed.protocol === "http:" || parsed.protocol === "https:" ? "browser" : "block";
+}
+
+/**
+ * Re-validates a preview window's target URL and allowed origin before crash recovery reload.
+ * Blocks `about:blank`, embedded app URLs, credentials, non-HTTP(S)/non-blob schemes,
+ * and cross-origin targets outside the preview window's bound `loginUrl`.
+ */
+export function isValidPreviewRecoveryUrl(
+  candidateUrl: string,
+  allowedUrl: string,
+  loginUrl: string | null,
+): boolean {
+  if (!candidateUrl || candidateUrl === "about:blank" || candidateUrl !== allowedUrl) {
+    return false;
+  }
+  if (classifyPreviewNavigation(candidateUrl, allowedUrl, loginUrl) !== "allow") {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(candidateUrl);
+  } catch {
+    return false;
+  }
+  if (isAppOrigin(parsed) || parsed.username !== "" || parsed.password !== "") {
+    return false;
+  }
+  if (loginUrl !== null) {
+    return isPreviewMediaUrl(parsed, loginUrl);
+  }
+  return parsed.protocol === "http:" || parsed.protocol === "https:";
+}
+
+function safeWebContentsUrl(wc: { getURL?: () => string; isDestroyed?: () => boolean }): string {
+  try {
+    if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) {
+      return "";
+    }
+    return typeof wc.getURL === "function" ? wc.getURL() || "" : "";
+  } catch {
+    return "";
+  }
 }
 
 function defaultPreviewTitle(locale: string): string {
@@ -151,8 +207,21 @@ export function resolvePreviewZoomShortcut(
   return null;
 }
 
+interface ManagedPreviewWindow {
+  readonly label: string;
+  readonly window: BrowserWindow;
+  readonly targetUrl: string;
+  readonly loginUrl: string | null;
+  readonly breaker: CrashCircuitBreaker;
+  lastKnownPid: number | null;
+  lastCrashReason: string;
+  closing: boolean;
+  trippedErrorPageActive: boolean;
+  navigationGeneration: number;
+}
+
 export class PreviewWindowManager {
-  private readonly windows = new Map<string, BrowserWindow>();
+  private readonly windows = new Map<string, ManagedPreviewWindow>();
   private nextId = 1;
 
   constructor(
@@ -161,6 +230,8 @@ export class PreviewWindowManager {
       getLocale: () => string;
       onWindowOpened?: () => void;
       onWindowClosed?: (label: string) => void;
+      onRenderProcessGone?: (event: RenderProcessGoneDiagnosticInput) => void;
+      now?: () => number;
     },
   ) {}
 
@@ -175,6 +246,21 @@ export class PreviewWindowManager {
       }
     }
     return false;
+  }
+
+  getRendererPids(): number[] {
+    const pids = new Set<number>();
+    for (const entry of this.windows.values()) {
+      if (entry.closing || entry.window.isDestroyed()) {
+        continue;
+      }
+      const pid = safeGetOsProcessId(entry.window.webContents);
+      if (pid !== null) {
+        entry.lastKnownPid = pid;
+        pids.add(pid);
+      }
+    }
+    return [...pids];
   }
 
   open(targetUrl: string, loginUrl: string | null): boolean {
@@ -205,9 +291,102 @@ export class PreviewWindowManager {
       },
     });
 
-    win.webContents.setUserAgent(this.options.userAgent);
+    const wc = win.webContents;
+    wc.setUserAgent(this.options.userAgent);
 
-    const disposeContextMenu = attachNativeContextMenu(win.webContents, {
+    const entry: ManagedPreviewWindow = {
+      label,
+      window: win,
+      targetUrl,
+      loginUrl,
+      breaker: new CrashCircuitBreaker(),
+      lastKnownPid: safeGetOsProcessId(wc),
+      lastCrashReason: "crashed",
+      closing: false,
+      trippedErrorPageActive: false,
+      navigationGeneration: 0,
+    };
+
+    const loadErrorPage = (reason: string, locale: string, allowRetry: boolean): void => {
+      if (entry.closing || win.isDestroyed()) {
+        return;
+      }
+      const generation = ++entry.navigationGeneration;
+      entry.lastCrashReason = reason;
+      entry.trippedErrorPageActive = true;
+      const errorUrl = buildCrashRecoveryHtmlDataUrl({
+        windowKind: "preview",
+        reason,
+        locale,
+        allowRetry,
+      });
+      void win.loadURL(errorUrl).catch((error) => {
+        if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+          return;
+        }
+        if (generation !== entry.navigationGeneration) {
+          return;
+        }
+        logRecoveryNavigationError({
+          windowType: "preview",
+          action: "load-error-page",
+          error,
+          url: errorUrl,
+        });
+      });
+    };
+
+    const navigateRecoveryTarget = (
+      action: "initial-load" | "auto-recover" | "retry",
+      reason: string,
+    ): void => {
+      if (entry.closing || win.isDestroyed()) {
+        return;
+      }
+      const generation = ++entry.navigationGeneration;
+      const locale = this.options.getLocale();
+      void win.loadURL(targetUrl).catch((error) => {
+        if (entry.closing || win.isDestroyed() || isAbortedLoadError(error)) {
+          return;
+        }
+        logRecoveryNavigationError({
+          windowType: "preview",
+          action,
+          error,
+          url: targetUrl,
+        });
+        if (generation !== entry.navigationGeneration) {
+          return;
+        }
+        loadErrorPage(reason, locale, isValidPreviewRecoveryUrl(targetUrl, targetUrl, loginUrl));
+      });
+    };
+
+    const reportCrashDiagnostic = (
+      reason: string,
+      exitCode: number,
+      pid: number | null,
+      action: string,
+    ): void => {
+      const diagnostic: RenderProcessGoneDiagnosticInput = {
+        windowKind: "preview",
+        windowLabel: label,
+        reason,
+        exitCode,
+        pid,
+        url: targetUrl,
+        action,
+      };
+      if (this.options.onRenderProcessGone) {
+        this.options.onRenderProcessGone(diagnostic);
+      } else {
+        console.error(
+          `CodexHost: preview window ${sanitizeDiagnosticToken(label)} render-process-gone (reason=${sanitizeDiagnosticToken(reason)}, exitCode=${exitCode}, pid=${pid ?? "unknown"}, action=${sanitizeDiagnosticToken(action)}, url=${sanitizeDiagnosticUrl(targetUrl)})`,
+        );
+      }
+    };
+
+    const disposeContextMenu = attachNativeContextMenu(wc, {
       getLocale: this.options.getLocale,
       allowSaveImage: true,
       canSaveImageUrl: (srcUrl) =>
@@ -215,9 +394,28 @@ export class PreviewWindowManager {
       onSaveImage: (srcUrl) => this.savePreviewImage(win, srcUrl, targetUrl, loginUrl),
     });
 
-    win.webContents.on("will-navigate", (event, navUrl) => {
+    wc.on("will-navigate", (event, navUrl) => {
+      if (
+        entry.trippedErrorPageActive &&
+        navUrl === CRASH_RETRY_SENTINEL_URL &&
+        safeWebContentsUrl(wc).startsWith("data:text/html")
+      ) {
+        event.preventDefault();
+        if (
+          !entry.closing &&
+          !win.isDestroyed() &&
+          isValidPreviewRecoveryUrl(targetUrl, targetUrl, loginUrl)
+        ) {
+          entry.breaker.reset();
+          entry.trippedErrorPageActive = false;
+          navigateRecoveryTarget("retry", entry.lastCrashReason);
+        }
+        return;
+      }
+
       const decision = classifyPreviewNavigation(navUrl, targetUrl, loginUrl);
       if (decision === "allow") {
+        entry.navigationGeneration += 1;
         return;
       }
       event.preventDefault();
@@ -226,7 +424,7 @@ export class PreviewWindowManager {
       }
     });
 
-    win.webContents.on("will-redirect", (event, navUrl, _isInPlace, isMainFrame) => {
+    wc.on("will-redirect", (event, navUrl, _isInPlace, isMainFrame) => {
       const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event.isMainFrame;
       if (mainFrame === false) {
         return;
@@ -240,7 +438,7 @@ export class PreviewWindowManager {
     });
 
     let zoomPercent: number = DEFAULT_ZOOM_PERCENT;
-    win.webContents.on("before-input-event", (event, input) => {
+    wc.on("before-input-event", (event, input) => {
       const nextPercent = resolvePreviewZoomShortcut(input, zoomPercent);
       if (nextPercent === null) {
         return;
@@ -248,11 +446,11 @@ export class PreviewWindowManager {
       event.preventDefault();
       zoomPercent = nextPercent;
       if (!win.isDestroyed()) {
-        win.webContents.setZoomFactor(nextPercent / 100);
+        wc.setZoomFactor(nextPercent / 100);
       }
     });
 
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    wc.setWindowOpenHandler(({ url }) => {
       const decision = classifyPreviewNavigation(url, targetUrl, loginUrl);
       if (decision === "browser") {
         void shell.openExternal(url);
@@ -260,17 +458,78 @@ export class PreviewWindowManager {
       return { action: "deny" };
     });
 
-    this.windows.set(label, win);
+    wc.on("did-start-navigation", () => {
+      entry.lastKnownPid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+    });
+
+    wc.on("did-navigate", (_event, navUrl) => {
+      entry.lastKnownPid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+      if (navUrl === targetUrl) {
+        entry.trippedErrorPageActive = false;
+        entry.navigationGeneration += 1;
+      }
+    });
+
+    wc.on("did-finish-load", () => {
+      entry.lastKnownPid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+    });
+
+    wc.on("render-process-gone", (_event, details) => {
+      const pid = safeGetOsProcessId(wc) ?? entry.lastKnownPid;
+      const info = normalizeRenderProcessGoneDetails(details, pid);
+
+      if (entry.closing || win.isDestroyed() || this.windows.get(label) !== entry) {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "ignored-closed");
+        return;
+      }
+      if (info.reason === "clean-exit") {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "ignored-clean-exit");
+        return;
+      }
+
+      const locale = this.options.getLocale();
+      entry.lastCrashReason = info.reason;
+      const decision = entry.breaker.recordCrash((this.options.now ?? Date.now)(), {
+        reason: info.reason,
+        locale,
+      });
+
+      if (decision.type === "ignore") {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "ignored-tripped");
+        return;
+      }
+
+      const validTarget = isValidPreviewRecoveryUrl(targetUrl, targetUrl, loginUrl);
+      if (decision.type === "trip") {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "trip-circuit-breaker");
+        loadErrorPage(info.reason, locale, validTarget);
+        return;
+      }
+
+      if (!validTarget) {
+        reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "blocked-invalid-url");
+        loadErrorPage(info.reason, locale, false);
+        return;
+      }
+
+      entry.trippedErrorPageActive = false;
+      reportCrashDiagnostic(info.reason, info.exitCode, info.pid, "reload");
+      navigateRecoveryTarget("auto-recover", info.reason);
+    });
+
+    this.windows.set(label, entry);
+    win.on("close", () => {
+      entry.closing = true;
+    });
     win.on("closed", () => {
+      entry.closing = true;
       disposeContextMenu();
       this.windows.delete(label);
       this.options.onWindowClosed?.(label);
     });
 
     this.options.onWindowOpened?.();
-    void win.loadURL(targetUrl).catch((error) => {
-      console.error("CodexHost: could not load preview window URL:", error);
-    });
+    navigateRecoveryTarget("initial-load", "load-failed");
     return true;
   }
 
@@ -306,9 +565,10 @@ export class PreviewWindowManager {
   }
 
   closeAll(): void {
-    for (const win of [...this.windows.values()]) {
-      if (!win.isDestroyed()) {
-        win.destroy();
+    for (const entry of [...this.windows.values()]) {
+      entry.closing = true;
+      if (!entry.window.isDestroyed()) {
+        entry.window.destroy();
       }
     }
     this.windows.clear();

@@ -13,6 +13,7 @@
       "types": "./src/client/index.ts",
       "default": "./lib/client.js"
     },
+    "./shell-actions": "./src/client/shell-actions.ts",
     "./thread-reference": "./src/client/thread-reference.ts",
     "./host-path-reference": "./src/client/host-path-reference.ts",
     "./src/*": "./src/*",
@@ -35,13 +36,17 @@
     "react": "^19.0.0",
     "clsx": "^2.0.0",
     "react-dom": "^19.0.0",
-    "lexical": "^0.49.0",
-    "@lexical/utils": "^0.49.0",
+    "mdast-util-from-markdown": "^2.0.3",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
+    "prosemirror-commands": "^1.7.3",
+    "prosemirror-history": "^1.5.3",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.26.0",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.45.0",
     "@deepseek-ai/dsh-api-workspace-controller": "*",
-    "zod": "^4.4.3",
-    "@lexical/plain-text": "^0.49.0",
-    "@lexical/history": "^0.49.0",
-    "@lexical/text": "^0.49.0"
+    "zod": "^4.4.3"
   },
   "dsh": {
     "client": {

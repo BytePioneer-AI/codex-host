@@ -644,8 +644,16 @@
 @media (hover: none), (pointer: coarse) {
   .root:not(.collapsed) .newSession,
   .root:not(.collapsed) .panelRow {
-    min-height: 44px;
+    min-height: 36px;
   }
+}
+
+:global([data-phone-drawer]) .logoRow {
+  margin-bottom: 6px;
+}
+
+:global([data-phone-drawer]) .panelCollapse[data-open="true"] {
+  margin-bottom: 8px;
 }
 
 .newSessionShortcut {

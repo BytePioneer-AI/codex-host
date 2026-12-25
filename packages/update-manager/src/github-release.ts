@@ -83,6 +83,24 @@ export interface CodexhostReleaseAsset {
   alternateDownloadUrls?: readonly string[];
 }
 
+export interface CodexhostReleaseHistoryEntry {
+  readonly version: string;
+  readonly tagName: string;
+  readonly publishedAt: string | null;
+  readonly releaseNotes: string | null;
+  readonly releaseNotesUrl: string;
+}
+
+export interface GitHubRecentReleasesFetchOptions {
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
+  githubRepo?: string;
+  limit?: number;
+  etag?: string | null;
+  cachedReleases?: readonly CodexhostReleaseHistoryEntry[] | null;
+  onEtag?(etag: string | null): void;
+}
+
 export interface SelectedReleaseArtifact {
   name: string;
   source: ArtifactSource;
@@ -208,6 +226,91 @@ export async function fetchLatestGitHubRelease(
     throw new Error("GitHub latest Release returned HTTP 304 without a cached release");
   }
   return result.release;
+}
+
+const DEFAULT_RECENT_RELEASES_LIMIT = 8;
+const MAX_RECENT_RELEASES_LIMIT = 20;
+
+export function parseRecentGitHubReleases(
+  value: unknown,
+  options: { githubRepo?: string; limit?: number } = {},
+): readonly CodexhostReleaseHistoryEntry[] {
+  const githubRepo = validateRepoSlug(
+    options.githubRepo ?? OFFICIAL_GITHUB_REPO,
+    "GitHub repository",
+  );
+  if (!Array.isArray(value)) {
+    throw new Error("GitHub Releases list must be an array");
+  }
+  const limit = Math.max(
+    1,
+    Math.min(MAX_RECENT_RELEASES_LIMIT, Math.floor(options.limit ?? DEFAULT_RECENT_RELEASES_LIMIT)),
+  );
+  const seenVersions = new Set<string>();
+  const entries: CodexhostReleaseHistoryEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const release = item as Record<string, unknown>;
+    if (release.draft !== false || release.prerelease !== false) continue;
+    if (typeof release.tag_name !== "string" || !release.tag_name.startsWith("v")) continue;
+    let version: string;
+    try {
+      version = requireSemanticVersion(release.tag_name.slice(1));
+    } catch {
+      // Ignore non-semver tags safely without failing the entire list.
+      continue;
+    }
+    if (seenVersions.has(version)) continue;
+    const expectedNotesUrl = githubReleaseNotesUrl(githubRepo, release.tag_name);
+    const htmlUrl =
+      typeof release.html_url === "string" && release.html_url === expectedNotesUrl
+        ? release.html_url
+        : expectedNotesUrl;
+    const rawNotes =
+      typeof release.body === "string" ? stripGitHubReleaseSections(release.body) : "";
+    const releaseNotes = rawNotes.trim().length > 0 ? rawNotes.slice(0, 20_000) : null;
+    seenVersions.add(version);
+    entries.push(
+      Object.freeze({
+        version,
+        tagName: release.tag_name,
+        publishedAt: typeof release.published_at === "string" ? release.published_at : null,
+        releaseNotes,
+        releaseNotesUrl: htmlUrl,
+      }),
+    );
+  }
+  entries.sort((left, right) => compareSemanticVersions(right.version, left.version));
+  return Object.freeze(entries.slice(0, limit));
+}
+
+export async function fetchRecentGitHubReleases(
+  options: GitHubRecentReleasesFetchOptions = {},
+): Promise<readonly CodexhostReleaseHistoryEntry[]> {
+  const githubRepo = validateRepoSlug(
+    options.githubRepo ?? OFFICIAL_GITHUB_REPO,
+    "GitHub repository",
+  );
+  const limit = Math.max(
+    1,
+    Math.min(MAX_RECENT_RELEASES_LIMIT, Math.floor(options.limit ?? DEFAULT_RECENT_RELEASES_LIMIT)),
+  );
+  // Request extra items so filtering drafts or prereleases still returns a full stable window.
+  const perPage = Math.min(30, Math.max(limit * 2, limit));
+  const listUrl = `https://api.github.com/repos/${githubRepo}/releases?per_page=${perPage}`;
+  const response = await requestGitHubRelease(listUrl, options);
+  const etag = response.headers.get("etag") ?? options.etag ?? null;
+  if (response.status === 304) {
+    options.onEtag?.(etag);
+    if (options.cachedReleases) return options.cachedReleases.slice(0, limit);
+    throw new Error("GitHub Releases list returned HTTP 304 without cached releases");
+  }
+  if (!response.ok) {
+    throw new Error(`GitHub Releases list request failed with HTTP ${response.status}`);
+  }
+  const releases = parseRecentGitHubReleases(await response.json(), { githubRepo, limit });
+  options.onEtag?.(response.headers.get("etag"));
+  return releases;
 }
 
 function requestGitHubRelease(url: string, options: GitHubReleaseFetchOptions): Promise<Response> {

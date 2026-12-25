@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AntigravityBackgroundWaitDetector,
+  createAntigravityTranscriptTailReader,
   readLatestAntigravityTranscriptTail,
   type AntigravityTranscriptTail,
 } from "../src/background-wait.js";
@@ -450,5 +451,483 @@ describe("AntigravityBackgroundWaitDetector", () => {
     };
     await vi.advanceTimersByTimeAsync(100);
     expect(onSettledConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it("never settles during quiet fallback after intro text while a large tool call is still generating", async () => {
+    vi.useFakeTimers();
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => ({
+        stepIndex: 10,
+        type: "USER_INPUT",
+        status: "DONE",
+        hasToolCalls: false,
+      }),
+      canSettle: () => true,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Model streams an intro sentence, then spends >10s generating a large run_command payload
+    // without emitting usage.context or tool.call yet.
+    detector.onEvent({ type: "agent.text", text: "Checking PR status and running cleanup..." });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onSettled).not.toHaveBeenCalled();
+
+    // Also must not settle on quiet fallback when transcript is absent.
+    const onSettledNull = vi.fn();
+    const detectorNull = new AntigravityBackgroundWaitDetector({
+      readTail: async () => null,
+      canSettle: () => true,
+      onSettled: onSettledNull,
+    });
+    detectorNull.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detectorNull.onEvent({ type: "agent.text", text: "Starting long tool..." });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onSettledNull).not.toHaveBeenCalled();
+  });
+
+  it("aborts immediately when a trailing GENERIC record has a fresh tool-calling latestPlanner", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => {
+        reads += 1;
+        if (reads === 1) {
+          return { stepIndex: 10, type: "USER_INPUT", status: "DONE", hasToolCalls: false };
+        }
+        return {
+          stepIndex: 12,
+          type: "GENERIC",
+          status: "RUNNING",
+          hasToolCalls: false,
+          latestPlanner: {
+            stepIndex: 11,
+            status: "DONE",
+            hasToolCalls: true,
+          },
+        };
+      },
+      canSettle: () => true,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    detector.onEvent({ type: "agent.text", text: "Running command in background..." });
+    detector.onEvent({ type: "usage.context", used: 2_000, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(onSettled).not.toHaveBeenCalled();
+    expect(reads).toBe(2); // baseline + single check, aborted without retrying
+  });
+
+  it("does not blindly settle after usage.context when an existing transcript never confirms a fresh no-tool reply", async () => {
+    vi.useFakeTimers();
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => ({
+        stepIndex: 10,
+        type: "USER_INPUT",
+        status: "DONE",
+        hasToolCalls: false,
+      }),
+      canSettle: () => true,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    detector.onEvent({ type: "agent.text", text: "Intro before slow tool..." });
+    detector.onEvent({ type: "usage.context", used: 2_200, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  it("extracts completedTaskIds from trailing SYSTEM_MESSAGE entries and notifies onTailRead before canSettle", async () => {
+    const filePath = await makeTempTranscript([
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE" }),
+      JSON.stringify({
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-55" finished with result:\nCommand exited with code 0.',
+      }),
+      JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+
+    const tail = await readLatestAntigravityTranscriptTail(filePath);
+    expect(tail).toEqual({
+      stepIndex: 3,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      completedTaskIds: ["sess-1/task-55"],
+    });
+
+    vi.useFakeTimers();
+    const activeCommands = new Set(["sess-1/task-55"]);
+    const onSettled = vi.fn();
+    let readCount = 0;
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => {
+        readCount += 1;
+        if (readCount === 1) {
+          return { stepIndex: 1, type: "USER_INPUT", status: "DONE", hasToolCalls: false };
+        }
+        return tail;
+      },
+      onTailRead: (observed) => {
+        for (const id of observed.completedTaskIds ?? []) activeCommands.delete(id);
+      },
+      canSettle: () => activeCommands.size === 0,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detector.onEvent({ type: "agent.text", text: "Command done, waiting on timer." });
+    detector.onEvent({ type: "usage.context", used: 1_800, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks settlement when transcript shows an unresolved non-schedule background task until a post-completion reply lands", async () => {
+    const fileStep7 = await makeTempTranscript([
+      JSON.stringify({
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"sleep 12 && echo BG_CMD_DONE_999"' } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 6,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-6\nTask Description: sleep 12 && echo BG_CMD_DONE_999",
+      }),
+      JSON.stringify({ step_index: 7, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+
+    const tailStep7 = await readLatestAntigravityTranscriptTail(fileStep7);
+    expect(tailStep7).toMatchObject({
+      stepIndex: 7,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      hasPendingBackgroundTask: true,
+    });
+
+    const fileStep9 = await makeTempTranscript([
+      JSON.stringify({
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"sleep 12 && echo BG_CMD_DONE_999"' } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 6,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-6\nTask Description: sleep 12 && echo BG_CMD_DONE_999",
+      }),
+      JSON.stringify({ step_index: 7, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 8,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-6" finished with result:\nBG_CMD_DONE_999',
+      }),
+      JSON.stringify({ step_index: 9, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+
+    const tailStep9 = await readLatestAntigravityTranscriptTail(fileStep9);
+    expect(tailStep9).toMatchObject({
+      stepIndex: 9,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      completedTaskIds: ["sess-1/task-6"],
+    });
+    expect(tailStep9?.hasPendingBackgroundTask).toBeUndefined();
+
+    // Daemon run_command and schedule tasks do NOT set hasPendingBackgroundTask.
+    const fileDaemonAndSchedule = await makeTempTranscript([
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"npm run dev"', IsDaemon: "true" } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-2\nTask Description: npm run dev",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-3\nTask Description: Timer: 90s, Prompt: ping",
+      }),
+      JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+    const tailDaemon = await readLatestAntigravityTranscriptTail(fileDaemonAndSchedule);
+    expect(tailDaemon?.hasPendingBackgroundTask).toBeUndefined();
+
+    // Detector refuses to settle at Step 7 and settles cleanly once Step 9 lands.
+    vi.useFakeTimers();
+    let currentTail: AntigravityTranscriptTail | null = {
+      stepIndex: 4,
+      type: "USER_INPUT",
+      status: "DONE",
+      hasToolCalls: false,
+    };
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => currentTail,
+      canSettle: () => true,
+      onSettled,
+    });
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    currentTail = tailStep7;
+    detector.onEvent({ type: "agent.text", text: "Command moved to background, waiting..." });
+    detector.onEvent({ type: "usage.context", used: 1_500, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onSettled).not.toHaveBeenCalled();
+
+    currentTail = tailStep9;
+    detector.onEvent({ type: "agent.text", text: "FINAL_AFTER_CMD_999" });
+    detector.onEvent({ type: "usage.context", used: 1_900, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles completedTaskIds that fell out of the 64-line and 256 KiB tail window during long tool loops", async () => {
+    const filePath = await makeTempTranscript([
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE" }),
+    ]);
+    const reader = createAntigravityTranscriptTailReader(filePath);
+    const primed = await reader.prime();
+    expect(primed?.stepIndex).toBe(1);
+    expect(await reader.read()).toEqual(primed);
+
+    // Append background command start + completion followed by 70 steps exceeding 256 KiB.
+    const filler = "x".repeat(4_500);
+    const lines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: '"sleep 5 && echo ok"' } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-old\nTask Description: sleep 5 && echo ok",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-old" finished with result:\nCommand exited with code 0.',
+      }),
+    ];
+    for (let step = 5; step <= 74; step += 1) {
+      lines.push(
+        JSON.stringify({
+          step_index: step,
+          type: "GENERIC",
+          status: "DONE",
+          content: filler,
+        }),
+      );
+    }
+    lines.push(
+      JSON.stringify({ step_index: 75, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    );
+    const existing = await import("node:fs/promises");
+    await existing.appendFile(filePath, `${lines.join("\n")}\n`, "utf8");
+
+    // Stateless tail read misses task-old because it fell outside both 64 lines and 256 KiB.
+    const statelessTail = await readLatestAntigravityTranscriptTail(filePath);
+    expect(statelessTail?.completedTaskIds).toBeUndefined();
+
+    // Stateful reader catches task-old across the gap so onTailRead clears it and canSettle passes.
+    const readerTail = await reader.read();
+    expect(readerTail).toMatchObject({
+      stepIndex: 75,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      completedTaskIds: ["sess-1/task-old"],
+    });
+    expect(readerTail?.hasPendingBackgroundTask).toBeUndefined();
+  });
+
+  it("blocks settlement when a completion is in the tail window and its non-daemon start fell outside the 64-line and 256 KiB window", async () => {
+    const filler = "y".repeat(4_500);
+    const nonDaemonLines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: '"sleep 12 && echo late"' } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-late\nTask Description: sleep 12 && echo late",
+      }),
+    ];
+    for (let step = 4; step <= 70; step += 1) {
+      nonDaemonLines.push(
+        JSON.stringify({
+          step_index: step,
+          type: "GENERIC",
+          status: "DONE",
+          content: filler,
+        }),
+      );
+    }
+    nonDaemonLines.push(
+      JSON.stringify({ step_index: 71, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 72,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-late" finished with result:\nCommand exited with code 0.',
+      }),
+    );
+    const nonDaemonFile = await makeTempTranscript(nonDaemonLines);
+    const nonDaemonTail = await readLatestAntigravityTranscriptTail(nonDaemonFile);
+    expect(nonDaemonTail).toMatchObject({
+      stepIndex: 72,
+      type: "SYSTEM_MESSAGE",
+      completedTaskIds: ["sess-1/task-late"],
+      hasPendingBackgroundTask: true,
+    });
+
+    // Daemon command and schedule starts outside the window do NOT trigger hasPendingBackgroundTask.
+    const daemonLines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"npm run dev"', IsDaemon: "true" } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-daemon\nTask Description: npm run dev",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-timer\nTask Description: Timer: 90s, Prompt: ping",
+      }),
+    ];
+    for (let step = 5; step <= 70; step += 1) {
+      daemonLines.push(
+        JSON.stringify({
+          step_index: step,
+          type: "GENERIC",
+          status: "DONE",
+          content: filler,
+        }),
+      );
+    }
+    daemonLines.push(
+      JSON.stringify({ step_index: 71, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 72,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-daemon" finished with result:\nStopped.',
+      }),
+      JSON.stringify({
+        step_index: 73,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-timer" finished with result:\nTimer fired.',
+      }),
+    );
+    const daemonFile = await makeTempTranscript(daemonLines);
+    const daemonTail = await readLatestAntigravityTranscriptTail(daemonFile);
+    expect(daemonTail?.completedTaskIds).toEqual(
+      expect.arrayContaining(["sess-1/task-daemon", "sess-1/task-timer"]),
+    );
+    expect(daemonTail?.hasPendingBackgroundTask).toBeUndefined();
+  });
+
+  it("checks pending status across a gap when completion fell outside the tail without a newer planner", async () => {
+    const filePath = await makeTempTranscript([
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE" }),
+    ]);
+    const reader = createAntigravityTranscriptTailReader(filePath);
+    await reader.prime();
+    await reader.read();
+
+    // Non-daemon task finishes after step 4 planner, then >64 GENERIC lines push step 5 out.
+    const lines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: '"sleep 5 && echo gap"' } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-gap\nTask Description: sleep 5 && echo gap",
+      }),
+      JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 5,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-gap" finished with result:\nok',
+      }),
+    ];
+    for (let step = 6; step <= 70; step += 1) {
+      lines.push(JSON.stringify({ step_index: step, type: "GENERIC", status: "DONE" }));
+    }
+    const fs = await import("node:fs/promises");
+    await fs.appendFile(filePath, `${lines.join("\n")}\n`, "utf8");
+
+    const tail = await reader.read();
+    expect(tail?.completedTaskIds).toContain("sess-1/task-gap");
+    expect(tail?.hasPendingBackgroundTask).toBe(true);
   });
 });

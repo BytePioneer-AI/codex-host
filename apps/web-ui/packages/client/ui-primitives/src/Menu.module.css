@@ -270,8 +270,8 @@
 .itemIcon {
   display: inline-flex;
   flex: none;
-  width: 14px;
-  height: 14px;
+  min-width: 14px;
+  min-height: 14px;
   align-items: center;
   justify-content: center;
   color: var(--dsw-alias-menu-icon);

@@ -1,0 +1,14 @@
+{
+  "command": "Befehle",
+  "crumbs.aria": "Ordnernavigation",
+  "drill.aria": "Ordner durchsuchen",
+  "drill.hint": "Ordner öffnen",
+  "drill.key": "Tab",
+  "loading": "Wird geladen…",
+  "search.aria": "Suchmenü",
+  "search.empty": "Keine Treffer",
+  "search.placeholder": "Befehle, Skills, Sessions oder Agents suchen…",
+  "skill": "Skills",
+  "subagent": "Subagents",
+  "suggestions.aria": "Vorschläge auslösen"
+}

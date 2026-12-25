@@ -26,7 +26,9 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class HostListActivity : NativeActivity() {
     private val adapter = ComputerRows()
@@ -125,7 +127,10 @@ internal class HostListActivity : NativeActivity() {
                             return@launch
                         }
                         BrowserBoundary.initialize(uiExecutor)
-                        BrowserBoundary.deleteProfileData(applicationContext, profile.id)
+                        val deleteIds = withContext(Dispatchers.IO) { store.deletionIds(profile.id) }
+                        for (targetId in deleteIds) {
+                            BrowserBoundary.deleteProfileData(applicationContext, targetId)
+                        }
                         store.delete(profile.id)
                         refresh()
                     } catch (cancelled: CancellationException) {

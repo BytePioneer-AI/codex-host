@@ -79,8 +79,8 @@
 }
 
 :global([data-phone]) .sidebarIcon {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
 }
 
 :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
@@ -257,4 +257,10 @@
     background: Highlight;
     box-shadow: 0 0 0 1.5px ButtonFace;
   }
+}
+
+:global(html[data-native-header-chrome="active"] [data-phone]:not(:has([data-group-chat-page])))
+  .sidebarButton {
+  opacity: 0;
+  pointer-events: none;
 }

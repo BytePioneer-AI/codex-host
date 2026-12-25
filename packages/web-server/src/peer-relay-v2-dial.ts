@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
+import type { ServerResponse } from "node:http";
 import type { WebSocket, RawData } from "ws";
 import {
   encodePingAckPayload,
+  isValidHttpToken,
   MUX_ACK,
   MUX_PING,
   MUX_PONG,
   RelayV2CryptoError,
+  sanitizeHttpHeaderValue,
   type MuxFrame,
   type MuxHeaders,
 } from "./remote-relay-v2/crypto.ts";
@@ -149,11 +152,34 @@ export function sanitizeLocalHeaders(
   for (const [rawKey, value] of Object.entries(incoming)) {
     if (value === undefined) continue;
     const key = rawKey.toLowerCase();
+    if (!isValidHttpToken(key)) continue;
     if (HOP_BY_HOP_HEADERS.has(key)) continue;
     if (stripHost && key === "host") continue;
-    out[key] = value;
+    const sanitized = sanitizeHttpHeaderValue(value);
+    if (sanitized === undefined) continue;
+    out[key] = sanitized;
   }
   return out;
+}
+
+export function writeLocalResponseHead(
+  res: ServerResponse,
+  status: number,
+  headers: Record<string, string | string[] | undefined>,
+): boolean {
+  if (res.destroyed || res.writableEnded) return false;
+  try {
+    res.writeHead(status, sanitizeLocalHeaders(headers, false));
+    res.flushHeaders();
+    return true;
+  } catch {
+    if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+      res.writeHead(502, { "content-type": "text/plain" }).end("Invalid remote HTTP response");
+    } else if (!res.destroyed) {
+      res.destroy();
+    }
+    return false;
+  }
 }
 
 export function toHttpPolicyUrl(relayUrl: string): URL {

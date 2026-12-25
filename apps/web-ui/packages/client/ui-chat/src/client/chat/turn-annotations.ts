@@ -24,7 +24,7 @@ const EMPTY_SOURCE: ObservableSnapshot<readonly ResponseAnnotation[]> = {
 };
 
 /** Subscribe to a Turn's user annotations, with an identity stable until their content is. */
-function sourceOf(
+export function turnAnnotationsSource(
   users: ObservableSnapshot<readonly AnnotatedMessage[]>,
 ): ObservableSnapshot<readonly ResponseAnnotation[]> {
   let cached: readonly ResponseAnnotation[] = NOTHING;
@@ -55,7 +55,10 @@ export function useTurnAnnotations(
   turn: number | undefined,
 ): readonly ResponseAnnotation[] {
   const source = useMemo(
-    () => (turn === undefined ? EMPTY_SOURCE : sourceOf(nodeStore.turnDataSource(turn, "user"))),
+    () =>
+      turn === undefined
+        ? EMPTY_SOURCE
+        : turnAnnotationsSource(nodeStore.turnDataSource(turn, "user")),
     [nodeStore, turn],
   );
   return useSyncExternalStore(source.subscribe, source.getSnapshot);

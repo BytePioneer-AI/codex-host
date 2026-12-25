@@ -3,14 +3,10 @@ import type { ReactNode } from "react";
 import { PencilEdit01Icon } from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
-  parseAnnotatedMessage,
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
-import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
-import { parseScheduleDeliveryMessage } from "@codexhost/shared-contracts/schedules";
-import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -51,7 +47,7 @@ import { SentMessageEditor } from "./SentMessageEditor.tsx";
 import { MessageRewindControl } from "./MessageRewindControl.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
-import { userBubbleText } from "./user-bubble-text.ts";
+import { resolveUserBubbleEnvelope, userBubbleText } from "./user-bubble-text.ts";
 import css from "./MessageItem.module.css";
 
 type UserImage = Extract<UserMessageNode["content"][number], { type: "image" }>;
@@ -320,18 +316,7 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
-  const rawText = rawTexts.join("");
-  const notice = parseThreadWatchNoticeSections(rawText);
-  const groupContext = notice ? null : parseGroupContextMessage(rawText);
-  const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(rawText);
-  // The annotation block is context for the model, shown as chips beside
-  // ordinary bubbles instead of raw JSON inside them. Structured envelopes
-  // (group wakes, watch notices, schedule deliveries) parse their own inner
-  // payloads so nested `## My request:` lines do not truncate the outer envelope.
-  const text =
-    notice || groupContext || scheduleDelivery
-      ? rawText
-      : rawTexts.map((part) => parseAnnotatedMessage(part).body).join("");
+  const { text, notice, groupContext, scheduleDelivery } = resolveUserBubbleEnvelope(rawTexts);
   const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;

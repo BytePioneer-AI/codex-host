@@ -161,6 +161,28 @@ export const messageDefinition: ConversationNodeDefinition<MessageNode> = {
   },
 };
 
+/**
+ * Resolve group wake user annotations only when attribution is unambiguous:
+ * `<codexhost_group>` envelopes do not carry `triggerSeq`, so if multiple user
+ * entries in the same wake carry annotations, fail closed rather than binding
+ * inline reply citations to a potentially non-triggering message.
+ */
+function extractUnambiguousGroupAnnotations(
+  text: string,
+): readonly ResponseAnnotation[] | undefined {
+  const groupContext = parseGroupContextMessage(text);
+  if (groupContext === null) return undefined;
+  let matched: readonly ResponseAnnotation[] | undefined;
+  for (const entry of groupContext.messages) {
+    if (entry.senderType !== "user") continue;
+    const entryAnnotations = responseAnnotationsOf(entry.content);
+    if (entryAnnotations.length === 0) continue;
+    if (matched !== undefined) return undefined;
+    matched = entryAnnotations;
+  }
+  return matched;
+}
+
 /** Attach the message's annotation block when it carries one; absent otherwise. */
 function annotationsOf(state: ReferencedUserMessageNode | ReferencedSteeringMessageNode): {
   readonly responseAnnotations?: readonly ResponseAnnotation[];
@@ -171,18 +193,8 @@ function annotationsOf(state: ReferencedUserMessageNode | ReferencedSteeringMess
     .join("\n");
   const responseAnnotations = responseAnnotationsOf(text);
   if (responseAnnotations.length > 0) return { responseAnnotations };
-  const groupContext = parseGroupContextMessage(text);
-  if (groupContext !== null) {
-    for (let i = groupContext.messages.length - 1; i >= 0; i -= 1) {
-      const entry = groupContext.messages[i]!;
-      if (entry.senderType !== "user") continue;
-      const entryAnnotations = responseAnnotationsOf(entry.content);
-      if (entryAnnotations.length > 0) {
-        return { groupResponseAnnotations: entryAnnotations };
-      }
-    }
-  }
-  return {};
+  const groupResponseAnnotations = extractUnambiguousGroupAnnotations(text);
+  return groupResponseAnnotations === undefined ? {} : { groupResponseAnnotations };
 }
 
 /** Developer history uses the input-message lifecycle and context presentation. */

@@ -2968,6 +2968,7 @@ it("keeps verified introductions idempotent and rejects silent origin or token r
     peerId: ab.peer.peerId,
     nodeId: "node-b",
     name: "Custom B",
+    followsRemoteName: false,
     color: "cyan",
     origin: b.connection.origin,
     token: b.connection.token,

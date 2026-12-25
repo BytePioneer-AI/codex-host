@@ -870,11 +870,15 @@ export class AccountDevicePairingService {
           : {}),
       });
     }
-    this.options.onDevicesObserved?.(
-      parsed.data.devices
-        .filter((device) => device.deviceId !== this.options.localDeviceId)
-        .map((device) => ({ deviceId: device.deviceId, name: device.name })),
-    );
+    try {
+      this.options.onDevicesObserved?.(
+        parsed.data.devices
+          .filter((device) => device.deviceId !== this.options.localDeviceId)
+          .map((device) => ({ deviceId: device.deviceId, name: device.name })),
+      );
+    } catch {
+      // Name sync observer errors must not interrupt listing account devices.
+    }
     return parsed.data.devices;
   }
 

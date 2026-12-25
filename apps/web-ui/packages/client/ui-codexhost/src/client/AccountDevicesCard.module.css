@@ -172,8 +172,7 @@
   display: block;
   padding-left: 15px;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  line-height: 17px;
+  font: var(--dsw-font-xxs-12);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;

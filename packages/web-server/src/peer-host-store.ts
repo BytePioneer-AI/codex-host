@@ -31,8 +31,8 @@ export interface PeerRecord {
   /** Last verified identity, for matching an introduction while this record is disabled or offline. */
   nodeId?: string | undefined;
   name: string;
-  /** Set when this peer's name tracks the remote computer's own advertised name instead of a local alias. */
-  followsRemoteName?: true | undefined;
+  /** True when tracking the remote advertised name, false when locked to a local alias, undefined for unmigrated legacy records. */
+  followsRemoteName?: boolean | undefined;
   color?: RemotePeerColor | undefined;
   origin: string;
   token: string;
@@ -50,7 +50,7 @@ const peerRecordSchema = z.object({
   peerId: remotePeerIdSchema,
   nodeId: remotePeerNodeIdSchema.optional(),
   name: z.string().min(1).max(120),
-  followsRemoteName: z.literal(true).optional(),
+  followsRemoteName: z.boolean().optional(),
   color: remotePeerColorSchema.optional(),
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),
@@ -234,6 +234,9 @@ function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
     updatedAt: record.updatedAt,
   };
   if (record.nodeId !== undefined) persisted.nodeId = record.nodeId;
+  if (typeof record.followsRemoteName === "boolean") {
+    persisted.followsRemoteName = record.followsRemoteName;
+  }
   if (record.color !== undefined) persisted.color = record.color;
   if (record.transportKind !== undefined) persisted.transportKind = record.transportKind;
   if (record.ssh !== undefined) {

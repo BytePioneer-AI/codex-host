@@ -1098,6 +1098,9 @@ export class PeerHostManager {
       }
       const duplicate = this.matchingSshPeer(origin, nodeId);
       if (duplicate) return { status: "existing", ...duplicate };
+      const manifestHostname = client.manifest?.hostname.trim().slice(0, 120);
+      record.followsRemoteName =
+        !input.name || (manifestHostname !== undefined && input.name === manifestHostname);
       record.nodeId = nodeId;
       this.store.save([...this.records(), record]);
       this.install(record, client, tunnel);
@@ -1311,10 +1314,12 @@ export class PeerHostManager {
         this.changed(candidate.hostId);
         return { status: "updated", ...result };
       }
+      const manifestHostname = manifest?.hostname.trim().slice(0, 120);
       candidate.record = {
         ...record,
-        name: input.name ?? (manifest?.hostname.trim().slice(0, 120) || record.name),
-        followsRemoteName: true,
+        name: input.name ?? (manifestHostname || record.name),
+        followsRemoteName:
+          !input.name || (manifestHostname !== undefined && input.name === manifestHostname),
         nodeId,
       };
       this.store.save([...this.records(), candidate.record]);
@@ -1852,8 +1857,10 @@ export class PeerHostManager {
 
             client = this.createClient(record, undefined, tunnel);
             await client.probe();
-            record.name =
-              params.name ?? (client.manifest?.hostname.trim().slice(0, 120) || record.name);
+            const manifestHostname = client.manifest?.hostname.trim().slice(0, 120);
+            record.name = params.name ?? (manifestHostname || record.name);
+            record.followsRemoteName =
+              !params.name || (manifestHostname !== undefined && params.name === manifestHostname);
             record.nodeId = client.manifest?.nodeId ?? record.nodeId;
             this.assertUniquePeer(record.origin, record.peerId, record.nodeId, record.relayV2);
             this.store.save([...this.records(), record]);
@@ -1943,9 +1950,8 @@ export class PeerHostManager {
           }
           const manifestHostname = client.manifest?.hostname.trim().slice(0, 120);
           record.name = add.name ?? (manifestHostname || record.name);
-          if (!add.name || (manifestHostname !== undefined && add.name === manifestHostname)) {
-            record.followsRemoteName = true;
-          }
+          record.followsRemoteName =
+            !add.name || (manifestHostname !== undefined && add.name === manifestHostname);
           record.nodeId = client.manifest?.nodeId;
           if (
             relayV2Tunnel &&
@@ -2004,6 +2010,8 @@ export class PeerHostManager {
                 createClient: (record, tunnel) => this.createClient(record, undefined, tunnel),
                 saveRecord: (id, record) =>
                   this.store.save(this.records().map((r) => (r.peerId === id ? record : r))),
+                applyLocalRename: (record, previousName, nextName, manifest) =>
+                  this.nameSync.applyLocalRename(record, previousName, nextName, manifest),
                 install: (record, nextClient, nextTunnel) =>
                   this.install(record, nextClient, nextTunnel),
                 bumpAndCancelReconnect: (id) => {

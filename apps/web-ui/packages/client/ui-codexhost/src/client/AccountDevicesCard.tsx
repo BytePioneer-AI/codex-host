@@ -449,7 +449,12 @@ export function AccountDevicesCard({
 
   const hasNotices = actionError !== null || failedOutgoing !== null || completionNotice !== null;
 
-  if (mode === "inline-peers" && displayedDevices.length === 0 && !hasNotices) {
+  if (
+    mode === "inline-peers" &&
+    displayedDevices.length === 0 &&
+    !hasNotices &&
+    revokingDevice === null
+  ) {
     return null;
   }
 

@@ -17,10 +17,12 @@ function trimPeerName(value: string | undefined): string | undefined {
 
 export class PeerNameSyncTracker {
   private readonly lastManifestHostnames = new Map<string, string>();
+  private readonly manifestAuthoritativeHostnames = new Map<string, string>();
   private readonly lastAccountDeviceNames = new Map<string, string>();
 
   forgetPeer(peerId: string): void {
     this.lastManifestHostnames.delete(peerId);
+    this.manifestAuthoritativeHostnames.delete(peerId);
   }
 
   /** Sync `record.name` from freshly observed peer manifests when the peer tracks its remote self-name. */
@@ -35,13 +37,22 @@ export class PeerNameSyncTracker {
       const prevManifestHostname = this.lastManifestHostnames.get(peerId);
       this.lastManifestHostnames.set(peerId, remoteHostname);
       const defaultHostname = trimPeerName(manifest.defaultHostname);
+      if (
+        defaultHostname !== undefined ||
+        (prevManifestHostname !== undefined && prevManifestHostname !== remoteHostname)
+      ) {
+        this.manifestAuthoritativeHostnames.set(peerId, remoteHostname);
+      } else if (this.manifestAuthoritativeHostnames.get(peerId) !== remoteHostname) {
+        this.manifestAuthoritativeHostnames.delete(peerId);
+      }
+      if (client.record.followsRemoteName === false) continue;
+      const isManifestAuthoritative =
+        defaultHostname !== undefined ||
+        this.manifestAuthoritativeHostnames.get(peerId) === remoteHostname;
       const nodeId = manifest.nodeId ?? client.record.nodeId;
       const accountName = nodeId ? this.lastAccountDeviceNames.get(nodeId) : undefined;
       const preferAccountName =
-        accountName !== undefined &&
-        defaultHostname === undefined &&
-        remoteHostname !== accountName &&
-        (prevManifestHostname === undefined || prevManifestHostname === remoteHostname);
+        accountName !== undefined && !isManifestAuthoritative && remoteHostname !== accountName;
       const desiredName = preferAccountName ? accountName : remoteHostname;
       const followsRemote =
         client.record.followsRemoteName === true ||
@@ -73,15 +84,23 @@ export class PeerNameSyncTracker {
       const prevAccountName = this.lastAccountDeviceNames.get(entry.deviceId);
       this.lastAccountDeviceNames.set(entry.deviceId, trimmed);
       for (const client of clientList) {
+        if (client.record.followsRemoteName === false) continue;
         const nodeId = client.manifest?.nodeId ?? client.record.nodeId;
         if (nodeId !== entry.deviceId) continue;
         const manifestHostname = trimPeerName(client.manifest?.hostname);
         const defaultHostname = trimPeerName(client.manifest?.defaultHostname);
+        if (defaultHostname !== undefined) continue;
+        if (
+          manifestHostname !== undefined &&
+          this.manifestAuthoritativeHostnames.get(client.record.peerId) === manifestHostname
+        ) {
+          if (prevAccountName === undefined || trimmed === prevAccountName) continue;
+          this.manifestAuthoritativeHostnames.delete(client.record.peerId);
+        }
         const followsRemote =
           client.record.followsRemoteName === true ||
           (prevAccountName !== undefined && client.record.name === prevAccountName) ||
-          (manifestHostname !== undefined && client.record.name === manifestHostname) ||
-          (defaultHostname !== undefined && client.record.name === defaultHostname);
+          (manifestHostname !== undefined && client.record.name === manifestHostname);
         if (!followsRemote || trimmed === client.record.name) continue;
         client.record = {
           ...client.record,
@@ -100,8 +119,11 @@ export class PeerNameSyncTracker {
     existing: PeerNameSyncClient,
     manifest: RemotePeerManifest | undefined,
     introducedName: string | undefined,
-  ): { name: string; followsRemoteName?: true } {
+  ): { name: string; followsRemoteName?: boolean } {
     const old = existing.record;
+    if (old.followsRemoteName === false) {
+      return { name: old.name, followsRemoteName: false };
+    }
     const manifestDefault = trimPeerName(manifest?.defaultHostname);
     const existingManifest = trimPeerName(existing.manifest?.hostname);
     const followsRemote =
@@ -126,11 +148,11 @@ export class PeerNameSyncTracker {
     const nodeId = manifest?.nodeId ?? record.nodeId;
     const accountName = nodeId ? this.lastAccountDeviceNames.get(nodeId) : undefined;
     const manifestHostname = trimPeerName(manifest?.hostname);
-    const remoteName = (manifest?.defaultHostname === undefined && accountName) || manifestHostname;
-    if (remoteName && nextName === remoteName) {
-      record.followsRemoteName = true;
-    } else {
-      delete record.followsRemoteName;
-    }
+    const manifestAuthoritative =
+      manifest?.defaultHostname !== undefined ||
+      (manifestHostname !== undefined &&
+        this.manifestAuthoritativeHostnames.get(record.peerId) === manifestHostname);
+    const remoteName = (!manifestAuthoritative && accountName) || manifestHostname;
+    record.followsRemoteName = Boolean(remoteName && nextName === remoteName);
   }
 }

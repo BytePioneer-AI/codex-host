@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -54,6 +55,100 @@ type ChatGroupSeatProps = SeatProps & {
 };
 const PROCESS_TITLE_MINIMUM_MS = 150;
 const NOOP_SUBSCRIBE = (): (() => void) => () => {};
+
+export const GROUP_MEMBER_INITIAL_VISIBLE = 24;
+export const GROUP_MEMBER_CHUNK_STEP = 24;
+
+export type GroupMemberSliceAnchor = "head" | "tail";
+
+export interface GroupMemberSlice {
+  readonly visibleMembers: readonly NodeReference[];
+  readonly hiddenCount: number;
+  readonly nextStepCount: number;
+  readonly anchor: GroupMemberSliceAnchor;
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
+
+function normalizeVisibleCount(visibleCount: number): number {
+  if (!Number.isFinite(visibleCount)) return GROUP_MEMBER_INITIAL_VISIBLE;
+  return Math.max(GROUP_MEMBER_INITIAL_VISIBLE, Math.floor(visibleCount));
+}
+
+/**
+ * Compute the currently mounted slice of a process group's members.
+ * Running groups (`closed === false`) anchor to the tail so live steps remain immediately visible;
+ * closed groups anchor to the head to match top-of-body opening.
+ */
+export function computeGroupMemberSlice(
+  members: readonly NodeReference[],
+  visibleCount: number,
+  closed: boolean | undefined,
+): GroupMemberSlice {
+  const total = members.length;
+  const anchor: GroupMemberSliceAnchor = closed === false ? "tail" : "head";
+  const effectiveVisible = normalizeVisibleCount(visibleCount);
+  if (total <= effectiveVisible) {
+    return {
+      visibleMembers: members,
+      hiddenCount: 0,
+      nextStepCount: 0,
+      anchor,
+      startIndex: 0,
+      endIndex: total,
+    };
+  }
+  const hiddenCount = total - effectiveVisible;
+  const nextStepCount = Math.min(GROUP_MEMBER_CHUNK_STEP, hiddenCount);
+  if (anchor === "tail") {
+    const startIndex = total - effectiveVisible;
+    return {
+      visibleMembers: members.slice(startIndex, total),
+      hiddenCount,
+      nextStepCount,
+      anchor,
+      startIndex,
+      endIndex: total,
+    };
+  }
+  return {
+    visibleMembers: members.slice(0, effectiveVisible),
+    hiddenCount,
+    nextStepCount,
+    anchor,
+    startIndex: 0,
+    endIndex: effectiveVisible,
+  };
+}
+
+/** Advance visible count by one chunk, clamping to the total member count. */
+export function computeNextGroupVisibleCount(
+  currentVisibleCount: number,
+  totalCount: number,
+): number {
+  const effective = normalizeVisibleCount(currentVisibleCount);
+  if (totalCount <= effective) return totalCount;
+  return Math.min(totalCount, effective + GROUP_MEMBER_CHUNK_STEP);
+}
+
+/**
+ * Return the minimum visible count needed so `revealNodeKey` is mounted in the active slice,
+ * or `null` when the target is absent or already mounted.
+ */
+export function computeRequiredVisibleCountForReveal(
+  members: readonly NodeReference[],
+  revealNodeKey: string | undefined,
+  currentVisibleCount: number,
+  closed: boolean | undefined,
+): number | null {
+  if (revealNodeKey === undefined) return null;
+  const targetIndex = members.findIndex((member) => member.key === revealNodeKey);
+  if (targetIndex === -1) return null;
+  const effective = normalizeVisibleCount(currentVisibleCount);
+  const anchor: GroupMemberSliceAnchor = closed === false ? "tail" : "head";
+  const required = anchor === "tail" ? members.length - targetIndex : targetIndex + 1;
+  return required > effective ? required : null;
+}
 
 type ProcessTitleActivity = ProcessActivity | "thinking";
 
@@ -212,6 +307,8 @@ const ChatGroupBody = memo(function ChatGroupBody({
   grouped,
   open,
   setOpen,
+  visibleCount,
+  setVisibleCount,
   ...props
 }: SeatProps & {
   readonly groupKey: GroupKey;
@@ -221,6 +318,8 @@ const ChatGroupBody = memo(function ChatGroupBody({
   readonly grouped: boolean;
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
+  readonly visibleCount: number;
+  readonly setVisibleCount: (count: number) => void;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -237,6 +336,52 @@ const ChatGroupBody = memo(function ChatGroupBody({
     grouped && edges.canScrollDown ? css.fadeBottom : "",
   ];
   const shouldMountMembers = !grouped || open;
+  const slice = useMemo(
+    () => computeGroupMemberSlice(members, visibleCount, closed),
+    [closed, members, visibleCount],
+  );
+  const loadMore = useCallback(() => {
+    setVisibleCount(computeNextGroupVisibleCount(visibleCount, members.length));
+  }, [members.length, setVisibleCount, visibleCount]);
+  const loadMoreLabel =
+    slice.hiddenCount === 0
+      ? ""
+      : slice.anchor === "tail"
+        ? slice.nextStepCount < slice.hiddenCount
+          ? props.t("message.stepProcess.showEarlierChunk", {
+              count: slice.nextStepCount,
+              remaining: slice.hiddenCount,
+            })
+          : props.t("message.stepProcess.showEarlier", {
+              remaining: slice.hiddenCount,
+            })
+        : slice.nextStepCount < slice.hiddenCount
+          ? props.t("message.stepProcess.showMoreChunk", {
+              count: slice.nextStepCount,
+              remaining: slice.hiddenCount,
+            })
+          : props.t("message.stepProcess.showMore", {
+              remaining: slice.hiddenCount,
+            });
+  const loadMoreButton =
+    slice.hiddenCount > 0 ? (
+      <button
+        type="button"
+        className={css.loadMore}
+        data-step-process-load-more={slice.anchor}
+        data-remaining-count={slice.hiddenCount}
+        onClick={loadMore}
+      >
+        <span className={css.loadMoreIcon} aria-hidden="true">
+          {slice.anchor === "tail" ? (
+            <IconChevronUpOutlineRegular />
+          ) : (
+            <IconChevronDownOutlineRegular />
+          )}
+        </span>
+        <span className={css.loadMoreLabel}>{loadMoreLabel}</span>
+      </button>
+    ) : null;
   return (
     <>
       <div hidden={!grouped}>
@@ -263,7 +408,9 @@ const ChatGroupBody = memo(function ChatGroupBody({
       >
         {shouldMountMembers ? (
           <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
-            <GroupMembers {...props} members={members} />
+            {slice.anchor === "tail" ? loadMoreButton : null}
+            <GroupMembers {...props} members={slice.visibleMembers} />
+            {slice.anchor === "head" ? loadMoreButton : null}
           </div>
         ) : null}
       </div>
@@ -312,6 +459,37 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     [groupKey, localDisclosure, virtualState],
   );
 
+  const [localVisibleCount, setLocalVisibleCount] = useState(GROUP_MEMBER_INITIAL_VISIBLE);
+  const hoistedVisibleCount = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeGroupVisibleCount(groupKey, listener),
+      [virtualState, groupKey],
+    ),
+    useCallback(
+      () =>
+        virtualState === null
+          ? GROUP_MEMBER_INITIAL_VISIBLE
+          : (virtualState.getGroupVisibleCount(groupKey) ?? GROUP_MEMBER_INITIAL_VISIBLE),
+      [virtualState, groupKey],
+    ),
+    () => GROUP_MEMBER_INITIAL_VISIBLE,
+  );
+  const visibleCount = virtualState !== null ? hoistedVisibleCount : localVisibleCount;
+  const setVisibleCount = useCallback(
+    (next: number) => {
+      const normalized = normalizeVisibleCount(next);
+      if (virtualState !== null) {
+        virtualState.setGroupVisibleCount(groupKey, normalized);
+      } else {
+        setLocalVisibleCount(normalized);
+      }
+    },
+    [groupKey, virtualState],
+  );
+
   const firstKey = members?.[0]?.key ?? "";
   const presentation = props.useChatNodeProcess(firstKey);
   const turnLocation = props.useChatNode(firstKey, (node) => {
@@ -341,23 +519,45 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useNearViewport(rootRef, members !== undefined && !outerHidden);
 
+  const isSubagentGroup = groupKind === "subagent";
   const containsRevealTarget =
     props.revealNodeKey !== undefined &&
     members !== undefined &&
     members.some((member) => member.key === props.revealNodeKey);
 
   useLayoutEffect(() => {
-    if (!containsRevealTarget) return;
+    if (!containsRevealTarget || members === undefined) return;
     if (outerHidden) revealOuter();
     if (grouped && !open) setOpen(true);
-  }, [containsRevealTarget, grouped, open, outerHidden, revealOuter, setOpen]);
+    if (!isSubagentGroup) {
+      const required = computeRequiredVisibleCountForReveal(
+        members,
+        props.revealNodeKey,
+        visibleCount,
+        closed,
+      );
+      if (required !== null) setVisibleCount(required);
+    }
+  }, [
+    closed,
+    containsRevealTarget,
+    grouped,
+    isSubagentGroup,
+    members,
+    open,
+    outerHidden,
+    props.revealNodeKey,
+    revealOuter,
+    setOpen,
+    setVisibleCount,
+    visibleCount,
+  ]);
 
   useEffect(() => {
     if (outerHidden && open) setOpen(false);
   }, [outerHidden, open, setOpen]);
 
   if (members === undefined || outerHidden) return null;
-  const isSubagentGroup = groupKind === "subagent";
   return (
     <div
       ref={rootRef}
@@ -397,6 +597,8 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
           grouped={grouped}
           open={open}
           setOpen={setOpen}
+          visibleCount={visibleCount}
+          setVisibleCount={setVisibleCount}
         />
       )}
     </div>

@@ -294,7 +294,9 @@ export function createAccountWorkerHandler(options = {}) {
         const intervalSec = Number(row.interval_sec) || 5;
         if (!recordAndCheckDevicePoll(deviceCodeHash, intervalSec, nowMs)) {
           const nextInterval = Math.min(intervalSec + 5, 30);
-          await updateDeviceCodeInterval(db, deviceCodeHash, nextInterval);
+          if (nextInterval !== intervalSec) {
+            await updateDeviceCodeInterval(db, deviceCodeHash, nextInterval);
+          }
           return jsonResponse(200, { status: "slow_down", interval: nextInterval });
         }
         return jsonResponse(200, { status: "pending" });
@@ -349,7 +351,7 @@ export function createAccountWorkerHandler(options = {}) {
       }
       const rotated = await rotateRefreshSession(db, { refreshToken, nowMs });
       if (!rotated.ok) {
-        return jsonResponse(401, { ok: false, error: rotated.error });
+        return jsonResponse(rotated.status || 401, { ok: false, error: rotated.error });
       }
       const user = await getUserWithProviders(db, rotated.userId);
       if (!user) {

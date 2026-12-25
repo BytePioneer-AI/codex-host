@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -562,5 +563,220 @@ func TestAccountClaimsOverridesAdminPolicyAndStatsPrivacy(t *testing.T) {
 	env.srv.mu.Unlock()
 	if claims, ok := sessK2.getAccountAuth(); !ok || claims.UserID != "user_k2" {
 		t.Fatalf("expected rotated k2 token to authenticate user_k2, ok=%v claims=%+v", ok, claims)
+	}
+}
+
+func TestAccountTokenExpiryFallsBackToAnonymous(t *testing.T) {
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	var nowUnix atomic.Int64
+	nowUnix.Store(base.Unix())
+	nowFn := func() time.Time { return time.Unix(nowUnix.Load(), 0).UTC() }
+
+	k1 := newTestAccountKeypair(t, "k1")
+	env := startTestRelay(t, Config{
+		Open:                   true,
+		DailyQuotaBytes:        500,
+		AccountDailyQuotaBytes: 2000,
+		AccountPubkeys:         k1.spec(),
+		Now:                    nowFn,
+	})
+
+	exp := base.Add(10 * time.Minute).Unix()
+	tok := signTestRelayToken(t, k1.priv,
+		map[string]any{"alg": "EdDSA", "kid": "k1"},
+		map[string]any{
+			"iss": DefaultAccountIssuer,
+			"aud": DefaultAccountAudience,
+			"sub": "user_expiring",
+			"exp": exp,
+		},
+	)
+
+	id := newTestHostIdentity(t)
+	ctrl := registerHostWithToken(t, env, id, "", tok)
+	defer func() { _ = ctrl.Close() }()
+
+	env.srv.mu.Lock()
+	sess := env.srv.hosts[id.hostID]
+	env.srv.mu.Unlock()
+
+	claims, ok := sess.getAccountAuth()
+	if !ok || claims.ExpiresAt != exp {
+		t.Fatalf("expected valid claims with ExpiresAt=%d, got ok=%v claims=%+v", exp, ok, claims)
+	}
+
+	c, a := pairHostAndClient(t, env, ctrl, id.hostID)
+	defer func() { _ = c.Close(); _ = a.Close() }()
+
+	// Before expiry: account quota allows 800B (> 500B anonymous cap).
+	if err := a.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("A"), 800)); err != nil {
+		t.Fatalf("write before expiry: %v", err)
+	}
+	if _, got, err := c.ReadMessage(); err != nil || len(got) != 800 {
+		t.Fatalf("expected 800B before expiry, got len=%d err=%v", len(got), err)
+	}
+
+	// Advance past exp + 60s skew -> getAccountAuth and resolveQuotaTarget fall back to anonymous h:<hostId>.
+	nowUnix.Store(exp + accountTokenClockSkewSeconds + 1)
+	if _, ok := sess.getAccountAuth(); ok {
+		t.Fatalf("expected expired host token to return ok=false")
+	}
+	clientExp := &AccountClaims{UserID: "cli_exp", ExpiresAt: exp}
+	if subj, daily, _, _ := env.srv.resolveQuotaTarget(id.hostID, sess, clientExp); subj != "h:"+id.hostID || daily != 500 {
+		t.Fatalf("expected fallback to h:%s (daily=500), got subj=%q daily=%d", id.hostID, subj, daily)
+	}
+
+	// On the same live tunnel, 600B now trips the 500B anonymous host quota.
+	if err := a.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("B"), 600)); err != nil {
+		t.Fatalf("write after expiry: %v", err)
+	}
+	_, _, _ = c.ReadMessage()
+	expectCloseCode(t, c, CloseTooMany)
+	expectCloseCode(t, a, CloseTooMany)
+}
+
+func TestHostReconnectHotSwitchesExistingPairAuth(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	k1 := newTestAccountKeypair(t, "k1")
+	env := startTestRelay(t, Config{
+		Open:                   true,
+		DailyQuotaBytes:        500,
+		AccountDailyQuotaBytes: 2000,
+		AccountPubkeys:         k1.spec(),
+		Now:                    func() time.Time { return now },
+	})
+
+	tokUser := signTestRelayToken(t, k1.priv,
+		map[string]any{"alg": "EdDSA", "kid": "k1"},
+		map[string]any{
+			"iss": DefaultAccountIssuer,
+			"aud": DefaultAccountAudience,
+			"sub": "user_hot",
+			"exp": now.Add(time.Hour).Unix(),
+		},
+	)
+
+	id := newTestHostIdentity(t)
+	ctrl1 := registerHostWithToken(t, env, id, "", "")
+	defer func() { _ = ctrl1.Close() }()
+
+	// Existing tunnel opened while host was anonymous.
+	c, a := pairHostAndClient(t, env, ctrl1, id.hostID)
+	defer func() { _ = c.Close(); _ = a.Close() }()
+
+	// Reconnect control channel with authenticated relayToken, replacing ctrl1.
+	ctrl2 := registerHostWithToken(t, env, id, "", tokUser)
+	defer func() { _ = ctrl2.Close() }()
+
+	// Stale refresh_auth on replaced ctrl1 must NOT overwrite ctrl2's auth.
+	env.srv.mu.Lock()
+	var oldSess *hostSession
+	for p := range env.srv.activePairs {
+		if p.hostID == id.hostID {
+			oldSess = p.hostSession
+			break
+		}
+	}
+	env.srv.mu.Unlock()
+	if oldSess == nil {
+		t.Fatalf("expected active pair for host %s", id.hostID)
+	}
+	stalePayload, _ := json.Marshal(RefreshAuthMessage{Type: "refresh_auth", RelayToken: ""})
+	env.srv.handleHostControlFrame(oldSess, stalePayload)
+	if claims, ok := oldSess.getAccountAuth(); !ok || claims.UserID != "user_hot" {
+		t.Fatalf("expected existing pair session to reflect user_hot and ignore stale ctrl1 frame, got ok=%v claims=%+v", ok, claims)
+	}
+
+	// Existing tunnel now enjoys account quota (800B > 500B anonymous cap).
+	if err := a.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("H"), 800)); err != nil {
+		t.Fatalf("write after reconnect login: %v", err)
+	}
+	if _, got, err := c.ReadMessage(); err != nil || len(got) != 800 {
+		t.Fatalf("expected 800B after reconnect login, got len=%d err=%v", len(got), err)
+	}
+
+	// Logout on ctrl2 hot-switches the existing tunnel back to anonymous h:<hostId>.
+	if err := ctrl2.WriteJSON(RefreshAuthMessage{Type: "refresh_auth", RelayToken: ""}); err != nil {
+		t.Fatalf("write refresh_auth logout on ctrl2: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := oldSess.getAccountAuth(); !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := a.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("X"), 600)); err != nil {
+		t.Fatalf("write after reconnect logout: %v", err)
+	}
+	_, _, _ = c.ReadMessage()
+	expectCloseCode(t, c, CloseTooMany)
+	expectCloseCode(t, a, CloseTooMany)
+}
+
+func TestRefreshAuthScopedAndThrottled(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	k1 := newTestAccountKeypair(t, "k1")
+	env := startTestRelay(t, Config{
+		Open:                   true,
+		DailyQuotaBytes:        500,
+		AccountDailyQuotaBytes: 2000,
+		AccountPubkeys:         k1.spec(),
+		Now:                    func() time.Time { return now },
+	})
+
+	sess := &hostSession{}
+	for i := 0; i < refreshAuthMaxPerSecond; i++ {
+		if !sess.allowRefreshAuth(now) {
+			t.Fatalf("expected call %d within burst to be allowed", i+1)
+		}
+	}
+	if sess.allowRefreshAuth(now) {
+		t.Fatalf("expected call exceeding %d/s to be throttled", refreshAuthMaxPerSecond)
+	}
+	if !sess.allowRefreshAuth(now.Add(time.Second)) {
+		t.Fatalf("expected throttle window to reset after 1s")
+	}
+
+	// enforceHostActiveQuotas only closes pairs belonging to the specified hostID.
+	tokA := signTestRelayToken(t, k1.priv,
+		map[string]any{"alg": "EdDSA", "kid": "k1"},
+		map[string]any{"iss": DefaultAccountIssuer, "aud": DefaultAccountAudience, "sub": "user_scope_a", "exp": now.Add(time.Hour).Unix()},
+	)
+	tokB := signTestRelayToken(t, k1.priv,
+		map[string]any{"alg": "EdDSA", "kid": "k1"},
+		map[string]any{"iss": DefaultAccountIssuer, "aud": DefaultAccountAudience, "sub": "user_scope_b", "exp": now.Add(time.Hour).Unix()},
+	)
+
+	idA := newTestHostIdentity(t)
+	idB := newTestHostIdentity(t)
+	ctrlA := registerHostWithToken(t, env, idA, "", tokA)
+	defer func() { _ = ctrlA.Close() }()
+	ctrlB := registerHostWithToken(t, env, idB, "", tokB)
+	defer func() { _ = ctrlB.Close() }()
+
+	cA, aA := pairHostAndClient(t, env, ctrlA, idA.hostID)
+	defer func() { _ = cA.Close(); _ = aA.Close() }()
+	cB, aB := pairHostAndClient(t, env, ctrlB, idB.hostID)
+	defer func() { _ = cB.Close(); _ = aB.Close() }()
+
+	// Pre-seed both anonymous host counters over 500B, then logout only host A.
+	resA, _ := env.srv.stats.ReserveRelayQuotaForSubject(idA.hostID, "h:"+idA.hostID, 600, 0, 0)
+	env.srv.stats.CommitRelayQuotaWithTier(resA, 600, 0, "")
+	resB, _ := env.srv.stats.ReserveRelayQuotaForSubject(idB.hostID, "h:"+idB.hostID, 600, 0, 0)
+	env.srv.stats.CommitRelayQuotaWithTier(resB, 600, 0, "")
+
+	if err := ctrlA.WriteJSON(RefreshAuthMessage{Type: "refresh_auth", RelayToken: ""}); err != nil {
+		t.Fatalf("write refresh_auth logout A: %v", err)
+	}
+	expectCloseCode(t, cA, CloseTooMany)
+	expectCloseCode(t, aA, CloseTooMany)
+
+	// Host B's tunnel remains alive and forwards traffic under u:user_scope_b.
+	if err := aB.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("B"), 200)); err != nil {
+		t.Fatalf("write B after A logout: %v", err)
+	}
+	if _, got, err := cB.ReadMessage(); err != nil || len(got) != 200 {
+		t.Fatalf("expected B tunnel to stay alive, got len=%d err=%v", len(got), err)
 	}
 }

@@ -5425,6 +5425,10 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.ok(errEv, `expected error event for ${tc.code} ${tc.reason}`);
       assert.equal(errEv.closeReason, tc.reason);
       assert.equal(errEv.nodeFailoverEligible, tc.wantEligible);
+      if (tc.reason === "daily_quota_exceeded") {
+        assert.equal(errEv.retryInMs, 0);
+        assert.equal(s._reconnectTimer, null);
+      }
       muxEvents.push(errEv);
       s.close();
     }

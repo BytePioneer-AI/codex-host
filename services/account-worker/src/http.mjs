@@ -232,7 +232,13 @@ export function sanitizeNextPath(raw, fallback = "/account") {
   }
   try {
     const parsed = new URL(trimmed, "https://account.chost.dev");
-    if (parsed.origin !== "https://account.chost.dev") return fallback;
+    if (
+      parsed.origin !== "https://account.chost.dev" ||
+      !parsed.pathname.startsWith("/") ||
+      parsed.pathname.startsWith("//")
+    ) {
+      return fallback;
+    }
     return `${parsed.pathname}${parsed.search}`;
   } catch {
     return fallback;

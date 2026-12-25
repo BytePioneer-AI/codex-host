@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { verifyEd25519Jwt } from "./crypto.mjs";
+import { createSigningKeyCache, verifyEd25519Jwt, verifyRs256JwtWithJwks } from "./crypto.mjs";
+import { sanitizeNextPath } from "./http.mjs";
 import { createAccountWorkerHandler } from "./index.mjs";
 import { createLocalEnvironment, startLocalDevServer } from "./local-dev-server.mjs";
+import { exchangeAppleCode, exchangeGitHubCode, exchangeGoogleCode } from "./oauth-providers.mjs";
 
 async function createTestHarness({
   nowStart = 1_766_600_000_000,
@@ -258,7 +260,17 @@ test("Device Code flow issues verifiable Ed25519 relayToken and refresh rotation
   const rotated = await refresh1.json();
   assert.notEqual(rotated.refreshToken, tokens.refreshToken);
 
-  // Replaying the old refreshToken immediately revokes the entire session
+  // Replaying the old refreshToken within the 20s grace window returns 409 without revoking the session
+  harness.advanceTime(5_000);
+  const replayInGrace = await harness.req("/v1/auth/refresh", {
+    method: "POST",
+    body: { refreshToken: tokens.refreshToken },
+  });
+  assert.equal(replayInGrace.status, 409);
+  assert.equal((await replayInGrace.json()).error, "refresh_already_rotated");
+
+  // Replaying the old refreshToken after the 20s grace window revokes the entire session
+  harness.advanceTime(16_000);
   const replay = await harness.req("/v1/auth/refresh", {
     method: "POST",
     body: { refreshToken: tokens.refreshToken },
@@ -404,6 +416,7 @@ test("Apple OAuth callback supports form_post and validates state cookie against
   const applePkcs8 = await crypto.subtle.exportKey("pkcs8", appleEc.privateKey);
   const applePem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(applePkcs8).toString("base64")}\n-----END PRIVATE KEY-----`;
 
+  let capturedAppleNonce = "";
   const harness = await createTestHarness({
     envOverrides: {
       APPLE_CLIENT_ID: "dev.chost.account.web",
@@ -426,6 +439,7 @@ test("Apple OAuth callback supports form_post and validates state cookie against
             aud: "dev.chost.account.web",
             sub: "apple-user-42",
             email: "apple@example.com",
+            nonce: capturedAppleNonce,
             iat: nowSec,
             exp: nowSec + 300,
           }),
@@ -448,6 +462,8 @@ test("Apple OAuth callback supports form_post and validates state cookie against
   assert.equal(authUrl.origin, "https://appleid.apple.com");
   assert.equal(authUrl.searchParams.get("response_mode"), "form_post");
   const state = authUrl.searchParams.get("state");
+  capturedAppleNonce = authUrl.searchParams.get("nonce") || "";
+  assert.ok(capturedAppleNonce);
   const setCookie = startRes.headers.get("set-cookie") || "";
   assert.ok(
     setCookie.includes("SameSite=None"),
@@ -490,6 +506,323 @@ test("Apple OAuth callback supports form_post and validates state cookie against
   const accountHtml = await accountRes.text();
   assert.ok(accountHtml.includes("Grace Hopper"));
   assert.ok(accountHtml.includes("apple"));
+});
+
+test("sanitizeNextPath blocks normalized protocol-relative open redirects", () => {
+  assert.equal(sanitizeNextPath("/account"), "/account");
+  assert.equal(sanitizeNextPath("/device?user_code=ABCD-EFGH"), "/device?user_code=ABCD-EFGH");
+  assert.equal(sanitizeNextPath("/.//evil.example"), "/account");
+  assert.equal(sanitizeNextPath("/..//evil.example"), "/account");
+  assert.equal(sanitizeNextPath("/.//evil.example/foo?a=1"), "/account");
+  assert.equal(sanitizeNextPath("///evil.example"), "/account");
+  assert.equal(sanitizeNextPath("//evil.example"), "/account");
+  assert.equal(sanitizeNextPath("https://evil.example"), "/account");
+  assert.equal(sanitizeNextPath("/\\evil.example"), "/account");
+});
+
+test("OAuth provider sub validation, Apple nonce/kid checks, and Ed25519 PEM cache fingerprint", async () => {
+  await assert.rejects(
+    () =>
+      exchangeGitHubCode({
+        code: "c",
+        redirectUri: "https://account.chost.dev/auth/github/callback",
+        config: { clientId: "id", clientSecret: "sec" },
+        fetchImpl: async (url) => {
+          if (url.includes("access_token")) {
+            return new Response(JSON.stringify({ access_token: "tok" }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ login: "missing-id" }), { status: 200 });
+        },
+      }),
+    /GitHub user id missing/,
+  );
+
+  await assert.rejects(
+    () =>
+      exchangeGoogleCode({
+        code: "c",
+        codeVerifier: "v",
+        redirectUri: "https://account.chost.dev/auth/google/callback",
+        config: { clientId: "id", clientSecret: "sec" },
+        fetchImpl: async (url) => {
+          if (url.includes("token")) {
+            return new Response(JSON.stringify({ access_token: "tok" }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ sub: "   " }), { status: 200 });
+        },
+      }),
+    /Google sub missing/,
+  );
+
+  const { privateKey: rsaPriv, publicKey: rsaPub } = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const rsaJwk = await crypto.subtle.exportKey("jwk", rsaPub);
+  rsaJwk.kid = "k1";
+  const nowMs = 1_766_600_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+
+  async function signAppleJwt(header, payload) {
+    const h = Buffer.from(JSON.stringify(header)).toString("base64url");
+    const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const sig = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      rsaPriv,
+      new TextEncoder().encode(`${h}.${p}`),
+    );
+    return `${h}.${p}.${Buffer.from(sig).toString("base64url")}`;
+  }
+
+  // Missing kid rejected
+  const noKidJwt = await signAppleJwt(
+    { alg: "RS256" },
+    { iss: "https://appleid.apple.com", aud: "cid", sub: "u1", exp: nowSec + 300 },
+  );
+  await assert.rejects(
+    () =>
+      verifyRs256JwtWithJwks(
+        noKidJwt,
+        { keys: [{ ...rsaJwk, kid: undefined }] },
+        { issuer: "https://appleid.apple.com", audience: "cid", nowMs },
+      ),
+    /Missing Apple id_token kid/,
+  );
+
+  // Wrong nonce rejected
+  const wrongNonceJwt = await signAppleJwt(
+    { alg: "RS256", kid: "k1" },
+    { iss: "https://appleid.apple.com", aud: "cid", sub: "u1", nonce: "wrong", exp: nowSec + 300 },
+  );
+  await assert.rejects(
+    () =>
+      exchangeAppleCode({
+        code: "c",
+        redirectUri: "https://account.chost.dev/auth/apple/callback",
+        config: { clientId: "cid", staticSecret: "sec" },
+        expectedNonce: "expected",
+        nowMs,
+        fetchImpl: async (url) => {
+          if (url.includes("/auth/keys")) {
+            return new Response(JSON.stringify({ keys: [rsaJwk] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ id_token: wrongNonceJwt }), { status: 200 });
+        },
+      }),
+    /nonce mismatch/,
+  );
+
+  // Missing sub rejected even with valid nonce
+  const missingSubJwt = await signAppleJwt(
+    { alg: "RS256", kid: "k1" },
+    { iss: "https://appleid.apple.com", aud: "cid", nonce: "expected", exp: nowSec + 300 },
+  );
+  await assert.rejects(
+    () =>
+      exchangeAppleCode({
+        code: "c",
+        redirectUri: "https://account.chost.dev/auth/apple/callback",
+        config: { clientId: "cid", staticSecret: "sec" },
+        expectedNonce: "expected",
+        nowMs,
+        fetchImpl: async (url) => {
+          if (url.includes("/auth/keys")) {
+            return new Response(JSON.stringify({ keys: [rsaJwk] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ id_token: missingSubJwt }), { status: 200 });
+        },
+      }),
+    /Apple sub missing/,
+  );
+
+  // Two distinct Ed25519 PKCS8 PEM keys both end with PRIVATE KEY----- and must not collide in cache
+  const kp1 = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const kp2 = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const pem1 = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey("pkcs8", kp1.privateKey)).toString("base64")}\n-----END PRIVATE KEY-----`;
+  const pem2 = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey("pkcs8", kp2.privateKey)).toString("base64")}\n-----END PRIVATE KEY-----`;
+  const getKey = createSigningKeyCache();
+  const info1 = await getKey({ JWT_PRIVATE_KEY_PEM: pem1 });
+  const info2 = await getKey({ JWT_PRIVATE_KEY_PEM: pem2 });
+  assert.notEqual(info1.publicJwk.x, info2.publicJwk.x);
+  assert.notEqual(info1.kid, info2.kid);
+});
+
+test("Sync enforces per-object 2 MiB cap, 100-object cap, atomic If-Match, and post-write rollback", async () => {
+  const harness = await createTestHarness({
+    envOverrides: {
+      ALLOW_DEV_AUTH: "true",
+      SYNC_QUOTA_BYTES: String(20 * 1024 * 1024),
+    },
+  });
+  const cookie = await devLoginAndGetCookie(harness);
+  const { accessToken, user } = await completeDeviceCodeFlow(harness, cookie);
+  const authHeader = { authorization: `Bearer ${accessToken}` };
+
+  // Object > 2 MiB rejected with 413 object_too_large
+  const tooBigJson = new Uint8Array(2 * 1024 * 1024 + 1);
+  const tooBigRes = await harness.req("/v1/sync/object?key=v1%2Froles.json", {
+    method: "PUT",
+    headers: authHeader,
+    body: tooBigJson,
+  });
+  assert.equal(tooBigRes.status, 413);
+  assert.equal((await tooBigRes.json()).error, "object_too_large");
+
+  // Fill 100 objects via avatars, then 101st new object fails with 413 object_limit_exceeded
+  let lastAvatarKey = "";
+  for (let i = 0; i < 100; i += 1) {
+    lastAvatarKey = `v1/avatars/${i.toString(16).padStart(64, "0")}.png`;
+    const r = await harness.req(`/v1/sync/object?key=${encodeURIComponent(lastAvatarKey)}`, {
+      method: "PUT",
+      headers: authHeader,
+      body: new Uint8Array([i & 0xff]),
+    });
+    assert.equal(r.status, 200);
+  }
+  const extraKey = `v1/avatars/${"f".repeat(64)}.png`;
+  const overCountRes = await harness.req(`/v1/sync/object?key=${encodeURIComponent(extraKey)}`, {
+    method: "PUT",
+    headers: authHeader,
+    body: new Uint8Array([9]),
+  });
+  assert.equal(overCountRes.status, 413);
+  assert.equal((await overCountRes.json()).error, "object_limit_exceeded");
+
+  // Overwriting an existing object at the cap still succeeds and atomic If-Match rejects stale ETag
+  const overwriteRes = await harness.req(
+    `/v1/sync/object?key=${encodeURIComponent(lastAvatarKey)}`,
+    {
+      method: "PUT",
+      headers: authHeader,
+      body: new Uint8Array([42]),
+    },
+  );
+  assert.equal(overwriteRes.status, 200);
+  const { etag } = await overwriteRes.json();
+
+  const staleRes = await harness.req(`/v1/sync/object?key=${encodeURIComponent(lastAvatarKey)}`, {
+    method: "PUT",
+    headers: { ...authHeader, "if-match": '"stale"' },
+    body: new Uint8Array([99]),
+  });
+  assert.equal(staleRes.status, 412);
+  const afterStale = await harness.req(`/v1/sync/object?key=${encodeURIComponent(lastAvatarKey)}`, {
+    headers: authHeader,
+  });
+  assert.deepEqual(new Uint8Array(await afterStale.arrayBuffer()), new Uint8Array([42]));
+
+  // Simulate post-write concurrent quota breach for a new key -> deletes newly written R2 object
+  const quotaHarness = await createTestHarness({
+    envOverrides: {
+      ALLOW_DEV_AUTH: "true",
+      SYNC_QUOTA_BYTES: "100",
+    },
+  });
+  const qCookie = await devLoginAndGetCookie(quotaHarness);
+  const qAuth = await completeDeviceCodeFlow(quotaHarness, qCookie);
+  const origPut = quotaHarness.env.SYNC_BUCKET.put.bind(quotaHarness.env.SYNC_BUCKET);
+  quotaHarness.env.SYNC_BUCKET.put = async (...args) => {
+    const out = await origPut(...args);
+    await quotaHarness.env.DB.prepare(
+      "INSERT INTO sync_metadata (user_id, object_key, etag, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+      .bind(qAuth.user.id, "v1/preferences.json", '"concurrent"', 95, quotaHarness.getNow())
+      .run();
+    return out;
+  };
+  const raceRes = await quotaHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${qAuth.accessToken}` },
+    body: "1234567890",
+  });
+  assert.equal(raceRes.status, 413);
+  assert.equal((await raceRes.json()).error, "quota_exceeded");
+  const rolledBack = await quotaHarness.env.SYNC_BUCKET.get(`users/${qAuth.user.id}/v1/roles.json`);
+  assert.equal(rolledBack, null);
+  assert.equal(
+    await quotaHarness.env.DB.prepare(
+      "SELECT object_key FROM sync_metadata WHERE user_id = ? AND object_key = ?",
+    )
+      .bind(qAuth.user.id, "v1/roles.json")
+      .first(),
+    null,
+  );
+  void user;
+  void etag;
+});
+
+test("device/poll skips redundant interval writes and start/login clean expired rows in batches", async () => {
+  const harness = await createTestHarness({
+    envOverrides: { ALLOW_DEV_AUTH: "true" },
+  });
+  const cookie = await devLoginAndGetCookie(harness);
+
+  // Seed an expired device_code and a long-expired + long-revoked refresh_session
+  const now = harness.getNow();
+  await harness.env.DB.prepare(
+    `INSERT INTO device_codes
+     (device_code_hash, user_code, client_kind, client_name, status, user_id, expires_at, interval_sec, created_at)
+     VALUES ('expired-hash', 'ZZZZ-ZZZZ', 'desktop', 'Old', 'pending', NULL, ?, 5, ?)`,
+  )
+    .bind(now - 1000, now - 600_000)
+    .run();
+
+  const startRes = await harness.req("/v1/device/start", {
+    method: "POST",
+    body: { clientKind: "desktop", clientName: "New" },
+  });
+  assert.equal(startRes.status, 200);
+  const { deviceCode } = await startRes.json();
+
+  // Expired device_code was cleaned during /v1/device/start
+  assert.equal(
+    await harness.env.DB.prepare(
+      "SELECT device_code_hash FROM device_codes WHERE device_code_hash = 'expired-hash'",
+    ).first(),
+    null,
+  );
+
+  // Count D1 UPDATE device_codes SET interval_sec writes while polling past the 30s cap
+  let intervalWrites = 0;
+  const origPrepare = harness.env.DB.prepare.bind(harness.env.DB);
+  harness.env.DB.prepare = (sql) => {
+    if (sql.includes("UPDATE device_codes SET interval_sec")) {
+      intervalWrites += 1;
+    }
+    return origPrepare(sql);
+  };
+  for (let i = 0; i < 10; i += 1) {
+    await harness.req("/v1/device/poll", {
+      method: "POST",
+      body: { deviceCode },
+    });
+  }
+  // 5 -> 10 -> 15 -> 20 -> 25 -> 30 (5 writes total, subsequent capped polls skip D1 write)
+  assert.equal(intervalWrites, 5);
+
+  // Seed long-expired refresh_session and ensure creating a new login session cleans it up
+  const devUser = await harness.env.DB.prepare("SELECT id FROM users LIMIT 1").first();
+  await harness.env.DB.prepare(
+    `INSERT INTO refresh_sessions
+     (id, user_id, token_hash, client_kind, client_name, expires_at, created_at, last_used_at)
+     VALUES ('rs_old_expired', ?, 'old-hash-1', 'desktop', 'Old', ?, ?, ?)`,
+  )
+    .bind(devUser.id, now - 8 * 86_400_000, now - 10 * 86_400_000, now - 10 * 86_400_000)
+    .run();
+
+  await completeDeviceCodeFlow(harness, cookie);
+  assert.equal(
+    await harness.env.DB.prepare(
+      "SELECT id FROM refresh_sessions WHERE id = 'rs_old_expired'",
+    ).first(),
+    null,
+  );
 });
 
 test("startLocalDevServer serves HTTP health, JWKS, and full dev-login + account delete flow", async () => {

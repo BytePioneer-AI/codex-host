@@ -35,6 +35,11 @@ type AccountClaims struct {
 	Tier            string
 	DailyQuotaBytes int64
 	RateBytesPerSec int64
+	ExpiresAt       int64
+}
+
+func (c AccountClaims) isExpiredAt(nowUnix int64) bool {
+	return c.ExpiresAt > 0 && nowUnix > c.ExpiresAt+accountTokenClockSkewSeconds
 }
 
 type accountKeyRing struct {
@@ -271,6 +276,7 @@ func (v *AccountTokenVerifier) verifyDetailed(token string) (AccountClaims, erro
 		Tier:            strings.TrimSpace(pl.Tier),
 		DailyQuotaBytes: dailyQuota,
 		RateBytesPerSec: rateLimit,
+		ExpiresAt:       expUnix,
 	}, nil
 }
 

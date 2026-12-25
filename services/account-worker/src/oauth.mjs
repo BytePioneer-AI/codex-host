@@ -254,6 +254,7 @@ export async function handleOAuthCallback(provider, ctx) {
         redirectUri,
         config,
         rawUserJson: params.get("user") || "",
+        expectedNonce: typeof stateClaims.nonce === "string" ? stateClaims.nonce : "",
         fetchImpl,
         nowMs,
       });

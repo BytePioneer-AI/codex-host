@@ -129,7 +129,7 @@ export function createSigningKeyCache(injectedKeyPair = null) {
       return null;
     }
 
-    const fingerprint = `${rawKid}:${rawJwk.length}:${rawJwk.slice(-16)}:${rawPem.length}:${rawPem.slice(-16)}`;
+    const fingerprint = await sha256Hex(`${rawKid}\0${rawJwk}\0${rawPem}`);
     if (cachedKeyInfo && cachedFingerprint === fingerprint) {
       return cachedKeyInfo;
     }
@@ -271,11 +271,14 @@ export async function verifyRs256JwtWithJwks(idToken, jwks, options = {}) {
   const claims = JSON.parse(base64UrlDecodeString(payloadB64));
   const sigBytes = base64UrlDecodeBytes(sigB64);
 
+  if (!header || typeof header.kid !== "string" || header.kid.length === 0) {
+    throw new Error("Missing Apple id_token kid");
+  }
   if (header.alg !== "RS256") {
     throw new Error(`Unsupported Apple id_token alg: ${header.alg}`);
   }
   const jwk = Array.isArray(jwks?.keys)
-    ? jwks.keys.find((k) => k.kid === header.kid && k.kty === "RSA")
+    ? jwks.keys.find((k) => k && k.kid === header.kid && k.kty === "RSA")
     : null;
   if (!jwk) {
     throw new Error("Matching Apple JWKS key not found");

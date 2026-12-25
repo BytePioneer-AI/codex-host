@@ -381,8 +381,16 @@ func quotaSubjectForUser(userID string) string {
 	return "u:" + userID
 }
 
+func (s *Server) accountNowUnix() int64 {
+	if s != nil && s.accountVerifier != nil && s.accountVerifier.nowFn != nil {
+		return s.accountVerifier.nowFn().UTC().Unix()
+	}
+	return time.Now().UTC().Unix()
+}
+
 func (s *Server) resolveQuotaTarget(hostID string, host *hostSession, clientAuth *AccountClaims) (subject string, dailyQuota int64, rateLimit int64, tier string) {
-	if claims, ok := host.getAccountAuth(); ok {
+	nowUnix := s.accountNowUnix()
+	if claims, ok := host.getAccountAuth(); ok && !claims.isExpiredAt(nowUnix) {
 		daily := claims.DailyQuotaBytes
 		if daily <= 0 {
 			daily = s.policy.AccountDailyQuotaBytes()
@@ -393,7 +401,7 @@ func (s *Server) resolveQuotaTarget(hostID string, host *hostSession, clientAuth
 		}
 		return quotaSubjectForUser(claims.UserID), daily, rate, claims.Tier
 	}
-	if clientAuth != nil && clientAuth.UserID != "" {
+	if clientAuth != nil && clientAuth.UserID != "" && !clientAuth.isExpiredAt(nowUnix) {
 		daily := clientAuth.DailyQuotaBytes
 		if daily <= 0 {
 			daily = s.policy.AccountDailyQuotaBytes()
@@ -587,6 +595,38 @@ func (s *Server) DisconnectHost(hostID string, code int, reason string) {
 	}
 	for _, p := range pendingList {
 		p.cancelOffline()
+	}
+}
+
+func (s *Server) enforceHostActiveQuotas(hostID string) {
+	if hostID == "" {
+		return
+	}
+	type pairClose struct {
+		pair    *activePair
+		subject string
+		reason  string
+	}
+	var toClose []pairClose
+
+	s.mu.Lock()
+	for p := range s.activePairs {
+		if p.hostID != hostID {
+			continue
+		}
+		subj, dailyQuota, _, _ := s.resolvePairQuotaTarget(p)
+		if dailyQuota > 0 && s.stats.SubjectTodayBytes(subj) >= dailyQuota {
+			toClose = append(toClose, pairClose{pair: p, subject: subj, reason: "daily_quota_exceeded"})
+		}
+	}
+	s.mu.Unlock()
+
+	for _, item := range toClose {
+		s.stats.RecordSubjectQuotaRejected(item.pair.hostID, item.subject)
+		if item.pair.cancel != nil {
+			item.pair.cancel()
+		}
+		closePairWithCode(item.pair.client, item.pair.host, CloseTooMany, item.reason)
 	}
 }
 

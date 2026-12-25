@@ -7603,7 +7603,12 @@ export class ShellApp {
         this._updateRuntimeBanner(bannerMode);
         return;
       }
-      const retryInMs = typeof ev.retryInMs === "number" ? ev.retryInMs : 0;
+      const retryInMs =
+        ev.reason === "daily_quota_exceeded"
+          ? 0
+          : typeof ev.retryInMs === "number"
+            ? ev.retryInMs
+            : 0;
       this.view = {
         kind: ev.state === "error" && !retryInMs ? "error" : ev.state,
         reason: ev.reason || "",

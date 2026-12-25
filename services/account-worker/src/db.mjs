@@ -9,6 +9,9 @@ import {
 const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const DEFAULT_REFRESH_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+export const REFRESH_ROTATION_GRACE_MS = 20_000;
+export const EXPIRED_REFRESH_CLEANUP_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const CLEANUP_BATCH_LIMIT = 50;
 export const DEFAULT_DEVICE_EXPIRES_SEC = 600;
 export const DEFAULT_DEVICE_INTERVAL_SEC = 5;
 
@@ -106,19 +109,61 @@ export async function getUserWithProviders(db, userId) {
 }
 
 export async function getUserSyncUsage(db, userId) {
+  const stats = await getUserSyncStats(db, userId);
+  return stats.usedBytes;
+}
+
+export async function getUserSyncStats(db, userId) {
   const row = await db
     .prepare(
-      "SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes FROM sync_metadata WHERE user_id = ?",
+      "SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes, COUNT(*) AS object_count FROM sync_metadata WHERE user_id = ?",
     )
     .bind(userId)
     .first();
-  return Number(row?.used_bytes ?? 0);
+  return {
+    usedBytes: Number(row?.used_bytes ?? 0),
+    objectCount: Number(row?.object_count ?? 0),
+  };
+}
+
+export async function cleanupExpiredDeviceCodes(db, nowMs, limit = CLEANUP_BATCH_LIMIT) {
+  await db
+    .prepare(
+      `DELETE FROM device_codes
+       WHERE device_code_hash IN (
+         SELECT device_code_hash FROM device_codes
+         WHERE expires_at <= ?
+         LIMIT ?
+       )`,
+    )
+    .bind(nowMs, limit)
+    .run();
+}
+
+export async function cleanupExpiredRefreshSessions(
+  db,
+  nowMs,
+  { retentionMs = EXPIRED_REFRESH_CLEANUP_AGE_MS, limit = CLEANUP_BATCH_LIMIT } = {},
+) {
+  const cutoff = nowMs - retentionMs;
+  await db
+    .prepare(
+      `DELETE FROM refresh_sessions
+       WHERE id IN (
+         SELECT id FROM refresh_sessions
+         WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)
+         LIMIT ?
+       )`,
+    )
+    .bind(cutoff, cutoff, limit)
+    .run();
 }
 
 export async function createRefreshSession(
   db,
   { userId, clientKind, clientName, nowMs, ttlMs = DEFAULT_REFRESH_TTL_MS },
 ) {
+  await cleanupExpiredRefreshSessions(db, nowMs);
   const sessionId = `rs_${randomHex(12)}`;
   const refreshToken = `${sessionId}.${randomBase64Url(32)}`;
   const tokenHash = await sha256Hex(refreshToken);
@@ -136,42 +181,63 @@ export async function createRefreshSession(
   return { sessionId, refreshToken, expiresAt };
 }
 
+function isWithinRotationGrace(row, incomingHash, nowMs, graceMs) {
+  if (
+    !row ||
+    typeof row.prev_token_hash !== "string" ||
+    row.prev_token_hash.length === 0 ||
+    row.rotated_at === null ||
+    row.rotated_at === undefined
+  ) {
+    return false;
+  }
+  if (!constantTimeEqual(row.prev_token_hash, incomingHash)) {
+    return false;
+  }
+  const elapsed = nowMs - Number(row.rotated_at);
+  return elapsed >= 0 && elapsed <= graceMs && nowMs < Number(row.expires_at);
+}
+
 export async function rotateRefreshSession(
   db,
-  { refreshToken, nowMs, ttlMs = DEFAULT_REFRESH_TTL_MS },
+  { refreshToken, nowMs, ttlMs = DEFAULT_REFRESH_TTL_MS, graceMs = REFRESH_ROTATION_GRACE_MS },
 ) {
   if (typeof refreshToken !== "string") {
-    return { ok: false, error: "invalid_refresh_token" };
+    return { ok: false, error: "invalid_refresh_token", status: 401 };
   }
   const dotIdx = refreshToken.indexOf(".");
   if (dotIdx <= 0 || dotIdx === refreshToken.length - 1) {
-    return { ok: false, error: "invalid_refresh_token" };
+    return { ok: false, error: "invalid_refresh_token", status: 401 };
   }
   const sessionId = refreshToken.slice(0, dotIdx);
   const row = await db
     .prepare(
-      "SELECT id, user_id, token_hash, client_kind, client_name, expires_at, revoked_at FROM refresh_sessions WHERE id = ?",
+      `SELECT id, user_id, token_hash, prev_token_hash, rotated_at, client_kind, client_name, expires_at, revoked_at
+       FROM refresh_sessions WHERE id = ?`,
     )
     .bind(sessionId)
     .first();
 
   if (!row) {
-    return { ok: false, error: "invalid_refresh_token" };
+    return { ok: false, error: "invalid_refresh_token", status: 401 };
   }
 
   if (row.revoked_at !== null && row.revoked_at !== undefined) {
-    return { ok: false, error: "session_revoked" };
+    return { ok: false, error: "session_revoked", status: 401 };
   }
 
   const incomingHash = await sha256Hex(refreshToken);
   if (!constantTimeEqual(row.token_hash, incomingHash)) {
+    if (isWithinRotationGrace(row, incomingHash, nowMs, graceMs)) {
+      return { ok: false, error: "refresh_already_rotated", status: 409 };
+    }
     await db.prepare("DELETE FROM refresh_sessions WHERE id = ?").bind(sessionId).run();
-    return { ok: false, error: "refresh_token_reused" };
+    return { ok: false, error: "refresh_token_reused", status: 401 };
   }
 
   if (nowMs >= Number(row.expires_at)) {
     await db.prepare("DELETE FROM refresh_sessions WHERE id = ?").bind(sessionId).run();
-    return { ok: false, error: "refresh_token_expired" };
+    return { ok: false, error: "refresh_token_expired", status: 401 };
   }
 
   const nextRefreshToken = `${sessionId}.${randomBase64Url(32)}`;
@@ -181,15 +247,28 @@ export async function rotateRefreshSession(
   const updateRes = await db
     .prepare(
       `UPDATE refresh_sessions
-       SET token_hash = ?, expires_at = ?, last_used_at = ?
+       SET prev_token_hash = ?, rotated_at = ?, token_hash = ?, expires_at = ?, last_used_at = ?
        WHERE id = ? AND token_hash = ? AND revoked_at IS NULL`,
     )
-    .bind(nextHash, nextExpiresAt, nowMs, sessionId, incomingHash)
+    .bind(incomingHash, nowMs, nextHash, nextExpiresAt, nowMs, sessionId, incomingHash)
     .run();
 
   if ((updateRes?.meta?.changes ?? 0) !== 1) {
+    const latest = await db
+      .prepare(
+        "SELECT prev_token_hash, rotated_at, expires_at, revoked_at FROM refresh_sessions WHERE id = ?",
+      )
+      .bind(sessionId)
+      .first();
+    if (
+      latest &&
+      (latest.revoked_at === null || latest.revoked_at === undefined) &&
+      isWithinRotationGrace(latest, incomingHash, nowMs, graceMs)
+    ) {
+      return { ok: false, error: "refresh_already_rotated", status: 409 };
+    }
     await db.prepare("DELETE FROM refresh_sessions WHERE id = ?").bind(sessionId).run();
-    return { ok: false, error: "refresh_token_reused" };
+    return { ok: false, error: "refresh_token_reused", status: 401 };
   }
 
   return {
@@ -222,6 +301,7 @@ export async function createDeviceCode(
     intervalSec = DEFAULT_DEVICE_INTERVAL_SEC,
   },
 ) {
+  await cleanupExpiredDeviceCodes(db, nowMs);
   const deviceCode = randomBase64Url(32);
   const deviceCodeHash = await sha256Hex(deviceCode);
   const expiresAt = nowMs + expiresInSec * 1000;

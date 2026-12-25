@@ -1,4 +1,14 @@
-import { signAppleClientSecret, verifyRs256JwtWithJwks } from "./crypto.mjs";
+import { constantTimeEqual, signAppleClientSecret, verifyRs256JwtWithJwks } from "./crypto.mjs";
+
+function requireProviderSub(value, label) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) return trimmed;
+  } else if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  throw new Error(`${label} missing`);
+}
 
 export function getOAuthProviderConfig(provider, env) {
   if (provider === "github") {
@@ -67,7 +77,7 @@ export async function exchangeGitHubCode({ code, redirectUri, config, fetchImpl 
   }
 
   return {
-    providerSub: String(ghUser.id),
+    providerSub: requireProviderSub(ghUser?.id, "GitHub user id"),
     displayName: ghUser.name || ghUser.login || "GitHub User",
     avatarUrl: ghUser.avatar_url || null,
     email,
@@ -99,7 +109,7 @@ export async function exchangeGoogleCode({ code, codeVerifier, redirectUri, conf
   const profile = await infoRes.json();
 
   return {
-    providerSub: String(profile.sub),
+    providerSub: requireProviderSub(profile?.sub, "Google sub"),
     displayName: profile.name || profile.email || "Google User",
     avatarUrl: profile.picture || null,
     email: profile.email || null,
@@ -111,6 +121,7 @@ export async function exchangeAppleCode({
   redirectUri,
   config,
   rawUserJson,
+  expectedNonce,
   fetchImpl,
   nowMs,
 }) {
@@ -150,6 +161,15 @@ export async function exchangeAppleCode({
     nowMs,
   });
 
+  if (
+    typeof expectedNonce !== "string" ||
+    expectedNonce.length === 0 ||
+    typeof claims?.nonce !== "string" ||
+    !constantTimeEqual(claims.nonce, expectedNonce)
+  ) {
+    throw new Error("Apple id_token nonce mismatch");
+  }
+
   let displayName = null;
   if (rawUserJson) {
     try {
@@ -164,7 +184,7 @@ export async function exchangeAppleCode({
   }
 
   return {
-    providerSub: String(claims.sub),
+    providerSub: requireProviderSub(claims?.sub, "Apple sub"),
     displayName: displayName || claims.email || "Apple User",
     avatarUrl: null,
     email: claims.email || null,

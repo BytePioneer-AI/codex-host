@@ -1,8 +1,11 @@
 import { sha256Hex } from "./crypto.mjs";
-import { getUserSyncUsage } from "./db.mjs";
+import { getUserSyncStats } from "./db.mjs";
 import { jsonResponse, readBoundedBytes } from "./http.mjs";
 
 export const DEFAULT_SYNC_QUOTA_BYTES = 20 * 1024 * 1024;
+export const MAX_SYNC_JSON_BYTES = 2 * 1024 * 1024;
+export const MAX_SYNC_AVATAR_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_SYNC_MAX_OBJECTS = 100;
 
 const SYNC_KEY_RE =
   /^(?:v1\/(?:roles|preferences|skills)\.json|v1\/avatars\/[0-9a-f]{64}\.(?:png|jpe?g|webp))$/;
@@ -14,6 +17,15 @@ export function resolveSyncQuotaBytes(env) {
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return DEFAULT_SYNC_QUOTA_BYTES;
+}
+
+export function resolveSyncMaxObjects(env) {
+  const raw = env?.SYNC_MAX_OBJECTS;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+    const parsed = Number.parseInt(String(raw), 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_SYNC_MAX_OBJECTS;
 }
 
 export function isValidSyncKey(key) {
@@ -123,16 +135,22 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
   }
 
   const quotaBytes = resolveSyncQuotaBytes(env);
-  const bodyRead = await readBoundedBytes(request, quotaBytes);
+  const maxObjects = resolveSyncMaxObjects(env);
+  const maxObjectBytes = key.endsWith(".json") ? MAX_SYNC_JSON_BYTES : MAX_SYNC_AVATAR_BYTES;
+  const effectiveMaxBytes = Math.min(quotaBytes, maxObjectBytes);
+  const bodyRead = await readBoundedBytes(request, effectiveMaxBytes);
   if (bodyRead.tooLarge) {
-    return jsonResponse(413, { ok: false, error: "quota_exceeded", quotaBytes });
+    const error = maxObjectBytes < quotaBytes ? "object_too_large" : "quota_exceeded";
+    return jsonResponse(413, { ok: false, error, maxObjectBytes, quotaBytes });
   }
   if (bodyRead.invalid) {
     return jsonResponse(400, { ok: false, error: "invalid_body" });
   }
 
   const existing = await db
-    .prepare("SELECT etag, size_bytes FROM sync_metadata WHERE user_id = ? AND object_key = ?")
+    .prepare(
+      "SELECT etag, size_bytes, updated_at FROM sync_metadata WHERE user_id = ? AND object_key = ?",
+    )
     .bind(userId, key)
     .first();
 
@@ -143,7 +161,15 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
     }
   }
 
-  const currentUsed = await getUserSyncUsage(db, userId);
+  const { usedBytes: currentUsed, objectCount } = await getUserSyncStats(db, userId);
+  if (!existing && objectCount >= maxObjects) {
+    return jsonResponse(413, {
+      ok: false,
+      error: "object_limit_exceeded",
+      objectCount,
+      maxObjects,
+    });
+  }
   const existingSize = Number(existing?.size_bytes ?? 0);
   const nextUsed = currentUsed - existingSize + bodyRead.bytes.byteLength;
   if (nextUsed > quotaBytes) {
@@ -157,22 +183,72 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
 
   const contentType = contentTypeForSyncKey(key);
   const etag = `"${(await sha256Hex(bodyRead.bytes)).slice(0, 32)}"`;
+  const r2Key = `users/${userId}/${key}`;
 
-  await env.SYNC_BUCKET.put(`users/${userId}/${key}`, bodyRead.bytes, {
-    httpMetadata: { contentType },
-  });
+  if (ifMatch !== null) {
+    const condUpdate = await db
+      .prepare(
+        `UPDATE sync_metadata
+         SET etag = ?, size_bytes = ?, updated_at = ?
+         WHERE user_id = ? AND object_key = ? AND etag = ?`,
+      )
+      .bind(etag, bodyRead.bytes.byteLength, nowMs, userId, key, existing.etag)
+      .run();
+    if ((condUpdate?.meta?.changes ?? 0) !== 1) {
+      return jsonResponse(412, { ok: false, error: "precondition_failed" });
+    }
+    try {
+      await env.SYNC_BUCKET.put(r2Key, bodyRead.bytes, {
+        httpMetadata: { contentType },
+      });
+    } catch (err) {
+      await db
+        .prepare(
+          `UPDATE sync_metadata
+           SET etag = ?, size_bytes = ?, updated_at = ?
+           WHERE user_id = ? AND object_key = ? AND etag = ?`,
+        )
+        .bind(existing.etag, existing.size_bytes, existing.updated_at, userId, key, etag)
+        .run()
+        .catch(() => {});
+      throw err;
+    }
+  } else {
+    await env.SYNC_BUCKET.put(r2Key, bodyRead.bytes, {
+      httpMetadata: { contentType },
+    });
 
-  await db
-    .prepare(
-      `INSERT INTO sync_metadata (user_id, object_key, etag, size_bytes, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (user_id, object_key) DO UPDATE SET
-         etag = excluded.etag,
-         size_bytes = excluded.size_bytes,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(userId, key, etag, bodyRead.bytes.byteLength, nowMs)
-    .run();
+    await db
+      .prepare(
+        `INSERT INTO sync_metadata (user_id, object_key, etag, size_bytes, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, object_key) DO UPDATE SET
+           etag = excluded.etag,
+           size_bytes = excluded.size_bytes,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(userId, key, etag, bodyRead.bytes.byteLength, nowMs)
+      .run();
+  }
+
+  const postStats = await getUserSyncStats(db, userId);
+  if (postStats.usedBytes > quotaBytes || (!existing && postStats.objectCount > maxObjects)) {
+    if (!existing) {
+      await db
+        .prepare("DELETE FROM sync_metadata WHERE user_id = ? AND object_key = ? AND etag = ?")
+        .bind(userId, key, etag)
+        .run();
+      await env.SYNC_BUCKET.delete(r2Key);
+    }
+    const overObjects = !existing && postStats.objectCount > maxObjects;
+    return jsonResponse(413, {
+      ok: false,
+      error: overObjects ? "object_limit_exceeded" : "quota_exceeded",
+      ...(overObjects
+        ? { objectCount: postStats.objectCount, maxObjects }
+        : { usedBytes: postStats.usedBytes, quotaBytes }),
+    });
+  }
 
   return jsonResponse(200, {
     key,

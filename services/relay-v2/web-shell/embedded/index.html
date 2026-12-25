@@ -1792,10 +1792,13 @@ this._clearAckTimer();
 this._clearActiveProbe(false);
 this._ws = null;
 this._transportReady = false;
+const isDailyQuotaExceeded =
+event.code === CLOSE_CODE_TOO_MANY && lowerCloseReason === "daily_quota_exceeded";
 const preserve =
 !this._closedByUser &&
 event.code !== CLOSE_CODE_UNAUTHORIZED &&
 event.code !== CLOSE_CODE_FORBIDDEN &&
+!isDailyQuotaExceeded &&
 this.state !== "auth-error" &&
 this._hasResumableSession() &&
 (phase === "ready" || this._disconnectedAt > 0);
@@ -1861,6 +1864,19 @@ const reason = isNodeMonthlyQuota
 : lowerCloseReason === "daily_quota_exceeded"
 ? "daily_quota_exceeded"
 : "too-many";
+if (reason === "daily_quota_exceeded") {
+const err = new Error("Daily relay quota exceeded");
+err.code = "DAILY_QUOTA_EXCEEDED";
+this._setState("error", {
+reason,
+closeReason,
+code: event.code,
+retryInMs: 0,
+nodeFailoverEligible: false,
+});
+this._rejectReadyWaiters(err);
+return;
+}
 const waitMs = Math.max(backoff, 4000);
 this._scheduleReconnect(waitMs, "error", {
 reason,
@@ -11212,7 +11228,12 @@ ev.reason === "daily_quota_exceeded"
 this._updateRuntimeBanner(bannerMode);
 return;
 }
-const retryInMs = typeof ev.retryInMs === "number" ? ev.retryInMs : 0;
+const retryInMs =
+ev.reason === "daily_quota_exceeded"
+? 0
+: typeof ev.retryInMs === "number"
+? ev.retryInMs
+: 0;
 this.view = {
 kind: ev.state === "error" && !retryInMs ? "error" : ev.state,
 reason: ev.reason || "",

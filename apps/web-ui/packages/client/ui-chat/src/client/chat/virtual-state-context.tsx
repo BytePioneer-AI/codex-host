@@ -1,6 +1,6 @@
 /**
  * Session-scoped off-screen UI state preserved across virtual row unmount/remount:
- * - User-expanded process groups (`ChatGroupSeat` open state keyed by `groupKey`)
+ * - User-expanded process groups (`ChatGroupSeat` open state & chunked visible count keyed by `groupKey`)
  * - User-expanded long user bubbles (`useUserBubbleCollapse` keyed by `bubbleKey`)
  * - Loaded `HandoffHistory` pages keyed by `targetId`
  */
@@ -15,9 +15,11 @@ export interface HandoffHistoryCacheEntry {
 
 export class ChatVirtualUiState {
   private readonly groupOpen = new Map<string, boolean>();
+  private readonly groupVisibleCount = new Map<string, number>();
   private readonly bubbleExpanded = new Map<string, boolean>();
   private readonly handoffPages = new Map<string, HandoffHistoryCacheEntry>();
   private readonly groupListeners = new Map<string, Set<() => void>>();
+  private readonly groupVisibleCountListeners = new Map<string, Set<() => void>>();
 
   isGroupOpen(groupKey: string): boolean {
     return this.groupOpen.get(groupKey) === true;
@@ -46,6 +48,37 @@ export class ChatVirtualUiState {
       if (current === undefined) return;
       current.delete(listener);
       if (current.size === 0) this.groupListeners.delete(groupKey);
+    };
+  }
+
+  getGroupVisibleCount(groupKey: string): number | undefined {
+    return this.groupVisibleCount.get(groupKey);
+  }
+
+  setGroupVisibleCount(groupKey: string, count: number): void {
+    const normalized = Number.isFinite(count) && count > 0 ? Math.floor(count) : undefined;
+    const prev = this.groupVisibleCount.get(groupKey);
+    if (prev === normalized) return;
+    if (normalized === undefined) this.groupVisibleCount.delete(groupKey);
+    else this.groupVisibleCount.set(groupKey, normalized);
+    const listeners = this.groupVisibleCountListeners.get(groupKey);
+    if (listeners !== undefined) {
+      for (const listener of listeners) listener();
+    }
+  }
+
+  subscribeGroupVisibleCount(groupKey: string, listener: () => void): () => void {
+    let listeners = this.groupVisibleCountListeners.get(groupKey);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.groupVisibleCountListeners.set(groupKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.groupVisibleCountListeners.get(groupKey);
+      if (current === undefined) return;
+      current.delete(listener);
+      if (current.size === 0) this.groupVisibleCountListeners.delete(groupKey);
     };
   }
 

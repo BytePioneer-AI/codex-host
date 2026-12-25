@@ -1333,4 +1333,197 @@ describe("ScheduleEngine & delivery integration", () => {
       await store.close();
     }
   });
+
+  it("keeps tracking started turn ownership after delete, keeps pause consistent when delete fails, and skips mailbox fallback for deleted schedules", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-schedule-cr2998-"));
+    tempDirs.push(dir);
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const nowMs = Date.parse("2026-06-15T10:00:00Z");
+
+    const turnStarted = Promise.withResolvers<void>();
+    let turnCompleted = false;
+    const newThreadStarted = Promise.withResolvers<void>();
+    const newThreadRelease = Promise.withResolvers<void>();
+    let newThreadTurnCompleted = false;
+    const busySendStarted = Promise.withResolvers<void>();
+    const busySendRelease = Promise.withResolvers<void>();
+    const pauseSaveStarted = Promise.withResolvers<void>();
+    const pauseSaveRelease = Promise.withResolvers<void>();
+    let interceptPauseId: string | undefined;
+    let failDeleteId: string | undefined;
+    const mailDirectThread = vi.fn(async () => ({
+      delivery: "mailbox" as const,
+      mailboxId: "mb-1",
+      coalesced: false,
+    }));
+
+    const wrappedStore = {
+      listSchedules: () => store.listSchedules(),
+      getSchedule: (id: string) => store.getSchedule(id),
+      saveSchedule: async (record: Parameters<typeof store.saveSchedule>[0]) => {
+        if (record.id === interceptPauseId && record.status === "paused") {
+          interceptPauseId = undefined;
+          pauseSaveStarted.resolve();
+          await pauseSaveRelease.promise;
+        }
+        return store.saveSchedule(record);
+      },
+      deleteSchedule: async (id: string) => {
+        if (id === failDeleteId) {
+          failDeleteId = undefined;
+          throw new Error("disk unlink failed");
+        }
+        return store.deleteSchedule(id);
+      },
+      listScheduleRuns: (id: string, opts?: Parameters<typeof store.listScheduleRuns>[1]) =>
+        store.listScheduleRuns(id, opts),
+      appendScheduleRun: (run: Parameters<typeof store.appendScheduleRun>[0]) =>
+        store.appendScheduleRun(run),
+      updateScheduleRun: (run: Parameters<typeof store.updateScheduleRun>[0]) =>
+        store.updateScheduleRun(run),
+      appendOrCoalesceSkipScheduleRun: (
+        run: Parameters<typeof store.appendOrCoalesceSkipScheduleRun>[0],
+        opts?: Parameters<typeof store.appendOrCoalesceSkipScheduleRun>[1],
+      ) => store.appendOrCoalesceSkipScheduleRun(run, opts),
+      markRunningScheduleRunsInterrupted: (ms: number, reason?: string) =>
+        store.markRunningScheduleRunsInterrupted(ms, reason),
+    };
+
+    const engine = new ScheduleEngine({
+      store: wrappedStore,
+      now: () => nowMs,
+      pollTurnIntervalMs: 10,
+      sendDirectThread: async ({ threadId }) => {
+        if (threadId === "t-busy-del") {
+          busySendStarted.resolve();
+          await busySendRelease.promise;
+          throw new DelegationControlError("THREAD_BUSY", "busy");
+        }
+        return {
+          threadId,
+          turnId: "turn-owned",
+          harnessId: "codex",
+          status: "running",
+          next: { read: "", wait: "" },
+        };
+      },
+      mailDirectThread,
+      startNewThread: async () => {
+        newThreadStarted.resolve();
+        await newThreadRelease.promise;
+        return {
+          threadId: "t-new-owned",
+          turnId: "turn-new-owned",
+          harnessId: "codex",
+          status: "running",
+          next: { read: "", wait: "" },
+        };
+      },
+      readThread: async ({ threadId }) => {
+        if (threadId === "t-new-owned") {
+          return newThreadTurnCompleted
+            ? completedSnapshot(threadId, "turn-new-owned")
+            : runningSnapshot(threadId, "turn-new-owned");
+        }
+        turnStarted.resolve();
+        return turnCompleted
+          ? completedSnapshot(threadId, "turn-owned")
+          : runningSnapshot(threadId, "turn-owned");
+      },
+      postGroupMessage: async () => {
+        throw new Error("unused");
+      },
+    });
+    const assertGone = async (scheduleId: string) => {
+      expect((await engine.get({ id: scheduleId })).schedule).toBeNull();
+      expect(await store.getSchedule(scheduleId)).toBeNull();
+      expect(await store.listScheduleRuns(scheduleId)).toEqual([]);
+      await expect(stat(path.join(dir, "schedules", `${scheduleId}.json`))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(
+        stat(path.join(dir, "schedules", `${scheduleId}.runs.jsonl`)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    };
+
+    try {
+      await engine.start();
+
+      // 1a. Direct thread: deleting mid-turn must keep ownership until the turn finishes.
+      const { schedule: sOwned } = await engine.create({
+        name: "Owned Turn",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-owned" },
+      });
+      await engine.runNow({ id: sOwned.id });
+      await turnStarted.promise;
+      expect(engine.isScheduleOriginatedTurn("t-owned")).toBe(true);
+      await engine.delete({ id: sOwned.id });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(engine.isScheduleOriginatedTurn("t-owned")).toBe(true);
+      turnCompleted = true;
+      await vi.waitFor(() => expect(engine.isScheduleOriginatedTurn("t-owned")).toBe(false));
+      await engine.waitForIdle();
+      await assertGone(sOwned.id);
+
+      // 1b. New thread: deleting during startNewThread must still track the started turn to completion.
+      const { schedule: sNewOwned } = await engine.create({
+        name: "New Owned Turn",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "new_thread", sessionMode: "per_run", harnessId: "codex", cwd: dir },
+      });
+      await engine.runNow({ id: sNewOwned.id });
+      await newThreadStarted.promise;
+      await engine.delete({ id: sNewOwned.id });
+      newThreadRelease.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(engine.isScheduleOriginatedTurn("t-new-owned")).toBe(true);
+      newThreadTurnCompleted = true;
+      await vi.waitFor(() => expect(engine.isScheduleOriginatedTurn("t-new-owned")).toBe(false));
+      await engine.waitForIdle();
+      await assertGone(sNewOwned.id);
+
+      // 2. Concurrent pause + failing delete keeps in-memory state aligned with persisted paused state.
+      const { schedule: sPause } = await engine.create({
+        name: "Pause vs Failing Delete",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-pause" },
+      });
+      interceptPauseId = sPause.id;
+      failDeleteId = sPause.id;
+      const pausePromise = engine.pause({ id: sPause.id });
+      await pauseSaveStarted.promise;
+      const deletePromise = engine.delete({ id: sPause.id });
+      pauseSaveRelease.resolve();
+      const pauseResult = await pausePromise;
+      expect(pauseResult.schedule.status).toBe("paused");
+      await expect(deletePromise).rejects.toThrow("disk unlink failed");
+      expect((await engine.get({ id: sPause.id })).schedule?.status).toBe("paused");
+      expect((await engine.get({ id: sPause.id })).schedule?.enabled).toBe(false);
+      expect((await store.getSchedule(sPause.id))?.status).toBe("paused");
+
+      // 3. THREAD_BUSY after delete must not fall back to mailDirectThread or write orphan runs.
+      const { schedule: sBusy } = await engine.create({
+        name: "Busy Delete",
+        prompt: "ping",
+        trigger: { kind: "every", intervalMinutes: 10, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-busy-del" },
+        busyPolicy: "queue",
+      });
+      await engine.runNow({ id: sBusy.id });
+      await busySendStarted.promise;
+      await engine.delete({ id: sBusy.id });
+      busySendRelease.resolve();
+      await engine.waitForIdle();
+      expect(mailDirectThread).not.toHaveBeenCalled();
+      await assertGone(sBusy.id);
+    } finally {
+      engine.close();
+      await store.close();
+    }
+  });
 });

@@ -439,6 +439,9 @@ export class ScheduleEngine {
       this.#armTimer();
       if (deleted) this.#emitChanged(id);
       return { deleted };
+    } catch (error) {
+      this.#armTimer();
+      throw error;
     } finally {
       const next = (this.#deletingCounts.get(id) ?? 1) - 1;
       if (next <= 0) this.#deletingCounts.delete(id);
@@ -863,6 +866,7 @@ export class ScheduleEngine {
             );
             return;
           }
+          if (!this.#isLive(schedule.id)) return;
           try {
             const mailed = await this.#options.mailDirectThread({
               threadId,
@@ -1017,7 +1021,6 @@ export class ScheduleEngine {
           });
         }
       }
-      if (!this.#isLive(schedule.id)) return;
       await this.#trackRunningTurn(schedule, initialRun, started.threadId, started.turnId, slot);
     } finally {
       this.#markScheduleOriginated(started.threadId, -1);
@@ -1039,10 +1042,11 @@ export class ScheduleEngine {
     const updatedRun = await this.#writeRunIfLive(schedule.id, () =>
       this.#options.store.updateScheduleRun(runningRun),
     );
-    if (!updatedRun) return;
-    await this.#updateScheduleStatusOnly(schedule.id, { lastRunStatus: "running" });
+    if (updatedRun) {
+      await this.#updateScheduleStatusOnly(schedule.id, { lastRunStatus: "running" });
+    }
 
-    const outcome = await this.#awaitTurnCompletion(schedule.id, threadId, turnId, slot);
+    const outcome = await this.#awaitTurnCompletion(threadId, turnId, slot);
     if (this.#closed || !this.#isLive(schedule.id)) return;
     const finishedAt = this.#now();
 
@@ -1099,7 +1103,6 @@ export class ScheduleEngine {
   }
 
   async #awaitTurnCompletion(
-    scheduleId: string,
     threadId: string,
     turnId: string,
     slot: SlotHandle,
@@ -1109,7 +1112,7 @@ export class ScheduleEngine {
     readonly error?: string;
     readonly targetGone?: boolean;
   }> {
-    while (!this.#closed && !this.#abortController.signal.aborted && this.#isLive(scheduleId)) {
+    while (!this.#closed && !this.#abortController.signal.aborted) {
       let waiting = Boolean(this.#options.isThreadWaiting?.(threadId));
       if (waiting) {
         slot.release();
@@ -1412,7 +1415,7 @@ export class ScheduleEngine {
     const saved = await this.#trackStoreWrite(record.id, () =>
       this.#options.store.saveSchedule(record),
     );
-    if (!this.#isLive(record.id)) return null;
+    if (!this.#schedules.has(record.id)) return null;
     this.#setInMemory(saved);
     return saved;
   }

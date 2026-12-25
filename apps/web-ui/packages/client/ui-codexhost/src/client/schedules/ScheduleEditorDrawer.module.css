@@ -24,7 +24,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  width: min(560px, 100%);
+  width: min(680px, 100%);
   max-height: min(760px, 100%);
   overflow: hidden;
   border-radius: var(--dsw-radius-panel);

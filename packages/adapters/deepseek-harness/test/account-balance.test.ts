@@ -498,6 +498,7 @@ it("queries DSH Platform balance with x-dsh-auth-token alongside normal DSH mode
   const credPath = path.join(home, ".credentials.yaml");
   await writeFile(credPath, DSH_ACCOUNT_CREDENTIALS);
   // Real-world DSH patch file containing model overrides and default provider must NOT block account balance.
+  expect(hasAccountPlatformPatch("- &loop\n  id: llm-deepseek\n  self: *loop\n")).toBe(false);
   await writeFile(
     path.join(webProfile, "cordis.patch.yml"),
     [
@@ -579,6 +580,27 @@ it.each([
   ["platformOrigin override", "- id: custom\n  config:\n    platformOrigin: https://x.test\n"],
   ["!!js expression", "- id: custom\n  disabled: !!js/function '() => true'\n"],
   ["!!js inline expression", '- id: custom\n  disabled: !!js "true"\n'],
+  [
+    "verbatim tag:yaml.org,2002:js",
+    '- id: llm-deepseek\n  disabled: !<tag:yaml.org,2002:js> "true"\n',
+  ],
+  [
+    "%TAG directive resolving to js tag",
+    '%TAG !j! tag:yaml.org,2002:\n---\n- id: llm-deepseek\n  disabled: !j!js "true"\n',
+  ],
+  ["quoted # before !!js on same line", '- { id: "foo#bar", disabled: !!js "true" }\n'],
+  [
+    "YAML scalar alias targeting deepseek-account",
+    "- id: ui-settings\n  note: &acct deepseek-account\n- id: *acct\n  disabled: true\n",
+  ],
+  [
+    "YAML merge key alias targeting deepseek-account",
+    "- id: ui-settings\n  note: &base\n    id: deepseek-account\n- <<: *base\n  disabled: true\n",
+  ],
+  [
+    "YAML alias key overriding platformOrigin",
+    "- id: ui-settings\n  note: &key platformOrigin\n- id: llm-deepseek\n  config:\n    *key: https://x.test\n",
+  ],
   ["non-sequence yaml", "platformOrigin: https://x.test\n"],
 ])("skips DSH Platform balance query when cordis.patch.yml contains %s", async (_name, patch) => {
   expect(hasAccountPlatformPatch(patch)).toBe(true);

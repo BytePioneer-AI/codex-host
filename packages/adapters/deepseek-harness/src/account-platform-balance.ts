@@ -1,6 +1,6 @@
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
-import { isMap, isSeq, parseDocument } from "yaml";
+import { isMap, isNode, parseDocument, visit } from "yaml";
 
 import {
   harnessAccountSnapshotSchema,
@@ -77,22 +77,31 @@ export function readDeepSeekAccountGrantToken(text: string): string | undefined 
   return trimmed.length > 0 && HEADER_SAFE_TOKEN_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
-function containsUnsafeAccountPatchKey(node: unknown): boolean {
-  if (isMap(node)) {
-    for (const pair of node.items) {
-      const key =
-        pair.key && typeof pair.key === "object" && "value" in pair.key
-          ? String(pair.key.value ?? "")
-              .trim()
-              .toLowerCase()
-          : "";
-      if (UNSAFE_ACCOUNT_PATCH_KEYS.has(key)) return true;
-      if (containsUnsafeAccountPatchKey(pair.value)) return true;
+const JS_YAML_TAG_PATTERN = /^(?:tag:yaml\.org,2002:|!!)js(?:\b|\/|$)/iu;
+
+function hasJsOrUnresolvedTag(document: ReturnType<typeof parseDocument>): boolean {
+  if (document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) return true;
+  let flagged = false;
+  visit(document, (_key, node) => {
+    if (isNode(node) && typeof node.tag === "string" && JS_YAML_TAG_PATTERN.test(node.tag)) {
+      flagged = true;
+      return visit.BREAK;
     }
-    return false;
+    return undefined;
+  });
+  return flagged;
+}
+
+function containsUnsafeAccountPatchKey(value: unknown, visited: WeakSet<object>): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (visited.has(value)) return false;
+  visited.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsUnsafeAccountPatchKey(item, visited));
   }
-  if (isSeq(node)) {
-    return node.items.some((item) => containsUnsafeAccountPatchKey(item));
+  for (const [rawKey, child] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_ACCOUNT_PATCH_KEYS.has(rawKey.trim().toLowerCase())) return true;
+    if (containsUnsafeAccountPatchKey(child, visited)) return true;
   }
   return false;
 }
@@ -100,28 +109,29 @@ function containsUnsafeAccountPatchKey(node: unknown): boolean {
 /**
  * DSH routinely writes UI, default-model, and `llm-deepseek*` model-override entries into
  * `cordis.patch.yml`. Skip the public Platform balance query only when a patch targets the
- * `deepseek-account` service itself, overrides Platform origin/headers, evaluates `!!js/`, or is
- * malformed.
+ * `deepseek-account` service itself, overrides Platform origin/headers, evaluates `!!js` /
+ * `tag:yaml.org,2002:js` tags, or is malformed.
  */
 export function hasAccountPlatformPatch(text: string): boolean {
-  const meaningful = text
-    .split(/\r?\n/u)
-    .map((line) => line.replace(/#.*$/u, "").trimEnd())
-    .filter((line) => line.trim().length > 0);
-  if (meaningful.length === 0) return false;
-  if (meaningful.some((line) => /!!js(?:\b|\/)/iu.test(line))) return true;
-
-  const document = parseDocument(text, { logLevel: "silent", prettyErrors: false });
-  if (document.errors.length > 0) return true;
+  const document = parseDocument(text, { logLevel: "silent", prettyErrors: false, merge: true });
+  if (document.errors.length > 0 || hasJsOrUnresolvedTag(document)) return true;
   if (document.contents === null) return false;
-  if (!isSeq(document.contents)) return true;
 
-  for (const entry of document.contents.items) {
-    if (!isMap(entry)) return true;
-    const rawId: unknown = entry.get("id");
-    const rawName: unknown = entry.get("name");
-    const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
-    const name = typeof rawName === "string" ? rawName.trim().toLowerCase() : "";
+  let resolved: unknown;
+  try {
+    resolved = document.toJS({ maxAliasCount: 100 });
+  } catch {
+    return true;
+  }
+  if (resolved === null || resolved === undefined) return false;
+  if (!Array.isArray(resolved)) return true;
+
+  const visited = new WeakSet<object>();
+  for (const entry of resolved) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return true;
+    const item = entry as Record<string, unknown>;
+    const id = typeof item.id === "string" ? item.id.trim().toLowerCase() : "";
+    const name = typeof item.name === "string" ? item.name.trim().toLowerCase() : "";
     if (
       id === "deepseek-account" ||
       name === "@deepseek-ai/dsh-deepseek-account" ||
@@ -129,7 +139,7 @@ export function hasAccountPlatformPatch(text: string): boolean {
     ) {
       return true;
     }
-    if (containsUnsafeAccountPatchKey(entry)) return true;
+    if (containsUnsafeAccountPatchKey(item, visited)) return true;
   }
   return false;
 }

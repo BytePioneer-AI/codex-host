@@ -274,9 +274,10 @@ function formatThreadReceiptMessage(card: UiCardRecord): string {
 function formatGroupDecisionMessage(card: UiCardRecord): string {
   const summary = summarizeUiCardSubmission(card);
   if (card.status === "dismissed") {
-    return `[UI Card Dismissed] ${card.payload.title}: ${summary}`;
+    const reason = card.dismissedReason?.trim();
+    return reason ? `${card.payload.title} · ${reason}` : `${card.payload.title} · —`;
   }
-  return `[UI Card Decision] ${card.payload.title}: ${summary}`;
+  return `${card.payload.title} · ${summary}`;
 }
 
 function clampWaitSeconds(timeoutSeconds?: number): number {

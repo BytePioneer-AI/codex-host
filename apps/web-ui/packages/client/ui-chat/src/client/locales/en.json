@@ -382,6 +382,8 @@
   "message.turnProcess.toolCalls.other": "{count} tool calls",
   "message.turnProcess.unknown": "Ended",
   "message.turnProcess.worked": "Completed",
+  "message.uiCardReceipt.dismissed": "Skipped \"{title}\"",
+  "message.uiCardReceipt.submitted": "Submitted \"{title}\"",
   "message.unknownBlock": "Unknown content block",
   "message.unknownSurface": "Unknown surface event: {type}",
   "message.uploading": "Uploading…",

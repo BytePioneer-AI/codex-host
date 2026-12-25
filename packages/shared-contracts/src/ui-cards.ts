@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { groupMemberIdSchema, groupRoomIdSchema, hostThreadIdSchema } from "./ids.js";
+export {
+  UI_CARD_RECEIPT_HEADER,
+  parseUiCardReceiptMessage,
+  type ParsedUiCardReceiptMessage,
+} from "./ui-card-receipt.js";
 
 export const UI_CARDS_CAPABILITY = "uiCardsV1";
 export const UI_CARD_NODE_SOURCE_KIND = "codexhost-ui-card";

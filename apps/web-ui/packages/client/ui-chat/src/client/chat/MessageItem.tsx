@@ -10,7 +10,10 @@ import {
 import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
 import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
 import { parseScheduleDeliveryMessage } from "@codexhost/shared-contracts/schedules";
-import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
+import {
+  parseThreadWatchNoticeSections,
+  parseUiCardReceiptMessage,
+} from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -41,6 +44,7 @@ import { annotationLabels } from "../markdown-labels.ts";
 import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from "../contract/snapshot.ts";
 import { GroupContextMessage } from "./GroupContextMessage.tsx";
 import { ScheduledRunNotice } from "./ScheduledRunNotice.tsx";
+import { UiCardReceiptNotice } from "./UiCardReceiptNotice.tsx";
 import { ThreadWatchNotice } from "./ThreadWatchNotice.tsx";
 import { CompactionItem } from "./CompactionItem.tsx";
 import { ContextInjectionRow } from "./ContextInjectionRow.tsx";
@@ -332,7 +336,10 @@ function UserStyleBubble({
   const notice = parseThreadWatchNoticeSections(text);
   const groupContext = notice ? null : parseGroupContextMessage(text);
   const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(text);
-  const canCollapse = !notice && !groupContext && !scheduleDelivery && !editor && showBubble;
+  const uiCardReceipt =
+    notice || groupContext || scheduleDelivery ? null : parseUiCardReceiptMessage(text);
+  const canCollapse =
+    !notice && !groupContext && !scheduleDelivery && !uiCardReceipt && !editor && showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
@@ -421,6 +428,22 @@ function UserStyleBubble({
                 }}
               >
                 <ScheduledRunNotice delivery={scheduleDelivery} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : uiCardReceipt ? (
+              <div
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                <UiCardReceiptNotice receipt={uiCardReceipt} t={t} />
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}

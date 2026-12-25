@@ -18,11 +18,13 @@ import {
   UI_CARD_MAX_HTML_BYTES,
   UI_CARD_MAX_NOTE_LENGTH,
   UI_CARD_NODE_SOURCE_KIND,
+  UI_CARD_RECEIPT_HEADER,
   UI_CARD_WAIT_DEFAULT_SECONDS,
   UI_CARD_WAIT_MAX_SECONDS,
   clientChannelEventSchema,
   groupMessageSchema,
   hostThreadIdSchema,
+  parseUiCardReceiptMessage,
   summarizeUiCardSubmission,
   uiCardAssetIdSchema,
   uiCardDecidePayloadSchema,
@@ -356,5 +358,43 @@ describe("ui-cards shared contracts", () => {
       expiredAt: NOW,
     });
     expect(summarizeUiCardSubmission(expired)).toBe("Expired (withdrawn)");
+  });
+
+  it("parses 1:1 UI Card receipt envelopes while ignoring plain messages", () => {
+    const submitted = parseUiCardReceiptMessage(
+      [
+        UI_CARD_RECEIPT_HEADER,
+        "cardId: card-df7d3efc",
+        "title: 定时任务巡检策略",
+        "status: submitted",
+        "summary: 每 50 分钟（28 次/天）",
+        'value: {"intervalMinutes":50}',
+        "summaryLine: 每 50 分钟（28 次/天） · 仅工作日白天执行",
+      ].join("\n"),
+    );
+    expect(submitted).toEqual({
+      cardId: "card-df7d3efc",
+      title: "定时任务巡检策略",
+      status: "submitted",
+      summary: "每 50 分钟（28 次/天） · 仅工作日白天执行",
+    });
+
+    const dismissed = parseUiCardReceiptMessage(
+      [
+        UI_CARD_RECEIPT_HEADER,
+        "cardId: card-2",
+        "title: Choose header",
+        "status: dismissed",
+        "dismissedReason: User dismissed/skipped the card",
+        "summaryLine: Dismissed",
+      ].join("\n"),
+    );
+    expect(dismissed).toEqual({
+      cardId: "card-2",
+      title: "Choose header",
+      status: "dismissed",
+    });
+
+    expect(parseUiCardReceiptMessage("hello world")).toBeNull();
   });
 });
